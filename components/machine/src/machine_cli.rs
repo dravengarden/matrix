@@ -353,6 +353,14 @@ pub struct Args {
         value_delimiter = ','
     )]
     execution_env: Vec<String>,
+    /// Give new sessions their project's toolchain and workload limits:
+    /// `off`, `all`, or workspace IDs separated by commas.
+    #[arg(
+        long,
+        env = "MATRIX_MACHINE_PROJECT_ENVIRONMENTS",
+        default_value = "off"
+    )]
+    project_environments: execution::environment::Activation,
     /// Offline maintenance (stop the resident Machine first): roll one uncertain uninstall forward.
     #[arg(long, requires = "service_id", conflicts_with_all = ["controller_url", "provider_usage_status", "check_telemetry_writer_policy", "cache_runtime_artifact"])]
     complete_absent_uninstall: Option<String>,
@@ -721,6 +729,7 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
             execution_config_path,
             worktree_roots: worktree_roots.clone(),
             execution_env,
+            project_environments: args.project_environments.clone(),
             device_config: device_config.clone(),
             durable_state: durable_state.clone(),
             sockets: [

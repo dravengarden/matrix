@@ -39,9 +39,10 @@ secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
 2. **No configuration is needed in the common case.** The default is profile
    `standard` and toolchain `auto`. The target resolves `auto` to `nix` when the
    prepared worktree has a root `flake.nix`, otherwise to `host`.
-3. **Agent commands opt in.** Every target process keeps today's environment
-   unless it is marked as a command the agent asked for. Provider startup,
-   discovery, hooks, file helpers and user MCP servers are never marked.
+3. **Agent commands opt in.** Every target process keeps today's environment.
+   The target publishes one activation script, and only a Provider's tool layer
+   sources it, inside a command the agent asked for. Provider startup,
+   discovery, hooks, file helpers and user MCP servers never do.
 4. **Overrides use a new kind behind the existing writer.** Add
    `project-environments` beside the P10 kinds. The document is complete, not a
    patch, so leaving a field out means its default:
@@ -122,7 +123,8 @@ an explicit override refuses preparation and names the missing capability. A
 Machine marked runtime-only refuses any environment. An invalid override refuses
 with the offending field. Neither case falls back silently.
 
-- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::effective_environment_is_clamped_and_frozen
+- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::a_stored_environment_is_frozen
+- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::activation_is_off_unless_named
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::auto_detects_the_flake_on_the_prepared_worktree
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::runtime_only_machines_refuse_an_environment
 - Verified-by: manual:Downgrade a Machine with an activated live session and confirm the session continues
@@ -133,9 +135,9 @@ For toolchain `nix`, the target resolves the worktree's default development
 shell once per keeper, including its `shellHook`, and holds the result with a
 garbage collection root. It never accepts Nix settings supplied by the flake.
 
-- Only a start marked as an agent command receives the project environment. The
-  Provider's tool layer sets the mark. A native client that cannot mark starts
-  may treat all of them as agent commands, except that Claude never may.
+- The target never changes a process start. It announces an activation script,
+  and the Provider's tool layer sources it inside an agent command. A Provider
+  that does not source it keeps host tools, and the Card still says so.
 - Resolution has two parts. Evaluating the shell starts with the keeper, never
   delays its readiness and writes nothing to the worktree, including the lock
   file. The `shellHook` is project code that may write files, so it runs only
@@ -145,11 +147,7 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
   tools. A later command uses the project tools once they are ready.
 - The project PATH is in effect when the agent's command runs, even when a
   Provider first sources a saved shell snapshot. PATH order is the Matrix CLI,
-  the project shell, then the host. A variable the caller sets explicitly wins,
-  and a start that requests no inheritance receives nothing.
-- Admit and replay the original invocation. Merge into the native copy only,
-  before build routing and process-tree wrapping, and keep the trusted call
-  context last.
+  the project shell, then the host. A variable that already exists wins.
 - Keep only names that the target environment policy allows. Drop build-phase
   internals, `GIT_*`, `HOME`, `SHELL`, `TERM`, `TZ` and every temporary-directory
   variable. Report dropped names that the shell hook set.
@@ -158,20 +156,21 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
   records a bounded reason. It never blocks the session.
 - Read-only managed calls keep their current environment.
 
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::project_tools_resolve_without_nix_develop
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::unmarked_starts_keep_the_original_environment
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::nothing_touches_the_worktree_before_an_agent_command
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::slow_or_failed_resolution_never_blocks_a_session
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::replay_across_activation_returns_the_original_outcome
-- Verified-by: test:components/machine/src/execution_host/toolchain.rs::reserved_and_build_internal_names_are_dropped
+- Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::project_tools_resolve_without_nix_develop
+- Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::unmarked_starts_keep_the_original_environment
+- Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::nothing_touches_the_worktree_before_an_agent_command
+- Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::slow_or_failed_resolution_never_blocks_a_session
+- Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::reserved_and_build_internal_names_are_dropped
 - Verified-by: manual:Run a Claude Bash command after a resolution slower than 20 s and confirm it finds project tools
 
 ### ADDED req-ev1a03: Limit the workload without endangering its keeper
 
 Apply `memory_mib`, `cpu_weight` and `tasks_max` to one descendant cgroup that
 holds every process the agent starts, including detached ones. The keeper and
-native executor stay outside it. The agent must not be able to change the limit
-from inside.
+native executor stay outside it. Phase 1 protects a session from its own
+workload by accident, not from a hostile one: the workload runs as the keeper's
+user, so it can rewrite the limit or start work through another service. A start
+that sets `LD_*` itself also stays outside. The isolation phase closes this.
 
 Always keep the workload limit plus 1024 MiB at or below the unit's own memory
 limit, so the workload reaches its limit first. Read the unit limit from the
@@ -184,9 +183,11 @@ commands: 1024 MiB, weight 10 and 128 tasks. Refuse lower values. An
 out-of-memory kill may end workload processes but never the keeper, executor or
 session.
 
-When the kernel reports such a kill inside a process tree, its result carries
-`{code, what, why, fix, needs_approval}` with the limit and observed peak. Add
-this only from kernel evidence, never by guessing from exit code or output text.
+When the kernel reports such a kill inside a process tree, the target answers a
+question about that process with `{code, what, why, fix, needs_approval}`, the
+limit and the observed peak. The Claude tool layer asks after a failed foreground
+command and adds the answer to its result. Answer only from kernel evidence,
+never by guessing from exit code or output text.
 
 Work done by the Nix daemon and by the shared build slice is outside this limit.
 The Card states that.
@@ -198,8 +199,8 @@ The Card states that.
 
 ### ADDED req-ev1a04: Agents read the environment and may only lower limits
 
-Expose an `environment` facet on the `workspace` and `session` Cards. It returns
-the effective values, the profile, the overridden keys, toolchain state, memory
+Expose an `environment` facet on the `session` Card, and with step 2 on the
+`workspace` Card. It returns the effective values, the profile, the overridden keys, toolchain state, memory
 peak and kill count, and whether the session is covered. Colocated sessions
 report `covered: false`. Keep it within the existing facet limit. Add no MCP
 tool and no text to any session prompt.
@@ -231,8 +232,8 @@ Provider startup builds from the target. It never carries, stores or proxies an
 Anthropic subscription credential. No environment may make Claude run on, or
 fall back to, another Machine.
 
-The test suite compares the complete launch and the assembled startup context
-with and without an environment, using a project whose shell supplies a
+The test suite compares the assembled startup context with and without an
+environment, using a project whose shell supplies a
 different `git`, sets `GIT_DIR` and whose hook writes `CLAUDE.local.md`. Before each production step, compare
 executable digest, arguments, variable names, unit properties and observed
 egress address on OVH. Any difference blocks rollout.
@@ -240,8 +241,10 @@ egress address on OVH. Any difference blocks rollout.
 This lowers operational risk. It does not guarantee Anthropic's account
 decisions.
 
-- Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
-- Verified-by: test:plugins/claude-code/runtime/tools.test.mjs::startup_context_ignores_the_project_environment
+The launch code takes no environment input in step 1. Add a launch comparison
+test with step 2, when the Controller first carries an environment.
+
+- Verified-by: test:plugins/claude-code/runtime/startup.test.mjs::startup context ignores the project environment
 - Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
 
 ### ADDED req-ev1a06: Keep the execution boundary replaceable

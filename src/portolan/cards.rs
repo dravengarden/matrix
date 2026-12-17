@@ -29,7 +29,7 @@ pub static KINDS: &[Kind] = &[
     kind!("entitlement",[eligible:boolean],&[("account",1)],&[]),
     kind!("machine",[connected:boolean,schedulable:boolean,sessions:number],&[],&["declared_budgets","placement"]),
     kind!("service",[active:boolean],&[],&["budget"]),
-    kind!("session",[runtime:string,status:string,queued:number],&[("machine",1),("runtime",1)],&["stream","placement","budget"]),
+    kind!("session",[runtime:string,status:string,queued:number],&[("machine",1),("runtime",1)],&["stream","placement","budget","environment"]),
     kind!("call",[runtime:string,status:string],&[("session",1)],&[]),
     kind!("runtime",[available:boolean],&[("machine",8)],&[]),
     kind!("model",[family:string,vendor:string,maker:string,revision:number],&[("offering",8)],&["supply"]),

@@ -433,6 +433,36 @@ fn replacing_a_card_updates_every_index() {
 }
 
 #[test]
+fn environment_facet_is_bounded_and_reports_coverage() {
+    use crate::server::execution::environment::project;
+    let read = |data: Value, q: Value| {
+        let mut s = fixture("live");
+        s.facets
+            .insert(("session:s".into(), "environment".into()), data);
+        eval::execute("owner", &plan::parse(q).unwrap(), std::slice::from_ref(&s)).unwrap()
+    };
+    let q = json!({"ref":"session:s","facet":"environment"});
+    let colocated = read(
+        json!({"covered":false,"reason":"colocated_runtime"}),
+        q.clone(),
+    );
+    assert_eq!(colocated["data"]["covered"], false);
+    let target = json!({
+        "schema": 1,
+        "profile": "standard",
+        "activation": "/private/activate.sh",
+        "toolchain": {"kind":"nix","state":"failed","reason":"x".repeat(9000)},
+        "resources": {"enforced":true,"memory_mib":23552,"cpu_weight":100,"tasks_max":32768},
+    });
+    let covered = read(project(Some(&target)), q);
+    assert_eq!(covered["data"]["limits"]["memory_mib"], 23552);
+    assert!(covered.to_string().len() < 8192);
+    assert!(!covered.to_string().contains("/private"));
+    let help = evaluate(json!({"describe":"session","facet":"environment"}), "owner").unwrap();
+    assert!(help.as_str().unwrap().contains("covered"));
+}
+
+#[test]
 fn zero_is_a_stream_position_and_not_an_implicit_cursor() {
     let mut s = fixture("live");
     s.facets.insert(

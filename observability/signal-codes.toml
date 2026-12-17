@@ -2893,3 +2893,12 @@ description = "Signal digest collection, checkpoint or notice failed"
 locked_by = ["components/server-runtime/src/server/signal_digest/tests.rs::acknowledged_signal_only_reopens_on_comparable_complete_window"]
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."matrix.execution.limits_unavailable"]
+level = "warning"
+channel = "tracing"
+owner = "components/machine/src/execution_host/project_environment.rs"
+disposition = "fix"
+description = "execution workload limits unavailable"
+fingerprint = []
+fields = {  }

@@ -1,0 +1,126 @@
+//! Resolve the project environment of a new execution keeper.
+//!
+//! The value is written once beside the launch contract and never changes for
+//! that keeper, so activation affects new sessions only.
+
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+
+use crate::execution_host::limits::Limits;
+use crate::execution_host::project_environment::{
+    FILE, Profile, ProjectEnvironment, ToolchainKind,
+};
+
+/// Which enrolled workspaces get a project environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Activation {
+    #[default]
+    Off,
+    All,
+    Workspaces(Vec<String>),
+}
+
+impl std::str::FromStr for Activation {
+    type Err = String;
+
+    /// `off`, `all`, or a comma-separated list of workspace IDs.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim() {
+            "" | "off" => Ok(Self::Off),
+            "all" => Ok(Self::All),
+            list => {
+                let ids: Vec<String> = list.split(',').map(|id| id.trim().to_owned()).collect();
+                if ids
+                    .iter()
+                    .any(|id| id.is_empty() || id == "off" || id == "all")
+                {
+                    return Err("expected off, all, or workspace IDs separated by commas".into());
+                }
+                Ok(Self::Workspaces(ids))
+            }
+        }
+    }
+}
+
+impl Activation {
+    pub(super) fn covers(&self, workspace: &str) -> bool {
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Workspaces(ids) => ids.iter().any(|id| id == workspace),
+        }
+    }
+}
+
+/// What a profile asks for; the keeper lowers it to fit its unit.
+fn resources(profile: Profile) -> Limits {
+    Limits {
+        memory_mib: match profile {
+            Profile::Standard => 24 * 1024,
+            Profile::HeavyBuild => 40 * 1024,
+        },
+        cpu_weight: 100,
+        tasks_max: 32_768,
+    }
+}
+
+/// The default environment of a prepared worktree: its own flake when it has
+/// one, else the host's tools.
+pub(super) fn resolve(worktree: &Path) -> ProjectEnvironment {
+    let profile = Profile::Standard;
+    ProjectEnvironment {
+        schema: 1,
+        profile,
+        toolchain: if worktree.join("flake.nix").is_file() {
+            ToolchainKind::Nix
+        } else {
+            ToolchainKind::Host
+        },
+        resources: resources(profile),
+    }
+}
+
+pub(super) fn store(directory: &Path, worktree: &Path) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(directory.join(FILE))?;
+    serde_json::to_writer(&file, &resolve(worktree))?;
+    file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_detects_the_flake_on_the_prepared_worktree() {
+        let worktree = tempfile::tempdir().unwrap();
+        assert_eq!(resolve(worktree.path()).toolchain, ToolchainKind::Host);
+        std::fs::write(worktree.path().join("flake.nix"), "{}").unwrap();
+        assert_eq!(resolve(worktree.path()).toolchain, ToolchainKind::Nix);
+    }
+
+    #[test]
+    fn a_stored_environment_is_frozen() {
+        let (state, worktree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        store(state.path(), worktree.path()).unwrap();
+        std::fs::write(worktree.path().join("flake.nix"), "{}").unwrap();
+        assert!(store(state.path(), worktree.path()).is_err());
+        let stored: ProjectEnvironment =
+            serde_json::from_slice(&std::fs::read(state.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(stored.toolchain, ToolchainKind::Host);
+        assert!(resources(Profile::HeavyBuild).validate().is_ok());
+    }
+
+    #[test]
+    fn activation_is_off_unless_named() {
+        assert!(!Activation::default().covers("matrix"));
+        assert!("all".parse::<Activation>().unwrap().covers("matrix"));
+        let some: Activation = "matrix, columbus".parse().unwrap();
+        assert!(some.covers("columbus") && !some.covers("cardea"));
+        assert!("matrix,all".parse::<Activation>().is_err());
+        assert!("matrix,".parse::<Activation>().is_err());
+    }
+}

@@ -39,7 +39,6 @@ pub fn operator_name_allowed(name: &str) -> bool {
         "LD_",
         "DYLD_",
     ];
-    const RESERVED_SUFFIXES: [&str; 5] = ["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"];
     const RESERVED: [&str; 10] = [
         "BASH_ENV",
         "ENV",
@@ -65,9 +64,14 @@ pub fn operator_name_allowed(name: &str) -> bool {
         && !RESERVED_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
-        && !RESERVED_SUFFIXES
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
+        && !secret_shaped(name)
+}
+
+/// Whether `name` looks like a credential's.
+pub fn secret_shaped(name: &str) -> bool {
+    ["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 /// Whether a launch contract may carry `name`.

@@ -371,6 +371,10 @@ async fn session_cards(
                 .collect::<Vec<_>>();
             attach(s, &mut v, "stream", json!(data), None);
         }
+        if p.q["facet"] == "environment" && v["ref"] == p.q["ref"] {
+            let data = crate::server::execution::environment::facet(h.state, m).await;
+            attach(s, &mut v, "environment", data, None);
+        }
         s.insert(v);
     }
     Ok(())

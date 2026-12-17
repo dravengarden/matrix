@@ -46,6 +46,18 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
                 | "live_cutover_enabled"
         ),
         "projects" => matches!(path, "id" | "machine"),
+        "environment" => matches!(
+            path,
+            "covered"
+                | "reason"
+                | "profile"
+                | "toolchain"
+                | "limits_enforced"
+                | "limits"
+                | "memory_peak_mib"
+                | "out_of_memory_kills"
+                | "outside_limits"
+        ),
         _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
             (matches!(leaf, "effective" | "activation")
                 || k.name == "service" && leaf == "persisted"
@@ -198,6 +210,19 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
         }
         if f == "usage" {
             tree = json!({"sessions":"number","bindings":"number"})
+        }
+        if f == "environment" {
+            tree = json!({
+                "covered": "boolean",
+                "reason": "string",
+                "profile": "standard|heavy-build",
+                "toolchain": "{kind:host|nix,state:pending|active|failed|stale,reason,dropped}",
+                "limits_enforced": "boolean",
+                "limits": "{memory_mib,cpu_weight,tasks_max}",
+                "memory_peak_mib": "number",
+                "out_of_memory_kills": "number",
+                "outside_limits": "string[]"
+            });
         }
         if f == "stream" {
             tree = json!({"position":"number","status":"string"})

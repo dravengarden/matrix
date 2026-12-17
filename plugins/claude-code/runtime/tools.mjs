@@ -3600,8 +3600,11 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         // Natively a non-zero exit is a tool error, so project
         // PostToolUseFailure hooks run instead of PostToolUse.
         if (result.exitCode !== 0) {
+          const killed = await this.outOfMemory(id);
           return {
-            content: [{ type: "text", text: shellFailure(complete) }],
+            content: [
+              { type: "text", text: [shellFailure(complete), killed].filter(Boolean).join("\n\n") },
+            ],
             isError: true,
           };
         }
@@ -4167,6 +4170,13 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     if (cwd && cwd !== this.cwd) {
       lines.push(`cd -- ${shellLiteral(cwd)} 2>/dev/null || cd -- ${shellLiteral(this.cwd)}`);
     }
+    // The project's own tools, for this agent command only: nothing that
+    // builds a prompt ever sources them. After the snapshot, which sets PATH.
+    const activation = this.connection.projectEnvironment?.activation;
+    if (activation) {
+      const file = shellLiteral(activation);
+      lines.push(`if [ -r ${file} ]; then . ${file}; fi`);
+    }
     // As natively, Bash first loads what project hooks wrote to
     // CLAUDE_ENV_FILE; only sessions with project hooks have one.
     if (this.hookEnvironment) {
@@ -4182,6 +4192,20 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         (cwdFile ? ` && pwd -P >| ${shellLiteral(cwdFile)}` : ""),
     );
     return lines.join("\n");
+  }
+
+  // Whether the kernel killed part of a failed command for lack of memory.
+  // Only the keeper's kernel counters answer; the exit status proves nothing.
+  async outOfMemory(processId) {
+    if (!this.connection.projectEnvironment?.limited) return "";
+    const reply = await this.connection
+      .call("matrix/outOfMemory", { processId }, { timeoutMs: 3000 })
+      .catch(() => undefined);
+    const event = reply?.event;
+    if (event?.code !== "workload_out_of_memory") return "";
+    return [event.what, event.why, event.fix, event.needs_approval]
+      .filter((part) => typeof part === "string")
+      .join(" ");
   }
 
   // The directory a successful command ended in persists for later commands

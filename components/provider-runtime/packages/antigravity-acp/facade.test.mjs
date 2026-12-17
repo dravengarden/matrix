@@ -463,6 +463,14 @@ test("RunCommand runs the user's shell as a login shell; internal helpers do not
     facade.shell = shell;
     assert.equal(facade.commandArgv("ls")[3], `${guard("\\builtin", "/w/it'\\''s")}ls`);
   }
+  // The project's tools come after the login files, and never reach a managed
+  // call or an internal helper.
+  facade.connection.projectEnvironment = { activation: "/state/activate.sh" };
+  assert.ok(
+    facade
+      .commandArgv("ls")[3]
+      .endsWith("\nif [ -r '/state/activate.sh' ]; then . '/state/activate.sh'; fi\nls"),
+  );
   facade.shell = "/usr/bin/fish";
   facade.root = "/w/it's \\";
   assert.deepEqual(facade.commandArgv("ls"), [

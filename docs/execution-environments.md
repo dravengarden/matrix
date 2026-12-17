@@ -542,6 +542,38 @@ changes; do not prepend routing instructions, connection logs or inventories to
 every result. Preserve native batching and parallel reads, with every request
 capturing its target. Shell syntax mistakes remain possible as they are locally.
 
+## Project environment
+
+A Machine started with `MATRIX_MACHINE_PROJECT_ENVIRONMENTS` (`off` by default,
+`all`, or workspace IDs separated by commas) gives each new keeper of those
+workspaces an `environment.json` beside its launch contract: profile, toolchain
+and limits. The value never changes for that keeper. Keepers without the file
+behave as before, and older keepers ignore it.
+
+- **Toolchain.** With a root `flake.nix`, the keeper evaluates the default shell
+  (`nix print-dev-env`, no lock file written, no flake-supplied Nix settings) and
+  publishes `project-environment/activate.sh`. It never changes a process it
+  starts. A Provider's tool layer sources that script inside a command the agent
+  asked for, after its own shell setup. Never source it from startup, discovery,
+  hooks, file helpers or MCP servers: what they read can enter a prompt.
+- **Hook.** The `shellHook` runs once, when the first agent command arrives. That
+  command waits at most 20 s; afterwards commands use the tools once ready.
+- **Names.** `execution_target_environment` decides which variables pass. Build
+  internals, `GIT_*`, loader, credential-shaped and Provider names do not. A
+  variable that already exists wins over the project's.
+- **Limits.** The keeper moves itself and its executor into a `keeper` cgroup and
+  starts everything else beneath `work`, limited to at most the unit's own memory
+  minus 1 GiB. This protects the session from its workload; it is no security
+  boundary, because the workload runs as the keeper's user. Work of the Nix
+  daemon and the shared build slice is outside it, and so is a start that sets
+  `LD_*` itself.
+- **Reading it.** `{"ref":"session:<id>","facet":"environment"}` reports state,
+  limits, peak and kills. `matrix/outOfMemory` answers for one process from the
+  kernel's counters.
+
+The Claude and Antigravity tool layers activate it (Antigravity not under
+`fish`). Colocated sessions and other Providers do not yet.
+
 ## Delivery and acceptance
 
 1. Verify pinned native interfaces in disposable fixtures, without production

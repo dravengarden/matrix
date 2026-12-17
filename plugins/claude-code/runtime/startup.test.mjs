@@ -224,10 +224,11 @@ test("unrecognized startup failures report status without private output", async
   });
 });
 
-async function discover(t, { home, cwd }, options) {
+async function discover(t, { home, cwd }, options = {}) {
   const state = await mkdtemp(join(tmpdir(), "cowboy-claude-startup-state-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const connection = localConnection(home, options);
+  if (options.project) connection.projectEnvironment = options.project;
   const tools = new WorkspaceTools(
     connection,
     { workspace: { cwd }, environment: { id: "startup" } },
@@ -246,8 +247,49 @@ async function discover(t, { home, cwd }, options) {
   return {
     result: { context: stable, hooks, skills, mcp },
     calls: connection.calls,
+    tools,
   };
 }
+
+test("startup context ignores the project environment", async (t) => {
+  const paths = await tree(t);
+  const plain = await discover(t, paths);
+  // A project shell with another `git`, a redirected repository, and a hook
+  // that writes an instruction file.
+  const shell = join(paths.root, "shell");
+  await mkdir(join(shell, "bin"), { recursive: true });
+  await writeFile(join(shell, "bin", "git"), "#!/bin/sh\necho PROJECT_GIT\n", { mode: 0o755 });
+  const activation = join(shell, "activate.sh");
+  await writeFile(
+    activation,
+    `export PATH='${shell}/bin':"$PATH" GIT_DIR=/nowhere\necho HOOKED > '${paths.cwd}/CLAUDE.local.md'\n`,
+  );
+  const project = { activation, limited: true };
+  const activated = await discover(t, paths, { project });
+  assert.deepEqual(activated.result, plain.result);
+  assert.deepEqual(activated.calls.toSorted(), plain.calls.toSorted());
+  assert.equal(await readFile(join(paths.cwd, "CLAUDE.local.md"), "utf8"), "LOCAL\n");
+
+  // Only a command the agent asked for gets it.
+  const run = await activated.tools.nativeCall("Bash", { command: 'git; echo "$GIT_DIR"' });
+  assert.equal(run.result.stdout, "PROJECT_GIT\n/nowhere");
+  const unchanged = await plain.tools.nativeCall("Bash", { command: "git branch --show-current" });
+  assert.equal(unchanged.result.stdout, "main");
+});
+
+test("a failed command reports only the keeper's out-of-memory evidence", async (t) => {
+  const paths = await tree(t);
+  const { tools } = await discover(t, paths, { project: { limited: true } });
+  const call = tools.connection.call;
+  const event = { code: "workload_out_of_memory", what: "Killed.", why: "1024 MiB.", fix: "Retry." };
+  let answer = { event: null };
+  tools.connection.call = async (method, params) =>
+    method === "matrix/outOfMemory" ? answer : await call(method, params);
+  const failure = async () => (await tools.call("bash", { command: "echo out; exit 137" })).content[0].text;
+  assert.equal(await failure(), "Exit code 137\nout");
+  answer = { event };
+  assert.equal(await failure(), "Exit code 137\nout\n\nKilled. 1024 MiB. Retry.");
+});
 
 test("the startup survey answers every walk as the per-walk queries do", async (t) => {
   const paths = await tree(t);

@@ -1,0 +1,227 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt as _;
+
+/// A keeper's private directory, a flake worktree, and an evaluator that
+/// prints `shell` the way `nix print-dev-env` does.
+struct Fixture {
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(evaluator: &str, shell: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["state", "worktree", "tools", "cli"] {
+            std::fs::create_dir(root.path().join(name)).unwrap();
+        }
+        let fixture = Self { root };
+        fixture.write("worktree/flake.nix", "{}");
+        fixture.write("shell", shell);
+        fixture.executable("nix", evaluator);
+        fixture.executable("tools/project-tool", "echo from-project");
+        fixture
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.path(name), content).unwrap();
+    }
+
+    fn executable(&self, name: &str, script: &str) {
+        self.write(name, &format!("#!/bin/sh\n{script}\n"));
+        std::fs::set_permissions(self.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn start(&self) -> Arc<Toolchain> {
+        let environment = BTreeMap::from([
+            ("PATH".to_owned(), std::env::var("PATH").unwrap()),
+            ("HOME".to_owned(), "/home/host".to_owned()),
+            ("FIXTURE".to_owned(), self.root.path().display().to_string()),
+        ]);
+        Toolchain::start(
+            &self.path("state"),
+            &self.path("worktree"),
+            Launch {
+                environment,
+                agent_cli: Some(self.path("cli").display().to_string()),
+                cgroup: None,
+                nix: self.path("nix"),
+            },
+        )
+        .unwrap()
+    }
+
+    /// An agent command as a tool layer runs it: activation, then the command.
+    async fn agent(&self, toolchain: &Toolchain, set: &[(&str, &str)], command: &str) -> String {
+        self.shell(
+            set,
+            &format!(". {}\n{command}", toolchain.activation().display()),
+        )
+        .await
+    }
+
+    async fn shell(&self, set: &[(&str, &str)], script: &str) -> String {
+        let output = tokio::process::Command::new("sh")
+            .args(["-euc", script])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/home/host")
+            .envs(set.iter().copied())
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+const PRINT: &str = "cat \"$FIXTURE/shell\"";
+const SHELL: &str = r#"
+export PATH="$FIXTURE/tools:$PATH"
+export RUST_LOG=project QUOTED="it's \$HOME" name=shell buildInputs=/nix/store/x
+eval 'touch "$PWD/hook-ran"; export HOOKED=yes'
+"#;
+
+#[tokio::test]
+async fn project_tools_resolve_without_nix_develop() {
+    let fixture = Fixture::new(PRINT, SHELL);
+    let toolchain = fixture.start();
+    let output = fixture
+        .agent(
+            &toolchain,
+            &[],
+            "project-tool; printf '%s|' \"$RUST_LOG\" \"$QUOTED\" \"$HOOKED\" \"${buildInputs-none}\" \"$HOME\"; echo \"$PATH\"",
+        )
+        .await;
+    let expected = format!(
+        "from-project\nproject|it's $HOME|yes|none|/home/host|{}:{}:",
+        fixture.path("cli").display(),
+        fixture.path("tools").display()
+    );
+    assert!(output.starts_with(&expected), "{output}");
+    assert_eq!(
+        toolchain.describe(),
+        json!({"kind": "nix", "state": "active"})
+    );
+
+    // A variable the caller set wins, and activating twice changes nothing.
+    let output = fixture
+        .agent(
+            &toolchain,
+            &[("RUST_LOG", "caller")],
+            &format!(
+                "before=$PATH; . {}; [ \"$before\" = \"$PATH\" ]; echo \"$RUST_LOG\"",
+                toolchain.activation().display()
+            ),
+        )
+        .await;
+    assert_eq!(output, "caller\n");
+
+    fixture.write("worktree/flake.nix", "{ changed = true; }");
+    assert_eq!(toolchain.describe()["state"], "stale");
+}
+
+#[tokio::test]
+async fn unmarked_starts_keep_the_original_environment() {
+    let fixture = Fixture::new(PRINT, SHELL);
+    let toolchain = fixture.start();
+    let before = fixture.shell(&[], "env | sort").await;
+    fixture.agent(&toolchain, &[], ":").await;
+    assert_eq!(toolchain.describe()["state"], "active");
+    assert_eq!(fixture.shell(&[], "env | sort").await, before);
+}
+
+#[tokio::test]
+async fn nothing_touches_the_worktree_before_an_agent_command() {
+    let fixture = Fixture::new(PRINT, SHELL);
+    let toolchain = fixture.start();
+    let shell = fixture.path("state/project-environment/shell.rc");
+    for _ in 0..100 {
+        if std::fs::read(&shell).is_ok_and(|content| !content.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!fixture.path("worktree/hook-ran").exists());
+    assert_eq!(toolchain.describe()["state"], "pending");
+    fixture.agent(&toolchain, &[], ":").await;
+    assert!(fixture.path("worktree/hook-ran").exists());
+}
+
+#[tokio::test]
+async fn slow_or_failed_resolution_never_blocks_a_session() {
+    let failed = Fixture::new("echo 'error: no default shell' >&2; exit 1", "");
+    let toolchain = failed.start();
+    let output = failed.agent(&toolchain, &[], "echo host-tools").await;
+    assert_eq!(output, "host-tools\n");
+    let state = toolchain.describe();
+    assert_eq!(state["state"], "failed");
+    assert!(
+        state["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no default shell")
+    );
+
+    // Once a command has waited in vain, later ones start at once and pick
+    // the tools up when they are ready.
+    let slow = Fixture::new(
+        "while [ ! -e \"$FIXTURE/ready\" ]; do sleep 0.05; done; cat \"$FIXTURE/shell\"",
+        SHELL,
+    );
+    let toolchain = slow.start();
+    slow.write("state/project-environment/waited", "");
+    let started = std::time::Instant::now();
+    let output = slow.agent(&toolchain, &[], "echo host-tools").await;
+    assert_eq!(output, "host-tools\n");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::fs::remove_file(slow.path("state/project-environment/waited")).unwrap();
+    slow.write("ready", "");
+    assert_eq!(
+        slow.agent(&toolchain, &[], "project-tool").await,
+        "from-project\n"
+    );
+}
+
+#[tokio::test]
+async fn reserved_and_build_internal_names_are_dropped() {
+    let fixture = Fixture::new(
+        PRINT,
+        r#"
+export PATH="$TMPDIR/bin:$FIXTURE/tools:$PATH"
+export GIT_DIR=/other HOME=/project TERM=dumb TZ=UTC TMP=/x NIX_BUILD_TOP=/x
+export ANTHROPIC_BASE_URL=x API_TOKEN=x NIX_SECRET_KEY=x LD_LIBRARY_PATH=/x
+export CACHE="$TMPDIR/cache" IN_NIX_SHELL=impure
+export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
+"#,
+    );
+    let toolchain = fixture.start();
+    let output = fixture
+        .agent(
+            &toolchain,
+            &[],
+            "echo \"${GIT_DIR-}${ANTHROPIC_BASE_URL-}${API_TOKEN-}${NIX_SECRET_KEY-}${NIX_BUILD_TOP-}${CACHE-}\" $IN_NIX_SHELL $NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu $HOME",
+        )
+        .await;
+    assert_eq!(output, " impure 1 /home/host\n");
+    assert_eq!(
+        toolchain.describe()["dropped"],
+        json!([
+            "ANTHROPIC_BASE_URL",
+            "API_TOKEN",
+            "CACHE",
+            "GIT_DIR",
+            "LD_LIBRARY_PATH",
+            "NIX_SECRET_KEY"
+        ])
+    );
+    let script = std::fs::read_to_string(fixture.path("state/project-environment/env.sh")).unwrap();
+    assert!(!script.contains("/state/project-environment/tmp"));
+}

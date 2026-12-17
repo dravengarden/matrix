@@ -6,8 +6,11 @@ pub mod build_slice;
 pub mod file_helper;
 mod identity;
 mod ledger;
+pub mod limits;
 pub mod process_tree;
+pub mod project_environment;
 mod read_only;
+mod toolchain;
 pub mod user_mcp;
 
 use crate::execution_protocol::{
@@ -88,6 +91,8 @@ struct Host {
     /// This keeper's executable, which wrapped starts run first; none runs
     /// every start unwrapped.
     tree_helper: Option<PathBuf>,
+    /// The project environment this keeper was started with, if any.
+    project: Option<project_environment::Active>,
 }
 
 /// A worker that has not polled for this long is gone: its native client
@@ -251,7 +256,7 @@ impl Host {
                 } else {
                     Ok(Response::Ready {
                         scope: self.scope.clone(),
-                        initialization: self.initialization.clone(),
+                        initialization: self.described_initialization(),
                         event_cursor: self.ledger.lock().event_cursor(),
                     })
                 }
@@ -271,6 +276,12 @@ impl Host {
                     Ok(Response::Operation {
                         outcome: Outcome::Completed {
                             reply: self.handle_list_user_mcp(&invocation),
+                        },
+                    })
+                } else if invocation.method == project_environment::OUT_OF_MEMORY_METHOD {
+                    Ok(Response::Operation {
+                        outcome: Outcome::Completed {
+                            reply: self.out_of_memory(&invocation.params),
                         },
                     })
                 } else if invocation.method == user_mcp::USER_MCP_START_METHOD {
@@ -1212,6 +1223,8 @@ pub async fn run(args: Args) -> Result<()> {
     let private_home = args.state_dir.join("executor-home");
     std::fs::create_dir(&private_home)?;
     std::fs::set_permissions(&private_home, std::fs::Permissions::from_mode(0o700))?;
+    let project = project_environment::Admitted::read(&args.state_dir, &contract)?
+        .map(project_environment::Admitted::enforce);
     let mut child = ProcessCommand::new(&contract.executor.command)
         .args(["exec-server", "--listen", "stdio"])
         .current_dir(&physical_cwd)
@@ -1279,6 +1292,11 @@ pub async fn run(args: Args) -> Result<()> {
     let mut initialization = initialization;
     identity::annotate(&mut initialization, &contract)?;
     let neutral_user_mcp_cwd = annotate_execution_capabilities(&mut initialization, &contract)?;
+    let trees = match &project {
+        Some(project) => project.trees(),
+        None => process_tree::Trees::for_keeper(contract.managed.is_some()),
+    };
+    let project = project.map(|project| project.activate(&args.state_dir, &cwd, &contract));
     let (writer, mut requests) = mpsc::channel(64);
     tracing::info!(
         event_name = Signal::CowboyExecutionReady.as_str(),
@@ -1308,12 +1326,11 @@ pub async fn run(args: Args) -> Result<()> {
         stopped: finished_rx,
         close: tokio::sync::Notify::new(),
         attended: Mutex::new(std::time::Instant::now()),
-        trees: Arc::new(Mutex::new(process_tree::Trees::for_keeper(
-            contract.managed.is_some(),
-        ))),
+        trees: Arc::new(Mutex::new(trees)),
         stop_kills: Mutex::new(std::collections::HashMap::new()),
         trees_settled: std::sync::atomic::AtomicBool::new(false),
         tree_helper: std::env::current_exe().ok(),
+        project,
     });
     let reaper_host = Arc::clone(&host);
     let reaper = tokio::spawn(async move {
@@ -1503,6 +1520,7 @@ mod tests {
             stop_kills: Mutex::new(std::collections::HashMap::new()),
             trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
+            project: None,
         };
         (host, frames)
     }
@@ -1732,6 +1750,7 @@ mod tests {
             stop_kills: Mutex::new(std::collections::HashMap::new()),
             trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
+            project: None,
         };
         (host, frames)
     }

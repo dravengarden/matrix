@@ -16,6 +16,22 @@ const ACK_REQUESTS = new Set(["cowboy/extensionCallAck"]);
 /** Cleanup requests get one reserved slot above the 15 ordinary slots (R14-M4). */
 const CLEANUP_REQUESTS = new Set(["process/terminate"]);
 
+/**
+ * The target project's environment. `activation` is a script that only a
+ * command the agent asked for may source; `limited` means the keeper can say
+ * whether the kernel killed part of a command for lack of memory.
+ */
+function projectEnvironment(value) {
+  if (value?.schema !== 1) return null;
+  const { activation, resources } = value;
+  return {
+    ...(typeof activation === "string" && isAbsolute(activation) && !activation.includes("\0")
+      ? { activation }
+      : {}),
+    limited: resources?.enforced === true,
+  };
+}
+
 export class Connection {
   pending = new Map();
   // Requests given up by their own `timeoutMs`: the executor may still
@@ -156,6 +172,7 @@ export class Connection {
         throw new Error("Execution CLI identity changed");
       }
       connection.agentCli = agentCli;
+      connection.projectEnvironment = projectEnvironment(initialized.matrixEnvironment);
       connection.managed = managed;
       connection.info = info;
       connection.sessionId = initialized.sessionId;

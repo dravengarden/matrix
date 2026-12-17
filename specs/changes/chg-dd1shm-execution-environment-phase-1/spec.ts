@@ -15,4 +15,11 @@ export default defineSpecChange({
     at: "2026-12-17T03:05:44.920Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "implementation: activation by sourcing, same-user limit is not a boundary",
+      at: "2026-12-17T03:25:04.614Z",
+      priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
+    },
+  ],
 });

@@ -163,6 +163,8 @@ pub(super) struct Trees {
     /// Native start request id to its tree id.
     starts: HashMap<u64, u64>,
     next: u64,
+    /// Out-of-memory kills of removed trees, by process; only nonzero ones.
+    out_of_memory: HashMap<String, u64>,
 }
 
 impl Trees {
@@ -185,6 +187,31 @@ impl Trees {
         }
     }
 
+    /// Trees beneath `workload`, a cgroup this keeper created and limited.
+    #[cfg(target_os = "linux")]
+    pub(super) fn within(workload: &Path) -> Self {
+        Self {
+            scope: linux::Scope::at(workload.to_owned()),
+            ..Self::disabled()
+        }
+    }
+
+    /// Processes the kernel killed for lack of memory in the trees of
+    /// `process`. Nonzero only where the trees have a memory controller.
+    pub(super) fn out_of_memory(&self, process: &str) -> u64 {
+        #[cfg(target_os = "linux")]
+        let live: u64 = self.scope.as_ref().map_or(0, |scope| {
+            self.entries
+                .iter()
+                .filter(|entry| entry.process == process)
+                .map(|entry| scope.oom_kills(&entry.name, entry.inode))
+                .sum()
+        });
+        #[cfg(not(target_os = "linux"))]
+        let live = 0;
+        live + self.out_of_memory.get(process).copied().unwrap_or(0)
+    }
+
     /// No trees: every start runs unwrapped.
     pub(super) fn disabled() -> Self {
         Self {
@@ -193,6 +220,7 @@ impl Trees {
             entries: Vec::new(),
             starts: HashMap::new(),
             next: 1,
+            out_of_memory: HashMap::new(),
         }
     }
 
@@ -375,6 +403,8 @@ impl Trees {
         #[cfg(target_os = "linux")]
         let scope = self.scope.as_ref();
         let mut remaining = 0;
+        #[cfg(target_os = "linux")]
+        let out_of_memory = &mut self.out_of_memory;
         self.entries.retain_mut(|entry| {
             if !entry.retiring() || trees.is_some_and(|trees| !trees.contains(&entry.id)) {
                 return true;
@@ -384,7 +414,12 @@ impl Trees {
                 if entry.kill {
                     entry.kill_failed = !scope.kill(&entry.name, entry.inode);
                 }
-                scope.remove(&entry.name, entry.inode)
+                let kills = scope.oom_kills(&entry.name, entry.inode);
+                let removed = scope.remove(&entry.name, entry.inode);
+                if removed && kills > 0 && out_of_memory.len() < MAX_TREES {
+                    *out_of_memory.entry(entry.process.clone()).or_default() += kills;
+                }
+                removed
             });
             #[cfg(not(target_os = "linux"))]
             let gone = true;
@@ -527,16 +562,11 @@ mod linux {
 
     impl Scope {
         pub(super) fn own() -> Option<Self> {
-            let content = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-            let relative = content
-                .lines()
-                .find_map(|line| line.strip_prefix("0::"))?
-                .trim_matches('/');
-            if relative.is_empty() {
-                // The root cgroup is the whole host, never a keeper's scope.
-                return None;
-            }
-            let path = Path::new("/sys/fs/cgroup").join(relative);
+            Self::at(super::super::limits::own_cgroup()?)
+        }
+
+        /// The delegated cgroup `path`, once it proved usable.
+        pub(super) fn at(path: PathBuf) -> Option<Self> {
             let directory: File = open(&path, DIRECTORY, Mode::empty()).ok()?.into();
             if fstatfs(&directory).ok()?.f_type != libc::CGROUP2_SUPER_MAGIC {
                 return None;
@@ -590,6 +620,15 @@ mod linux {
                 member(&directory, file, OFlags::WRONLY).and_then(|mut file| file.write_all(value))
             };
             write("cgroup.freeze", b"1").is_ok() && write("cgroup.kill", b"1").is_ok()
+        }
+
+        /// Processes of tree `name` the kernel killed for lack of memory.
+        pub(super) fn oom_kills(&self, name: &str, inode: u64) -> u64 {
+            let mut events = String::new();
+            self.open(name, Some(inode))
+                .and_then(|directory| member(&directory, "memory.events", OFlags::RDONLY))
+                .and_then(|file| file.take(4096).read_to_string(&mut events))
+                .map_or(0, |_| super::super::limits::oom_kills(&events))
         }
 
         /// Remove tree `name` once empty, nested empty cgroups first; true

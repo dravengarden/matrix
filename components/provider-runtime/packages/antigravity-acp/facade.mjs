@@ -3765,7 +3765,13 @@ ${WRAP_UP_NOTE}`,
           : `${b} cd -- ${posixLiteral(startDir)} 2>/dev/null || { ${b} cd -- ${posixLiteral(this.root)} || exit 1${fallbackNotify}; }; __cowboy_d="$(${b} pwd -P; ${b} printf x)"; ${b} test "$__cowboy_d" = ${posixLiteral(`${startDir}\nx`)} || ${b} test "$__cowboy_d" = ${posixLiteral(`${this.root}\nx`)} || exit 1`;
       const trapBody = `__cowboy_s=$?; __cowboy_p=$(${b} pwd -P 2>/dev/null || true); if [ "$__cowboy_s" -eq 0 ] && [ -n "$__cowboy_p" ] && [ "$__cowboy_p" != ${posixLiteral(startDir)} ]; then ${b} printf '\\036__COWBOY_CWD_${cwdMarker}__%s\\036' "$__cowboy_p" >&2; fi`;
       const trap = trackExitCwd && cwdMarker ? `; ${b} trap ${posixLiteral(trapBody)} EXIT` : "";
-      return [this.shell, "-l", "-c", `${guard}${trap}\n${command}`];
+      // The project's own tools, for a command the agent asked for; sourced
+      // after the login files, which set PATH.
+      const file = this.connection.projectEnvironment?.activation;
+      const activation = file
+        ? `if [ -r ${posixLiteral(file)} ]; then . ${posixLiteral(file)}; fi\n`
+        : "";
+      return [this.shell, "-l", "-c", `${guard}${trap}\n${activation}${command}`];
     }
     return [this.shell, "-c", command];
   }

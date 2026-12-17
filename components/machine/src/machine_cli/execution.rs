@@ -25,6 +25,7 @@ use crate::machine_protocol::execution::{Action, ExecutorInventory, Refusal, Req
 
 mod abandonment;
 mod automations;
+pub mod environment;
 mod liveness;
 mod preparation;
 mod recovery;
@@ -58,6 +59,8 @@ pub struct Manager {
     worktrees: crate::session_workspace::WorktreeRoots,
     /// Operator-declared names added to the base target environment.
     extra_environment: Vec<String>,
+    /// Workspaces whose new sessions get a project environment.
+    project_environments: environment::Activation,
     logs: PathBuf,
     configuration: Option<Configuration>,
     systemd: bool,
@@ -217,6 +220,7 @@ impl Manager {
             root,
             worktrees: crate::session_workspace::WorktreeRoots::single(state_dir.join("worktrees")),
             extra_environment: Vec::new(),
+            project_environments: environment::Activation::default(),
             logs: crate::logs::directory(state_dir),
             configuration,
             systemd,
@@ -481,9 +485,11 @@ impl Manager {
         mut self,
         worktrees: crate::session_workspace::WorktreeRoots,
         extra_environment: Vec<String>,
+        project_environments: environment::Activation,
     ) -> Self {
         self.worktrees = worktrees;
         self.extra_environment = extra_environment;
+        self.project_environments = project_environments;
         self
     }
 
@@ -1053,6 +1059,11 @@ impl Manager {
             .map_err(|_| Refusal::PreparationFailed)?;
         serde_json::to_writer(&file, &contract).map_err(|_| Refusal::PreparationFailed)?;
         file.sync_all().map_err(|_| Refusal::PreparationFailed)?;
+        // A managed child's environment is read-only and stays as it is.
+        if contract.managed.is_none() && self.project_environments.covers(&binding.workspace.id) {
+            environment::store(directory, Path::new(&binding.workspace.cwd))
+                .map_err(|_| Refusal::PreparationFailed)?;
+        }
         std::fs::File::open(directory)
             .and_then(|file| file.sync_all())
             .map_err(|_| Refusal::PreparationFailed)?;
