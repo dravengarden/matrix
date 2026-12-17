@@ -207,6 +207,7 @@ export GIT_DIR=/other HOME=/project TERM=dumb TZ=UTC TMP=/x NIX_BUILD_TOP=/x
 export ANTHROPIC_BASE_URL=x API_TOKEN=x NIX_SECRET_KEY=x NIX_access_token=x LD_LIBRARY_PATH=/x
 export CACHE="$TMPDIR/cache" IN_NIX_SHELL=impure
 export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
+export NIX_CC_WRAPPER_TARGET_API_TOKEN=x NIX_CC_WRAPPER_TARGET_HOST_api_token=x
 "#,
     );
     let toolchain = fixture.start();
@@ -226,6 +227,8 @@ export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
             "CACHE",
             "GIT_DIR",
             "LD_LIBRARY_PATH",
+            "NIX_CC_WRAPPER_TARGET_API_TOKEN",
+            "NIX_CC_WRAPPER_TARGET_HOST_api_token",
             "NIX_SECRET_KEY",
             "NIX_access_token"
         ])
@@ -249,6 +252,41 @@ async fn hostile_flake_files_do_not_block_the_keeper() {
     std::os::unix::fs::symlink("/dev/zero", fixture.path("worktree/flake.nix")).unwrap();
     let toolchain = fixture.start();
     assert_ne!(toolchain.describe()["state"], "failed");
+}
+
+#[tokio::test]
+async fn a_change_beyond_the_read_bound_is_stale() {
+    use std::io::Write as _;
+    let fixture = Fixture::new(PRINT, SHELL);
+    let lock = std::fs::File::create(fixture.path("worktree/flake.lock")).unwrap();
+    lock.set_len(MAX_SOURCE_BYTES + 1).unwrap();
+    let before = source_digest(&fixture.path("worktree"));
+    (&lock).write_all(b"").unwrap();
+    assert_eq!(before, source_digest(&fixture.path("worktree")));
+    lock.set_len(MAX_SOURCE_BYTES + 2).unwrap();
+    assert_ne!(before, source_digest(&fixture.path("worktree")));
+}
+
+#[tokio::test]
+async fn a_running_hook_is_pending() {
+    let fixture = Fixture::new(
+        PRINT,
+        "while [ ! -e \"$FIXTURE/ready\" ]; do sleep 0.05; done",
+    );
+    let toolchain = fixture.start();
+    while toolchain.describe()["state"] != "ready" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let command = fixture.agent(&toolchain, &[], "echo done");
+    let observed = async {
+        while toolchain.describe()["state"] != "pending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        fixture.write("ready", "");
+    };
+    let (output, ()) = tokio::join!(command, observed);
+    assert_eq!(output, "done\n");
+    assert_eq!(toolchain.describe()["state"], "active");
 }
 
 #[tokio::test]

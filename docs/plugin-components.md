@@ -84,7 +84,7 @@ moving references are invalid.
 ## Independent Plugin releases
 
 Component release 3.259.0 records provider-runtime 1.3.116 with
-`cowboy-antigravity-acp` 1.0.82. The shared execution connection reads the
+its owned Antigravity ACP package 1.0.82. The shared execution connection reads the
 project environment the keeper announces, and the Claude Code (3.20.176) and
 Antigravity (0.2.130) tool layers source its activation script inside agent
 commands; see [execution environments](execution-environments.md). A keeper

@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -185,6 +186,7 @@ impl Toolchain {
         *self.state.lock() = State::Ready;
         let mut wanted = [0_u8; 1];
         first_command.read_exact(&mut wanted).await?;
+        *self.state.lock() = State::Pending;
         let variables = self.run_hook(launch).await?;
         let baseline = &launch.environment;
         let mut dropped = Vec::new();
@@ -394,7 +396,19 @@ fn source_digest(worktree: &Path) -> [u8; 32] {
     for name in ["flake.nix", "flake.lock"] {
         let path = worktree.join(name);
         let mut content = Vec::new();
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        if let Ok(metadata) = std::fs::metadata(&path)
+            && metadata.is_file()
+        {
+            if metadata.len() > MAX_SOURCE_BYTES {
+                // Its tail is not read: any write counts as a change.
+                for part in [
+                    metadata.mtime(),
+                    metadata.mtime_nsec(),
+                    metadata.size().cast_signed(),
+                ] {
+                    digest.update(part.to_le_bytes());
+                }
+            }
             let _ = std::fs::File::open(&path)
                 .and_then(|file| file.take(MAX_SOURCE_BYTES).read_to_end(&mut content));
         }
@@ -432,16 +446,20 @@ fn quote(value: &str) -> String {
 /// Compiler wrappers read per-platform names such as
 /// `NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu`.
 fn wrapper_name(name: &str) -> bool {
+    let platform = ["CC", "BINTOOLS", "PKG_CONFIG"].iter().find_map(|tool| {
+        let rest = name.strip_prefix("NIX_")?.strip_prefix(tool)?;
+        let rest = rest.strip_prefix("_WRAPPER_TARGET_")?;
+        ["BUILD_", "HOST_", "TARGET_"]
+            .iter()
+            .find_map(|role| rest.strip_prefix(role))
+    });
     name.len() <= 128
-        && name.strip_prefix("NIX_").is_some_and(|rest| {
-            ["CC", "BINTOOLS", "PKG_CONFIG"].iter().any(|tool| {
-                rest.strip_prefix(tool)
-                    .is_some_and(|rest| rest.starts_with("_WRAPPER_TARGET_"))
-            })
+        && !crate::execution_target_environment::secret_shaped(&name.to_ascii_uppercase())
+        && platform.is_some_and(|platform| {
+            platform
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         })
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 /// Shell code exporting what the project shell adds to `baseline`. A variable

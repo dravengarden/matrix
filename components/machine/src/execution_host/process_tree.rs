@@ -131,7 +131,9 @@ struct Entry {
     name: String,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     inode: u64,
-    process: String,
+    /// The native process; `None` is the keeper's own project shell, which no
+    /// caller-chosen process ID can name and a gone worker does not end.
+    process: Option<String>,
     /// The executor accepted the start (`Some(true)`) or refused it.
     started: Option<bool>,
     /// The executor reported this start's process closed.
@@ -171,10 +173,6 @@ pub(super) struct Trees {
     ended: bool,
 }
 
-/// The keeper's own evaluation of a project shell: no native request has
-/// this ID, and a gone worker does not end it.
-const PROJECT_SHELL: (&str, u64) = ("matrix-project-shell", u64::MAX);
-
 impl Trees {
     /// A keeper's trees; a read-only managed environment runs unwrapped.
     pub(super) fn for_keeper(read_only: bool) -> Self {
@@ -212,7 +210,7 @@ impl Trees {
         let live: u64 = self.scope.as_ref().map_or(0, |scope| {
             self.entries
                 .iter()
-                .filter(|entry| entry.process == process)
+                .filter(|entry| entry.process.as_deref() == Some(process))
                 .map(|entry| scope.oom_kills(&entry.name, entry.inode))
                 .sum()
         });
@@ -223,8 +221,8 @@ impl Trees {
 
     /// The tree of the project shell, which lives as long as the keeper.
     pub(super) fn admit_project_shell(&mut self) -> Option<PathBuf> {
-        let (process, id) = PROJECT_SHELL;
-        self.admit_start(process, id)
+        self.admit(None)
+            .map(|(_, procs)| procs)
             .or_else(|| self.shared_procs())
     }
 
@@ -258,6 +256,12 @@ impl Trees {
     /// Create the tree of newly admitted start `id` of `process`, returning
     /// its `cgroup.procs`; `None` runs the start unwrapped.
     pub(super) fn admit_start(&mut self, process: &str, id: u64) -> Option<PathBuf> {
+        let (tree, procs) = self.admit(Some(process))?;
+        self.starts.insert(id, tree);
+        Some(procs)
+    }
+
+    fn admit(&mut self, process: Option<&str>) -> Option<(u64, PathBuf)> {
         if self.entries.len() >= MAX_TREES {
             tracing::warn!(
                 event_name = signal_codes::SignalCode::CowboyExecutionTreeCapacity.as_str(),
@@ -273,12 +277,11 @@ impl Trees {
                     let procs = scope.path.join(&name).join("cgroup.procs");
                     let tree = self.next;
                     self.next += 1;
-                    self.starts.insert(id, tree);
                     self.entries.push(Entry {
                         id: tree,
                         name,
                         inode,
-                        process: process.to_owned(),
+                        process: process.map(str::to_owned),
                         started: None,
                         closed: false,
                         closed_early: false,
@@ -286,7 +289,7 @@ impl Trees {
                         kill: false,
                         kill_failed: false,
                     });
-                    Some(procs)
+                    Some((tree, procs))
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -300,7 +303,7 @@ impl Trees {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (process, id);
+            let _ = process;
             None
         }
     }
@@ -320,7 +323,7 @@ impl Trees {
     pub(super) fn of(&self, process: &str) -> Vec<u64> {
         self.entries
             .iter()
-            .filter(|entry| entry.process == process)
+            .filter(|entry| entry.process.as_deref() == Some(process))
             .map(|entry| entry.id)
             .collect()
     }
@@ -329,7 +332,7 @@ impl Trees {
     pub(super) fn unkilled(&self) -> Vec<u64> {
         self.entries
             .iter()
-            .filter(|entry| !entry.kill && entry.process != PROJECT_SHELL.0)
+            .filter(|entry| !entry.kill && entry.process.is_some())
             .map(|entry| entry.id)
             .collect()
     }
@@ -339,15 +342,18 @@ impl Trees {
     /// the exit is remembered and its tree is killed once accepted.
     pub(super) fn ended(&mut self, process: &str) -> Option<u64> {
         if let Some(entry) = self.entries.iter().find(|entry| {
-            entry.process == process && entry.started == Some(true) && !entry.closed && !entry.kill
+            entry.process.as_deref() == Some(process)
+                && entry.started == Some(true)
+                && !entry.closed
+                && !entry.kill
         }) {
             return Some(entry.id);
         }
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.process == process && entry.started.is_none() && !entry.ended_early)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| {
+            entry.process.as_deref() == Some(process)
+                && entry.started.is_none()
+                && !entry.ended_early
+        }) {
             entry.ended_early = true;
         }
         None
@@ -381,14 +387,16 @@ impl Trees {
     /// longer hold the output keep running, and the tree is removed once
     /// empty.
     pub(super) fn closed(&mut self, process: &str) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.process == process && entry.started == Some(true) && !entry.closed)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| {
+            entry.process.as_deref() == Some(process)
+                && entry.started == Some(true)
+                && !entry.closed
+        }) {
             entry.closed = true;
         } else if let Some(entry) = self.entries.iter_mut().find(|entry| {
-            entry.process == process && entry.started.is_none() && !entry.closed_early
+            entry.process.as_deref() == Some(process)
+                && entry.started.is_none()
+                && !entry.closed_early
         }) {
             entry.closed_early = true;
         }
@@ -448,8 +456,12 @@ impl Trees {
                 }
                 let kills = scope.oom_kills(&entry.name, entry.inode);
                 let removed = scope.remove(&entry.name, entry.inode);
-                if removed && kills > 0 && out_of_memory.len() < MAX_TREES {
-                    *out_of_memory.entry(entry.process.clone()).or_default() += kills;
+                if removed
+                    && kills > 0
+                    && out_of_memory.len() < MAX_TREES
+                    && let Some(process) = &entry.process
+                {
+                    *out_of_memory.entry(process.clone()).or_default() += kills;
                 }
                 removed
             });
@@ -867,6 +879,23 @@ mod tests {
             "an outsized start runs unwrapped"
         );
         assert_eq!(process_id(&json!({"processId": ""})), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_process_id_names_the_project_shell() {
+        let mut trees = Trees::own();
+        if trees.admit_project_shell().is_none() {
+            eprintln!("no delegated cgroup v2 scope; trees are disabled here");
+            return;
+        }
+        assert!(trees.of("matrix-project-shell").is_empty());
+        assert!(trees.unkilled().is_empty());
+        trees.admit_start("matrix-project-shell", u64::MAX).unwrap();
+        assert_eq!(trees.of("matrix-project-shell").len(), 1);
+        assert_eq!(trees.unkilled(), trees.of("matrix-project-shell"));
+        trees.kill_all();
+        assert_eq!(trees.reap(None), 0);
     }
 
     /// The incident shape: the started shell is gone, and what it left runs

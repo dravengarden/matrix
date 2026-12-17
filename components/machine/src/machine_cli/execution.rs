@@ -1328,10 +1328,10 @@ impl Manager {
                 return Err(Refusal::Unavailable);
             }
         }
+        // Stopped native bytes need no GC root. The marker ends every retry: it is last.
+        environment::release(&directory);
         write_close_marker(&directory, "stopped.json", binding)?;
         self.gates.lock().remove(session_id);
-        // Worktree and tombstone remain; stopped native bytes need no GC root.
-        environment::release(&directory);
         // A stopped lifetime is never contacted again; drop its socket alias.
         remove_control_alias(binding);
         Ok(())
