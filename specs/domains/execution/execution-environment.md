@@ -1,115 +1,10 @@
-# Project execution environments: toolchain, variables, limits and Card
+---
+description: Read before changing project toolchains, variables, workload limits or the environment Card.
+---
 
-## Goal
+# Project execution environments
 
-Owner request (2026-12-17): one environment model for every execution target,
-used mainly by AI agents, simple enough to ship now and able to add sandboxes
-and VMs later. An agent should open a project and find its tools, caches and
-limits already correct, without repeating `nix develop` or prose rules.
-
-**Protecting the Claude accounts outranks every feature in this change.** When
-the two conflict, drop the feature.
-
-This is phase 1 of four. Later phases add filesystem isolation, network and
-secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
-
-## Evidence (2026-12-17)
-
-- 21 or more registered projects have `flake.nix`. `nix develop` costs 0.2 to
-  1.9 s warm, while five projects took more than 45 s cold, so activation must
-  not block a session indefinitely.
-- A project shell exports 73 to 107 variables, most of them build internals.
-  The launch contract allows 32. About half the shells also run a `shellHook`.
-- Every execution unit has the same cap: 24 GiB on Hawk and 20 GiB on Falcon.
-  Of 20 Hawk units, 5 reached it and several peaked below 0.5 GiB.
-- In 14 days, 561 sessions used an execution keeper, including every Claude
-  session, and 506 ran colocated without one.
-- `admission.profile_plan` and `admission.profile_apply` are live for P10
-  kinds, with zero rows. `EnvironmentProfile` is consumed by the admission
-  evaluator, so its type must stay as it is.
-- Claude's startup survey runs `git`, `find` and `uname` on the target through
-  PATH, and its Git output enters the first message. An environment applied to
-  every target process would therefore change Claude's prompt.
-
-## Decisions
-
-1. **One owner per fact.** The project's `flake.nix` owns its tools. Matrix owns
-   the project's profile, limits and variables. Host Nix configuration owns the
-   ceiling and the Claude placement pin. `AGENTS.md` keeps only judgement rules.
-2. **No configuration is needed in the common case.** The default is profile
-   `standard` and toolchain `auto`. The target resolves `auto` to `nix` when the
-   prepared worktree has a root `flake.nix`, otherwise to `host`.
-3. **Agent commands opt in.** Every target process keeps today's environment.
-   The target publishes one activation script, and only a Provider's tool layer
-   sources it, inside a command the agent asked for. Provider startup,
-   discovery, hooks, file helpers and user MCP servers never do.
-4. **Overrides use a new kind behind the existing writer.** Add
-   `project-environments` beside the P10 kinds. The document is complete, not a
-   patch, so leaving a field out means its default:
-
-   ```json
-   {
-     "version": 1,
-     "kind": "project-environments",
-     "id": "matrix",
-     "fields": {
-       "project": "matrix",
-       "profile": "heavy-build",
-       "toolchain": "auto",
-       "resources": { "memory_mib": 32768 },
-       "env": { "RUST_LOG": "info" }
-     }
-   }
-   ```
-
-   The schema is closed. There are no templates or includes, and no inheritance
-   beyond the named profile. `project` holds the exact project identity, because
-   a slug cannot represent every valid ID. One project has at most one document.
-5. **Two profiles.** `standard` requests 24 GiB, today's Hawk cap. `heavy-build`
-   requests 40 GiB. Both use CPU weight rather than a fixed quota, so an idle host stays
-   fully usable. A `host-admin` profile waits for the isolation phase, because
-   before that it would not differ from `standard`.
-6. **Existing wire records stay unchanged.** They reject unknown fields, and
-   Machines reread them for live sessions. Environment data travels in its own
-   message and is stored in its own file beside the launch contract.
-
-## Non-goals
-
-- Filesystem isolation, network policy, secret injection, OCI images, VMs and
-  Cloudflare. Phase 1 gives no security boundary and must not claim one.
-- Colocated sessions. Their tools inherit the worker environment, so moving
-  them onto the keeper is a separate change. Until then `AGENTS.md` files keep
-  their `nix develop` instructions.
-- Removing the build-command routing in `build_slice.rs`.
-- Any change to the P10 admission evaluator or its enforcement mode.
-
-## Rollout
-
-Ship in two steps, each useful alone.
-
-1. **Defaults only:** automatic toolchain, limits and Card. No stored
-   configuration.
-2. **Overrides:** the `project-environments` kind, with an additive migration
-   that widens the two `kind` checks on PostgreSQL and SQLite.
-
-For each step, release readers with activation disabled, run the Claude
-comparison in req-ev1a05, then enable new sessions on one project, all of Hawk
-and finally Falcon. Existing keepers keep the environment they started with.
-
-To roll back, disable activation. An older Machine ignores the separate file,
-so its sessions continue with host tools and the host limit.
-
-An older Controller refuses to start when it finds a stored kind it does not
-know. Step 2 therefore ships its reader first. The Controller refuses to write
-the new kind until the recorded rollback release can read it, and deployment
-refuses a rollback to a release that cannot.
-
-The existing unit limits become the host ceilings. Raise Hawk's to 41 GiB only
-after the workload limit in req-ev1a03 is active. Keep Falcon's at 20 GiB.
-
-## Delta
-
-### ADDED req-ev1a01: Resolve one environment per execution keeper
+### req-ev1a01: Resolve one environment per execution keeper
 
 The Controller sends the selected profile, toolchain choice and overrides in a
 message separate from target preparation. It sends this only when the Machine
@@ -129,7 +24,7 @@ with the offending field. Neither case falls back silently.
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::runtime_only_machines_refuse_an_environment
 - Verified-by: manual:Downgrade a Machine with an activated live session and confirm the session continues
 
-### ADDED req-ev1a02: Activate the project toolchain for agent commands only
+### req-ev1a02: Activate the project toolchain for agent commands only
 
 For toolchain `nix`, the target resolves the worktree's default development
 shell once per keeper, including its `shellHook`, and holds the result with a
@@ -164,7 +59,7 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 - Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::reserved_and_build_internal_names_are_dropped
 - Verified-by: manual:Run a Claude Bash command after a resolution slower than 20 s and confirm it finds project tools
 
-### ADDED req-ev1a03: Limit the workload without endangering its keeper
+### req-ev1a03: Limit the workload without endangering its keeper
 
 Apply `memory_mib`, `cpu_weight` and `tasks_max` to one descendant cgroup that
 holds every process the agent starts, including detached ones. The keeper and
@@ -198,7 +93,7 @@ The Card states that.
 - Verified-by: test:components/machine/src/execution_host/limits.rs::hostile_minimums_are_refused
 - Verified-by: test:components/machine/src/execution_host/limits.rs::only_kernel_evidence_reports_an_out_of_memory_kill
 
-### ADDED req-ev1a04: Agents read the environment and may only lower limits
+### req-ev1a04: Agents read the environment and may only lower limits
 
 Expose an `environment` facet on the `session` Card, and with step 2 on the
 `workspace` Card. It returns the effective values, the profile, the overridden keys, toolchain state, memory
@@ -224,7 +119,7 @@ The first write is refused until the recorded rollback release reads this kind.
 - Verified-by: test:src/portolan/compiler/tests.rs::omitting_an_environment_field_is_compared_as_its_default
 - Verified-by: test:components/server-agent-api/src/server/agent_api/query/tests.rs::environment_facet_is_bounded_and_reports_coverage
 
-### ADDED req-ev1a05: Environments never change what Claude or its runtime sees
+### req-ev1a05: Environments never change what Claude or its runtime sees
 
 An environment must not change the Claude runtime's executable, version,
 arguments, variables, unit properties or egress. It must not change the first
@@ -249,7 +144,7 @@ now that the Controller carries an environment.
 - Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
 - Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
 
-### ADDED req-ev1a06: Keep the execution boundary replaceable
+### req-ev1a06: Keep the execution boundary replaceable
 
 Keep the steps that depend on where an executor runs behind one internal
 interface: prepare, start and connect, observe, and destroy. Profile, toolchain,
@@ -257,9 +152,3 @@ limits and Card stay independent of it. Ship only the current host
 implementation. Do not add names, drivers or settings for unbuilt backends.
 
 - Verified-by: manual:Review that resolution and Card code name no host-specific mechanism
-
-## Verification
-
-- Verified-by: check:check-compact
-- Verified-by: manual:In three flake projects run the project's own check without typing nix develop
-- Verified-by: manual:Exceed the limit in one session and confirm other sessions and the keeper continue

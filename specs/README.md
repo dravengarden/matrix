@@ -72,6 +72,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 ## specs/domains/execution
 
 - [Scheduled automations](domains/execution/automations.md) — Read before changing scheduled run admission, dispatch, stopping or automation recovery.
+- [Project execution environments](domains/execution/execution-environment.md) — Read before changing project toolchains, variables, workload limits or the environment Card.
 - [Managed calls and delegation](domains/execution/managed-calls-and-delegation.md) — Read before changing managed call routing, completion notices, background task projection or child session orchestration.
 - [Session residency](domains/execution/session-residency.md) — Read before changing startup session index, tail admission, residency, client list projection or eviction.
 - [Turns, steering and recovery](domains/execution/turns-steering-and-recovery.md) — Read before changing ACP negotiation, native turn delivery, resume, or split effect settlement.
