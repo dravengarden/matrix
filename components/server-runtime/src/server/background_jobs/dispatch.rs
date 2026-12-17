@@ -83,10 +83,14 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
         );
         return;
     }
-    if agents::policy::current(&state, &req.session_id)
-        .await
-        .is_err()
-    {
+    let refusal = match agents::policy::admit_dispatch(&state, &req.session_id).await {
+        agents::policy::Admission::Ready => None,
+        agents::policy::Admission::Wait(reason) => {
+            Some(format!("{}{reason}", session_maintenance::WAIT_PREFIX))
+        }
+        agents::policy::Admission::Refused(reason) => Some(reason),
+    };
+    if let Some(refusal) = refusal {
         retain_failed_dispatch(
             &state.hub,
             req.session_id,
@@ -95,7 +99,7 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
             req.cmid,
             req.origin,
             req.initiator,
-            "Session policy unavailable",
+            &refusal,
             req.explicit,
         );
         return;

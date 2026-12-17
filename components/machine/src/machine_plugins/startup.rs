@@ -54,6 +54,8 @@ impl MachinePluginStore {
             code_runtimes: std::sync::Arc::new(CodeRuntimeHost::default()),
             operations: std::sync::Arc::new(operations),
             runtime_proofs: std::sync::Arc::default(),
+            runtime_checks: std::sync::Arc::default(),
+            signed_contract_only: false,
             custody_changes: tokio::sync::watch::channel(()).0,
             revoking: std::sync::Arc::default(),
             device_config: std::sync::Arc::default(),

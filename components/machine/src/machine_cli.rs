@@ -1324,14 +1324,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
             std::process::exit(75);
         }
     }
-    let runtime = UnixStream::connect(&config.runtime_socket)
-        .await
-        .with_context(|| {
-            format!(
-                "connecting Machine broker socket {}",
-                config.runtime_socket.display()
-            )
-        })?;
+    let runtime = reconnect::broker_socket(&config.runtime_socket).await?;
     let (runtime_reader, runtime_writer) = runtime.into_split();
     let mut runtime_reader = crate::runtime_wire::FrameReader::new(runtime_reader);
     let mut heartbeat =

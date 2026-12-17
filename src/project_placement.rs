@@ -200,6 +200,14 @@ impl RuntimeRestrictions {
         pinned && unmapped.is_none() && self.guard_b(vendor, machine).is_err()
     }
 
+    pub(crate) fn policy_current(&self) -> bool {
+        matches!(&self.1, HostFloor::Enforced(floor) if floor.current())
+    }
+
+    pub(crate) fn policy_replaced(&self) -> bool {
+        matches!(&self.1, HostFloor::Enforced(floor) if !floor.current())
+    }
+
     fn static_guards(
         &self,
         provider: &str,

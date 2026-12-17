@@ -292,7 +292,7 @@ impl PlacementFloor {
         })
     }
 
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         match &self.source {
             PolicySource::Host { path, target } => {
                 immutable_target(path).is_ok_and(|p| p == *target)

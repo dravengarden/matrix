@@ -57,6 +57,7 @@ mod platform_match;
 mod remove_projection;
 mod retirement;
 mod runtime_probe;
+mod runtime_proof;
 mod runtime_staging;
 use runtime_probe::probe_provider_runtime;
 mod session_extensions;
@@ -398,6 +399,8 @@ pub struct MachinePluginStore {
     /// for why an unchanged stamp proves the bytes are unchanged.
     runtime_proofs:
         std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<RuntimeStamp>>>>,
+    runtime_checks: runtime_proof::Checks,
+    signed_contract_only: bool,
     /// Wake connection-owned observations after cleanup or renewed permission.
     pub(crate) custody_changes: tokio::sync::watch::Sender<()>,
     revoking: std::sync::Arc<parking_lot::Mutex<BTreeSet<&'static str>>>,
@@ -2900,68 +2903,6 @@ impl MachinePluginStore {
             "retained Plugin runtime failed integrity verification"
         );
         Ok((package, release, content))
-    }
-
-    /// Integrity check for an already-installed runtime on the launch path.
-    ///
-    /// The first check per process decompresses and hashes everything. After
-    /// it passes, the inode/size/mtime/ctime stamp of every entry is retained;
-    /// a later check whose stamp is identical skips the full comparison.
-    fn retained_runtime_matches(
-        &self,
-        content: &Path,
-        artifacts: &PlatformRuntimeArtifacts,
-        metadata: &InstalledRuntimeMetadata,
-    ) -> Result<bool> {
-        self.retained_runtime_matches_settled(
-            content,
-            artifacts,
-            metadata,
-            SystemTime::now() - RUNTIME_STAMP_SETTLE,
-        )
-    }
-
-    fn retained_runtime_matches_settled(
-        &self,
-        content: &Path,
-        artifacts: &PlatformRuntimeArtifacts,
-        metadata: &InstalledRuntimeMetadata,
-        settled_before: SystemTime,
-    ) -> Result<bool> {
-        let key = format!(
-            "{}\n{}",
-            content.display(),
-            serde_json::to_string(artifacts)?
-        );
-        let before = runtime_stamp(&content.join("runtime"))?;
-        if self.runtime_proofs.lock().get(&key) == Some(&before) {
-            return Ok(true);
-        }
-        #[cfg(test)]
-        self.runtime_full_comparisons
-            .fetch_add(1, Ordering::Relaxed);
-        let started = Instant::now();
-        let matches = installed_runtime_matches(content, artifacts, metadata)?;
-        tracing::info!(
-            content = %content.display(),
-            matches,
-            full_comparison_ms = started.elapsed().as_millis(),
-            "retained runtime compared against signed artifacts"
-        );
-        if matches {
-            // A write during the comparison, or a write in the same coarse
-            // timestamp tick as the stamp, must never be remembered as proven.
-            let after = runtime_stamp(&content.join("runtime"))?;
-            let settled = after.iter().all(|entry| entry.changed < settled_before);
-            if after == before && settled {
-                self.runtime_proofs.lock().insert(key, after);
-            } else {
-                self.runtime_proofs.lock().remove(&key);
-            }
-        } else {
-            self.runtime_proofs.lock().remove(&key);
-        }
-        Ok(matches)
     }
 
     // Credential observation trusts the signed contract, not executable bytes.
@@ -9723,6 +9664,81 @@ exit 0\n";
         }
     }
 
+    /// A restarted Machine says hello without hashing any runtime; the proofs
+    /// follow, and a launch still refuses bytes that differ from the release.
+    async fn hello_reports_signed_contracts_before_runtime_proofs(
+        root: &Path,
+        installed: &[PluginInventory],
+    ) {
+        // A copy: the journal under `root` still has its owner.
+        let copy = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("cp")
+            .args(["-a", "--"])
+            .arg(root.join("plugins"))
+            .arg(copy.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let store = MachinePluginStore::new(copy.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let ids = |plugins: &[PluginInventory]| {
+            plugins
+                .iter()
+                .map(|p| {
+                    (
+                        p.plugin_id.clone(),
+                        p.generation_digest.clone(),
+                        p.state.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let comparisons = || store.runtime_full_comparisons.load(Ordering::Relaxed);
+        let hello = store.inventory_for_hello().await.unwrap();
+        assert_eq!(ids(&hello), ids(installed));
+        assert_eq!(comparisons(), 0, "the hello must not hash any runtime");
+
+        // The comparison must not hold up launches behind the lifecycle guard.
+        let held = store.lock_lifecycle_owned().await;
+        let background = store.clone();
+        let publish = tokio::spawn(async move {
+            let mut published = Vec::new();
+            background
+                .publish_proven_inventory_with(|plugins| published = plugins)
+                .await
+                .unwrap();
+            published
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while comparisons() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("runtimes are compared without the lifecycle guard");
+        drop(held);
+        assert_eq!(ids(&publish.await.unwrap()), ids(installed));
+
+        let grok = installed.iter().find(|p| p.plugin_id == "grok").unwrap();
+        store
+            .package_for_generation("grok", &grok.generation_digest)
+            .unwrap();
+        let generation = store
+            .plugin_root("grok")
+            .join("generations")
+            .join(digest_generation_name(&grok.generation_digest).unwrap());
+        let content = generation.join("content");
+        let runtime = read_installed_runtime(&content).unwrap();
+        let executable = content.join(&runtime.commands.values().next().unwrap().executable);
+        atomic_write(&executable, b"#!/bin/sh\nexit 1\n", 0o700).unwrap();
+        assert_eq!(store.inventory_for_hello().await.unwrap().len(), 2);
+        assert!(
+            store
+                .package_for_generation("grok", &grok.generation_digest)
+                .is_err(),
+            "a hello never lends its trust to a launch"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn non_agent_inventory_skips_agent_provider_runtime_verification() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -9804,6 +9820,8 @@ exit 0\n";
             before + 2,
             "full inventory_async must still verify installed Agent Providers"
         );
+
+        hello_reports_signed_contracts_before_runtime_proofs(root.path(), &all).await;
 
         // H7: deleting a non-Agent Plugin's plugin-inventory.json must fail
         // closed rather than silently hiding the broken slot.

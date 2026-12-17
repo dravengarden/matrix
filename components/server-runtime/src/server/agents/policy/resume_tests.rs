@@ -132,6 +132,14 @@ async fn resume_child_disconnected_floor_waits_unless_parent_or_child_revoked() 
     assert_eq!(resume_child(state, &record).await, Ok(()));
     state.machine_control.disconnect("hawk");
     assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
+    assert_eq!(
+        admit_dispatch(state, "resume-parent").await,
+        Admission::Wait(session_maintenance::MACHINE_CONNECTION_WAIT)
+    );
+    assert_eq!(
+        admit_dispatch(state, "resume-child").await,
+        Admission::Ready
+    );
     // Disconnect after taking a supported child snapshot. Losing the
     // connection must never turn that observation into a capability denial.
     let control = &state.machine_control;
@@ -201,6 +209,17 @@ exactly_one_machine = false
     // Failed evidence ends the grace period, even when the child is offline.
     first.finish_initial_witness();
     assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+    // A queued prompt still waits: the enrolled Machine proves its egress
+    // again after a route change. Nothing is sent before that.
+    assert_eq!(
+        admit_dispatch(state, "resume-parent").await,
+        Admission::Wait(session_maintenance::EVIDENCE_WAIT)
+    );
+    assert!(
+        state
+            .supervisor
+            .runtime_evidence_pending("antigravity", "hawk")
+    );
     let (second, _rx2) = reconnect();
     first.finish_initial_witness();
     assert!(second.initial_witness_pending());
@@ -221,13 +240,48 @@ exactly_one_machine = false
         )?,
     );
     assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+    // A Machine the policy does not enroll can never prove itself.
+    assert_eq!(
+        admit_dispatch(state, "resume-parent").await,
+        Admission::Refused("Session policy refused this message (placement_denied)".into())
+    );
     install(
         state,
         RuntimeRestrictions::with_test_inventory(&bindings, &text)?,
     );
     store(state)?.revoke_machine("ovh").await?;
     assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+    assert_eq!(
+        admit_dispatch(state, "resume-child").await,
+        Admission::Refused("Session policy refused this message (machine_unavailable)".into())
+    );
     state.machine_control.disconnect("hawk");
     assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+
+    // End to end: a send while the Machine reconnects keeps its message and
+    // its retry. A refusal would have cleared the wait and raised an error.
+    let state = fixture.state.clone();
+    let (tx, mut dispatches) = tokio::sync::mpsc::channel(1);
+    state.hub.set_dispatch_tx(tx);
+    state
+        .hub
+        .set_status("resume-parent", crate::core::Status::Exited, None);
+    state.hub.requeue_prompt(
+        "resume-parent",
+        "still there?".into(),
+        vec![],
+        Some("c1".into()),
+        None,
+        None,
+    );
+    state.hub.retry_connected_head("resume-parent", None);
+    let request = dispatches.try_recv()?;
+    background_jobs::dispatch::dispatch_one(Arc::clone(&state), request).await;
+    let info = state.hub.session_info("resume-parent").unwrap();
+    assert_eq!(info.queue_count, 1);
+    assert_eq!(
+        session_maintenance::waiting(&state.hub, "resume-parent").map(|(_, reason)| reason),
+        Some(session_maintenance::MACHINE_CONNECTION_WAIT.to_owned())
+    );
     Ok(())
 }

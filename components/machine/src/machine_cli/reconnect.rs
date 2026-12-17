@@ -55,6 +55,37 @@ pub(super) async fn dial(
     connected.map_err(|error| anyhow::Error::new(error).context(Unreachable))
 }
 
+/// How long a Controller connection waits for this process's own broker.
+const BROKER_READY_BOUND: Duration = Duration::from_secs(10);
+
+/// Connect to the local broker. At startup the Controller can answer before
+/// the broker listens; dropping that connection would only take the Machine
+/// offline again for a backoff.
+pub(super) async fn broker_socket(
+    path: &std::path::Path,
+) -> anyhow::Result<tokio::net::UnixStream> {
+    use anyhow::Context as _;
+    use std::io::ErrorKind;
+    let deadline = Instant::now() + BROKER_READY_BOUND;
+    loop {
+        match tokio::net::UnixStream::connect(path).await {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::NotFound
+                ) && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            connected => {
+                return connected.with_context(|| {
+                    format!("connecting Machine broker socket {}", path.display())
+                });
+            }
+        }
+    }
+}
+
 pub(super) async fn run(config: super::ControllerConfig) -> anyhow::Result<()> {
     let mut retry = Backoff::default();
     loop {
@@ -140,6 +171,23 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_early_controller_connection_waits_for_the_local_broker() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("broker.sock");
+        let path = socket.clone();
+        let connecting = tokio::spawn(async move { broker_socket(&path).await });
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!connecting.is_finished());
+        // A stale socket file refuses until the new listener replaces it.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!connecting.is_finished());
+        std::fs::remove_file(&socket).unwrap();
+        let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        connecting.await.unwrap().unwrap();
+    }
 
     #[test]
     fn failed_dials_and_brief_authenticated_flaps_remain_bounded() {

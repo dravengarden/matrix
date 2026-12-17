@@ -5,11 +5,18 @@ use crate::store::policy_profiles::snapshot::Snapshot;
 
 pub(in crate::server) const RESUME_RETRY: &str = "retry";
 
-/// Sticky across both sessions and all ancestors. Only resume_child can
-/// create this inspection, and it cannot succeed after a deferral.
+/// Sticky across both sessions and all ancestors. Only resume_child and
+/// dispatch admission can create this inspection, and neither can succeed
+/// after a deferral.
 #[derive(Default)]
 pub(super) struct Resume {
     pub(super) deferred: bool,
+    /// A runtime or execution Machine has no connection.
+    pub(super) disconnected: bool,
+    /// A connected, enrolled runtime may renew lapsed evidence at any time. A
+    /// queued prompt waits for that; a managed resume treats it as final once
+    /// the first witness answered.
+    pub(super) awaits_renewal: bool,
 }
 
 pub(super) async fn machine_floors(
@@ -100,6 +107,7 @@ pub(super) async fn machine_floors(
             // while checking independently available denials, then wait.
             let (snapshot, pending) = resume.as_mut().context("machine_disconnected")?;
             pending.deferred = true;
+            pending.disconnected = true;
             ensure!(
                 snapshot.input_id(capabilities) == Some(id),
                 "authority_changed"

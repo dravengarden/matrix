@@ -5,6 +5,7 @@ tokio::task_local! {
  pub(in crate::server) static FRESH_WEB: std::sync::Arc<std::sync::atomic::AtomicBool>;
 }
 mod advance;
+mod dispatch;
 mod eligibility;
 pub use advance::install;
 pub(in crate::server) use eligibility::allows_call;
@@ -18,6 +19,7 @@ mod parity;
 #[cfg(test)]
 mod resume_tests;
 use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
+pub(in crate::server) use dispatch::{Admission, admit_dispatch};
 pub(in crate::server) use live::{RESUME_RETRY, check, resume_child};
 
 fn floor(kind: Input, id: &str, revision: u64, policy: EffectivePolicy) -> Floor {
@@ -190,6 +192,7 @@ async fn checked_inputs(
                 .machine_control
                 .connection_protocol(runtime)
                 .is_none_or(|(token, _)| token.initial_witness_pending())
+                || pending.awaits_renewal
                 || state.supervisor.runtime_allowed(&provider, runtime),
             "placement_denied"
         );

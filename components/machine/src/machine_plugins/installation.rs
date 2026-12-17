@@ -1108,12 +1108,16 @@ impl MachinePluginStore {
     /// install holds the guard, returns the last coherent snapshot (or reads an
     /// unblocked snapshot if none was cached yet), and the caller publishes a
     /// fresh serialized inventory right after connection.
+    ///
+    /// Reads signed contracts only. [`Self::publish_proven_inventory_with`]
+    /// compares the runtimes once the Machine is connected.
     pub async fn inventory_for_hello(&self) -> Result<Vec<PluginInventory>> {
+        let view = self.hello_view();
         if let Ok(lifecycle) = std::sync::Arc::clone(&self.lifecycle).try_lock_owned() {
             let store = self.clone();
             return tokio::task::spawn_blocking(move || {
                 let _lifecycle = lifecycle;
-                let plugins = store.inventory()?;
+                let plugins = view.inventory()?;
                 *store.last_inventory.lock() = Some(plugins.clone());
                 Ok(plugins)
             })
@@ -1123,10 +1127,23 @@ impl MachinePluginStore {
         if let Some(cached) = self.last_inventory.lock().clone() {
             return Ok(cached);
         }
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || store.inventory())
+        tokio::task::spawn_blocking(move || view.inventory())
             .await
             .context("Plugin hello fallback inventory task failed")?
+    }
+
+    /// Compare the runtimes the hello reported from their signed contracts,
+    /// then publish the proven inventory. The comparison runs before the
+    /// lifecycle guard is taken; the guarded scan then finds the proofs.
+    pub async fn publish_proven_inventory_with<F>(&self, publish: F) -> Result<()>
+    where
+        F: FnOnce(Vec<PluginInventory>),
+    {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.prove_active_runtimes())
+            .await
+            .context("Plugin runtime proof task failed")??;
+        self.publish_inventory_with(publish).await
     }
 
     /// Collect full Plugin inventory on the blocking pool under the owned

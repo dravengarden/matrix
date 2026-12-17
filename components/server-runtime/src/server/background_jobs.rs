@@ -5,7 +5,7 @@ mod auth_retention;
 pub use auth_retention::retire_auth_generations;
 mod clear_settlement;
 pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
-mod dispatch;
+pub(in crate::server) mod dispatch;
 mod in_flight_writes;
 mod provider_reload_writes;
 mod store_writer;

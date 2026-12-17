@@ -340,13 +340,19 @@ pub(super) fn spawn_post_welcome_inventory_publish(
     let providers = Arc::clone(providers);
     let events = events.clone();
     tokio::spawn(async move {
-        let _ = providers
-            .publish_inventory_with(|plugins| {
+        if let Err(error) = providers
+            .publish_proven_inventory_with(|plugins| {
                 let _ = events.send(MachineEvent::PluginInventory {
                     plugins,
                     observed_at_ms: unix_ms(),
                 });
             })
-            .await;
+            .await
+        {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "proven Plugin inventory unavailable; the hello inventory stands"
+            );
+        }
     });
 }

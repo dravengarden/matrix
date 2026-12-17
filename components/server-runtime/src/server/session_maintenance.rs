@@ -13,6 +13,8 @@ mod reclaim_retry_tests;
 
 pub use cowboy_server_auth::server::WAIT_PREFIX;
 pub const MACHINE_CONNECTION_WAIT: &str = "waiting for Machine connection";
+/// The runtime Machine is connected but must prove its egress again first.
+pub const EVIDENCE_WAIT: &str = "waiting for the Machine network check";
 /// The wait of an admitted prompt whose execution Machine is offline or booting.
 pub const TARGET_WAIT_REASON: &str = crate::core::TARGET_WAIT_REASON;
 const WAKE_HEADROOM: u64 = 1 << 30;
@@ -226,15 +228,19 @@ fn awaits_target(hub: &Hub, session: &str) -> bool {
         .is_some_and(|wait| crate::core::wait_awaits_target(&wait))
 }
 
+fn runtime_connected(state: &AppState, machine: &str) -> bool {
+    machine == "local"
+        || state
+            .runtime_router
+            .runtime(machine)
+            .is_some_and(|runtime| runtime.connected())
+}
+
 fn resource_block(state: &AppState, machine: &str) -> Option<&'static str> {
     if machine == "local" {
         return None;
     }
-    if !state
-        .runtime_router
-        .runtime(machine)
-        .is_some_and(|runtime| runtime.connected())
-    {
+    if !runtime_connected(state, machine) {
         return Some(MACHINE_CONNECTION_WAIT);
     }
     let capacities = state.session_maintenance.capacities.read();
@@ -288,6 +294,9 @@ fn retry_blocked(state: &Arc<AppState>, meta: &crate::core::SessionMeta, explici
         || !execution_target_connected(state, meta)
         || account_parked(state, meta)
         || provider_fenced(state, &meta.id)
+        || state
+            .supervisor
+            .runtime_evidence_pending(&meta.provider, &meta.machine_id)
         // A held send waits for a running workspace preparation; retrying it
         // meanwhile would pop and return the row on every tick. Without one
         // running, the retry's preflight starts it.
@@ -428,7 +437,11 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             if retry_blocked(state, meta, explicit) {
                 continue;
             }
-            if !holds_worker_slot(&state.runtime_router, meta) {
+            if holds_worker_slot(&state.runtime_router, meta) {
+                if !runtime_connected(state, &meta.machine_id) {
+                    continue;
+                }
+            } else {
                 if let Some(reason) = resource_block(state, &meta.machine_id) {
                     wait(&state.hub, &meta.id, reason);
                     continue;

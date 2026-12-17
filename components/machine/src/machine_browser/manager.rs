@@ -718,7 +718,9 @@ impl BrowserManager {
     /// capability watcher publishes any change since.
     #[must_use]
     pub fn hello_capability(&self) -> Option<Capability> {
-        let capability = self.capability();
+        // The capability watcher compares the runtime right after connecting.
+        let capability =
+            self.planned_capability(self.providers.hello_view().machine_browser_runtime());
         *self.hello_capability.lock() = Some(capability.clone());
         if self.per_unit { None } else { capability }
     }
@@ -746,7 +748,14 @@ impl BrowserManager {
     /// generation. `None` when no Machine browser Plugin is installed.
     #[must_use]
     pub fn capability(&self) -> Option<Capability> {
-        let plan = match self.providers.machine_browser_runtime() {
+        self.planned_capability(self.providers.machine_browser_runtime())
+    }
+
+    fn planned_capability(
+        &self,
+        plan: anyhow::Result<Option<MachineBrowserRuntimePlan>>,
+    ) -> Option<Capability> {
+        let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
                 tracing::warn!(%error, "Machine browser runtime is not usable");

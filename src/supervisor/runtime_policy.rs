@@ -188,6 +188,24 @@ impl Supervisor {
             .can_await_evidence(provider, machine, key)
     }
 
+    /// Only live egress evidence is missing, under the policy this process
+    /// loaded: a retry before it arrives cannot be admitted.
+    pub fn runtime_evidence_pending(&self, provider: &str, machine: &str) -> bool {
+        self.runtime_restrictions.policy_current()
+            && self
+                .runtime_restrictions
+                .awaits_live_evidence(provider, machine)
+    }
+
+    /// The host replaced the placement policy this process loaded, which
+    /// refuses every vendor runtime until the Controller restarts.
+    pub fn placement_policy_replaced(&self, provider: &str, machine: &str) -> bool {
+        self.runtime_restrictions.policy_replaced()
+            && self
+                .runtime_restrictions
+                .awaits_live_evidence(provider, machine)
+    }
+
     /// Ordinary portable credentials replicate independently of placement.
     pub fn credential_delivery_allowed(&self, provider: &str, machine: &str) -> bool {
         self.evaluate_p10_operation(provider, machine, Operation::Delivery, P10_CAP_CREDENTIAL)
