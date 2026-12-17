@@ -83,6 +83,13 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.260.0 records provider-runtime 1.3.117 with
+Antigravity 0.2.131 (ACP adapter 1.0.83). A turn the model ends
+cleanly without any visible text after its last tool call continues once inside
+the same turn, then fails with a visible error instead of ending as an empty
+success. The other ten Plugins pinning provider-runtime advance one patch
+version.
+
 Component release 3.259.0 records provider-runtime 1.3.116 with
 its owned Antigravity ACP package 1.0.82. The shared execution connection reads the
 project environment the keeper announces, and the Claude Code (3.20.176) and
