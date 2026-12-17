@@ -228,12 +228,16 @@ checks `metadata_revision`, and a create expects 0.
 - A replayed Send now `cmid` returns the original reply and sends nothing.
   A command outside the receipt window, an oversized `cmid` or a full
   ledger is refused.
+- A replayed submit whose echo is in the stored transcript is confirmed and
+  never runs again, also after a restart or once the in-memory evidence is
+  trimmed. A dispatch without an echo is not confirmed.
 - An edit or removal of a row that no longer exists is `Stale`. A
   steer-reserved row is `Rejected`, so the client keeps the edit.
 - A trashed session accepts only non-waking commands.
 
 - Verified-by: `test:components/server-runtime/src/server/client_commands.rs::only_a_send_now_outside_the_receipt_window_is_refused`
 - Verified-by: `test:components/server-runtime/src/server/c_auth_tests.rs::record_dispatch_provenance_defends_against_cmid_collision_across_restarts`
+- Verified-by: `test:components/server-runtime/src/server/replayed_submit_tests.rs::a_replayed_submit_is_settled_by_its_stored_echo`
 - Verified-by: `test:components/server-runtime/src/server/trashed_session_command_tests.rs::trashed_session_accepts_only_non_waking_commands`
 - Verified-by: `test:components/server/tests/session_context.rs::session_context_cas_is_durable_and_first_send_replays_only_its_receipt`
 

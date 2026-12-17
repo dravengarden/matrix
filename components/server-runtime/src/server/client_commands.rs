@@ -902,7 +902,7 @@ pub fn build_prompt_blocks(text: &str, content: &[serde_json::Value]) -> Option<
     }
 }
 
-/// Combined admission refusal, durable retired-submit dedupe, durable recovery
+/// Combined admission refusal, durable replayed-submit dedupe, durable recovery
 /// activation, and durable notice-withdrawal pre-step for `handle_command`.
 pub async fn prehandle_command(
     state: &Arc<AppState>,
@@ -935,7 +935,7 @@ pub async fn prehandle_command(
     if let Inbound::Submit {
         session_id, cmid, ..
     } = cmd
-        && let Some(done) = check_durably_retired_submit(state, session_id, cmid.as_deref()).await
+        && let Some(done) = settle_replayed_submit(state, session_id, cmid.as_deref()).await
     {
         return Some(done);
     }
@@ -945,27 +945,39 @@ pub async fn prehandle_command(
     try_commit_owner_notice_withdrawal(state, cmd, &authored_cmid).await
 }
 
-/// On an authored submit cache miss, consult durable `prompt_dispatches` so an
-/// offline browser replaying a previously parked/retired operation ID receives
-/// an addressed delivery confirmation instead of executing the retired prompt again.
-pub async fn check_durably_retired_submit(
+/// Settle a replayed authored submit that the Hub alone cannot: an offline
+/// browser resends every unconfirmed prompt, possibly long after a Controller
+/// restart or the bounded Hub caches dropped the evidence of its delivery.
+/// Durable history then decides. A retired operation ID or one whose echo is
+/// in the stored transcript gets an addressed confirmation and never runs
+/// again. A dispatch without an echo proves no delivery and is not confirmed.
+pub async fn settle_replayed_submit(
     state: &AppState,
     session_id: &str,
     cmid: Option<&str>,
 ) -> Option<bool> {
     let op = cmid.filter(|id| crate::core::Hub::is_authored_cmid(id))?;
-    if state.hub.is_cmid_known_in_hub(session_id, op) {
+    if state.hub.is_delivery_proven_in_hub(session_id, op) {
         return None;
     }
+    let known = state.hub.is_cmid_known_in_hub(session_id, op);
     let store = state.store.as_ref()?;
-    match store.prompt_dispatch(session_id, op).await {
-        Ok(Some(row)) if row.undelivered_retired => {
+    match replayed_submit_evidence(store, session_id, op, known).await {
+        Ok(ReplayEvidence::Retired) => {
             state.hub.confirm_durably_retired_cmid(session_id, op);
             Some(true)
         }
-        Ok(_) => None,
+        Ok(ReplayEvidence::Echoed) => {
+            state.hub.confirm_proven_delivery(session_id, op);
+            Some(true)
+        }
+        Ok(ReplayEvidence::None) => None,
         Err(error) => {
-            tracing::warn!(%error, session = %session_id, "failed to check durable prompt retirement");
+            tracing::warn!(%error, session = %session_id, "failed to check durable prompt delivery");
+            if known {
+                // The Hub still deduplicates it, so it cannot run twice.
+                return None;
+            }
             let msg = "Could not verify prompt delivery state; retry shortly";
             state
                 .hub
@@ -976,6 +988,30 @@ pub async fn check_durably_retired_submit(
             Some(false)
         }
     }
+}
+
+enum ReplayEvidence {
+    Retired,
+    Echoed,
+    None,
+}
+
+async fn replayed_submit_evidence(
+    store: &crate::store::Store,
+    session_id: &str,
+    op: &str,
+    known: bool,
+) -> anyhow::Result<ReplayEvidence> {
+    let dispatch = store.prompt_dispatch(session_id, op).await?;
+    if dispatch.as_ref().is_some_and(|row| row.undelivered_retired) {
+        return Ok(ReplayEvidence::Retired);
+    }
+    // The transcript scan is only for replays: a first submit has neither a
+    // dispatch row nor a Hub entry.
+    if (known || dispatch.is_some()) && store.prompt_echoed(session_id, op).await? {
+        return Ok(ReplayEvidence::Echoed);
+    }
+    Ok(ReplayEvidence::None)
 }
 
 /// Atomically reserve the fresh client operation ID, check durable history,

@@ -496,7 +496,7 @@ pub async fn api_session_prompt(
     if delivery == SendDelivery::Interrupt && req.target.is_some() {
         return send_delivery::submit(state, session_id, caller, req).await;
     }
-    if let Some(response) = retired_submit_response(&state, &session_id, &req, delivery).await {
+    if let Some(response) = replayed_submit_response(&state, &session_id, &req, delivery).await {
         return response;
     }
     let Some(info) = state.hub.session_info(&session_id) else {
@@ -660,19 +660,16 @@ fn dispatch_prompt_under_fence(
     (StatusCode::ACCEPTED, "queued").into_response()
 }
 
-async fn retired_submit_response(
+async fn replayed_submit_response(
     state: &AppState,
     session_id: &str,
     req: &SessionPromptRequest,
     delivery: crate::send_delivery::SendDelivery,
 ) -> Option<Response> {
     use crate::send_delivery::SendDelivery;
-    if let Some(done) = super::client_commands::check_durably_retired_submit(
-        state,
-        session_id,
-        req.operation.as_deref(),
-    )
-    .await
+    if let Some(done) =
+        super::client_commands::settle_replayed_submit(state, session_id, req.operation.as_deref())
+            .await
     {
         if !done {
             return Some(

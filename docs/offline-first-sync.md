@@ -110,9 +110,9 @@ Client (`web/src`):
 
 Server (`src`):
 
-- `Submit` is deduplicated by `cmid` only while the row is still in the queue
-  or drafts. Once dispatched, a replayed `Submit` runs the turn again. `cmid`
-  is never persisted on events (`components/store/src/store.rs`, "live-only reconcile tag").
+- `Submit` is deduplicated by `cmid`: first against the Hub's bounded state,
+  then against the stored dispatches and the transcript echo, which persists
+  its `cmid`. A replay of a delivered prompt is confirmed, not run again.
 - `Sync` mutation ids are deduplicated by an in-memory `SyncArbiter.seen`
   set that resets on controller restart and is never pruned. A duplicate is
   acknowledged with `Ok(())` and no patch.

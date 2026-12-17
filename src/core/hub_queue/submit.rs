@@ -714,33 +714,42 @@ impl Hub {
     }
 
     pub(in crate::core) fn confirm_delivered(&self, session_id: &str, cmid: &str) {
-        let should_confirm = {
-            let sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get(session_id) else {
-                return;
-            };
-            // Dispatch admission deduplicates execution but does not prove
-            // delivery. Until a queue row or user echo owns the prompt, the
-            // browser must retain its durable outbox (including attachments).
-            s.committed_parked_cmids.iter().any(|c| c == cmid)
-                || s.dispatched_origins
-                    .get(cmid)
-                    .is_some_and(|rec| rec.undelivered_retired)
-                || s.queue
-                    .iter()
-                    .chain(&s.drafts)
-                    .any(|m| m.cmid.as_deref() == Some(cmid))
-                || s.dispatched_cmids
-                    .iter()
-                    .any(|seen| seen.cmid == cmid && seen.echoed)
-                || s.log.iter().any(|entry| {
-                    entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry)
-                })
-        };
-        if !should_confirm {
-            return;
+        if self.is_delivery_proven_in_hub(session_id, cmid) {
+            self.confirm_proven_delivery(session_id, cmid);
         }
+    }
+
+    /// Confirm a `cmid` whose delivery the caller has proven, from this Hub or
+    /// from the user echo in the stored transcript: the Hub's own evidence is
+    /// bounded (hot log, recent dispatches) and partly lost on a restart.
+    pub fn confirm_proven_delivery(&self, session_id: &str, cmid: &str) {
         self.publish_pending_snapshot(session_id, &[cmid.to_owned()]);
+    }
+
+    /// Whether this Hub still holds the evidence that `cmid` was delivered.
+    /// `false` is not a denial: the stored transcript may hold its echo.
+    pub fn is_delivery_proven_in_hub(&self, session_id: &str, cmid: &str) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get(session_id) else {
+            return false;
+        };
+        // Dispatch admission deduplicates execution but does not prove
+        // delivery. Until a queue row or user echo owns the prompt, the
+        // browser must retain its durable outbox (including attachments).
+        s.committed_parked_cmids.iter().any(|c| c == cmid)
+            || s.dispatched_origins
+                .get(cmid)
+                .is_some_and(|rec| rec.undelivered_retired)
+            || s.queue
+                .iter()
+                .chain(&s.drafts)
+                .any(|m| m.cmid.as_deref() == Some(cmid))
+            || s.dispatched_cmids
+                .iter()
+                .any(|seen| seen.cmid == cmid && seen.echoed)
+            || s.log
+                .iter()
+                .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
     }
 }
 
