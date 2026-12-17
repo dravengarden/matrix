@@ -83,6 +83,13 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.262.0 records provider-runtime 1.3.119 with
+its owned Antigravity ACP package 1.0.85. A project `.mcp.json` starts no server
+in Claude Code (3.20.179) or Antigravity (0.2.133) until the operator pins that
+exact file, and Claude Code and Codex (3.7.21) mount MCP bindings in sessions
+without an execution binding. The other eight Plugins pinning provider-runtime
+advance one patch version.
+
 Component release 3.261.0 records provider-runtime 1.3.118 with
 its owned Antigravity ACP package 1.0.84. The shared execution connection reads
 whether the keeper isolates the session, and Claude Code (3.20.178)
