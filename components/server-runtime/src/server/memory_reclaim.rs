@@ -518,9 +518,7 @@ fn decide(
     if let Some(pending) = device.pending.as_mut() {
         let released = state
             .hub
-            .session_list()
-            .into_iter()
-            .find(|session| session.id == pending.session)
+            .session_row(&pending.session)
             .is_none_or(|session| !holds_worker_slot(&state.runtime_router, &session));
         if !pending_settled(pending, released, observed_at_ms) {
             return Step::Wait;

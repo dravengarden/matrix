@@ -292,12 +292,7 @@ pub async fn api_session_hibernate(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
 ) -> Response {
-    let Some(session) = state
-        .hub
-        .session_list()
-        .into_iter()
-        .find(|session| session.id == session_id)
-    else {
+    let Some(session) = state.hub.session_row(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
     if !state.machine_control.machine_supports(
@@ -334,12 +329,7 @@ pub async fn api_session_cache_protection(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
 ) -> Response {
-    let Some(session) = state
-        .hub
-        .session_list()
-        .into_iter()
-        .find(|session| session.id == session_id)
-    else {
+    let Some(session) = state.hub.session_row(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
     let configuration = session.provider_behavior.as_ref().map_or_else(

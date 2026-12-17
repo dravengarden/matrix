@@ -198,12 +198,7 @@ impl Supervisor {
     /// A crashed session whose latest failure is a recoverable turn error
     /// and whose worker is still alive: the next prompt reuses that worker.
     fn live_recoverable_turn_failure(&self, session_id: &str) -> bool {
-        let Some(meta) = self
-            .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
-        else {
+        let Some(meta) = self.hub.session_row(session_id) else {
             return false;
         };
         meta.status == Status::Crashed
@@ -408,9 +403,7 @@ impl Supervisor {
         let _lifecycle = self.lifecycle.lock();
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
@@ -479,9 +472,7 @@ impl Supervisor {
     ) -> Result<(), String> {
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
@@ -984,12 +975,10 @@ impl Supervisor {
         // A split-runtime session holds a durable preparation intent until its
         // execution environment is accepted. Preparation recovery owns that
         // first launch; the intent can never decode as a runnable binding.
-        if self.hub.session_list().into_iter().any(|meta| {
-            meta.id == session_id
-                && meta
-                    .execution_binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.preparation().is_some())
+        if self.hub.session_row(session_id).is_some_and(|meta| {
+            meta.execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.preparation().is_some())
         }) {
             return Ok(false);
         }
@@ -998,9 +987,7 @@ impl Supervisor {
         }
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         // Web creation registers the durable id against the stable source root
         // before Machine asynchronously returns the isolated worktree. Opening
@@ -1072,9 +1059,7 @@ impl Supervisor {
     ) -> Result<StartSession, String> {
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         if let Some(target) = readmission {
@@ -1199,9 +1184,7 @@ impl Supervisor {
         let _lifecycle = self.lifecycle.lock();
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         let runtime = self.runtime_for_session(session_id)?;
         if !runtime.has_worker(session_id) {
@@ -1289,9 +1272,7 @@ impl Supervisor {
         refuse_trashed(&self.hub, session_id)?;
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         self.check_p10_runtime_gate(
@@ -1426,9 +1407,7 @@ impl Supervisor {
         let _lifecycle = self.lifecycle.lock();
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         let configuration = session_configuration(&meta);
         let Some(effect) = crate::managed_config::effect_for_id(&configuration, config_id) else {
@@ -2137,6 +2116,10 @@ mod tests {
                 .iter()
                 .all(|command| !matches!(command, CoreCommand::EnsureSession { .. }))
         );
+        // Callers ask this for every session: it may not clone them all.
+        let before = hub.full_snapshot_read_counts().1;
+        let _ = supervisor.has_live_worker("s");
+        assert_eq!(hub.full_snapshot_read_counts().1, before);
         assert_eq!(hub.session_list().len(), 1);
     }
 

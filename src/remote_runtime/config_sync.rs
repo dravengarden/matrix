@@ -42,12 +42,7 @@ pub(super) fn queue_persisted_config(
     let Some(preferences) = preferences.as_object() else {
         return;
     };
-    let Some(meta) = shared
-        .hub
-        .session_list()
-        .into_iter()
-        .find(|meta| meta.id == session_id)
-    else {
+    let Some(meta) = shared.hub.session_row(session_id) else {
         return;
     };
     let configuration = meta.provider_behavior.as_ref().map_or_else(

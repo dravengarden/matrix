@@ -98,9 +98,7 @@ pub fn plugin_fence_state_for_session(
 }
 
 pub fn provider_fence_key_for_session(hub: &Hub, session_id: &str) -> Option<(String, String)> {
-    hub.session_list()
-        .into_iter()
-        .find(|session| session.id == session_id)
+    hub.session_row(session_id)
         .map(|session| (session.machine_id, session.provider))
 }
 

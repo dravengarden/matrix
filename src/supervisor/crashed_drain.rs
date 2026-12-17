@@ -17,9 +17,7 @@ impl Supervisor {
         let _lifecycle = self.lifecycle.lock();
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         let runtime = self.runtime_for_session(session_id)?;
         let crate::remote_runtime::CrashedWorkerObservation::Seen(worker) =

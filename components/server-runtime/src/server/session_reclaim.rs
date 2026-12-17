@@ -147,13 +147,7 @@ pub async fn rebalance_after_wake(state: Arc<AppState>, opened: String) {
     let _pending = Pending(opened.clone());
     recent_wakes(Some(&opened));
     tokio::time::sleep(WAKE_SETTLE).await;
-    let Some(machine_id) = state
-        .hub
-        .session_list()
-        .into_iter()
-        .find(|session| session.id == opened)
-        .map(|session| session.machine_id)
-    else {
+    let Some(machine_id) = state.hub.session_machine_id(&opened) else {
         return;
     };
     let decisions = decisions(&machine_id);
@@ -444,9 +438,7 @@ pub async fn reclaim_slot(state: &Arc<AppState>, machine_id: &str) -> bool {
     while tokio::time::Instant::now() < deadline {
         let released = state
             .hub
-            .session_list()
-            .into_iter()
-            .find(|session| session.id == chosen)
+            .session_row(&chosen)
             .is_none_or(|session| !holds_worker_slot(&state.runtime_router, &session));
         if released {
             return true;

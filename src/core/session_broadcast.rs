@@ -119,6 +119,28 @@ impl Hub {
         self.session_list_filtered(|_| true)
     }
 
+    /// The row of one session, as [`Self::session_list`] has it. Use this to
+    /// look up one ID: the list clones every session's metadata.
+    #[must_use]
+    pub fn session_row(&self, session_id: &str) -> Option<SessionMeta> {
+        let now = now_ms();
+        self.with_ordered_session_read(|sessions, offers, _| {
+            sessions
+                .get(session_id)
+                .map(|session| derive_session_meta(session, offers, now))
+        })
+    }
+
+    /// The Machine of one session, without copying anything else.
+    #[must_use]
+    pub fn session_machine_id(&self, session_id: &str) -> Option<String> {
+        self.with_ordered_session_read(|sessions, _, _| {
+            sessions
+                .get(session_id)
+                .map(|session| session.meta.machine_id.clone())
+        })
+    }
+
     /// Bounded keys for Card admission. No session metadata, offers or
     /// transcript objects are cloned while computing this reservation.
     pub fn card_session_index(&self, owner: &str) -> Vec<(String, String, String, bool)> {
@@ -546,6 +568,36 @@ mod tests {
         let (list, seq) = hub.session_list_for_client_with_seq(|_| true);
         assert!(list.is_empty());
         assert_eq!(seq, 5);
+    }
+
+    #[test]
+    fn one_row_is_the_list_entry_without_a_list() {
+        let hub = Hub::new();
+        for id in ["s0", "s1", "s2"] {
+            register_owned(&hub, id, Some("u1"));
+        }
+        hub.publish_provider_update_offers(HashMap::from([(
+            "s1".to_owned(),
+            ProviderUpdateOffer {
+                version: "2.0.0".to_owned(),
+                digest: "sha256:new".to_owned(),
+                when_idle: false,
+                on_open: false,
+                automatic_after: None,
+            },
+        )]));
+        let json = |meta: &SessionMeta| serde_json::to_value(meta).unwrap();
+        let listed = hub.session_list();
+        let before = hub.full_snapshot_read_counts().1;
+        let row = hub.session_row("s1").unwrap();
+        assert!(row.provider_update_available.is_some());
+        assert_eq!(json(&row), json(&listed[1]));
+        assert_eq!(
+            hub.session_machine_id("s1").as_ref(),
+            Some(&listed[1].machine_id)
+        );
+        assert!(hub.session_row("gone").is_none() && hub.session_machine_id("gone").is_none());
+        assert_eq!(hub.full_snapshot_read_counts().1, before);
     }
 
     #[test]

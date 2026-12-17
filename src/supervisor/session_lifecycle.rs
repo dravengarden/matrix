@@ -27,9 +27,7 @@ impl Supervisor {
         refuse_trashed(&self.hub, session_id)?;
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         self.check_p10_runtime_gate(
@@ -86,11 +84,7 @@ impl Supervisor {
     pub(super) fn prepare_session_inner(&self, session_id: &str) -> Result<bool, String> {
         refuse_trashed(&self.hub, session_id)?;
         let migrated = self.resolve_and_persist_cwd(session_id)?;
-        let session = self
-            .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id);
+        let session = self.hub.session_row(session_id);
         // A session whose workspace preparation failed or was interrupted
         // still points at the stable source checkout. Recycling would launch
         // a worker there, which the Machine refuses, and leave the session
@@ -128,9 +122,7 @@ impl Supervisor {
     pub(super) fn resolve_and_persist_cwd(&self, session_id: &str) -> Result<bool, String> {
         let meta = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
+            .session_row(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
@@ -159,12 +151,7 @@ impl Supervisor {
     }
 
     pub(super) fn should_hold_native_restore_failure(&self, session_id: &str) -> bool {
-        let Some(meta) = self
-            .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
-        else {
+        let Some(meta) = self.hub.session_row(session_id) else {
             return false;
         };
         if meta.status != Status::Crashed {
@@ -197,10 +184,7 @@ impl Supervisor {
     ) -> Result<Arc<RemoteRuntime>, String> {
         let machine_id = self
             .hub
-            .session_list()
-            .into_iter()
-            .find(|meta| meta.id == session_id)
-            .map(|meta| meta.machine_id)
+            .session_machine_id(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         self.router
             .runtime(&machine_id)
