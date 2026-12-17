@@ -156,6 +156,32 @@ export function stepRecoveryBlock(failure, structuredNonce = undefined, recovery
   };
 }
 
+/** Automatic in-turn continuations after a step that ended without any reply text. */
+export const MAX_EMPTY_REPLY_CONTINUES = 1;
+
+const EMPTY_REPLY_LINES = Object.freeze([
+  "The previous inference step ended without writing any reply text.",
+  "The session and completed tool outputs are intact. Write your reply to the last user",
+  "message now; do not redo work that already completed, and before re-running any command",
+  "with side effects, verify whether it already took effect.",
+]);
+
+/** Internal continuation prompt after a turn whose last step wrote no reply. */
+export function emptyReplyBlock(recoveryId = randomUUID()) {
+  return {
+    type: "text",
+    text: [
+      STEP_RECOVERY_OPEN,
+      ...EMPTY_REPLY_LINES,
+      `matrix-recovery-id: ${recoveryId}`,
+      "</matrix_step_recovery>",
+    ].join("\n"),
+  };
+}
+
+const EMPTY_REPLY_PREFIX = `${[STEP_RECOVERY_OPEN, ...EMPTY_REPLY_LINES].join("\n")}\n`;
+const EMPTY_REPLY_SUFFIX = /^matrix-recovery-id: [a-f0-9-]{36}\n<\/matrix_step_recovery>$/;
+
 const STEP_RECOVERY_ENVELOPE =
   /^<(matrix|cowboy)_step_recovery>\nThe previous inference step was interrupted by a transient backend error \([^\n]{1,200}\)\nThe session and completed tool outputs are intact\. Continue from where you stopped:\ndo not redo work that already completed, and before re-running any command with side\neffects, verify whether it already took effect\.(?:\nWhen you finish, begin your final message with the exact line \1-nonce: [a-f0-9-]{36}\nfollowed immediately by only the JSON value matching the required JSON Schema, and nothing else\.)?\n\1-recovery-id: [a-f0-9-]{36}\n<\/\1_step_recovery>$/;
 
@@ -167,7 +193,11 @@ function recoveryDigest(text) {
 
 /** Whether `text` is an exact Cowboy-generated step-recovery prompt envelope (for `session/load` replay). */
 export function isStepRecoveryEnvelope(text) {
-  return typeof text === "string" && STEP_RECOVERY_ENVELOPE.test(text);
+  if (typeof text !== "string") return false;
+  if (text.startsWith(EMPTY_REPLY_PREFIX)) {
+    return EMPTY_REPLY_SUFFIX.test(text.slice(EMPTY_REPLY_PREFIX.length));
+  }
+  return STEP_RECOVERY_ENVELOPE.test(text);
 }
 
 /** A `user_message_chunk` echo of a block Cowboy injected into the prompt. */
@@ -3248,6 +3278,8 @@ export class AcpProxy {
           attemptStepTimings: [],
           attemptUsage: [],
           stepAutoRetries: 0,
+          unanswered: undefined,
+          emptyReplyRetries: 0,
           stepAutoRetryCancelled: false,
           gapTerminalFailure: undefined,
           gapSupersededFailure: false,
@@ -3497,6 +3529,28 @@ export class AcpProxy {
     // be, so it is a violation like a named built-in.
     if (this.allows(name, sessionId, provenance?.rawInput)) return;
     this.recordViolation(sessionId, turn, name);
+  }
+
+  /**
+   * Track whether the turn still owes its owner a reply: the model thought or
+   * called a tool, and no visible text followed its last tool call. A blank
+   * chunk (Gemini can end a step on a lone newline) is not a reply. Reads the
+   * presented update, so status lines and hidden plan calls do not count.
+   */
+  observeReplyText(params) {
+    const turn = this.turns.get(params?.sessionId);
+    const update = params?.update;
+    if (!turn || !update) return;
+    if (update.sessionUpdate === "tool_call") {
+      turn.unanswered = true;
+    } else if (update.sessionUpdate === "agent_thought_chunk") {
+      turn.unanswered ??= true;
+    } else if (
+      update.sessionUpdate === "agent_message_chunk" &&
+      (update.content?.type !== "text" || String(update.content.text ?? "").trim() !== "")
+    ) {
+      turn.unanswered = false;
+    }
   }
 
   /**
@@ -3923,6 +3977,7 @@ export class AcpProxy {
           // (text the answer took is never shown as one).
           this.recordUsageDiagnostics(message.params?.sessionId, update);
           const presented = this.presentUpdate(this.annotateUsage(stripTier(message)), answer);
+          this.observeReplyText(presented?.params);
           const shown = presented && this.holdReply(presented);
           if (shown === undefined) return;
           this.remember(shown.params);
@@ -4464,6 +4519,9 @@ export class AcpProxy {
     if (await this.autoContinueStepFailure(record, turn, replyId, settled, message)) {
       return;
     }
+    if (await this.autoContinueEmptyReply(record, turn, replyId, settled, message)) {
+      return;
+    }
     if (turn?.structured) this.sealed.add(record.sessionId);
     const backend = withChildren(turn, attempts(turn, settled));
     if (this.turns.get(record.sessionId) === turn) {
@@ -4797,6 +4855,25 @@ export class AcpProxy {
           recycleNow,
         );
       }
+      if (owesReply(record, turn)) {
+        // Never a success: the owner would see a finished turn with no answer.
+        return finishPrompt(
+          {
+            jsonrpc: "2.0",
+            id: replyId,
+            error: {
+              code: TURN_ERROR_CODE,
+              message: "antigravity_turn_error",
+              data: {
+                message:
+                  "Antigravity finished without writing a reply; send a message to continue.",
+                cowboy,
+              },
+            },
+          },
+          recycleNow,
+        );
+      }
     }
     const result = structuredClone(message.result);
     result._meta = { ...(result._meta ?? {}), cowboy };
@@ -4809,6 +4886,7 @@ export class AcpProxy {
       (turn?.cancelled || record.cancelled) &&
       (turn?.stepAutoRetryCancelled ||
         (turn?.stepAutoRetries ?? 0) > 0 ||
+        (turn?.emptyReplyRetries ?? 0) > 0 ||
         rawStepFailure !== undefined)
     ) {
       // A turn cancelled after a step failure, during retry backoff, or after
@@ -5042,17 +5120,7 @@ export class AcpProxy {
       turn.violation !== undefined ||
       turn.uncertain !== undefined;
     if (stopped()) return false;
-    let cursor;
-    const gapFrom = settledEndOffsetFor(settled);
-    if (gapFrom !== undefined) {
-      const gap = await Promise.resolve(
-        runtime.evidence.settle(gapFrom, record.sessionId, undefined),
-      ).catch(() => undefined);
-      if (!this.foldGapEvidence(turn, gap, record.sessionId)) return false;
-      cursor = settledEndOffsetFor(gap) ?? gapFrom;
-    } else {
-      cursor = await Promise.resolve(runtime.evidence.mark()).catch(() => undefined);
-    }
+    const cursor = await this.nextAttemptCursor(record, turn, settled);
     // Without a cursor the correction's evidence could not be settled.
     if (cursor === undefined || stopped()) return false;
     turn.attemptBackends.push(settled);
@@ -5071,36 +5139,14 @@ export class AcpProxy {
     restartReply(structured, undefined);
     structured.closed = false;
     structured.final = undefined;
-    const retry = `cowboy-correction-${randomUUID()}`;
-    // Transfer ownership before the next RPC can answer or shutdown runs.
-    this.settling.delete(replyId);
-    this.pending.set(retry, { ...record, cursor, replyId });
-    turn.activeAgyId = retry;
-    turn.closed = false;
-    turn.terminalNotice = undefined;
-    turn.gapTerminalFailure = undefined;
-    turn.gapSupersededFailure = false;
-    turn.gapCatalogMisses = [];
-    turn.gapObservedStepFailures = [];
-    turn.attempt = Symbol("attempt");
-    turn.attemptConcurrent = this.hasOtherActiveTurns(record.sessionId);
-    this.noteConcurrentTurn(record.sessionId);
-    turn.attemptCleanup = null;
-    runtime.facade.beginTurn(record.sessionId, {
-      wrapUp: turn.wrapUp,
-      turnNonce: turn.attemptNonce,
-      workflowTurn: turn.workflowTurn,
-    });
-    this.agent({
-      jsonrpc: "2.0",
-      id: retry,
-      method: "session/prompt",
-      params: {
-        sessionId: record.sessionId,
-        prompt: [correctionBlock(structured.schema, problem, structured.nonce)],
-      },
-    });
-    return true;
+    return this.sendAttempt(
+      record,
+      turn,
+      replyId,
+      cursor,
+      `cowboy-correction-${randomUUID()}`,
+      correctionBlock(structured.schema, problem, structured.nonce),
+    );
   }
 
   /**
@@ -5240,7 +5286,83 @@ export class AcpProxy {
     }
     const recoveryBlock = stepRecoveryBlock(failure, structuredNonce);
     this.rememberRecoveryEcho(record.sessionId, recoveryBlock.text);
-    const retry = `cowboy-step-retry-${randomUUID()}`;
+    return this.sendAttempt(
+      record,
+      turn,
+      replyId,
+      cursor,
+      `cowboy-step-retry-${randomUUID()}`,
+      recoveryBlock,
+    );
+  }
+
+  /**
+   * Continue once inside the same turn when the model ended it cleanly
+   * without writing a reply: agy retries a generation error itself, and that
+   * retry can think and then stop on a blank line (sess-jzszyhtp step 116).
+   */
+  async autoContinueEmptyReply(record, turn, replyId, settled, message) {
+    if (!owesReply(record, turn) || turn.emptyReplyRetries >= MAX_EMPTY_REPLY_CONTINUES) {
+      return false;
+    }
+    if (message.error !== undefined || message.result?.stopReason !== "end_turn") return false;
+    const stopped = () =>
+      settled.class !== "ok" ||
+      Boolean(turn.childBackends?.some((item) => item.class !== "ok")) ||
+      isIncompleteObservation(settled) ||
+      terminalStepFailureFor(settled) !== undefined ||
+      observedCatalogMissesFor(settled).length > 0 ||
+      this.staleModelCatalog === true ||
+      this.closing === true ||
+      this.killed !== undefined ||
+      record.finalized === true ||
+      record.cancelled === true ||
+      turn.cancelled === true ||
+      turn.violation !== undefined ||
+      turn.uncertain !== undefined ||
+      record.runtime.facade?.hasOpenCommands?.(record.sessionId) === true;
+    if (stopped()) return false;
+    const cursor = await this.nextAttemptCursor(record, turn, settled);
+    if (cursor === undefined || stopped()) return false;
+    this.log(`continuing session ${record.sessionId} after a step without reply text`);
+    turn.attemptBackends.push(settled);
+    turn.attemptStepTimings.push(
+      stepTimingsFor(settled) ?? record.runtime.evidence?.lastStepTimings ?? null,
+    );
+    turn.attemptUsage.push(message.result?.usage);
+    turn.emptyReplyRetries += 1;
+    const block = emptyReplyBlock();
+    this.rememberRecoveryEcho(record.sessionId, block.text);
+    return this.sendAttempt(
+      record,
+      turn,
+      replyId,
+      cursor,
+      `matrix-empty-reply-${randomUUID()}`,
+      block,
+    );
+  }
+
+  /**
+   * Evidence cursor for the turn's next attempt, after folding what the log
+   * gained since `settled`; `undefined` when no attempt may follow.
+   */
+  async nextAttemptCursor(record, turn, settled) {
+    const { evidence } = record.runtime;
+    const gapFrom = settledEndOffsetFor(settled);
+    if (gapFrom === undefined) {
+      return await Promise.resolve(evidence.mark()).catch(() => undefined);
+    }
+    const gap = await Promise.resolve(evidence.settle(gapFrom, record.sessionId, undefined)).catch(
+      () => undefined,
+    );
+    if (!this.foldGapEvidence(turn, gap, record.sessionId)) return undefined;
+    return settledEndOffsetFor(gap) ?? gapFrom;
+  }
+
+  /** Reopen the turn for one internal prompt that still answers `replyId`. */
+  sendAttempt(record, turn, replyId, cursor, retry, block) {
+    const { runtime } = record;
     // Transfer ownership before the next RPC can answer or shutdown runs.
     this.settling.delete(replyId);
     this.pending.set(retry, { ...record, cursor, replyId });
@@ -5266,7 +5388,7 @@ export class AcpProxy {
       method: "session/prompt",
       params: {
         sessionId: record.sessionId,
-        prompt: [recoveryBlock],
+        prompt: [block],
       },
     });
     return true;
@@ -5480,6 +5602,20 @@ function consistentUsage(usage) {
     read <= input &&
     write <= input - read &&
     (usage.thoughtTokens ?? 0) <= output
+  );
+}
+
+/**
+ * Whether an owner's turn ended with no visible reply after its last tool
+ * call. Structured turns have their own correction, and `/compact` none.
+ */
+function owesReply(record, turn) {
+  return (
+    turn?.unanswered === true &&
+    !turn.structured &&
+    !turn.child &&
+    !turn.compacting &&
+    !record.compaction
   );
 }
 

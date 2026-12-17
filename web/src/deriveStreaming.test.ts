@@ -131,3 +131,15 @@ test("reconciliation, history, clear and ambiguous grouping match the full fold"
   apply(chunk(38, " still same answer"));
   apply(chunk(39, " continued"));
 });
+
+test("an assistant message of only whitespace paints no row until it has text", () => {
+  const blank = [chunk(1, "thinking", true), chunk(2, "\n", false, "step-116")];
+  assertEquals(derive(blank).map((row) => row.kind), ["thought"]);
+  let timelines = new Map([["s", blank]]);
+  timelines = applyEnvelope(timelines, chunk(3, " ", false, "step-116"));
+  assertEquals(derive(timelines.get("s")!).map((row) => row.kind), ["thought"]);
+  timelines = applyEnvelope(timelines, chunk(4, "answer", false, "step-116"));
+  const current = timelines.get("s")!;
+  assertEquals(derive(current).map((row) => row.kind), ["thought", "message"]);
+  assertEquals(derive(current), derive(current.slice()));
+});

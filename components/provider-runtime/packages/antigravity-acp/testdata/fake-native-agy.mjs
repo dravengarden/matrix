@@ -129,6 +129,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       update({ sessionUpdate: "tool_call_update", ...pending.toolCall, status: "failed" });
     }
+    update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: " Done." },
+    });
     send({ id: pending.id, result: { stopReason: "end_turn" } });
     pending = undefined;
   }

@@ -203,7 +203,13 @@ async function proxyFixture(t, { urlFetchConfined = false, now = () => FIXTURE_N
   const state = () => JSON.parse(readFileSync(file.path, "utf8"));
   const sessionId = "native";
   const client = (id, method, params) => proxy.fromClient({ jsonrpc: "2.0", id, method, params });
-  const result = (id, result) => proxy.fromAgent({ jsonrpc: "2.0", id, result });
+  // A native turn writes its reply before it ends.
+  const result = async (id, result) => {
+    if (result?.stopReason === "end_turn" && proxy.turns.has(sessionId)) {
+      await update("agent_message_chunk", { content: { type: "text", text: "Done." } });
+    }
+    return proxy.fromAgent({ jsonrpc: "2.0", id, result });
+  };
   const update = (sessionUpdate, fields) =>
     proxy.fromAgent({
       method: "session/update",

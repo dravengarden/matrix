@@ -50,8 +50,11 @@ export function assistantMessage(
   };
 }
 
+/** Agents can emit a lone newline as a whole message; it must not paint an empty card. */
 export function visibleRow(item: RenderItem): boolean {
-  return item.kind !== "thought" || item.sections.some((section) => section.trim() !== "");
+  if (item.kind === "thought") return item.sections.some((section) => section.trim() !== "");
+  if (item.kind !== "message" || item.role !== "assistant") return true;
+  return item.chunks.some((chunk) => chunk.type !== "text" || chunk.text.trim() !== "");
 }
 
 export function deriveStreaming(timeline: Envelope[]): RenderItem[] | undefined {

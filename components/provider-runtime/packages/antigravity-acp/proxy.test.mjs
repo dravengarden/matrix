@@ -320,6 +320,7 @@ test("native steering transfers ownership synchronously without settling or stop
   assert.equal(turn.activeAgyId, a3.id);
   assert.deepEqual(turns, [["begin", "s"]]);
   const final = nativePromptReply(a3.id, { ...STEER_USAGE, cachedReadTokens: 5 });
+  await proxy.fromAgent(toolUpdate(spoken("Done.")));
   await proxy.fromAgent(final);
   const reply = client.at(-1);
   assert.equal(reply.id, 1);
@@ -1178,6 +1179,7 @@ test("a built-in the hook denied never ran and is not a violation", async () => 
     );
   }
   assert.equal(agent.filter((message) => message.method === "session/cancel").length, 0);
+  await proxy.fromAgent(toolUpdate(spoken("Done.")));
   await proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
   assert.equal(client.at(-1).error, undefined);
   assert.equal(client.at(-1).result._meta.cowboy.policy_violation, undefined);
@@ -1203,6 +1205,7 @@ test("agy's web built-ins: search_web always runs; URL fetches require confineme
     );
   }
   assert.equal(confined.agent.filter((message) => message.method === "session/cancel").length, 0);
+  await confined.proxy.fromAgent(toolUpdate(spoken("Done.")));
   await confined.proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
   assert.equal(confined.client.at(-1).result._meta.cowboy.policy_violation, undefined);
 
@@ -1221,6 +1224,7 @@ test("agy's web built-ins: search_web always runs; URL fetches require confineme
     toolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "q", status: "completed" }),
   );
   assert.equal(direct.agent.filter((message) => message.method === "session/cancel").length, 0);
+  await direct.proxy.fromAgent(toolUpdate(spoken("Done.")));
   await direct.proxy.fromAgent({ jsonrpc: "2.0", id: 10, result: { stopReason: "end_turn" } });
   assert.equal(direct.client.at(-1).result._meta.cowboy.policy_violation, undefined);
 
@@ -2128,6 +2132,7 @@ test("a facade call shows the facade's answer, and a running command its output 
   proxy.toolResult({ sessionId: "s", name: "ReadFile", args: {} }, { content: [] });
   proxy.toolProgress({ sessionId: "s", name: "RunCommand", args: {} }, "x");
   assert.equal(client.length, before);
+  await proxy.fromAgent(toolUpdate(spoken("Done.")));
   await proxy.fromAgent({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
   const tools = memory.log.filter((entry) => entry[1] === "tool").map((entry) => entry[2]);
   assert.ok(
@@ -6575,4 +6580,99 @@ test("historical step recovery replay retains exact digest and occurrence proven
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+async function replyTurn(updates, options = {}, prompt = "go", params = {}) {
+  const h = harness(options);
+  const say = (update) =>
+    h.proxy.fromAgent({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "s", update },
+    });
+  await h.proxy.fromClient(
+    request(1, "session/prompt", {
+      sessionId: "s",
+      prompt: [{ type: "text", text: prompt }],
+      ...params,
+    }),
+  );
+  for (const update of updates) await say(update);
+  const usage = { totalTokens: 30, inputTokens: 20, outputTokens: 10 };
+  await h.proxy.fromAgent(nativePromptReply(1, usage));
+  const retries = () => h.agent.filter((m) => String(m.id).startsWith("matrix-empty-reply-"));
+  return { ...h, say, retries, usage, reply: () => h.client.find((m) => m.id === 1) };
+}
+const spoken = (text, messageId = "step-116") => ({
+  sessionUpdate: "agent_message_chunk",
+  messageId,
+  content: { type: "text", text },
+});
+const thinking = {
+  sessionUpdate: "agent_thought_chunk",
+  content: { type: "text", text: "Initial assumption" },
+};
+const ranTool = {
+  sessionUpdate: "tool_call",
+  toolCallId: "t1",
+  name: "search_web",
+  status: "completed",
+};
+
+test("a turn that thinks and then writes only a newline continues once and returns the answer", async () => {
+  const h = await replyTurn([thinking, spoken("\n")]);
+  assert.equal(h.reply(), undefined, "the blank attempt must not finish the turn");
+  assert.equal(h.retries().length, 1);
+  const [block] = h.retries()[0].params.prompt;
+  assert.ok(block.text.startsWith(STEP_RECOVERY_OPEN));
+  assert.ok(!block.text.includes("go\n"), "the owner's prompt is never replayed");
+  assert.ok(isStepRecoveryEnvelope(block.text));
+  assert.equal(isStepRecoveryEnvelope(`${block.text}\nmine`), false);
+
+  // agy echoes the internal prompt; the owner never sees it.
+  const before = h.client.length;
+  await h.say({ sessionUpdate: "user_message_chunk", content: block });
+  assert.equal(h.client.length, before);
+
+  await h.say(spoken("TDLib is a client library.", "step-118"));
+  await h.proxy.fromAgent(nativePromptReply(h.retries()[0].id, h.usage));
+  assert.equal(h.reply().result.stopReason, "end_turn");
+  assert.equal(h.reply().result.usage.totalTokens, 60);
+  assert.equal(h.retries().length, 1);
+});
+
+test("a turn still without a reply after its continuation fails visibly", async () => {
+  for (const updates of [[thinking, spoken("\n")], [thinking], [spoken("Let me look."), ranTool]]) {
+    const h = await replyTurn(updates);
+    assert.equal(h.retries().length, 1);
+    await h.say(spoken(" \n", "step-118"));
+    await h.proxy.fromAgent(nativePromptReply(h.retries()[0].id, h.usage));
+    assert.equal(h.retries().length, 1, "bounded to one continuation");
+    assert.equal(h.reply().result, undefined);
+    assert.equal(h.reply().error.message, "antigravity_turn_error");
+    assert.match(h.reply().error.data.message, /without writing a reply/);
+    assert.equal(JSON.stringify(h.reply().error.data).includes(`"totalTokens":60`), true);
+  }
+});
+
+test("turns that answered, never ran the model, or were stopped are not continued", async () => {
+  for (const updates of [
+    [thinking, ranTool, spoken("Done.")],
+    [thinking, spoken("Done."), thinking],
+    [], // a native command without model activity
+  ]) {
+    const h = await replyTurn(updates);
+    assert.equal(h.retries().length, 0);
+    assert.equal(h.reply().result.stopReason, "end_turn");
+  }
+
+  const stopped = await replyTurn([thinking, spoken("\n")]);
+  await stopped.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: "s" },
+  });
+  await stopped.proxy.fromAgent(nativePromptReply(stopped.retries()[0].id, stopped.usage));
+  assert.equal(stopped.reply().result.stopReason, "cancelled");
+  assert.equal(stopped.retries().length, 1);
 });

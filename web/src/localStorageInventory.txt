@@ -32,6 +32,8 @@ device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | ke
 device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `cowboy-plan-${workerId}`
 device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `cowboy-steer-${randomUUID()}`
 device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `cowboy-step-retry-${randomUUID()}`
+device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `matrix-empty-reply-${randomUUID()}`
+device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `matrix-recovery-id: ${recoveryId}`
 device-cache components/provider-runtime/packages/antigravity-acp/proxy.mjs | key `matrix-recovery-id: ${recoveryId}`
 device-cache components/state-store/store.ts | access globalThis.localStorage
 device-cache components/state-store/store.ts | getItem key
