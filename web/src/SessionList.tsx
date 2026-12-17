@@ -84,7 +84,7 @@ export {
   type WorkspaceWorkItem,
 };
 
-function buildSessionListSx({
+export function buildSessionListSx({
   desktop,
   mobileDrawer,
   pinned,

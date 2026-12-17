@@ -1,11 +1,12 @@
 import { BROWSER_SECTION_KEY } from "../sessionTree";
-import { Add, ExpandMore, ChevronRight } from "@mui/icons-material";
+import { Add, ExpandMore, ChevronRight, WebAssetOutlined } from "@mui/icons-material";
 import { Box, IconButton, Typography } from "@mui/material";
 import { useState } from "react";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import type { BrowserSectionRow, SidebarBrowser } from "../sessionTree";
 import type { SessionListRowsContext } from "../sessions/SessionListRows";
 import { browserGroups } from "./sidebar";
+import { TouchRowLead } from "./BrowserIdentity";
 import { SidebarBrowserRow } from "./SidebarBrowserRow";
 import { CREATE_BROWSER_REQUEST } from "./CreateBrowserFields";
 
@@ -29,22 +30,65 @@ export function BrowserSection({
       ctx={ctx}
     />
   );
-  const sx = { ...ctx.styles.flushRowSx, minHeight: ctx.desktop ? 32 : 44, gap: 0.75, px: 1 };
+  const sx = ctx.desktop
+    ? { ...ctx.styles.flushRowSx, minHeight: 32, gap: 0.75, px: 1 }
+    : {
+        ...ctx.styles.rowIndentSx(0),
+        minHeight: 44,
+        pr: ctx.styles.ROW_END_PR,
+      };
+  const Chevron = collapsed ? ChevronRight : ExpandMore;
+  const MoreChevron = more ? ExpandMore : ChevronRight;
   return (
     <Box
       component="li"
       ref={ctx.sortable.registerItem(BROWSER_SECTION_KEY)}
       style={ctx.sortable.itemStyle(BROWSER_SECTION_KEY)}
-      sx={{ listStyle: "none", mt: 1, pt: 0.5, borderTop: 1, borderColor: "divider" }}
+      sx={{
+        listStyle: "none",
+        ...(ctx.desktop ? { mt: 1, pt: 0.5 } : { mt: 0.5 }),
+        borderTop: 1,
+        borderColor: "divider",
+      }}
     >
       <Box sx={{ display: "flex", alignItems: "center" }}>
         <ReliableListItemButton aria-expanded={!collapsed} onActivate={toggle} sx={sx}>
-          {collapsed ? <ChevronRight fontSize="small" /> : <ExpandMore fontSize="small" />}
+          {ctx.desktop ? (
+            <Chevron fontSize="small" />
+          ) : (
+            <>
+              <Box
+                className="matrix-session-grip matrix-folder-chevron"
+                aria-hidden
+                sx={{
+                  width: 44,
+                  height: 44,
+                  flexShrink: 0,
+                  display: "grid",
+                  placeItems: "center",
+                  color: "text.secondary",
+                }}
+              >
+                <Chevron sx={{ fontSize: "1.5rem" }} />
+              </Box>
+              <WebAssetOutlined
+                fontSize="medium"
+                sx={{ mr: 0.75, flexShrink: 0, color: "text.secondary" }}
+              />
+            </>
+          )}
           <Typography variant="body2" fontWeight={600}>
             Browsers
           </Typography>
-          <Typography variant="caption" color={running ? "success.main" : "text.secondary"}>
-            {running} running
+          <Typography
+            variant="caption"
+            color={running ? "success.main" : "text.secondary"}
+            sx={{
+              ml: ctx.desktop ? 0 : 0.75,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {running ? `${running} running` : row.browsers.length}
           </Typography>
         </ReliableListItemButton>
         {create && (
@@ -68,9 +112,19 @@ export function BrowserSection({
             <ReliableListItemButton
               aria-expanded={more}
               onActivate={() => setMore(!more)}
-              sx={{ ...sx, pl: 2, color: "text.secondary" }}
+              sx={{
+                ...sx,
+                ...(ctx.desktop && { pl: 2 }),
+                color: "text.secondary",
+              }}
             >
-              {more ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
+              {ctx.desktop ? (
+                <MoreChevron fontSize="small" />
+              ) : (
+                <TouchRowLead>
+                  <MoreChevron fontSize="small" />
+                </TouchRowLead>
+              )}
               <Typography variant="body2">Other accounts ({other.length})</Typography>
             </ReliableListItemButton>
           )}

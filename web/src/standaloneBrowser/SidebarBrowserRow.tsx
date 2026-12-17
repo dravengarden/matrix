@@ -10,7 +10,7 @@ import { documentNotice } from "../documents/DocumentNotifications";
 import { useMachineNames } from "./useMachineNames";
 import { uiSize } from "../ui";
 import { clearBrowserData, deleteBrowser, hibernateBrowser } from "./api";
-import { BrowserIcon, BrowserPolicies, browserDetails } from "./BrowserIdentity";
+import { BrowserIcon, BrowserPolicies, browserDetails, TouchRowLead } from "./BrowserIdentity";
 import { browserKey, leaveBrowserWorkspace } from "./route";
 import { refreshBrowsersSoon, useStandaloneBrowsers } from "./store";
 
@@ -127,11 +127,17 @@ export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
         ...ctx.styles.rowIndentSx(row.depth),
         minHeight: 44,
         py: uiSize(4),
-        gap: uiSize(8),
-        pr: ctx.desktop ? uiSize(6) : 0,
+        gap: ctx.desktop ? uiSize(8) : 0,
+        pr: ctx.styles.ROW_END_PR,
       }}
     >
-      <BrowserIcon browser={browser} />
+      {ctx.desktop ? (
+        <BrowserIcon browser={browser} />
+      ) : (
+        <TouchRowLead>
+          <BrowserIcon browser={browser} />
+        </TouchRowLead>
+      )}
       <Box sx={{ flex: 1, minWidth: 0, containerType: "inline-size" }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
           <Typography
@@ -145,13 +151,28 @@ export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
           >
             {browser.label}
           </Typography>
-          <BrowserPolicies pin={pin} guarded={guarded} />
+          {ctx.desktop && <BrowserPolicies pin={pin} guarded={guarded} />}
         </Box>
         <Typography component="div" variant="caption" noWrap color="text.secondary">
           {subtitle}
         </Typography>
       </Box>
-      {ctx.desktop && <BrowserActions row={row} ctx={ctx} />}
+      {ctx.desktop ? (
+        <BrowserActions row={row} ctx={ctx} />
+      ) : (
+        <Box
+          sx={{
+            width: 44,
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 0.5,
+          }}
+        >
+          <BrowserPolicies pin={pin} guarded={guarded} iconOnly />
+        </Box>
+      )}
     </ReliableListItemButton>
   );
 }

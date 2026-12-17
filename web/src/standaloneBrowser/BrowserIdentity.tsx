@@ -6,6 +6,7 @@ import {
   ShieldOutlined,
 } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
+import type { ReactNode } from "react";
 import { ProviderIcon } from "../ProviderIcon";
 import type { SidebarBrowser } from "../sessionTree";
 import { machineName, type MachineNames, pinnedLabel } from "./destination";
@@ -95,7 +96,37 @@ export function browserDetails(row: SidebarBrowser, names: MachineNames) {
   return { subtitle, pin, guarded: guarded.size > 0, details };
 }
 
-export function BrowserPolicies({ pin, guarded }: { pin: string; guarded: boolean }) {
+/** Touch row columns: the section chevron's, then the section icon's. */
+export function TouchRowLead({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <Box aria-hidden className="matrix-folder-chevron" sx={{ flexShrink: 0 }} />
+      <Box
+        sx={{
+          width: "1.5rem",
+          mr: 0.75,
+          flexShrink: 0,
+          display: "grid",
+          placeItems: "center",
+        }}
+      >
+        {children}
+      </Box>
+    </>
+  );
+}
+
+/** `iconOnly` fits the touch rows' trailing actions column. */
+export function BrowserPolicies({
+  pin,
+  guarded,
+  iconOnly = false,
+}: {
+  pin: string;
+  guarded: boolean;
+  iconOnly?: boolean;
+}) {
+  const iconSx = { fontSize: iconOnly ? "1rem" : "0.8125rem" };
   const sx = {
     display: "inline-flex",
     alignItems: "center",
@@ -103,23 +134,21 @@ export function BrowserPolicies({ pin, guarded }: { pin: string; guarded: boolea
     color: "text.secondary",
     fontSize: "0.6875rem",
     whiteSpace: "nowrap",
-    px: 0.5,
-    bgcolor: "action.hover",
-    borderRadius: 1,
+    ...(!iconOnly && { px: 0.5, bgcolor: "action.hover", borderRadius: 1 }),
     "@container (max-width: 205px)": { "& span": { display: "none" } },
   };
   return (
     <>
       {pin && (
         <Typography component="span" sx={sx} aria-label={pin}>
-          <LockOutlined sx={{ fontSize: "0.8125rem" }} />
-          <span>{pin.length <= 12 ? pin : "Pinned"}</span>
+          <LockOutlined sx={iconSx} />
+          {!iconOnly && <span>{pin.length <= 12 ? pin : "Pinned"}</span>}
         </Typography>
       )}
       {guarded && (
         <Typography component="span" sx={sx} aria-label="Guarded">
-          <ShieldOutlined sx={{ fontSize: "0.8125rem" }} />
-          <span>Guarded</span>
+          <ShieldOutlined sx={iconSx} />
+          {!iconOnly && <span>Guarded</span>}
         </Typography>
       )}
     </>
