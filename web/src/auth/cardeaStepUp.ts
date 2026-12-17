@@ -1,4 +1,5 @@
 import {
+  needsBrowserForCardeaPasskey,
   prepareCardeaPasskeyRequestOptions,
   serializeCardeaPasskeyAssertion,
   type SerializedCardeaPasskeyRequestOptions,
@@ -16,6 +17,8 @@ export async function confirmEdit<T extends object, C extends StepUpChallenge = 
   const plan = await send({ action: "begin" });
   if (!("publicKey" in plan)) return plan;
   const challenge = plan as C;
+  if (needsBrowserForCardeaPasskey())
+    throw new Error("This app cannot use your Cardea passkey. Open Matrix in a browser to confirm.");
   const credential = await navigator.credentials.get({
     publicKey: prepareCardeaPasskeyRequestOptions(challenge.publicKey),
   });

@@ -1,5 +1,6 @@
 import { confirmEdit, type StepUpChallenge } from "../auth/cardeaStepUp";
-import { apiFetch, apiFetchJson, apiFetchText } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
+import { responseFailure } from "./responseFailure";
 import { productSessionSignal } from "../productSessionEnd";
 
 export interface AgentBinding {
@@ -107,8 +108,7 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
       ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
       : {}),
   });
-  if (!response.ok)
-    throw new Error((await apiFetchText(response)).trim() || `Request failed (${response.status})`);
+  if (!response.ok) throw await responseFailure(response);
   return response.status === 204 ? (undefined as T) : apiFetchJson<T>(response);
 }
 export class AgentAccessDenied extends Error {}

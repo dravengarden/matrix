@@ -41,7 +41,7 @@ function OpenRequest({
   request: EnvironmentRequest | null;
   onClose: () => void;
 }): React.JSX.Element {
-  const { current, error, busy, done, approve } = useEnvironmentRequest(request);
+  const { current, error, busy, done, inBrowser, approve } = useEnvironmentRequest(request);
   return (
     <EnvironmentRequestView
       request={request}
@@ -49,6 +49,7 @@ function OpenRequest({
       error={error}
       busy={busy}
       done={done}
+      inBrowser={inBrowser}
       onApprove={() => void approve()}
       onClose={onClose}
     />
@@ -61,6 +62,7 @@ export function EnvironmentRequestView({
   error,
   busy,
   done,
+  inBrowser = false,
   onApprove,
   onClose,
 }: {
@@ -70,11 +72,13 @@ export function EnvironmentRequestView({
   error: string;
   busy: boolean;
   done: boolean;
+  /** This app cannot ask for the passkey, so a browser does the last step. */
+  inBrowser?: boolean;
   onApprove: () => void;
   onClose: () => void;
 }): React.JSX.Element {
   const stale =
-    request !== null && current !== undefined && (current?.revision ?? 0) !== request.revision;
+    !done && request !== null && current !== undefined && (current?.revision ?? 0) !== request.revision;
   const before = current && !current.archived ? current.payload : null;
   // A stored field that this client does not know would disappear unseen.
   const unreadable = before !== null && readFields(before) === null;
@@ -88,7 +92,7 @@ export function EnvironmentRequestView({
         done
           ? { label: "Done", onConfirm: onClose }
           : {
-              label: busy ? "Confirming" : "Approve",
+              label: busy ? "Confirming" : inBrowser ? "Approve in browser" : "Approve",
               busy,
               disabled: !ready,
               onConfirm: onApprove,

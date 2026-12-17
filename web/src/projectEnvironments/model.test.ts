@@ -2,9 +2,12 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert";
 import {
   clearEnvironmentRequest,
+  environmentRequestUrl,
   environmentRows,
   hasEnvironmentRequest,
+  inAppRequestHash,
   parseEnvironmentRequest,
+  requestIsStored,
 } from "./model";
 
 // `{"fields":{"env":{"NOTE":"é"},"project":"matrix"},"revision":2,"slug":"matrix"}`
@@ -98,4 +101,37 @@ test("the limits shown for a profile are the ones Matrix applies", async () => {
 test("a request for another project than the stored one shows the change", () => {
   const rows = environmentRows({ project: "matrix" }, { project: "vela" });
   assertEquals(rows[0], { label: "Project", before: "matrix", after: "vela", changed: true });
+});
+
+test("only an approval link for this Matrix opens in place", () => {
+  const here = new URL("https://matrix.example/?x=1#session=s1");
+  const opened = inAppRequestHash(`https://matrix.example/#environment-request=${ENCODED}`, here);
+  assertEquals(opened, `#session=s1&environment-request=${ENCODED}`);
+  assertEquals(
+    environmentRequestUrl(opened ?? "", here.origin),
+    `https://matrix.example/#environment-request=${ENCODED}`,
+  );
+  for (const other of [
+    `https://elsewhere.example/#environment-request=${ENCODED}`,
+    `https://matrix.example/docs#environment-request=${ENCODED}`,
+    "https://matrix.example/#heading",
+    "https://matrix.example/#environment-request=",
+    "mailto:a@example.com",
+  ])
+    assertEquals(inAppRequestHash(other, here), null);
+});
+
+test("an approval made elsewhere counts only when the stored content is the request", () => {
+  const request = { slug: "m", revision: 2, fields: { project: "m", profile: "heavy-build" } };
+  const stored = (revision: number, profile: string, archived = false) => ({
+    slug: "m",
+    revision,
+    archived,
+    payload: { project: "m", profile },
+  });
+  assert(requestIsStored(request, stored(3, "heavy-build")));
+  assert(!requestIsStored(request, stored(2, "heavy-build")));
+  assert(!requestIsStored(request, stored(3, "standard")));
+  assert(!requestIsStored(request, stored(3, "heavy-build", true)));
+  assert(!requestIsStored(request, null));
 });

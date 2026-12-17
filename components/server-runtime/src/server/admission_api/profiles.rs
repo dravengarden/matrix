@@ -444,7 +444,7 @@ async fn authorize_p10_step_up(
             } else {
                 code
             },
-            "Cardea WebAuthn step-up verification failed",
+            preferences::step_up::advice(code),
         ))),
     }
 }

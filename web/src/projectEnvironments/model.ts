@@ -1,4 +1,4 @@
-import type { EnvironmentFields } from "../api/projectEnvironments";
+import type { EnvironmentDocument, EnvironmentFields } from "../api/projectEnvironments";
 
 /** A change an agent asked the owner to approve. It travels in the URL
  * fragment, so it reaches neither a server log nor a referrer. The content is
@@ -73,6 +73,39 @@ export function parseEnvironmentRequest(hash: string): EnvironmentRequest | null
   if (typeof slug !== "string" || !SLUG.test(slug)) return null;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return null;
   return fields && { slug, revision, fields };
+}
+
+/** The fragment that opens an approval link in this window, or `null` when the
+ * link is something else and belongs in another tab. */
+export function inAppRequestHash(href: string, here: Location | URL): string | null {
+  let link: URL;
+  try {
+    link = new URL(href, here.href);
+  } catch {
+    return null;
+  }
+  if (link.origin !== here.origin || link.pathname !== "/" || link.search) return null;
+  const encoded = new URLSearchParams(link.hash.slice(1)).get(PARAMETER);
+  if (!encoded) return null;
+  const parameters = new URLSearchParams(here.hash.slice(1));
+  parameters.set(PARAMETER, encoded);
+  return `#${parameters}`;
+}
+
+/** The address that shows the same request in a browser. */
+export function environmentRequestUrl(hash: string, origin: string): string {
+  const encoded = new URLSearchParams(hash.slice(1)).get(PARAMETER) ?? "";
+  return `${origin}/#${new URLSearchParams({ [PARAMETER]: encoded })}`;
+}
+
+/** True once the stored document is what the link asked for. */
+export function requestIsStored(
+  request: EnvironmentRequest,
+  current: EnvironmentDocument | null | undefined,
+): boolean {
+  if (!current || current.archived || current.revision <= request.revision) return false;
+  const stored = readFields(current.payload);
+  return stored !== null && environmentRows(stored, request.fields).every((row) => !row.changed);
 }
 
 export function clearEnvironmentRequest(hash: string): string {

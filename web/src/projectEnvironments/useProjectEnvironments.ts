@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { type EnvironmentDocument, projectEnvironmentsApi } from "../api/projectEnvironments";
-import type { EnvironmentRequest } from "./model";
+import { needsBrowserForCardeaPasskey } from "../auth/cardeaPasskey";
+import { addDualEventListener } from "../nativeBridge";
+import {
+  MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
+  NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
+  openAuthenticationUrl,
+} from "../openExternal";
+import { type EnvironmentRequest, environmentRequestUrl, requestIsStored } from "./model";
 
 const message = (cause: unknown, fallback: string): string =>
   cause instanceof Error && cause.message ? cause.message : fallback;
@@ -12,19 +19,43 @@ export function useEnvironmentRequest(request: EnvironmentRequest | null) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [inBrowser] = useState(needsBrowserForCardeaPasskey);
   useEffect(() => {
     if (!request) return;
     let live = true;
-    projectEnvironmentsApi.get(request.slug).then(
-      (document) => live && setCurrent(document),
-      (cause: unknown) => live && setError(message(cause, "Could not load the current settings")),
+    const load = (): void => {
+      projectEnvironmentsApi.get(request.slug).then(
+        (document) => {
+          if (!live) return;
+          setCurrent(document);
+          if (requestIsStored(request, document)) setDone(true);
+        },
+        (cause: unknown) =>
+          live && setError(message(cause, "Could not load the current settings")),
+      );
+    };
+    load();
+    // The approval may have happened in a browser beside this app.
+    if (inBrowser) globalThis.addEventListener("focus", load);
+    const offClosed = addDualEventListener(
+      globalThis,
+      MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
+      NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
+      load,
     );
     return () => {
       live = false;
+      globalThis.removeEventListener("focus", load);
+      offClosed();
     };
-  }, [request]);
+  }, [request, inBrowser]);
   const approve = async (): Promise<void> => {
     if (!request) return;
+    if (inBrowser) {
+      const { hash, origin } = globalThis.location;
+      openAuthenticationUrl(environmentRequestUrl(hash, origin));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -36,7 +67,7 @@ export function useEnvironmentRequest(request: EnvironmentRequest | null) {
       setBusy(false);
     }
   };
-  return { current, error, busy, done, approve };
+  return { current, error, busy, done, inBrowser, approve };
 }
 
 /** The stored environments and the removal of one. */

@@ -17,6 +17,15 @@ pub fn assertion(challenge: &str) -> Value {
 }
 
 pub async fn issuer() -> Result<(OidcProvider, tokio::task::JoinHandle<()>)> {
+    serving(true).await
+}
+
+/// Cardea after the owner's app passkeys were closed: it answers 409.
+pub async fn issuer_without_passkeys() -> Result<(OidcProvider, tokio::task::JoinHandle<()>)> {
+    serving(false).await
+}
+
+async fn serving(registered: bool) -> Result<(OidcProvider, tokio::task::JoinHandle<()>)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("https://{}", listener.local_addr()?);
     let mut provider = OidcProvider::cardea_device_fixture(&origin);
@@ -43,7 +52,7 @@ pub async fn issuer() -> Result<(OidcProvider, tokio::task::JoinHandle<()>)> {
             let config = tls.clone();
             let origin = origin.clone();
             pending = tokio::task::spawn_blocking(move || {
-                serve(&config, &origin, socket, &mut pending).unwrap();
+                serve(&config, &origin, socket, &mut pending, registered).unwrap();
                 pending
             })
             .await
@@ -58,6 +67,7 @@ fn serve(
     origin: &str,
     socket: tokio::net::TcpStream,
     pending: &mut HashMap<String, String>,
+    registered: bool,
 ) -> Result<()> {
     let tcp = socket.into_std()?;
     tcp.set_nonblocking(false)?;
@@ -81,7 +91,10 @@ fn serve(
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes)?;
     let body: Value = serde_json::from_slice(&bytes)?;
-    let result=if headers.starts_with("POST /v1/consumer-passkey/options "){
+    let status = if registered { "200 OK" } else { "409 Conflict" };
+    let result=if !registered{
+        json!({"error":"passkey_unavailable"})
+    }else if headers.starts_with("POST /v1/consumer-passkey/options "){
         let challenge=pkce_challenge(&new_session_token()?).unwrap();
         pending.insert(challenge.clone(),body["nonce"].as_str().context("nonce")?.into());
         json!({"schema":CONSUMER_PASSKEY_OPTIONS_SCHEMA,"challenge_id":challenge,"expires_in":120,"publicKey":{"challenge":challenge,"userVerification":"required"}})
@@ -101,7 +114,7 @@ fn serve(
     }.to_string();
     write!(
         stream.get_mut(),
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{result}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{result}",
         result.len()
     )?;
     stream.get_mut().flush()?;

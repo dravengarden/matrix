@@ -23,6 +23,23 @@ struct Pending {
 #[derive(Default)]
 pub struct Challenges(parking_lot::Mutex<BTreeMap<String, Pending>>);
 const DENIED: &str = "step_up_required";
+/// The owner is fine but Cardea holds no app passkey to ask for.
+pub(in crate::server) const NO_PASSKEY: &str = "passkey_not_registered";
+
+/// Every refusal names its check in the log; the caller only learns the code.
+fn denied(check: &'static str) -> &'static str {
+    tracing::warn!(check, "Cardea step-up refused");
+    DENIED
+}
+
+/// What the owner should do about a refusal.
+pub(in crate::server) fn advice(code: &str) -> &'static str {
+    if code == NO_PASSKEY {
+        "Cardea has no app passkey for you. In Cardea, open Account, choose Add app passkey, then approve again."
+    } else {
+        "Cardea did not confirm this approval. Try again, or sign in to Matrix again."
+    }
+}
 
 pub(super) async fn execute(
     state: &Arc<AppState>,
@@ -142,12 +159,18 @@ pub(in crate::server) async fn authorize(
 ) -> Result<Proof, &'static str> {
     let owner = &auth.principal.user_id;
     automations::auth::require_interactive_browser(auth).map_err(|(_, code)| code)?;
-    let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
-    let observed = auth.permissions.as_ref().ok_or(DENIED)?;
+    let session = auth
+        .cookie_session
+        .as_ref()
+        .ok_or_else(|| denied("session"))?;
+    let observed = auth
+        .permissions
+        .as_ref()
+        .ok_or_else(|| denied("permissions"))?;
     let provider = state
         .product_authentication
         .provider("cardea")
-        .ok_or(DENIED)?;
+        .ok_or_else(|| denied("provider"))?;
     if provider.v4().is_some()
         || session.user_id != *owner
         || session.auth_provider_id.as_deref() != Some("cardea")
@@ -156,7 +179,7 @@ pub(in crate::server) async fn authorize(
         || !observed.current(&state.hub, &auth.principal.username)
         || observed.role() != auth.principal.role
     {
-        return Err(DENIED);
+        return Err(denied("identity"));
     }
     let StepUp::Confirm {
         challenge,
@@ -169,11 +192,12 @@ pub(in crate::server) async fn authorize(
             expires_in,
         } = state
             .oidc_transactions
-            .begin_cardea_passkey(provider, peer.ok_or(DENIED)?.ip())
+            .begin_cardea_passkey(provider, peer.ok_or_else(|| denied("peer"))?.ip())
             .await
             .map_err(challenge_error)?
         else {
-            return Err(DENIED);
+            tracing::warn!("Cardea has no app passkey for this owner");
+            return Err(NO_PASSKEY);
         };
         let challenge = crate::admin::hex_sha256(cookie_token.as_bytes());
         let mut pending = challenges.0.lock();
@@ -201,7 +225,7 @@ pub(in crate::server) async fn authorize(
             .get(challenge)
             .is_some_and(|p| p.digest == digest && p.expires > Instant::now())
         {
-            return Err(DENIED);
+            return Err(denied("challenge"));
         }
         entries.remove(challenge).ok_or(DENIED)?
     };
@@ -213,7 +237,7 @@ pub(in crate::server) async fn authorize(
     if session.auth_subject.as_ref() != Some(&identity.subject)
         || session.auth_issuer.as_ref() != Some(&identity.issuer)
     {
-        return Err(DENIED);
+        return Err(denied("subject"));
     }
     let expires_ms = chrono::Utc::now().timestamp_millis() + 30_000;
     let hub = state.hub.clone();

@@ -1,4 +1,5 @@
 import { isNativeShell } from "../nativeShell";
+import { hasNativeExternalOpener } from "../openExternal";
 
 export interface SerializedCardeaPasskeyDescriptor {
   readonly type: "public-key";
@@ -76,13 +77,19 @@ export function cardeaPasskeyVerifyPath(
 }
 
 export function browserSupportsCardeaPasskey(): boolean {
-  if (isNativeShell()) return false;
+  if (needsBrowserForCardeaPasskey()) return false;
   return (
     typeof globalThis.window !== "undefined" &&
     typeof globalThis.PublicKeyCredential !== "undefined" &&
     typeof globalThis.navigator !== "undefined" &&
     typeof globalThis.navigator.credentials?.get === "function"
   );
+}
+
+/** A native shell cannot present a Cardea passkey: its association covers only
+ * the Matrix origin, not the parent domain that the credential belongs to. */
+export function needsBrowserForCardeaPasskey(): boolean {
+  return isNativeShell() || hasNativeExternalOpener();
 }
 
 export function prepareCardeaPasskeyRequestOptions(

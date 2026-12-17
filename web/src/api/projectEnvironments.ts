@@ -1,6 +1,7 @@
 import { confirmEdit, type StepUpChallenge } from "../auth/cardeaStepUp";
 import { productSessionSignal } from "../productSessionEnd";
-import { apiFetch, apiFetchJson, apiFetchText } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
+import { responseFailure } from "./responseFailure";
 
 const ROOT = "/api/admission/profiles";
 const KIND = "project_environment";
@@ -24,16 +25,6 @@ type Committed = { status: string; profile: EnvironmentDocument };
 
 const path = (slug: string) => `${ROOT}/${KIND}/${encodeURIComponent(slug)}`;
 
-async function failure(response: Response): Promise<Error> {
-  const text = (await apiFetchText(response)).trim();
-  try {
-    const { error } = JSON.parse(text) as { error?: { message?: string } };
-    if (error?.message) return new Error(error.message);
-  } catch (cause) {
-    return new Error(text || `Request failed (${response.status})`, { cause });
-  }
-  return new Error(`Request failed (${response.status})`);
-}
 async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
   const response = await apiFetch(url, {
     method,
@@ -42,7 +33,7 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
       ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
       : {}),
   });
-  if (!response.ok) throw await failure(response);
+  if (!response.ok) throw await responseFailure(response);
   return apiFetchJson<T>(response);
 }
 
@@ -60,7 +51,7 @@ export const projectEnvironmentsApi = {
       signal: productSessionSignal(),
     });
     if (response.status === 404) return null;
-    if (!response.ok) throw await failure(response);
+    if (!response.ok) throw await responseFailure(response);
     return (await apiFetchJson<{ profile: EnvironmentDocument }>(response)).profile;
   },
   save: (

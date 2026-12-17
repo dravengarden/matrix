@@ -952,3 +952,66 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
 
     cardea_server.abort();
 }
+
+#[tokio::test]
+async fn an_owner_without_an_app_passkey_is_told_to_add_one() {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    let mut fixture = peer_notices::tests::fixture().await;
+    let (provider, cardea) = passkey_fixture::issuer_without_passkeys().await.unwrap();
+    let issuer = provider.issuer().to_owned();
+    Arc::get_mut(&mut fixture.state)
+        .expect("unique AppState")
+        .product_authentication = Arc::new(
+        crate::auth_plugins::ProductAuthentication::test_default(Some(Arc::new(provider))),
+    );
+    let state = fixture.state.clone();
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role": "operator", "grants": [{"account": "draven", "role": "owner"}]}),
+    );
+    let now = chrono::Utc::now().timestamp_millis();
+    let session = crate::store::ProductUserSession {
+        session_id: "cardea-sess-0123456789abcdef".into(),
+        token_hash: "a".repeat(64),
+        user_id: OWNER_ID.into(),
+        client_kind: "browser".into(),
+        principal_class: "human".into(),
+        auth_provider_id: Some("cardea".into()),
+        auth_issuer: Some(issuer),
+        auth_subject: Some("draven".into()),
+        auth_sid: None,
+        id_token_ciphertext: None,
+        user_agent: None,
+        created_at_ms: now - 1_000,
+        last_seen_at_ms: now,
+        expires_at_ms: now + 3_600_000,
+        passkey_verified_at_ms: None,
+        primary_authenticated_at_ms: now,
+        primary_auth_method: Some("cardea".into()),
+        revoked_at_ms: None,
+        revoke_reason: None,
+    };
+    let owner = auth_req(
+        OWNER_ID,
+        "draven",
+        AdminRole::Owner,
+        RequestCaller::Person,
+        Some(session),
+        state.hub.observe_product_permissions("draven"),
+    );
+    let refused = preferences::step_up::authorize(
+        &state,
+        &owner,
+        &preferences::Challenges::default(),
+        Some(SocketAddr::from(([127, 0, 0, 1], 4040))),
+        "sha256:plan".into(),
+        &preferences::step_up::StepUp::Begin,
+        crate::store::portolan::authorization::Purpose::Blueprint,
+    )
+    .await;
+    assert_eq!(refused.err(), Some(preferences::step_up::NO_PASSKEY));
+    assert!(
+        preferences::step_up::advice(preferences::step_up::NO_PASSKEY).contains("Add app passkey")
+    );
+    cardea.abort();
+}

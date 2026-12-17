@@ -39,6 +39,20 @@ function RequestExample() {
     />
   );
 }
+function NoPasskeyExample() {
+  return (
+    <EnvironmentRequestView
+      request={request}
+      current={stored}
+      error="Cardea has no app passkey for you. In Cardea, open Account, choose Add app passkey, then approve again."
+      busy={false}
+      done={false}
+      inBrowser
+      onApprove={() => {}}
+      onClose={() => {}}
+    />
+  );
+}
 function StaleRequestExample() {
   return (
     <EnvironmentRequestView
@@ -68,5 +82,6 @@ function SettingsListExample() {
 }
 
 export const Request = meta.story({ render: () => <RequestExample /> });
+export const NoPasskey = meta.story({ render: () => <NoPasskeyExample /> });
 export const StaleRequest = meta.story({ render: () => <StaleRequestExample /> });
 export const SettingsList = meta.story({ render: () => <SettingsListExample /> });

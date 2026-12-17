@@ -37,6 +37,7 @@ import { richFence } from "./richFence";
 import { copyText } from "./clipboard";
 import { headingSlug } from "./mobile/review/reviewLinkTarget";
 import { hasNativeExternalOpener, openExternalUrl, safeExternalUrl, shouldRouteExternalClick } from "./openExternal";
+import { inAppRequestHash } from "./projectEnvironments/model";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { Collapsible } from "./tools/Collapsible";
 import { PrismAsyncLight as SyntaxHighlighter } from "react-syntax-highlighter";
@@ -648,6 +649,14 @@ const MarkdownImpl = memo(function MarkdownImpl({
             // because only it knows which document this markdown came from.
             if (href && onLinkClickRef.current?.(href, event) === true) {
               event.preventDefault();
+              return;
+            }
+            // An approval opens over this conversation, not in another window.
+            const request = href && event.button === 0 && !event.metaKey && !event.ctrlKey &&
+              !event.shiftKey && !event.altKey && inAppRequestHash(href, globalThis.location);
+            if (request) {
+              event.preventDefault();
+              globalThis.location.replace(request);
               return;
             }
             // Browser/PWA navigation remains a real anchor. WKWebView cannot

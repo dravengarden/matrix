@@ -77,7 +77,7 @@ pub(super) async fn approval(
     digest: &str,
     step: &preferences::step_up::StepUp,
 ) -> Result<crate::store::portolan::authorization::Request, Box<Response>> {
-    use preferences::step_up::{Proof, authorize};
+    use preferences::step_up::{Proof, advice, authorize};
     let owner = &auth.principal.user_id;
     let scoped = crate::managed_calls::canonical_digest(&json!([
         owner,
@@ -101,7 +101,11 @@ pub(super) async fn approval(
             Ok(*r)
         }
         Err(code) => Err(Box::new(
-            (StatusCode::FORBIDDEN, Json(json!({"error":{"code":code}}))).into_response(),
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":{"code":code,"message":advice(code)}})),
+            )
+                .into_response(),
         )),
     }
 }
