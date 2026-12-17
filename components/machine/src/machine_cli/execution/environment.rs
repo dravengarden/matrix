@@ -150,10 +150,10 @@ mod tests {
         };
         assert!(!admitted(&Activation::Off, &binding));
         assert!(admitted(&Activation::All, &binding));
-        binding.managed = Some(crate::execution_environment::ManagedBindingV1 {
-            parent_session_id: "parent".into(),
-            profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
-        });
+        binding.managed = serde_json::from_value(
+            serde_json::json!({"parent_session_id": "parent", "profile": "read_only_v1"}),
+        )
+        .unwrap();
         assert!(!admitted(&Activation::All, &binding));
     }
 
