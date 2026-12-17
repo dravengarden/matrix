@@ -126,7 +126,7 @@ with the offending field. Neither case falls back silently.
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::a_stored_environment_is_frozen
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::activation_is_off_unless_named
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::auto_detects_the_flake_on_the_prepared_worktree
-- Verified-by: manual:Step 2 adds an automated test that a runtime-only Machine refuses an environment
+- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::runtime_only_machines_refuse_an_environment
 - Verified-by: manual:Downgrade a Machine with an activated live session and confirm the session continues
 
 ### ADDED req-ev1a02: Activate the project toolchain for agent commands only
@@ -219,9 +219,9 @@ are never logged.
 
 The first write is refused until the recorded rollback release reads this kind.
 
-- Verified-by: manual:Step 2 adds an automated test that the new kind waits for a compatible rollback release
-- Verified-by: manual:Step 2 adds an automated test that agents may only lower environment limits
-- Verified-by: manual:Step 2 adds an automated test that an omitted environment field is compared as its default
+- Verified-by: test:components/store/src/store/p10_management/tests.rs::new_kind_waits_for_a_compatible_rollback_release
+- Verified-by: test:src/portolan/compiler/tests.rs::agents_may_only_lower_environment_limits
+- Verified-by: test:src/portolan/compiler/tests.rs::omitting_an_environment_field_is_compared_as_its_default
 - Verified-by: test:components/server-agent-api/src/server/agent_api/query/tests.rs::environment_facet_is_bounded_and_reports_coverage
 
 ### ADDED req-ev1a05: Environments never change what Claude or its runtime sees
@@ -242,10 +242,11 @@ egress address on OVH. Any difference blocks rollout.
 This lowers operational risk. It does not guarantee Anthropic's account
 decisions.
 
-The launch code takes no environment input in step 1. Add a launch comparison
-test with step 2, when the Controller first carries an environment.
+The launch code takes no environment input. A launch comparison test holds this
+now that the Controller carries an environment.
 
 - Verified-by: test:plugins/claude-code/runtime/startup.test.mjs::startup context ignores the project environment
+- Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
 - Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
 
 ### ADDED req-ev1a06: Keep the execution boundary replaceable

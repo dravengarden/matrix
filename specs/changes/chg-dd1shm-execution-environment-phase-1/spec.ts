@@ -31,5 +31,10 @@ export default defineSpecChange({
       at: "2026-12-17T03:43:14.224Z",
       priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
     },
+    {
+      reason: "name the step 2 tests that now exist",
+      at: "2026-12-17T06:46:03.126Z",
+      priorDigest: "sha256:9583e1b993301e96270b457dea1ccb72dd696691fdb685456f9fde624617ef0e",
+    },
   ],
 });
