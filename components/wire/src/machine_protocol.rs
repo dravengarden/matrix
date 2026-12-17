@@ -109,7 +109,10 @@ pub use portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION;
 pub const BROWSER_PER_UNIT_PROTOCOL_VERSION: u16 = 78;
 /// Protocol 79 enforces Device custody and reports account-scoped local removal.
 pub const PINNED_CUSTODY_PROTOCOL_VERSION: u16 = 79;
-pub const MACHINE_PROTOCOL_VERSION: u16 = PINNED_CUSTODY_PROTOCOL_VERSION;
+/// Protocol 80 Machines accept a project's environment selection before its
+/// keeper is prepared or replaced (`SelectEnvironment`).
+pub const PROJECT_ENVIRONMENT_PROTOCOL_VERSION: u16 = 80;
+pub const MACHINE_PROTOCOL_VERSION: u16 = PROJECT_ENVIRONMENT_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 mod command;

@@ -8,60 +8,10 @@
 //! This protects the session from its own workload. It is not a security
 //! boundary: the workload runs as the same user as the keeper.
 
-use serde::{Deserialize, Serialize};
+pub use crate::project_environment::Limits;
 
-/// Memory the unit always keeps for the keeper and executor.
-pub const RESERVE_MIB: u64 = 1024;
-/// Tasks the unit always keeps for the keeper and executor.
-const RESERVE_TASKS: u64 = 256;
-pub const MIN_MEMORY_MIB: u64 = 1024;
-pub const MIN_CPU_WEIGHT: u64 = 10;
-pub const MIN_TASKS: u64 = 128;
 #[cfg(target_os = "linux")]
 const MIB: u64 = 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    pub memory_mib: u64,
-    pub cpu_weight: u64,
-    pub tasks_max: u64,
-}
-
-impl Limits {
-    /// Refuse a limit too small to run basic commands.
-    ///
-    /// # Errors
-    /// Names the offending field.
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.memory_mib < MIN_MEMORY_MIB {
-            return Err("resources.memory_mib is below 1024");
-        }
-        if !(MIN_CPU_WEIGHT..=10_000).contains(&self.cpu_weight) {
-            return Err("resources.cpu_weight is outside 10..=10000");
-        }
-        if self.tasks_max < MIN_TASKS {
-            return Err("resources.tasks_max is below 128");
-        }
-        Ok(())
-    }
-
-    /// These limits inside a unit that allows `memory_mib` and `tasks`
-    /// (`None` is unlimited); `None` when the unit has no room for the
-    /// reserve and a usable workload.
-    #[must_use]
-    pub fn within(self, unit_memory_mib: Option<u64>, unit_tasks: Option<u64>) -> Option<Self> {
-        let room = |limit: Option<u64>, reserve: u64| {
-            limit.map_or(u64::MAX, |limit| limit.saturating_sub(reserve))
-        };
-        let limits = Self {
-            memory_mib: self.memory_mib.min(room(unit_memory_mib, RESERVE_MIB)),
-            tasks_max: self.tasks_max.min(room(unit_tasks, RESERVE_TASKS)),
-            ..self
-        };
-        limits.validate().is_ok().then_some(limits)
-    }
-}
 
 /// What an agent is told about a kernel out-of-memory kill in its command.
 #[must_use]

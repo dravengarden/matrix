@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0150_project_environments.sql",
+        "78b2357f29cd3e49d33ca6cb1f8bf757612544cad58f90e30fb280524c3b4887",
+    ),
+    (
         "0149_p10_management_plane.sql",
         "4c8f08b7a1d2764e96094cbdaff946a0059a30d182020541a588cd83b49a1234",
     ),
@@ -476,6 +480,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0123_project_environments.sql",
+        "ca8d975373a9db64d53e28bb5f1e7f8f914c827d1e38df64e7d67754b6f8d472",
+    ),
     (
         "0122_p10_management_plane.sql",
         "4c8f08b7a1d2764e96094cbdaff946a0059a30d182020541a588cd83b49a1234",
@@ -1436,4 +1444,52 @@ fn p10_management_plane_migrations_have_identical_bytes() {
         include_bytes!("../migrations/0149_p10_management_plane.sql"),
         include_bytes!("../migrations/sqlite/0122_p10_management_plane.sql"),
     );
+}
+
+#[test]
+fn sqlite_project_environments_migration_preserves_profiles_and_bindings() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    db.execute_batch(include_str!(
+        "../migrations/sqlite/0122_p10_management_plane.sql"
+    ))
+    .unwrap();
+    let digest = "a".repeat(64);
+    let insert = |kind: &str, operation: &str| {
+        db.execute(
+            "INSERT INTO p10_management_profiles VALUES ('owner', ?1, 'slug', 1, '{}', '[]', ?2, FALSE, '', 1, ?3)",
+            [kind, &digest, operation],
+        )
+    };
+    insert("call_policy", "one").unwrap();
+    assert!(insert("project_environment", "two").is_err());
+    let bind = "INSERT INTO p10_profile_bindings VALUES ('owner', 'agent', ?1, 1, 'call_policy', ?2, 1, ?3, 1)";
+    db.execute(bind, ["agent", "slug", &digest]).unwrap();
+    let indexes = || {
+        let mut stmt = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('p10_management_profiles', 'p10_profile_bindings') AND sql IS NOT NULL ORDER BY name").unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let before = indexes();
+    db.execute_batch(include_str!(
+        "../migrations/sqlite/0123_project_environments.sql"
+    ))
+    .unwrap();
+    assert_eq!(indexes(), before);
+    let rows: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM p10_management_profiles WHERE kind = 'call_policy' AND operation_id = 'one'), (SELECT COUNT(*) FROM p10_profile_bindings WHERE target_id = 'agent')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, (1, 1));
+    insert("project_environment", "two").unwrap();
+    assert!(insert("unknown", "three").is_err());
+    // The moved bindings still reference the profiles table by its name.
+    assert!(db.execute(bind, ["other", "missing", &digest]).is_err());
 }

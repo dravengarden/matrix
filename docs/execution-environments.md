@@ -573,6 +573,36 @@ behave as before, and older keepers ignore it.
   limits, peak and kills. `matrix/outOfMemory` answers for one process from the
   kernel's counters.
 
+A project may ask for something else in one `project-environments` document:
+
+```json
+{
+  "project": "matrix",
+  "profile": "heavy-build",
+  "toolchain": "host",
+  "resources": { "memory_mib": 32768, "cpu_weight": 100, "tasks_max": 16384 },
+  "env": { "RUST_LOG": "info" }
+}
+```
+
+- **Fields.** Only `project`, the exact workspace ID, is required. The document is
+  complete: a field left out means its default (`standard`, `auto`, the profile's
+  limits, no variables). There is no inheritance or template, and one project has
+  at most one document. The request is lowered to what the Machine's unit allows.
+- **Writing.** Use `admission.profile_plan` and `admission.profile_apply` with kind
+  `project_environment`. An agent may keep or lower limits and change nothing
+  else; the owner's step-up covers the rest, including removing a document. A
+  refusal names the `field`. Read it back from
+  `{"ref":"workspace:<machine>:<id>","facet":"environment"}`.
+- **Delivery.** The Controller sends the selection (`SelectEnvironment`, Machine
+  protocol 80) before it prepares or replaces a keeper. An older Machine, one
+  where the workspace is not enabled, and one set to `runtime-only` refuse an
+  override by name instead of ignoring it. A live keeper keeps what it has.
+- **Rollback gate.** An older Controller cannot start with this kind stored. Writes
+  answer `rollback_release_unverified` until the deployment records, in the file
+  named by `MATRIX_PROJECT_ENVIRONMENT_READER_FLOOR`, that the release a rollback
+  would select reads it. From then on the deployment refuses older releases.
+
 The Claude and Antigravity tool layers activate it (Antigravity not under
 `fish`). Colocated sessions and other Providers do not yet.
 

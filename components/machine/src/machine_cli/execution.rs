@@ -532,17 +532,16 @@ impl Manager {
             Action::Close {
                 session_id,
                 binding,
-            } => match self.close(&session_id, &binding).await {
-                Ok(()) => Response::Closed,
-                Err(reason) => Response::Refused { reason },
-            },
+            } => self.ended(&session_id, self.close(&session_id, &binding).await),
             Action::AbandonPreparation {
                 session_id,
                 preparation,
-            } => match self.abandon(&session_id, &preparation).await {
-                Ok(()) => Response::Closed,
-                Err(reason) => Response::Refused { reason },
-            },
+            } => self.ended(&session_id, self.abandon(&session_id, &preparation).await),
+            Action::SelectEnvironment {
+                session_id,
+                workspace_id,
+                selection,
+            } => self.select_environment(&session_id, &workspace_id, &selection),
             Action::Prepare {
                 session_id,
                 workspace_id,

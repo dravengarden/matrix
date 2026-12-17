@@ -521,6 +521,7 @@ pub struct Store {
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
+    project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row

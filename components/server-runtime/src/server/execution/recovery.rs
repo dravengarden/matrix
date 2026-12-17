@@ -550,6 +550,32 @@ async fn checked(
         )
     };
     check("").await?;
+    // Only automatic recovery retries a target that is not ready; an explicit
+    // Operator request keeps its exact diagnostic and repeats on request.
+    let target_connection = state
+        .machine_control
+        .operation_connection(machine)
+        .map_err(|error| {
+            if grant.is_none() {
+                target_not_ready()
+            } else {
+                error
+            }
+        })?;
+    let route = Route {
+        state,
+        automatic: grant.is_none(),
+        machine,
+        target: &target_connection,
+        runtime: runtime_connection.as_ref(),
+    };
+    if !already_committed {
+        // A refused environment must not fence a session that still works.
+        route
+            .select_environment(&current, &intent.previous.workspace.id)
+            .await?;
+        check("").await?;
+    }
     if expected == &original {
         if !store
             .commit_execution_binding(session, original.record(), pending.record())
@@ -568,42 +594,9 @@ async fn checked(
         pause_for_operator_maintenance(state, session);
     }
     check("; recovery remains fenced").await?;
-    // Only automatic recovery retries a target that is not ready; an explicit
-    // Operator request keeps its exact diagnostic and repeats on request.
-    let target_connection = state
-        .machine_control
-        .operation_connection(machine)
-        .map_err(|error| {
-            if grant.is_none() {
-                target_not_ready()
-            } else {
-                error
-            }
-        })?;
-    let response = state
-        .machine_control
-        .execution_request_bound(
-            &target_connection,
-            runtime_connection.as_ref(),
-            Request {
-                service_id: state.service_id.clone(),
-                machine_id: machine.clone(),
-                action: recovery_action(session, &intent, expected)?,
-            },
-        )
-        .await
-        .map_err(|error| {
-            if grant.is_some() {
-                error
-            } else if runtime_connection
-                .as_ref()
-                .is_some_and(|connection| !state.machine_control.is_current(connection))
-            {
-                target_not_ready()
-            } else {
-                unanswered(state, &target_connection, error)
-            }
-        })?;
+    let response = route
+        .send(recovery_action(session, &intent, expected)?)
+        .await?;
     let binding = recovered_binding(
         state,
         session,
@@ -743,6 +736,63 @@ fn recovered_binding(
 /// Repeating a committed operation only observes the installed lifetime.
 /// Recover can now advance a pending operation after a reboot, so replaying it
 /// here would replace a binding that the Controller has already committed.
+/// The connections one recovery is bound to.
+struct Route<'a> {
+    state: &'a AppState,
+    automatic: bool,
+    machine: &'a str,
+    target: &'a crate::machine_control::ConnectionToken,
+    runtime: Option<&'a crate::machine_control::ConnectionToken>,
+}
+
+impl Route<'_> {
+    async fn send(&self, action: Action) -> Result<Response, String> {
+        let control = &self.state.machine_control;
+        let request = Request {
+            service_id: self.state.service_id.clone(),
+            machine_id: self.machine.to_owned(),
+            action,
+        };
+        control
+            .execution_request_bound(self.target, self.runtime, request)
+            .await
+            .map_err(|error| {
+                if !self.automatic {
+                    error
+                } else if self
+                    .runtime
+                    .is_some_and(|connection| !control.is_current(connection))
+                {
+                    target_not_ready()
+                } else {
+                    unanswered(self.state, self.target, error)
+                }
+            })
+    }
+
+    /// The replacement keeper starts with the project environment of this
+    /// moment. The running one keeps its own.
+    async fn select_environment(
+        &self,
+        meta: &crate::core::SessionMeta,
+        project: &str,
+    ) -> Result<(), String> {
+        use super::environment::{SelectError, selected, selection};
+        // Automatic recovery waits out a passing problem.
+        let refusal = |error| match error {
+            SelectError::NotReady(_) if self.automatic => target_not_ready(),
+            error => error.into_message(),
+        };
+        if let Some(select) = selection(self.state, meta, self.machine, project)
+            .await
+            .map_err(refusal)?
+        {
+            selected(self.send(select).await?).map_err(refusal)?;
+        }
+        Ok(())
+    }
+}
+
 fn recovery_action(
     session: &str,
     intent: &RecoveryV1,

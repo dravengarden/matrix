@@ -354,7 +354,7 @@ pub struct Args {
     )]
     execution_env: Vec<String>,
     /// Give new sessions their project's toolchain and workload limits:
-    /// `off`, `all`, or workspace IDs separated by commas.
+    /// `off`, `all`, `runtime-only`, or workspace IDs separated by commas.
     #[arg(
         long,
         env = "MATRIX_MACHINE_PROJECT_ENVIRONMENTS",

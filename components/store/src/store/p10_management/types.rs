@@ -13,6 +13,8 @@ pub enum P10ProfileKind {
     PlacementProfile,
     CallPolicy,
     EnvironmentProfile,
+    /// What one project asks of its execution environment.
+    ProjectEnvironment,
 }
 
 impl P10ProfileKind {
@@ -21,6 +23,7 @@ impl P10ProfileKind {
             Self::PlacementProfile => "placement_profile",
             Self::CallPolicy => "call_policy",
             Self::EnvironmentProfile => "environment_profile",
+            Self::ProjectEnvironment => "project_environment",
         }
     }
 
@@ -29,6 +32,7 @@ impl P10ProfileKind {
             Self::PlacementProfile => "placement-profiles",
             Self::CallPolicy => "call-policies",
             Self::EnvironmentProfile => "environment-profiles",
+            Self::ProjectEnvironment => "project-environments",
         }
     }
 
@@ -37,6 +41,7 @@ impl P10ProfileKind {
             Self::PlacementProfile => "placement-profile.json",
             Self::CallPolicy => "call-policy.json",
             Self::EnvironmentProfile => "environment-profile.json",
+            Self::ProjectEnvironment => "project-environment.json",
         }
     }
 
@@ -45,6 +50,7 @@ impl P10ProfileKind {
             "placement_profile" | "placement-profiles" => Ok(Self::PlacementProfile),
             "call_policy" | "call-policies" => Ok(Self::CallPolicy),
             "environment_profile" | "environment-profiles" => Ok(Self::EnvironmentProfile),
+            "project_environment" | "project-environments" => Ok(Self::ProjectEnvironment),
             _ => anyhow::bail!("invalid P10 profile kind"),
         }
     }
@@ -564,7 +570,9 @@ pub fn normalize_dependencies(deps: &[P10ProfileDependency]) -> Result<Vec<P10Pr
     out.sort();
     for dep in &out {
         ensure!(
-            valid_slug(&dep.slug) && dep.revision > 0,
+            valid_slug(&dep.slug)
+                && dep.revision > 0
+                && dep.kind != P10ProfileKind::ProjectEnvironment,
             "invalid_dependency"
         );
     }

@@ -1,3 +1,5 @@
 provider_action_logs_next
 scheduled_provider_actions_next
 session_pinned_docs_new
+p10_management_profiles_new
+p10_profile_bindings_new

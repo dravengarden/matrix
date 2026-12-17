@@ -6,11 +6,13 @@
 //!   and `p10_admission_records`.
 
 mod ceilings;
+mod environments;
 mod grants;
 mod metrics;
 mod profiles;
 mod types;
 
+pub use environments::{EnvironmentWriteRefusal, ProjectEnvironmentDocument, read_selection};
 pub use types::*;
 
 #[cfg(test)]

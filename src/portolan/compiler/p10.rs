@@ -1,6 +1,6 @@
 //! Portolan B closed-schema validation and real authority resolution for P10-C
 //! blueprints (`placement-profiles`, `call-policies`, `environment-profiles`,
-//! `req-v2a108`).
+//! `project-environments`, `req-v2a108`).
 //!
 //! All `Effects` and `[host, owner, user]` bounds are derived from concrete
 //! profile dimensions and durable authoritative ceilings — never synthetic tags
@@ -14,14 +14,15 @@ use crate::admission::{
     validate_environment_profile, validate_placement_scope,
 };
 use crate::portolan::authority::Effects;
-use crate::store::p10_management::{P10AuthoritativeCeilings, P10ProfileKind};
+use crate::project_environment::{Limits, MAX_CPU_WEIGHT, MAX_MEMORY_MIB, MAX_TASKS, Selection};
+use crate::store::p10_management::{P10AuthoritativeCeilings, P10ProfileKind, read_selection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn is_p10_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "placement-profiles" | "call-policies" | "environment-profiles"
+        "placement-profiles" | "call-policies" | "environment-profiles" | "project-environments"
     )
 }
 
@@ -33,6 +34,7 @@ pub(super) fn validate_fields(kind: &str, fields: &Value) -> bool {
             .is_ok_and(|p| validate_call_policy(&p, None).is_ok()),
         "environment-profiles" => serde_json::from_value::<EnvironmentProfile>(fields.clone())
             .is_ok_and(|e| validate_environment_profile(&e).is_ok()),
+        "project-environments" => read_selection(fields).is_ok(),
         _ => false,
     }
 }
@@ -312,6 +314,45 @@ fn environment_bounds(next: &EnvironmentProfile) -> [Effects; 3] {
     [base.clone(), base.clone(), base]
 }
 
+fn push_limits(limits: Limits, fx: &mut Effects) {
+    fx.limits.insert("memory_mib".into(), limits.memory_mib);
+    fx.limits.insert("cpu_weight".into(), limits.cpu_weight);
+    fx.limits.insert("tasks_max".into(), limits.tasks_max);
+}
+
+/// The complete environment a selection stands for. Values of variables stay
+/// out of it: the caller compares them.
+fn selection_effects(selection: &Selection) -> Effects {
+    let mut fx = Effects::default();
+    push_limits(selection.limits(), &mut fx);
+    fx.choices.extend([
+        format!("project:{}", selection.project),
+        format!("profile:{}", selection.profile.as_str()),
+        format!("toolchain:{}", selection.toolchain.as_str()),
+    ]);
+    fx.choices
+        .extend(selection.env.keys().map(|name| format!("env:{name}")));
+    fx
+}
+
+/// The schema is the only bound here: each Machine lowers a request to what
+/// its own units allow.
+fn selection_bounds(before: &Effects, after: &Effects) -> [Effects; 3] {
+    let mut bound = Effects {
+        choices: before.choices.union(&after.choices).cloned().collect(),
+        ..Effects::default()
+    };
+    push_limits(
+        Limits {
+            memory_mib: MAX_MEMORY_MIB,
+            cpu_weight: MAX_CPU_WEIGHT,
+            tasks_max: MAX_TASKS,
+        },
+        &mut bound,
+    );
+    std::array::from_fn(|_| bound.clone())
+}
+
 /// Record the three authoritative ceiling revisions in `Context.policy` so
 /// `compiler::plan` commits to them in the plan digest and detects drift.
 pub fn record_ceiling_policy(
@@ -408,6 +449,20 @@ pub fn resolve_p10_effects(
                 bounds,
                 cmp == ProfileComparison::WideningOrIncomparable,
             ))
+        }
+        "project-environments" => {
+            let next: Selection =
+                serde_json::from_value(after.clone()).map_err(Error(5).redacted())?;
+            // Without a document the project runs with the defaults.
+            let prev = before
+                .map(|v| serde_json::from_value::<Selection>(v.clone()))
+                .transpose()
+                .map_err(Error(9).redacted())?
+                .unwrap_or_else(|| Selection::default_for(&next.project));
+            let before_fx = selection_effects(&prev);
+            let after_fx = selection_effects(&next);
+            let bounds = selection_bounds(&before_fx, &after_fx);
+            Ok((before_fx, after_fx, bounds, !next.only_lowers(&prev)))
         }
         _ => Err(Error(5)),
     }

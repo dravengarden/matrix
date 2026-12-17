@@ -238,6 +238,15 @@ pub struct ServeArgs {
     #[arg(long, visible_alias = "placement-floor", value_name = "PATH")]
     pub placement_policy: Option<PathBuf>,
 
+    /// Receipt of the deployment that a rollback release reads project
+    /// environments. Without it they cannot be written.
+    #[arg(
+        long,
+        env = "MATRIX_PROJECT_ENVIRONMENT_READER_FLOOR",
+        value_name = "PATH"
+    )]
+    pub project_environment_reader_floor: Option<PathBuf>,
+
     /// Restrict a Provider's sessions, login executor and usage commands to an
     /// enrolled Machine. Repeat provider=machine to permit multiple Machines.
     /// Omitted Providers retain their ordinary placement policy.

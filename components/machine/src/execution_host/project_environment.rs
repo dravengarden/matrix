@@ -4,6 +4,7 @@
 //! The Machine resolves it before the keeper starts and stores it beside the
 //! launch contract. Without that file a keeper behaves exactly as before.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use super::limits::Limits;
 use super::process_tree::Trees;
 use super::toolchain::{Launch, Toolchain};
 use crate::execution_protocol::LaunchContract;
+use crate::project_environment::Profile;
 
 /// The file beside `contract.json`.
 pub const FILE: &str = "environment.json";
@@ -23,13 +25,6 @@ pub const FILE: &str = "environment.json";
 pub const INITIALIZATION_KEY: &str = "matrixEnvironment";
 /// Asks whether the kernel killed part of one process tree for lack of memory.
 pub const OUT_OF_MEMORY_METHOD: &str = "matrix/outOfMemory";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Profile {
-    Standard,
-    HeavyBuild,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -46,6 +41,12 @@ pub struct ProjectEnvironment {
     pub profile: Profile,
     pub toolchain: ToolchainKind,
     pub resources: Limits,
+    /// Set for agent commands, like the toolchain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Fields the project's document changes from their defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overridden: Vec<String>,
 }
 
 /// Read from the state directory, not yet applied.
@@ -61,6 +62,8 @@ pub(super) struct Enforced {
 pub(super) struct Active {
     enforced: Enforced,
     toolchain: Option<Result<Arc<Toolchain>>>,
+    /// With the host's tools, the script that sets the project's variables.
+    variables: Option<Result<PathBuf>>,
 }
 
 /// Read the stored environment and apply its limits. Call before the keeper
@@ -107,7 +110,7 @@ impl Admitted {
             Err(error) => return Err(error).context("reading the project environment"),
         };
         ensure!(
-            metadata.is_file() && metadata.mode() & 0o077 == 0 && metadata.len() <= 64 * 1024,
+            metadata.is_file() && metadata.mode() & 0o077 == 0 && metadata.len() <= 256 * 1024,
             "invalid project environment file"
         );
         // A read-only managed child keeps its own, narrower environment.
@@ -121,10 +124,7 @@ impl Admitted {
             environment.schema == 1,
             "unsupported project environment schema"
         );
-        environment
-            .resources
-            .validate()
-            .map_err(anyhow::Error::msg)?;
+        environment.resources.validate()?;
         Ok(Some(Self(environment)))
     }
 
@@ -165,13 +165,17 @@ impl Enforced {
                     .ok()
                     .and_then(|helper| Some((helper, trees.admit_project_shell()?))),
                 nix: PathBuf::from("nix"),
+                variables: self.environment.env.clone(),
             };
             let worktree = Path::new(&contract.binding.workspace.cwd);
             Toolchain::start(state_dir, worktree, launch)
         });
+        let variables = (toolchain.is_none() && !self.environment.env.is_empty())
+            .then(|| super::toolchain::publish_variables(state_dir, &self.environment.env));
         Active {
             enforced: self,
             toolchain,
+            variables,
         }
     }
 }
@@ -191,6 +195,11 @@ impl Active {
             "schema": 1,
             "profile": environment.profile,
             "toolchain": match &self.toolchain {
+                None if matches!(self.variables, Some(Err(_))) => json!({
+                    "kind": "host",
+                    "state": "failed",
+                    "reason": "the project's variables could not be published",
+                }),
                 None => json!({"kind": "host", "state": "active"}),
                 Some(Ok(toolchain)) => toolchain.describe(),
                 Some(Err(_)) => json!({
@@ -203,6 +212,12 @@ impl Active {
         });
         if let Some(Ok(toolchain)) = &self.toolchain {
             value["activation"] = json!(toolchain.activation());
+        }
+        if let Some(Ok(script)) = &self.variables {
+            value["activation"] = json!(script);
+        }
+        if !environment.overridden.is_empty() {
+            value["overridden"] = json!(environment.overridden);
         }
         #[cfg(target_os = "linux")]
         if let Ok(workload) = &self.enforced.workload {

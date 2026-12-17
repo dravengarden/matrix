@@ -157,6 +157,33 @@ macro_rules! ensure_profile_unreferenced_tx {
     }};
 }
 
+/// One project has at most one document.
+macro_rules! ensure_only_document_tx {
+    ($tx:expr, $req:expr) => {{
+        let others: Vec<(String,)> = sql::query_as(
+            "SELECT p.payload_json FROM p10_management_profiles p \
+             WHERE p.owner_user_id=$1 AND p.kind=$2 AND p.slug<>$3 AND NOT p.archived \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM p10_management_profiles n \
+                 WHERE n.owner_user_id=p.owner_user_id AND n.kind=p.kind \
+                   AND n.slug=p.slug AND n.revision > p.revision \
+               )",
+        )
+        .bind(&$req.owner_user_id)
+        .bind($req.kind.as_str())
+        .bind(&$req.slug)
+        .fetch_all(&mut *$tx)
+        .await?;
+        let project = super::environments::selection(&$req.payload_json)?.project;
+        for (payload,) in others {
+            ensure!(
+                super::environments::selection(&payload)?.project != project,
+                "project_already_configured"
+            );
+        }
+    }};
+}
+
 macro_rules! put_profile_tx {
     ($db:expr, $tx:expr, $is_pg:expr, $req:expr, $deps:expr, $deps_json:expr, $commit:expr, $capture:expr) => {{
         if $is_pg {
@@ -164,7 +191,12 @@ macro_rules! put_profile_tx {
                 "matrix:p10:profile:{}:{}:{}",
                 $req.owner_user_id,
                 $req.kind.as_str(),
-                $req.slug
+                // Documents of one project compete, whatever their slugs.
+                if $req.kind == P10ProfileKind::ProjectEnvironment {
+                    ""
+                } else {
+                    $req.slug.as_str()
+                }
             );
             sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind(&lock_key)
@@ -222,6 +254,9 @@ macro_rules! put_profile_tx {
                         &$req.slug,
                         &$deps
                     );
+                    if $req.kind == P10ProfileKind::ProjectEnvironment {
+                        ensure_only_document_tx!($tx, $req);
+                    }
                 }
                 if let Some(bc) = $commit {
                     if $req.privileged {
@@ -617,6 +652,7 @@ impl Store {
                 && req.now_ms > 0,
             "invalid_profile_write"
         );
+        self.check_environment_write(req)?;
         let deps_json = serde_json::to_string(&deps)?;
         let guard = self.portolan.admit().await?;
         let capture = guard.enabled;
@@ -832,6 +868,10 @@ impl Store {
                 && valid_id(&req.operation_id)
                 && req.now_ms > 0,
             "invalid_profile_binding"
+        );
+        ensure!(
+            req.profile_kind != P10ProfileKind::ProjectEnvironment,
+            "kind_not_bindable"
         );
         let guard = self.portolan.admit().await?;
         let capture = guard.enabled;

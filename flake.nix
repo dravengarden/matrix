@@ -1194,7 +1194,12 @@
           ${matrix-command-aliases}
           test -x "$out/bin/matrix"
           cat >"$out/etc/cowboy-release/source.json" <<'EOF'
-          ${builtins.toJSON (release-source "controller" false)}
+          ${builtins.toJSON ((release-source "controller" false) // {
+            # This Controller starts with stored project environments. Once the
+            # release a rollback selects declares it too, the deployment opens
+            # writes and refuses any release that does not.
+            projectEnvironments = { readerSchema = 1; };
+          })}
           EOF
         '';
 

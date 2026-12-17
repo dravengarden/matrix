@@ -39,26 +39,6 @@ const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const DIRECTORY: &str = "project-environment";
 const MAX_DROPPED_NAMES: usize = 16;
 
-/// Set by a build or owned by the host, never by a project.
-const INTERNAL: &[&str] = &[
-    "HOST_PATH",
-    // The build platform's linker, refused below with the loader's names.
-    "LD_FOR_BUILD",
-    "NIX_BUILD_TOP",
-    "NIX_ENFORCE_PURITY",
-    "NIX_LOG_FD",
-    "NIX_STORE",
-    "OLDPWD",
-    "PWD",
-    "SHLVL",
-    "TEMP",
-    "TEMPDIR",
-    "TERM",
-    "TMP",
-    "TZ",
-    "_",
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     Pending,
@@ -93,6 +73,8 @@ pub(super) struct Launch {
     pub cgroup: Option<(PathBuf, PathBuf)>,
     /// The evaluator, `nix` in production.
     pub nix: PathBuf,
+    /// The project's own variables; they win over the shell's.
+    pub variables: BTreeMap<String, String>,
 }
 
 impl Toolchain {
@@ -113,7 +95,8 @@ impl Toolchain {
             .read_write(true)
             .open_receiver(&request)?;
         let path = directory.to_str().context("state path is not UTF-8")?;
-        std::fs::write(directory.join("activate.sh"), activation_script(path))?;
+        let script = variables(&launch.variables) + &activation_script(path);
+        std::fs::write(directory.join("activate.sh"), script)?;
         let toolchain = Arc::new(Self {
             directory,
             worktree: worktree.to_owned(),
@@ -418,6 +401,33 @@ fn source_digest(worktree: &Path) -> [u8; 32] {
     digest.finalize().into()
 }
 
+/// Publish a script that only sets the project's variables.
+pub(super) fn publish_variables(
+    state_dir: &Path,
+    values: &BTreeMap<String, String>,
+) -> Result<PathBuf> {
+    let directory = state_dir.join(DIRECTORY);
+    std::fs::create_dir(&directory)?;
+    let path = directory.join("activate.sh");
+    std::fs::write(&path, variables(values))?;
+    Ok(path)
+}
+
+fn variables(values: &BTreeMap<String, String>) -> String {
+    values
+        .iter()
+        .map(|(name, value)| export(name, value))
+        .collect()
+}
+
+/// Set one variable, unless the command already has it.
+fn export(name: &str, value: &str) -> String {
+    format!(
+        "[ -n \"${{{name}+x}}\" ] || export {name}={}\n",
+        quote(value)
+    )
+}
+
 /// Sourced by an agent command in any POSIX-like shell. The first command asks
 /// for the project shell and waits for it; once one has waited in vain, later
 /// commands do not, and pick the tools up when they are ready.
@@ -476,7 +486,7 @@ fn exports(
     for (name, value) in variables {
         if name == "PATH"
             || name == "MATRIX_CAPTURE"
-            || INTERNAL.contains(&name.as_str())
+            || crate::execution_target_environment::PROJECT_INTERNAL.contains(&name.as_str())
             || baseline.get(name) == Some(value)
         {
             continue;
@@ -497,10 +507,7 @@ fn exports(
             }
             continue;
         }
-        script.push_str(&format!(
-            "[ -n \"${{{name}+x}}\" ] || export {name}={}\n",
-            quote(value)
-        ));
+        script.push_str(&export(name, value));
     }
     // Drop the host's own list, which the shell keeps as a whole, and not its
     // single entries: a command's PATH may lack one the keeper has.

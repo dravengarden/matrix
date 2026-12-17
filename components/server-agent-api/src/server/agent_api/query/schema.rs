@@ -57,6 +57,10 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
                 | "memory_peak_mib"
                 | "out_of_memory_kills"
                 | "outside_limits"
+                | "overridden"
+                | "document"
+                | "revision"
+                | "writable"
         ),
         _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
             (matches!(leaf, "effective" | "activation")
@@ -211,12 +215,23 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
         if f == "usage" {
             tree = json!({"sessions":"number","bindings":"number"})
         }
-        if f == "environment" {
+        if f == "environment" && k.name == "workspace" {
+            tree = json!({
+                "document": "string|null, edit with admission.profile_plan kind project_environment",
+                "revision": "number|null",
+                "profile": "standard|heavy-build",
+                "toolchain": "{kind:auto|host}",
+                "limits": "{memory_mib,cpu_weight,tasks_max}, requested; the Machine may lower them",
+                "overridden": "string[]",
+                "writable": "boolean"
+            });
+        } else if f == "environment" {
             tree = json!({
                 "covered": "boolean",
                 "reason": "string",
                 "profile": "standard|heavy-build",
                 "toolchain": "{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}",
+                "overridden": "string[]",
                 "limits_enforced": "boolean",
                 "limits": "{memory_mib,cpu_weight,tasks_max}",
                 "memory_peak_mib": "number",

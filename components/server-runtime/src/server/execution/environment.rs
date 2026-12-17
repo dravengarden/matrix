@@ -1,4 +1,5 @@
-//! What a session's execution target says about its project environment.
+//! The project environment of an execution target: what the Controller selects
+//! for a session's next keeper, and what the target says about a running one.
 
 use std::time::Duration;
 
@@ -7,12 +8,130 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::core::SessionMeta;
 use crate::execution_protocol::{Command, Response as KeeperResponse, Scope};
+use crate::machine_protocol::PROJECT_ENVIRONMENT_PROTOCOL_VERSION;
 use crate::machine_protocol::execution::{Action, Request, Response};
+use crate::project_environment::Selection;
 
 /// The keeper's key in its initialization.
 const KEY: &str = "matrixEnvironment";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TEXT: usize = 240;
+
+/// Why a session's environment could not be selected.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SelectError {
+    /// The same request may succeed later.
+    NotReady(String),
+    /// Someone has to change the document or update the Machine first.
+    Refused(String),
+}
+
+impl SelectError {
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::NotReady(message) | Self::Refused(message) => message,
+        }
+    }
+}
+
+/// The request that must be answered before a keeper is prepared or replaced.
+/// `None` when the Machine predates environments and the project has none.
+///
+/// # Errors
+/// When the document cannot be read, or the Machine cannot honour it.
+pub async fn selection(
+    state: &AppState,
+    meta: &SessionMeta,
+    machine_id: &str,
+    project: &str,
+) -> Result<Option<Action>, SelectError> {
+    let document = match (&state.store, &meta.owner_user_id) {
+        (Some(store), Some(owner)) => store
+            .p10_project_environment(owner, project)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, project, "project environment not readable");
+                SelectError::NotReady(format!("Cannot read the project environment of {project}"))
+            })?,
+        _ => None,
+    };
+    // The default is sent too: it clears what an earlier document left behind.
+    let selection = document.map_or_else(
+        || Selection::default_for(project),
+        |document| document.selection,
+    );
+    if state
+        .machine_control
+        .machine_supports(machine_id, PROJECT_ENVIRONMENT_PROTOCOL_VERSION)
+    {
+        return Ok(Some(Action::SelectEnvironment {
+            session_id: meta.id.clone(),
+            workspace_id: project.to_owned(),
+            selection: Box::new(selection),
+        }));
+    }
+    let overridden = selection.overridden();
+    if overridden.is_empty() {
+        return Ok(None);
+    }
+    // Offline Machines support nothing; only a connected one is too old.
+    if state
+        .machine_control
+        .operation_connection(machine_id)
+        .is_err()
+    {
+        return Err(SelectError::NotReady(format!(
+            "Machine {machine_id} is not connected"
+        )));
+    }
+    Err(SelectError::Refused(format!(
+        "Machine {machine_id} must be updated (execution protocol {PROJECT_ENVIRONMENT_PROTOCOL_VERSION}, \
+         project environments) before it can honour {} of project {project}.",
+        overridden.join(", ")
+    )))
+}
+
+/// Read the target's answer to [`selection`].
+///
+/// # Errors
+/// When the target did not store the selection.
+pub fn selected(response: Response) -> Result<(), SelectError> {
+    match response {
+        Response::EnvironmentSelected => Ok(()),
+        Response::EnvironmentRefused { refused } => Err(SelectError::Refused(format!(
+            "The project environment was refused: {refused}"
+        ))),
+        _ => Err(SelectError::NotReady(
+            "The target did not accept the project environment".into(),
+        )),
+    }
+}
+
+/// The `environment` facet of one project: what its next keeper asks for.
+pub async fn project_facet(state: &AppState, owner: &str, project: &str) -> Option<Value> {
+    let store = state.store.as_ref()?;
+    let document = store.p10_project_environment(owner, project).await.ok()?;
+    let (slug, revision, selection) = match document {
+        Some(found) => (Some(found.slug), Some(found.revision), found.selection),
+        None => (None, None, Selection::default_for(project)),
+    };
+    let limits = selection.limits();
+    Some(json!({
+        "document": slug.map(|slug| format!("project-environments/{slug}")),
+        "revision": revision,
+        "profile": selection.profile.as_str(),
+        "toolchain": {"kind": selection.toolchain.as_str()},
+        "limits": {
+            "memory_mib": limits.memory_mib,
+            "cpu_weight": limits.cpu_weight,
+            "tasks_max": limits.tasks_max,
+        },
+        // Names only: `env.NAME`.
+        "overridden": selection.overridden(),
+        "writable": store.environment_floor_met(),
+    }))
+}
 
 fn uncovered(reason: &str) -> Value {
     json!({"covered": false, "reason": reason})
@@ -84,6 +203,9 @@ pub fn project(value: Option<&Value>) -> Value {
                 names.iter().filter_map(text).take(16).collect::<Vec<_>>()
             }),
         },
+        "overridden": value["overridden"].as_array().map(|names| {
+            names.iter().filter_map(text).take(40).collect::<Vec<_>>()
+        }).unwrap_or_default(),
         "limits_enforced": resources["enforced"] == true,
         "limits": {
             "memory_mib": resources["memory_mib"].as_u64(),
@@ -111,12 +233,14 @@ mod tests {
             "profile": "standard",
             "activation": "/private/path",
             "future": "x",
+            "overridden": ["env.RUST_LOG", 1],
             "toolchain": {"kind": "nix", "state": "failed", "reason": "r".repeat(10_000),
                 "dropped": vec!["N".repeat(1000); 100]},
             "resources": {"enforced": true, "memory_mib": 23552, "out_of_memory_kills": 1},
         })));
         assert_eq!(facet["covered"], true);
         assert_eq!(facet["limits"]["memory_mib"], 23552);
+        assert_eq!(facet["overridden"], json!(["env.RUST_LOG"]));
         assert_eq!(facet["out_of_memory_kills"], 1);
         let text = facet.to_string();
         assert!(text.len() < 8192 && !text.contains("private") && !text.contains("future"));

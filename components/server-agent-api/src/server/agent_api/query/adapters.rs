@@ -236,6 +236,14 @@ async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
                     Some(rev),
                 );
             }
+            if p.q["facet"] == "environment"
+                && v["ref"] == p.q["ref"]
+                && let Some(data) =
+                    crate::server::execution::environment::project_facet(h.state, h.owner, &w.id)
+                        .await
+            {
+                attach(s, &mut v, "environment", data, None);
+            }
             s.insert(v);
         }
     }

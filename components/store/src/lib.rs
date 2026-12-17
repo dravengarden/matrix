@@ -114,7 +114,6 @@ pub use cowboy_wire::machine_auth;
 pub use cowboy_wire::machine_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::mcp_binding;
-pub use cowboy_wire::post_edit_inspect;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::provider_account;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -122,6 +121,7 @@ pub use cowboy_wire::runtime_wire;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::service_identity;
 pub use cowboy_wire::wrap_up;
+pub use cowboy_wire::{post_edit_inspect, project_environment};
 #[cfg(feature = "full")]
 #[doc(hidden)]
 pub use png;

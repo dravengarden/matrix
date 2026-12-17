@@ -141,6 +141,26 @@ async fn dispatch_read_profiles(
     Ok(json!({ "base": base, "profiles": profiles }))
 }
 
+/// A refused project environment as a `rejected` reply, so that the agent
+/// learns which field to change.
+async fn environment_refusal(
+    store: &crate::store::Store,
+    owner: &str,
+    kind: P10ProfileKind,
+    slug: &str,
+    fields: &Value,
+) -> Result<Option<Value>, String> {
+    Ok(
+        web::admission_api::profiles::environment_refusal(store, owner, kind, slug, fields)
+            .await
+            .map_err(str::to_owned)?
+            .map(|mut refusal| {
+                refusal["status"] = json!("rejected");
+                refusal
+            }),
+    )
+}
+
 async fn dispatch_plan(
     store: &crate::store::Store,
     owner: &str,
@@ -151,6 +171,9 @@ async fn dispatch_plan(
     let req: ProfilePlanInput =
         serde_json::from_value(input).map_err(control_err("invalid_argument"))?;
     let kind = P10ProfileKind::parse(&req.kind).map_err(control_err("invalid_argument"))?;
+    if let Some(refusal) = environment_refusal(store, owner, kind, &req.slug, &req.fields).await? {
+        return Ok(refusal);
+    }
     let staged = web::admission_api::profiles::build_p10_plan(
         store,
         owner,
@@ -209,6 +232,9 @@ async fn dispatch_apply(
     let req: ProfileApplyInput =
         serde_json::from_value(input).map_err(control_err("invalid_argument"))?;
     let kind = P10ProfileKind::parse(&req.kind).map_err(control_err("invalid_argument"))?;
+    if let Some(refusal) = environment_refusal(store, owner, kind, &req.slug, &req.fields).await? {
+        return Ok(refusal);
+    }
     let staged = web::admission_api::profiles::build_p10_plan(
         store,
         owner,
@@ -345,6 +371,9 @@ fn dispatch_ask_owner(owner: &str, parent: &SessionMeta, input: Value) -> Result
         "requires_human_cardea_step_up": true,
     }))
 }
+
+#[cfg(test)]
+mod environment_tests;
 
 #[cfg(test)]
 mod tests {

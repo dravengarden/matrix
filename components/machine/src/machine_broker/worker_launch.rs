@@ -1922,3 +1922,142 @@ impl Broker {
                 .is_ok()
     }
 }
+
+/// The Claude worker's whole launch, as the runtime Machine starts it.
+#[cfg(test)]
+async fn claude_launch(
+    state: &Path,
+    binding: &serde_json::Value,
+) -> (Vec<std::ffi::OsString>, Vec<(&'static str, String)>) {
+    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../../plugins/claude-code/provider.json"
+    ))
+    .unwrap();
+    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let package_path = state.join("provider.json");
+    std::fs::write(&package_path, package.canonical_bytes().unwrap()).unwrap();
+    let behavior = package.manifest.runtime.behavior.clone();
+    // The executor this Provider accepts, so that the launch is a real one.
+    let Some(cowboy_provider_sdk::ExecutionBehavior::JsonrpcV1 { executor_digests }) =
+        &behavior.execution
+    else {
+        panic!("Claude runs on an execution target");
+    };
+    let mut binding = binding.clone();
+    binding["environment"]["executor_digest"] = serde_json::json!(executor_digests.iter().next());
+    let session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "claude-session", "provider": "claude-code",
+        "provider_version": package.manifest.version,
+        "provider_generation_digest": "signed", "provider_auth_generation": 1,
+        "cwd": "/runtime/claude-session", "generation": "worker",
+        "execution_binding": binding,
+    }))
+    .unwrap();
+    let provider = Some(ProviderLaunchContext {
+        package_path,
+        command: "/runtime/bin/claude".into(),
+        version: session.provider_version.clone(),
+        behavior,
+        environment: Default::default(),
+        remove_environment: Default::default(),
+        remove_environment_prefixes: Default::default(),
+        home: Some(state.join("home")),
+        execution_jsonrpc: true,
+        mcp_bindings: true,
+        network: None,
+        managed_continue_profiles: Default::default(),
+        portable_auth_evidence: None,
+        native_donor_auth_evidence: None,
+    });
+    let broker = Broker::new(MachineBrokerArgs {
+        socket: state.join("broker.sock"),
+        worker_command: PathBuf::from("/bin/false"),
+        desired_generation: "worker".into(),
+        spawn_mode: SpawnMode::Direct,
+        worker_environment: BTreeMap::new(),
+        provider_store: Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                &state.join("plugins"),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        ),
+        worktree_root: crate::session_workspace::WorktreeRoots::single(state.join("worktrees")),
+        configured_workspaces: None,
+        worker_ready_timeout: Duration::from_secs(2),
+        call_context_root: Some(state.to_owned()),
+        memory_relay: None,
+        host_ipv4_only_egress: None,
+    });
+    let environment = broker
+        .prepare_launch_environment(&session, &provider)
+        .await
+        .unwrap();
+    let mut command = Command::new("/bin/false");
+    broker
+        .push_worker_args(&mut command, Path::new("/bin/false"), &session)
+        .await
+        .unwrap();
+    let command = command.as_std();
+    assert_eq!(command.get_envs().count(), 0);
+    (
+        command.get_args().map(ToOwned::to_owned).collect(),
+        environment,
+    )
+}
+
+/// The launch is a function of the session and its binding. Neither carries a
+/// project environment, and one found on the runtime Machine is not read.
+#[cfg(test)]
+#[tokio::test]
+async fn claude_launch_is_identical_with_an_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let binding = serde_json::json!({
+        "schema": 1, "id": "11111111111111111111111111111111", "revision": 1,
+        "runtime": {"machine_id": "ovh", "cwd": "/runtime/claude-session"},
+        "environment": {"machine_id": "hawk", "id": "22222222222222222222222222222222",
+            "incarnation": "33333333333333333333333333333333",
+            "executor_digest": format!("sha256:{}", "a".repeat(64)), "protocol": 1},
+        "workspace": {"id": "matrix", "worktree_id": "claude-session",
+            "source_path": "/source", "cwd": "/worktrees/claude-session"},
+        "access": "project",
+    });
+    let plain = claude_launch(state, &binding).await;
+    assert!(
+        plain
+            .0
+            .iter()
+            .any(|argument| argument == "--execution-binding")
+    );
+
+    let selection = serde_json::json!({
+        "project": "matrix", "profile": "heavy-build", "toolchain": "host",
+        "env": {"RUST_LOG": "canary-value"},
+    })
+    .to_string();
+    for path in [
+        ".selections/claude-session.json",
+        "execution/.selections/claude-session.json",
+        "execution-environments/.selections/claude-session.json",
+        "home/environment.json",
+        "environment.json",
+    ] {
+        let path = state.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &selection).unwrap();
+    }
+    let with_environment = claude_launch(state, &binding).await;
+    assert_eq!(plain, with_environment);
+    assert!(!format!("{with_environment:?}").contains("canary-value"));
+
+    // Nor can a binding smuggle one in: it names every field it accepts.
+    let mut extended = binding.clone();
+    extended["environment"]["env"] = serde_json::json!({"RUST_LOG": "canary-value"});
+    assert!(
+        crate::execution_environment::ExecutionBinding::from_record(extended)
+            .decode()
+            .is_err()
+    );
+}

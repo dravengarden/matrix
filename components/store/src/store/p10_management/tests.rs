@@ -1278,3 +1278,211 @@ async fn postgres_p10_management_contract() {
         .expect("isolated PostgreSQL URL required");
     run_p10_management_contract(Some(url)).await;
 }
+
+fn environment_write(
+    slug: &str,
+    expected_revision: i64,
+    fields: &serde_json::Value,
+    archived: bool,
+) -> PutP10ManagementProfile {
+    let payload_json = fields.to_string();
+    PutP10ManagementProfile {
+        owner_user_id: "owner-a".into(),
+        kind: P10ProfileKind::ProjectEnvironment,
+        slug: slug.into(),
+        expected_revision,
+        payload_digest: compute_profile_payload_digest(&payload_json, &[]).unwrap(),
+        payload_json,
+        dependencies: vec![],
+        archived,
+        actor_id: "person:owner-a".into(),
+        operation_id: format!("env-{slug}-{expected_revision}-{archived}"),
+        agent_session: None,
+        portolan_base: None,
+        portolan_digest: None,
+        privileged: false,
+        now_ms: 1_000 + expected_revision,
+    }
+}
+
+async fn environment_error(store: &Store, write: &PutP10ManagementProfile) -> String {
+    store
+        .p10_put_management_profile(write, None)
+        .await
+        .unwrap_err()
+        .to_string()
+}
+
+/// One project has one document, whatever its slug.
+async fn verify_one_document_per_project(store: &Store, fields: &serde_json::Value) {
+    // A second document for the same project is refused until the first goes.
+    let second = environment_write("other", 0, fields, false);
+    assert!(
+        environment_error(store, &second)
+            .await
+            .contains("project_already_configured")
+    );
+    assert_eq!(
+        store
+            .p10_environment_write_refusal("owner-a", "other", fields)
+            .await
+            .unwrap(),
+        Some(EnvironmentWriteRefusal::AlreadyConfigured {
+            slug: "matrix".into()
+        })
+    );
+    store
+        .p10_put_management_profile(&environment_write("matrix", 1, fields, true), None)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .p10_project_environment("owner-a", "matrix")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .p10_put_management_profile(&second, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn new_kind_waits_for_a_compatible_rollback_release() {
+    let root = tempfile::tempdir().unwrap();
+    let floor = root.path().join("floor.json");
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let fields = serde_json::json!({"project": "matrix", "resources": {"memory_mib": 8192}});
+    let write = environment_write("matrix", 0, &fields, false);
+
+    // No floor is known, none is recorded yet, or it names another schema.
+    assert!(
+        environment_error(&store, &write)
+            .await
+            .contains("rollback_release_unverified")
+    );
+    store.use_project_environment_floor(floor.clone());
+    for text in [
+        None,
+        Some("{}"),
+        Some(r#"{"schema":1,"readerSchema":2}"#),
+        Some(r#"{"schema":2,"readerSchema":1}"#),
+    ] {
+        if let Some(text) = text {
+            std::fs::write(&floor, text).unwrap();
+        }
+        assert!(
+            environment_error(&store, &write)
+                .await
+                .contains("rollback_release_unverified")
+        );
+        assert_eq!(
+            store
+                .p10_environment_write_refusal("owner-a", "matrix", &fields)
+                .await
+                .unwrap(),
+            Some(EnvironmentWriteRefusal::RollbackReleaseUnverified)
+        );
+    }
+    // Other kinds never wait, and reading works throughout.
+    assert!(
+        store
+            .p10_project_environment("owner-a", "matrix")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    std::fs::write(
+        &floor,
+        r#"{"schema":1,"readerSchema":1,"release":"/nix/store/x"}"#,
+    )
+    .unwrap();
+    store
+        .p10_put_management_profile(&write, None)
+        .await
+        .unwrap();
+    let stored = store
+        .p10_project_environment("owner-a", "matrix")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((stored.slug.as_str(), stored.revision), ("matrix", 1));
+    assert_eq!(stored.selection.limits().memory_mib, 8192);
+    assert!(
+        store
+            .p10_project_environment("owner-b", "matrix")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .p10_project_environment("owner-a", "Matrix")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    verify_one_document_per_project(&store, &fields).await;
+
+    // The gate also closes again.
+    std::fs::remove_file(&floor).unwrap();
+    let third = environment_write("other", 1, &fields, false);
+    assert!(
+        environment_error(&store, &third)
+            .await
+            .contains("rollback_release_unverified")
+    );
+}
+
+#[test]
+fn a_refused_environment_names_its_field() {
+    for (fields, field) in [
+        (serde_json::json!([]), "fields"),
+        (serde_json::json!({}), "project"),
+        (serde_json::json!({"project": 1}), "project"),
+        (
+            serde_json::json!({"project": "m", "profile": "host-admin"}),
+            "profile",
+        ),
+        (
+            serde_json::json!({"project": "m", "template": "x"}),
+            "template",
+        ),
+        (
+            serde_json::json!({"project": "m", "resources": 1}),
+            "resources",
+        ),
+        (
+            serde_json::json!({"project": "m", "resources": [8192, 100, 1024]}),
+            "resources",
+        ),
+        (
+            serde_json::json!({"project": "m", "resources": {"memory": 1}}),
+            "resources.memory",
+        ),
+        (
+            serde_json::json!({"project": "m", "resources": {"tasks_max": 1}}),
+            "resources.tasks_max",
+        ),
+        (
+            serde_json::json!({"project": "m", "env": {"RUST_LOG": 1}}),
+            "env.RUST_LOG",
+        ),
+        (
+            serde_json::json!({"project": "m", "env": {"HOME": "/x"}}),
+            "env.HOME",
+        ),
+    ] {
+        assert_eq!(
+            read_selection(&fields).unwrap_err().field,
+            field,
+            "{fields}"
+        );
+    }
+}

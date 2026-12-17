@@ -172,6 +172,9 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         )
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
+        if let (Some(store), Some(floor)) = (&store, &args.project_environment_reader_floor) {
+            store.use_project_environment_floor(floor.clone());
+        }
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),

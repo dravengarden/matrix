@@ -48,6 +48,7 @@ impl Fixture {
                 agent_cli: Some(self.path("cli").display().to_string()),
                 cgroup: None,
                 nix: self.path("nix"),
+                variables: BTreeMap::from([("PROJECT_MODE".to_owned(), "it's set".to_owned())]),
             },
         )
         .unwrap()
@@ -122,6 +123,18 @@ async fn project_tools_resolve_without_nix_develop() {
         )
         .await;
     assert_eq!(output, "caller\n");
+
+    // The project's own variables are set too, also without a shell.
+    let mode = "printf '%s' \"$PROJECT_MODE\"";
+    assert_eq!(fixture.agent(&toolchain, &[], mode).await, "it's set");
+    let values = BTreeMap::from([("PROJECT_MODE".to_owned(), "it's set".to_owned())]);
+    let script = publish_variables(&fixture.path("cli"), &values).unwrap();
+    let script = format!(". {}; {mode}", script.display());
+    assert_eq!(fixture.shell(&[], &script).await, "it's set");
+    assert_eq!(
+        fixture.shell(&[("PROJECT_MODE", "caller")], &script).await,
+        "caller"
+    );
 
     fixture.write("worktree/flake.nix", "{ changed = true; }");
     assert_eq!(toolchain.describe()["state"], "stale");

@@ -37,7 +37,7 @@ pub static KINDS: &[Kind] = &[
     kind!("mcp_server",[revision:number,bindings:number],&[("agent",8)],&["bindings"]),
     kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&["bindings"]),
     kind!("automation",[active_revision:string,pending_revision:string,approval_pending:boolean,status:string],&[],&[]),
-    kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects"]),
+    kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects","environment"]),
     kind!("provider",[provider_key:string,revision:number],&[("account",8),("runtime",1),("offering",8)],&["supply","eligibility"]),
     kind!("offering",[revision:number,task:string,context_window:number],&[("provider",1),("model",1),("runtime",1),("agent",8)],&["supply","placement","eligibility","budget"]),
 ];

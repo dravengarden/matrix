@@ -340,6 +340,10 @@ fn p10_resources(map: &mut Registry) {
             "environment_profiles",
             "environment-profiles environment-profiles.runtime environment-profiles.execution",
         ),
+        (
+            "project_environments",
+            "project-environments project-environments.project project-environments.profile project-environments.toolchain project-environments.resources project-environments.env",
+        ),
     ] {
         for key in keys.split_whitespace() {
             add(

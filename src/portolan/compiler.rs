@@ -186,6 +186,9 @@ fn schema(kind: &str, id: &str, v: &Value) -> Result<()> {
         "placement-profiles" | "call-policies" | "environment-profiles" => {
             p10::validate_fields(kind, &v["fields"])
         }
+        "project-environments" => {
+            !m.contains_key("dependencies") && p10::validate_fields(kind, &v["fields"])
+        }
         _ => false,
     };
     if allowed { Ok(()) } else { Err(Error(5)) }
@@ -443,6 +446,18 @@ fn semantic(key: &str, r: &Resource, c: &Context) -> Result<Option<Value>> {
             changes.insert(name.clone(), json!({"before":before,"after":after}));
             merged[name] = after;
         }
+    }
+    // This document is complete: leaving a field out puts its default back.
+    if key.starts_with("project-environments/")
+        && let Some(previous) = merged.as_object_mut()
+    {
+        let given = fields.as_object().unwrap();
+        previous.retain(|name, before| {
+            given.contains_key(name) || {
+                changes.insert(name.clone(), json!({"before":before,"after":null}));
+                false
+            }
+        });
     }
     if changes.is_empty() && r.sibling.is_none() {
         return Ok(None);

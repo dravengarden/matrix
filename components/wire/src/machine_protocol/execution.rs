@@ -40,6 +40,13 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_uncommitted: Option<bool>,
     },
+    /// Select the project environment of the session's next keeper. Sent before
+    /// `Prepare` or `Recover`; a running keeper keeps its own (Machine 80+).
+    SelectEnvironment {
+        session_id: String,
+        workspace_id: String,
+        selection: Box<crate::project_environment::Selection>,
+    },
     Call {
         session_id: String,
         binding: Box<BindingV1>,
@@ -239,6 +246,7 @@ impl std::fmt::Debug for Request {
             Action::Recover { .. } => "ExecutionRecovery",
             Action::PrepareRuntime { .. } => "ExecutionRuntimePrepare",
             Action::Prepare { .. } => "ExecutionPrepare",
+            Action::SelectEnvironment { .. } => "ExecutionEnvironmentSelect",
             Action::Call { .. } => "ExecutionCall",
             Action::Close { .. } => "ExecutionClose",
             Action::AbandonPreparation { .. } => "ExecutionAbandonPreparation",
@@ -277,6 +285,11 @@ pub enum Response {
     },
     RuntimePrepared {
         runtime: RuntimeLocation,
+    },
+    EnvironmentSelected,
+    /// The selection was not stored; preparation must not continue.
+    EnvironmentRefused {
+        refused: crate::project_environment::Refused,
     },
     Closed,
     Call {
@@ -343,6 +356,8 @@ impl std::fmt::Debug for Response {
             Self::Inventory { .. } => "ExecutionInventory",
             Self::Prepared { .. } => "ExecutionPrepared",
             Self::RuntimePrepared { .. } => "ExecutionRuntimePrepared",
+            Self::EnvironmentSelected => "ExecutionEnvironmentSelected",
+            Self::EnvironmentRefused { .. } => "ExecutionEnvironmentRefused",
             Self::Closed => "ExecutionClosed",
             Self::Call { .. } => "ExecutionResult",
             Self::CallGateway => "ManagedCallGateway",

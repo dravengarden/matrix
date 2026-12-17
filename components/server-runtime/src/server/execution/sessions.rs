@@ -6,6 +6,7 @@ use super::super::{
     product_session_owner, provider_accounts, resolve_machine_workspace,
     resolve_provider_generation_with_auth,
 };
+use super::environment;
 use crate::core::Status;
 use crate::execution_environment::{BindingV1, ExecutionBinding, PreparationV1};
 use crate::machine_protocol::execution::{Action, ExecutorInventory, Refusal, Request, Response};
@@ -68,6 +69,23 @@ async fn call(state: &AppState, machine_id: &str, action: Action) -> Result<Resp
                 action,
             },
         )
+        .await
+}
+
+/// The same request on one exact connection, never a later one.
+async fn call_on(
+    state: &AppState,
+    connection: &crate::machine_control::ConnectionToken,
+    action: Action,
+) -> Result<Response, String> {
+    let request = Request {
+        service_id: state.service_id.clone(),
+        machine_id: connection.machine_id().to_owned(),
+        action,
+    };
+    state
+        .machine_control
+        .execution_request_bound(connection, None, request)
         .await
 }
 
@@ -939,6 +957,15 @@ impl From<String> for Failure {
     }
 }
 
+impl From<environment::SelectError> for Failure {
+    fn from(error: environment::SelectError) -> Self {
+        Self {
+            retryable: matches!(error, environment::SelectError::NotReady(_)),
+            message: error.into_message(),
+        }
+    }
+}
+
 impl From<&str> for Failure {
     fn from(message: &str) -> Self {
         message.to_owned().into()
@@ -990,6 +1017,28 @@ fn verify_orchestrated_child_isolation(
         ));
     }
     Ok(())
+}
+
+/// The keeper that `Prepare` starts reads this selection once. An override
+/// returns the connection that accepted it: another one may lead to a release
+/// that would start the keeper without it.
+async fn select_environment(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    intent: &PreparationV1,
+) -> Result<Option<crate::machine_control::ConnectionToken>, Failure> {
+    let machine = &intent.machine_id;
+    let connection = state.machine_control.operation_connection(machine)?;
+    let Some(action) = environment::selection(state, meta, machine, &intent.workspace_id).await?
+    else {
+        return Ok(None);
+    };
+    let overrides = matches!(
+        &action,
+        Action::SelectEnvironment { selection, .. } if !selection.overridden().is_empty()
+    );
+    environment::selected(call_on(state, &connection, action).await?)?;
+    Ok(overrides.then_some(connection))
 }
 
 async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
@@ -1052,18 +1101,18 @@ async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
             intent.machine_id
         )));
     }
-    let response = call(
-        state,
-        &intent.machine_id,
-        Action::Prepare {
-            session_id: session_id.into(),
-            workspace_id: intent.workspace_id.clone(),
-            runtime: intent.runtime.clone(),
-            base_session_id,
-            include_uncommitted: (include_uncommitted == Some(false)).then_some(false),
-        },
-    )
-    .await?;
+    let selected = select_environment(state, &info.meta, &intent).await?;
+    let action = Action::Prepare {
+        session_id: session_id.into(),
+        workspace_id: intent.workspace_id.clone(),
+        runtime: intent.runtime.clone(),
+        base_session_id,
+        include_uncommitted: (include_uncommitted == Some(false)).then_some(false),
+    };
+    let response = match selected {
+        Some(connection) => call_on(state, &connection, action).await?,
+        None => call(state, &intent.machine_id, action).await?,
+    };
     let binding = prepared_response(session_id, &intent.machine_id, response)?;
     let mut resolved_source = None;
     if !intent.accepts(&binding) {

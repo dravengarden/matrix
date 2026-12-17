@@ -1,6 +1,6 @@
 //! Owner-only Portolan B P10 profile HTTP handlers and shared Portolan
 //! plan/apply helpers (`placement_profile`, `call_policy`, `environment_profile`,
-//! `req-v2a108`).
+//! `project_environment`, `req-v2a108`).
 //!
 //! All privileged writes (creating, widening, archiving, or unconstrained/widening
 //! binding) require real server-verified Cardea WebAuthn step-up via
@@ -17,9 +17,9 @@ use crate::portolan::compiler::{
 };
 use crate::server::*;
 use crate::store::p10_management::{
-    NewP10ProfileBinding, P10BindingTargetKind, P10ManagementProfileRecord, P10ProfileDependency,
-    P10ProfileKind, P10ProfileWriteOutcome, PutP10ManagementProfile,
-    compute_profile_payload_digest,
+    EnvironmentWriteRefusal, NewP10ProfileBinding, P10BindingTargetKind,
+    P10ManagementProfileRecord, P10ProfileDependency, P10ProfileKind, P10ProfileWriteOutcome,
+    PutP10ManagementProfile, compute_profile_payload_digest,
 };
 use crate::store::portolan::{
     BlueprintCommit, Confirmation,
@@ -108,6 +108,41 @@ pub fn compiler_error_code(err: compiler::Error) -> &'static str {
         10 => "plan_drift_conflict",
         _ => "invalid_profile",
     }
+}
+
+/// Why a project environment cannot be written, as `{error, message, …}` with
+/// the offending field. Other kinds have no such answer.
+pub async fn environment_refusal(
+    store: &Store,
+    owner: &str,
+    kind: P10ProfileKind,
+    slug: &str,
+    fields: &Value,
+) -> Result<Option<Value>, &'static str> {
+    if kind != P10ProfileKind::ProjectEnvironment {
+        return Ok(None);
+    }
+    Ok(store
+        .p10_environment_write_refusal(owner, slug, fields)
+        .await
+        .map_err(plan_err("unavailable"))?
+        .map(|refusal| match refusal {
+            EnvironmentWriteRefusal::Invalid(refused) => json!({
+                "error": "invalid_environment",
+                "message": refused.to_string(),
+                "field": refused.field,
+                "reason": refused.reason,
+            }),
+            EnvironmentWriteRefusal::RollbackReleaseUnverified => json!({
+                "error": "rollback_release_unverified",
+                "message": "The release a rollback would select cannot read project environments yet; retry after the next Controller deployment",
+            }),
+            EnvironmentWriteRefusal::AlreadyConfigured { slug } => json!({
+                "error": "project_already_configured",
+                "message": "Another document configures this project; edit that one",
+                "slug": slug,
+            }),
+        }))
 }
 
 fn plan_err<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> &'static str {
@@ -513,6 +548,8 @@ fn map_store_write_error(error: anyhow::Error) -> Response {
         || msg.contains("profile_in_use")
         || msg.contains("profile_archived")
         || msg.contains("binding_prior_drift")
+        || msg.contains("project_already_configured")
+        || msg.contains("rollback_release_unverified")
     {
         (StatusCode::CONFLICT, "operation_conflict")
     } else if msg.contains("not_found") {
@@ -689,6 +726,28 @@ pub(in crate::server) async fn api_put_profile(
     // Check idempotent replay BEFORE expected_revision/base/plan checks.
     if let Some(resp) = check_put_replay(store, owner, &actor, kind, &slug, &body).await {
         return resp;
+    }
+
+    match environment_refusal(store, owner, kind, &slug, &body.fields).await {
+        Ok(None) => {}
+        Ok(Some(refusal)) => {
+            let status = if refusal["error"] == "invalid_environment" {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::CONFLICT
+            };
+            let code = refusal["error"].clone();
+            let mut error = refusal;
+            error["code"] = code;
+            return no_store_json(status, &json!({ "error": error }));
+        }
+        Err(code) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                code,
+                "Could not check the project environment",
+            );
+        }
     }
 
     let staged = match build_p10_plan(

@@ -75,6 +75,7 @@ impl Store {
             ci: std::sync::Arc::default(),
             passkey_storage: std::sync::Arc::default(),
             cardea_v4_subject: None,
+            project_environment_floor: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             observed_storage_metrics: std::sync::Arc::default(),

@@ -510,7 +510,7 @@ impl Mirror {
                 )
                 .await?
             }
-            "placement-profiles" | "call-policies" | "environment-profiles" => {
+            kind if compiler::p10::is_p10_kind(kind) => {
                 self.commit_p10_profile(
                     caller,
                     kind,

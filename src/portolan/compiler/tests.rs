@@ -540,3 +540,113 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
         Decision::Deny
     );
 }
+
+/// Whether an edit needs the owner, or `None` when it is refused outright.
+fn environment_step_up(before: Option<&Value>, after: &Value) -> Option<bool> {
+    use crate::store::p10_management::P10ProfileKind;
+    let ceilings = p10::test_ceilings();
+    let files =
+        p10::build_p10_files(P10ProfileKind::ProjectEnvironment, "matrix", after, &[]).unwrap();
+    let candidate = validate(&files).ok()?;
+    let key = "project-environments/matrix".to_owned();
+    let (from, to, bounds, incomparable) =
+        p10::resolve_p10_effects("project-environments", before, after, &ceilings).ok()?;
+    let mut context = Context {
+        owner: "owner-1".into(),
+        ..Default::default()
+    };
+    p10::record_ceiling_policy(&mut context.policy, &ceilings);
+    if let Some(before) = before {
+        context.originals.insert(
+            key.clone(),
+            json!({"version": 1, "kind": "project-environments", "id": "matrix", "fields": before}),
+        );
+    }
+    if incomparable {
+        context.incomparable.insert(key.clone());
+    }
+    context.resolved.insert(
+        key.clone(),
+        Resolution::without_admissions(candidate.revision(&key).unwrap(), from, to, Some(bounds)),
+    );
+    context.writable.insert(key);
+    let plan = plan(&files, &context).ok()?;
+    // The reviewed impact covers every changed field, also one left out.
+    let touched = |name: &str| {
+        before.and_then(|b| b.get(name)).unwrap_or(&Value::Null)
+            != after.get(name).unwrap_or(&Value::Null)
+    };
+    for name in ["profile", "toolchain", "resources", "env"] {
+        assert_eq!(
+            plan.impact
+                .values()
+                .any(|impact| !impact["changes"][name].is_null()),
+            touched(name),
+            "{name}"
+        );
+    }
+    Some(plan.requires_step_up)
+}
+
+#[test]
+fn agents_may_only_lower_environment_limits() {
+    let low = json!({"project": "matrix", "resources": {"memory_mib": 8192, "tasks_max": 1024},
+        "env": {"RUST_LOG": "info"}});
+    let edit = |change: &dyn Fn(&mut Value)| {
+        let mut next = low.clone();
+        change(&mut next);
+        environment_step_up(Some(&low), &next)
+    };
+    assert_eq!(edit(&|_| ()), Some(false));
+    assert_eq!(
+        edit(&|v| v["resources"]["memory_mib"] = json!(4096)),
+        Some(false)
+    );
+    assert_eq!(
+        edit(&|v| v["resources"]["cpu_weight"] = json!(50)),
+        Some(false)
+    );
+    for raise in [
+        &(|v: &mut Value| v["resources"]["memory_mib"] = json!(8193)) as &dyn Fn(&mut Value),
+        // Lowering one limit never pays for raising another.
+        &|v| v["resources"] = json!({"memory_mib": 1024, "tasks_max": 1025}),
+        &|v| v["profile"] = json!("heavy-build"),
+        &|v| v["toolchain"] = json!("host"),
+        &|v| v["project"] = json!("other"),
+        &|v| v["env"]["RUST_LOG"] = json!("debug"),
+        &|v| v["env"] = json!({}),
+        &|v| v["env"]["RUST_BACKTRACE"] = json!("1"),
+    ] {
+        assert_eq!(edit(raise), Some(true));
+    }
+    for invalid in [
+        &(|v: &mut Value| v["resources"]["memory_mib"] = json!(1)) as &dyn Fn(&mut Value),
+        &|v| v["env"]["ANTHROPIC_BASE_URL"] = json!("x"),
+        &|v| v["env"]["PATH"] = json!("/x"),
+        &|v| v["template"] = json!("x"),
+    ] {
+        assert_eq!(edit(invalid), None);
+    }
+}
+
+#[test]
+fn omitting_an_environment_field_is_compared_as_its_default() {
+    let bare = json!({"project": "matrix"});
+    let spelled = json!({"project": "matrix", "profile": "standard", "toolchain": "auto",
+        "resources": {"memory_mib": 24576, "cpu_weight": 100, "tasks_max": 32768}, "env": {}});
+    let low = json!({"project": "matrix", "resources": {"memory_mib": 8192}});
+    // Without a document the project already has the defaults.
+    assert_eq!(environment_step_up(None, &bare), Some(false));
+    assert_eq!(environment_step_up(None, &low), Some(false));
+    assert_eq!(
+        environment_step_up(
+            None,
+            &json!({"project": "matrix", "env": {"RUST_LOG": "info"}})
+        ),
+        Some(true)
+    );
+    assert_eq!(environment_step_up(Some(&bare), &spelled), Some(false));
+    assert_eq!(environment_step_up(Some(&spelled), &bare), Some(false));
+    // Leaving a lowered limit out raises it.
+    assert_eq!(environment_step_up(Some(&low), &bare), Some(true));
+}

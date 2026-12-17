@@ -278,6 +278,7 @@ fn execution_protocol(action: &execution::Action) -> u16 {
         }
         execution::Action::WorktreeCleanup { .. } => execution::WORKTREE_CLEANUP_PROTOCOL,
         execution::Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+        execution::Action::SelectEnvironment { .. } => PROJECT_ENVIRONMENT_PROTOCOL_VERSION,
         execution::Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
         execution::Action::InstallCallGateway { grant }
         | execution::Action::RevokeCallGateway { grant }
