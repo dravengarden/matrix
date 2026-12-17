@@ -12,13 +12,14 @@
 //! a session: without a result, commands run with the host's tools.
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -32,7 +33,9 @@ const HOOK_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How long the first agent command waits, in 200 ms steps (20 s).
 const FIRST_COMMAND_STEPS: u32 = 100;
 const MAX_ACTIVATION_BYTES: usize = 512 * 1024;
-const MAX_REASON_CHARS: usize = 240;
+const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+/// The private directory's name, beside the launch contract.
+pub(super) const DIRECTORY: &str = "project-environment";
 const MAX_DROPPED_NAMES: usize = 16;
 
 /// Set by a build or owned by the host, never by a project.
@@ -58,8 +61,14 @@ const INTERNAL: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     Pending,
-    Active { dropped: Vec<String> },
-    Failed { reason: String },
+    /// Evaluated; no agent command has asked for it yet.
+    Ready,
+    Active {
+        dropped: Vec<String>,
+    },
+    Failed {
+        reason: &'static str,
+    },
 }
 
 pub(super) struct Toolchain {
@@ -69,6 +78,7 @@ pub(super) struct Toolchain {
     /// The flake files the shell is evaluated from.
     source: [u8; 32],
     state: Mutex<State>,
+    task: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 /// How a project shell is evaluated and where its processes run.
@@ -87,7 +97,7 @@ pub(super) struct Launch {
 impl Toolchain {
     /// Publish the activation script and start evaluating the shell.
     pub(super) fn start(state_dir: &Path, worktree: &Path, launch: Launch) -> Result<Arc<Self>> {
-        let directory = state_dir.join("project-environment");
+        let directory = state_dir.join(DIRECTORY);
         std::fs::create_dir(&directory)?;
         let request = directory.join("request");
         rustix::fs::mknodat(
@@ -108,23 +118,35 @@ impl Toolchain {
             worktree: worktree.to_owned(),
             source: source_digest(worktree),
             state: Mutex::new(State::Pending),
+            task: Mutex::new(None),
         });
         let resolving = Arc::clone(&toolchain);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let state = match resolving.resolve(&launch, first_command).await {
                 Ok(dropped) => State::Active { dropped },
-                Err(error) => State::Failed {
-                    reason: bounded(&format!("{error:#}")),
-                },
+                Err(Failure { reason, detail }) => {
+                    // Output of project code may hold a secret: it stays in
+                    // this private directory and never enters a Card.
+                    let _ = std::fs::write(resolving.directory.join("failure.log"), detail);
+                    State::Failed { reason }
+                }
             };
             *resolving.state.lock() = state;
             let _ = std::fs::write(resolving.directory.join("done"), "");
         });
+        *toolchain.task.lock() = Some(task.abort_handle());
         Ok(toolchain)
     }
 
     pub(super) fn activation(&self) -> PathBuf {
         self.directory.join("activate.sh")
+    }
+
+    /// Dropping the evaluation ends its process group.
+    pub(super) fn stop(&self) {
+        if let Some(task) = self.task.lock().take() {
+            task.abort();
+        }
     }
 
     pub(super) fn describe(&self) -> Value {
@@ -139,6 +161,11 @@ impl Toolchain {
                 "reason": "flake.nix or flake.lock changed; a new session or `nix develop` uses it",
             }),
             State::Pending => json!({"kind": "nix", "state": "pending"}),
+            State::Ready => json!({
+                "kind": "nix",
+                "state": "ready",
+                "reason": "no command has asked for it yet; a tool layer without support uses host tools",
+            }),
             State::Active { dropped } if dropped.is_empty() => {
                 json!({"kind": "nix", "state": "active"})
             }
@@ -152,9 +179,10 @@ impl Toolchain {
         &self,
         launch: &Launch,
         mut first_command: tokio::net::unix::pipe::Receiver,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<String>, Failure> {
         // A failed evaluation is final at once: no command should wait for it.
         self.evaluate(launch).await?;
+        *self.state.lock() = State::Ready;
         let mut wanted = [0_u8; 1];
         first_command.read_exact(&mut wanted).await?;
         let variables = self.run_hook(launch).await?;
@@ -176,7 +204,7 @@ impl Toolchain {
 
     /// Evaluate and realise the default shell into `shell.rc`, held by a
     /// garbage collection root in this directory.
-    async fn evaluate(&self, launch: &Launch) -> Result<()> {
+    async fn evaluate(&self, launch: &Launch) -> Result<(), Failure> {
         let output = std::fs::File::create(self.directory.join("shell.rc"))?;
         let mut command = self.command(launch, &launch.nix);
         command
@@ -195,11 +223,19 @@ impl Toolchain {
             // Also ignore flake settings the user once trusted interactively.
             .env("XDG_DATA_HOME", self.directory.join("nix-data"))
             .stdout(output);
-        run(command, EVALUATION_LIMIT, "evaluating the project shell").await
+        run(
+            command,
+            EVALUATION_LIMIT,
+            [
+                "the flake's default shell does not evaluate; run `nix develop` to see why",
+                "evaluating the flake's default shell took too long",
+            ],
+        )
+        .await
     }
 
     /// Enter the shell once, running its hook, and read what it exports.
-    async fn run_hook(&self, launch: &Launch) -> Result<BTreeMap<String, String>> {
+    async fn run_hook(&self, launch: &Launch) -> Result<BTreeMap<String, String>, Failure> {
         let scratch = self.directory.join("tmp");
         std::fs::create_dir(&scratch)?;
         let captured = self.directory.join("captured");
@@ -209,6 +245,8 @@ impl Toolchain {
                 "--noprofile",
                 "--norc",
                 "-c",
+                // As in `nix develop`, the hook's own status means nothing: one
+                // ending in a false test is common.
                 // A hook may replace the exit trap or end the shell: capture on
                 // both paths.
                 r#"__matrix_capture() { env -0 >|"$MATRIX_CAPTURE"; }
@@ -221,7 +259,15 @@ __matrix_capture"#,
             .env("MATRIX_CAPTURE", &captured)
             .env("TMPDIR", &scratch)
             .stdout(Stdio::null());
-        let result = run(command, HOOK_LIMIT, "running the project shell hook").await;
+        let result = run(
+            command,
+            HOOK_LIMIT,
+            [
+                "the shell hook ended the shell; run `nix develop` to see why",
+                "the shell hook took too long",
+            ],
+        )
+        .await;
         let _ = std::fs::remove_dir_all(&scratch);
         result?;
         let bytes = std::fs::read(&captured).context("the shell hook exported nothing")?;
@@ -258,12 +304,53 @@ __matrix_capture"#,
     }
 }
 
-/// Run to completion within `limit`, reporting the last error line.
-async fn run(mut command: tokio::process::Command, limit: Duration, what: &str) -> Result<()> {
-    let mut child = command.spawn().with_context(|| what.to_owned())?;
-    let group = child.id();
+/// Why there is no project shell: a fixed reason and private detail.
+struct Failure {
+    reason: &'static str,
+    detail: Vec<u8>,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            reason: "the project shell could not be prepared",
+            detail: format!("{error:#}").into_bytes(),
+        }
+    }
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(error: std::io::Error) -> Self {
+        anyhow::Error::from(error).into()
+    }
+}
+
+/// Ends a whole process group, also when its evaluation is abandoned.
+struct Group(Option<rustix::process::Pid>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0.take() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Run to completion within `limit`; a failure keeps the end of its output.
+async fn run(
+    mut command: tokio::process::Command,
+    limit: Duration,
+    [failed, slow]: [&'static str; 2],
+) -> Result<(), Failure> {
+    let mut child = command.spawn()?;
+    let mut group = Group(
+        child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(rustix::process::Pid::from_raw),
+    );
     let mut errors = child.stderr.take().context("diagnostics unavailable")?;
-    let mut tail = Vec::new();
+    let mut detail = Vec::new();
     let finished = tokio::time::timeout(limit, async {
         // A hook may leave a daemon holding stderr: the shell's exit decides.
         let mut buffer = [0_u8; 4096];
@@ -273,9 +360,9 @@ async fn run(mut command: tokio::process::Command, limit: Duration, what: &str) 
                 read = errors.read(&mut buffer) => match read {
                     Ok(0) | Err(_) => return child.wait().await,
                     Ok(count) => {
-                        tail.extend_from_slice(&buffer[..count]);
-                        let excess = tail.len().saturating_sub(8192);
-                        tail.drain(..excess);
+                        detail.extend_from_slice(&buffer[..count]);
+                        let excess = detail.len().saturating_sub(8192);
+                        detail.drain(..excess);
                     }
                 },
                 status = child.wait() => return status,
@@ -284,41 +371,33 @@ async fn run(mut command: tokio::process::Command, limit: Duration, what: &str) 
     })
     .await;
     let Ok(status) = finished else {
-        if let Some(group) = group
-            .and_then(|pid| i32::try_from(pid).ok())
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        bail!("{what} took longer than {} s", limit.as_secs());
+        return Err(Failure {
+            reason: slow,
+            detail,
+        });
     };
     if status?.success() {
+        // What a hook deliberately left running belongs to the session.
+        group.0 = None;
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&tail);
-    let line = text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with("error:"))
-        .or_else(|| text.lines().rev().map(str::trim).find(|l| !l.is_empty()))
-        .unwrap_or("no diagnostics");
-    bail!("{what} failed: {line}")
+    Err(Failure {
+        reason: failed,
+        detail,
+    })
 }
 
-fn bounded(reason: &str) -> String {
-    reason
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_REASON_CHARS)
-        .collect()
-}
-
-/// Identity of the files a flake shell is evaluated from.
+/// Identity of the files a flake shell is evaluated from. A project may put
+/// anything there: never wait on it or read without bound.
 fn source_digest(worktree: &Path) -> [u8; 32] {
     let mut digest = Sha256::new();
     for name in ["flake.nix", "flake.lock"] {
-        let content = std::fs::read(worktree.join(name)).unwrap_or_default();
+        let path = worktree.join(name);
+        let mut content = Vec::new();
+        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            let _ = std::fs::File::open(&path)
+                .and_then(|file| file.take(MAX_SOURCE_BYTES).read_to_end(&mut content));
+        }
         digest.update(content.len().to_le_bytes());
         digest.update(content);
     }
@@ -354,7 +433,12 @@ fn quote(value: &str) -> String {
 /// `NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu`.
 fn wrapper_name(name: &str) -> bool {
     name.len() <= 128
-        && name.starts_with("NIX_")
+        && name.strip_prefix("NIX_").is_some_and(|rest| {
+            ["CC", "BINTOOLS", "PKG_CONFIG"].iter().any(|tool| {
+                rest.strip_prefix(tool)
+                    .is_some_and(|rest| rest.starts_with("_WRAPPER_TARGET_"))
+            })
+        })
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -384,8 +468,7 @@ fn exports(
         if !wrapper && !name.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) {
             continue;
         }
-        let allowed = (wrapper && !crate::execution_target_environment::secret_shaped(name))
-            || crate::execution_target_environment::operator_name_allowed(name);
+        let allowed = wrapper || crate::execution_target_environment::operator_name_allowed(name);
         if !allowed || name.starts_with("GIT_") || value.contains(scratch) {
             // Names the host owns are not the hook's to set, nor news.
             if !crate::execution_target_environment::BASE.contains(&name.as_str())

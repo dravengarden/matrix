@@ -150,14 +150,14 @@ async fn nothing_touches_the_worktree_before_an_agent_command() {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!fixture.path("worktree/hook-ran").exists());
-    assert_eq!(toolchain.describe()["state"], "pending");
+    assert_eq!(toolchain.describe()["state"], "ready");
     fixture.agent(&toolchain, &[], ":").await;
     assert!(fixture.path("worktree/hook-ran").exists());
 }
 
 #[tokio::test]
 async fn slow_or_failed_resolution_never_blocks_a_session() {
-    let failed = Fixture::new("echo 'error: no default shell' >&2; exit 1", "");
+    let failed = Fixture::new("echo 'error: private-value' >&2; exit 1", "");
     let toolchain = failed.start();
     let output = failed.agent(&toolchain, &[], "echo host-tools").await;
     assert_eq!(output, "host-tools\n");
@@ -167,7 +167,14 @@ async fn slow_or_failed_resolution_never_blocks_a_session() {
         state["reason"]
             .as_str()
             .unwrap()
-            .contains("no default shell")
+            .contains("does not evaluate")
+    );
+    assert!(!state.to_string().contains("private-value"));
+    let log = failed.path("state/project-environment/failure.log");
+    assert!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .contains("private-value")
     );
 
     // Once a command has waited in vain, later ones start at once and pick
@@ -197,7 +204,7 @@ async fn reserved_and_build_internal_names_are_dropped() {
         r#"
 export PATH="$TMPDIR/bin:$FIXTURE/tools:$PATH"
 export GIT_DIR=/other HOME=/project TERM=dumb TZ=UTC TMP=/x NIX_BUILD_TOP=/x
-export ANTHROPIC_BASE_URL=x API_TOKEN=x NIX_SECRET_KEY=x LD_LIBRARY_PATH=/x
+export ANTHROPIC_BASE_URL=x API_TOKEN=x NIX_SECRET_KEY=x NIX_access_token=x LD_LIBRARY_PATH=/x
 export CACHE="$TMPDIR/cache" IN_NIX_SHELL=impure
 export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
 "#,
@@ -207,7 +214,7 @@ export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
         .agent(
             &toolchain,
             &[],
-            "echo \"${GIT_DIR-}${ANTHROPIC_BASE_URL-}${API_TOKEN-}${NIX_SECRET_KEY-}${NIX_BUILD_TOP-}${CACHE-}\" $IN_NIX_SHELL $NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu $HOME",
+            "echo \"${GIT_DIR-}${ANTHROPIC_BASE_URL-}${API_TOKEN-}${NIX_SECRET_KEY-}${NIX_access_token-}${NIX_BUILD_TOP-}${CACHE-}\" $IN_NIX_SHELL $NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu $HOME",
         )
         .await;
     assert_eq!(output, " impure 1 /home/host\n");
@@ -219,9 +226,49 @@ export NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1
             "CACHE",
             "GIT_DIR",
             "LD_LIBRARY_PATH",
-            "NIX_SECRET_KEY"
+            "NIX_SECRET_KEY",
+            "NIX_access_token"
         ])
     );
     let script = std::fs::read_to_string(fixture.path("state/project-environment/env.sh")).unwrap();
     assert!(!script.contains("/state/project-environment/tmp"));
+}
+
+#[tokio::test]
+async fn hostile_flake_files_do_not_block_the_keeper() {
+    let fixture = Fixture::new(PRINT, SHELL);
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        fixture.path("worktree/flake.lock"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    std::fs::remove_file(fixture.path("worktree/flake.nix")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", fixture.path("worktree/flake.nix")).unwrap();
+    let toolchain = fixture.start();
+    assert_ne!(toolchain.describe()["state"], "failed");
+}
+
+#[tokio::test]
+async fn stopping_ends_an_evaluation_with_its_descendants() {
+    let fixture = Fixture::new("sleep 300 & echo $! > \"$FIXTURE/pid\"; wait", SHELL);
+    let toolchain = fixture.start();
+    let pid = loop {
+        match std::fs::read_to_string(fixture.path("pid")) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    };
+    toolchain.stop();
+    for _ in 0..200 {
+        // Gone, or a zombie nobody has reaped yet.
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) if !stat.contains(") Z ") => {}
+            _ => return,
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the evaluation's descendant outlived it");
 }

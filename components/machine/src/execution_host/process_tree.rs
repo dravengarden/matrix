@@ -165,7 +165,15 @@ pub(super) struct Trees {
     next: u64,
     /// Out-of-memory kills of removed trees, by process; only nonzero ones.
     out_of_memory: HashMap<String, u64>,
+    /// A limited cgroup for starts that get no tree of their own.
+    shared: Option<PathBuf>,
+    /// `kill_all` ran: nothing may outlive the keeper.
+    ended: bool,
 }
+
+/// The keeper's own evaluation of a project shell: no native request has
+/// this ID, and a gone worker does not end it.
+const PROJECT_SHELL: (&str, u64) = ("matrix-project-shell", u64::MAX);
 
 impl Trees {
     /// A keeper's trees; a read-only managed environment runs unwrapped.
@@ -189,9 +197,10 @@ impl Trees {
 
     /// Trees beneath `workload`, a cgroup this keeper created and limited.
     #[cfg(target_os = "linux")]
-    pub(super) fn within(workload: &Path) -> Self {
+    pub(super) fn within(workload: &super::limits::Workload) -> Self {
         Self {
-            scope: linux::Scope::at(workload.to_owned()),
+            scope: linux::Scope::at(workload.path.clone()),
+            shared: Some(workload.shared.clone()),
             ..Self::disabled()
         }
     }
@@ -212,6 +221,26 @@ impl Trees {
         live + self.out_of_memory.get(process).copied().unwrap_or(0)
     }
 
+    /// The tree of the project shell, which lives as long as the keeper.
+    pub(super) fn admit_project_shell(&mut self) -> Option<PathBuf> {
+        let (process, id) = PROJECT_SHELL;
+        self.admit_start(process, id)
+            .or_else(|| self.shared_procs())
+    }
+
+    fn shared_procs(&self) -> Option<PathBuf> {
+        Some(self.shared.as_ref()?.join("cgroup.procs"))
+    }
+
+    /// Kill the shared cgroup's members; whether it still has any.
+    fn kill_shared(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| {
+            let _ = std::fs::write(shared.join("cgroup.kill"), "1");
+            std::fs::read_to_string(shared.join("cgroup.procs"))
+                .is_ok_and(|members| !members.trim().is_empty())
+        })
+    }
+
     /// No trees: every start runs unwrapped.
     pub(super) fn disabled() -> Self {
         Self {
@@ -221,6 +250,8 @@ impl Trees {
             starts: HashMap::new(),
             next: 1,
             out_of_memory: HashMap::new(),
+            shared: None,
+            ended: false,
         }
     }
 
@@ -298,7 +329,7 @@ impl Trees {
     pub(super) fn unkilled(&self) -> Vec<u64> {
         self.entries
             .iter()
-            .filter(|entry| !entry.kill)
+            .filter(|entry| !entry.kill && entry.process != PROJECT_SHELL.0)
             .map(|entry| entry.id)
             .collect()
     }
@@ -394,6 +425,7 @@ impl Trees {
     pub(super) fn kill_all(&mut self) {
         let trees: Vec<u64> = self.entries.iter().map(|entry| entry.id).collect();
         self.kill(&trees);
+        self.ended = true;
     }
 
     /// Kill again what is being killed (a launch that joined late, a failed
@@ -429,6 +461,9 @@ impl Trees {
         let live: std::collections::HashSet<u64> =
             self.entries.iter().map(|entry| entry.id).collect();
         self.starts.retain(|_, tree| live.contains(tree));
+        if self.ended && trees.is_none() {
+            remaining += usize::from(self.kill_shared());
+        }
         remaining
     }
 
@@ -450,7 +485,12 @@ impl super::Host {
         let helper = self.tree_helper.as_deref()?;
         // Only params that will be wrapped get a tree.
         wrap_start(native, helper, Path::new(""))?;
-        let procs = self.trees.lock().admit_start(process, id)?;
+        let procs = {
+            let mut trees = self.trees.lock();
+            trees
+                .admit_start(process, id)
+                .or_else(|| trees.shared_procs())
+        }?;
         let wrapped = wrap_start(native, helper, &procs);
         if wrapped.is_none() {
             self.trees.lock().abandon(id);
@@ -463,6 +503,9 @@ impl super::Host {
     pub(super) fn lose_backend(&self) {
         self.ledger.lock().lose();
         self.user_mcp.lock().on_backend_lost();
+        if let Some(project) = &self.project {
+            project.stop();
+        }
         self.trees.lock().kill_all();
     }
 

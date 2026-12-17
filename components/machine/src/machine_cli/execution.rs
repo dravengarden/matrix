@@ -1332,6 +1332,7 @@ impl Manager {
         self.gates.lock().remove(session_id);
         // Worktree and tombstone remain; stopped native bytes need no GC root.
         let _ = std::fs::remove_file(directory.join("executor-root"));
+        crate::execution_host::project_environment::release(&directory);
         // A stopped lifetime is never contacted again; drop its socket alias.
         remove_control_alias(binding);
         Ok(())

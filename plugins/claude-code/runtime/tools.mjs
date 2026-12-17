@@ -4170,18 +4170,19 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     if (cwd && cwd !== this.cwd) {
       lines.push(`cd -- ${shellLiteral(cwd)} 2>/dev/null || cd -- ${shellLiteral(this.cwd)}`);
     }
-    // The project's own tools, for this agent command only: nothing that
-    // builds a prompt ever sources them. After the snapshot, which sets PATH.
-    const activation = this.connection.projectEnvironment?.activation;
-    if (activation) {
-      const file = shellLiteral(activation);
-      lines.push(`if [ -r ${file} ]; then . ${file}; fi`);
-    }
     // As natively, Bash first loads what project hooks wrote to
     // CLAUDE_ENV_FILE; only sessions with project hooks have one.
     if (this.hookEnvironment) {
       const file = shellLiteral(this.envFile());
       lines.push(`if [ -f ${file} ]; then . ${file}; fi`);
+    }
+    // The project's own tools, for this agent command only: nothing that
+    // builds a prompt ever sources them. Last, because both files above may
+    // set PATH; any other variable they set wins.
+    const activation = this.connection.projectEnvironment?.activation;
+    if (activation) {
+      const file = shellLiteral(activation);
+      lines.push(`if [ -r ${file} ]; then . ${file}; fi`);
     }
     if (cwdFile) {
       lines.push(`(umask 077 && mkdir -p -- ${shellLiteral(posix.dirname(cwdFile))}) 2>/dev/null`);

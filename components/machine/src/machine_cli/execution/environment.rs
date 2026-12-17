@@ -95,14 +95,22 @@ fn resolve(worktree: &Path) -> ProjectEnvironment {
     }
 }
 
+/// Write the environment once; a repeated attempt keeps the first.
 fn store(directory: &Path, worktree: &Path) -> std::io::Result<()> {
+    let path = directory.join(FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    let staged = directory.join("environment.json.new");
     let file = std::fs::OpenOptions::new()
-        .create_new(true)
+        .create(true)
+        .truncate(true)
         .write(true)
         .mode(0o600)
-        .open(directory.join(FILE))?;
+        .open(&staged)?;
     serde_json::to_writer(&file, &resolve(worktree))?;
-    file.sync_all()
+    file.sync_all()?;
+    std::fs::rename(staged, path)
 }
 
 #[cfg(test)]
@@ -122,7 +130,7 @@ mod tests {
         let (state, worktree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         store(state.path(), worktree.path()).unwrap();
         std::fs::write(worktree.path().join("flake.nix"), "{}").unwrap();
-        assert!(store(state.path(), worktree.path()).is_err());
+        store(state.path(), worktree.path()).unwrap();
         let stored: ProjectEnvironment =
             serde_json::from_slice(&std::fs::read(state.path().join(FILE)).unwrap()).unwrap();
         assert_eq!(stored.toolchain, ToolchainKind::Host);

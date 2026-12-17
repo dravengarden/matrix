@@ -151,9 +151,10 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 - Keep only names that the target environment policy allows. Drop build-phase
   internals, `GIT_*`, `HOME`, `SHELL`, `TERM`, `TZ` and every temporary-directory
   variable. Report dropped names that the shell hook set.
-- Report state as `pending`, `active`, `failed` or `stale`. It is `stale` after
-  `flake.nix` or `flake.lock` changes. A failure keeps host tools available and
-  records a bounded reason. It never blocks the session.
+- Report state as `pending`, `ready` (evaluated, not yet asked for), `active`,
+  `failed` or `stale`. It is `stale` after `flake.nix` or `flake.lock` changes. A
+  failure keeps host tools available and reports a fixed reason. Output of project
+  code may hold a secret, so it stays on the target. It never blocks the session.
 - Read-only managed calls keep their current environment.
 
 - Verified-by: test:components/machine/src/execution_host/toolchain/tests.rs::project_tools_resolve_without_nix_develop

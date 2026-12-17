@@ -68,7 +68,7 @@ pub fn operator_name_allowed(name: &str) -> bool {
 }
 
 /// Whether `name` looks like a credential's.
-pub fn secret_shaped(name: &str) -> bool {
+fn secret_shaped(name: &str) -> bool {
     ["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"]
         .iter()
         .any(|suffix| name.ends_with(suffix))

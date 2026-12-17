@@ -76,11 +76,25 @@ pub(super) fn activate(
     contract: &LaunchContract,
 ) -> (Trees, Option<Active>) {
     match enforced {
-        Some(enforced) => (
-            enforced.trees(),
-            Some(enforced.activate(state_dir, contract)),
-        ),
+        Some(enforced) => {
+            let mut trees = enforced.trees();
+            let active = enforced.activate(state_dir, contract, &mut trees);
+            (trees, Some(active))
+        }
         None => (Trees::for_keeper(contract.managed.is_some()), None),
+    }
+}
+
+/// Let Nix collect the project shell of a keeper that is gone.
+pub fn release(state_dir: &Path) {
+    let directory = state_dir.join(super::toolchain::DIRECTORY);
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("profile") {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -133,23 +147,12 @@ impl Enforced {
     fn trees(&self) -> Trees {
         #[cfg(target_os = "linux")]
         if let Ok(workload) = &self.workload {
-            return Trees::within(&workload.path);
+            return Trees::within(workload);
         }
         Trees::own()
     }
 
-    /// The `cgroup.procs` that project code run by the keeper itself joins.
-    fn project_cgroup(&self) -> Option<(PathBuf, PathBuf)> {
-        #[cfg(target_os = "linux")]
-        if let Ok(workload) = &self.workload {
-            let path = workload.path.join("project-shell");
-            std::fs::create_dir(&path).ok()?;
-            return Some((std::env::current_exe().ok()?, path.join("cgroup.procs")));
-        }
-        None
-    }
-
-    fn activate(self, state_dir: &Path, contract: &LaunchContract) -> Active {
+    fn activate(self, state_dir: &Path, contract: &LaunchContract, trees: &mut Trees) -> Active {
         let toolchain = (self.environment.toolchain == ToolchainKind::Nix).then(|| {
             let launch = Launch {
                 environment: contract.environment.clone(),
@@ -158,7 +161,9 @@ impl Enforced {
                     .as_ref()
                     .and_then(|cli| crate::execution_protocol::agent_cli_directory(cli).ok())
                     .map(str::to_owned),
-                cgroup: self.project_cgroup(),
+                cgroup: std::env::current_exe()
+                    .ok()
+                    .and_then(|helper| Some((helper, trees.admit_project_shell()?))),
                 nix: PathBuf::from("nix"),
             };
             let worktree = Path::new(&contract.binding.workspace.cwd);
@@ -172,6 +177,13 @@ impl Enforced {
 }
 
 impl Active {
+    /// The keeper stops: end an evaluation or hook still running.
+    pub(super) fn stop(&self) {
+        if let Some(Ok(toolchain)) = &self.toolchain {
+            toolchain.stop();
+        }
+    }
+
     /// What the environment is now, within a few hundred bytes.
     pub(super) fn describe(&self) -> Value {
         let environment = &self.enforced.environment;

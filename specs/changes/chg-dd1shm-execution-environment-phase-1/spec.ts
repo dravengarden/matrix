@@ -26,5 +26,10 @@ export default defineSpecChange({
       at: "2026-12-17T03:38:07.837Z",
       priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
     },
+    {
+      reason: "review: ready state, fixed failure reasons",
+      at: "2026-12-17T03:43:14.224Z",
+      priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
+    },
   ],
 });

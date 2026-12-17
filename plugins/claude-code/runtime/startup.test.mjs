@@ -267,12 +267,23 @@ test("startup context ignores the project environment", async (t) => {
   const project = { activation, limited: true };
   const activated = await discover(t, paths, { project });
   assert.deepEqual(activated.result, plain.result);
-  assert.deepEqual(activated.calls.toSorted(), plain.calls.toSorted());
+  // How often a running process is polled depends on timing.
+  const made = ({ calls }) => calls.filter((method) => method !== "process/read").toSorted();
+  assert.deepEqual(made(activated), made(plain));
   assert.equal(await readFile(join(paths.cwd, "CLAUDE.local.md"), "utf8"), "LOCAL\n");
 
   // Only a command the agent asked for gets it.
   const run = await activated.tools.nativeCall("Bash", { command: 'git; echo "$GIT_DIR"' });
   assert.equal(run.result.stdout, "PROJECT_GIT\n/nowhere");
+  // A PATH that a session hook saved does not hide the project's tools.
+  activated.tools.hookEnvironment = true;
+  activated.tools.envFile = () => join(paths.root, "hook-env.sh");
+  await writeFile(
+    join(paths.root, "hook-env.sh"),
+    `export PATH='${process.env.PATH}' FROM_HOOK=1\n`,
+  );
+  const hooked = await activated.tools.nativeCall("Bash", { command: "git; echo $FROM_HOOK" });
+  assert.equal(hooked.result.stdout, "PROJECT_GIT\n1");
   const unchanged = await plain.tools.nativeCall("Bash", { command: "git branch --show-current" });
   assert.equal(unchanged.result.stdout, "main");
 });
@@ -281,11 +292,17 @@ test("a failed command reports only the keeper's out-of-memory evidence", async 
   const paths = await tree(t);
   const { tools } = await discover(t, paths, { project: { limited: true } });
   const call = tools.connection.call;
-  const event = { code: "workload_out_of_memory", what: "Killed.", why: "1024 MiB.", fix: "Retry." };
+  const event = {
+    code: "workload_out_of_memory",
+    what: "Killed.",
+    why: "1024 MiB.",
+    fix: "Retry.",
+  };
   let answer = { event: null };
   tools.connection.call = async (method, params) =>
     method === "matrix/outOfMemory" ? answer : await call(method, params);
-  const failure = async () => (await tools.call("bash", { command: "echo out; exit 137" })).content[0].text;
+  const failure = async () =>
+    (await tools.call("bash", { command: "echo out; exit 137" })).content[0].text;
   assert.equal(await failure(), "Exit code 137\nout");
   answer = { event };
   assert.equal(await failure(), "Exit code 137\nout\n\nKilled. 1024 MiB. Retry.");

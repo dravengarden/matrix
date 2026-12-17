@@ -95,6 +95,8 @@ mod linux {
     /// The limited cgroup that holds the session's process trees.
     pub(in crate::execution_host) struct Workload {
         pub(in crate::execution_host) path: PathBuf,
+        /// Holds starts that get no process tree of their own.
+        pub(in crate::execution_host) shared: PathBuf,
         pub(in crate::execution_host) limits: Limits,
     }
 
@@ -145,18 +147,24 @@ mod linux {
                 std::fs::write(path.join("pids.max"), limits.tasks_max.to_string())?;
                 std::fs::write(path.join("cpu.weight"), limits.cpu_weight.to_string())?;
                 // Each tree then reports its own out-of-memory kills.
-                std::fs::write(path.join("cgroup.subtree_control"), "+memory")
+                std::fs::write(path.join("cgroup.subtree_control"), "+memory")?;
+                std::fs::create_dir(path.join("shared"))
             })();
             if let Err(error) = result {
                 // Without controllers the unit holds processes itself again,
                 // so trees keep working exactly as without limits.
+                let _ = std::fs::remove_dir(path.join("shared"));
                 let _ = std::fs::remove_dir(&path);
                 let _ = std::fs::write(unit.join("cgroup.subtree_control"), "-memory -pids -cpu");
                 let _ = std::fs::write(unit.join("cgroup.procs"), "0");
                 let _ = std::fs::remove_dir(&keeper);
                 return Err(error);
             }
-            Ok(Self { path, limits })
+            Ok(Self {
+                shared: path.join("shared"),
+                path,
+                limits,
+            })
         }
 
         pub(in crate::execution_host) fn peak_mib(&self) -> Option<u64> {
@@ -270,12 +278,14 @@ mod tests {
             ..REQUEST
         })
         .unwrap();
-        let mut trees = Trees::within(&workload.path);
+        let mut trees = Trees::within(&workload);
         let hungry = trees.admit_start("hungry", 1).unwrap();
         let calm = trees.admit_start("calm", 2).unwrap();
         trees.replied(1, true);
         trees.replied(2, true);
         let mut neighbour = fixture::run_in(&calm, "exec sleep 300");
+        // Without a tree of its own, a start still runs inside the limit.
+        let mut shared = fixture::run_in(&workload.shared.join("cgroup.procs"), "exec sleep 300");
         // `tail` holds its whole input while looking for a line end.
         let mut shell = fixture::run_in(&hungry, "head -c 3G /dev/zero | tail -n 1 | wc -c");
         shell.wait().unwrap();
@@ -290,6 +300,9 @@ mod tests {
         assert!(trees.out_of_memory("hungry") > 0);
         trees.kill_all();
         let _ = neighbour.wait();
+        trees.reap(None);
+        let _ = shared.wait();
+        assert_eq!(trees.reap(None), 0);
         println!("keeper survived");
     }
 

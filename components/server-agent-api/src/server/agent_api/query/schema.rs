@@ -216,7 +216,7 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
                 "covered": "boolean",
                 "reason": "string",
                 "profile": "standard|heavy-build",
-                "toolchain": "{kind:host|nix,state:pending|active|failed|stale,reason,dropped}",
+                "toolchain": "{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}",
                 "limits_enforced": "boolean",
                 "limits": "{memory_mib,cpu_weight,tasks_max}",
                 "memory_peak_mib": "number",

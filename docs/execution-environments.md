@@ -557,7 +557,9 @@ behave as before, and older keepers ignore it.
   asked for, after its own shell setup. Never source it from startup, discovery,
   hooks, file helpers or MCP servers: what they read can enter a prompt.
 - **Hook.** The `shellHook` runs once, when the first agent command arrives. That
-  command waits at most 20 s; afterwards commands use the tools once ready.
+  command waits at most 20 s; afterwards commands use the tools once ready. State
+  `ready` means evaluated but not asked for, which is where it stays under a tool
+  layer without support. Output of a failure stays in `failure.log` on the target.
 - **Names.** `execution_target_environment` decides which variables pass. Build
   internals, `GIT_*`, loader, credential-shaped and Provider names do not. A
   variable that already exists wins over the project's.
