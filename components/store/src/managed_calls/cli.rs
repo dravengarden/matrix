@@ -172,7 +172,15 @@ pub fn wiring() -> Result<Wiring, &'static str> {
     let path = std::env::var_os("MATRIX_CALL_CONTEXT")
         .or_else(|| std::env::var_os("COWBOY_CALL_CONTEXT"))
         .ok_or("context_unavailable")?;
-    if !Path::new(&path).is_absolute() {
+    read_wiring(Path::new(&path))
+}
+
+/// Read the connection file that a session was given.
+///
+/// # Errors
+/// The code of the refusal: no file, or one that others could read or write.
+pub fn read_wiring(path: &Path) -> Result<Wiring, &'static str> {
+    if !path.is_absolute() {
         return Err("invalid_context");
     }
     let file = std::fs::OpenOptions::new()

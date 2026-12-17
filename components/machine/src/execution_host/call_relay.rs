@@ -5,6 +5,8 @@
 //! gets one stable socket of its own. The keeper forwards each request to the
 //! gateway that is current for this session, and only this one.
 
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +57,16 @@ impl Relay {
             "socket": format!("{}/{SOCKET}", super::view::SHARED),
             "capability": capability,
         });
-        std::fs::write(directory.join(CONTEXT), context.to_string())?;
+        // Clients refuse a context that anybody else could read. Replace one that
+        // an earlier keeper left.
+        let path = directory.join(CONTEXT);
+        let _ = std::fs::remove_file(&path);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(context.to_string().as_bytes())?;
         let shared = Arc::new((capability, current.to_owned()));
         let task = tokio::spawn(async move {
             let mut clients = tokio::task::JoinSet::new();
@@ -177,10 +188,13 @@ mod tests {
         let shared = root.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
         let current = root.path().join("session.json");
+        std::fs::write(shared.join(CONTEXT), "left by an earlier keeper").unwrap();
         let _relay = Relay::serve(&shared, &current).unwrap();
         let context: Value =
             serde_json::from_slice(&std::fs::read(shared.join(CONTEXT)).unwrap()).unwrap();
         assert_eq!(context["socket"], "/tmp/.matrix/calls");
+        // The session's own client takes it.
+        assert!(crate::managed_calls::cli::read_wiring(&shared.join(CONTEXT)).is_ok());
         let capability = context["capability"].as_str().unwrap();
 
         let absent = ask(&shared, capability).await;
