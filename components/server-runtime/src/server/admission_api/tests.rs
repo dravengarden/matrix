@@ -594,6 +594,24 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(reused_err["error"]["code"], "operation_reused");
 
+    // A page that offers a passkey gets a challenge even when the change only
+    // narrows; nothing is written (the agent below still finds revision 1).
+    let (st, offered) = send(
+        &app,
+        Method::PUT,
+        "/api/admission/profiles/call_policy/default-calls",
+        Some(owner_person.clone()),
+        Some(json!({
+            "expected_revision": 1,
+            "operation_id": "op-narrow-owner-begin",
+            "fields": narrow_policy,
+            "step_up": {"action": "begin"},
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{offered}");
+    assert!(offered["publicKey"].is_object() && offered["profile"].is_null());
+
     // Agent strictly narrows rev 1 -> rev 2 (no step-up needed).
     let (st, v2) = send(
         &app,

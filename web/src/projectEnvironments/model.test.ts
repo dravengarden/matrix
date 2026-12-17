@@ -40,10 +40,14 @@ test("a damaged link is reported instead of guessed", () => {
   }
 });
 
-test("every difference is shown, including unknown fields and dropped ones", () => {
+test("every difference is shown with defaults filled in", () => {
   const rows = environmentRows(
-    { project: "matrix", resources: { memory_mib: 8192 }, env: { OLD: "1" } },
-    { project: "matrix", profile: "heavy-build", future: true } as never,
+    {
+      project: "matrix",
+      resources: { memory_mib: 8192 },
+      env: { OLD: "1", SAME: "é", WAS: "Not set" },
+    },
+    { project: "matrix", profile: "heavy-build", env: { SAME: "é", NEW: "a\u202eb" } },
   );
   const changed = rows
     .filter((row) => row.changed)
@@ -51,9 +55,35 @@ test("every difference is shown, including unknown fields and dropped ones", () 
   assertEquals(changed, [
     ["Profile", "standard", "heavy-build"],
     ["Memory", "8192 MiB", "40960 MiB"],
-    ["Variable OLD", "1", "Not set"],
-    ["future", "Not set", "true"],
+    ["Variable OLD", '"1"', null],
+    ["Variable WAS", '"Not set"', null],
+    ["Variable NEW", null, '"a\\u{202e}b"'],
   ]);
+});
+
+test("a link asks only for what is shown", () => {
+  const request = (fields: unknown) =>
+    parseEnvironmentRequest(link({ slug: "m", revision: 0, fields }))?.fields ?? null;
+  // Matrix reads null as the default, so the page must not show "null".
+  assertEquals(
+    request({ project: "m", resources: { memory_mib: null, tasks_max: 200 } }),
+    { project: "m", resources: { tasks_max: 200 } },
+  );
+  assertEquals(request({ project: "m", future: true }), null);
+  assertEquals(request({ project: "m", resources: { memory: 1 } }), null);
+  assertEquals(request({ project: "m", env: { A: 1 } }), null);
+  const inherited = '{"slug":"m","revision":0,"fields":{"project":"m","__proto__":1}}';
+  assertEquals(
+    parseEnvironmentRequest(
+      `#environment-request=${Buffer.from(inherited).toString("base64url")}`,
+    ),
+    null,
+  );
+  // The largest document Matrix stores: 32 variables of 4096 bytes.
+  const env = Object.fromEntries(
+    Array.from({ length: 32 }, (_, index) => [`V${index}`, "x".repeat(4096)]),
+  );
+  assertEquals(request({ project: "m", env }), { project: "m", env });
 });
 
 test("the limits shown for a profile are the ones Matrix applies", async () => {

@@ -1,6 +1,6 @@
 import { Alert, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
-import { type EnvironmentDocument, projectEnvironmentsApi } from "../api/projectEnvironments";
+import type { EnvironmentDocument } from "../api/projectEnvironments";
 import { ConfirmSheet } from "../Sheet";
 import { EnvironmentRows } from "./EnvironmentRows";
 import {
@@ -9,10 +9,9 @@ import {
   environmentRows,
   hasEnvironmentRequest,
   parseEnvironmentRequest,
+  readFields,
 } from "./model";
-
-const message = (cause: unknown, fallback: string): string =>
-  cause instanceof Error && cause.message ? cause.message : fallback;
+import { useEnvironmentRequest } from "./useProjectEnvironments";
 
 /** Opens when an agent's approval link is followed. */
 export function EnvironmentRequestDialog(): React.JSX.Element | null {
@@ -42,35 +41,7 @@ function OpenRequest({
   request: EnvironmentRequest | null;
   onClose: () => void;
 }): React.JSX.Element {
-  const [operation] = useState(() => crypto.randomUUID());
-  const [current, setCurrent] = useState<EnvironmentDocument | null>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    if (!request) return;
-    let live = true;
-    projectEnvironmentsApi.get(request.slug).then(
-      (document) => live && setCurrent(document),
-      (cause: unknown) => live && setError(message(cause, "Could not load the current settings")),
-    );
-    return () => {
-      live = false;
-    };
-  }, [request]);
-  const approve = async (): Promise<void> => {
-    if (!request) return;
-    setBusy(true);
-    setError("");
-    try {
-      await projectEnvironmentsApi.save(request.slug, request.revision, request.fields, operation);
-      setDone(true);
-    } catch (cause) {
-      setError(message(cause, "Could not save the change"));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { current, error, busy, done, approve } = useEnvironmentRequest(request);
   return (
     <EnvironmentRequestView
       request={request}
@@ -105,7 +76,9 @@ export function EnvironmentRequestView({
   const stale =
     request !== null && current !== undefined && (current?.revision ?? 0) !== request.revision;
   const before = current && !current.archived ? current.payload : null;
-  const ready = request !== null && current !== undefined && !stale && !done;
+  // A stored field that this client does not know would disappear unseen.
+  const unreadable = before !== null && readFields(before) === null;
+  const ready = request !== null && current !== undefined && !stale && !unreadable && !done;
   return (
     <ConfirmSheet
       open
@@ -124,11 +97,16 @@ export function EnvironmentRequestView({
     >
       <Stack spacing={2} sx={{ pt: 0.5 }}>
         {request === null && (
-          <Alert severity="error">This link is damaged. Ask the agent for a new one.</Alert>
+          <Alert severity="error">Matrix cannot read this link. Reload, then ask the agent for a new one.</Alert>
         )}
         {stale && !done && (
           <Alert severity="warning">
             These settings changed after the agent made this request. Ask it for a new link.
+          </Alert>
+        )}
+        {unreadable && !stale && !done && (
+          <Alert severity="warning">
+            The stored settings need a newer version of this page. Reload it first.
           </Alert>
         )}
         {error && <Alert severity="error">{error}</Alert>}

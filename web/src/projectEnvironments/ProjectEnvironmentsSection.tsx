@@ -1,57 +1,22 @@
 import { Alert, Box, Paper, Stack, Typography } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
-import { type EnvironmentDocument, projectEnvironmentsApi } from "../api/projectEnvironments";
+import type { EnvironmentDocument } from "../api/projectEnvironments";
 import { ConfirmSheet } from "../Sheet";
 import { Action } from "../ui/primitives";
 import { EnvironmentRows } from "./EnvironmentRows";
 import { environmentRows } from "./model";
-
-const message = (cause: unknown, fallback: string): string =>
-  cause instanceof Error && cause.message ? cause.message : fallback;
+import { useProjectEnvironments } from "./useProjectEnvironments";
 
 /** Projects whose environment differs from the default. */
 export function ProjectEnvironmentsSection(): React.JSX.Element {
-  const [documents, setDocuments] = useState<EnvironmentDocument[]>();
-  const [loadError, setLoadError] = useState("");
-  const [target, setTarget] = useState<{ document: EnvironmentDocument; operation: string }>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      setDocuments(await projectEnvironmentsApi.list());
-      setLoadError("");
-    } catch (cause) {
-      setLoadError(message(cause, "Could not load project environments"));
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const remove = async (): Promise<void> => {
-    if (!target) return;
-    setBusy(true);
-    setError("");
-    try {
-      await projectEnvironmentsApi.remove(target.document, target.operation);
-      setTarget(undefined);
-      await load();
-    } catch (cause) {
-      setError(message(cause, "Could not remove the settings"));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { documents, loadError, target, busy, error, select, remove } = useProjectEnvironments();
   return (
     <ProjectEnvironmentsView
       documents={documents}
       loadError={loadError}
-      target={target?.document}
+      target={target}
       busy={busy}
       error={error}
-      onSelect={(document) => {
-        setError("");
-        setTarget(document && { document, operation: crypto.randomUUID() });
-      }}
+      onSelect={select}
       onRemove={() => void remove()}
     />
   );

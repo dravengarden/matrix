@@ -1,8 +1,8 @@
 import { useState } from "react";
 import preview from "../../../.storybook/preview";
-import type { EnvironmentDocument } from "@cowboy/web/api/projectEnvironments";
-import { EnvironmentRequestView } from "@cowboy/web/projectEnvironments/EnvironmentRequestDialog";
-import { ProjectEnvironmentsView } from "@cowboy/web/projectEnvironments/ProjectEnvironmentsSection";
+import type { EnvironmentDocument } from "../../../../web/src/api/projectEnvironments";
+import { EnvironmentRequestView } from "../../../../web/src/projectEnvironments/EnvironmentRequestDialog";
+import { ProjectEnvironmentsView } from "../../../../web/src/projectEnvironments/ProjectEnvironmentsSection";
 
 const meta = preview.meta({
   title: "Products/Project environments",
@@ -21,7 +21,7 @@ const request = {
   fields: {
     project: "matrix",
     profile: "heavy-build",
-    env: { RUST_LOG: "info,cowboy_machine=debug" },
+    env: { RUST_LOG: "info,hyper=warn" },
   },
 };
 

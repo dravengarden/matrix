@@ -32,7 +32,7 @@ export function EnvironmentRows({ rows }: { rows: EnvironmentRow[] }): React.JSX
                 color="text.secondary"
                 sx={{ display: "block", overflowWrap: "anywhere" }}
               >
-                {row.before}
+                {row.before ?? <em>Not set</em>}
               </Typography>
             )}
             <Typography
@@ -46,7 +46,7 @@ export function EnvironmentRows({ rows }: { rows: EnvironmentRow[] }): React.JSX
                 fontWeight: row.changed ? 700 : 400,
               }}
             >
-              {row.after}
+              {row.after ?? <em>Not set</em>}
             </Typography>
           </Box>
         </Box>

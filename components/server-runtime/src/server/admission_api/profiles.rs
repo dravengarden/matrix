@@ -617,7 +617,7 @@ async fn execute_put_write(
     req: &PutP10ManagementProfile,
     step_up: Option<&preferences::step_up::StepUp>,
 ) -> Response {
-    let outcome = if staged.plan.requires_step_up {
+    let outcome = if req.privileged {
         let verified = match authorize_p10_step_up(
             state,
             auth,
@@ -827,7 +827,9 @@ pub(in crate::server) async fn api_put_profile(
         agent_session,
         portolan_base: body.base.or(Some(staged.base)),
         portolan_digest: Some(staged.plan.digest.clone()),
-        privileged: staged.plan.requires_step_up,
+        // A page that promises a passkey gets one, also for a change that could
+        // do without.
+        privileged: staged.plan.requires_step_up || body.step_up.is_some(),
         now_ms: chrono::Utc::now().timestamp_millis(),
     };
     execute_put_write(

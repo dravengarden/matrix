@@ -10,10 +10,42 @@ export interface EnvironmentRequest {
 }
 const PARAMETER = "environment-request";
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const MAX_ENCODED = 64 * 1024;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const LIMITS = ["memory_mib", "cpu_weight", "tasks_max"] as const;
+const only = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(value).every((key) => keys.includes(key));
+
+/** A closed copy of a document, or `null`. What this returns is both shown and
+ * sent, so a field that this client cannot show is never approved. */
+export function readFields(value: unknown): EnvironmentFields | null {
+  if (!isRecord(value)) return null;
+  if (!only(value, ["project", "profile", "toolchain", "resources", "env"])) return null;
+  const { project, profile, toolchain, resources = {}, env = {} } = value;
+  if (typeof project !== "string" || !isRecord(resources) || !isRecord(env)) return null;
+  if (!only(resources, LIMITS)) return null;
+  const fields: EnvironmentFields = { project };
+  for (const [key, choice] of [["profile", profile], ["toolchain", toolchain]] as const) {
+    if (choice === undefined) continue;
+    if (typeof choice !== "string") return null;
+    fields[key] = choice;
+  }
+  const limits: NonNullable<EnvironmentFields["resources"]> = {};
+  for (const key of LIMITS) {
+    const limit = resources[key];
+    // Matrix reads `null` as left out.
+    if (limit === undefined || limit === null) continue;
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit)) return null;
+    limits[key] = limit;
+  }
+  if (Object.keys(limits).length > 0) fields.resources = limits;
+  const variables = Object.entries(env);
+  if (variables.some(([, content]) => typeof content !== "string")) return null;
+  if (variables.length > 0) fields.env = env as Record<string, string>;
+  return fields;
+}
 
 function decode(encoded: string): unknown {
   const binary = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));
@@ -25,22 +57,22 @@ export function hasEnvironmentRequest(hash: string): boolean {
   return new URLSearchParams(hash.replace(/^#/, "")).has(PARAMETER);
 }
 
-/** `null` when the link is damaged. */
+/** `null` when the link is damaged or asks for something unknown here. */
 export function parseEnvironmentRequest(hash: string): EnvironmentRequest | null {
   const encoded = new URLSearchParams(hash.replace(/^#/, "")).get(PARAMETER) ?? "";
-  if (!encoded || encoded.length > MAX_ENCODED) return null;
+  if (!encoded) return null;
   let value: unknown;
   try {
     value = decode(encoded);
   } catch {
     return null;
   }
-  if (!isRecord(value) || !isRecord(value.fields)) return null;
-  const { slug, revision, fields } = value;
+  if (!isRecord(value)) return null;
+  const { slug, revision } = value;
+  const fields = readFields(value.fields);
   if (typeof slug !== "string" || !SLUG.test(slug)) return null;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return null;
-  if (typeof fields.project !== "string") return null;
-  return { slug, revision, fields: fields as unknown as EnvironmentFields };
+  return fields && { slug, revision, fields };
 }
 
 export function clearEnvironmentRequest(hash: string): string {
@@ -52,68 +84,62 @@ export function clearEnvironmentRequest(hash: string): string {
 
 export interface EnvironmentRow {
   label: string;
-  before: string;
-  after: string;
+  /** `null` is a variable that is not set. */
+  before: string | null;
+  after: string | null;
   changed: boolean;
 }
 
-const LABELS: Record<string, string> = {
-  project: "Project",
-  profile: "Profile",
-  toolchain: "Tools",
-  "resources.memory_mib": "Memory",
-  "resources.cpu_weight": "CPU weight",
-  "resources.tasks_max": "Process limit",
-};
-const DEFAULTS: Record<string, string> = { profile: "standard", toolchain: "auto" };
 /** What `components/wire/src/project_environment.rs` gives each profile. The
  * owner must see the limit that a profile brings, not only its name. */
-const PROFILE_MEMORY_GIB: Record<string, number> = { standard: 24, "heavy-build": 40 };
-const PROFILE_LIMITS: Record<string, string> = {
-  "resources.cpu_weight": "100",
-  "resources.tasks_max": "32768",
-};
+const PROFILE_MEMORY_GIB = new Map([
+  ["standard", 24],
+  ["heavy-build", 40],
+]);
 
-function fallbackFor(key: string, fields: Map<string, string>): string {
-  if (key === "resources.memory_mib") {
-    const gib = PROFILE_MEMORY_GIB[fields.get("profile") ?? "standard"];
-    return gib === undefined ? "Profile default" : `${gib * 1024} MiB`;
-  }
-  return DEFAULTS[key] ?? PROFILE_LIMITS[key] ?? "Not set";
+/** Quoted, with invisible characters written out, so no value looks like
+ * another or like a missing one. */
+const literal = (content: string): string =>
+  JSON.stringify(content).replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (character) => `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`,
+  );
+
+function settings(fields: EnvironmentFields): [label: string, shown: string][] {
+  const profile = fields.profile ?? "standard";
+  const gib = PROFILE_MEMORY_GIB.get(profile);
+  const memory = fields.resources?.memory_mib ?? (gib === undefined ? undefined : gib * 1024);
+  return [
+    ["Project", fields.project],
+    ["Profile", profile],
+    ["Tools", fields.toolchain ?? "auto"],
+    ["Memory", memory === undefined ? "Set by the profile" : `${memory} MiB`],
+    ["CPU weight", String(fields.resources?.cpu_weight ?? 100)],
+    ["Process limit", String(fields.resources?.tasks_max ?? 32_768)],
+  ];
 }
 
-function flatten(value: unknown, prefix: string, into: Map<string, string>): void {
-  if (isRecord(value)) {
-    for (const [key, child] of Object.entries(value)) {
-      flatten(child, prefix ? `${prefix}.${key}` : key, into);
-    }
-    return;
-  }
-  if (prefix === "resources.memory_mib" && typeof value === "number") {
-    into.set(prefix, `${value} MiB`);
-    return;
-  }
-  into.set(prefix, typeof value === "string" ? value : JSON.stringify(value));
-}
-
-/** Every field of both documents. A key this client does not know is shown by
- * its own name, so nothing is approved unseen. */
+/** Every setting of both documents, with defaults filled in. */
 export function environmentRows(
   before: EnvironmentFields | null,
   after: EnvironmentFields,
 ): EnvironmentRow[] {
-  const old = new Map<string, string>();
-  const next = new Map<string, string>();
-  if (before) flatten(before, "", old);
-  flatten(after, "", next);
-  const keys = [...new Set([...Object.keys(LABELS), ...old.keys(), ...next.keys()])];
-  return keys.map((key) => {
-    const row = {
-      label: LABELS[key] ?? key.replace(/^env\./, "Variable "),
-      // A first document does not change which project it names.
-      before: old.get(key) ?? (key === "project" ? next.get(key) : undefined) ?? fallbackFor(key, old),
-      after: next.get(key) ?? fallbackFor(key, next),
-    };
-    return { ...row, changed: row.before !== row.after };
-  });
+  // A first document does not change which project it names.
+  const old = settings(before ?? { project: after.project });
+  const rows: Omit<EnvironmentRow, "changed">[] = settings(after).map(([label, shown], index) => ({
+    label,
+    before: old[index]?.[1] ?? null,
+    after: shown,
+  }));
+  const variables = (fields: EnvironmentFields | null) =>
+    new Map(Object.entries(fields?.env ?? {}).map(([name, content]) => [name, literal(content)]));
+  const [had, gets] = [variables(before), variables(after)];
+  for (const name of new Set([...had.keys(), ...gets.keys()])) {
+    rows.push({
+      label: `Variable ${name}`,
+      before: had.get(name) ?? null,
+      after: gets.get(name) ?? null,
+    });
+  }
+  return rows.map((row) => ({ ...row, changed: row.before !== row.after }));
 }
