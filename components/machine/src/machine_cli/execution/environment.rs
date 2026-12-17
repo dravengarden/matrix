@@ -10,6 +10,8 @@ use crate::execution_host::limits::Limits;
 use crate::execution_host::project_environment::{
     FILE, Profile, ProjectEnvironment, ToolchainKind,
 };
+use crate::execution_protocol::LaunchContract;
+use crate::machine_protocol::execution::Refusal;
 
 /// Which enrolled workspaces get a project environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +45,20 @@ impl std::str::FromStr for Activation {
 }
 
 impl Activation {
-    pub(super) fn covers(&self, workspace: &str) -> bool {
+    /// Store the environment of a new keeper, when its workspace has one. A
+    /// managed child's environment is read-only and stays as it is.
+    pub(super) fn admit(&self, directory: &Path, contract: &LaunchContract) -> Result<(), Refusal> {
+        let workspace = &contract.binding.workspace;
+        if contract.managed.is_none()
+            && self.covers(&workspace.id)
+            && store(directory, Path::new(&workspace.cwd)).is_err()
+        {
+            return Err(Refusal::PreparationFailed);
+        }
+        Ok(())
+    }
+
+    fn covers(&self, workspace: &str) -> bool {
         match self {
             Self::Off => false,
             Self::All => true,
@@ -66,7 +81,7 @@ fn resources(profile: Profile) -> Limits {
 
 /// The default environment of a prepared worktree: its own flake when it has
 /// one, else the host's tools.
-pub(super) fn resolve(worktree: &Path) -> ProjectEnvironment {
+fn resolve(worktree: &Path) -> ProjectEnvironment {
     let profile = Profile::Standard;
     ProjectEnvironment {
         schema: 1,
@@ -80,7 +95,7 @@ pub(super) fn resolve(worktree: &Path) -> ProjectEnvironment {
     }
 }
 
-pub(super) fn store(directory: &Path, worktree: &Path) -> std::io::Result<()> {
+fn store(directory: &Path, worktree: &Path) -> std::io::Result<()> {
     let file = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)

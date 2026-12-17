@@ -49,7 +49,7 @@ pub struct ProjectEnvironment {
 }
 
 /// Read from the state directory, not yet applied.
-pub(super) struct Admitted(ProjectEnvironment);
+struct Admitted(ProjectEnvironment);
 
 /// Limits applied; the toolchain has not started.
 pub(super) struct Enforced {
@@ -63,8 +63,29 @@ pub(super) struct Active {
     toolchain: Option<Result<Arc<Toolchain>>>,
 }
 
+/// Read the stored environment and apply its limits. Call before the keeper
+/// starts any child: they stay outside the workload together with the keeper.
+pub(super) fn enforce(state_dir: &Path, contract: &LaunchContract) -> Result<Option<Enforced>> {
+    Ok(Admitted::read(state_dir, contract)?.map(Admitted::enforce))
+}
+
+/// The trees every start joins, and the environment with its toolchain begun.
+pub(super) fn activate(
+    enforced: Option<Enforced>,
+    state_dir: &Path,
+    contract: &LaunchContract,
+) -> (Trees, Option<Active>) {
+    match enforced {
+        Some(enforced) => (
+            enforced.trees(),
+            Some(enforced.activate(state_dir, contract)),
+        ),
+        None => (Trees::for_keeper(contract.managed.is_some()), None),
+    }
+}
+
 impl Admitted {
-    pub(super) fn read(state_dir: &Path, contract: &LaunchContract) -> Result<Option<Self>> {
+    fn read(state_dir: &Path, contract: &LaunchContract) -> Result<Option<Self>> {
         let path = state_dir.join(FILE);
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -93,9 +114,7 @@ impl Admitted {
         Ok(Some(Self(environment)))
     }
 
-    /// Apply the limits. Call before the keeper starts any child: they all
-    /// stay outside the limited workload together with the keeper.
-    pub(super) fn enforce(self) -> Enforced {
+    fn enforce(self) -> Enforced {
         Enforced {
             #[cfg(target_os = "linux")]
             workload: super::limits::Workload::establish(self.0.resources).inspect_err(|error| {
@@ -111,7 +130,7 @@ impl Admitted {
 }
 
 impl Enforced {
-    pub(super) fn trees(&self) -> Trees {
+    fn trees(&self) -> Trees {
         #[cfg(target_os = "linux")]
         if let Ok(workload) = &self.workload {
             return Trees::within(&workload.path);
@@ -130,12 +149,7 @@ impl Enforced {
         None
     }
 
-    pub(super) fn activate(
-        self,
-        state_dir: &Path,
-        cwd: &Path,
-        contract: &LaunchContract,
-    ) -> Active {
+    fn activate(self, state_dir: &Path, contract: &LaunchContract) -> Active {
         let toolchain = (self.environment.toolchain == ToolchainKind::Nix).then(|| {
             let launch = Launch {
                 environment: contract.environment.clone(),
@@ -147,7 +161,8 @@ impl Enforced {
                 cgroup: self.project_cgroup(),
                 nix: PathBuf::from("nix"),
             };
-            Toolchain::start(state_dir, cwd, launch)
+            let worktree = Path::new(&contract.binding.workspace.cwd);
+            Toolchain::start(state_dir, worktree, launch)
         });
         Active {
             enforced: self,

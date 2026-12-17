@@ -1223,8 +1223,7 @@ pub async fn run(args: Args) -> Result<()> {
     let private_home = args.state_dir.join("executor-home");
     std::fs::create_dir(&private_home)?;
     std::fs::set_permissions(&private_home, std::fs::Permissions::from_mode(0o700))?;
-    let project = project_environment::Admitted::read(&args.state_dir, &contract)?
-        .map(project_environment::Admitted::enforce);
+    let project = project_environment::enforce(&args.state_dir, &contract)?;
     let mut child = ProcessCommand::new(&contract.executor.command)
         .args(["exec-server", "--listen", "stdio"])
         .current_dir(&physical_cwd)
@@ -1292,11 +1291,7 @@ pub async fn run(args: Args) -> Result<()> {
     let mut initialization = initialization;
     identity::annotate(&mut initialization, &contract)?;
     let neutral_user_mcp_cwd = annotate_execution_capabilities(&mut initialization, &contract)?;
-    let trees = match &project {
-        Some(project) => project.trees(),
-        None => process_tree::Trees::for_keeper(contract.managed.is_some()),
-    };
-    let project = project.map(|project| project.activate(&args.state_dir, &cwd, &contract));
+    let (trees, project) = project_environment::activate(project, &args.state_dir, &contract);
     let (writer, mut requests) = mpsc::channel(64);
     tracing::info!(
         event_name = Signal::CowboyExecutionReady.as_str(),
