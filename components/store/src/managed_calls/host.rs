@@ -110,6 +110,15 @@ fn refusal(code: &str, admission: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}})
 }
 
+/// Where every session's gateway socket lives.
+///
+/// # Errors
+/// When there is no temporary directory.
+pub fn socket_root() -> std::io::Result<PathBuf> {
+    let uid = rustix::process::geteuid().as_raw();
+    Ok(std::fs::canonicalize(std::env::temp_dir())?.join(format!("cowboy-calls-{uid}")))
+}
+
 impl CallHost {
     /// Context files live with the Machine state; sockets use a short private
     /// namespace because Unix socket paths are bounded.
@@ -129,9 +138,7 @@ impl CallHost {
                 let _ = std::fs::remove_file(path);
             }
         }
-        let uid = rustix::process::geteuid().as_raw();
-        let temporary = std::fs::canonicalize(std::env::temp_dir())?;
-        let root = temporary.join(format!("cowboy-calls-{uid}"));
+        let root = socket_root()?;
         private_directory(&root)?;
         let mut entropy = [0u8; 4];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut entropy);

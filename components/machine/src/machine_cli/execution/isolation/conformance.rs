@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::execution_environment::{RecoveryV1, RuntimeLocation};
+use crate::execution_host::user_mcp;
 use crate::execution_protocol as wire;
 use crate::machine_cli::execution::Configuration;
 use crate::machine_protocol::execution::{Action, Request};
@@ -15,6 +16,7 @@ const SERVICE: &str = "svc-33333333333333333333333333333333";
 
 /// Its hook tries to write outside and into the checkout.
 const FLAKE: &str = r#"{
+  inputs.nixpkgs.url = "path:NIXPKGS";
   outputs = { self, nixpkgs }: {
     devShells.SYSTEM.default = nixpkgs.legacyPackages.SYSTEM.mkShellNoCC {
       shellHook = ''
@@ -49,7 +51,7 @@ impl Host {
         serde_json::from_value(json!({
             "schema": 1,
             "projects": projects,
-            "writable": [self.path("home/.cache"), self.path("home/.cargo"), run.join("cowboy-gate-slots")],
+            "writable": [self.path("home/.cache"), self.path("home/.cargo")],
             "hidden": [self.path("home/.aws"), self.path("home/.token")],
             "private": [run],
             "access": {"cloudflare": {"readable": [self.path("home/.token")]}},
@@ -288,6 +290,7 @@ fn host() -> Host {
         std::fs::write(stable.join("file"), project).unwrap();
         if project == "alpha" {
             let flake = FLAKE
+                .replace("NIXPKGS", input["nixpkgs"].as_str().unwrap())
                 .replace("OUTSIDE", host.path("stable/beta/hooked").to_str().unwrap())
                 .replace("SYSTEM", &format!("{}-linux", std::env::consts::ARCH));
             std::fs::write(stable.join("flake.nix"), flake).unwrap();
@@ -522,19 +525,19 @@ async fn isolated_sessions() {
 
     // So do the user's MCP servers.
     let listed = host
-        .invoke(&machine, &one, "cowboy/listUserMcp", json!({}))
+        .invoke(&machine, &one, user_mcp::USER_MCP_LIST_METHOD, json!({}))
         .await;
     let server = &listed["result"]["servers"][0];
     let process = format!(
         "{}{:032x}",
-        crate::execution_host::user_mcp::USER_MCP_PROCESS_PREFIX,
+        user_mcp::USER_MCP_PROCESS_PREFIX,
         rand::random::<u128>()
     );
     let started = host
         .invoke(
             &machine,
             &one,
-            "cowboy/startUserMcp",
+            user_mcp::USER_MCP_START_METHOD,
             json!({"name": server["name"], "fingerprint": server["fingerprint"], "processId": process}),
         )
         .await;
@@ -573,7 +576,7 @@ async fn isolated_sessions() {
     );
 
     // A managed call sees what its caller sees and writes nothing.
-    let profile = cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1;
+    let profile = serde_json::from_value("read_only_v1".into()).unwrap();
     let round = crate::managed_calls::protocol::ChildRound {
         child_session_id: "child".into(),
         parent_session_id: "one".into(),

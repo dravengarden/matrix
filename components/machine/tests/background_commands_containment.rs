@@ -9,12 +9,17 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cowboy_machine::background_commands::runner::{BG_RUNNER_SUBCOMMAND, RUNNER_PROTOCOL_VERSION};
-use cowboy_machine::background_commands::storage::{
-    RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, write_atomic_json,
+use cowboy_machine::{
+    background_commands::{
+        runner::{BG_RUNNER_SUBCOMMAND, RUNNER_PROTOCOL_VERSION},
+        storage::{ExtraRoMount, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, write_atomic_json},
+        validate::{build_environment, resolve_shell},
+    },
+    execution_host::view::{Mount, View},
+    machine_protocol::background_command::TerminalStatus,
 };
-use cowboy_machine::background_commands::validate::{build_environment, resolve_shell};
-use cowboy_machine::machine_protocol::background_command::TerminalStatus;
+
+const GATE_SLOTS: &str = "/tmp/cowboy-gate-slots";
 
 fn unix_ms() -> i64 {
     SystemTime::now()
@@ -77,7 +82,7 @@ fn background_commands_containment_masks_proc_tmp_state_dir_and_shares_gate_slot
     fs::write(&host_tmp_secret, b"HOST_TMP_SECRET").unwrap();
 
     // Host shared gate-slots marker file.
-    let gate_slots = PathBuf::from("/tmp/cowboy-gate-slots");
+    let gate_slots = PathBuf::from(GATE_SLOTS);
     fs::create_dir_all(&gate_slots).unwrap();
     let gate_marker_name = format!("bg-test-slot-{}.lock", uuid::Uuid::new_v4().simple());
     let gate_marker = gate_slots.join(&gate_marker_name);
@@ -179,7 +184,7 @@ fn background_commands_containment_enforces_hard_ttl_and_exact_exit_code() {
     let root = tempfile::tempdir_in(&base_parent).unwrap();
     let work = root.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let gate_slots = PathBuf::from("/tmp/cowboy-gate-slots");
+    let gate_slots = PathBuf::from(GATE_SLOTS);
     fs::create_dir_all(&gate_slots).unwrap();
 
     // 1. Exact non-zero exit code preserved through PID-1 status pipe.
@@ -257,7 +262,7 @@ fn background_commands_containment_masks_external_sockets_and_reaps_descendants(
     let root = tempfile::tempdir_in(&base_parent).unwrap();
     let work = root.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let gate_slots = PathBuf::from("/tmp/cowboy-gate-slots");
+    let gate_slots = PathBuf::from(GATE_SLOTS);
     fs::create_dir_all(&gate_slots).unwrap();
 
     // Fake external socket path outside `/tmp`, `/run/user`, and `state_dir`.
@@ -387,10 +392,6 @@ fn standalone_runner_result_failure_reaches_machine_log_store() {
 /// from inside its own containment.
 #[test]
 fn background_commands_containment_enters_the_sessions_file_view() {
-    use cowboy_machine::background_commands::SessionView;
-    use cowboy_machine::background_commands::storage::ExtraRoMount;
-    use cowboy_machine::execution_host::view::{Mount, View};
-
     let sandbox = std::env::var_os("PATH")
         .and_then(|path| {
             std::env::split_paths(&path)
@@ -428,13 +429,13 @@ fn background_commands_containment_enters_the_sessions_file_view() {
     };
     view.prepare().unwrap();
     fs::write(base.join("scratch/var-tmp/note"), "shared").unwrap();
-    let view = SessionView { sandbox, view };
+    let view = view.for_commands(sandbox);
     let script = format!(
         r#"set -e
 echo change > here; echo x > /tmp/own; echo x > "{runtime}/own"
 test "$(cat /var/tmp/note)" = shared
-test "$(cat /tmp/cowboy-wf/inputs/script)" = input
-! echo x > /tmp/cowboy-wf/inputs/script
+test "$(cat /tmp/matrix-wf/inputs/script)" = input
+! echo x > /tmp/matrix-wf/inputs/script
 ! cat "{base}/keys/token" && test -d "{base}/keys"
 ! echo x > "{base}/stable/file"
 ! ls "{base}/state"
@@ -445,7 +446,7 @@ exit 5
     );
     let shell = resolve_shell();
     let command = vec![shell.display().to_string(), "-c".into(), script];
-    let gate_slots = PathBuf::from("/tmp/cowboy-gate-slots");
+    let gate_slots = PathBuf::from(GATE_SLOTS);
     fs::create_dir_all(&gate_slots).unwrap();
     let spec = RunnerSpecV1 {
         schema: SCHEMA_VERSION,
@@ -468,7 +469,7 @@ exit 5
         test_cgroup_root: None,
         extra_ro_mounts: vec![ExtraRoMount {
             host_dir: base.join("inputs"),
-            target_dir: "/tmp/cowboy-wf/inputs".into(),
+            target_dir: "/tmp/matrix-wf/inputs".into(),
         }],
         argv_override: Some(view.wrap(&own, command).unwrap()),
         lease_file: None,

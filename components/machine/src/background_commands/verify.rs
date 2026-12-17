@@ -277,7 +277,7 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
     if run_user.exists() {
         check_ro_tmpfs_mask(&child_mounts, &run_user)?;
     }
-    for runtime in [Path::new("/run/matrix"), Path::new("/run/cowboy")] {
+    for runtime in super::init::RUNTIME_DIRECTORIES.map(Path::new) {
         if runtime.exists() {
             check_ro_tmpfs_mask(&child_mounts, runtime)?;
         }

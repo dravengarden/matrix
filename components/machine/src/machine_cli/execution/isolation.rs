@@ -274,58 +274,12 @@ impl Policy {
             mounts.insert(path, Mount::Private { name });
         }
         // Other sessions' connections to Matrix.
-        let calls = resolved(&std::env::temp_dir().join(format!(
-            "cowboy-calls-{}",
-            rustix::process::geteuid().as_raw()
-        )));
+        let calls = crate::managed_calls::host::socket_root()?;
         let above = calls.ancestors().find_map(|above| mounts.get(above));
         if !matches!(above, Some(Mount::Private { .. })) {
             mounts.insert(calls, Mount::Hidden);
         }
-        // What the session itself needs from the Machine's state.
-        let own = directory.join("project-environment");
-        private_directory(&own)?;
-        for (path, mount) in [
-            (Some(own), Mount::Writable),
-            (Some(directory.join("executor-home")), Mount::Writable),
-            (
-                Some(PathBuf::from(&binding.workspace.cwd)),
-                if managed.is_some() {
-                    Mount::ReadOnly
-                } else {
-                    Mount::Writable
-                },
-            ),
-            (
-                managed.and_then(|managed| {
-                    Path::new(&managed.round_path).parent().map(Path::to_owned)
-                }),
-                Mount::ReadOnly,
-            ),
-            (
-                Path::new(&contract.executor.command)
-                    .parent()
-                    .and_then(Path::parent)
-                    .map(Path::to_owned),
-                Mount::ReadOnly,
-            ),
-            (
-                contract
-                    .agent_cli
-                    .as_ref()
-                    .and_then(|cli| Path::new(&cli.command).parent())
-                    .map(Path::to_owned),
-                Mount::ReadOnly,
-            ),
-        ] {
-            let Some(path) = path.map(|path| resolved(&path)) else {
-                continue;
-            };
-            let above = path.ancestors().find_map(|above| mounts.get(above));
-            if mount == Mount::Writable || above == Some(&Mount::Hidden) {
-                mounts.insert(path, mount);
-            }
-        }
+        own_state(contract, directory, &mut mounts)?;
         Ok(View {
             access: access.clone(),
             write: write.clone(),
@@ -435,6 +389,57 @@ fn hook_directories(store: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Open what the session itself needs from the Machine's state.
+fn own_state(
+    contract: &LaunchContract,
+    directory: &Path,
+    mounts: &mut BTreeMap<PathBuf, Mount>,
+) -> Result<()> {
+    let managed = contract.managed.as_ref();
+    let own = directory.join("project-environment");
+    private_directory(&own)?;
+    for (path, mount) in [
+        (Some(own), Mount::Writable),
+        (Some(directory.join("executor-home")), Mount::Writable),
+        (
+            Some(PathBuf::from(&contract.binding.workspace.cwd)),
+            if managed.is_some() {
+                Mount::ReadOnly
+            } else {
+                Mount::Writable
+            },
+        ),
+        (
+            managed.and_then(|managed| Path::new(&managed.round_path).parent().map(Path::to_owned)),
+            Mount::ReadOnly,
+        ),
+        (
+            Path::new(&contract.executor.command)
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_owned),
+            Mount::ReadOnly,
+        ),
+        (
+            contract
+                .agent_cli
+                .as_ref()
+                .and_then(|cli| Path::new(&cli.command).parent())
+                .map(Path::to_owned),
+            Mount::ReadOnly,
+        ),
+    ] {
+        let Some(path) = path.map(|path| resolved(&path)) else {
+            continue;
+        };
+        let above = path.ancestors().find_map(|above| mounts.get(above));
+        if mount == Mount::Writable || above == Some(&Mount::Hidden) {
+            mounts.insert(path, mount);
+        }
+    }
+    Ok(())
+}
+
 fn admitted_path(root: &Path, session_id: &str) -> PathBuf {
     root.join(ADMITTED).join(format!("{session_id}.json"))
 }
@@ -478,7 +483,7 @@ impl Manager {
         let unavailable =
             |step: &str| Refused::new("isolation", format!("cannot be enforced here: {step}"));
         let stored = admitted(&self.root, session_id)
-            .map_err(|_| unavailable("the session's stored access is unreadable"))?;
+            .map_err(|cause| unavailable(&format!("the session's stored access: {cause:#}")))?;
         let isolated = if let Some(stored) = stored {
             stored.view.is_some()
         } else if self.root.join(session_id).exists() {
@@ -526,8 +531,8 @@ impl Manager {
                     .output();
                 let output = tokio::time::timeout(std::time::Duration::from_secs(10), probe)
                     .await
-                    .map_err(|_| "creating a view took too long")?
-                    .map_err(|_| "the sandbox program does not start")?;
+                    .map_err(|cause| format!("creating a view took too long: {cause}"))?
+                    .map_err(|cause| format!("the sandbox program does not start: {cause}"))?;
                 if output.status.success() {
                     return Ok(());
                 }
@@ -641,7 +646,7 @@ impl Manager {
             .as_ref()
             .and_then(|configuration| configuration.sandbox.clone())
             .ok_or("this release has no sandbox program")?;
-        Ok(Some(SessionView { sandbox, view }))
+        Ok(Some(view.for_commands(sandbox)))
     }
 
     /// Whether the keeper runs in the mode that was stored for it.

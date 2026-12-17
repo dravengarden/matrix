@@ -403,7 +403,7 @@ mod tests {
             "/srv/m/",
             "/a\nb",
         ] {
-            let fields = format!(r#"{{"project":"m","write":["{write}"]}}"#);
+            let fields = serde_json::json!({"project": "m", "write": [write]}).to_string();
             assert_eq!(check(&fields).unwrap_err(), "write", "{write}");
         }
         let many: Vec<String> = (0..=MAX_WRITE).map(|n| format!("/srv/{n}")).collect();

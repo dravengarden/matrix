@@ -138,6 +138,41 @@ fn stubs(k: &Kind, profile: Profile) -> String {
         "type {n}Index={{{index}}}\ntype {n}Card={n}Index&{{api_rev:'{REV}',view_rev:string,live_rev?:string,facts:{{{fields}}},links:string[],facets:object,actions:string[]{expanded_prop}}}\ntype {n}Where={{[P in keyof {n}Index]?:Predicate}}{link}\ntype {n}Select={paths}\ntype {n}Expand={{{expand}}}\n"
     )
 }
+/// What a project asks for, or what a session runs with.
+fn environment(workspace: bool) -> Value {
+    if workspace {
+        json!({
+            "document": "string|null, edit with admission.profile_plan kind project_environment",
+            "revision": "number|null",
+            "profile": "standard|heavy-build|host-admin",
+            "toolchain": "{kind:auto|host}",
+            "access": "string[], names the Machine grants to an isolated session",
+            "write": "string[], further directories an isolated session may change",
+            "limits": "{memory_mib,cpu_weight,tasks_max}, requested; the Machine may lower them",
+            "overridden": "string[]",
+            "writable": "boolean",
+            "access_writable": "boolean, for host-admin, access and write"
+        })
+    } else {
+        json!({
+            "covered": "boolean",
+            "reason": "string",
+            "profile": "standard|heavy-build|host-admin",
+            "toolchain": "{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}",
+            "overridden": "string[]",
+            "limits_enforced": "boolean",
+            "limits": "{memory_mib,cpu_weight,tasks_max}",
+            "memory_peak_mib": "number",
+            "out_of_memory_kills": "number",
+            "outside_limits": "string[]",
+            "isolated": "boolean, whether only listed paths can be changed",
+            "access": "string[], granted names",
+            "write": "string[], the project's own further directories; write_total when shortened",
+            "machine_writable": "number, caches the Machine keeps writable",
+            "security_boundary": "boolean, false: isolation stops accidents only"
+        })
+    }
+}
 pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
     let k = p.kind;
     if p.q["describe"] == "domains" {
@@ -217,37 +252,8 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
         if f == "usage" {
             tree = json!({"sessions":"number","bindings":"number"})
         }
-        if f == "environment" && k.name == "workspace" {
-            tree = json!({
-                "document": "string|null, edit with admission.profile_plan kind project_environment",
-                "revision": "number|null",
-                "profile": "standard|heavy-build|host-admin",
-                "toolchain": "{kind:auto|host}",
-                "access": "string[], names the Machine grants to an isolated session",
-                "write": "string[], further directories an isolated session may change",
-                "limits": "{memory_mib,cpu_weight,tasks_max}, requested; the Machine may lower them",
-                "overridden": "string[]",
-                "writable": "boolean",
-                "access_writable": "boolean, for host-admin, access and write"
-            });
-        } else if f == "environment" {
-            tree = json!({
-                "covered": "boolean",
-                "reason": "string",
-                "profile": "standard|heavy-build|host-admin",
-                "toolchain": "{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}",
-                "overridden": "string[]",
-                "limits_enforced": "boolean",
-                "limits": "{memory_mib,cpu_weight,tasks_max}",
-                "memory_peak_mib": "number",
-                "out_of_memory_kills": "number",
-                "outside_limits": "string[]",
-                "isolated": "boolean, whether only listed paths can be changed",
-                "access": "string[], granted names",
-                "write": "string[], the project's own further directories; write_total when shortened",
-                "machine_writable": "number, caches the Machine keeps writable",
-                "security_boundary": "boolean, false: isolation stops accidents only"
-            });
+        if f == "environment" {
+            tree = environment(k.name == "workspace");
         }
         if f == "stream" {
             tree = json!({"position":"number","status":"string"})

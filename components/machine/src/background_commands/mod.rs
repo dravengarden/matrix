@@ -60,11 +60,14 @@ pub struct TargetContext {
     pub view: std::result::Result<Option<SessionView>, String>,
 }
 
+pub type SandboxArguments = dyn Fn(&std::path::Path) -> Vec<std::ffi::OsString> + Send + Sync;
+
 /// How a command of an isolated session enters the session's file view.
 #[derive(Clone)]
 pub struct SessionView {
     pub sandbox: PathBuf,
-    pub view: crate::execution_host::view::View,
+    /// What the sandbox takes before a command, given its working directory.
+    pub arguments: Arc<SandboxArguments>,
 }
 
 impl SessionView {
@@ -75,15 +78,30 @@ impl SessionView {
     /// A path that is not text.
     pub fn wrap(&self, cwd: &std::path::Path, command: Vec<String>) -> Result<Vec<String>> {
         std::iter::once(self.sandbox.clone().into_os_string())
-            .chain(self.view.nested_arguments(cwd))
+            .chain((self.arguments)(cwd))
             .map(|argument| {
                 argument
                     .into_string()
-                    .map_err(|_| anyhow::anyhow!("the file view holds a path that is not text"))
+                    .map_err(|path| anyhow::anyhow!("the file view holds {path:?}, not text"))
             })
             .chain(command.into_iter().map(Ok))
             .collect()
     }
+}
+
+/// The program a command starts with, and its arguments when a view wraps it.
+fn shell_in(
+    view: Option<SessionView>,
+    cwd: &std::path::Path,
+    command: &str,
+) -> Result<(PathBuf, Option<Vec<String>>)> {
+    let shell = validate::resolve_shell();
+    let Some(view) = view else {
+        return Ok((shell, None));
+    };
+    let inner = vec![shell.display().to_string(), "-c".into(), command.into()];
+    let argv = view.wrap(cwd, inner)?;
+    Ok((view.sandbox, Some(argv)))
 }
 
 /// Configuration for `Manager`.
@@ -751,26 +769,14 @@ impl Manager {
             Err(err) => return refused("environment_error", &format!("{err:#}")),
         };
 
-        let mut shell = validate::resolve_shell();
-        let argv_override = match view {
-            None => None,
-            Some(view) => {
-                let inner = vec![shell.display().to_string(), "-c".into(), command.clone()];
-                match view.wrap(&verified.cwd, inner) {
-                    Ok(argv) => {
-                        shell = view.sandbox;
-                        Some(argv)
-                    }
-                    Err(err) => return refused("isolation_unavailable", &format!("{err:#}")),
-                }
-            }
+        let (shell, argv_override) = match shell_in(view, &verified.cwd, &command) {
+            Ok(started) => started,
+            Err(err) => return refused("isolation_unavailable", &format!("{err:#}")),
         };
-        let output_path = match self.store.output_path(&command_id) {
-            Ok(p) => p,
-            Err(err) => return refused("storage_error", &format!("{err:#}")),
-        };
-        let result_path = match self.store.result_path(&command_id) {
-            Ok(p) => p,
+        let paths = self.store.output_path(&command_id);
+        let paths = paths.and_then(|output| Ok((output, self.store.result_path(&command_id)?)));
+        let (output_path, result_path) = match paths {
+            Ok(paths) => paths,
             Err(err) => return refused("storage_error", &format!("{err:#}")),
         };
         let spec = RunnerSpecV1 {

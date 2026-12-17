@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use super::storage::{RunnerSpecV1, SCHEMA_VERSION};
 
+/// Runtime directories of the Machine, masked in every background command.
+pub const RUNTIME_DIRECTORIES: [&str; 2] = ["/run/matrix", "/run/cowboy"];
+
 /// Internal hidden subcommand executed by `--bg-runner`.
 pub const BG_INIT_SUBCOMMAND: &str = "__bg-init";
 
@@ -277,8 +280,9 @@ fn mask_external_sockets(spec: &RunnerSpecV1, run_user: &Path) -> Result<()> {
         }
         if is_under(sock, &spec.state_dir)
             || is_under(sock, run_user)
-            || is_under(sock, Path::new("/run/cowboy"))
-            || is_under(sock, Path::new("/run/matrix"))
+            || RUNTIME_DIRECTORIES
+                .iter()
+                .any(|runtime| is_under(sock, Path::new(runtime)))
             || is_under(sock, Path::new("/tmp"))
         {
             continue;
@@ -327,7 +331,7 @@ fn run_pid1(
     if run_user.exists() {
         raw::mount_ro_tmpfs(&run_user).context("masking /run/user/<uid>")?;
     }
-    for runtime in [Path::new("/run/matrix"), Path::new("/run/cowboy")] {
+    for runtime in RUNTIME_DIRECTORIES.map(Path::new) {
         if runtime.exists() {
             raw::mount_ro_tmpfs(runtime)
                 .with_context(|| format!("masking {}", runtime.display()))?;

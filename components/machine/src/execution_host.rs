@@ -4,6 +4,7 @@
 
 pub mod build_slice;
 mod call_relay;
+mod executor;
 pub mod file_helper;
 mod identity;
 mod ledger;
@@ -14,6 +15,7 @@ pub mod project_environment;
 mod read_only;
 mod toolchain;
 pub mod user_mcp;
+mod user_mcp_calls;
 pub mod view;
 
 use crate::execution_protocol::{
@@ -366,482 +368,6 @@ impl Host {
         result.unwrap_or_else(|reason| Response::Refused { reason })
     }
 
-    fn handle_list_user_mcp(&self, invocation: &wire::Invocation) -> Value {
-        if self.read_only || self.neutral_user_mcp_cwd.is_none() {
-            return user_mcp::error_reply(
-                "user_mcp_unsupported",
-                "user MCP servers are not supported in read-only environments",
-            );
-        }
-        let (gate, _) = match user_mcp::extract_manager_gate(&invocation.params) {
-            Ok(parsed) => parsed,
-            Err(reply) => return reply,
-        };
-        let catalog = user_mcp::resolve_catalog(
-            &self.environment,
-            &self.state_dir,
-            &self.source_path,
-            &self.cwd,
-            &gate.allowlist,
-            &self.user_mcp_key,
-        );
-        let servers: Vec<Value> = catalog
-            .servers
-            .into_iter()
-            .map(|server| {
-                json!({
-                    "name": server.name,
-                    "scope": server.scope,
-                    "fingerprint": server.fingerprint,
-                })
-            })
-            .collect();
-        let omitted: Vec<Value> = catalog
-            .omitted
-            .into_iter()
-            .map(|entry| {
-                json!({
-                    "name": entry.name,
-                    "reason": entry.reason,
-                })
-            })
-            .collect();
-        json!({"result": {"servers": servers, "omitted": omitted}})
-    }
-
-    async fn handle_start_user_mcp(
-        &self,
-        invocation: &wire::Invocation,
-        wait_ms: u64,
-    ) -> Result<Response, Refusal> {
-        let (gate, clean_invocation) = match self.prepare_start_user_mcp(invocation) {
-            Ok(parsed) => parsed,
-            Err(reply) => {
-                return Ok(Response::Operation {
-                    outcome: Outcome::Completed { reply },
-                });
-            }
-        };
-        if let Some(receiver) = self.observe_existing_user_mcp(&clean_invocation)? {
-            return Ok(Response::Operation {
-                outcome: wait_outcome(receiver, wait_ms).await,
-            });
-        }
-        let Some(configured_cwd) = &self.neutral_user_mcp_cwd else {
-            return Ok(Response::Operation {
-                outcome: Outcome::Completed {
-                    reply: user_mcp::error_reply(
-                        "user_mcp_unsupported",
-                        "user MCP neutral working directory unavailable",
-                    ),
-                },
-            });
-        };
-        let neutral_cwd = if self.view.is_none() && configured_cwd.exists() {
-            configured_cwd.clone()
-        } else {
-            match neutral_cwd(self.view.as_ref(), &self.scope.incarnation) {
-                Ok(recreated) => recreated,
-                Err(_) => {
-                    tracing::warn!(
-                        reason = "neutral_cwd_unavailable",
-                        "user MCP neutral cwd recreation failed"
-                    );
-                    return Ok(Response::Operation {
-                        outcome: Outcome::Completed {
-                            reply: user_mcp::error_reply(
-                                "user_mcp_unsupported",
-                                "user MCP neutral working directory unavailable",
-                            ),
-                        },
-                    });
-                }
-            }
-        };
-        let (name, process_id, fingerprint) =
-            match parse_start_user_mcp_args(&clean_invocation.params) {
-                Ok(args) => args,
-                Err(reply) => {
-                    return Ok(Response::Operation {
-                        outcome: Outcome::Completed { reply },
-                    });
-                }
-            };
-        let epoch = match self.snapshot_user_mcp_epoch(&process_id) {
-            Ok(epoch) => epoch,
-            Err(reply) => {
-                return Ok(Response::Operation {
-                    outcome: Outcome::Completed { reply },
-                });
-            }
-        };
-        let native_params = match self.resolve_user_mcp_start(
-            &gate.allowlist,
-            &name,
-            &process_id,
-            &fingerprint,
-            &neutral_cwd,
-        ) {
-            Ok(params) => params,
-            Err(reply) => {
-                return Ok(Response::Operation {
-                    outcome: Outcome::Completed { reply },
-                });
-            }
-        };
-        let receiver = match self.admit_user_mcp_start(
-            &clean_invocation,
-            epoch,
-            gate.manager_id.as_deref(),
-            gate.config_revision,
-            name,
-            process_id,
-            native_params,
-        )? {
-            Ok(receiver) => receiver,
-            Err(reply) => {
-                return Ok(Response::Operation {
-                    outcome: Outcome::Completed { reply },
-                });
-            }
-        };
-        Ok(Response::Operation {
-            outcome: wait_outcome(receiver, wait_ms).await,
-        })
-    }
-
-    fn prepare_start_user_mcp(
-        &self,
-        invocation: &wire::Invocation,
-    ) -> Result<(user_mcp::ManagerGate, wire::Invocation), Value> {
-        if self.read_only {
-            return Err(user_mcp::error_reply(
-                "user_mcp_unsupported",
-                "user MCP servers are not supported in read-only environments",
-            ));
-        }
-        let (gate, clean_params) = user_mcp::extract_manager_gate(&invocation.params)?;
-        Ok((
-            gate,
-            wire::Invocation {
-                operation_id: invocation.operation_id.clone(),
-                method: invocation.method.clone(),
-                params: clean_params,
-            },
-        ))
-    }
-
-    fn observe_existing_user_mcp(
-        &self,
-        clean_invocation: &wire::Invocation,
-    ) -> Result<Option<watch::Receiver<Outcome>>, Refusal> {
-        let mut ledger = self.ledger.lock();
-        if ledger.observe(&clean_invocation.operation_id).is_some() {
-            match ledger.admit(clean_invocation)? {
-                Admission::Existing(receiver) | Admission::New { receiver, .. } => {
-                    Ok(Some(receiver))
-                }
-            }
-        } else if ledger.lost {
-            Err(Refusal::EnvironmentLost)
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn snapshot_user_mcp_epoch(&self, process_id: &str) -> Result<u64, Value> {
-        let um = self.user_mcp.lock();
-        if um.is_tombstoned(process_id) {
-            return Err(user_mcp::error_reply(
-                "user_mcp_stopped",
-                "user MCP process was stopped",
-            ));
-        }
-        Ok(um.stop_epoch)
-    }
-
-    fn resolve_user_mcp_start(
-        &self,
-        allowlist: &[String],
-        name: &str,
-        process_id: &str,
-        fingerprint: &str,
-        neutral_cwd: &Path,
-    ) -> Result<Value, Value> {
-        let catalog = user_mcp::resolve_catalog(
-            &self.environment,
-            &self.state_dir,
-            &self.source_path,
-            &self.cwd,
-            allowlist,
-            &self.user_mcp_key,
-        );
-        let Some(server) = catalog.servers.iter().find(|entry| entry.name == name) else {
-            let code = catalog
-                .omitted
-                .iter()
-                .find(|entry| entry.name == name)
-                .map_or("user_mcp_config_drift", |entry| match entry.reason {
-                    "not_allowed" => "user_mcp_not_allowed",
-                    "unresolved_variable" => "unresolved_variable",
-                    "unsupported_transport" => "unsupported_transport",
-                    _ => "user_mcp_invalid",
-                });
-            return Err(user_mcp::error_reply(code, "user MCP server unavailable"));
-        };
-        if server.fingerprint != fingerprint {
-            return Err(user_mcp::error_reply(
-                "user_mcp_config_drift",
-                "user MCP server configuration changed since discovery",
-            ));
-        }
-        user_mcp::build_native_start_params(process_id, server, neutral_cwd).map_err(|_| {
-            user_mcp::error_reply("user_mcp_invalid", "invalid user MCP launch parameters")
-        })
-    }
-
-    /// Single atomic critical section (strict lock order: `user_mcp` -> `ledger`).
-    /// Idempotency (`ledger.observe`) is checked FIRST so a concurrent duplicate
-    /// invocation never hits `active_processes.contains_key` and returns a
-    /// misleading deterministic error while the process is actually starting.
-    #[allow(clippy::too_many_arguments)]
-    fn admit_user_mcp_start(
-        &self,
-        clean_invocation: &wire::Invocation,
-        epoch: u64,
-        gate_manager_id: Option<&str>,
-        gate_config_revision: Option<u64>,
-        name: String,
-        process_id: String,
-        native_params: Value,
-    ) -> Result<Result<watch::Receiver<Outcome>, Value>, Refusal> {
-        let mut um = self.user_mcp.lock();
-        let mut ledger = self.ledger.lock();
-        if ledger.observe(&clean_invocation.operation_id).is_some() || ledger.lost {
-            return match ledger.admit(clean_invocation)? {
-                Admission::Existing(receiver) | Admission::New { receiver, .. } => Ok(Ok(receiver)),
-            };
-        }
-        if um.stop_epoch != epoch
-            || um.is_tombstoned(&process_id)
-            || um.is_fenced_by_revision(gate_manager_id, gate_config_revision)
-        {
-            return Ok(Err(user_mcp::error_reply(
-                "user_mcp_stopped",
-                "user MCP start fenced by concurrent stop",
-            )));
-        }
-        if let Some(latest) = &um.latest_allowlist
-            && !latest.iter().any(|allowed| allowed == &name)
-        {
-            return Ok(Err(user_mcp::error_reply(
-                "user_mcp_not_allowed",
-                "user MCP server excluded by updated allowlist",
-            )));
-        }
-        if um.active_processes.len() >= user_mcp::MAX_ACTIVE_USER_SERVERS
-            || um.active_processes.contains_key(&process_id)
-        {
-            return Ok(Err(user_mcp::error_reply(
-                "user_mcp_capacity",
-                "user MCP server capacity reached",
-            )));
-        }
-        let permit = self.writer.try_reserve().map_err(|_| Refusal::Capacity)?;
-        let admission = ledger.admit(clean_invocation)?;
-        let receiver = match admission {
-            Admission::Existing(receiver) => receiver,
-            Admission::New { id, receiver } => {
-                let native_params = self
-                    .start_in_tree(&process_id, id, &native_params)
-                    .unwrap_or(native_params);
-                um.register_pending(process_id, name, id);
-                permit.send(json!({
-                    "id": id,
-                    "method": "process/start",
-                    "params": native_params,
-                }));
-                receiver
-            }
-        };
-        Ok(Ok(receiver))
-    }
-
-    async fn handle_stop_user_mcp(
-        &self,
-        invocation: &wire::Invocation,
-    ) -> Result<Response, Refusal> {
-        if self.read_only {
-            return Ok(Response::Operation {
-                outcome: Outcome::Completed {
-                    reply: user_mcp::error_reply(
-                        "user_mcp_unsupported",
-                        "user MCP servers are not supported in read-only environments",
-                    ),
-                },
-            });
-        }
-        let args = match parse_stop_user_mcp_args(&invocation.params) {
-            Ok(parsed) => parsed,
-            Err(reply) => {
-                return Ok(Response::Operation {
-                    outcome: Outcome::Completed { reply },
-                });
-            }
-        };
-        let targets = self.select_user_mcp_stop_targets(args);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut stopped = 0_u32;
-        let mut failed = 0_u32;
-        for target in targets {
-            if self
-                .stop_one_user_mcp_target(&target.pid, target.pending_start, target.ended, deadline)
-                .await
-            {
-                stopped += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        Ok(Response::Operation {
-            outcome: Outcome::Completed {
-                reply: json!({"result": {"stopped": stopped, "failed": failed}}),
-            },
-        })
-    }
-
-    fn select_user_mcp_stop_targets(&self, args: StopUserMcpArgs) -> Vec<StopUserMcpTarget> {
-        let mut um = self.user_mcp.lock();
-        if let Some(pid) = args.target_pid {
-            um.record_tombstone(&pid);
-            return um
-                .active_processes
-                .get(&pid)
-                .map(|entry| {
-                    vec![StopUserMcpTarget {
-                        pid,
-                        pending_start: pending_rx(&entry.start_state),
-                        ended: entry.ended.subscribe(),
-                    }]
-                })
-                .unwrap_or_default();
-        }
-        um.stop_epoch = um.stop_epoch.saturating_add(1);
-        if let (Some(manager_id), Some(rev)) = (args.manager_id.as_deref(), args.config_revision) {
-            um.record_stop_revision(manager_id, rev);
-        }
-        um.latest_allowlist = args.keep_allowlist.clone();
-        let selected: Vec<StopUserMcpTarget> = um
-            .active_processes
-            .iter()
-            .filter(|(_, entry)| {
-                args.keep_allowlist.as_ref().is_none_or(|allowlist| {
-                    !allowlist
-                        .iter()
-                        .any(|allowed| allowed == &entry.server_name)
-                })
-            })
-            .map(|(pid, entry)| StopUserMcpTarget {
-                pid: pid.clone(),
-                pending_start: pending_rx(&entry.start_state),
-                ended: entry.ended.subscribe(),
-            })
-            .collect();
-        for target in &selected {
-            um.record_tombstone(&target.pid);
-        }
-        selected
-    }
-
-    /// Rule E1 confirmation: wait for a `Pending` start reply before terminating;
-    /// accept `unknown process id` ONLY after a confirmed start; confirm real
-    /// process exit (`running == false` or `process/exited`/`process/closed`)
-    /// before removing the entry or reporting clean.
-    async fn stop_one_user_mcp_target(
-        &self,
-        pid: &str,
-        maybe_pending: Option<watch::Receiver<Option<bool>>>,
-        mut ended_rx: watch::Receiver<bool>,
-        deadline: tokio::time::Instant,
-    ) -> bool {
-        if let Some(mut rx) = maybe_pending {
-            let outcome = tokio::time::timeout_at(deadline, async {
-                loop {
-                    if let Some(started) = *rx.borrow_and_update() {
-                        return Some(started);
-                    }
-                    if rx.changed().await.is_err() {
-                        return *rx.borrow_and_update();
-                    }
-                }
-            })
-            .await;
-            match outcome {
-                Ok(Some(false)) => {
-                    self.user_mcp.lock().remove_confirmed_or_failed(pid);
-                    return true;
-                }
-                Ok(Some(true)) => {}
-                _ => return false,
-            }
-        }
-        if *ended_rx.borrow_and_update() {
-            self.user_mcp.lock().remove_confirmed_or_failed(pid);
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        let op_id = self.user_mcp.lock().next_stop_operation_id();
-        let term_invocation = wire::Invocation {
-            operation_id: op_id,
-            method: "process/terminate".into(),
-            params: json!({"processId": pid}),
-        };
-        let Ok(Admission::Existing(receiver) | Admission::New { receiver, .. }) =
-            self.admit(&term_invocation, &term_invocation.params)
-        else {
-            return false;
-        };
-        let wait_ms = u64::try_from(remaining.as_millis())
-            .unwrap_or(5_000)
-            .min(wire::MAX_WAIT_MS);
-        let Outcome::Completed { reply } = wait_outcome(receiver, wait_ms).await else {
-            return false;
-        };
-        let unknown_msg = format!("unknown process id {pid}");
-        let immediately_gone = reply.pointer("/result/running") == Some(&Value::Bool(false))
-            || reply.pointer("/error/message").and_then(Value::as_str)
-                == Some(unknown_msg.as_str());
-        if immediately_gone {
-            self.user_mcp.lock().remove_confirmed_or_failed(pid);
-            return true;
-        }
-        if reply.get("result").is_none() {
-            return false;
-        }
-        // `process/terminate` returned `result` (e.g. `{"running": true}`):
-        // wait within the remaining budget for `process/exited` / `process/closed`
-        // (via `on_process_ended`) before marking clean.
-        let exited = tokio::time::timeout_at(deadline, async {
-            loop {
-                if *ended_rx.borrow_and_update() {
-                    return true;
-                }
-                if ended_rx.changed().await.is_err() {
-                    return *ended_rx.borrow_and_update();
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-        if exited {
-            self.user_mcp.lock().remove_confirmed_or_failed(pid);
-        }
-        exited
-    }
-
     /// Why a command could not open or change a path, when the session's own
     /// view is the reason: `null` for every other cause.
     fn closed_paths(&self, params: &Value) -> Value {
@@ -985,116 +511,6 @@ async fn connection(host: Arc<Host>, stream: UnixStream) -> Result<()> {
     }
 }
 
-/// Start exactly one target executor. The Machine must supply an owned pinned
-/// component; using another Plugin's installed private CLI is not a launch path.
-fn pending_rx(state: &user_mcp::StartState) -> Option<watch::Receiver<Option<bool>>> {
-    match state {
-        user_mcp::StartState::Pending(tx) => Some(tx.subscribe()),
-        user_mcp::StartState::Confirmed => None,
-    }
-}
-
-fn parse_start_user_mcp_args(params: &Value) -> Result<(String, String, String), Value> {
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| user_mcp::valid_server_name(name))
-        .map(str::to_owned)
-        .ok_or_else(|| user_mcp::error_reply("user_mcp_invalid", "invalid user MCP server name"))?;
-    let process_id = params
-        .get("processId")
-        .and_then(Value::as_str)
-        .filter(|id| user_mcp::valid_user_mcp_process_id(id))
-        .map(str::to_owned)
-        .ok_or_else(|| user_mcp::error_reply("user_mcp_invalid", "invalid user MCP processId"))?;
-    let fingerprint = params
-        .get("fingerprint")
-        .and_then(Value::as_str)
-        .filter(|fp| fp.len() == 64 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .map(str::to_owned)
-        .ok_or_else(|| user_mcp::error_reply("user_mcp_invalid", "invalid user MCP fingerprint"))?;
-    Ok((name, process_id, fingerprint))
-}
-
-struct StopUserMcpArgs {
-    target_pid: Option<String>,
-    keep_allowlist: Option<Vec<String>>,
-    manager_id: Option<String>,
-    config_revision: Option<u64>,
-}
-
-struct StopUserMcpTarget {
-    pid: String,
-    pending_start: Option<watch::Receiver<Option<bool>>>,
-    ended: watch::Receiver<bool>,
-}
-
-fn parse_stop_user_mcp_args(params: &Value) -> Result<StopUserMcpArgs, Value> {
-    let target_pid = match params.get("processId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(id)) if user_mcp::valid_user_mcp_process_id(id) => Some(id.clone()),
-        _ => {
-            return Err(user_mcp::error_reply(
-                "user_mcp_invalid",
-                "invalid processId in stopUserMcp",
-            ));
-        }
-    };
-    let keep_allowlist = match params.get("keepAllowlist") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(items)) if items.len() <= 32 => {
-            let mut list = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(name) = item
-                    .as_str()
-                    .filter(|s| crate::config::valid_mcp_server_name(s))
-                else {
-                    return Err(user_mcp::error_reply(
-                        "user_mcp_invalid",
-                        "invalid server name in keepAllowlist",
-                    ));
-                };
-                list.push(name.to_owned());
-            }
-            Some(list)
-        }
-        _ => {
-            return Err(user_mcp::error_reply(
-                "user_mcp_invalid",
-                "invalid keepAllowlist in stopUserMcp",
-            ));
-        }
-    };
-    let manager_id = match params.get("managerId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(id)) if wire::valid_operation_id(id) => Some(id.clone()),
-        _ => {
-            return Err(user_mcp::error_reply(
-                "user_mcp_invalid",
-                "invalid managerId in stopUserMcp",
-            ));
-        }
-    };
-    let config_revision = match params.get("configRevision") {
-        None | Some(Value::Null) => None,
-        Some(value) => match value.as_u64() {
-            Some(rev) => Some(rev),
-            None => {
-                return Err(user_mcp::error_reply(
-                    "user_mcp_invalid",
-                    "invalid configRevision in stopUserMcp",
-                ));
-            }
-        },
-    };
-    Ok(StopUserMcpArgs {
-        target_pid,
-        keep_allowlist,
-        manager_id,
-        config_revision,
-    })
-}
-
 fn handle_native_message(
     backend_host: &Host,
     mut message: Value,
@@ -1179,6 +595,19 @@ fn handle_native_message(
 
 /// The user MCP servers' working directory, as commands see it. A view keeps it
 /// in the session's private storage.
+/// What the executor is told about its client.
+const CLIENT_NAME: &str = "cowboy-machine-executor";
+
+/// Report how much the executor wrote to its error output, never what.
+fn report_native_stderr(bytes: u64) {
+    tracing::warn!(
+        event_name = Signal::CowboyExecutionNativeStderr.as_str(),
+        reason = "native_diagnostic_output",
+        bytes,
+        "native executor wrote diagnostics; content excluded"
+    );
+}
+
 fn neutral_cwd(view: Option<&view::Active>, incarnation: &str) -> Result<PathBuf> {
     let Some(view) = view else {
         return user_mcp::create_neutral_cwd(incarnation);
@@ -1228,10 +657,10 @@ fn annotate_execution_capabilities(
 ///
 /// # Errors
 /// An invalid contract, or an executor or view that does not start.
-pub async fn run(args: Args) -> Result<()> {
+pub async fn keep(args: Args) -> Result<()> {
     let state_dir = args.state_dir.clone();
     let isolated = state_dir.join(view::FILE).exists();
-    let result = serve(args).await;
+    let result = run(args).await;
     if isolated && let Err(error) = &result {
         let reason: String = format!("{error:#}").chars().take(600).collect();
         let _ = std::fs::write(state_dir.join(view::FAILURE), reason);
@@ -1239,7 +668,7 @@ pub async fn run(args: Args) -> Result<()> {
     result
 }
 
-async fn serve(args: Args) -> Result<()> {
+async fn run(args: Args) -> Result<()> {
     let contract_metadata = std::fs::symlink_metadata(&args.contract)?;
     ensure!(
         contract_metadata.is_file() && contract_metadata.mode() & 0o077 == 0,
@@ -1304,20 +733,7 @@ async fn serve(args: Args) -> Result<()> {
     let prepared = isolation
         .map(|view| view::Prepared::new(view, &args.state_dir, contract.call_context.as_deref()))
         .transpose()?;
-    let mut command = match &prepared {
-        None => ProcessCommand::new(&contract.executor.command),
-        Some(view) => {
-            let sandbox = args
-                .sandbox
-                .context("this Machine has no sandbox program")?;
-            let mut command = ProcessCommand::new(sandbox);
-            command
-                .args(view.arguments(&physical_cwd))
-                .arg(&contract.executor.command);
-            command
-        }
-    };
-    let mut child = command
+    let mut child = executor::command(&contract, prepared.as_ref(), args.sandbox, &physical_cwd)?
         .args(["exec-server", "--listen", "stdio"])
         .current_dir(&physical_cwd)
         .env_clear()
@@ -1331,85 +747,18 @@ async fn serve(args: Args) -> Result<()> {
         .spawn()
         .context("starting owned executor")?;
     let mut input = child.stdin.take().context("executor input unavailable")?;
-    let mut native_errors = child
-        .stderr
-        .take()
-        .context("executor diagnostics unavailable")?;
-    // Before the executor speaks, the sandbox's own error is all there is.
-    let sandbox_error = Arc::new(Mutex::new(String::new()));
-    let sandbox_errors = prepared.is_some().then(|| Arc::clone(&sandbox_error));
-    let stderr_reader = tokio::spawn(async move {
-        // Native stderr is unstructured and may contain command data. Drain it
-        // without blocking the executor, retaining only bounded metadata.
-        let mut buffer = [0_u8; 4096];
-        let mut bytes = 0_u64;
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                result = native_errors.read(&mut buffer) => match result {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        if bytes == 0
-                            && let Some(error) = &sandbox_errors
-                            && let Some(text) = buffer[..count].strip_prefix(b"bwrap: ")
-                        {
-                            *error.lock() = String::from_utf8_lossy(text)
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(300)
-                                .collect();
-                        }
-                        bytes = bytes.saturating_add(count as u64);
-                    }
-                },
-                _ = interval.tick(), if bytes > 0 => {
-                    tracing::warn!(event_name = Signal::CowboyExecutionNativeStderr.as_str(), reason = "native_diagnostic_output", bytes, "native executor wrote diagnostics; content excluded");
-                    bytes = 0;
-                }
-            }
-        }
-        if bytes > 0 {
-            tracing::warn!(
-                event_name = Signal::CowboyExecutionNativeStderr.as_str(),
-                reason = "native_diagnostic_output",
-                bytes,
-                "native executor wrote diagnostics before exit"
-            );
-        }
-    });
+    let diagnostics = executor::Diagnostics::drain(
+        child
+            .stderr
+            .take()
+            .context("executor diagnostics unavailable")?,
+    );
     let mut output = BufReader::new(child.stdout.take().context("executor output unavailable")?);
-    let initialization = tokio::time::timeout(Duration::from_secs(15), async {
-        write_json(&mut input, &json!({"id": 0, "method": "initialize", "params": {"clientName": "cowboy-machine-executor"}})).await?;
-        let reply = read_json(&mut output).await?;
-        ensure!(reply.get("id") == Some(&json!(0)) && reply.get("error").is_none(), "executor initialization refused");
-        let mut result = reply.get("result").context("executor initialization missing")?.clone();
-        ensure!(result.pointer("/environmentInfo/executorVersion").and_then(Value::as_str) == Some(contract.executor.version.as_str()), "executor protocol version differs");
-        let actual_cwd = result.pointer("/environmentInfo/cwd").and_then(Value::as_str).and_then(|path| url::Url::parse(path).ok()).and_then(|path| path.to_file_path().ok());
-        ensure!(actual_cwd.as_ref() == Some(&physical_cwd), "executor working directory differs");
-        // A storage move may retain the admitted path as a directory symlink.
-        // Verify the native physical cwd, then keep the binding's logical path
-        // on the wire for existing Provider identities. Host::current_workspace
-        // still fences changes to the directory reached through that alias.
-        *result.pointer_mut("/environmentInfo/cwd").context("executor cwd missing")? =
-            json!(url::Url::from_file_path(&cwd).map_err(|()| anyhow::anyhow!("invalid execution workspace URL"))?.as_str());
-        write_json(&mut input, &json!({"method": "initialized", "params": {}})).await?;
-        Ok::<_, anyhow::Error>(result)
-    }).await.map_err(anyhow::Error::from).flatten();
+    let initialization =
+        executor::initialize(&mut input, &mut output, &contract, &physical_cwd).await;
     let mut initialization = match initialization {
-        Ok(initialization) => initialization,
-        Err(error) => {
-            // The sandbox reports on stderr before it closes the executor's output.
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let reason = std::mem::take(&mut *sandbox_error.lock());
-            return Err(if reason.is_empty() {
-                error
-            } else {
-                error.context(format!("entering the file view: {reason}"))
-            });
-        }
+        Err(error) if prepared.is_some() => return Err(diagnostics.explain(error).await),
+        result => result?,
     };
     let first_process = prepared
         .is_some()
@@ -1418,15 +767,7 @@ async fn serve(args: Args) -> Result<()> {
         .context("checking the file view")?;
     let view = prepared.map(view::Prepared::activate);
     identity::annotate(&mut initialization, &contract)?;
-    if let Some(object) = initialization.as_object_mut() {
-        // Only the keeper may make this claim, never the executor.
-        object.remove(view::INITIALIZATION_KEY);
-        if let Some(view) = &view {
-            object.insert(view::INITIALIZATION_KEY.to_owned(), view.describe());
-        } else if args.state_dir.join(view::FILE).exists() {
-            object.insert(view::INITIALIZATION_KEY.to_owned(), view::describe_open());
-        }
-    }
+    view::annotate(&mut initialization, view.as_ref(), &args.state_dir);
     let neutral_user_mcp_cwd =
         annotate_execution_capabilities(&mut initialization, &contract, view.as_ref())?;
     let (trees, project) =
@@ -1587,8 +928,8 @@ async fn serve(args: Args) -> Result<()> {
         }
         reader.abort();
         let _ = reader.await;
-        stderr_reader.abort();
-        let _ = stderr_reader.await;
+        diagnostics.reader.abort();
+        let _ = diagnostics.reader.await;
         backend_host.settle_trees().await;
         let _ = finished.send(true);
     });

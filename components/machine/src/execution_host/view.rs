@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::placement::Starts;
+use crate::background_commands::SessionView;
 
 /// The file beside `contract.json`. Without it a keeper isolates nothing.
 pub const FILE: &str = "isolation.json";
@@ -281,15 +282,24 @@ impl View {
         arguments
     }
 
+    /// The view for commands that run beside the session.
+    #[must_use]
+    pub fn for_commands(self, sandbox: PathBuf) -> SessionView {
+        SessionView {
+            sandbox,
+            arguments: Arc::new(move |cwd| self.nested_arguments(cwd)),
+        }
+    }
+
     /// The same, for a command that already runs in a background command's
     /// containment. Its own `/tmp` stays, and what it masks is not there.
-    #[must_use]
-    pub fn nested_arguments(&self, cwd: &Path) -> Vec<OsString> {
+    fn nested_arguments(&self, cwd: &Path) -> Vec<OsString> {
         let mut inner = self.clone();
         inner.mounts.retain(|path, _| {
-            !["/run/matrix", "/run/cowboy", "/tmp"]
-                .iter()
-                .any(|masked| path.starts_with(masked))
+            !path.starts_with("/tmp")
+                && !crate::background_commands::init::RUNTIME_DIRECTORIES
+                    .iter()
+                    .any(|masked| path.starts_with(masked))
         });
         inner.mounts.insert(PathBuf::from("/tmp"), Mount::Writable);
         let mut arguments = inner.arguments(None, cwd);
@@ -365,9 +375,22 @@ pub(super) fn closed_event(path: &str, state: &str) -> Value {
     })
 }
 
-/// What a keeper without a view says, once its Machine knows isolation.
-pub(super) fn describe_open() -> Value {
-    json!({"schema": 1, "isolated": false, "security_boundary": false})
+/// Say in the keeper's initialization whether it has a view. A keeper whose
+/// Machine does not know isolation says nothing.
+pub(super) fn annotate(initialization: &mut Value, view: Option<&Active>, state_dir: &Path) {
+    let Some(object) = initialization.as_object_mut() else {
+        return;
+    };
+    // Only the keeper may make this claim, never the executor.
+    object.remove(INITIALIZATION_KEY);
+    let described = match view {
+        Some(view) => view.view.describe(),
+        None if state_dir.join(FILE).exists() => {
+            json!({"schema": 1, "isolated": false, "security_boundary": false})
+        }
+        None => return,
+    };
+    object.insert(INITIALIZATION_KEY.to_owned(), described);
 }
 
 /// Remove a session's private storage, also where a tool left directories
@@ -449,10 +472,6 @@ impl Prepared {
 }
 
 impl Active {
-    pub(super) fn describe(&self) -> Value {
-        self.view.describe()
-    }
-
     pub(super) fn closes(&self, path: &Path) -> Option<&'static str> {
         self.view.closes(path)
     }

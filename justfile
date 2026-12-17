@@ -640,10 +640,13 @@ zion-fixture-build SOURCE:
     test -x "$out/bin/zion"
     printf '%s\n' "$out/bin/zion"
 
+[private]
+execution-keeper-build:
+    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+
 # Actual native Provider launcher -> worker WS -> Machine manager -> keeper.
 # The PID namespace owns all detached fixture processes; no production auth.
-execution-worker-conformance INPUT RECEIPT:
-    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+execution-worker-conformance INPUT RECEIPT: execution-keeper-build
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
@@ -653,15 +656,13 @@ execution-worker-conformance INPUT RECEIPT:
 
 # A packaged managed Claude turn through a real read-only keeper (see
 # docs/managed-agent-calls.md). Same isolation as the worker gate.
-execution-managed-conformance INPUT RECEIPT:
-    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+execution-managed-conformance INPUT RECEIPT: execution-keeper-build
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
     unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_claude_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
-execution-image-conformance INPUT RECEIPT:
-    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+execution-image-conformance INPUT RECEIPT: execution-keeper-build
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_image_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
@@ -670,19 +671,19 @@ execution-image-conformance INPUT RECEIPT:
 execution-session-conformance INPUT RECEIPT:
     unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec python3 tools/execution_session_conformance.py "$@"' conformance "{{INPUT}}" "{{RECEIPT}}"
 
-# Real isolated sessions in user units. CONFIGURATION is a packaged
-# cowboy-execution.json; all state is disposable. Needs user systemd.
+# Real isolated sessions in user units. CONFIGURATION is the execution
+# configuration of a release; all state is disposable. Needs user systemd.
 [positional-arguments]
-execution-isolation-conformance CONFIGURATION:
+execution-isolation-conformance CONFIGURATION: execution-keeper-build
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
     keeper="$(cargo metadata --offline --locked --no-deps --format-version 1 | jq -r .target_directory)/debug/cowboy-execution-host"
     root="$(mktemp -d)"
     trap 'chmod -R u+rwX "$root" && rm -rf "$root"' EXIT
     mkdir -p "$root/tmp" "$root/host/home"
     input="$(jq -n --arg root "$root" --arg configuration "$1" --arg keeper "$keeper" \
-      --arg sandbox "$(command -v bwrap)" '$ARGS.named')"
+      --arg sandbox "$(command -v bwrap)" --arg nixpkgs "$(nix eval --raw --impure \
+        --expr "(builtins.getFlake \"git+file://$PWD\").inputs.nixpkgs.outPath")" '$ARGS.named')"
     export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
     MATRIX_TEST_ISOLATION="$input" TMPDIR="$root/tmp" HOME="$root/host/home" \
       XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
