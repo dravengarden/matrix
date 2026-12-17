@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.261.0 records provider-runtime 1.3.118 with
+its owned Antigravity ACP package 1.0.84. The shared execution connection reads
+whether the keeper isolates the session, and Claude Code (3.20.178)
+adds the reason and the remedy when an isolated session's view refused a path.
+The other ten Plugins pinning provider-runtime advance one patch version.
+
 Component release 3.260.0 records provider-runtime 1.3.117 with
 Antigravity 0.2.131 (ACP adapter 1.0.83). A turn the model ends
 cleanly without any visible text after its last tool call continues once inside
