@@ -142,7 +142,7 @@
       "probe": [
         "--version"
       ],
-      "integrity": "sha256:268f662fadfff89127889ca5d15a711bdbfb442c5cb4187c812605bb264bd4cd",
+      "integrity": "sha256:a2d56502893fbdbee7156210e6291693ce579ec5b9f7ae9e1e4628b014367687",
       "bundle_node": false
     },
     "claude-deepseek-gateway": {
@@ -214,7 +214,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.81",
+      "version": "1.0.82",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -264,7 +264,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:7113dda8cd13782df92236875762839ac157403b766e2dc55883eb3cb0837c4b",
+      "integrity": "sha256:52f538d7cf3c35a5f1dbf563380e9fedb0f9d46944aa4ca027401e15e065b225",
       "bundle_node": false
     },
     "matrix-pi": {

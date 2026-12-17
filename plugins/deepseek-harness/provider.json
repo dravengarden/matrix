@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "deepseek-harness",
-  "version": "1.0.142",
+  "version": "1.0.143",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -210,7 +210,7 @@
         "id": "deepseek-harness",
         "version": "0.3.0-rc.2",
         "source": "cowboy:components/provider-runtime/packages/deepseek-harness",
-        "integrity": "sha256:268f662fadfff89127889ca5d15a711bdbfb442c5cb4187c812605bb264bd4cd",
+        "integrity": "sha256:a2d56502893fbdbee7156210e6291693ce579ec5b9f7ae9e1e4628b014367687",
         "private": true
       },
       {
