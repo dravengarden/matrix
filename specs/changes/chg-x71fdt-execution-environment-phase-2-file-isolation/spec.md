@@ -74,7 +74,7 @@ took 9 ms. The probe found two traps:
      "fields": {
        "project": "cardea",
        "access": ["cloudflare", "apple-release"],
-       "write": ["/srv/storage/nvme0/cardea"]
+       "write": ["<storage-root>/cardea"]
      }
    }
    ```
