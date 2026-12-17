@@ -98,8 +98,13 @@ and finally Falcon. Existing keepers keep the environment they started with.
 To roll back, disable activation. An older Machine ignores the separate file,
 so its sessions continue with host tools and the host limit.
 
-Hawk's 24 GiB drop-in on the whole unit becomes the host ceiling. Raise it to
-fit `heavy-build` only after the descendant limit in req-ev1a03 is active.
+An older Controller refuses to start when it finds a stored kind it does not
+know. Step 2 therefore ships its reader first. The Controller refuses to write
+the new kind until the recorded rollback release can read it, and deployment
+refuses a rollback to a release that cannot.
+
+The 24 GiB drop-in on Hawk and Falcon execution units becomes the host ceiling.
+Raise it to 41 GiB only after the workload limit in req-ev1a03 is active.
 
 ## Delta
 
@@ -131,9 +136,13 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 - Only a start marked as an agent command receives the project environment. The
   Provider's tool layer sets the mark. A native client that cannot mark starts
   may treat all of them as agent commands, except that Claude never may.
-- Resolution starts with the keeper and never delays its readiness. An agent
-  command that arrives first waits at most 20 s, then runs with host tools. A
-  later command uses the project tools once they are ready.
+- Resolution has two parts. Evaluating the shell starts with the keeper, never
+  delays its readiness and writes nothing to the worktree, including the lock
+  file. The `shellHook` is project code that may write files, so it runs only
+  when the first agent command arrives, after Provider startup has read the
+  project.
+- That first command waits at most 20 s for both parts, then runs with host
+  tools. A later command uses the project tools once they are ready.
 - The project PATH is in effect when the agent's command runs, even when a
   Provider first sources a saved shell snapshot. PATH order is the Matrix CLI,
   the project shell, then the host. A variable the caller sets explicitly wins,
@@ -151,6 +160,7 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::project_tools_resolve_without_nix_develop
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::unmarked_starts_keep_the_original_environment
+- Verified-by: test:components/machine/src/execution_host/toolchain.rs::nothing_touches_the_worktree_before_an_agent_command
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::slow_or_failed_resolution_never_blocks_a_session
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::replay_across_activation_returns_the_original_outcome
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::reserved_and_build_internal_names_are_dropped
@@ -160,8 +170,14 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 
 Apply `memory_mib`, `cpu_weight` and `tasks_max` to one descendant cgroup that
 holds every process the agent starts, including detached ones. The keeper and
-native executor stay outside it with reserved capacity. The agent must not be
-able to change the limit from inside.
+native executor stay outside it. The agent must not be able to change the limit
+from inside.
+
+Always keep the workload limit plus 1024 MiB at or below the unit's own memory
+limit, so the workload reaches its limit first. Read the unit limit from the
+kernel at start and lower the workload limit when needed. Until the host raises
+its 24 GiB unit limit, `standard` therefore resolves to 23 GiB and `heavy-build`
+to the same value. The Card shows the effective value.
 
 Clamp each value to the Machine ceiling and to a minimum that still runs basic
 commands: 1024 MiB, weight 10 and 128 tasks. Refuse lower values. An
@@ -176,6 +192,7 @@ Work done by the Nix daemon and by the shared build slice is outside this limit.
 The Card states that.
 
 - Verified-by: test:components/machine/src/execution_host/limits.rs::exhausting_the_workload_never_stops_the_keeper
+- Verified-by: test:components/machine/src/execution_host/limits.rs::workload_limit_always_leaves_the_reserve
 - Verified-by: test:components/machine/src/execution_host/limits.rs::hostile_minimums_are_refused
 - Verified-by: test:components/machine/src/execution_host/limits.rs::only_kernel_evidence_reports_an_out_of_memory_kill
 
@@ -198,6 +215,9 @@ Variable names follow the target environment policy, which refuses
 credential-shaped and Provider names. Values pass the existing secret check and
 are never logged.
 
+The first write is refused until the recorded rollback release reads this kind.
+
+- Verified-by: test:components/store/src/store/p10_management/tests.rs::new_kind_waits_for_a_compatible_rollback_release
 - Verified-by: test:src/portolan/compiler/tests.rs::agents_may_only_lower_environment_limits
 - Verified-by: test:src/portolan/compiler/tests.rs::omitting_an_environment_field_is_compared_as_its_default
 - Verified-by: test:components/server-agent-api/src/server/agent_api/query/tests.rs::environment_facet_is_bounded_and_reports_coverage
@@ -213,7 +233,7 @@ fall back to, another Machine.
 
 The test suite compares the complete launch and the assembled startup context
 with and without an environment, using a project whose shell supplies a
-different `git` and sets `GIT_DIR`. Before each production step, compare
+different `git`, sets `GIT_DIR` and whose hook writes `CLAUDE.local.md`. Before each production step, compare
 executable digest, arguments, variable names, unit properties and observed
 egress address on OVH. Any difference blocks rollout.
 
