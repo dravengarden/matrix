@@ -113,8 +113,13 @@ impl Store {
             .map_or(0, |floor| floor.reader_schema)
     }
 
-    fn environment_readable_after_rollback(&self, selection: &Selection) -> bool {
-        self.environment_reader_floor() >= if selection.sets_access() { 2 } else { 1 }
+    fn environment_readable_after_rollback(&self, fields: &serde_json::Value) -> bool {
+        // The first reader refuses the names themselves, also when empty.
+        let host_admin = fields["profile"] == "host-admin";
+        let named = ["access", "write"]
+            .iter()
+            .any(|name| fields.get(name).is_some());
+        self.environment_reader_floor() >= if host_admin || named { 2 } else { 1 }
     }
 
     /// Everything about a write that does not need its transaction.
@@ -130,9 +135,9 @@ impl Store {
             req.dependencies.is_empty(),
             "environment_has_no_dependencies"
         );
-        let selection = selection(&req.payload_json)?;
+        selection(&req.payload_json)?;
         ensure!(
-            self.environment_readable_after_rollback(&selection),
+            self.environment_readable_after_rollback(&serde_json::from_str(&req.payload_json)?),
             "rollback_release_unverified"
         );
         Ok(())
@@ -153,7 +158,7 @@ impl Store {
             Ok(selection) => selection,
             Err(refused) => return Ok(Some(EnvironmentWriteRefusal::Invalid(refused))),
         };
-        if !self.environment_readable_after_rollback(&selection) {
+        if !self.environment_readable_after_rollback(fields) {
             return Ok(Some(EnvironmentWriteRefusal::RollbackReleaseUnverified));
         }
         Ok(self

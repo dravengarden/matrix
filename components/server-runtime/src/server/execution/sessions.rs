@@ -1192,6 +1192,9 @@ fn prepared_response(
 ) -> Result<BindingV1, Failure> {
     match response {
         Response::Prepared { binding } => Ok(binding),
+        Response::EnvironmentRefused { refused } => Err(Failure::permanent(format!(
+            "The execution environment was refused: {refused} ({machine_id})."
+        ))),
         Response::Refused { reason } => {
             // Retain the closed, content-free Machine reason. Debug on Response
             // intentionally hides its payload, so logging that alone loses it.

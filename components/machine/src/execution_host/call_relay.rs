@@ -115,8 +115,19 @@ async fn forward(mut client: UnixStream, capability: &str, current: &Path) -> Re
     let mut frame = serde_json::to_vec(&request)?;
     frame.push(b'\n');
     gateway.write_all(&frame).await?;
-    // The answer ends the exchange, and so does either side going away.
-    tokio::io::copy_bidirectional(&mut client, &mut gateway).await?;
+    // The answer ends the exchange. A client that leaves is passed on to the
+    // gateway, which then decides.
+    let (mut from_client, mut to_client) = client.split();
+    let (mut from_gateway, mut to_gateway) = gateway.split();
+    let client_side = async {
+        let _ = tokio::io::copy(&mut from_client, &mut to_gateway).await;
+        let _ = to_gateway.shutdown().await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        answered = tokio::io::copy(&mut from_gateway, &mut to_client) => drop(answered?),
+        () = client_side => {}
+    }
     Ok(())
 }
 

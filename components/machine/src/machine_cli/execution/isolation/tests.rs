@@ -113,6 +113,17 @@ impl Fixture {
         self.path(path).display().to_string()
     }
 
+    /// Private storage, which is never below `/tmp`.
+    fn scratch(&self, session: &str) -> PathBuf {
+        let temporary = self.path("tmp");
+        let storage = if temporary.starts_with("/tmp") {
+            Path::new("/var/tmp").canonicalize().unwrap()
+        } else {
+            temporary
+        };
+        storage.join(SCRATCH).join(session)
+    }
+
     fn resolve(&self, access: &[&str], write: &[&str]) -> View {
         let write = write.iter().map(|path| self.text(path)).collect();
         let access = access.iter().map(|name| (*name).to_owned()).collect();
@@ -196,7 +207,14 @@ fn a_session_writes_its_own_project_and_caches_only() {
         assert_eq!(closes(hidden), Some("hidden"), "{hidden}");
     }
     assert_eq!(view.machine_writable, 2);
-    assert_eq!(view.scratch, fixture.path("tmp/matrix-sessions/one"));
+    // Commands beside the session replace `/tmp`, and with it what closes paths.
+    let mut contract = fixture.contract.clone();
+    contract.environment.insert("TMPDIR".into(), "/tmp".into());
+    let mut in_tmp = self::fixture();
+    in_tmp.contract = contract;
+    let in_tmp = in_tmp.resolve(&[], &[]);
+    assert!(in_tmp.scratch.ends_with("matrix-sessions/one") && !in_tmp.scratch.starts_with("/tmp"));
+    assert_eq!(view.scratch, fixture.scratch("one"));
     assert!(fixture.path("stable/alpha/.git/hooks").is_dir());
 }
 
@@ -225,6 +243,20 @@ fn other_checkouts_stay_closed_in_a_writable_storage_directory() {
         fixture.closes(&view, "storage/alpha/worktrees/two"),
         Some("read_only")
     );
+    for checkouts in ["storage/alpha/worktrees", "storage/alpha/worktrees/two"] {
+        std::fs::create_dir_all(fixture.path(checkouts)).unwrap();
+        let refused = fixture.refused(&[], &[&fixture.text(checkouts)]).unwrap();
+        assert!(refused.contains("sessions' checkouts"), "{refused}");
+    }
+}
+
+#[test]
+fn a_link_among_the_task_worktrees_opens_nothing() {
+    let fixture = fixture();
+    std::fs::create_dir(fixture.path("tasks/beta")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("tasks/beta"), fixture.path("tasks/alpha")).unwrap();
+    let view = fixture.resolve(&[], &[]);
+    assert_eq!(fixture.closes(&view, "tasks/beta/fix"), Some("read_only"));
 }
 
 #[test]
@@ -353,7 +385,7 @@ fn a_session_keeps_the_access_it_was_admitted_with() {
     manager.isolation = Some(fixture.policy.clone());
     assert_eq!(admit(&manager, contract, "two"), Some(None));
     // Once closed, nothing is left.
-    let scratch = fixture.path("tmp/matrix-sessions/one");
+    let scratch = fixture.scratch("one");
     std::fs::create_dir_all(scratch.join("tmp")).unwrap();
     manager.forget_isolation("one");
     assert!(!scratch.exists() && admitted(&manager.root, "one").unwrap().is_none());
@@ -369,17 +401,31 @@ fn a_managed_call_follows_its_caller() {
     admit(&manager, &fixture.contract, "open").unwrap();
     manager.isolation = Some(fixture.policy.clone());
     let mut child = fixture.contract.clone();
-    let mut of = |parent: &str, name: &str| {
+    let mut of = |manager: &Manager, parent: &str, name: &str| {
         child.binding.managed = Some(ManagedBindingV1 {
             parent_session_id: parent.into(),
             profile: serde_json::from_value("read_only_v1".into()).unwrap(),
         });
-        admit(&manager, &child, name).unwrap().is_some()
+        admit(manager, &child, name).flatten()
     };
-    assert!(of("isolated", "child-a"));
-    assert!(!of("open", "child-b"));
+    let view = of(&manager, "isolated", "child-a").unwrap();
+    assert!(of(&manager, "open", "child-b").is_none());
     // Its caller runs on another Machine.
-    assert!(of("remote", "child-c"));
+    assert!(of(&manager, "remote", "child-c").is_some());
+    let closes = |view: &View, path: &str| view.closes(&fixture.path(path));
+    assert_eq!(closes(&view, "home/.aws"), Some("hidden"));
+    assert_eq!(closes(&view, "storage/cargo"), Some("read_only"));
+    assert_eq!(closes(&view, "stable/alpha/.git"), Some("read_only"));
+    assert_eq!(view.scratch, fixture.scratch("child-a"));
+    // Also when the Machine's settings changed since or are gone.
+    manager.isolation = None;
+    let later = of(&manager, "isolated", "child-d").unwrap();
+    assert_eq!(closes(&later, "home/.aws"), Some("hidden"));
+    assert_eq!(
+        closes(&later, "state/execution/isolated/project-environment"),
+        Some("hidden")
+    );
+    assert!(of(&manager, "remote", "child-e").is_none());
 }
 
 #[tokio::test]

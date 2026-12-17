@@ -157,7 +157,9 @@ impl Host {
         env: Value,
     ) -> String {
         let process = format!("{:032x}", rand::random::<u128>());
-        let cwd = url::Url::from_file_path(&on.1.workspace.cwd).unwrap();
+        let cwd = url::Url::from_file_path(&on.1.workspace.cwd)
+            .unwrap()
+            .to_string();
         let start = json!({
             "processId": process, "argv": ["/bin/sh", "-c", script], "cwd": cwd,
             "env": env, "tty": false, "pipeStdin": false, "arg0": null,
@@ -394,7 +396,9 @@ async fn isolated_sessions() {
         host.fails(&machine, &one, &script, denied).await;
     }
     for hidden in ["home/.aws/credentials", "home/.token"] {
-        let target = url::Url::from_file_path(host.path(hidden)).unwrap();
+        let target = url::Url::from_file_path(host.path(hidden))
+            .unwrap()
+            .to_string();
         let reply = host
             .invoke(&machine, &one, "fs/readFile", json!({"path": target}))
             .await;

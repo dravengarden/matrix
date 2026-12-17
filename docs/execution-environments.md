@@ -650,7 +650,7 @@ The file belongs to the Machine's operator:
   store without hooks and task-worktree directory, and the cache directories from
   its environment. Hidden: the Machine's state. Private: `/tmp`, `/var/tmp`,
   `TMPDIR` and the paths under `private`, kept in `$TMPDIR/matrix-sessions/<id>`
-  and removed with the session. A sweeper of `TMPDIR` must leave that directory.
+  (below `/var/tmp` when `TMPDIR` is in `/tmp`) and removed with the session. A sweeper of `TMPDIR` must leave that directory.
 - **Hide directories, not files.** A hidden file is covered by its name. A program
   on the host that replaces it with a rename makes it visible in running views.
 - **Decided once.** The result is stored as `isolation.json` beside the launch
@@ -660,6 +660,15 @@ The file belongs to the Machine's operator:
   cgroup and a working sandbox program. Without one of them, or with an `access`
   name or `write` path that the Machine does not allow, the session is refused
   with the failed step.
+- **What stays outside.** A colocated session, whose Provider runs on the target
+  itself, has no keeper and no view. Neither has a managed call whose Provider
+  runs on the target. Managed calls from another runtime Machine get their
+  caller's view, read-only.
+- **Enable it last.** A Machine release from before isolation ignores the stored
+  view when it replaces a keeper. Name a project only when the release that a
+  rollback would select also knows isolation.
+- **`sudo`.** It cannot work inside. Map `/run/wrappers` under `replace` to a
+  directory whose `bin/sudo` names `host-admin` and the owner's approval.
 - **Placing starts.** A view has no writable cgroup. Each start waits in
   `__enter-view` until the keeper has put it into its process tree, or fails.
   Builds therefore use the session's own limit and not the shared build slice.

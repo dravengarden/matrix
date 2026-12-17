@@ -988,6 +988,10 @@ async fn remote_binding(
     {
         Ok(execution::Response::Prepared { binding }) => binding,
         Ok(execution::Response::Refused { .. }) => return Err("environment_unavailable"),
+        Ok(execution::Response::EnvironmentRefused { refused }) => {
+            tracing::warn!(call_id = %record.call_id, %refused, "managed environment refused");
+            return Err("environment_unavailable");
+        }
         _ => return Err(RETRY),
     };
     let expected = crate::execution_environment::ManagedBindingV1 {

@@ -303,12 +303,17 @@ impl View {
         });
         inner.mounts.insert(PathBuf::from("/tmp"), Mount::Writable);
         let mut arguments = inner.arguments(None, cwd);
-        for argument in &mut arguments {
+        let scratch = self.scratch.as_os_str().as_encoded_bytes();
+        for index in 0..arguments.len().saturating_sub(1) {
+            // What closes a path or keeps it private may never be skipped.
+            if arguments[index + 1].as_encoded_bytes().starts_with(scratch) {
+                continue;
+            }
             // Values are absolute paths, modes or kinds: none of these.
-            if argument == "--bind" {
-                *argument = "--bind-try".into();
-            } else if argument == "--ro-bind" {
-                *argument = "--ro-bind-try".into();
+            if arguments[index] == "--bind" {
+                arguments[index] = "--bind-try".into();
+            } else if arguments[index] == "--ro-bind" {
+                arguments[index] = "--ro-bind-try".into();
             }
         }
         arguments

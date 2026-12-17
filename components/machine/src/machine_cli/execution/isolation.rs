@@ -164,6 +164,15 @@ impl Policy {
             {
                 return refuse("it holds credentials or system state");
             }
+            // Broad storage of the project may hold its own sessions' root,
+            // which stays closed inside; nothing at or beneath one may open.
+            if worktrees
+                .all()
+                .filter_map(real)
+                .any(|root| path.starts_with(root))
+            {
+                return refuse("it holds sessions' checkouts");
+            }
             let foreign = workspaces
                 .iter()
                 .filter(|workspace| workspace.id != selection.project)
@@ -263,10 +272,19 @@ impl Policy {
             .get("TMPDIR")
             .map_or_else(|| PathBuf::from("/var/tmp"), PathBuf::from);
         let temporary = resolved(&temporary);
+        let var_tmp = resolved(Path::new("/var/tmp"));
+        // Commands beside the session see another `/tmp`; what closes a path
+        // must be there for them too.
+        let storage = if temporary.starts_with("/tmp") {
+            &var_tmp
+        } else {
+            &temporary
+        };
+        let scratch = storage.join(SCRATCH).join(&contract.session_id);
         let private = [
             (temporary.clone(), "tmpdir".to_owned()),
             (resolved(Path::new("/tmp")), "tmp".to_owned()),
-            (resolved(Path::new("/var/tmp")), "var-tmp".to_owned()),
+            (var_tmp.clone(), "var-tmp".to_owned()),
         ];
         let further = self.private.iter().enumerate();
         let further = further.map(|(index, path)| (resolved(path), format!("private-{index}")));
@@ -284,7 +302,7 @@ impl Policy {
             access: access.clone(),
             write: write.clone(),
             machine_writable,
-            scratch: temporary.join(SCRATCH).join(&contract.session_id),
+            scratch,
             mounts,
         })
     }
@@ -312,9 +330,8 @@ impl Policy {
             let own = root.join(project);
             private_directory(&own)?;
             // A link would open what it points to.
-            if let Some(own) =
-                real(&own).filter(|path| real(root).is_some_and(|root| path.starts_with(root)))
-            {
+            let plain = real(root).map(|root| root.join(project));
+            if let Some(own) = real(&own).filter(|own| Some(own) == plain.as_ref()) {
                 mounts.insert(own, Mount::Writable);
             }
         }
@@ -387,6 +404,43 @@ fn hook_directories(store: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// The caller's view for a managed call: the same paths closed, nothing
+/// writable, and private storage of its own.
+fn managed_view(
+    caller: &View,
+    contract: &LaunchContract,
+    directory: &Path,
+    machine_state: &Path,
+) -> Result<View> {
+    let machine_state = resolved(machine_state);
+    let mut mounts: BTreeMap<PathBuf, Mount> = caller
+        .mounts
+        .iter()
+        // What the caller itself needed from there is not the child's.
+        .filter(|(path, _)| **path == machine_state || !path.starts_with(&machine_state))
+        .map(|(path, mount)| {
+            let mount = match mount {
+                Mount::Writable => Mount::ReadOnly,
+                other => other.clone(),
+            };
+            (path.clone(), mount)
+        })
+        .collect();
+    if let Some(temporary) = contract.environment.get("TMPDIR") {
+        let name = "tmpdir".to_owned();
+        mounts.insert(resolved(Path::new(temporary)), Mount::Private { name });
+    }
+    own_state(contract, directory, &mut mounts)?;
+    let storage = caller.scratch.parent().context("no private storage")?;
+    Ok(View {
+        access: caller.access.clone(),
+        write: BTreeSet::new(),
+        machine_writable: 0,
+        scratch: storage.join(&contract.session_id),
+        mounts,
+    })
 }
 
 /// Open what the session itself needs from the Machine's state.
@@ -577,6 +631,20 @@ impl Manager {
     }
 
     fn decide(&self, directory: &Path, contract: &LaunchContract) -> Result<Option<View>> {
+        let parent = contract.binding.managed.as_ref();
+        let parent = parent.map(|managed| managed.parent_session_id.as_str());
+        if let Some(stored) = parent
+            .map(|parent| admitted(&self.root, parent))
+            .transpose()?
+        {
+            // A managed call sees what its caller sees, whatever the settings
+            // are by now.
+            if let Some(Isolation { view, .. }) = stored {
+                return view
+                    .map(|view| managed_view(&view, contract, directory, self.machine_state()))
+                    .transpose();
+            }
+        }
         let Some(policy) = &self.isolation else {
             return Ok(None);
         };
@@ -603,20 +671,11 @@ impl Manager {
                 )
                 .map(Some)
         };
-        if let Some(managed) = &contract.binding.managed {
-            // A managed call sees what its caller sees.
-            let parent = &managed.parent_session_id;
-            return match admitted(&self.root, parent)? {
-                Some(Isolation { view: None, .. }) => Ok(None),
-                Some(Isolation {
-                    view: Some(view), ..
-                }) => resolve(&view.access, &none),
-                None if self.root.join(parent).exists() || !policy.covers(project) => Ok(None),
-                None => resolve(&none, &none),
-            };
-        }
-        if !policy.covers(project) {
+        if !policy.covers(project) || parent.is_some_and(|parent| self.root.join(parent).exists()) {
             return Ok(None);
+        }
+        if parent.is_some() {
+            return resolve(&none, &none);
         }
         ensure!(self.project_environments.covers(project), NO_ENVIRONMENT);
         let selection = environment::selected(directory, project)?

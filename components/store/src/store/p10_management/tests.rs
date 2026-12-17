@@ -1430,6 +1430,18 @@ async fn new_kind_waits_for_a_compatible_rollback_release() {
 
     verify_one_document_per_project(&store, &fields).await;
 
+    // The first reader refuses these names, also when they hold nothing.
+    for (name, value) in [
+        ("access", serde_json::json!([])),
+        ("write", serde_json::json!([])),
+        ("profile", serde_json::json!("host-admin")),
+    ] {
+        let mut newer = fields.clone();
+        newer[name] = value;
+        let refused = environment_error(&store, &environment_write("newer", 0, &newer, true)).await;
+        assert!(refused.contains("rollback_release_unverified"), "{refused}");
+    }
+
     // The gate also closes again.
     std::fs::remove_file(&floor).unwrap();
     let third = environment_write("other", 1, &fields, false);

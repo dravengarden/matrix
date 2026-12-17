@@ -506,12 +506,8 @@ impl super::Host {
     pub(super) fn start_in_tree(&self, process: &str, id: u64, native: &Value) -> Option<Value> {
         let helper = self.tree_helper.as_deref()?;
         if let Some(view) = self.view.as_ref().filter(|_| !self.read_only) {
-            let procs = {
-                let mut trees = self.trees.lock();
-                trees
-                    .admit_start(process, id)
-                    .or_else(|| trees.shared_procs())
-            };
+            // Without a tree of its own a stop could not end it: it then fails.
+            let procs = self.trees.lock().admit_start(process, id);
             return Some(view.starts.start(native, helper, procs.as_deref()));
         }
         // Only params that will be wrapped get a tree.

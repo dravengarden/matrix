@@ -725,6 +725,9 @@ fn recovered_binding(
                 "Committed execution environment was lost; wake the session to recover its current binding".into()
             })
         }
+        Response::EnvironmentRefused { refused } => {
+            Err(format!("The execution environment was refused: {refused}"))
+        }
         Response::Refused { reason } if automatic && transient(reason) => Err(target_not_ready()),
         Response::Refused { reason } => Err(format!(
             "Target recovery refused ({reason:?}); repeat only the saved request to observe it"

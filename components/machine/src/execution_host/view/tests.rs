@@ -140,3 +140,29 @@ fn a_closed_path_is_named_by_its_nearest_entry() {
     assert_eq!(closes("work/.git/hooks/pre-push"), Some("read_only"));
     assert_eq!(view.closes(Path::new("/dev/null")), None);
 }
+
+#[test]
+fn a_command_beside_the_session_never_skips_what_closes_a_path() {
+    let root = tempfile::tempdir().unwrap();
+    for directory in ["home/keys", "home/cache"] {
+        std::fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    let view = view(
+        root.path(),
+        &[
+            ("home/keys", Mount::Hidden),
+            ("home/cache", Mount::Writable),
+        ],
+    );
+    let plan = view.nested_arguments(Path::new("/w"));
+    let kind = |text: &str| {
+        let path = root.path().join(text).into_os_string();
+        let at = plan.iter().rposition(|argument| *argument == path);
+        // A test below `/tmp` is replaced as a whole.
+        at.map(|at| plan[at - 2].to_str().unwrap().to_owned())
+    };
+    if !root.path().starts_with("/tmp") {
+        assert_eq!(kind("home/keys").unwrap(), "--ro-bind");
+        assert_eq!(kind("home/cache").unwrap(), "--bind-try");
+    }
+}
