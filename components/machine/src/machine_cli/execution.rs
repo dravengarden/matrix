@@ -1060,9 +1060,11 @@ impl Manager {
         serde_json::to_writer(&file, &contract).map_err(|_| Refusal::PreparationFailed)?;
         file.sync_all().map_err(|_| Refusal::PreparationFailed)?;
         // A managed child's environment is read-only and stays as it is.
-        if contract.managed.is_none() && self.project_environments.covers(&binding.workspace.id) {
-            environment::store(directory, Path::new(&binding.workspace.cwd))
-                .map_err(|_| Refusal::PreparationFailed)?;
+        if contract.managed.is_none()
+            && self.project_environments.covers(&binding.workspace.id)
+            && environment::store(directory, Path::new(&binding.workspace.cwd)).is_err()
+        {
+            return Err(Refusal::PreparationFailed);
         }
         std::fs::File::open(directory)
             .and_then(|file| file.sync_all())
