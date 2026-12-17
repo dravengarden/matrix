@@ -1235,6 +1235,8 @@
           command = "${pkgs.nix}/bin/nix-store";
           closure = "${runtime}";
         };
+        # Enters the file view of an isolated session.
+        sandbox = "${pkgs.bubblewrap}/bin/bwrap";
       });
 
       # New environments pin the exact agent CLI their keeper offers; MCP

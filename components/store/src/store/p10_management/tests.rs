@@ -1447,9 +1447,10 @@ fn a_refused_environment_names_its_field() {
         (serde_json::json!({}), "project"),
         (serde_json::json!({"project": 1}), "project"),
         (
-            serde_json::json!({"project": "m", "profile": "host-admin"}),
+            serde_json::json!({"project": "m", "profile": "root"}),
             "profile",
         ),
+        (serde_json::json!({"project": "m", "write": ["x"]}), "write"),
         (
             serde_json::json!({"project": "m", "template": "x"}),
             "template",

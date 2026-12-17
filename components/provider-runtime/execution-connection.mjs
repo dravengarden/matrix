@@ -173,6 +173,7 @@ export class Connection {
       }
       connection.agentCli = agentCli;
       connection.projectEnvironment = projectEnvironment(initialized.matrixEnvironment);
+      connection.isolated = initialized.matrixIsolation?.isolated === true;
       connection.managed = managed;
       connection.info = info;
       connection.sessionId = initialized.sessionId;

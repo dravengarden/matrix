@@ -308,6 +308,38 @@ test("a failed command reports only the keeper's out-of-memory evidence", async 
   assert.equal(await failure(), "Exit code 137\nout\n\nKilled. 1024 MiB. Retry.");
 });
 
+test("a failed command asks the keeper only about paths it was refused", async (t) => {
+  const paths = await tree(t);
+  const { tools } = await discover(t, paths);
+  const call = tools.connection.call;
+  const asked = [];
+  const event = { code: "path_closed_by_isolation", what: "Closed.", fix: "Elsewhere." };
+  tools.connection.call = async (method, params) => {
+    if (method !== "matrix/closedPaths") return await call(method, params);
+    asked.push(params);
+    return { event };
+  };
+  const failure = async (lines) => {
+    const command = `printf '%s\\n' ${lines.map((line) => `"${line}"`).join(" ")}; exit 1`;
+    return (await tools.call("bash", { command })).content[0].text;
+  };
+  const refused = [
+    "/bin/sh: line 1: /a/b: Read-only file system",
+    "cat: '/c d': Permission denied",
+    "PermissionError: [Errno 13] Permission denied: '/e'",
+    "see https://example.com/x: Permission denied",
+    "/f is fine",
+  ];
+  // Without isolation nothing is asked.
+  assert.equal(await failure(refused), `Exit code 1\n${refused.join("\n")}`);
+  assert.deepEqual(asked, []);
+  tools.connection.isolated = true;
+  assert.equal(await failure(refused), `Exit code 1\n${refused.join("\n")}\n\nClosed. Elsewhere.`);
+  assert.deepEqual(asked, [{ denied: ["/c", "/e"], read_only: ["/a/b"] }]);
+  await failure(["something else"]);
+  assert.equal(asked.length, 1);
+});
+
 test("the startup survey answers every walk as the per-walk queries do", async (t) => {
   const paths = await tree(t);
   const surveyed = await discover(t, paths);

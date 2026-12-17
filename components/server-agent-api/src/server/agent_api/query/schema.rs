@@ -57,6 +57,8 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
                 | "memory_peak_mib"
                 | "out_of_memory_kills"
                 | "outside_limits"
+                | "isolated"
+                | "security_boundary"
                 | "overridden"
                 | "document"
                 | "revision"
@@ -232,14 +234,19 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
             tree = json!({
                 "covered": "boolean",
                 "reason": "string",
-                "profile": "standard|heavy-build",
+                "profile": "standard|heavy-build|host-admin",
                 "toolchain": "{kind:host|nix,state:pending|ready|active|failed|stale,reason,dropped}",
                 "overridden": "string[]",
                 "limits_enforced": "boolean",
                 "limits": "{memory_mib,cpu_weight,tasks_max}",
                 "memory_peak_mib": "number",
                 "out_of_memory_kills": "number",
-                "outside_limits": "string[]"
+                "outside_limits": "string[]",
+                "isolated": "boolean, whether only listed paths can be changed",
+                "access": "string[], granted names",
+                "write": "string[], the project's own further directories; write_total when shortened",
+                "machine_writable": "number, caches the Machine keeps writable",
+                "security_boundary": "boolean, false: isolation stops accidents only"
             });
         }
         if f == "stream" {

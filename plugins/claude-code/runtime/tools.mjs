@@ -1081,6 +1081,14 @@ function patch(before, after) {
   ];
 }
 
+// What the keeper found out about a failed command, as one line of text.
+function eventText(event, code) {
+  if (event?.code !== code) return "";
+  return [event.what, event.why, event.fix, event.needs_approval]
+    .filter((part) => typeof part === "string")
+    .join(" ");
+}
+
 export class WorkspaceTools {
   constructor(connection, binding, statePath) {
     this.connection = connection;
@@ -3600,11 +3608,10 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         // Natively a non-zero exit is a tool error, so project
         // PostToolUseFailure hooks run instead of PostToolUse.
         if (result.exitCode !== 0) {
-          const killed = await this.outOfMemory(id);
+          const failure = shellFailure(complete);
+          const cause = (await this.outOfMemory(id)) || (await this.closedPath(output));
           return {
-            content: [
-              { type: "text", text: [shellFailure(complete), killed].filter(Boolean).join("\n\n") },
-            ],
+            content: [{ type: "text", text: [failure, cause].filter(Boolean).join("\n\n") }],
             isError: true,
           };
         }
@@ -4202,11 +4209,33 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     const reply = await this.connection
       .call("matrix/outOfMemory", { processId }, { timeoutMs: 3000 })
       .catch(() => undefined);
-    const event = reply?.event;
-    if (event?.code !== "workload_out_of_memory") return "";
-    return [event.what, event.why, event.fix, event.needs_approval]
-      .filter((part) => typeof part === "string")
-      .join(" ");
+    return eventText(reply?.event, "workload_out_of_memory");
+  }
+
+  // Whether an isolated session's own view refused a path that a failed
+  // command names. The output only says which paths to ask the keeper about.
+  async closedPath(output) {
+    if (!this.connection.isolated) return "";
+    const named = (reason) =>
+      [
+        ...new Set(
+          output
+            .split("\n", 4096)
+            .filter((line) => line.includes(reason) && line.length < 8192)
+            // The refused path is the last one: a shell names itself first.
+            .map((line) => line.match(/(?<![^\s'"`(=])\/[^\s'"`:)]*/g)?.at(-1))
+            .filter(Boolean),
+        ),
+      ].slice(0, 16);
+    const asked = {
+      denied: named("Permission denied"),
+      read_only: named("Read-only file system"),
+    };
+    if (!asked.denied.length && !asked.read_only.length) return "";
+    const reply = await this.connection
+      .call("matrix/closedPaths", asked, { timeoutMs: 3000 })
+      .catch(() => undefined);
+    return eventText(reply?.event, "path_closed_by_isolation");
   }
 
   // The directory a successful command ended in persists for later commands

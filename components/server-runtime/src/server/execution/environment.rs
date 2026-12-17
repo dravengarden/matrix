@@ -16,6 +16,7 @@ use crate::project_environment::Selection;
 
 /// The keeper's key in its initialization.
 const KEY: &str = "matrixEnvironment";
+const ISOLATION_KEY: &str = "matrixIsolation";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TEXT: usize = 240;
 
@@ -182,7 +183,10 @@ pub async fn facet(state: &AppState, meta: &SessionMeta) -> Value {
                     initialization,
                     ..
                 },
-        })) if actual == scope => project(initialization.get(KEY)),
+        })) if actual == scope => with_isolation(
+            project(initialization.get(KEY)),
+            initialization.get(ISOLATION_KEY),
+        ),
         _ => uncovered("target_unavailable"),
     }
 }
@@ -227,9 +231,74 @@ pub fn project(value: Option<&Value>) -> Value {
     })
 }
 
+/// Room for the project's own directories, beside everything else.
+const MAX_WRITE_BYTES: usize = 2048;
+
+/// Add what the session may reach. A keeper from before isolation says
+/// nothing, and neither does the facet.
+fn with_isolation(mut facet: Value, isolation: Option<&Value>) -> Value {
+    let Some(isolation) = isolation.filter(|value| value["schema"] == 1) else {
+        return facet;
+    };
+    let isolated = isolation["isolated"] == true;
+    facet["isolated"] = json!(isolated);
+    facet["security_boundary"] = json!(isolation["security_boundary"] == true);
+    if !isolated {
+        return facet;
+    }
+    let texts = |value: &Value, most: usize, mut room: usize| -> Vec<String> {
+        let entries = value.as_array().into_iter().flatten().take(most);
+        entries
+            .filter_map(Value::as_str)
+            .take_while(|text| {
+                let fits = text.len() <= room;
+                room = room.saturating_sub(text.len());
+                fits
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let write = texts(&isolation["write"], 16, MAX_WRITE_BYTES);
+    let total = isolation["write_total"]
+        .as_u64()
+        .or_else(|| Some(isolation["write"].as_array()?.len() as u64));
+    facet["access"] = json!(texts(&isolation["access"], 16, 512));
+    if total.is_some_and(|total| total > write.len() as u64) {
+        facet["write_total"] = json!(total);
+    }
+    facet["write"] = json!(write);
+    facet["machine_writable"] = json!(isolation["machine_writable"].as_u64());
+    facet
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolation_is_added_without_outgrowing_the_facet() {
+        let plain = project(None);
+        assert_eq!(with_isolation(plain.clone(), None), plain);
+        let open = json!({"schema": 1, "isolated": false, "security_boundary": false});
+        let open = with_isolation(plain.clone(), Some(&open));
+        assert_eq!(open["isolated"], false);
+        assert!(open.get("write").is_none());
+        let isolated = with_isolation(
+            plain,
+            Some(&json!({
+                "schema": 1, "isolated": true, "access": ["cloudflare"],
+                "write": vec!["/x".repeat(500); 16], "machine_writable": 9,
+                "security_boundary": false, "scratch": "/private/path",
+            })),
+        );
+        assert_eq!(isolated["access"], json!(["cloudflare"]));
+        assert_eq!(isolated["write"].as_array().unwrap().len(), 2);
+        assert_eq!(isolated["write_total"], 16);
+        assert_eq!(isolated["machine_writable"], 9);
+        assert_eq!(isolated["security_boundary"], false);
+        let text = isolated.to_string();
+        assert!(text.len() < 4096 && !text.contains("private"));
+    }
 
     #[test]
     fn only_known_bounded_fields_reach_a_card() {

@@ -101,7 +101,7 @@ struct Host {
     view: Option<view::Active>,
 }
 
-/// Asks which of the given paths an isolated session's view closes, and how.
+/// Asks whether an isolated session's view is why a path was refused.
 pub const CLOSED_PATHS_METHOD: &str = "matrix/closedPaths";
 const MAX_CLOSED_PATHS: usize = 16;
 
@@ -842,26 +842,31 @@ impl Host {
         exited
     }
 
-    /// Paths this session's view closes, as `{path, state}`; other paths and
-    /// sessions without a view give none.
+    /// Why a command could not open or change a path, when the session's own
+    /// view is the reason: `null` for every other cause.
     fn closed_paths(&self, params: &Value) -> Value {
-        let paths = params["paths"].as_array().map_or(&[][..], Vec::as_slice);
-        let closed: Vec<Value> = paths
-            .iter()
-            .take(MAX_CLOSED_PATHS)
-            .filter_map(Value::as_str)
-            .filter(|path| path.len() <= 4096)
-            .filter_map(|path| {
-                let asked = self.cwd.join(path);
-                // A path that does not exist is judged by its directory.
-                let real = asked
-                    .ancestors()
-                    .find_map(|above| above.canonicalize().ok())?;
-                let state = self.view.as_ref()?.closes(&real)?;
-                Some(json!({"path": path, "state": state}))
-            })
-            .collect();
-        json!({"result": {"closed": closed}})
+        let find = |asked: &str, state: &str| {
+            let paths = params[asked].as_array().map_or(&[][..], Vec::as_slice);
+            paths
+                .iter()
+                .take(MAX_CLOSED_PATHS)
+                .filter_map(Value::as_str)
+                .find(|path| {
+                    // A path that does not exist is judged by its directory.
+                    path.len() <= 1024
+                        && Path::new(path).is_absolute()
+                        && Path::new(path)
+                            .ancestors()
+                            .find_map(|above| above.canonicalize().ok())
+                            .is_some_and(|real| {
+                                let view = self.view.as_ref();
+                                view.and_then(|view| view.closes(&real)) == Some(state)
+                            })
+                })
+                .map(|path| view::closed_event(path, state))
+        };
+        let event = find("denied", view::HIDDEN).or_else(|| find("read_only", view::READ_ONLY));
+        json!({"result": {"event": event}})
     }
 
     /// Admit one native invocation: a new start runs in a tree of its own,

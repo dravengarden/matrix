@@ -566,7 +566,8 @@ behave as before, and older keepers ignore it.
 - **Limits.** The keeper moves itself and its executor into a `keeper` cgroup and
   starts everything else beneath `work`, limited to at most the unit's own memory
   minus 1 GiB. This protects the session from its workload; it is no security
-  boundary, because the workload runs as the keeper's user. Work of the Nix
+  boundary, because the workload runs as the keeper's user. An isolated session
+  places every start, and its builds do not use the shared slice. Work of the Nix
   daemon and the shared build slice is outside it, and so is a start that sets
   `LD_*` itself.
 - **Reading it.** `{"ref":"session:<id>","facet":"environment"}` reports state,
@@ -581,7 +582,9 @@ A project may ask for something else in one `project-environments` document:
   "profile": "heavy-build",
   "toolchain": "host",
   "resources": { "memory_mib": 32768, "cpu_weight": 100, "tasks_max": 16384 },
-  "env": { "RUST_LOG": "info" }
+  "env": { "RUST_LOG": "info" },
+  "access": ["cloudflare"],
+  "write": ["/srv/storage/matrix"]
 }
 ```
 
@@ -589,6 +592,9 @@ A project may ask for something else in one `project-environments` document:
   complete: a field left out means its default (`standard`, `auto`, the profile's
   limits, no variables). There is no inheritance or template, and one project has
   at most one document. The request is lowered to what the Machine's unit allows.
+  `access`, `write` and the profile `host-admin` matter only where the Machine
+  isolates the project; see [File isolation](#file-isolation). `host-admin` turns
+  it off. They need Machine protocol 81 and always the owner's step-up.
 - **Writing.** Use `admission.profile_plan` and `admission.profile_apply` with kind
   `project_environment`. An agent may keep or lower limits and change nothing
   else; the owner's step-up covers the rest, including removing a document. A
@@ -607,6 +613,64 @@ A project may ask for something else in one `project-environments` document:
 
 The Claude and Antigravity tool layers activate it (Antigravity not under
 `fish`). Colocated sessions and other Providers do not yet.
+
+## File isolation
+
+A Machine started with `--isolation <file>` (`MATRIX_MACHINE_ISOLATION`) gives
+new sessions of the projects that the file names their own view of its files.
+The keeper starts the native executor inside that view with `bwrap`, as the
+plain user: own mount, process and IPC namespaces and no new privileges. File
+tools, commands, background commands, workflows, user MCP servers and the
+project's `shellHook` all run in it. The keeper stays outside and runs no
+project code there. This stops accidents. It is no security boundary: SSH keys
+and the network stay open.
+
+The file belongs to the Machine's operator:
+
+```json
+{
+  "schema": 1,
+  "projects": ["vela"],
+  "writable": ["/home/me/.cache"],
+  "hidden": ["/home/me/.aws", "/run/user/1000/bus"],
+  "private": ["/run/user/1000"],
+  "replace": { "/etc/ssh/ssh_config": "/nix/store/…-ssh_config" },
+  "devices": ["/dev/kvm"],
+  "access": { "cloudflare": { "readable": ["/home/me/.config/cloudflare"] } },
+  "write_roots": ["/srv/storage"],
+  "task_worktrees": "/srv/storage/worktrees"
+}
+```
+
+- **Rules.** Everything is read-only unless listed, and the deepest entry above a
+  path decides. Links are resolved first. A path that does not exist is skipped.
+  `"*"` in `projects` means every project. `access` defines the names a project
+  document may use, and `write_roots` limits its `write` entries.
+- **Added by the Machine.** Writable: the session's worktree, its project's Git
+  store without hooks and task-worktree directory, and the cache directories from
+  its environment. Hidden: the Machine's state. Private: `/tmp`, `/var/tmp`,
+  `TMPDIR` and the paths under `private`, kept in `$TMPDIR/matrix-sessions/<id>`
+  and removed with the session. A sweeper of `TMPDIR` must leave that directory.
+- **Hide directories, not files.** A hidden file is covered by its name. A program
+  on the host that replaces it with a rename makes it visible in running views.
+- **Decided once.** The result is stored as `isolation.json` beside the launch
+  contract and kept for the session. A keeper created by recovery uses it whatever
+  the file says by then, and sessions from before isolation stay as they were.
+- **Never less than asked.** Isolation needs the project environment, a keeper
+  cgroup and a working sandbox program. Without one of them, or with an `access`
+  name or `write` path that the Machine does not allow, the session is refused
+  with the failed step.
+- **Placing starts.** A view has no writable cgroup. Each start waits in
+  `__enter-view` until the keeper has put it into its process tree, or fails.
+  Builds therefore use the session's own limit and not the shared build slice.
+- **Matrix from inside.** The keeper serves `/tmp/.matrix/calls` and forwards to
+  the gateway that is current for this session, so a Machine restart changes
+  nothing inside.
+- **Reading it.** The session's `environment` facet reports `isolated`, the
+  granted names and directories. `matrix/closedPaths` tells a tool layer whether
+  the view is why a path was refused.
+
+`just execution-isolation-conformance` runs real sessions against these rules.
 
 ## Delivery and acceptance
 

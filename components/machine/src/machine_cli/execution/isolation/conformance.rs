@@ -397,21 +397,28 @@ async fn isolated_sessions() {
             .await;
         assert!(reply.get("error").is_some(), "{hidden}: {reply}");
     }
-    let closed = host
-        .invoke(
-            &machine,
-            &one,
-            "matrix/closedPaths",
-            json!({"paths": [path("home/.token"), path("stable/beta/file"), "file"]}),
-        )
-        .await;
-    assert_eq!(
-        closed["result"]["closed"],
-        json!([
-            {"path": path("home/.token"), "state": "hidden"},
-            {"path": path("stable/beta/file"), "state": "read_only"},
-        ])
-    );
+    for (asked, what) in [
+        (
+            json!({"denied": [path("stable/beta/file"), path("home/.token")]}),
+            "may not open it",
+        ),
+        (
+            json!({"read_only": ["file", path("stable/beta/new")]}),
+            "is read-only",
+        ),
+        (json!({"denied": [path("stable/beta/file")]}), ""),
+    ] {
+        let reply = host
+            .invoke(&machine, &one, "matrix/closedPaths", asked)
+            .await;
+        let said = reply["result"]["event"]["what"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            said.contains(what) && said.is_empty() == what.is_empty(),
+            "{reply}"
+        );
+    }
     assert_eq!(
         host.ok(&machine, &one, &format!("cat {}", path("home/sudo")))
             .await,

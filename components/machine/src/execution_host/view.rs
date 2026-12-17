@@ -31,6 +31,9 @@ pub const INITIALIZATION_KEY: &str = "matrixIsolation";
 pub const SHARED: &str = "/tmp/.matrix";
 /// The hidden keeper subcommand that runs a program inside a running view.
 pub const JOIN_VIEW: &str = "__join-view";
+/// How a view closes a path.
+pub const HIDDEN: &str = "hidden";
+pub const READ_ONLY: &str = "read_only";
 /// Path bytes a description may carry.
 const MAX_DESCRIBED_BYTES: usize = 2048;
 
@@ -308,15 +311,15 @@ impl View {
             .any(|(_, mount)| *mount != Mount::Hidden)
     }
 
-    /// Whether the view closes `path`, and how: `hidden` or `read_only`.
+    /// Whether the view closes `path`, and how: [`HIDDEN`] or [`READ_ONLY`].
     #[must_use]
     pub fn closes(&self, path: &Path) -> Option<&'static str> {
         match path.ancestors().find_map(|above| self.mounts.get(above)) {
-            Some(Mount::Hidden) => Some("hidden"),
+            Some(Mount::Hidden) => Some(HIDDEN),
             Some(Mount::Writable | Mount::Private { .. } | Mount::Device) => None,
-            Some(Mount::ReadOnly | Mount::Replaced { .. }) => Some("read_only"),
+            Some(Mount::ReadOnly | Mount::Replaced { .. }) => Some(READ_ONLY),
             None if ["/dev", "/proc"].iter().any(|own| path.starts_with(own)) => None,
-            None => Some("read_only"),
+            None => Some(READ_ONLY),
         }
     }
 
@@ -344,6 +347,22 @@ impl View {
         }
         value
     }
+}
+
+/// What an agent is told about a path its session's view closes.
+pub(super) fn closed_event(path: &str, state: &str) -> Value {
+    let what = if state == HIDDEN {
+        format!("{path} exists, and this session may not open it.")
+    } else {
+        format!("{path} is read-only in this session.")
+    };
+    json!({
+        "code": "path_closed_by_isolation",
+        "what": what,
+        "why": "Sessions of this project are isolated: they change only their own worktree, their project's task worktrees and Git store, caches and temporary files.",
+        "fix": "Work in this session's worktree or $TMPDIR.",
+        "needs_approval": "If the task needs this path, ask the owner to add it to the project environment (`write`, a name in `access`, or `host-admin`). It then applies to new sessions.",
+    })
 }
 
 /// What a keeper without a view says, once its Machine knows isolation.
