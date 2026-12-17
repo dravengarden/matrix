@@ -227,6 +227,7 @@ fn adapter_timeout(adapter: &str) -> std::time::Duration {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent capabilities one connection declares.
 struct Connection {
     token: ConnectionToken,
     colocated: bool,
@@ -234,6 +235,7 @@ struct Connection {
     account_admission: crate::machine_protocol::account_admission::Capabilities,
     hibernation_epoch: bool,
     managed_resume: bool,
+    local_mcp: bool,
     background_commands: Option<crate::machine_protocol::background_command::Capability>,
     gateway_installs: Arc<execution::GatewayInstalls>,
     bg_control_lane: Arc<tokio::sync::Semaphore>,

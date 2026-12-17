@@ -620,15 +620,6 @@ async fn resolve_runtime_match(
         body["preset"].as_str(),
         candidate.is_some(),
         move |runtime| async move {
-            if !mcp_runtime_allowed(
-                requires_bound_execution,
-                colocated,
-                provider,
-                runtime,
-                target,
-            ) {
-                return Err("mcp_bindings_require_bound_execution");
-            }
             if !policy.allows(runtime, target)
                 || !state.supervisor.runtime_allowed(provider, runtime)
             {
@@ -681,6 +672,19 @@ async fn resolve_runtime_match(
                 .provider_catalog
                 .package(provider, &generation.version, &generation.digest)
                 .ok_or("provider_unavailable")?;
+            let (version, digest) = (&generation.version, &generation.digest);
+            let mounts = web::mcp_bindings::local_generation_support;
+            let local = mounts(state, runtime, provider, version, digest).is_ok();
+            if !mcp_runtime_allowed(
+                requires_bound_execution,
+                colocated,
+                local,
+                provider,
+                runtime,
+                target,
+            ) {
+                return Err("mcp_bindings_require_bound_execution");
+            }
             runtime_presets(&package, provider, runtime, target, candidate)
         },
         |runtime| runtime_full(state, machines, runtime),
@@ -831,16 +835,21 @@ fn refuse(code: &str) -> Value {
     json!({"status":"rejected","error":code})
 }
 
-/// Inherited MCP bindings need a bound execution environment. Only
-/// Antigravity's colocated direct-native sessions have one without a keeper.
+/// Inherited MCP bindings need a place that mounts them: a split execution
+/// environment, Antigravity's colocated direct-native session, or a Machine
+/// and Provider generation that mount them in a `local` session.
 pub(super) fn mcp_runtime_allowed(
     requires_bound_execution: bool,
     colocated: bool,
+    local: bool,
     provider: &str,
     runtime: &str,
     target: &str,
 ) -> bool {
-    !requires_bound_execution || runtime != target || (colocated && provider == "antigravity")
+    !requires_bound_execution
+        || runtime != target
+        || local
+        || (colocated && provider == "antigravity")
 }
 
 fn runtime_candidates<'a>(

@@ -17,7 +17,7 @@ import { basename, dirname, join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { instructionFiles, nestedInstructions } from "./instructions.mjs";
 import { skillName, skillRoots } from "./skills.mjs";
-import { projectConfigDirectories } from "./mcp.mjs";
+import { projectConfigApproved, projectConfigDirectories, projectConfigFile } from "./mcp.mjs";
 import { lfSha256 } from "../../../components/provider-runtime/post-edit-notes.mjs";
 
 const MAX_FILE = 4 * 1024 * 1024;
@@ -2953,7 +2953,8 @@ export class WorkspaceTools {
     const read = async (path) => {
       try {
         const bytes = await this.startupBytes(path);
-        return bytes ? decode(bytes) : undefined;
+        // Rejects what is not UTF-8 text; the digest needs the bytes.
+        return bytes ? { bytes, text: decode(bytes) } : undefined;
       } catch (error) {
         // An unreadable file reads as absent, as natively.
         if (error.remote || /UTF-8|4 MiB/.test(error.message)) return undefined;
@@ -2966,17 +2967,25 @@ export class WorkspaceTools {
     const userPath = home ? posix.join(home, ".claude.json") : undefined;
     const ahead = readAhead(read, READ_AHEAD);
     ahead.prefetch([...projectPaths, ...(userPath ? [userPath] : [])]);
+    const userConfig = userPath ? (await ahead(userPath))?.text : undefined;
     const projectConfigs = [];
     for (const path of projectPaths) {
-      const text = await ahead(path);
-      if (text !== undefined) projectConfigs.push(text);
+      const file = await ahead(path);
+      if (file === undefined) continue;
+      projectConfigs.push(
+        await projectConfigFile(path, file.bytes, userConfig, (item) =>
+          this.canonicalPath(item, true),
+        ),
+      );
     }
-    const userConfig = userPath ? await ahead(userPath) : undefined;
-    // Only the variables the configuration names are read; printenv ends
-    // each value with a newline of its own.
+    // Only the variables an approved configuration names are read; printenv
+    // ends each value with a newline of its own.
+    const texts = projectConfigs
+      .filter((file) => projectConfigApproved(userConfig, file))
+      .map((file) => file.text);
     const names = [
       ...new Set(
-        [userConfig, ...projectConfigs].flatMap((text) =>
+        [userConfig, ...texts].flatMap((text) =>
           [...(text ?? "").matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1]),
         ),
       ),

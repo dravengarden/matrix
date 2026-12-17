@@ -349,13 +349,21 @@ pub(crate) enum ManagedResumeProbe {
 /// Confirmed results are cached per `(resolved_path, size, modified)`; transient
 /// errors return [`ManagedResumeProbe::Inconclusive`] without poisoning the cache.
 pub(crate) async fn probe_worker_managed_resume(worker: &std::path::Path) -> ManagedResumeProbe {
-    type CacheKey = (std::path::PathBuf, u64, std::time::SystemTime);
+    probe_worker_capability(worker, "managed-resume-v1").await
+}
+
+/// Probe one `--check-capability` name of `worker`, cached as above.
+pub(crate) async fn probe_worker_capability(
+    worker: &std::path::Path,
+    capability: &'static str,
+) -> ManagedResumeProbe {
+    type CacheKey = (&'static str, std::path::PathBuf, u64, std::time::SystemTime);
     static SUPPORTED: std::sync::LazyLock<
         parking_lot::Mutex<std::collections::HashMap<CacheKey, bool>>,
     > = std::sync::LazyLock::new(Default::default);
     let key = std::fs::canonicalize(worker).ok().and_then(|path| {
         let meta = std::fs::metadata(&path).ok()?;
-        Some((path, meta.len(), meta.modified().ok()?))
+        Some((capability, path, meta.len(), meta.modified().ok()?))
     });
     if let Some(key) = &key
         && let Some(cached) = SUPPORTED.lock().get(key).copied()
@@ -371,7 +379,7 @@ pub(crate) async fn probe_worker_managed_resume(worker: &std::path::Path) -> Man
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::process::Command::new(worker)
-                .args(["--check-capability", "managed-resume-v1"])
+                .args(["--check-capability", capability])
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output(),
@@ -481,6 +489,12 @@ pub(super) fn same_placement(old: &StartSession, session: &StartSession) -> bool
     old.cwd == session.cwd && old.mcp_plan == session.mcp_plan
 }
 
+/// An installed Provider whose local launcher mounts MCP bindings.
+fn mounts_locally(installed: &crate::machine_plugins::ProviderLaunchContext) -> bool {
+    use crate::native_mcp_launch::{PROVIDER_ENV, PROVIDER_V1};
+    installed.environment.get(PROVIDER_ENV).map(String::as_str) == Some(PROVIDER_V1)
+}
+
 pub(super) fn validate(
     session: &StartSession,
     provider: Option<&crate::machine_plugins::ProviderLaunchContext>,
@@ -490,17 +504,37 @@ pub(super) fn validate(
         ensure!(
             !session.system
                 && session.extensions.is_some()
-                && provider
-                    .is_some_and(|installed| installed.mcp_bindings && installed.execution_jsonrpc)
-                && session
-                    .execution_binding
-                    .as_ref()
-                    .is_some_and(|binding| binding
-                        .decode()
-                        .is_ok_and(|binding| binding.managed.is_none())),
-            "MCP launch requires an ordinary bound session and a capable signed Provider"
+                && provider.is_some_and(|installed| {
+                    installed.mcp_bindings
+                        && match &session.execution_binding {
+                            Some(binding) => {
+                                installed.execution_jsonrpc
+                                    && binding
+                                        .decode()
+                                        .is_ok_and(|binding| binding.managed.is_none())
+                            }
+                            None => mounts_locally(installed),
+                        }
+                }),
+            "MCP launch requires an ordinary session and a Provider that mounts bindings there"
         );
     }
+    Ok(())
+}
+
+/// The selected worker must accept this session's plan. Without an execution
+/// binding an older worker would refuse it only after starting.
+pub(super) async fn ensure_worker_accepts_session_plan(
+    worker: &std::path::Path,
+    session: &StartSession,
+) -> Result<()> {
+    ensure_worker_accepts_plan(worker).await?;
+    ensure!(
+        session.execution_binding.is_some()
+            || probe_worker_capability(worker, crate::native_mcp_launch::WORKER_CAPABILITY).await
+                == ManagedResumeProbe::Supported,
+        "this Machine's worker generation does not support MCP bindings in local sessions"
+    );
     Ok(())
 }
 
@@ -678,6 +712,43 @@ mod tests {
                 .to_string()
                 .contains("does not support MCP launch plans")
         );
+    }
+
+    #[tokio::test]
+    async fn a_local_plan_needs_a_worker_and_provider_that_declare_it() {
+        let root = tempfile::tempdir().unwrap();
+        let script = |name: &str, capability: &str| {
+            let path = root.path().join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --check-capability ]; then [ \"$2\" = {capability} ]; exit $?; fi\necho --mcp-plan\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let current = script("current", "local-mcp-v1");
+        let retained = script("retained", "managed-resume-v1");
+        let mut session: super::StartSession = serde_json::from_value(serde_json::json!({
+            "session_id":"s","provider":"claude-code","cwd":"/w","generation":"g",
+            "mcp_plan":{"schema":1,"command":"/bin/matrix",
+                "bindings":[{"name":"suger","descriptor":"/d.json"}]}
+        }))
+        .unwrap();
+        super::ensure_worker_accepts_session_plan(&current, &session)
+            .await
+            .unwrap();
+        assert!(
+            super::ensure_worker_accepts_session_plan(&retained, &session)
+                .await
+                .is_err()
+        );
+        session.execution_binding = Some(crate::execution_environment::fixture());
+        super::ensure_worker_accepts_session_plan(&retained, &session)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

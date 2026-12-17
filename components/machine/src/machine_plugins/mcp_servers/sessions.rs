@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use super::super::{MachinePluginStore, McpOwner, PluginExecutionScope};
-use super::McpProcess;
+use super::{McpProcess, NeverSent};
 use crate::mcp_binding::ProcessProfile;
 
 struct Entry {
@@ -80,6 +80,7 @@ impl McpSessions {
         &self,
         store: &MachinePluginStore,
         profile: ProcessProfile,
+        idle: Option<std::time::Duration>,
     ) -> Result<String> {
         let (invocation, owner) = self
             .scope
@@ -109,7 +110,7 @@ impl McpSessions {
             sessions: self,
             handle: Some(handle.clone()),
         };
-        let process = store.open_mcp(invocation).await?;
+        let process = store.open_mcp(invocation, idle).await?;
         let mut entries = self.entries.lock();
         let entry = entries.get_mut(&handle).context("MCP opening cancelled")?;
         entry.process = Some(Arc::new(process));
@@ -123,7 +124,7 @@ impl McpSessions {
             .lock()
             .get(handle)
             .and_then(|entry| entry.process.clone())
-            .context("MCP handle unavailable")?;
+            .ok_or(NeverSent)?;
         process.request(message).await
     }
 

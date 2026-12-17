@@ -246,7 +246,11 @@ async fn prepare(
                 hub.update_session_cwd(session_id, prepared.path)
             })
     };
-    prepared_session.map_err(|error| format!("Session preparation failed: {error}"))
+    prepared_session.map_err(|error| format!("Session preparation failed: {error}"))?;
+    // The placement is final, so a directory MCP default can be committed
+    // before the first open or prompt; dispatch applies it otherwise.
+    mcp_bindings::defaults::apply(state, session_id).await;
+    Ok(())
 }
 
 #[cfg(test)]

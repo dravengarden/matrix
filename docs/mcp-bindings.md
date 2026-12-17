@@ -166,6 +166,9 @@ copied into its request. Output is capped at 4 KiB and collected for at most ten
 seconds after start; pending read RPCs use the remaining deadline. Unknown start
 results, invalid output and timeout trigger termination of the original ID,
 without replay. Declared or keeper-enforced managed execution refuses probing.
+A session without an execution binding runs the same probe as a local child
+process with an empty environment, and its servers take the call context from
+Codex's own environment (`env_vars`).
 The connection is closed afterwards; the existing native MCP namespace relay is
 unchanged. Connection establishment/start and cleanup have their own bounded RPCs;
 ten seconds is the collection budget, not a whole-launch latency promise.
@@ -193,8 +196,10 @@ or falls back to local Suger mode.
 Initialize/tools/list are answered from static discovery without gateway access.
 The first admitted tool call lazily opens a relay handle, initializes the backend
 and sends its initialized notification before forwarding the call. Later calls
-retain that session and are serialized. Gateway wiring is read afresh each time;
-errors are not retried. Client frames are capped at 256 KiB, queued input at eight
+retain that session and are serialized. Gateway wiring is read afresh each time.
+Errors are not retried, with one exception: `mcp_handle_unavailable` proves that
+no server received the message (its process had stopped while idle), so the
+bridge opens one new process and sends it there. Client frames are capped at 256 KiB, queued input at eight
 frames and remembered cancellation IDs at eight. Unsupported methods fail closed.
 
 EOF, matching cancellation and handled termination signals end waiting work and
@@ -207,7 +212,7 @@ Five bridge tests cover offline startup, first-call handshake/forwarding,
 unsigned-tool refusal, cancellation/EOF cleanup, blocked stdout, oversized input
 suffixes and private-file checks. These use a mock gateway, not native Codex/Claude
 or a real Suger managed server. The Controller renews a live remote lease internally;
-the bridge never reopens an expired handle or replays an uncertain call.
+the bridge never replays an uncertain call.
 No provider descriptor injection or compatibility bit is enabled yet.
 
 ## Session policy
@@ -284,13 +289,73 @@ from installation. Creating a session in that directory pins each binding to the
 `session_mcp_default:<session>`. Once execution preparation commits the final
 binding, and again before the first queued prompt is dispatched, the Controller
 writes the ordinary policy above (null epoch) and prepares its launch, so the
-first worker launch carries it. Only remote-runtime sessions (separate runtime
-and execution Machines) qualify. A Plugin that is not installed, a single-Machine,
+first worker launch carries it. A Plugin that is not installed, a
 system or managed session, an existing policy or a failed preparation never
 blocks creation or launch: the session runs without the binding (a policy that
 could not be prepared is revoked again) and `GET /api/sessions/{id}/mcp-bindings`
 reports `directory_default: {"state":"skipped","reason":...}`; success reports
 `applied` with the epoch. Existing sessions are never changed by a directory edit.
+[`matrix dir config`](sessions-folders.md) writes the field from a JSONC file.
+
+A layer can only narrow what the layers above it allow:
+
+- **Directories.** The nearest directory that sets the field selects the
+  bindings. Every ancestor that also sets it limits them: a binding survives with
+  the same `name` and `plugin_id` and the tools and sources both list. A binding
+  that keeps no tool is dropped. An ancestor with null, or one whose value cannot
+  be read, allows nothing. An ancestor without the field does not limit anything.
+- **Installed generation.** Tools and sources that the signed contract of the
+  generation active on the execution Machine does not declare, and tools it
+  reserves for its app view, are removed when the session is created. Two active
+  generations of one Plugin on that Machine are ambiguous and skip the default.
+- **Never by content.** A Git remote, a repository file or a project name grants
+  nothing. The directory must name the Plugin.
+
+### Placement
+
+A session qualifies in each of these placements:
+
+| Placement | Runs the agent | Opens the server | Providers |
+| --- | --- | --- | --- |
+| Remote runtime | runtime Machine | execution Machine | Claude Code, Codex, Antigravity |
+| Colocated execution binding | one Machine | the same | Claude Code, Codex, Antigravity |
+| No execution binding | one Machine | the same | Claude Code, Codex |
+
+Antigravity always has an execution binding, so the last row does not apply to
+it. In every row the startup tool list comes from the signed discovery and no
+server starts before the first tool call.
+
+The last row needs three parts that state support separately, because older
+retained generations have none of it: the Machine connection
+(`x-matrix-machine-local-mcp: v1`, sent when its worker passes
+`--check-capability local-mcp-v1`), that worker, and the signed Provider runtime
+(`MATRIX_LOCAL_MCP_BINDINGS=v1`). If one is missing, setting a policy returns
+`unsupported_mcp_placement` and a directory default is skipped with that reason.
+
+## Project `.mcp.json`
+
+A repository's `.mcp.json` names commands to run, so it is repository content and
+not configuration of the operator. Claude Code and Antigravity sessions start
+none of its servers until the operator approves that exact file. An approval
+lives in the operator's own `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`)
+and pins the canonical path to the SHA-256 of the file's bytes:
+
+```sh
+file=$(realpath .mcp.json)
+digest=sha256:$(sha256sum "$file" | cut -d' ' -f1)
+jq --arg f "$file" --arg d "$digest" '.matrixApprovedMcpConfigs[$f] = $d' \
+  ~/.claude.json > ~/.claude.json.new && mv ~/.claude.json.new ~/.claude.json
+```
+
+Read the file first. Any change to it, even a space, ends the approval. Each
+worktree has its own path and needs its own entry. A `.mcp.json` that is
+itself a symlink is never approved. A refused
+file is reported on the launcher's stderr with its digest and cannot hide a user
+server of the same name. Servers in `~/.claude.json` itself are unaffected.
+
+The pin covers the configuration file, not the programs it names: an approved
+`node ./server.js` runs whatever `server.js` then contains. It also does not stop
+a process that already runs as the same user, which can edit `~/.claude.json`.
 
 ## Linux Machine process primitive
 
@@ -318,6 +383,37 @@ v1 protocol accepts initialize, initialized, ping and tool list/call only, filte
 tool discovery and rejects calls outside the admitted subset. Server callbacks,
 resources and unsolicited notifications are unsupported. This is a deliberately
 restricted contract, not compatibility with every MCP server.
+
+### Protocol revisions
+
+The relay and the bridge keep the `initialize`-based contract. The Machine
+finds out which revision a server speaks when the client initializes:
+
+1. It sends `server/discover` with protocol version `2026-07-28`, empty client
+   capabilities and its name in `params._meta`.
+2. A result listing `2026-07-28` selects the stateless revision. The Machine
+   then answers `initialize` and `ping` itself, adds the same three `_meta`
+   fields to every request (replacing any the caller sent) and removes
+   `resultType`, `ttlMs` and `cacheScope` from results. An `input_required`
+   result becomes a JSON-RPC error, since a binding has no way to provide input.
+3. Any other answer selects `initialize` on the same process. So does error
+   `-32022` when its `data.supported` lists a version the Machine speaks; without
+   one the open fails.
+4. No answer within five seconds, an exit or unreadable output selects
+   `initialize` on a new process of the same pinned executable, so a late reply
+   cannot be mistaken for another one.
+
+A generation that completed `initialize` is not probed again until the Machine
+restarts. The server's signed contract, tool filter and source checks are the
+same in both cases.
+
+### Idle stop
+
+The Device setting `execution.mcp_idle_stop_sec` (default 900, `0` = never) ends a
+server that received no request for that long. Lease renewal is not a request.
+This frees one of the eight process slots; the next tool call of the session
+starts the server again with the policy that is current then. A call that may
+have reached a server is never sent again.
 
 Cancellation, malformed/oversized output and lease termination stop the owned
 process group and reject late results. Machine signed-artifact tests cover

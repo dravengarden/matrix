@@ -12,12 +12,17 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { open, readdir } from "node:fs/promises";
+import { open, readdir, realpath } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { callGuidance, ZionClient, sessionExtensions } from "@cowboy/memory-client";
-import { prepareMcpBindings } from "../../mcp-bindings.mjs";
+import {
+  prepareMcpBindings,
+  projectConfigApproved,
+  projectConfigFile,
+  projectConfigNotice,
+} from "../../mcp-bindings.mjs";
 import { validDirectNativeMcpServer } from "./direct-native-policy.mjs";
 import { memoryRelay } from "./direct-native-memory-mcp.mjs";
 import { AgyLog } from "./evidence.mjs";
@@ -255,9 +260,31 @@ const stringList = (value) =>
 
 /** Only the owner's configured local stdio commands, not Claude's other state. */
 async function readMcpServersFromFile(path, selector, limit = CLAUDE_CONFIG_LIMIT) {
+  return mcpServersFromText(await boundedText(path, limit), selector);
+}
+
+/** A repository's own servers, only while the owner's approval names the file. */
+async function approvedProjectServers(realHome, cwd) {
+  const path = join(cwd, ".mcp.json");
+  const text = await boundedText(path, CLAUDE_CONFIG_LIMIT);
+  if (text === undefined) return [];
+  const servers = mcpServersFromText(text, (config) => config?.mcpServers);
+  if (!servers.length) return [];
+  const userConfig = realHome
+    ? await boundedText(join(realHome, ".claude.json"), CLAUDE_CONFIG_LIMIT)
+    : undefined;
+  const file = await projectConfigFile(path, Buffer.from(text), userConfig, (item) =>
+    realpath(item).catch(() => undefined),
+  );
+  if (projectConfigApproved(userConfig, file)) return servers;
+  process.stderr.write(projectConfigNotice(file));
+  return [];
+}
+
+function mcpServersFromText(text, selector) {
   let config;
   try {
-    config = JSON.parse(await boundedText(path, limit));
+    config = JSON.parse(text);
   } catch {
     return [];
   }
@@ -307,11 +334,7 @@ export async function nativeLocalMcpServers(realHome, cwd) {
     );
   }
   if (cwd) {
-    sources.push(
-      readMcpServersFromFile(join(cwd, ".mcp.json"), (config) =>
-        object(config?.mcpServers) ? config.mcpServers : {},
-      ),
-    );
+    sources.push(approvedProjectServers(realHome, cwd));
   }
   const merged = new Map();
   for (const list of await Promise.all(sources)) {

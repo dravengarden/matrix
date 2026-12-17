@@ -1,7 +1,7 @@
 // The local executor stand-in and Bash fixture shared by the remote shell
 // tests, which are split across files so their real-time waits overlap.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -96,6 +96,9 @@ function localConnection(home) {
           });
         });
         return { isFile: info.isFile(), size: info.size };
+      }
+      if (method === "fs/canonicalize") {
+        return { path: pathToFileURL(await realpath(path)).href };
       }
       if (method === "fs/readFile") {
         // The executor reports a refused read as a remote error too.

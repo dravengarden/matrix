@@ -122,6 +122,50 @@ impl Placement {
     }
 }
 
+/// A session without an execution binding needs a Machine, worker and Provider
+/// generation that mount bindings locally. Bound sessions were admitted by
+/// their own preparation. Refusing here keeps the launch of an unsupported
+/// combination untouched instead of failing it.
+fn local_support(state: &AppState, meta: &SessionMeta) -> Result<(), String> {
+    if meta.execution_binding.is_some() {
+        return Ok(());
+    }
+    local_generation_support(
+        state,
+        &meta.machine_id,
+        &meta.provider,
+        &meta.provider_version,
+        &meta.provider_generation_digest,
+    )
+}
+
+/// [`local_support`] for a generation selected before its session exists.
+pub fn local_generation_support(
+    state: &AppState,
+    machine: &str,
+    provider: &str,
+    version: &str,
+    digest: &str,
+) -> Result<(), String> {
+    if !state.machine_control.supports_local_mcp(machine) {
+        return Err(format!(
+            "Machine {machine} does not support MCP bindings in single-Machine sessions yet"
+        ));
+    }
+    if !state
+        .provider_catalog
+        .package(provider, version, digest)
+        .is_some_and(|package| {
+            crate::native_mcp_launch::provider_supported(&package.manifest.runtime)
+        })
+    {
+        return Err(format!(
+            "{provider} {version} does not mount MCP bindings in single-Machine sessions"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
@@ -333,6 +377,15 @@ pub async fn configure(
         let Some(store) = state.store.as_ref() else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
+        if !update.bindings.is_empty()
+            && let Err(reason) = local_support(&state, &info.meta)
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"unsupported_mcp_placement","reason":reason})),
+            )
+                .into_response();
+        }
         match state
             .extensions
             .bindings

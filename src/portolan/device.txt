@@ -33,6 +33,7 @@ code.agent_rss_budget
 connection.controller_probe_timeout
 diagnostics.heartbeat_gap_sampler
 disk.low_watermark
+execution.mcp_idle_stop_sec
 execution.user_mcp
 execution.user_mcp_allowlist
 file_buffers.cache_max_age

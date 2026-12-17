@@ -175,7 +175,7 @@ pub(in crate::server) fn inherit_from_session(
 }
 
 /// The Controller's ordinary launch hook must hold direct opens and reloads
-/// while an inherited MCP policy is being prepared. Colocated directory
+/// while an inherited MCP policy is being prepared. Single-Machine directory
 /// defaults are applied at dispatch, rather than by a keeper preparation:
 /// hold a direct launch until that attempt has produced an outcome as well.
 pub fn launch_mcp(
@@ -189,7 +189,7 @@ pub fn launch_mcp(
             || session
                 .execution_binding
                 .as_ref()
-                .is_some_and(|binding| binding.is_colocated()))
+                .is_none_or(|binding| binding.is_colocated()))
     {
         anyhow::bail!(
             "{} MCP bindings are not ready: {}",
@@ -218,6 +218,8 @@ pub fn launch_mcp(
 
 async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding>, String> {
     let machine = execution_machine(&state.hub, session)?;
+    let meta = state.hub.session_info(session).ok_or("session removed")?;
+    super::local_support(state, &meta.meta)?;
     pin_on(state, &machine, value).await
 }
 
@@ -272,6 +274,18 @@ async fn pin_on(state: &AppState, machine: &str, value: &str) -> Result<Vec<Bind
         &defaults,
         &super::super::execution::sessions::providers(&record),
         machine,
+        |plugin, digest| {
+            state
+                .plugin_catalog
+                .resolve_mcp_server(plugin, digest)
+                .ok()
+                .map(|contract| {
+                    // An app-only tool belongs to its view, never to a session.
+                    let mut tools = contract.tools.clone();
+                    tools.retain(|tool| contract.model_visible(tool));
+                    (tools, contract.sources)
+                })
+        },
     )?;
     crate::mcp_binding::validate_bindings(&bindings)
         .map_err(|error| format!("invalid MCP bindings: {error}"))?;
@@ -316,38 +330,52 @@ fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
             .map(|placement| placement.execution_machine)
             .map_err(str::to_owned);
     }
-    meta.execution_binding
-        .as_ref()
-        .and_then(|binding| binding.preparation())
-        .map(|preparation| preparation.machine_id)
-        .ok_or_else(|| {
-            "MCP bindings need a colocated Antigravity session or a session whose runtime Machine differs from its project Machine".into()
-        })
+    match &meta.execution_binding {
+        // A session without an execution binding runs where its project is.
+        None if meta.workspace_id.is_some() => Ok(meta.machine_id),
+        None => Err("MCP bindings need a session created in an enrolled Machine workspace".into()),
+        Some(binding) => binding
+            .preparation()
+            .map(|preparation| preparation.machine_id)
+            .ok_or_else(|| "MCP bindings need an execution binding still in preparation".into()),
+    }
 }
 
-/// Each default selects the generation currently active on the Machine.
+/// Each default selects the generation currently active on the Machine, with
+/// no more than that generation's signed contract offers. The Machine checks
+/// the contract again, so one this Catalog cannot resolve is not narrowed.
 fn resolve(
     defaults: &[McpBindingDefault],
     installed: &[PluginInventory],
     machine: &str,
+    contract: impl Fn(&str, &str) -> Option<(Vec<String>, Vec<String>)>,
 ) -> Result<Vec<Binding>, String> {
     defaults
         .iter()
         .map(|default| {
-            installed
-                .iter()
-                .find(|plugin| {
-                    plugin.plugin_id == default.plugin_id
-                        && plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::McpServer
-                        && plugin.state == PluginInstallationState::Active
-                })
-                .map(|plugin| default.binding(plugin.generation_digest.clone()))
-                .ok_or_else(|| {
-                    format!(
-                        "MCP Plugin {} is not installed on Machine {machine}",
-                        default.plugin_id
-                    )
-                })
+            let id = &default.plugin_id;
+            let mut active = installed.iter().filter(|plugin| {
+                plugin.plugin_id == *id
+                    && plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::McpServer
+                    && plugin.state == PluginInstallationState::Active
+            });
+            let plugin = active
+                .next()
+                .ok_or_else(|| format!("MCP Plugin {id} is not installed on Machine {machine}"))?;
+            if active.any(|other| other.generation_digest != plugin.generation_digest) {
+                return Err(format!(
+                    "MCP Plugin {id} has several active generations on Machine {machine}"
+                ));
+            }
+            let mut selected = default.clone();
+            if let Some((tools, sources)) = contract(id, &plugin.generation_digest)
+                && !selected.retain(&tools, &sources)
+            {
+                return Err(format!(
+                    "MCP Plugin {id} on Machine {machine} offers none of the selected tools"
+                ));
+            }
+            Ok(selected.binding(plugin.generation_digest.clone()))
         })
         .collect()
 }
@@ -382,9 +410,11 @@ pub async fn apply(state: &AppState, session: &str) {
     let Some(meta) = state.hub.session_info(session).map(|info| info.meta) else {
         return;
     };
-    if meta.execution_binding.as_ref().is_none_or(|binding| {
-        binding.preparation().is_some() || binding.colocated_pending().is_some()
-    }) {
+    let preparing = match &meta.execution_binding {
+        Some(binding) => binding.preparation().is_some() || binding.colocated_pending().is_some(),
+        None => meta.awaits_workspace_preparation(),
+    };
+    if preparing {
         return;
     }
     let outcome = match commit(state, &meta, bindings.clone(), required).await {
@@ -547,6 +577,7 @@ mod tests {
                 installed("suger", "mcp_server", "active"),
             ],
             "hawk",
+            |_, _| None,
         )
         .unwrap();
         assert_eq!(
@@ -564,14 +595,79 @@ mod tests {
             vec![installed("suger", "agent_provider", "active")],
         ] {
             assert_eq!(
-                resolve(&suger(), &inventory, "hawk").unwrap_err(),
+                resolve(&suger(), &inventory, "hawk", |_, _| None).unwrap_err(),
                 "MCP Plugin suger is not installed on Machine hawk"
             );
         }
     }
 
     #[test]
-    fn system_and_single_machine_sessions_are_skipped_with_a_reason() {
+    fn the_installed_generation_narrows_a_default_and_ambiguity_fails_closed() {
+        let names = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let active = installed("suger", "mcp_server", "active");
+        let one = std::slice::from_ref(&active);
+        // The generation offers more than the owner selected, and less.
+        let contract = |_: &str, digest: &str| {
+            assert_eq!(digest, active.generation_digest);
+            Some((
+                names(&["suger_read", "suger_write"]),
+                names(&["github", "mail"]),
+            ))
+        };
+        let bindings = resolve(&suger(), one, "hawk", contract).unwrap();
+        assert_eq!(bindings[0].tools, ["suger_read"]);
+        assert_eq!(bindings[0].sources, ["github"]);
+        assert!(
+            resolve(&suger(), one, "hawk", |_, _| {
+                Some((names(&["suger_write"]), Vec::new()))
+            })
+            .unwrap_err()
+            .contains("none of the selected tools")
+        );
+        let mut other = active.clone();
+        other.generation_digest = format!("sha256:{}", "d".repeat(64));
+        assert!(
+            resolve(&suger(), &[active.clone(), other], "hawk", |_, _| None)
+                .unwrap_err()
+                .contains("several active generations")
+        );
+    }
+
+    #[test]
+    fn single_machine_sessions_qualify_in_their_own_workspace() {
+        let hub = Hub::new();
+        let mut meta = super::super::super::capability_exposure::test_support::register(
+            &hub, "local", "codex", false,
+        );
+        assert!(meta.execution_binding.is_none());
+        meta.workspace_id = Some("matrix".into());
+        meta.machine_id = "hawk".into();
+        let hub = Hub::new();
+        assert!(hub.project_persisted_session(meta.clone()));
+        assert_eq!(execution_machine(&hub, &meta.id).unwrap(), "hawk");
+        // A direct open waits for the policy; a skipped default does not.
+        record(
+            &hub,
+            &meta.id,
+            &Outcome::Pending {
+                bindings: vec![super::super::tests::binding()],
+                required: false,
+                reason: None,
+            },
+        );
+        assert!(launch_mcp(&hub, &meta).is_err());
+        record(
+            &hub,
+            &meta.id,
+            &Outcome::Skipped {
+                reason: "unsupported".into(),
+            },
+        );
+        assert!(launch_mcp(&hub, &meta).unwrap().is_none());
+    }
+
+    #[test]
+    fn system_and_unregistered_workspace_sessions_are_skipped_with_a_reason() {
         let hub = Hub::new();
         for (id, system) in [("plain", false), ("system", true)] {
             hub.create_local_session(
@@ -586,7 +682,7 @@ mod tests {
         assert!(
             execution_machine(&hub, "plain")
                 .unwrap_err()
-                .contains("runtime Machine differs")
+                .contains("enrolled Machine workspace")
         );
         assert!(
             execution_machine(&hub, "system")
@@ -684,6 +780,7 @@ mod tests {
             &suger(),
             &[installed("suger", "mcp_server", "active")],
             "hawk",
+            |_, _| None,
         )
         .unwrap();
         let pending = Outcome::Pending {
@@ -764,6 +861,7 @@ mod tests {
             &suger(),
             &[installed("suger", "mcp_server", "active")],
             "hawk",
+            |_, _| None,
         )
         .unwrap();
         record(

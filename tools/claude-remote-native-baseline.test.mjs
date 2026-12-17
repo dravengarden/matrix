@@ -3,6 +3,7 @@
 // tools/claude_native_behavior_probe.py). A candidate CLI that changes any of
 // these fails here after its probe is re-run, without packaged acceptance.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
@@ -15,7 +16,7 @@ import {
   deadlineTasks,
   targetShellNotification,
 } from "../plugins/claude-code/runtime/context-mod.js";
-import { targetMcpServers } from "../plugins/claude-code/runtime/mcp.mjs";
+import { projectConfigFile, targetMcpServers } from "../plugins/claude-code/runtime/mcp.mjs";
 
 const baseline = JSON.parse(
   readFileSync(new URL("./claude_native_behavior_baseline.json", import.meta.url), "utf8"),
@@ -84,7 +85,7 @@ test("target commands get native's stdin: none, and no terminal", async () => {
   assert.equal(started[0].pipeStdin, false);
 });
 
-test("MCP scopes, precedence and expansion follow native's", () => {
+test("MCP scopes, precedence and expansion follow native's", async () => {
   const { mcp } = baseline;
   const called = Object.fromEntries(
     Object.entries(mcp.calls).map(([name, result]) => [name, result.server]),
@@ -103,32 +104,40 @@ test("MCP scopes, precedence and expansion follow native's", () => {
     args: ["server.py", name, "${FIXTURE:-dflt}", "${UNSET_FIXTURE:-d2}"],
     env: { FIXTURE: "${FIXTURE}-x" },
   });
-  const { entries } = targetMcpServers({
-    userConfig: JSON.stringify({
+  // Once the operator has approved the project's file.
+  const project = Buffer.from(
+    JSON.stringify({
       mcpServers: {
-        usersrv: server("usersrv"),
-        dup: server("dup-user"),
-        off: server("off"),
-      },
-      projects: {
-        "/p": {
-          mcpServers: {
-            localsrv: server("localsrv"),
-            dup: server("dup-local"),
-          },
-          disabledMcpjsonServers: ["hidden"],
-          disabledMcpServers: ["off"],
-        },
+        projsrv: server("projsrv"),
+        dup: server("dup-project"),
+        hidden: server("hidden"),
       },
     }),
-    projectConfigs: [
-      JSON.stringify({
+  );
+  const userConfig = JSON.stringify({
+    matrixApprovedMcpConfigs: {
+      "/p/.mcp.json": "sha256:" + createHash("sha256").update(project).digest("hex"),
+    },
+    mcpServers: {
+      usersrv: server("usersrv"),
+      dup: server("dup-user"),
+      off: server("off"),
+    },
+    projects: {
+      "/p": {
         mcpServers: {
-          projsrv: server("projsrv"),
-          dup: server("dup-project"),
-          hidden: server("hidden"),
+          localsrv: server("localsrv"),
+          dup: server("dup-local"),
         },
-      }),
+        disabledMcpjsonServers: ["hidden"],
+        disabledMcpServers: ["off"],
+      },
+    },
+  });
+  const { entries } = targetMcpServers({
+    userConfig,
+    projectConfigs: [
+      await projectConfigFile("/p/.mcp.json", project, userConfig, async (path) => path),
     ],
     cwd: "/p/sub",
     repositoryRoot: "/p",

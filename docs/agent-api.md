@@ -2251,7 +2251,9 @@ Device `execution.user_mcp` and `execution.user_mcp_allowlist`
 ([`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-design.md)) are
 host-level execution security switches; they remain discoverable in the Device
 configuration schema and intentionally expose no AI-callable Matrix MCP write
-action (host-owner `device.toml` edits only). Keep storage
+action (host-owner `device.toml` edits only). Device
+`execution.mcp_idle_stop_sec` is discoverable the same way; Matrix MCP has no
+Device configuration write, so the host owner edits it too. Keep storage
 ownership: UI-edited user state belongs in DB; Service/Device configuration
 remains in the unified configuration framework and retains its validation,
 permission and activation contract. Extend domain operations behind the four

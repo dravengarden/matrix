@@ -87,7 +87,7 @@ mod tests {
     fn device_report_is_closed_and_connection_bound() {
         let text = render(&Config::defaults(Scope::Device));
         let values = decode(&text).unwrap();
-        assert_eq!(values.as_object().unwrap().len(), 44);
+        assert_eq!(values.as_object().unwrap().len(), 45);
         assert_eq!(values["execution.user_mcp_allowlist"], "[redacted]");
         assert!(values["code.agent_process_budget"].is_number());
         assert!(decode("").is_none());

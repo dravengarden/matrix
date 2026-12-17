@@ -48,7 +48,7 @@ mod native_identity;
 pub(crate) mod native_profile;
 pub mod native_usage;
 #[cfg(target_os = "linux")]
-pub use mcp_servers::{McpProcess, McpSessions};
+pub use mcp_servers::{McpProcess, McpSessions, NeverSent};
 pub use mcp_servers::{PreparedMcpBinding, PreparedMcpServer};
 pub use native_profile::LogoutPreparation;
 mod operations;

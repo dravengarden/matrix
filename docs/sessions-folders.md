@@ -444,7 +444,7 @@ folder state. Supported keys are `project` (registered workspace ID), `machine`
 `preset` (`provider/preset-id`), `review_directory` (Review code-context identity), and `language_servers`
 (`on`/`off`, whether Review may run the worktree's configured language
 servers; unset means on), and `mcp_bindings` (JSON list of MCP Plugin selections
-applied to each new remote-runtime session; see
+applied to each new session; see
 [MCP Plugin bindings](mcp-bindings.md#directory-defaults)). `mcp_bindings` is
 CLI/MCP-only for now; the directory sheet does not edit it.
 Presets come from the signed Provider
@@ -454,7 +454,10 @@ the directory tree. New keys must extend the closed server schema and its UI.
 
 Each field independently uses the nearest explicit value. An absent key inherits;
 JSON `null` stops ancestry lookup and uses the global creation default, except
-`project: null`, which requires an explicit project selection. The legacy unique
+`project: null`, which requires an explicit project selection. `mcp_bindings` is
+the exception, because it grants access: the nearest value selects, and every
+directory above it that sets the field limits that selection
+([rules](mcp-bindings.md#directory-defaults)). The legacy unique
 `project` binding remains an automatic filing rule and supplies a compatibility
 default when no explicit `defaults.project` exists. Creation defaults need not be
 unique: multiple directories may create sessions for the same project.
@@ -504,6 +507,36 @@ cowboy dir set f-child project --clear
 cowboy dir set f-child machine --inherit
 matrix session new --dir f-example
 ```
+
+A file can set several fields at once. It is JSONC: comments and trailing commas
+are allowed, and `mcp_bindings` is a plain list rather than a quoted string.
+
+```jsonc
+// research.jsonc
+{
+  "project": "suger",
+  "preset": null, // stop inheriting, use the agent default
+  "mcp_bindings": [
+    { "name": "suger", "plugin_id": "suger", "tools": ["suger_status", "suger_read"] },
+  ],
+}
+```
+
+```sh
+matrix dir config check research.jsonc              # offline; prints canonical JSON
+matrix dir config apply f-example research.jsonc
+```
+
+`check` removes the comments and trailing commas, then reads the result with the
+strict JSON parser of the policy compiler (no repeated names, NFC text) and
+prints it in canonical form. Only that form is validated, sent and stored, so no
+digest ever covers JSONC bytes. The output is also valid for `dir new --defaults`.
+Every problem is reported at once as `file:line:column: reason`. An unknown
+field is an error, and so is one this command would not enforce:
+`default_agent_id` (set in the directory's Agent settings), `git_remote`,
+`mcpServers`, or a binding's `command`, `version` or `idle_stop_sec`. `apply`
+changes only the fields the file names and prints the resolved defaults; it
+warns when a parent directory limits the requested `mcp_bindings`.
 
 Use the registered IDs from the inventory, not the illustrative machine names
 above. `GET /api/folders/{id}/defaults` returns `values` and `sources`;

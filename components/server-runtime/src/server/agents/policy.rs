@@ -336,6 +336,25 @@ async fn reserve_orchestrated(
     .await
 }
 
+/// Whether this session will run where MCP bindings can be mounted.
+fn mounts_mcp(
+    state: &AppState,
+    registration: &crate::core::SessionRegistration,
+    split: bool,
+) -> bool {
+    !registration.system
+        && (split
+            || registration.execution_binding.is_some()
+            || mcp_bindings::local_generation_support(
+                state,
+                &registration.machine_id,
+                &registration.provider,
+                &registration.provider_version,
+                &registration.provider_generation_digest,
+            )
+            .is_ok())
+}
+
 // Split placement must be fenced before the runtime returns its private cwd.
 type CreationDirectory<'a> = (
     &'a crate::product_auth::ProductPrincipal,
@@ -447,7 +466,7 @@ pub(in crate::server) async fn reserve(
             principal,
             folder,
             parent.filter(|_| inherit_mcp),
-            (split.is_some() || registration.execution_binding.is_some()) && !registration.system,
+            mounts_mcp(state, registration, split.is_some()),
         )
         .await?
     } else {

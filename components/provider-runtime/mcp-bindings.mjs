@@ -1,5 +1,9 @@
 // Native bindings are launcher metadata, never execution grants. Probe the
 // exact execution-side command once before adding any server to native config.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { posix } from "node:path";
+
 const namePattern = /^[A-Za-z0-9_-]{1,64}$/;
 const absolute = (value) =>
   typeof value === "string" &&
@@ -92,4 +96,94 @@ export async function prepareMcpBindings(
       env: {},
     };
   });
+}
+
+/**
+ * The capability probe of a session whose tools run beside its launcher.
+ * @param {string[]} argv
+ * @returns {Promise<{exitCode: number | null, exited: boolean, output: string, output_limit: boolean}>}
+ */
+export function probeLocalCli([command, ...args]) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024, env: {} },
+      (error, output) => {
+        const limited = error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        resolve({
+          exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0,
+          exited: !error || typeof error.code === "number",
+          output,
+          output_limit: limited,
+        });
+      },
+    );
+  });
+}
+
+// A project `.mcp.json` is repository content: the operator approves one exact
+// file in their own ~/.claude.json, by canonical path and SHA-256.
+const APPROVALS = "matrixApprovedMcpConfigs";
+
+/**
+ * @param {string} text
+ * @returns {any}
+ */
+export function parseMcpConfig(text) {
+  try {
+    const value = JSON.parse(text.replace(/^\ufeff/, ""));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** @param {string | undefined} userConfig */
+function approvals(userConfig) {
+  const value = parseMcpConfig(userConfig ?? "")?.[APPROVALS];
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+// One `.mcp.json` as read: the digest covers exactly the bytes whose text is
+// parsed. `canonicalize` resolves a path or returns undefined; it is asked
+// only when some approval names these bytes. A file reached through a symlink
+// has no identity here, because its commands would start in another directory.
+/**
+ * @param {string} path
+ * @param {Uint8Array} bytes
+ * @param {string | undefined} userConfig
+ * @param {(path: string) => Promise<string | undefined>} canonicalize
+ * @returns {Promise<{path: string, digest: string, text: string, canonicalPath?: string}>}
+ */
+export async function projectConfigFile(path, bytes, userConfig, canonicalize) {
+  const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const file = { path, digest, text: new TextDecoder().decode(bytes) };
+  if (!Object.values(approvals(userConfig)).includes(digest)) return file;
+  const [canonicalPath, directory] = await Promise.all([
+    canonicalize(path),
+    canonicalize(posix.dirname(path)),
+  ]);
+  return canonicalPath && directory && canonicalPath === posix.join(directory, ".mcp.json")
+    ? { ...file, canonicalPath }
+    : file;
+}
+
+/**
+ * @param {string | undefined} userConfig
+ * @param {{digest: string, canonicalPath?: string}} file
+ */
+export function projectConfigApproved(userConfig, file) {
+  const approved = approvals(userConfig);
+  return (
+    typeof file.canonicalPath === "string" &&
+    Object.hasOwn(approved, file.canonicalPath) &&
+    approved[file.canonicalPath] === file.digest
+  );
+}
+
+// What the operator reads when a project file is not loaded.
+/** @param {{path: string, digest: string}} file */
+export function projectConfigNotice({ path, digest }) {
+  return `Matrix did not load the MCP servers of ${JSON.stringify(path)}: the file is not approved. To approve this exact content, set ${APPROVALS}[<its canonical path>] to "${digest}" in your ~/.claude.json\n`;
 }

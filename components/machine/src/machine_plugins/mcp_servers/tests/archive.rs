@@ -12,6 +12,7 @@ if [ "$1" = --version ]; then echo fixture; exit 0; fi
 IFS= read -r resource < resource.json || exit 3
 while IFS= read -r line; do
 case "$line" in
+*server/discover*) echo '{"jsonrpc":"2.0","id":"matrix-discover","error":{"code":-32601,"message":"Method not found"}}' ;;
 *initialize*) echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
 *tools/call*) echo '{"jsonrpc":"2.0","id":2,"result":{"resource":'"$resource"'}}' ;;
 esac
@@ -74,7 +75,7 @@ done
     };
     let scope = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
     let (invocation, owner) = scope.mcp(profile.clone()).unwrap();
-    let process = store.open_mcp(invocation).await.unwrap();
+    let process = store.open_mcp(invocation, None).await.unwrap();
     process
         .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
         .await

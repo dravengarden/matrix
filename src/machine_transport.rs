@@ -34,6 +34,10 @@ pub const HIBERNATION_EPOCH_HEADER: &str = "x-cowboy-machine-hibernation-epoch";
 /// when resuming a managed child, enabling safe Antigravity continuation.
 pub const MANAGED_RESUME_HEADER: &str = "x-cowboy-machine-managed-resume";
 pub const MANAGED_RESUME_V1: &str = "v1";
+/// Host-layer upgrade header advertising that this Machine and its worker run
+/// MCP bindings for a session without an execution binding.
+pub const LOCAL_MCP_HEADER: &str = "x-matrix-machine-local-mcp";
+pub const LOCAL_MCP_V1: &str = "v1";
 pub const HIBERNATION_EPOCH_V1: &str = "epoch-v1";
 const CHUNK_BYTES: usize = 16 * 1024;
 // Chunk bytes sent beyond the receiver's credit: at the measured ~100 KiB/s

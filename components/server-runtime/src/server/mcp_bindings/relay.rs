@@ -261,6 +261,11 @@ async fn handle_inner(
                     flight.completed = true;
                     value
                 }
+                // The Machine ended an idle process before this message.
+                Ok(value) if value["error"] == "mcp_handle_unavailable" => {
+                    retire(state, handle, &session);
+                    failure("mcp_handle_unavailable")
+                }
                 _ => {
                     retire(state, handle, &session);
                     failure("mcp_unavailable")

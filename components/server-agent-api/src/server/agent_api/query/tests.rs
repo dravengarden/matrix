@@ -87,7 +87,7 @@ fn bounded_discovery_and_cards() {
         let h = crate::agent_api::help(topic, &crate::agent_api::HelpExposure::ALL).unwrap();
         assert!(h.to_string().len() <= cap)
     }
-    assert_eq!(cowboy::portolan::cards::sections("machine").count(), 44);
+    assert_eq!(cowboy::portolan::cards::sections("machine").count(), 45);
     assert_eq!(cowboy::portolan::cards::sections("service").count(), 76);
 }
 #[test]

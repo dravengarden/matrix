@@ -122,9 +122,11 @@ impl MachinePluginStore {
 }
 
 #[cfg(target_os = "linux")]
+mod era;
+#[cfg(target_os = "linux")]
 mod process;
 #[cfg(target_os = "linux")]
-pub use process::McpProcess;
+pub use process::{McpProcess, NeverSent};
 
 #[cfg(target_os = "linux")]
 mod descriptor_files;

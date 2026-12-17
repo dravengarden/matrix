@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{ComponentKind, ComponentStore};
-use crate::machine_broker::{ManagedResumeProbe, probe_worker_managed_resume};
+use crate::machine_broker::{ManagedResumeProbe, probe_worker_capability};
 use crate::machine_plugins::MachinePluginStore;
 
 async fn probe_once(
     components: &ComponentStore,
     providers: &MachinePluginStore,
+    capability: &'static str,
 ) -> ManagedResumeProbe {
     let worker = components
         .active()
@@ -22,23 +23,48 @@ async fn probe_once(
         })
         .or_else(|| providers.worker_command());
     match worker {
-        Some(worker) => probe_worker_managed_resume(&worker).await,
+        Some(worker) => probe_worker_capability(&worker, capability).await,
         None => ManagedResumeProbe::Unsupported,
     }
 }
 
-/// Probe the Machine's effective worker executable for `managed-resume-v1`,
-/// retrying once quickly if the first probe is inconclusive.
+const MANAGED_RESUME: &str = "managed-resume-v1";
+
+/// Probe the Machine's effective worker executable for `managed-resume-v1`.
 pub(super) async fn probe_effective_managed_resume(
     components: &ComponentStore,
     providers: &MachinePluginStore,
 ) -> ManagedResumeProbe {
-    let first = probe_once(components, providers).await;
+    probe_effective(components, providers, MANAGED_RESUME).await
+}
+
+/// Whether the effective worker runs MCP bindings in a local session. An
+/// inconclusive probe withholds the header until the next connection.
+pub(super) async fn probe_effective_local_mcp(
+    components: &ComponentStore,
+    providers: &MachinePluginStore,
+) -> bool {
+    probe_effective(
+        components,
+        providers,
+        crate::native_mcp_launch::WORKER_CAPABILITY,
+    )
+    .await
+        == ManagedResumeProbe::Supported
+}
+
+/// Probe one capability, retrying once quickly if the first is inconclusive.
+async fn probe_effective(
+    components: &ComponentStore,
+    providers: &MachinePluginStore,
+    capability: &'static str,
+) -> ManagedResumeProbe {
+    let first = probe_once(components, providers, capability).await;
     if first != ManagedResumeProbe::Inconclusive {
         return first;
     }
     tokio::time::sleep(Duration::from_millis(250)).await;
-    probe_once(components, providers).await
+    probe_once(components, providers, capability).await
 }
 
 /// Retry an inconclusive worker probe on a live connection and signal once
@@ -54,7 +80,7 @@ pub(super) fn spawn_inconclusive_resume_watcher(
                 () = tx.closed() => return,
                 () = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
-            match probe_once(&components, &providers).await {
+            match probe_once(&components, &providers, MANAGED_RESUME).await {
                 ManagedResumeProbe::Supported => {
                     let _ = tx.send(());
                     return;
@@ -82,6 +108,7 @@ pub(super) async fn wait_refresh(refresh: &mut Option<tokio::sync::oneshot::Rece
 pub(super) fn attach(
     request: &mut tokio_tungstenite::tungstenite::http::Request<()>,
     managed_resume: bool,
+    local_mcp: bool,
 ) -> anyhow::Result<()> {
     request.headers_mut().insert(
         crate::machine_transport::HEADER,
@@ -107,6 +134,12 @@ pub(super) fn attach(
         crate::machine_transport::HIBERNATION_EPOCH_HEADER,
         crate::machine_transport::HIBERNATION_EPOCH_V1.parse()?,
     );
+    if local_mcp {
+        request.headers_mut().insert(
+            crate::machine_transport::LOCAL_MCP_HEADER,
+            crate::machine_transport::LOCAL_MCP_V1.parse()?,
+        );
+    }
     if managed_resume {
         request.headers_mut().insert(
             crate::machine_transport::MANAGED_RESUME_HEADER,

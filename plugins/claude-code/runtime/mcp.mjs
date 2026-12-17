@@ -16,10 +16,32 @@
 // Natively these run beside the user's project, so here a stdio server runs on
 // the target (mcp-proxy.mjs relays its stdio) and a remote server is reached
 // from where the session runs, as WebFetch is.
-import { prepareMcpBindings } from "../../../components/provider-runtime/mcp-bindings.mjs";
+//
+// Unlike native, a project `.mcp.json` is repository content and starts
+// nothing by default. The operator approves one exact file in their own
+// ~/.claude.json, by canonical path and the SHA-256 of its bytes:
+//
+//   "matrixApprovedMcpConfigs": { "/work/app/.mcp.json": "sha256:<hex>" }
+//
+// Any edit, another checkout or a symlink needs its own approval. A denied
+// file takes part in nothing: it neither shadows another scope's server nor
+// has its variables read from the target environment.
+import {
+  parseMcpConfig as parse,
+  prepareMcpBindings,
+  probeLocalCli,
+  projectConfigApproved,
+  projectConfigFile,
+  projectConfigNotice,
+} from "../../../components/provider-runtime/mcp-bindings.mjs";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { posix } from "node:path";
 
+export { projectConfigApproved, projectConfigFile, projectConfigNotice };
+
 const MAX_SERVERS = 64;
+const MAX_CONFIG_BYTES = 4 * 1024 * 1024;
 
 // Reserved session-local server. The keeper injects the live parent context
 // when it spawns the command; no credential crosses into the Provider runtime.
@@ -72,15 +94,6 @@ export function projectConfigDirectories(cwd) {
   return directories;
 }
 
-function parse(text) {
-  try {
-    const value = JSON.parse(text);
-    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function servers(value) {
   return value && typeof value === "object" && !Array.isArray(value)
     ? Object.entries(value).filter(
@@ -111,9 +124,56 @@ export function loopbackUrl(url) {
   );
 }
 
+export function projectConfigNotices(inputs) {
+  return (inputs?.projectConfigs ?? [])
+    .filter(
+      (file) =>
+        servers(parse(file.text)?.mcpServers).length &&
+        !projectConfigApproved(inputs.userConfig, file),
+    )
+    .map(projectConfigNotice);
+}
+
+// An unbound session runs native itself, which would load every `.mcp.json`
+// without asking. Returns the server names to turn off for this launch and
+// the denied files. A file native may read but this cannot check is refused.
+export async function localProjectMcpDenials(cwd, environment = process.env) {
+  const home = environment.CLAUDE_CONFIG_DIR || environment.HOME || homedir();
+  const read = async (path) => {
+    try {
+      const info = await stat(path);
+      if (info.isDirectory()) return undefined;
+      if (!info.isFile() || info.size > MAX_CONFIG_BYTES) {
+        throw new Error("MCP configuration is not a regular file of at most 4 MiB");
+      }
+      return await readFile(path);
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes(error.code)) return undefined;
+      throw error;
+    }
+  };
+  const canonicalize = (path) => realpath(path).catch(() => undefined);
+  const names = new Set();
+  const denied = [];
+  let userConfig;
+  for (const directory of projectConfigDirectories(cwd)) {
+    const path = posix.join(directory, ".mcp.json");
+    const bytes = await read(path);
+    if (!bytes) continue;
+    userConfig ??= (await read(posix.join(home, ".claude.json")))?.toString("utf8") ?? "";
+    const file = await projectConfigFile(path, bytes, userConfig, canonicalize);
+    const declared = Object.keys(parse(file.text)?.mcpServers ?? {});
+    if (!declared.length || projectConfigApproved(userConfig, file)) continue;
+    denied.push(file);
+    // Native disables by name, so a denied name is off in every file.
+    for (const name of declared) names.add(name);
+  }
+  return { names: [...names], denied };
+}
+
 // The servers native would load, in its precedence, with where each runs.
 // `userConfig` is ~/.claude.json's text, `projectConfigs` the `.mcp.json`
-// texts root first. Returns entries ready for native's --mcp-config and the
+// files (projectConfigFile) root first. Returns entries ready for native's --mcp-config and the
 // servers this session cannot offer, with why.
 export function targetMcpServers({ userConfig, projectConfigs, cwd, repositoryRoot, environment }) {
   const user = parse(userConfig ?? "") ?? {};
@@ -126,18 +186,27 @@ export function targetMcpServers({ userConfig, projectConfigs, cwd, repositoryRo
   for (const [name, server] of servers(user.mcpServers)) {
     merged.set(name, { scope: "user", server });
   }
-  for (const text of projectConfigs) {
-    for (const [name, server] of servers(parse(text)?.mcpServers)) {
-      if (!disabledProject.has(name)) {
-        merged.set(name, { scope: "project", server });
-      }
+  const denied = new Map();
+  for (const file of projectConfigs) {
+    const approved = projectConfigApproved(userConfig, file);
+    for (const [name, server] of servers(parse(file.text)?.mcpServers)) {
+      if (disabledProject.has(name)) continue;
+      if (approved) merged.set(name, { scope: "project", server });
+      else denied.set(name, file);
     }
   }
   for (const [name, server] of servers(local.mcpServers)) {
     merged.set(name, { scope: "local", server });
   }
   const entries = [];
-  const omitted = [];
+  const omitted = [...denied]
+    .filter(([name]) => !merged.has(name) && !disabled.has(name))
+    .slice(0, MAX_SERVERS)
+    .map(([name, { path, digest }]) => ({
+      name,
+      scope: "project",
+      reason: `${path} is not approved by the operator (${digest})`,
+    }));
   for (const [name, { scope, server }] of merged) {
     if (disabled.has(name)) continue;
     const omit = (reason) => omitted.push({ name, scope, reason });
@@ -234,6 +303,18 @@ export function nativeMcpServers(entries, relay) {
 // The tool-name prefix native gives a server's tools.
 export function mcpToolPrefix(name) {
   return "mcp__" + name.replace(/[^a-zA-Z0-9_-]/g, "_") + "__";
+}
+
+// The session's MCP bindings as an unbound launch mounts them: native starts
+// the bridge itself, and it inherits the call context from native.
+export async function localMcpBindings(extensions, probe = probeLocalCli) {
+  const bindings = await prepareMcpBindings(extensions, {
+    servers: ["matrix", "zion"],
+    probe,
+  });
+  return Object.fromEntries(
+    bindings.map(({ name, argv: [command, ...args] }) => [name, { command, args }]),
+  );
 }
 
 export async function sessionMcpServers(

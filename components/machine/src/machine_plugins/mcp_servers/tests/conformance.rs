@@ -100,7 +100,7 @@ async fn external_signed_codeact_archive() {
     let tool = case["tool"].as_str().unwrap();
     let scope = PluginExecutionScope::new(Some(&profile.service_id), "execution");
     let (invocation, owner) = scope.mcp(profile).unwrap();
-    let process = store.open_mcp(invocation).await.unwrap();
+    let process = store.open_mcp(invocation, None).await.unwrap();
     process
         .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
         .await

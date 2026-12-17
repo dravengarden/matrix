@@ -88,7 +88,7 @@ fn launch_profile_from_descriptors() -> LaunchProfile {
     LaunchProfile::default()
 }
 
-const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SDK_URI: &str = "cowboy://sdk/v1";
 /// The original 4 KiB resident catalog plus its transition-compatible aliases.
 pub const RESIDENT_BUDGET: usize = 8192;

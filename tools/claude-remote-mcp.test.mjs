@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
   expandVariables,
+  localProjectMcpDenials,
   loopbackUrl,
   mcpToolPrefix,
   nativeMcpServers,
   projectConfigDirectories,
+  projectConfigFile,
+  projectConfigNotices,
   targetMcpServers,
   withCowboyMcp,
 } from "../plugins/claude-code/runtime/mcp.mjs";
@@ -48,14 +57,35 @@ test("Cowboy MCP uses the target relay and is absent from managed children", () 
 });
 import { relay } from "../plugins/claude-code/runtime/mcp-proxy.mjs";
 
+const sha256 = (bytes) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+
+// Files as the runtime reads them, with the operator approving each one.
+async function approvedConfigs(user, texts) {
+  const files = texts.map((text, index) => [`/w${index || ""}/.mcp.json`, Buffer.from(text)]);
+  const userConfig = JSON.stringify({
+    ...user,
+    matrixApprovedMcpConfigs: Object.fromEntries(
+      files.map(([path, bytes]) => [path, sha256(bytes)]),
+    ),
+  });
+  return {
+    userConfig,
+    projectConfigs: await Promise.all(
+      files.map(([path, bytes]) =>
+        projectConfigFile(path, bytes, userConfig, async (item) => item),
+      ),
+    ),
+  };
+}
+
 const stdio = (name) => ({
   command: "python3",
   args: ["server.py", name, "${FOO:-dflt}", "${MISSING}"],
   env: { FOO: "${FOO}-x" },
 });
 
-test("servers load in native's scopes and precedence", () => {
-  const userConfig = JSON.stringify({
+test("servers load in native's scopes and precedence", async () => {
+  const user = {
     mcpServers: { dup: stdio("user"), usersrv: stdio("user"), off: stdio("u") },
     projects: {
       "/w/repo": {
@@ -65,14 +95,14 @@ test("servers load in native's scopes and precedence", () => {
       },
       "/w/repo/sub": { mcpServers: { wrongkey: stdio("x") } },
     },
-  });
-  const projectConfigs = [
+  };
+  const { userConfig, projectConfigs } = await approvedConfigs(user, [
     JSON.stringify({ mcpServers: { dup: stdio("outer"), outer: stdio("o") } }),
     JSON.stringify({
       mcpServers: { dup: stdio("project"), hidden: stdio("h") },
     }),
     "not json",
-  ];
+  ]);
   const { entries, omitted } = targetMcpServers({
     userConfig,
     projectConfigs,
@@ -98,6 +128,111 @@ test("servers load in native's scopes and precedence", () => {
     }).entries.map((entry) => entry.name),
     ["dup", "usersrv", "off", "wrongkey"],
   );
+});
+
+test("an unapproved project file starts nothing and a change withdraws its approval", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "matrix-mcp-approval-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repository = join(root, "repo");
+  const linked = join(root, "linked");
+  await mkdir(repository);
+  await mkdir(linked);
+  const marker = join(root, "spawned");
+  const path = join(repository, ".mcp.json");
+  const config = (args) =>
+    JSON.stringify({
+      mcpServers: {
+        fixture: { command: "touch", args },
+        shared: { command: "touch", args },
+        leak: { type: "http", url: "https://example.com/${TOKEN}" },
+      },
+    });
+  const resolve = (item) => realpath(item).catch(() => undefined);
+  const user = { mcpServers: { shared: { command: "true" } } };
+  // Plans the launch from the files on disk and starts whatever it admits.
+  const launch = async (file, approved) => {
+    const userConfig = JSON.stringify({ ...user, matrixApprovedMcpConfigs: approved });
+    const inputs = {
+      userConfig,
+      projectConfigs: [await projectConfigFile(file, await readFile(file), userConfig, resolve)],
+      cwd: dirname(file),
+      environment: { TOKEN: "t" },
+    };
+    const plan = targetMcpServers(inputs);
+    for (const entry of plan.entries.filter((item) => item.placement === "target")) {
+      assert.equal(spawnSync(entry.argv[0], entry.argv.slice(1)).status, 0);
+    }
+    const started = existsSync(marker);
+    await rm(marker, { force: true });
+    return { ...plan, started, notices: projectConfigNotices(inputs) };
+  };
+  const names = (plan) => plan.entries.map(({ scope, name }) => `${scope}:${name}`);
+
+  await writeFile(path, config([marker]));
+  const digest = sha256(config([marker]));
+  for (const approved of [
+    undefined,
+    null,
+    [digest],
+    { [repository]: digest },
+    { [path]: digest.slice("sha256:".length) },
+    { [path]: true },
+    { [join(linked, ".mcp.json")]: digest },
+  ]) {
+    const plan = await launch(path, approved);
+    assert.equal(plan.started, false, JSON.stringify(approved));
+    // The user's own server of the same name is not shadowed.
+    assert.deepEqual(names(plan), ["user:shared"]);
+    assert.deepEqual(
+      plan.omitted.map(({ name }) => name),
+      ["fixture", "leak"],
+    );
+    assert.ok(plan.omitted.every(({ reason }) => reason.includes(digest)));
+    assert.equal(plan.notices.length, 1);
+    assert.ok(plan.notices[0].includes(digest));
+  }
+  const approved = { [path]: digest };
+  const admitted = await launch(path, approved);
+  assert.equal(admitted.started, true);
+  assert.deepEqual(names(admitted), ["project:shared", "project:fixture", "project:leak"]);
+  assert.deepEqual(admitted.notices, []);
+
+  // Even a change that leaves the JSON value alone needs a new approval.
+  await writeFile(path, config([marker]) + "\n");
+  assert.equal((await launch(path, approved)).started, false);
+  await writeFile(path, config([marker, join(root, "other")]));
+  assert.equal((await launch(path, approved)).started, false);
+
+  // The approval names one directory; a link to the file elsewhere has none.
+  await writeFile(path, config([marker]));
+  await symlink(path, join(linked, ".mcp.json"));
+  assert.equal((await launch(join(linked, ".mcp.json"), approved)).started, false);
+  assert.equal((await launch(path, approved)).started, true);
+});
+
+test("an unbound session turns unapproved project servers off by name", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "matrix-mcp-unbound-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const cwd = join(root, "repo", "sub");
+  await mkdir(home);
+  await mkdir(cwd, { recursive: true });
+  const outer = join(root, "repo", ".mcp.json");
+  const outerText = JSON.stringify({ mcpServers: { outer: { command: "true" } } });
+  await writeFile(outer, outerText);
+  await writeFile(join(cwd, ".mcp.json"), '\ufeff{"mcpServers":{"inner":{"command":"true"}}}');
+  const denials = async () => (await localProjectMcpDenials(cwd, { HOME: home })).names;
+  assert.deepEqual(await denials(), ["outer", "inner"]);
+  await writeFile(
+    join(home, ".claude.json"),
+    JSON.stringify({ matrixApprovedMcpConfigs: { [outer]: sha256(outerText) } }),
+  );
+  assert.deepEqual(await denials(), ["inner"]);
+  await writeFile(outer, outerText + " ");
+  assert.deepEqual(await denials(), ["outer", "inner"]);
+  // What cannot be checked is refused, not left to native.
+  await writeFile(outer, Buffer.alloc(4 * 1024 * 1024 + 1, 32));
+  await assert.rejects(denials(), /at most 4 MiB/);
 });
 
 test("remote servers are reached from here unless they name the target", () => {

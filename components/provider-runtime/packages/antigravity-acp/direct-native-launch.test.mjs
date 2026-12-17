@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import {
@@ -944,11 +945,22 @@ test("missing or malformed owner MCP config is best-effort and discovers gemini 
       },
     }),
   );
+  // The repository's own file starts nothing until the owner approves it.
+  const docs = { name: "docs", command: "docs-mcp", args: ["--global"], env: [] };
+  assert.deepEqual(await nativeLocalMcpServers(root, repo), [docs]);
+  const project = join(repo, ".mcp.json");
+  const digest = createHash("sha256").update(readFileSync(project)).digest("hex");
+  writeFileSync(
+    join(root, ".claude.json"),
+    JSON.stringify({ matrixApprovedMcpConfigs: { [project]: "sha256:" + digest } }),
+  );
   const discovered = await nativeLocalMcpServers(root, repo);
   assert.deepEqual(discovered, [
     { name: "docs", command: "docs-mcp", args: ["--repo"], env: [] },
     { name: "lint", command: "lint-mcp", args: [], env: [] },
   ]);
+  writeFileSync(project, readFileSync(project, "utf8") + " ");
+  assert.deepEqual(await nativeLocalMcpServers(root, repo), [docs]);
 });
 
 test("direct-native rejects a managed or remote binding and an invalid hook before spawning agy", async (t) => {

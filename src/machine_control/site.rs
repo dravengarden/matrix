@@ -192,6 +192,7 @@ impl MachineControl {
                 account_admission,
                 hibernation_epoch,
                 managed_resume,
+                local_mcp: false,
                 background_commands: None,
                 gateway_installs: std::sync::Arc::default(),
                 bg_control_lane: std::sync::Arc::new(tokio::sync::Semaphore::new(

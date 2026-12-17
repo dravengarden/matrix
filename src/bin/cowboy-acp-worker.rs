@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use clap::Parser;
-use cowboy::worker::WorkerArgs;
+use cowboy::{native_mcp_launch, worker::WorkerArgs};
 
 #[derive(Debug, Parser)]
 #[command(name = "cowboy-acp-worker", version)]
@@ -85,7 +85,8 @@ fn check_provider_package(path: &Path) -> anyhow::Result<()> {
 fn check_capability(name: &std::ffi::OsStr) -> anyhow::Result<()> {
     anyhow::ensure!(
         name == std::ffi::OsStr::new(MANAGED_RESUME_CAPABILITY)
-            || name == std::ffi::OsStr::new("backend-launch-v1"),
+            || name == std::ffi::OsStr::new("backend-launch-v1")
+            || name == std::ffi::OsStr::new(native_mcp_launch::WORKER_CAPABILITY),
         "unsupported worker capability"
     );
     Ok(())

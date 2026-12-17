@@ -280,6 +280,7 @@
     },
     "environment": {
       "COWBOY_CODEX_PROMPT_SUGGESTIONS": "1",
+      "MATRIX_LOCAL_MCP_BINDINGS": "v1",
       "COWBOY_PRIVATE_CODEX_REQUEST_OBSERVATION": "codex-otlp-http-v1",
       "CODEX_PATH": {
         "source": "component_command",

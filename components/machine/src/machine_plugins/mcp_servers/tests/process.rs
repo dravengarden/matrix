@@ -3,14 +3,17 @@ use crate::machine_plugins::PluginExecutionScope;
 use crate::mcp_binding::{Binding, ProcessProfile};
 use tokio::time::{Duration, timeout};
 
+#[path = "stateless.rs"]
+mod stateless;
+
 async fn installed() -> (MachinePluginStore, ProcessProfile, tempfile::TempDir) {
-    let root = tempfile::tempdir().unwrap();
-    let script = format!(r#"#!/bin/sh
+    installed_server(|root| format!(r#"#!/bin/sh
 if [ "$1" = --version ]; then echo fixture; exit 0; fi
 echo "$$" > '{}/started'
 IFS= read -r profile < "$COWBOY_MCP_PROFILE" || true
 while IFS= read -r line; do
 case "$line" in
+*server/discover*) echo '{{"jsonrpc":"2.0","id":"matrix-discover","error":{{"code":-32601,"message":"Method not found"}}}}' ;;
 *notifications/initialized*) : ;;
 *initialize*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"pid":'"$$"',"profile":'"$profile"',"capabilities":{{"roots":{{}}}}}}}}' ;;
 *tools/list*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[{{"name":"fixture_read","description":"Read fixture","inputSchema":{{"type":"object","properties":{{}}}}}},{{"name":"unsigned_execute"}}]}}}}' ;;
@@ -20,7 +23,14 @@ case "$line" in
 *tools/call*) echo '{{"jsonrpc":"2.0","id":3,"result":{{"ok":true}}}}' ;;
 esac
 done
-"#, root.path().display(), root.path().display()).into_bytes();
+"#, root.display(), root.display())).await
+}
+
+async fn installed_server(
+    script: impl FnOnce(&std::path::Path) -> String,
+) -> (MachinePluginStore, ProcessProfile, tempfile::TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let script = script(root.path()).into_bytes();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/server", listener.local_addr().unwrap());
     let bytes = script.clone();
@@ -99,7 +109,7 @@ async fn signed_stdio_process_projects_tools_and_holds_immutable_profile() {
     let (store, profile, _root) = installed().await;
     let connection = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
     let (invocation, _owner) = connection.mcp(profile.clone()).unwrap();
-    let process = store.open_mcp(invocation).await.unwrap();
+    let process = store.open_mcp(invocation, None).await.unwrap();
     let init = process
         .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
         .await
@@ -129,7 +139,7 @@ async fn revoke_disconnect_and_cancel_reap_process_group_without_late_results() 
         let (store, profile, root) = installed().await;
         let connection = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
         let (invocation, owner) = connection.mcp(profile).unwrap();
-        let process = store.open_mcp(invocation).await.unwrap();
+        let process = store.open_mcp(invocation, None).await.unwrap();
         let pid = process
             .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
             .await
@@ -182,7 +192,7 @@ async fn a_foreign_or_expired_connection_cannot_start_a_process() {
     let scope = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
     let (invocation, owner) = scope.mcp(profile).unwrap();
     owner.revoke();
-    assert!(store.open_mcp(invocation).await.is_err());
+    assert!(store.open_mcp(invocation, None).await.is_err());
 }
 
 #[tokio::test]
@@ -191,7 +201,7 @@ async fn idle_owner_loss_client_drop_and_expiry_stop_the_process() {
         let (store, profile, _root) = installed().await;
         let scope = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
         let (invocation, owner) = scope.mcp(profile).unwrap();
-        let process = store.open_mcp(invocation).await.unwrap();
+        let process = store.open_mcp(invocation, None).await.unwrap();
         let pid = process
             .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
             .await
@@ -217,7 +227,7 @@ async fn malformed_and_oversized_output_end_the_process_without_panicking() {
         let (store, profile, _root) = installed().await;
         let scope = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
         let (invocation, _owner) = scope.mcp(profile).unwrap();
-        let process = store.open_mcp(invocation).await.unwrap();
+        let process = store.open_mcp(invocation, None).await.unwrap();
         let pid = process
             .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
             .await
@@ -241,7 +251,7 @@ async fn connection_session_handles_do_not_cross_owners_and_close_cancels_reads(
     let foreign = McpSessions::new(&replacement);
     let fence = store.lifecycle.lock().await;
     for _ in 0..12 {
-        let mut opening = Box::pin(sessions.open(&store, profile.clone()));
+        let mut opening = Box::pin(sessions.open(&store, profile.clone(), None));
         tokio::select! {
             biased;
             result = &mut opening => panic!("launch bypassed fence or leaked capacity: {result:?}"),
@@ -250,7 +260,7 @@ async fn connection_session_handles_do_not_cross_owners_and_close_cancels_reads(
         drop(opening);
     }
     drop(fence);
-    let handle = sessions.open(&store, profile.clone()).await.unwrap();
+    let handle = sessions.open(&store, profile.clone(), None).await.unwrap();
     let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
     assert!(foreign.request(&handle, initialize.clone()).await.is_err());
     assert!(foreign.renew(&handle, &profile).is_err());
@@ -292,14 +302,14 @@ async fn connection_session_handles_do_not_cross_owners_and_close_cancels_reads(
     }
     assert!(sessions.request(&handle, initialize.clone()).await.is_err());
     assert!(sessions.renew(&handle, &profile).is_err());
-    let new_handle = sessions.open(&store, profile.clone()).await.unwrap();
+    let new_handle = sessions.open(&store, profile.clone(), None).await.unwrap();
     assert_ne!(new_handle, handle);
     let pid = sessions.request(&new_handle, initialize).await.unwrap()["result"]["pid"]
         .as_u64()
         .unwrap();
     drop(scope);
     gone(pid).await;
-    assert!(sessions.open(&store, profile).await.is_err());
+    assert!(sessions.open(&store, profile, None).await.is_err());
     assert!(
         sessions
             .request(
@@ -352,7 +362,7 @@ async fn mcp_process_renewal_keeps_idle_io_but_does_not_extend_a_read() {
     let (store, profile, root) = installed().await;
     let scope = PluginExecutionScope::new(Some(&profile.service_id), "hawk");
     let (invocation, owner) = scope.mcp(profile.clone()).unwrap();
-    let process = std::sync::Arc::new(store.open_mcp(invocation).await.unwrap());
+    let process = std::sync::Arc::new(store.open_mcp(invocation, None).await.unwrap());
     let init = process
         .request(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
         .await

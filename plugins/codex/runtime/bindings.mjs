@@ -1,4 +1,7 @@
-import { prepareMcpBindings } from "../../../components/provider-runtime/mcp-bindings.mjs";
+import {
+  prepareMcpBindings,
+  probeLocalCli,
+} from "../../../components/provider-runtime/mcp-bindings.mjs";
 import {
   probeExecutionCli,
   verifyExecutionCli,
@@ -6,10 +9,17 @@ import {
 
 export { verifyExecutionCli };
 
-export async function codexMcpBindings(extensions, descriptor, servers, probe = probeExecutionCli) {
+const LEGACY_CONTEXT = "COWBOY_CALL_CONTEXT";
+
+export async function codexMcpBindings(
+  extensions,
+  descriptor,
+  servers,
+  probe = descriptor ? probeExecutionCli : (_descriptor, argv) => probeLocalCli(argv),
+) {
   if (extensions?.mcp == null) return [];
-  if (!descriptor || descriptor.binding.managed) {
-    throw new Error("Native MCP bindings require an ordinary bound execution");
+  if (descriptor?.binding.managed) {
+    throw new Error("Native MCP bindings require an ordinary execution");
   }
   return prepareMcpBindings(extensions, {
     servers,
@@ -19,6 +29,14 @@ export async function codexMcpBindings(extensions, descriptor, servers, probe = 
 
 export function bindingConfiguration(entries, descriptor) {
   if (!entries.length) return [];
+  // A local session has no keeper to inject the call context, so the bridge
+  // reads it from Codex's environment as the Matrix server does (memory.mjs).
+  if (!descriptor) {
+    return entries.flatMap(({ name, argv }) => [
+      "-c",
+      `mcp_servers.${name}={command=${JSON.stringify(argv[0])},args=${JSON.stringify(argv.slice(1))},env_vars=["MATRIX_CALL_CONTEXT","${LEGACY_CONTEXT}"],enabled=true,tool_timeout_sec=75}`,
+    ]);
+  }
   const environment = descriptor?.binding?.environment?.id;
   const cwd = descriptor?.binding?.workspace?.cwd;
   if (!environment || typeof cwd !== "string" || !cwd.startsWith("/")) {
@@ -26,6 +44,6 @@ export function bindingConfiguration(entries, descriptor) {
   }
   return entries.flatMap(({ name, argv }) => [
     "-c",
-    `mcp_servers.${name}={command=${JSON.stringify(argv[0])},args=${JSON.stringify(argv.slice(1))},environment_id=${JSON.stringify(environment)},cwd=${JSON.stringify(cwd)},env={COWBOY_CALL_CONTEXT=""},enabled=true,tool_timeout_sec=75}`,
+    `mcp_servers.${name}={command=${JSON.stringify(argv[0])},args=${JSON.stringify(argv.slice(1))},environment_id=${JSON.stringify(environment)},cwd=${JSON.stringify(cwd)},env={${LEGACY_CONTEXT}=""},enabled=true,tool_timeout_sec=75}`,
   ]);
 }

@@ -1200,7 +1200,8 @@ fn quoted_list(options: &[&str]) -> String {
 /// The closest declared key within a small edit distance, compared both as a
 /// full path and by its last segment so `capacity.max_sesions` and
 /// `max_sessions` both find `capacity.max_sessions`.
-fn closest<'a>(input: &str, known: &[&'a str]) -> Option<&'a str> {
+#[must_use]
+pub fn closest<'a>(input: &str, known: &[&'a str]) -> Option<&'a str> {
     let leaf = input.rsplit('.').next().unwrap_or(input);
     known
         .iter()

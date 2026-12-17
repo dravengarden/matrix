@@ -855,6 +855,8 @@ pub const DEVICE_FILE_BUFFERS_TARGET_TEMP_MAX_AGE: Key<Duration> =
 pub const DEVICE_EXECUTION_USER_MCP: Key<bool> = Key::new(Scope::Device, "execution.user_mcp");
 pub const DEVICE_EXECUTION_USER_MCP_ALLOWLIST: Key<Vec<String>> =
     Key::new(Scope::Device, "execution.user_mcp_allowlist");
+pub const DEVICE_EXECUTION_MCP_IDLE_STOP: Key<i64> =
+    Key::new(Scope::Device, "execution.mcp_idle_stop_sec");
 pub const DEVICE_AUTOMATIONS_ENABLED: Key<bool> = Key::new(Scope::Device, "automations.enabled");
 pub const DEVICE_AUTOMATIONS_MAX_CONCURRENT_RUNS: Key<i64> =
     Key::new(Scope::Device, "automations.max_concurrent_runs");
@@ -1234,6 +1236,16 @@ pub static DEVICE_FIELDS: &[Field] = &[
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Optional allowlist of ~/.claude.json MCP server names permitted on this\nDevice. Empty allows all valid stdio servers; non-empty restricts discovery,\nstart, and running user MCP servers to the listed names. Host-owner\ndevice.toml only (no AI Matrix MCP write action).",
+    },
+    Field {
+        key: "execution.mcp_idle_stop_sec",
+        kind: Kind::Integer {
+            min: 0,
+            max: 86_400,
+        },
+        default: Value::Integer(900),
+        reload: Reload::Live,
+        doc: "Stop an opened MCP binding server after this many seconds without a\nrequest. The session's next tool call starts it again. Zero keeps it until\nthe session closes it. Applies to servers opened after the change.",
     },
     Field {
         key: "automations.enabled",

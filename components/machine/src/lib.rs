@@ -23,12 +23,12 @@ pub use cowboy::{
 };
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy::{
-    automations, cgroup, claude_shell, code_buffer_read, config, deepseek_cache, deepseek_context,
-    durable_state, execution_environment, execution_protocol, execution_relay,
+    agent_mcp, automations, cgroup, claude_shell, code_buffer_read, config, deepseek_cache,
+    deepseek_context, durable_state, execution_environment, execution_protocol, execution_relay,
     execution_target_environment, generation_retention, legacy_provider_release, machine_auth,
     machine_lanes, machine_protocol, machine_transport, managed_calls, matrix_policy_floor,
-    mcp_binding, operation_budget, otlp, owned_json, plugin_auth_probe, plugin_host,
-    plugin_host_bundle, plugin_process, plugin_runtime_args, post_edit_inspect,
+    mcp_binding, native_mcp_launch, operation_budget, otlp, owned_json, plugin_auth_probe,
+    plugin_host, plugin_host_bundle, plugin_process, plugin_runtime_args, post_edit_inspect,
     project_environment, provider_account, provider_behavior, runtime_trace, runtime_wire,
     service_identity, session_deletion_admission, supply, telemetry_plugin, workspace_extensions,
     workspace_roots, wrap_up,

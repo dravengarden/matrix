@@ -358,6 +358,7 @@
           ./src/supply
           ./src/machine_lanes.rs
           ./src/machine_transport.rs
+          ./src/native_mcp_launch.rs
           ./src/machine_transport
           ./src/mcp_source_policy.rs
           ./src/generation_retention.rs

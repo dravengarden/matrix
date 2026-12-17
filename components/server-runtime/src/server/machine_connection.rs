@@ -672,6 +672,7 @@ pub struct MachineUpgradeCaps {
     pub(super) post_edit_workspace: bool,
     pub(super) hibernation_epoch: bool,
     pub(super) managed_resume: bool,
+    pub(super) local_mcp: bool,
 }
 
 pub async fn handle_machine_ws(
@@ -727,6 +728,9 @@ pub async fn handle_machine_ws(
         runtime_forwarder.abort();
         return;
     };
+    if caps.local_mcp {
+        state.machine_control.mark_local_mcp_supported(&connection);
+    }
     let mut egress = frames::new_egress_bridge(&state, &connection, &handshake);
     let (runtime_write_tx, runtime_write_rx) = delivery_queue();
     let mut runtime_writer = tokio::spawn(runtime_writer_loop(

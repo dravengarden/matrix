@@ -111,6 +111,8 @@ pub(super) struct McpLink {
     scope: std::sync::Weak<PluginExecutionScope>,
     #[cfg(target_os = "linux")]
     capacity: Arc<tokio::sync::Semaphore>,
+    #[cfg(target_os = "linux")]
+    config: Option<crate::config::Handle>,
 }
 
 impl McpLink {
@@ -125,6 +127,8 @@ impl McpLink {
             scope: Arc::downgrade(scope),
             #[cfg(target_os = "linux")]
             capacity: Arc::new(tokio::sync::Semaphore::new(8)),
+            #[cfg(target_os = "linux")]
+            config: None,
         }
     }
 
@@ -137,11 +141,24 @@ impl McpLink {
         #[cfg(target_os = "linux")]
         let link = Self {
             local_cli: config.mcp_cli.clone(),
+            config: Some(config.device_config.clone()),
             ..link
         };
         #[cfg(not(target_os = "linux"))]
         let _ = &config.mcp_cli;
         (scope, link)
+    }
+
+    /// Read at each open, so an edit applies to the next process.
+    #[cfg(target_os = "linux")]
+    fn idle_stop(&self) -> Option<std::time::Duration> {
+        let seconds = self.config.as_ref().map_or(0, |config| {
+            config.get(&crate::config::schema::DEVICE_EXECUTION_MCP_IDLE_STOP)
+        });
+        u64::try_from(seconds)
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .map(std::time::Duration::from_secs)
     }
 
     #[cfg(target_os = "linux")]
@@ -203,6 +220,7 @@ impl McpLink {
         let sessions = Arc::clone(&self.sessions);
         let scope = self.scope.clone();
         let local_cli = self.local_cli.clone();
+        let idle = self.idle_stop();
         tokio::spawn(async move {
             let _permit = permit;
             let result = match request {
@@ -215,7 +233,7 @@ impl McpLink {
                     .await
                 }
                 TransportRequest::Open { profile } => sessions
-                    .open(&store, *profile)
+                    .open(&store, *profile, idle)
                     .await
                     .map(|handle| serde_json::json!({"handle":handle})),
                 TransportRequest::Request { handle, message } => sessions
@@ -231,7 +249,13 @@ impl McpLink {
                 reply(result.unwrap_or_else(|error| {
                     // The wire code stays closed; the reason belongs in this log.
                     tracing::warn!(error = %format!("{error:#}"), "MCP transport request failed");
-                    serde_json::json!({"error":"mcp_unavailable"})
+                    // Only a request that reached no server may be sent again.
+                    let code = if error.is::<crate::machine_plugins::NeverSent>() {
+                        "mcp_handle_unavailable"
+                    } else {
+                        "mcp_unavailable"
+                    };
+                    serde_json::json!({"error": code})
                 }));
             }
         });

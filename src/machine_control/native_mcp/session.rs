@@ -21,8 +21,13 @@ pub struct NativeMcpSessionPreparation {
 }
 
 enum ExecutionIdentity {
-    Split { binding: BindingV1, cli: Executor },
+    Split {
+        binding: BindingV1,
+        cli: Executor,
+    },
     Colocated(ColocatedBindingV1),
+    /// No execution binding: the session runs in its Machine's own workspace.
+    Local,
 }
 
 impl NativeMcpSessionPreparation {
@@ -32,13 +37,13 @@ impl NativeMcpSessionPreparation {
     pub fn binding(&self) -> Option<&BindingV1> {
         match &self.identity {
             ExecutionIdentity::Split { binding, .. } => Some(binding),
-            ExecutionIdentity::Colocated(_) => None,
+            ExecutionIdentity::Colocated(_) | ExecutionIdentity::Local => None,
         }
     }
     pub fn cli(&self) -> Option<&Executor> {
         match &self.identity {
             ExecutionIdentity::Split { cli, .. } => Some(cli),
-            ExecutionIdentity::Colocated(_) => None,
+            ExecutionIdentity::Colocated(_) | ExecutionIdentity::Local => None,
         }
     }
     /// This checks execution identity only; it never substitutes for live policy.
@@ -53,6 +58,11 @@ impl NativeMcpSessionPreparation {
     ) -> bool {
         matches!(&self.identity, ExecutionIdentity::Colocated(current) if current == binding)
             && control.is_current(&self.connection)
+    }
+
+    /// The caller's placement check covers the session, workspace and cwd.
+    pub fn is_current_local(&self, control: &MachineControl) -> bool {
+        matches!(self.identity, ExecutionIdentity::Local) && control.is_current(&self.connection)
     }
 }
 
@@ -135,6 +145,37 @@ impl MachineControl {
         Ok(NativeMcpSessionPreparation {
             launch,
             identity: ExecutionIdentity::Colocated(binding),
+            connection: connection.clone(),
+        })
+    }
+}
+
+impl MachineControl {
+    /// A session without an execution binding: one Machine is both its runtime
+    /// and its execution target, and reports its own CLI like a colocated one.
+    pub async fn prepare_local_session_native_mcp(
+        self: &Arc<Self>,
+        connection: &ConnectionToken,
+        profiles: Vec<ProcessProfile>,
+    ) -> Result<NativeMcpSessionPreparation> {
+        super::plan::validate_profiles(connection, &profiles)?;
+        for profile in &profiles {
+            ensure!(
+                profile.service_id == self.service.as_str()
+                    && profile.runtime_machine == profile.execution_machine,
+                "MCP policy and local execution identity differ"
+            );
+        }
+        let launch = self
+            .prepare_colocated_native_mcp_plan(connection, profiles)
+            .await?;
+        ensure!(
+            self.is_current(connection),
+            "MCP execution connection changed"
+        );
+        Ok(NativeMcpSessionPreparation {
+            launch,
+            identity: ExecutionIdentity::Local,
             connection: connection.clone(),
         })
     }

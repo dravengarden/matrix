@@ -467,3 +467,77 @@ async fn ordinary_tool_error_keeps_remote_handle_open_for_subsequent_calls() {
         .unwrap()
         .unwrap();
 }
+
+/// Runs one call after the first handle's server stopped while idle, with
+/// `refusals` further unsent replies, and returns the reply and the actions.
+async fn call_after_idle_stop(refusals: usize) -> (Value, Vec<RelayAction>) {
+    let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&calls);
+    let gateway: Gateway = Arc::new(move |action| {
+        let mut calls = observed.lock();
+        calls.push(action.clone());
+        let opens = calls
+            .iter()
+            .filter(|action| matches!(action, RelayAction::Open))
+            .count();
+        let sent = calls
+            .iter()
+            .filter(|action| matches!(action, RelayAction::Request { message, .. } if message["method"] == "tools/call"))
+            .count();
+        drop(calls);
+        Box::pin(async move {
+            match action {
+                RelayAction::Open => Ok(json!({"handle":format!("relay-{opens:032x}")})),
+                RelayAction::Close { .. } => Ok(json!({"closed":true})),
+                RelayAction::Request { message, .. } => match message["method"].as_str() {
+                    Some("initialize") => Ok(
+                        json!({"response":{"jsonrpc":"2.0","id":message["id"],"result":{"protocolVersion":"2025-06-18"}}}),
+                    ),
+                    Some("tools/call") if (2..2 + refusals).contains(&sent) => {
+                        Err(GatewayError::rejected(
+                            Some("mcp_handle_unavailable".into()),
+                            "MCP binding unavailable",
+                        ))
+                    }
+                    Some("tools/call") => Ok(
+                        json!({"response":{"jsonrpc":"2.0","id":message["id"],"result":{"content":[]}}}),
+                    ),
+                    _ => Ok(json!({"response":null})),
+                },
+            }
+        })
+    });
+    let mut session = Session {
+        descriptor: fixture(),
+        gateway,
+        remote: None,
+        protocol: Some("2025-06-18".into()),
+        authority_ended: false,
+    };
+    let message = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"suger_read","arguments":{}}});
+    assert!(session.call(message(1)).await.is_ok());
+    let reply = match session.call(message(2)).await {
+        Ok(reply) => reply,
+        Err(CallFailure::PostDispatchUncertain) => json!("uncertain"),
+        Err(_) => json!("other"),
+    };
+    let actions = calls.lock().clone();
+    (reply, actions)
+}
+
+#[tokio::test]
+async fn an_idle_stopped_server_is_reopened_once_for_an_unsent_call() {
+    let (reply, actions) = call_after_idle_stop(1).await;
+    assert_eq!(reply["id"], 2);
+    let opens = |actions: &[RelayAction]| {
+        actions
+            .iter()
+            .filter(|action| matches!(action, RelayAction::Open))
+            .count()
+    };
+    assert_eq!(opens(&actions), 2);
+    // A second refusal is reported instead of looping.
+    let (reply, actions) = call_after_idle_stop(2).await;
+    assert_eq!(reply, "uncertain");
+    assert_eq!(opens(&actions), 2);
+}

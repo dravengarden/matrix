@@ -183,6 +183,11 @@ schema = 1
 # device.toml only (no AI Matrix MCP write action).
 # array of at most 32 distinct MCP server names (A-Z, a-z, 0-9, ., _, -, 1-64 characters); applies live.
 # user_mcp_allowlist = []
+# Stop an opened MCP binding server after this many seconds without a
+# request. The session's next tool call starts it again. Zero keeps it until
+# the session closes it. Applies to servers opened after the change.
+# integer from 0 to 86400; applies live.
+# mcp_idle_stop_sec = 900
 
 [automations]
 # Allow Matrix Automations to run on this Device (docs/automations.md).

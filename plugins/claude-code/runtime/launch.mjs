@@ -40,7 +40,13 @@ import {
   parseRound,
   structuredMessage,
 } from "./managed.mjs";
-import { mcpToolPrefix, nativeMcpServers, targetMcpServers, sessionMcpServers } from "./mcp.mjs";
+import {
+  mcpToolPrefix,
+  nativeMcpServers,
+  projectConfigNotices,
+  sessionMcpServers,
+  targetMcpServers,
+} from "./mcp.mjs";
 import {
   BUNDLED_SKILLS,
   SKILL_PLUGIN,
@@ -1777,7 +1783,9 @@ async function native(args) {
     // The target's MCP servers (mcp.mjs): stdio ones run on the target
     // through mcp-proxy.mjs, remote ones are reached from here.
     await tools.stopMcpServers();
-    const mcp = managed ? { entries: [], omitted: [] } : targetMcpServers(await mcpInputsStarted);
+    const mcpInputs = managed ? undefined : await mcpInputsStarted;
+    const mcp = mcpInputs ? targetMcpServers(mcpInputs) : { entries: [], omitted: [] };
+    for (const notice of projectConfigNotices(mcpInputs)) process.stderr.write(notice);
     tools.endStartup();
     startupPhase("target-discovery");
     const mcpEntries = await sessionMcpServers(mcp.entries, {

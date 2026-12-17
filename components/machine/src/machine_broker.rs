@@ -32,7 +32,7 @@ mod account_unit;
 mod account_worker;
 mod admission;
 mod automation_worker;
-pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
+pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_capability};
 mod cleanups;
 mod core_overflow;
 mod deleted_session_cleanup;

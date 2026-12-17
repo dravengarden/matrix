@@ -38,7 +38,7 @@ pub(super) fn freeze(
     };
     ensure!(
         accepts_mcp(args, capable),
-        "MCP requires a capable bound ordinary worker"
+        "MCP requires a capable ordinary worker"
     );
     let path =
         std::env::var_os("COWBOY_SESSION_EXTENSIONS").context("required MCP descriptor missing")?;
@@ -48,7 +48,9 @@ pub(super) fn freeze(
 fn accepts_mcp(args: &super::WorkerArgs, capable: bool) -> bool {
     capable
         && !args.system
-        && args.execution_binding.as_ref().is_some_and(|binding| {
+        // No execution binding is an ordinary local session: the Machine has
+        // already checked that this Provider generation mounts the plan there.
+        && args.execution_binding.as_ref().is_none_or(|binding| {
             if binding.is_colocated() {
                 binding.colocated().is_some_and(|colocated| {
                     colocated.accepts_launch(
@@ -118,7 +120,6 @@ mod tests {
             "session",
             "provider",
             "system",
-            "missing",
             "mode",
             "workspace",
         ] {
@@ -147,7 +148,6 @@ mod tests {
                 "session" => changed.session_id = "other".into(),
                 "provider" => changed.provider = "codex".into(),
                 "system" => changed.system = true,
-                "missing" => changed.execution_binding = None,
                 "mode" | "workspace" => {
                     let mut record = changed.execution_binding.as_ref().unwrap().record().clone();
                     if fault == "mode" {
@@ -166,6 +166,14 @@ mod tests {
             assert!(!accepts_mcp(&changed, true), "{fault}");
             assert!(freeze(&changed, true).is_err(), "{fault}");
         }
+        // A local session has no execution binding to match.
+        let mut local = super::super::execution_launch::colocated_worker_args(mode);
+        local.mcp_plan = args.mcp_plan.clone();
+        local.execution_binding = None;
+        assert!(accepts_mcp(&local, true));
+        assert!(!accepts_mcp(&local, false));
+        local.system = true;
+        assert!(!accepts_mcp(&local, true));
         // The existing split ordinary worker path is still admitted, but
         // a managed split worker cannot receive the plan.
         let mut split = crate::execution_environment::fixture().decode().unwrap();

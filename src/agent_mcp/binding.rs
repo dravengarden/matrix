@@ -65,6 +65,14 @@ fn is_definitive_authority_end(err: &anyhow::Error) -> bool {
     )
 }
 
+/// The gateway and the Machine use this code only for a message that reached no
+/// server process.
+fn is_handle_unavailable(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<GatewayError>()
+        .and_then(|err| err.code.as_deref())
+        == Some("mcp_handle_unavailable")
+}
+
 enum CallFailure {
     AuthorityEnded,
     PreDispatch,
@@ -222,76 +230,92 @@ impl Session {
         }
     }
 
+    /// Open and initialize a server process for the next call.
+    async fn open(&mut self) -> std::result::Result<(), CallFailure> {
+        let opened = match (self.gateway)(RelayAction::Open).await {
+            Ok(opened) => opened,
+            Err(err) => return Err(self.record_failure(&err, false)),
+        };
+        let Some(handle) = opened["handle"].as_str().map(str::to_owned) else {
+            return Err(CallFailure::PreDispatch);
+        };
+        if (RelayRequest {
+            binding: self.descriptor.binding.name.clone(),
+            epoch: self.descriptor.epoch.clone(),
+            action: RelayAction::Close {
+                handle: handle.clone(),
+            },
+        })
+        .validate()
+        .is_err()
+        {
+            return Err(CallFailure::PreDispatch);
+        }
+        self.remote = Some(handle.clone());
+        let initialized = match self
+            .request(
+                &handle,
+                json!({"jsonrpc":"2.0","id":"binding-initialize","method":"initialize","params":{"protocolVersion":self.protocol,"capabilities":{},"clientInfo":{"name":"cowboy-binding","version":"1"}}}),
+            )
+            .await
+        {
+            Ok(initialized) => initialized,
+            Err(err) => {
+                self.close().await;
+                return Err(self.record_failure(&err, false));
+            }
+        };
+        if initialized.get("error").is_some()
+            || !initialized["result"]["protocolVersion"]
+                .as_str()
+                .is_some_and(|version| super::PROTOCOL_VERSIONS.contains(&version))
+        {
+            self.close().await;
+            return Err(CallFailure::PreDispatch);
+        }
+        if let Err(err) = self
+            .request(
+                &handle,
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            )
+            .await
+        {
+            self.close().await;
+            return Err(self.record_failure(&err, false));
+        }
+        Ok(())
+    }
+
     async fn call(&mut self, message: Value) -> std::result::Result<Value, CallFailure> {
         if self.authority_ended {
             return Err(CallFailure::AuthorityEnded);
         }
-        if self.remote.is_none() {
-            let opened = match (self.gateway)(RelayAction::Open).await {
-                Ok(opened) => opened,
-                Err(err) => return Err(self.record_failure(&err, false)),
-            };
-            let Some(handle) = opened["handle"].as_str().map(str::to_owned) else {
-                return Err(CallFailure::PreDispatch);
-            };
-            if (RelayRequest {
-                binding: self.descriptor.binding.name.clone(),
-                epoch: self.descriptor.epoch.clone(),
-                action: RelayAction::Close {
-                    handle: handle.clone(),
-                },
-            })
-            .validate()
-            .is_err()
-            {
-                return Err(CallFailure::PreDispatch);
+        let mut reused = self.remote.is_some();
+        loop {
+            if self.remote.is_none() {
+                self.open().await?;
             }
-            self.remote = Some(handle.clone());
-            let initialized = match self
-                .request(
-                    &handle,
-                    json!({"jsonrpc":"2.0","id":"binding-initialize","method":"initialize","params":{"protocolVersion":self.protocol,"capabilities":{},"clientInfo":{"name":"cowboy-binding","version":"1"}}}),
-                )
-                .await
-            {
-                Ok(initialized) => initialized,
+            let handle = self.remote.clone().expect("remote handle opened");
+            let reply = match self.request(&handle, message.clone()).await {
+                Ok(reply) => reply,
+                // The server stopped while idle, before this message: one new
+                // process may receive it.
+                Err(err) if reused && is_handle_unavailable(&err) => {
+                    reused = false;
+                    self.remote = None;
+                    continue;
+                }
                 Err(err) => {
                     self.close().await;
-                    return Err(self.record_failure(&err, false));
+                    return Err(self.record_failure(&err, true));
                 }
             };
-            if initialized.get("error").is_some()
-                || !initialized["result"]["protocolVersion"]
-                    .as_str()
-                    .is_some_and(|version| super::PROTOCOL_VERSIONS.contains(&version))
-            {
+            if reply["jsonrpc"] != "2.0" || reply["id"] != message["id"] {
                 self.close().await;
-                return Err(CallFailure::PreDispatch);
+                return Err(CallFailure::PostDispatchUncertain);
             }
-            if let Err(err) = self
-                .request(
-                    &handle,
-                    json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                )
-                .await
-            {
-                self.close().await;
-                return Err(self.record_failure(&err, false));
-            }
+            return Ok(reply);
         }
-        let handle = self.remote.clone().expect("remote handle opened");
-        let reply = match self.request(&handle, message.clone()).await {
-            Ok(reply) => reply,
-            Err(err) => {
-                self.close().await;
-                return Err(self.record_failure(&err, true));
-            }
-        };
-        if reply["jsonrpc"] != "2.0" || reply["id"] != message["id"] {
-            self.close().await;
-            return Err(CallFailure::PostDispatchUncertain);
-        }
-        Ok(reply)
     }
 
     async fn close(&mut self) {

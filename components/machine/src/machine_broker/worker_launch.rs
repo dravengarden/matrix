@@ -265,7 +265,7 @@ impl Broker {
             super::mcp_launch::ensure_worker_accepts_credential_auth_generation(&worker).await?;
         }
         if session.mcp_plan.is_some() {
-            super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
+            super::mcp_launch::ensure_worker_accepts_session_plan(&worker, session).await?;
         }
         if session.delegation_launch.is_some() {
             ensure_worker_accepts_delegation_launch(&worker).await?;

@@ -135,22 +135,18 @@ struct Entry {
 impl Entry {
     fn current(&self, state: &Context<'_>) -> Result<()> {
         let meta = self.scope.current(state)?;
-        let binding = meta
-            .execution_binding
-            .as_ref()
-            .context("MCP execution binding missing")?;
-        let current = if binding.is_colocated() {
-            self.owner.is_current_colocated(
+        let current = match &meta.execution_binding {
+            None => self.owner.is_current_local(state.control),
+            Some(binding) if binding.is_colocated() => self.owner.is_current_colocated(
                 state.control,
                 &binding
                     .colocated()
                     .context("invalid colocated execution binding")?,
-            )
-        } else {
-            self.owner.is_current(
+            ),
+            Some(binding) => self.owner.is_current(
                 state.control,
                 &binding.decode().map_err(anyhow::Error::msg)?,
-            )
+            ),
         };
         ensure!(current, "MCP execution identity changed");
         // Between a Machine WebSocket teardown and its next runtime install the
@@ -279,10 +275,9 @@ impl Launches {
                 "MCP launch capacity reached"
             );
         }
-        let binding = meta
-            .execution_binding
-            .as_ref()
-            .context("MCP requires bound execution")?;
+        if let Some(app) = state.app {
+            super::local_support(app, &meta).map_err(anyhow::Error::msg)?;
+        }
         let admissions = scope
             .stored
             .bindings
@@ -305,26 +300,35 @@ impl Launches {
             .collect();
         let owner = {
             let preparation = async {
-                if binding.is_colocated() {
-                    state
-                        .control
-                        .prepare_colocated_session_native_mcp(
-                            &scope.execution,
-                            binding
-                                .colocated()
-                                .context("invalid colocated execution binding")?,
-                            profiles,
-                        )
-                        .await
-                } else {
-                    state
-                        .control
-                        .prepare_session_native_mcp(
-                            &scope.execution,
-                            binding.decode().map_err(anyhow::Error::msg)?,
-                            profiles,
-                        )
-                        .await
+                match &meta.execution_binding {
+                    None => {
+                        state
+                            .control
+                            .prepare_local_session_native_mcp(&scope.execution, profiles)
+                            .await
+                    }
+                    Some(binding) if binding.is_colocated() => {
+                        state
+                            .control
+                            .prepare_colocated_session_native_mcp(
+                                &scope.execution,
+                                binding
+                                    .colocated()
+                                    .context("invalid colocated execution binding")?,
+                                profiles,
+                            )
+                            .await
+                    }
+                    Some(binding) => {
+                        state
+                            .control
+                            .prepare_session_native_mcp(
+                                &scope.execution,
+                                binding.decode().map_err(anyhow::Error::msg)?,
+                                profiles,
+                            )
+                            .await
+                    }
                 }
             };
             tokio::pin!(preparation);

@@ -398,20 +398,23 @@ fn delegation_session(
 }
 
 #[test]
-fn delegate_with_inherited_mcp_can_choose_only_supported_colocated_runtime() {
+fn delegate_with_inherited_mcp_can_choose_only_a_runtime_that_mounts_it() {
     for colocated in [false, true] {
         for provider in ["antigravity", "codex", "claude-code", "claude-deepseek"] {
             assert_eq!(
-                delegate::mcp_runtime_allowed(true, colocated, provider, "hawk", "hawk"),
+                delegate::mcp_runtime_allowed(true, colocated, false, provider, "hawk", "hawk"),
                 colocated && provider == "antigravity",
                 "{provider}/{colocated}"
             );
-            assert!(delegate::mcp_runtime_allowed(
-                true, colocated, provider, "ovh", "hawk"
-            ));
-            assert!(delegate::mcp_runtime_allowed(
-                false, colocated, provider, "hawk", "hawk"
-            ));
+            for (required, local, runtime) in [
+                (true, true, "hawk"),
+                (true, false, "ovh"),
+                (false, false, "hawk"),
+            ] {
+                assert!(delegate::mcp_runtime_allowed(
+                    required, colocated, local, provider, runtime, "hawk"
+                ));
+            }
         }
     }
 }

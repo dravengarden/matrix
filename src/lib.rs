@@ -151,6 +151,8 @@ pub mod machine_transport;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod mcp_source_policy;
 #[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod native_mcp_launch;
+#[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_store::managed_calls;
 #[cfg(feature = "full")]
 #[path = "provider/managed_config.rs"]

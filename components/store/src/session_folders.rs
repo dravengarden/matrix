@@ -802,10 +802,19 @@ impl SessionFolders {
                     .or_insert_with(|| Some(project.clone()));
             }
             for (key, value) in local {
-                if let std::collections::btree_map::Entry::Vacant(entry) = result.values.entry(key)
-                {
-                    entry.insert(value);
-                    result.sources.insert(key, folder.id.clone());
+                match result.values.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(value);
+                        result.sources.insert(key, folder.id.clone());
+                    }
+                    // The one field that grants access: ancestors limit it.
+                    std::collections::btree_map::Entry::Occupied(mut entry)
+                        if key == DefaultKey::McpBindings =>
+                    {
+                        let nearer = entry.get_mut().take();
+                        entry.insert(defaults::narrow_mcp_bindings(nearer, value.as_deref()));
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
                 }
             }
             cursor = folder

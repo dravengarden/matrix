@@ -10,7 +10,7 @@ import { codexMcpBindings, bindingConfiguration } from "../plugins/codex/runtime
 
 import { Connection, executionUrl } from "../components/provider-runtime/execution-connection.mjs";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -134,6 +134,35 @@ test("Codex probes the bound target and emits only target placement and a contex
   assert.equal(configuration.join("").includes(descriptor.bearer_token), false);
 });
 
+test("a session without an execution binding mounts bindings on its own machine", async () => {
+  const probed = [];
+  const entries = await codexMcpBindings(plan, null, [], async (...call) => {
+    probed.push(call);
+    return { exitCode: 0, exited: true, output: JSON.stringify(capabilities) };
+  });
+  assert.deepEqual(probed, [[null, [identity.command, "mcp", "--binding-capabilities"]]]);
+  const [flag, value] = bindingConfiguration(entries, null);
+  assert.equal(flag, "-c");
+  assert.match(value, /^mcp_servers\.\w+_binding_suger=/);
+  // No keeper injects the context there; Codex passes its own by name only.
+  assert.match(value, /env_vars=\["MATRIX_CALL_CONTEXT",/);
+  assert.equal(/environment_id|cwd=/.test(value), false);
+  // The default probe runs the planned command itself, without this environment.
+  const root = mkdtempSync(join(tmpdir(), "local-cli-"));
+  try {
+    const command = join(root, "matrix");
+    const report = (body) => writeFileSync(command, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    report(`[ -z "$HOME" ] && [ "$*" = "mcp --binding-capabilities" ] || exit 3
+printf '%s' '${JSON.stringify(capabilities)}'`);
+    const local = { mcp: { ...plan.mcp, command } };
+    assert.equal((await codexMcpBindings(local, null, [])).length, 1);
+    report("exit 2");
+    await assert.rejects(() => codexMcpBindings(local, null, []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const mode of ["oversize", "repeated", "lost-start"]) {
   test(`probe ${mode} cleans up its original ID without replay`, async (t) => {
     const { calls, descriptor } = await fixture(t, mode);
@@ -174,14 +203,13 @@ test("Codex refuses local fallback and managed binding plans before probing", as
     throw new Error("unexpected probe");
   };
   assert.deepEqual(await codexMcpBindings(null, null, [], probe), []);
-  await assert.rejects(() => codexMcpBindings(plan, null, [], probe), /ordinary bound execution/);
   await assert.rejects(
     () => codexMcpBindings(plan, { binding: { managed: {} } }, [], probe),
-    /ordinary bound execution/,
+    /ordinary execution/,
   );
   assert.deepEqual(bindingConfiguration([], null), []);
   assert.throws(
-    () => bindingConfiguration([{ name: "suger", argv: ["/command"] }], null),
+    () => bindingConfiguration([{ name: "suger", argv: ["/command"] }], { binding: {} }),
     /target placement/,
   );
 });

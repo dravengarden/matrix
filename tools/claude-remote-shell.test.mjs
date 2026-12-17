@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -859,14 +860,23 @@ test("the target's MCP configuration is read as native reads it", async (t) => {
     join(home, ".claude.json"),
     JSON.stringify({ mcpServers: { u: { command: "u", args: ["${HOME}"] } } }),
   );
-  await writeFile(
-    join(project, ".mcp.json"),
-    JSON.stringify({ mcpServers: { p: { command: "p" } } }),
-  );
+  const text = JSON.stringify({ mcpServers: { p: { command: "p", args: ["${PATH}"] } } });
+  const path = join(project, ".mcp.json");
+  await writeFile(path, text);
   const inputs = await tools.mcpInputs();
-  assert.equal(inputs.projectConfigs.length, 1);
-  assert.equal(inputs.environment.HOME, process.env.HOME);
+  const digest = "sha256:" + createHash("sha256").update(text).digest("hex");
+  assert.deepEqual(inputs.projectConfigs, [{ path, digest, text }]);
+  // An unapproved file names no variable this reads from the target.
+  assert.deepEqual(inputs.environment, { HOME: process.env.HOME });
   assert.equal(inputs.cwd, project);
+  const canonicalPath = await realpath(path);
+  await writeFile(
+    join(home, ".claude.json"),
+    JSON.stringify({ matrixApprovedMcpConfigs: { [canonicalPath]: digest } }),
+  );
+  const approved = await tools.mcpInputs();
+  assert.deepEqual(approved.projectConfigs, [{ path, digest, text, canonicalPath }]);
+  assert.deepEqual(approved.environment, { PATH: process.env.PATH });
 });
 
 test("a background command's timeout is its deadline, up to two hours", async (t) => {

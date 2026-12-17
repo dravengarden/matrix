@@ -21,6 +21,7 @@ pub mod accounts;
 pub mod automations;
 pub mod changes;
 pub mod ci_worker;
+mod dir_config;
 pub mod experiments;
 pub mod fleet;
 mod session_prompt;
@@ -84,11 +85,21 @@ enum DirCommand {
         #[arg(long, conflicts_with = "value")]
         clear: bool,
     },
+    /// Check or apply directory defaults written as a JSONC file.
+    Config {
+        #[command(subcommand)]
+        command: dir_config::ConfigCommand,
+    },
 }
 
 pub async fn run_dir(args: DirArgs) -> Result<()> {
+    // `check` works offline, so it must not require a login.
+    if let DirCommand::Config { command } = args.command {
+        return dir_config::run(&args.connect, command).await;
+    }
     let client = Client::new(&args.connect)?;
     let response = match args.command {
+        DirCommand::Config { .. } => unreachable!("handled above"),
         DirCommand::New {
             name,
             parent,

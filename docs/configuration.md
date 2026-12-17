@@ -276,6 +276,7 @@ remains available to remove an admission. See the
 | Device | `file_buffers.cache_max_bytes` | `"64MiB"` | live |
 | Device | `file_buffers.cache_max_age` | `"1d"` | live |
 | Device | `file_buffers.target_temp_max_age` | `"1h"` | live |
+| Device | `execution.mcp_idle_stop_sec` | `900` (`0` = never) | live (next opened server) |
 | Device | `browser.max_instances` | `1` | live |
 | Device | `browser.memory_max` | `"2GiB"` | live |
 | Device | `browser.memory_high` | `"1.5GiB"` | live |

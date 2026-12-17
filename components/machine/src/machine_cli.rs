@@ -1249,14 +1249,16 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     endpoint.set_query(None);
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let mut request = endpoint.as_str().into_client_request()?;
-    let (resume_probe, pre_dial) = tokio::join!(
+    let (resume_probe, local_mcp, pre_dial) = tokio::join!(
         transport_headers::probe_effective_managed_resume(&config.components, &config.providers),
+        transport_headers::probe_effective_local_mcp(&config.components, &config.providers),
         collect_hello_snapshot(config),
     );
     let pre_dial = pre_dial?;
     transport_headers::attach(
         &mut request,
         resume_probe == crate::machine_broker::ManagedResumeProbe::Supported,
+        local_mcp,
     )?;
     post_edit::attach_upgrade_header(&mut request)?;
     let lane_endpoint = endpoint.clone();

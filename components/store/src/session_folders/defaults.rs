@@ -39,6 +39,14 @@ pub struct McpBindingDefault {
 }
 
 impl McpBindingDefault {
+    /// Keep only the named tools and sources. False when no tool is left: a
+    /// binding without tools selects nothing.
+    pub fn retain(&mut self, tools: &[String], sources: &[String]) -> bool {
+        self.tools.retain(|tool| tools.contains(tool));
+        self.sources.retain(|source| sources.contains(source));
+        !self.tools.is_empty()
+    }
+
     #[must_use]
     pub fn binding(&self, generation_digest: String) -> crate::mcp_binding::Binding {
         crate::mcp_binding::Binding {
@@ -68,6 +76,38 @@ pub fn mcp_bindings(value: &str) -> Result<Vec<McpBindingDefault>, String> {
     crate::mcp_binding::validate_bindings(&bindings)
         .map_err(|error| format!("invalid directory MCP bindings: {error}"))?;
     Ok(defaults)
+}
+
+/// What `nearer` may select under `limit`: the same binding (name and Plugin)
+/// with the tools and sources both name. A layer only ever narrows the layers
+/// above it, so moving an override closer to a session cannot widen it.
+fn intersect(
+    nearer: Vec<McpBindingDefault>,
+    limit: &[McpBindingDefault],
+) -> Vec<McpBindingDefault> {
+    nearer
+        .into_iter()
+        .filter_map(|mut binding| {
+            let outer = limit
+                .iter()
+                .find(|outer| outer.name == binding.name && outer.plugin_id == binding.plugin_id)?;
+            binding
+                .retain(&outer.tools, &outer.sources)
+                .then_some(binding)
+        })
+        .collect()
+}
+
+/// Narrow a resolved selection by one ancestor's own value. Null in any
+/// ancestor, an unreadable value or an empty intersection selects nothing.
+pub(super) fn narrow_mcp_bindings(nearer: Option<String>, outer: Option<&str>) -> Option<String> {
+    let nearer = nearer?;
+    let selected = mcp_bindings(&nearer).ok()?;
+    let narrowed = intersect(selected.clone(), &mcp_bindings(outer?).ok()?);
+    if narrowed == selected {
+        return Some(nearer);
+    }
+    (!narrowed.is_empty()).then(|| serde_json::json!(narrowed).to_string())
 }
 
 /// Stored preferences may come from a newer Controller. Validate known fields
@@ -385,6 +425,88 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tree.resolve_defaults(&actor, "child").unwrap(), child);
+    }
+
+    #[test]
+    fn mcp_bindings_only_narrow_across_directory_layers() {
+        let value = |bindings: serde_json::Value| bindings.to_string();
+        let binding = |plugin: &str, tools: &[&str], sources: &[&str]| json!({"name":plugin,"plugin_id":plugin,"tools":tools,"sources":sources});
+        let actor = FolderActor::local();
+        let set = |tree: &mut SessionFolders, id: &str, value: Option<String>| {
+            tree.apply(
+                &actor,
+                "defaults",
+                &json!({"id":id,"values":{"mcp_bindings":value}}),
+            )
+            .unwrap();
+        };
+        let mut tree = tree();
+        tree.apply(
+            &actor,
+            "create",
+            &json!({"id":"leaf","name":"Leaf","parent":"child"}),
+        )
+        .unwrap();
+        let effective = |tree: &SessionFolders, id: &str| {
+            tree.resolve_defaults(&actor, id).unwrap().values[&DefaultKey::McpBindings]
+                .as_deref()
+                .map(|value| json!(mcp_bindings(value).unwrap()))
+        };
+        set(
+            &mut tree,
+            "root",
+            Some(value(json!([binding(
+                "suger",
+                &["status", "read"],
+                &["github", "env"]
+            )]))),
+        );
+        // The override asks for another tool, source and Plugin.
+        set(
+            &mut tree,
+            "leaf",
+            Some(value(json!([
+                binding("suger", &["write", "read"], &["env", "mail"]),
+                binding("other", &["anything"], &[])
+            ]))),
+        );
+        assert_eq!(
+            effective(&tree, "leaf"),
+            Some(json!([binding("suger", &["read"], &["env"])]))
+        );
+        assert_eq!(
+            tree.resolve_defaults(&actor, "leaf").unwrap().sources[&DefaultKey::McpBindings],
+            "leaf"
+        );
+        // Every layer counts, not only the nearest two.
+        set(
+            &mut tree,
+            "child",
+            Some(value(json!([binding("suger", &["status"], &[])]))),
+        );
+        assert_eq!(effective(&tree, "leaf"), None);
+        set(&mut tree, "child", None);
+        assert_eq!(
+            effective(&tree, "leaf"),
+            None,
+            "a blocked layer stays blocked"
+        );
+        set(
+            &mut tree,
+            "child",
+            Some(value(
+                json!([{"name":"renamed","plugin_id":"suger","tools":["read"]}]),
+            )),
+        );
+        assert_eq!(effective(&tree, "leaf"), None);
+        // Project identity or any other field grants nothing.
+        assert!(parse(&json!({"git_remote":"github.com/owner/repo"})).is_err());
+        assert!(
+            mcp_bindings(
+                r#"[{"name":"s","plugin_id":"s","tools":["a"],"git_remote":"github.com/o/r"}]"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

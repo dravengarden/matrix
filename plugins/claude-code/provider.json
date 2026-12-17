@@ -304,6 +304,7 @@
         }
       },
       "CLAUDE_CODE_RETRY_WATCHDOG": "1",
+      "MATRIX_LOCAL_MCP_BINDINGS": "v1",
       "CLAUDE_SECURESTORAGE_CONFIG_DIR": {
         "source": "credential_directory",
         "bundle_key": "credentials_json"

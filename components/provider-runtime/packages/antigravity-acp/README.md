@@ -27,7 +27,8 @@ plan mode to public HTTP(S) literal destinations.
 The colocated proxy attaches the session's native Cowboy stdio MCP server
 and optional Zion memory client/stdio transport, along with the owner's
 configured local stdio MCP servers (`~/.claude.json`, `~/.gemini/config/mcp_config.json`,
-`~/.gemini/antigravity-cli/mcp_config.json`, and `<cwd>/.mcp.json`). It projects
+`~/.gemini/antigravity-cli/mcp_config.json`, and a `<cwd>/.mcp.json` the owner
+approved by canonical path and SHA-256, see `docs/mcp-bindings.md`). It projects
 the real host's `AGENTS.md`, optional `~/.gemini/GEMINI.md`, and host/worktree
 skill descriptions, normalizes MCP/web/`run_command` tool cards for Cowboy's
 transcript UI, and keeps native `/swarm`, `/run-workflow`, `/schedule`, and

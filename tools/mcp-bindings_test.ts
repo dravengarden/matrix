@@ -1,7 +1,11 @@
 import { test } from "bun:test";
 import { assertEquals, assertRejects } from "./test-assert.ts";
 import { prepareMcpBindings } from "../components/provider-runtime/mcp-bindings.mjs";
-import { sessionMcpServers, nativeMcpServers } from "../plugins/claude-code/runtime/mcp.mjs";
+import {
+  localMcpBindings,
+  nativeMcpServers,
+  sessionMcpServers,
+} from "../plugins/claude-code/runtime/mcp.mjs";
 
 const capabilities = {
   schema: 1,
@@ -10,7 +14,12 @@ const capabilities = {
   grant_mcp: true,
   transport: "stdio_tool_only_v1",
 };
-const reply = () => ({ exitCode: 0, exited: true, output: JSON.stringify(capabilities) });
+const reply = () => ({
+  exitCode: 0,
+  exited: true,
+  output: JSON.stringify(capabilities),
+  output_limit: false,
+});
 const plan = () => ({
   schema: 1,
   mcp: {
@@ -116,6 +125,26 @@ test("the probed command and descriptor selection are captured before awaiting",
     },
   });
   assertEquals(entries[0].argv, ["/immutable/cowboy", "mcp", "--binding", "/private/suger.json"]);
+});
+
+test("a Claude session on its own machine mounts the same plan as native servers", async () => {
+  const calls: string[][] = [];
+  const mounted = await localMcpBindings(plan(), async (argv: string[]) => {
+    calls.push(argv);
+    return reply();
+  });
+  assertEquals(
+    Object.keys(mounted).map((name) => name.replace(/^.*_binding_/, "")),
+    ["suger", "other"],
+  );
+  const { command, bindings } = plan().mcp;
+  assertEquals(
+    Object.values(mounted),
+    bindings.map(({ descriptor }) => ({ command, args: ["mcp", "--binding", descriptor] })),
+  );
+  assertEquals(calls.length, 1);
+  assertEquals(await localMcpBindings(null), {});
+  await assertRejects(() => localMcpBindings(plan(), async () => ({ ...reply(), exitCode: 1 })));
 });
 
 test("Claude uses existing target stdio routing and keeps managed sessions empty", async () => {
