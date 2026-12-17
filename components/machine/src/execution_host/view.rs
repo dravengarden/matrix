@@ -241,6 +241,8 @@ impl View {
             let target = path.as_path();
             match mount {
                 Mount::Device => bind(&mut arguments, "--dev-bind-try", target, target),
+                // Nothing can be mounted inside a closed directory.
+                Mount::Hidden if self.closed_above(target) => {}
                 _ if !self.mountable(target) => {}
                 Mount::Writable | Mount::ReadOnly if target.symlink_metadata().is_err() => {}
                 Mount::Writable => bind(&mut arguments, "--bind", target, target),
@@ -317,6 +319,14 @@ impl View {
             }
         }
         arguments
+    }
+
+    /// Whether the entry above `path` already closes everything beneath it.
+    fn closed_above(&self, path: &Path) -> bool {
+        path.ancestors()
+            .skip(1)
+            .find_map(|above| Some((above, self.mounts.get(above)?)))
+            .is_some_and(|(above, mount)| *mount == Mount::Hidden && !self.opens_beneath(above))
     }
 
     fn opens_beneath(&self, path: &Path) -> bool {

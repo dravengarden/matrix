@@ -60,6 +60,30 @@ fn deeper_entries_win_and_an_opened_hidden_directory_lists_nothing() {
 }
 
 #[test]
+fn nothing_is_mounted_inside_a_closed_directory() {
+    let root = tempfile::tempdir().unwrap();
+    for directory in ["keys/store/inner", "state/own", "state/other"] {
+        std::fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    let view = view(
+        root.path(),
+        &[
+            ("keys", Mount::Hidden),
+            ("keys/store", Mount::Hidden),
+            ("keys/store/inner", Mount::Hidden),
+            ("state", Mount::Hidden),
+            ("state/own", Mount::Writable),
+            ("state/other", Mount::Hidden),
+        ],
+    );
+    let plan = plan(&view);
+    let mounted = |text: &str| plan.contains(&root.path().join(text).display().to_string());
+    assert!(mounted("keys") && !mounted("keys/store") && !mounted("keys/store/inner"));
+    // Beneath an opened one the entry still says that the path exists.
+    assert!(mounted("state/own") && mounted("state/other"));
+}
+
+#[test]
 fn private_directories_stay_on_their_storage() {
     let root = tempfile::tempdir().unwrap();
     let mut view = view(root.path(), &[]);
