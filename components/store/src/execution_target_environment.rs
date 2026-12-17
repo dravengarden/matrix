@@ -121,6 +121,7 @@ pub fn check_selection(
         return Err(Refused::new("project", "must be one exact project ID"));
     }
     selection.limits().validate()?;
+    selection.validate_access()?;
     if selection.env.len() > MAX_PROJECT_VARIABLES {
         return Err(Refused::new(
             "env",
@@ -185,6 +186,11 @@ mod tests {
                 serde_json::json!({"project": "m", "env": {"RUST_LOG": "a\nb"}}),
                 "env.RUST_LOG",
             ),
+            (
+                serde_json::json!({"project": "m", "access": ["A"]}),
+                "access",
+            ),
+            (serde_json::json!({"project": "m", "write": ["m"]}), "write"),
         ] {
             assert_eq!(check(fields).unwrap_err(), field);
         }

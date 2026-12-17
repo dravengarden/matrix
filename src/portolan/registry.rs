@@ -342,7 +342,7 @@ fn p10_resources(map: &mut Registry) {
         ),
         (
             "project_environments",
-            "project-environments project-environments.project project-environments.profile project-environments.toolchain project-environments.resources project-environments.env",
+            "project-environments project-environments.project project-environments.profile project-environments.toolchain project-environments.resources project-environments.env project-environments.access project-environments.write",
         ),
     ] {
         for key in keys.split_whitespace() {

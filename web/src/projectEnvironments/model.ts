@@ -22,12 +22,16 @@ const only = (value: Record<string, unknown>, keys: readonly string[]): boolean 
  * sent, so a field that this client cannot show is never approved. */
 export function readFields(value: unknown): EnvironmentFields | null {
   if (!isRecord(value)) return null;
-  if (!only(value, ["project", "profile", "toolchain", "resources", "env"])) return null;
+  if (!only(value, ["project", "profile", "toolchain", "resources", "env", "access", "write"]))
+    return null;
   const { project, profile, toolchain, resources = {}, env = {} } = value;
   if (typeof project !== "string" || !isRecord(resources) || !isRecord(env)) return null;
   if (!only(resources, LIMITS)) return null;
   const fields: EnvironmentFields = { project };
-  for (const [key, choice] of [["profile", profile], ["toolchain", toolchain]] as const) {
+  for (const [key, choice] of [
+    ["profile", profile],
+    ["toolchain", toolchain],
+  ] as const) {
     if (choice === undefined) continue;
     if (typeof choice !== "string") return null;
     fields[key] = choice;
@@ -44,6 +48,11 @@ export function readFields(value: unknown): EnvironmentFields | null {
   const variables = Object.entries(env);
   if (variables.some(([, content]) => typeof content !== "string")) return null;
   if (variables.length > 0) fields.env = env as Record<string, string>;
+  for (const key of ["access", "write"] as const) {
+    const list = value[key] ?? [];
+    if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) return null;
+    if (list.length > 0) fields[key] = list as string[];
+  }
   return fields;
 }
 
@@ -128,6 +137,7 @@ export interface EnvironmentRow {
 const PROFILE_MEMORY_GIB = new Map([
   ["standard", 24],
   ["heavy-build", 40],
+  ["host-admin", 40],
 ]);
 
 /** Quoted, with invisible characters written out, so no value looks like
@@ -144,7 +154,7 @@ function settings(fields: EnvironmentFields): [label: string, shown: string][] {
   const memory = fields.resources?.memory_mib ?? (gib === undefined ? undefined : gib * 1024);
   return [
     ["Project", fields.project],
-    ["Profile", profile],
+    ["Profile", profile === "host-admin" ? "host-admin (no isolation)" : profile],
     ["Tools", fields.toolchain ?? "auto"],
     ["Memory", memory === undefined ? "Set by the profile" : `${memory} MiB`],
     ["CPU weight", String(fields.resources?.cpu_weight ?? 100)],
@@ -173,6 +183,20 @@ export function environmentRows(
       before: had.get(name) ?? null,
       after: gets.get(name) ?? null,
     });
+  }
+  // One row for each entry, so that an added one cannot hide in a long list.
+  for (const [key, label] of [
+    ["access", "Access"],
+    ["write", "Can change"],
+  ] as const) {
+    const [had, gets] = [new Set(before?.[key]), new Set(after[key])];
+    for (const entry of new Set([...had, ...gets])) {
+      rows.push({
+        label: `${label} ${literal(entry)}`,
+        before: had.has(entry) ? "Allowed" : null,
+        after: gets.has(entry) ? "Allowed" : null,
+      });
+    }
   }
   return rows.map((row) => ({ ...row, changed: row.before !== row.after }));
 }

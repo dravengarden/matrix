@@ -332,6 +332,10 @@ fn selection_effects(selection: &Selection) -> Effects {
     ]);
     fx.choices
         .extend(selection.env.keys().map(|name| format!("env:{name}")));
+    fx.choices
+        .extend(selection.access.iter().map(|name| format!("access:{name}")));
+    fx.choices
+        .extend(selection.write.iter().map(|path| format!("write:{path}")));
     fx
 }
 

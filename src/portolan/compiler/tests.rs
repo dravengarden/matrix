@@ -576,7 +576,14 @@ fn environment_step_up(before: Option<&Value>, after: &Value) -> Option<bool> {
         before.and_then(|b| b.get(name)).unwrap_or(&Value::Null)
             != after.get(name).unwrap_or(&Value::Null)
     };
-    for name in ["profile", "toolchain", "resources", "env"] {
+    for name in [
+        "profile",
+        "toolchain",
+        "resources",
+        "env",
+        "access",
+        "write",
+    ] {
         assert_eq!(
             plan.impact
                 .values()
@@ -616,6 +623,9 @@ fn agents_may_only_lower_environment_limits() {
         &|v| v["env"]["RUST_LOG"] = json!("debug"),
         &|v| v["env"] = json!({}),
         &|v| v["env"]["RUST_BACKTRACE"] = json!("1"),
+        &|v| v["profile"] = json!("host-admin"),
+        &|v| v["access"] = json!(["cloudflare"]),
+        &|v| v["write"] = json!(["/srv/m"]),
     ] {
         assert_eq!(edit(raise), Some(true));
     }
@@ -624,6 +634,7 @@ fn agents_may_only_lower_environment_limits() {
         &|v| v["env"]["ANTHROPIC_BASE_URL"] = json!("x"),
         &|v| v["env"]["PATH"] = json!("/x"),
         &|v| v["template"] = json!("x"),
+        &|v| v["write"] = json!(["../m"]),
     ] {
         assert_eq!(edit(invalid), None);
     }

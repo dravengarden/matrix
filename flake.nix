@@ -1199,7 +1199,8 @@
             # This Controller starts with stored project environments. Once the
             # release a rollback selects declares it too, the deployment opens
             # writes and refuses any release that does not.
-            projectEnvironments = { readerSchema = 1; };
+            # Reader 2 adds `host-admin`, `access` and `write`.
+            projectEnvironments = { readerSchema = 2; };
           })}
           EOF
         '';

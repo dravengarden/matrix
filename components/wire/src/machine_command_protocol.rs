@@ -278,6 +278,9 @@ fn execution_protocol(action: &execution::Action) -> u16 {
         }
         execution::Action::WorktreeCleanup { .. } => execution::WORKTREE_CLEANUP_PROTOCOL,
         execution::Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+        execution::Action::SelectEnvironment { selection, .. } if selection.sets_access() => {
+            PROJECT_ACCESS_PROTOCOL_VERSION
+        }
         execution::Action::SelectEnvironment { .. } => PROJECT_ENVIRONMENT_PROTOCOL_VERSION,
         execution::Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
         execution::Action::InstallCallGateway { grant }
@@ -297,6 +300,28 @@ fn execution_protocol(action: &execution::Action) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_selection_with_access_needs_the_newer_reader() {
+        let floor = |fields: &str| {
+            execution_protocol(&execution::Action::SelectEnvironment {
+                session_id: "s".into(),
+                workspace_id: "m".into(),
+                selection: Box::new(serde_json::from_str(fields).unwrap()),
+            })
+        };
+        assert_eq!(
+            floor(r#"{"project":"m","profile":"heavy-build"}"#),
+            PROJECT_ENVIRONMENT_PROTOCOL_VERSION
+        );
+        for fields in [
+            r#"{"project":"m","profile":"host-admin"}"#,
+            r#"{"project":"m","access":["cloudflare"]}"#,
+            r#"{"project":"m","write":["/srv/m"]}"#,
+        ] {
+            assert_eq!(floor(fields), PROJECT_ACCESS_PROTOCOL_VERSION);
+        }
+    }
 
     #[test]
     fn advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73() {

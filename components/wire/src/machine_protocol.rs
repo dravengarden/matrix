@@ -112,7 +112,10 @@ pub const PINNED_CUSTODY_PROTOCOL_VERSION: u16 = 79;
 /// Protocol 80 Machines accept a project's environment selection before its
 /// keeper is prepared or replaced (`SelectEnvironment`).
 pub const PROJECT_ENVIRONMENT_PROTOCOL_VERSION: u16 = 80;
-pub const MACHINE_PROTOCOL_VERSION: u16 = PROJECT_ENVIRONMENT_PROTOCOL_VERSION;
+/// Protocol 81 Machines read a selection's `host-admin`, `access` and `write`.
+/// Whether they isolate sessions is their own setting.
+pub const PROJECT_ACCESS_PROTOCOL_VERSION: u16 = 81;
+pub const MACHINE_PROTOCOL_VERSION: u16 = PROJECT_ACCESS_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 mod command;

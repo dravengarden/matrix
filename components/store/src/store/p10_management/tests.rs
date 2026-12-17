@@ -1369,7 +1369,7 @@ async fn new_kind_waits_for_a_compatible_rollback_release() {
     for text in [
         None,
         Some("{}"),
-        Some(r#"{"schema":1,"readerSchema":2}"#),
+        Some(r#"{"schema":1,"readerSchema":0}"#),
         Some(r#"{"schema":2,"readerSchema":1}"#),
     ] {
         if let Some(text) = text {

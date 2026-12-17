@@ -5,7 +5,7 @@
 //! out means its default. The Machine resolves it and applies its own ceiling.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory an execution unit always keeps for its keeper and executor.
 pub const RESERVE_MIB: u64 = 1024;
@@ -18,6 +18,10 @@ pub const MIN_TASKS: u64 = 128;
 pub const MAX_MEMORY_MIB: u64 = 1024 * 1024;
 pub const MAX_CPU_WEIGHT: u64 = 10_000;
 pub const MAX_TASKS: u64 = 4_194_304;
+/// Names and paths one document may list.
+pub const MAX_ACCESS: usize = 16;
+pub const MAX_WRITE: usize = 16;
+const MAX_WRITE_BYTES: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,6 +29,8 @@ pub enum Profile {
     #[default]
     Standard,
     HeavyBuild,
+    /// No isolation: everything the Machine's own user may do.
+    HostAdmin,
 }
 
 impl Profile {
@@ -33,6 +39,7 @@ impl Profile {
         match self {
             Self::Standard => "standard",
             Self::HeavyBuild => "heavy-build",
+            Self::HostAdmin => "host-admin",
         }
     }
 
@@ -42,7 +49,7 @@ impl Profile {
         Limits {
             memory_mib: match self {
                 Self::Standard => 24 * 1024,
-                Self::HeavyBuild => 40 * 1024,
+                Self::HeavyBuild | Self::HostAdmin => 40 * 1024,
             },
             cpu_weight: 100,
             tasks_max: 32_768,
@@ -165,6 +172,12 @@ pub struct Selection {
     pub resources: LimitOverrides,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Access beyond an isolated session's, by the names the Machine defines.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub access: BTreeSet<String>,
+    /// Further directories an isolated session may change.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub write: BTreeSet<String>,
 }
 
 /// Values of variables are never logged.
@@ -176,6 +189,8 @@ impl std::fmt::Debug for Selection {
             .field("toolchain", &self.toolchain)
             .field("resources", &self.resources)
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("access", &self.access)
+            .field("write", &self.write)
             .finish()
     }
 }
@@ -190,7 +205,49 @@ impl Selection {
             toolchain: ToolchainChoice::default(),
             resources: LimitOverrides::default(),
             env: BTreeMap::new(),
+            access: BTreeSet::new(),
+            write: BTreeSet::new(),
         }
+    }
+
+    /// Whether only a reader of `host-admin`, `access` and `write` reads this.
+    #[must_use]
+    pub fn sets_access(&self) -> bool {
+        self.profile == Profile::HostAdmin || !self.access.is_empty() || !self.write.is_empty()
+    }
+
+    /// Check the shape of `access` and `write`. Which names and places exist is
+    /// the Machine's to decide.
+    ///
+    /// # Errors
+    /// Names the offending field.
+    pub fn validate_access(&self) -> Result<(), Refused> {
+        let name = |name: &String| {
+            (1..=32).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        };
+        if self.access.len() > MAX_ACCESS || !self.access.iter().all(name) {
+            return Err(Refused::new(
+                "access",
+                format!("must be at most {MAX_ACCESS} names such as `cloudflare`"),
+            ));
+        }
+        let path = |path: &String| {
+            path.len() <= MAX_WRITE_BYTES
+                && !path.chars().any(char::is_control)
+                && path.strip_prefix('/').is_some_and(|rest| {
+                    rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                })
+        };
+        if self.write.len() > MAX_WRITE || !self.write.iter().all(path) {
+            return Err(Refused::new(
+                "write",
+                format!("must be at most {MAX_WRITE} absolute paths without `.` or `..`"),
+            ));
+        }
+        Ok(())
     }
 
     /// The profile's limits with the overrides in place.
@@ -215,6 +272,8 @@ impl Selection {
             ("resources.memory_mib", own.memory_mib != usual.memory_mib),
             ("resources.cpu_weight", own.cpu_weight != usual.cpu_weight),
             ("resources.tasks_max", own.tasks_max != usual.tasks_max),
+            ("access", !self.access.is_empty()),
+            ("write", !self.write.is_empty()),
         ]
         .into_iter()
         .filter(|(_, changed)| *changed)
@@ -231,6 +290,8 @@ impl Selection {
             && self.profile == before.profile
             && self.toolchain == before.toolchain
             && self.env == before.env
+            && self.access == before.access
+            && self.write == before.write
             && self.limits().at_most(&before.limits())
     }
 }
@@ -292,7 +353,8 @@ mod tests {
         for fields in [
             r#"{}"#,
             r#"{"project":"m","template":"x"}"#,
-            r#"{"project":"m","profile":"host-admin"}"#,
+            r#"{"project":"m","profile":"root"}"#,
+            r#"{"project":"m","access":"cloudflare"}"#,
             r#"{"project":"m","toolchain":"nix"}"#,
             r#"{"project":"m","resources":{"memory":1}}"#,
         ] {
@@ -301,6 +363,52 @@ mod tests {
                 "{fields}"
             );
         }
+    }
+
+    #[test]
+    fn access_is_the_owners_to_add_and_to_remove() {
+        let plain = read(r#"{"project":"m"}"#);
+        for (fields, changed) in [
+            (r#"{"project":"m","access":["cloudflare"]}"#, "access"),
+            (r#"{"project":"m","write":["/srv/m"]}"#, "write"),
+            (r#"{"project":"m","profile":"host-admin"}"#, "profile"),
+        ] {
+            let more = read(fields);
+            assert!(more.sets_access() && !plain.sets_access());
+            assert_eq!(more.overridden()[0], changed);
+            assert!(!more.only_lowers(&plain) && !plain.only_lowers(&more));
+            assert_eq!(read(&serde_json::to_string(&more).unwrap()), more);
+        }
+        assert_eq!(
+            Profile::HostAdmin.limits(),
+            Profile::HeavyBuild.limits(),
+            "the Machine's own user is not limited further"
+        );
+    }
+
+    #[test]
+    fn access_names_and_write_paths_have_one_shape() {
+        let check = |fields: &str| read(fields).validate_access().map_err(|r| r.field);
+        check(r#"{"project":"m","access":["apple-release"],"write":["/srv/m/a..b"]}"#).unwrap();
+        for access in ["", "Cloudflare", "a/b", "a b"] {
+            let fields = format!(r#"{{"project":"m","access":["{access}"]}}"#);
+            assert_eq!(check(&fields).unwrap_err(), "access");
+        }
+        for write in [
+            "",
+            "/",
+            "srv/m",
+            "/srv/../etc",
+            "/srv//m",
+            "/srv/m/",
+            "/a\nb",
+        ] {
+            let fields = format!(r#"{{"project":"m","write":["{write}"]}}"#);
+            assert_eq!(check(&fields).unwrap_err(), "write", "{write}");
+        }
+        let many: Vec<String> = (0..=MAX_WRITE).map(|n| format!("/srv/{n}")).collect();
+        let fields = serde_json::json!({"project": "m", "write": many}).to_string();
+        assert_eq!(check(&fields).unwrap_err(), "write");
     }
 
     #[test]

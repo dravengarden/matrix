@@ -64,22 +64,45 @@ test("every difference is shown with defaults filled in", () => {
   ]);
 });
 
+test("added access is shown entry by entry", () => {
+  const rows = environmentRows(
+    { project: "cardea", access: ["cloudflare"] },
+    {
+      project: "cardea",
+      profile: "host-admin",
+      access: ["apple-release"],
+      write: ["/srv/a\u202eb"],
+    },
+  );
+  assertEquals(
+    rows.filter((row) => row.changed).map(({ label, before, after }) => [label, before, after]),
+    [
+      ["Profile", "standard", "host-admin (no isolation)"],
+      ["Memory", "24576 MiB", "40960 MiB"],
+      ['Access "cloudflare"', "Allowed", null],
+      ['Access "apple-release"', null, "Allowed"],
+      ['Can change "/srv/a\\u{202e}b"', null, "Allowed"],
+    ],
+  );
+});
+
 test("a link asks only for what is shown", () => {
   const request = (fields: unknown) =>
     parseEnvironmentRequest(link({ slug: "m", revision: 0, fields }))?.fields ?? null;
   // Matrix reads null as the default, so the page must not show "null".
-  assertEquals(
-    request({ project: "m", resources: { memory_mib: null, tasks_max: 200 } }),
-    { project: "m", resources: { tasks_max: 200 } },
-  );
+  assertEquals(request({ project: "m", resources: { memory_mib: null, tasks_max: 200 } }), {
+    project: "m",
+    resources: { tasks_max: 200 },
+  });
   assertEquals(request({ project: "m", future: true }), null);
   assertEquals(request({ project: "m", resources: { memory: 1 } }), null);
   assertEquals(request({ project: "m", env: { A: 1 } }), null);
+  assertEquals(request({ project: "m", access: "cloudflare" }), null);
+  assertEquals(request({ project: "m", write: [1] }), null);
+  assertEquals(request({ project: "m", write: ["/a"] }), { project: "m", write: ["/a"] });
   const inherited = '{"slug":"m","revision":0,"fields":{"project":"m","__proto__":1}}';
   assertEquals(
-    parseEnvironmentRequest(
-      `#environment-request=${Buffer.from(inherited).toString("base64url")}`,
-    ),
+    parseEnvironmentRequest(`#environment-request=${Buffer.from(inherited).toString("base64url")}`),
     null,
   );
   // The largest document Matrix stores: 32 variables of 4096 bytes.
@@ -94,7 +117,11 @@ test("the limits shown for a profile are the ones Matrix applies", async () => {
     new URL("../../../components/wire/src/project_environment.rs", import.meta.url),
   ).text();
   const limits = wire.slice(wire.indexOf("pub const fn limits(self)"));
-  assert(/Self::Standard => 24 \* 1024,\s+Self::HeavyBuild => 40 \* 1024,/.test(limits));
+  assert(
+    /Self::Standard => 24 \* 1024,\s+Self::HeavyBuild \| Self::HostAdmin => 40 \* 1024,/.test(
+      limits,
+    ),
+  );
   assert(/cpu_weight: 100,\s+tasks_max: 32_768,/.test(limits));
 });
 

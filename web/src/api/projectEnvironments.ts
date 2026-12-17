@@ -13,6 +13,8 @@ export interface EnvironmentFields {
   toolchain?: string;
   resources?: { memory_mib?: number; cpu_weight?: number; tasks_max?: number };
   env?: Record<string, string>;
+  access?: string[];
+  write?: string[];
 }
 export interface EnvironmentDocument {
   slug: string;

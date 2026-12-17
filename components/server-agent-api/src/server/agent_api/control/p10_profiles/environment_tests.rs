@@ -129,6 +129,24 @@ async fn an_override_is_sent_or_refused_but_never_dropped() {
         (&json!("project_already_configured"), &json!("matrix"))
     );
 
+    // Access needs a newer reader on both sides.
+    let access = json!({"project": "matrix", "access": ["cloudflare"]});
+    let early = refuse("matrix", access.clone()).await;
+    assert_eq!(early["error"], "rollback_release_unverified");
+    std::fs::write(floor.path(), r#"{"schema":1,"readerSchema":2}"#).unwrap();
+    assert!(
+        environment_refusal(
+            store,
+            OWNER_ID,
+            P10ProfileKind::ProjectEnvironment,
+            "matrix",
+            &access
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+
     // Another project, and another owner, are unaffected.
     assert!(
         selection(state, &meta, "old", "other")

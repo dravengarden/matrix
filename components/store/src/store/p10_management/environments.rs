@@ -99,16 +99,22 @@ impl Store {
         let _ = self.project_environment_floor.set(path);
     }
 
-    /// Whether every release a rollback may select reads project environments.
-    /// An older Controller refuses to start once one is stored.
+    /// The oldest reader among the releases a rollback may select: 1 reads
+    /// project environments, 2 also `host-admin`, `access` and `write`. An
+    /// older Controller refuses to start once one it cannot read is stored.
     #[must_use]
-    pub fn environment_floor_met(&self) -> bool {
+    pub fn environment_reader_floor(&self) -> u32 {
         self.project_environment_floor
             .get()
             .and_then(|path| std::fs::read(path).ok())
             .filter(|bytes| bytes.len() <= 8192)
             .and_then(|bytes| serde_json::from_slice::<ReaderFloor>(&bytes).ok())
-            .is_some_and(|floor| floor.schema == 1 && floor.reader_schema == 1)
+            .filter(|floor| floor.schema == 1)
+            .map_or(0, |floor| floor.reader_schema)
+    }
+
+    fn environment_readable_after_rollback(&self, selection: &Selection) -> bool {
+        self.environment_reader_floor() >= if selection.sets_access() { 2 } else { 1 }
     }
 
     /// Everything about a write that does not need its transaction.
@@ -116,12 +122,20 @@ impl Store {
         if req.kind != P10ProfileKind::ProjectEnvironment {
             return Ok(());
         }
-        ensure!(self.environment_floor_met(), "rollback_release_unverified");
+        ensure!(
+            self.environment_reader_floor() >= 1,
+            "rollback_release_unverified"
+        );
         ensure!(
             req.dependencies.is_empty(),
             "environment_has_no_dependencies"
         );
-        selection(&req.payload_json).map(|_| ())
+        let selection = selection(&req.payload_json)?;
+        ensure!(
+            self.environment_readable_after_rollback(&selection),
+            "rollback_release_unverified"
+        );
+        Ok(())
     }
 
     /// What would stop this write, checked before planning it. The write
@@ -139,7 +153,7 @@ impl Store {
             Ok(selection) => selection,
             Err(refused) => return Ok(Some(EnvironmentWriteRefusal::Invalid(refused))),
         };
-        if !self.environment_floor_met() {
+        if !self.environment_readable_after_rollback(&selection) {
             return Ok(Some(EnvironmentWriteRefusal::RollbackReleaseUnverified));
         }
         Ok(self

@@ -219,11 +219,14 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
             tree = json!({
                 "document": "string|null, edit with admission.profile_plan kind project_environment",
                 "revision": "number|null",
-                "profile": "standard|heavy-build",
+                "profile": "standard|heavy-build|host-admin",
                 "toolchain": "{kind:auto|host}",
+                "access": "string[], names the Machine grants to an isolated session",
+                "write": "string[], further directories an isolated session may change",
                 "limits": "{memory_mib,cpu_weight,tasks_max}, requested; the Machine may lower them",
                 "overridden": "string[]",
-                "writable": "boolean"
+                "writable": "boolean",
+                "access_writable": "boolean, for host-admin, access and write"
             });
         } else if f == "environment" {
             tree = json!({

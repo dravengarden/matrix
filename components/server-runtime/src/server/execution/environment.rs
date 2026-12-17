@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::core::SessionMeta;
 use crate::execution_protocol::{Command, Response as KeeperResponse, Scope};
-use crate::machine_protocol::PROJECT_ENVIRONMENT_PROTOCOL_VERSION;
 use crate::machine_protocol::execution::{Action, Request, Response};
+use crate::machine_protocol::{
+    PROJECT_ACCESS_PROTOCOL_VERSION, PROJECT_ENVIRONMENT_PROTOCOL_VERSION,
+};
 use crate::project_environment::Selection;
 
 /// The keeper's key in its initialization.
@@ -61,10 +63,12 @@ pub async fn selection(
         || Selection::default_for(project),
         |document| document.selection,
     );
-    if state
-        .machine_control
-        .machine_supports(machine_id, PROJECT_ENVIRONMENT_PROTOCOL_VERSION)
-    {
+    let needed = if selection.sets_access() {
+        PROJECT_ACCESS_PROTOCOL_VERSION
+    } else {
+        PROJECT_ENVIRONMENT_PROTOCOL_VERSION
+    };
+    if state.machine_control.machine_supports(machine_id, needed) {
         return Ok(Some(Action::SelectEnvironment {
             session_id: meta.id.clone(),
             workspace_id: project.to_owned(),
@@ -86,7 +90,7 @@ pub async fn selection(
         )));
     }
     Err(SelectError::Refused(format!(
-        "Machine {machine_id} must be updated (execution protocol {PROJECT_ENVIRONMENT_PROTOCOL_VERSION}, \
+        "Machine {machine_id} must be updated (execution protocol {needed}, \
          project environments) before it can honour {} of project {project}.",
         overridden.join(", ")
     )))
@@ -129,7 +133,10 @@ pub async fn project_facet(state: &AppState, owner: &str, project: &str) -> Opti
         },
         // Names only: `env.NAME`.
         "overridden": selection.overridden(),
-        "writable": store.environment_floor_met(),
+        "writable": store.environment_reader_floor() >= 1,
+        "access_writable": store.environment_reader_floor() >= 2,
+        "access": selection.access,
+        "write": selection.write,
     }))
 }
 

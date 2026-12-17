@@ -22,6 +22,8 @@ const request = {
     project: "matrix",
     profile: "heavy-build",
     env: { RUST_LOG: "info,hyper=warn" },
+    access: ["cloudflare"],
+    write: ["/srv/storage/nvme0/matrix"],
   },
 };
 
