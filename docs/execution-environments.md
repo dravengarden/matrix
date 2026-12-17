@@ -584,7 +584,7 @@ A project may ask for something else in one `project-environments` document:
   "resources": { "memory_mib": 32768, "cpu_weight": 100, "tasks_max": 16384 },
   "env": { "RUST_LOG": "info" },
   "access": ["cloudflare"],
-  "write": ["/srv/storage/matrix"]
+  "write": ["<storage>/matrix"]
 }
 ```
 
@@ -631,14 +631,14 @@ The file belongs to the Machine's operator:
 {
   "schema": 1,
   "projects": ["vela"],
-  "writable": ["/home/me/.cache"],
-  "hidden": ["/home/me/.aws", "/run/user/1000/bus"],
+  "writable": ["<home>/.cache"],
+  "hidden": ["<home>/.aws", "/run/user/1000/bus"],
   "private": ["/run/user/1000"],
   "replace": { "/etc/ssh/ssh_config": "/nix/store/…-ssh_config" },
   "devices": ["/dev/kvm"],
-  "access": { "cloudflare": { "readable": ["/home/me/.config/cloudflare"] } },
-  "write_roots": ["/srv/storage"],
-  "task_worktrees": "/srv/storage/worktrees"
+  "access": { "cloudflare": { "readable": ["<home>/.config/cloudflare"] } },
+  "write_roots": ["<storage>"],
+  "task_worktrees": "<storage>/worktrees"
 }
 ```
 
