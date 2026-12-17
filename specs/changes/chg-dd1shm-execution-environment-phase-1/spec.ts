@@ -21,5 +21,10 @@ export default defineSpecChange({
       at: "2026-12-17T03:25:04.614Z",
       priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
     },
+    {
+      reason: "step 2 tests are named when they exist",
+      at: "2026-12-17T03:38:07.837Z",
+      priorDigest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
+    },
   ],
 });
