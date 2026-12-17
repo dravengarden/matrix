@@ -678,6 +678,8 @@ execution-isolation-conformance CONFIGURATION: execution-keeper-build
     #!/usr/bin/env bash
     set -euo pipefail
     keeper="$(cargo metadata --offline --locked --no-deps --format-version 1 | jq -r .target_directory)/debug/cowboy-execution-host"
+    # Private storage below /tmp would lie outside the disposable root.
+    case "${TMPDIR:-/tmp}" in /tmp*) export TMPDIR=/var/tmp ;; esac
     root="$(mktemp -d)"
     trap 'chmod -R u+rwX "$root" && rm -rf "$root"' EXIT
     mkdir -p "$root/tmp" "$root/host/home"

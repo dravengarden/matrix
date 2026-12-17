@@ -33,7 +33,13 @@ fn git(directory: &Path, args: &[&str]) {
 
 /// Two projects, their caches and credentials, and one session of `alpha`.
 fn fixture() -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    // A view replaces all of `/tmp`, and a fixture there with it.
+    let root = if std::env::temp_dir().starts_with("/tmp") {
+        tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap())
+    } else {
+        tempfile::tempdir()
+    };
+    let root = root.unwrap();
     let real = root.path().canonicalize().unwrap();
     for directory in [
         "home/.cache/nix",
@@ -113,15 +119,8 @@ impl Fixture {
         self.path(path).display().to_string()
     }
 
-    /// Private storage, which is never below `/tmp`.
     fn scratch(&self, session: &str) -> PathBuf {
-        let temporary = self.path("tmp");
-        let storage = if temporary.starts_with("/tmp") {
-            Path::new("/var/tmp").canonicalize().unwrap()
-        } else {
-            temporary
-        };
-        storage.join(SCRATCH).join(session)
+        self.path("tmp").join(SCRATCH).join(session)
     }
 
     fn resolve(&self, access: &[&str], write: &[&str]) -> View {

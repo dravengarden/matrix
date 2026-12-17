@@ -633,17 +633,13 @@ impl Manager {
     fn decide(&self, directory: &Path, contract: &LaunchContract) -> Result<Option<View>> {
         let parent = contract.binding.managed.as_ref();
         let parent = parent.map(|managed| managed.parent_session_id.as_str());
-        if let Some(stored) = parent
-            .map(|parent| admitted(&self.root, parent))
-            .transpose()?
-        {
-            // A managed call sees what its caller sees, whatever the settings
-            // are by now.
-            if let Some(Isolation { view, .. }) = stored {
-                return view
-                    .map(|view| managed_view(&view, contract, directory, self.machine_state()))
-                    .transpose();
-            }
+        // A managed call sees what its caller sees, whatever the settings are
+        // by now.
+        let caller = parent.map(|parent| admitted(&self.root, parent));
+        if let Some(Isolation { view, .. }) = caller.transpose()?.flatten() {
+            return view
+                .map(|view| managed_view(&view, contract, directory, self.machine_state()))
+                .transpose();
         }
         let Some(policy) = &self.isolation else {
             return Ok(None);
