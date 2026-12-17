@@ -1,6 +1,7 @@
 //! Directory defaults written as JSONC. Comments and trailing commas end here:
 //! what is validated, sent and stored is canonical strict JSON, so every later
 //! digest covers bytes that another reader parses the same way.
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ const FIELDS: &[&str] = &[
 ];
 const BINDING_FIELDS: &[&str] = &["name", "plugin_id", "tools", "sources"];
 const MAX_BYTES: u64 = 64 * 1024;
+/// The fields need four levels; the rest lets a misplaced one be named.
+const MAX_DEPTH: usize = 8;
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCommand {
@@ -162,13 +165,7 @@ fn compile(text: &str) -> Result<Value, Vec<Problem>> {
             message,
         )]);
     }
-    let names = Names::scan(&strict);
-    if let Some((offset, name)) = names.repeated {
-        return Err(vec![problem(
-            offset,
-            format!("\"{name}\" is set twice; keep one"),
-        )]);
-    }
+    let names = Names::scan(&strict).map_err(|error| vec![error])?;
     let value = closed_json(strict.as_bytes()).map_err(|error| {
         vec![problem(
             0,
@@ -392,45 +389,48 @@ fn strict_json(text: &str) -> Result<String, Problem> {
 }
 
 /// Where every object name and list item of one valid JSON text starts.
-struct Names {
-    found: Vec<(Vec<String>, usize)>,
-    repeated: Option<(usize, String)>,
-}
+#[derive(Default)]
+struct Names(HashMap<Vec<String>, usize>);
 
 impl Names {
-    fn scan(text: &str) -> Self {
-        let mut names = Self {
-            found: Vec::new(),
-            repeated: None,
-        };
-        names.value(text, &mut 0, &mut Vec::new());
-        names
+    /// Refuses a repeated name and nesting past `MAX_DEPTH`, which also bounds
+    /// this walk: a valid text may nest as deep as it is long.
+    fn scan(text: &str) -> Result<Self, Problem> {
+        let mut names = Self::default();
+        names.value(text, &mut 0, &mut Vec::new())?;
+        Ok(names)
     }
 
     fn find(&self, path: &[&str]) -> usize {
-        self.found
-            .iter()
-            .find(|(found, _)| found == path)
-            .map_or(0, |(_, offset)| *offset)
+        let path: Vec<String> = path.iter().map(|name| (*name).to_owned()).collect();
+        self.0.get(&path).copied().unwrap_or(0)
     }
 
-    fn value(&mut self, text: &str, at: &mut usize, path: &mut Vec<String>) {
+    fn value(&mut self, text: &str, at: &mut usize, path: &mut Vec<String>) -> Result<(), Problem> {
         skip(text, at);
         let bytes = text.as_bytes();
-        let Some(&open) = bytes.get(*at) else { return };
+        let Some(&open) = bytes.get(*at) else {
+            return Ok(());
+        };
         if !matches!(open, b'{' | b'[') {
             scalar(text, at);
-            return;
+            return Ok(());
+        }
+        if path.len() >= MAX_DEPTH {
+            return Err(problem(
+                *at,
+                format!("nested deeper than {MAX_DEPTH} levels, which no field needs"),
+            ));
         }
         *at += 1;
         let mut index = 0_usize;
         loop {
             skip(text, at);
             match bytes.get(*at) {
-                None => return,
+                None => return Ok(()),
                 Some(b'}' | b']') => {
                     *at += 1;
-                    return;
+                    return Ok(());
                 }
                 Some(b',') => {
                     *at += 1;
@@ -450,11 +450,11 @@ impl Names {
                 (index - 1).to_string()
             };
             path.push(name);
-            if self.repeated.is_none() && self.found.iter().any(|(found, _)| found == path) {
-                self.repeated = Some((start, path.last().cloned().unwrap_or_default()));
+            if self.0.insert(path.clone(), start).is_some() {
+                let name = path.last().map_or("", String::as_str);
+                return Err(problem(start, format!("\"{name}\" is set twice; keep one")));
             }
-            self.found.push((path.clone(), start));
-            self.value(text, at, path);
+            self.value(text, at, path)?;
             path.pop();
         }
     }

@@ -341,18 +341,39 @@ fn mounts_mcp(
     state: &AppState,
     registration: &crate::core::SessionRegistration,
     split: bool,
-) -> bool {
-    !registration.system
-        && (split
-            || registration.execution_binding.is_some()
-            || mcp_bindings::local_generation_support(
-                state,
-                &registration.machine_id,
-                &registration.provider,
-                &registration.provider_version,
-                &registration.provider_generation_digest,
-            )
-            .is_ok())
+) -> Result<(), String> {
+    if registration.system {
+        return Err("system sessions cannot use MCP bindings".into());
+    }
+    if split || registration.execution_binding.is_some() {
+        return Ok(());
+    }
+    mcp_bindings::local_generation_support(
+        state,
+        &registration.machine_id,
+        &registration.provider,
+        &registration.provider_version,
+        &registration.provider_generation_digest,
+    )
+}
+
+/// Directory defaults are suggestions. Discard unavailable authority before
+/// freezing them, without relaxing an explicit Agent pin.
+fn narrow_optional(
+    signed: &mut Floor,
+    floors: &[Floor],
+    selection: &mut mcp_bindings::defaults::Selection,
+) {
+    signed.revision = 2;
+    let mut optional = signed.policy.clone();
+    for row in floors {
+        optional.restrict(&row.policy);
+    }
+    signed.policy.mcp = optional.mcp;
+    if !selection.bindings.is_empty() && signed.policy.mcp.as_ref().is_none_or(Vec::is_empty) {
+        selection.skipped =
+            Some("the session's policy allows none of the directory's MCP bindings".into());
+    }
 }
 
 // Split placement must be fenced before the runtime returns its private cwd.
@@ -459,7 +480,7 @@ pub(in crate::server) async fn reserve(
                 .map_err(refusal("parent_unavailable"))?,
         );
     }
-    let (bindings, required) = if let Some((principal, folder, split)) = directory {
+    let mut selection = if let Some((principal, folder, split)) = directory {
         mcp_bindings::defaults::selection(
             state,
             execution.as_ref().unwrap_or(runtime),
@@ -470,7 +491,10 @@ pub(in crate::server) async fn reserve(
         )
         .await?
     } else {
-        (Vec::new(), true)
+        mcp_bindings::defaults::Selection {
+            required: true,
+            ..Default::default()
+        }
     };
     if directory.is_none() {
         floors.push(floor(
@@ -483,17 +507,11 @@ pub(in crate::server) async fn reserve(
             },
         ));
     }
-    let mut signed = Floor::signed(format!("{:032x}", rand::random::<u128>()), bindings)
+    let epoch = format!("{:032x}", rand::random::<u128>());
+    let mut signed = Floor::signed(epoch, selection.bindings.clone())
         .map_err(|reason| format!("invalid_signed_policy: {reason:?}"))?;
-    if !required {
-        signed.revision = 2;
-        // Directory defaults are suggestions. Discard unavailable authority
-        // before freezing them, without relaxing an explicit Agent pin.
-        let mut optional = signed.policy.clone();
-        for row in &floors {
-            optional.restrict(&row.policy);
-        }
-        signed.policy.mcp = optional.mcp;
+    if !selection.required {
+        narrow_optional(&mut signed, &floors, &mut selection);
     }
     floors.push(signed);
     let ceiling = EffectivePolicy::resolve(&floors)
@@ -506,6 +524,9 @@ pub(in crate::server) async fn reserve(
         return Err("placement_denied".into());
     }
     reserve_policy(db, &registration.id, owner, b, &floors).await?;
+    if let Some(reason) = selection.skipped {
+        mcp_bindings::defaults::skip(&state.hub, &registration.id, reason);
+    }
     cache_memory(state, &registration.id, 1, &ceiling);
     Ok(())
 }

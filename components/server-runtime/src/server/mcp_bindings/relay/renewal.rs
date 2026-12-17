@@ -2,6 +2,21 @@
 //! may revive the original admission; the independent watcher keeps revoking it.
 use super::*;
 
+/// Why a session is renewed no further.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Lapse {
+    Authority,
+    /// The Machine did not extend the process: it stopped it while idle, or
+    /// its answer was lost. That says nothing about a message in flight.
+    Process,
+}
+
+impl From<&'static str> for Lapse {
+    fn from(_: &'static str) -> Self {
+        Self::Authority
+    }
+}
+
 pub fn start(state: &Arc<AppState>, id: &str, session: &Arc<Session>) {
     let state = Arc::downgrade(state);
     let session = Arc::downgrade(session);
@@ -12,40 +27,57 @@ pub fn start(state: &Arc<AppState>, id: &str, session: &Arc<Session>) {
             let (Some(state), Some(session)) = (state.upgrade(), session.upgrade()) else {
                 return;
             };
-            if renew(&state, &session).await.is_err() {
-                retire(&state, &id, &session);
+            if let Err(lapse) = renew(&state, &session).await {
+                end(&state.extensions.mcp, &id, &session, &lapse);
                 return;
             }
         }
     });
 }
 
-async fn renew(state: &AppState, session: &Session) -> Result<(), &'static str> {
-    session.current(state)?;
-    let (candidate, deadline) = {
-        let admission = session.admission.lock();
-        (
-            admission.renewal(&state.extensions.bindings, &state.hub)?,
-            admission.deadline(),
-        )
-    };
-    let mut cancelled = session.subscribe_cancellation()?;
-    let request = TransportRequest::Renew {
-        handle: session.remote.handle.clone(),
-        profile: Box::new(candidate.profile(&state.service_id)),
-    };
-    let response = tokio::select! {
-        biased;
-        _ = cancelled.changed() => return Err("mcp_authority_ended"),
-        () = tokio::time::sleep_until(deadline) => return Err("mcp_authority_ended"),
-        response = state.machine_control.mcp_request_on_connection(&session.remote.connection, request) => response,
-    }.map_err(|_| "mcp_unavailable")?;
-    if response != json!({"renewed":true}) {
-        return Err("mcp_unavailable");
+pub(super) fn end(relay: &Relay, id: &str, session: &Session, lapse: &Lapse) {
+    match lapse {
+        Lapse::Authority => relay.retire(id, session),
+        Lapse::Process => relay.forget(id),
     }
+}
+
+async fn renew(state: &AppState, session: &Session) -> Result<(), Lapse> {
+    session.current(state)?;
+    let candidate = session
+        .admission
+        .lock()
+        .renewal(&state.extensions.bindings, &state.hub)?;
+    extend(session, candidate.profile(&state.service_id)).await?;
     session.current(state)?;
     session
         .admission
         .lock()
-        .commit_renewal(candidate, &state.extensions.bindings, &state.hub)
+        .commit_renewal(candidate, &state.extensions.bindings, &state.hub)?;
+    Ok(())
+}
+
+/// Asks the Machine to extend the process, within the current admission.
+pub(super) async fn extend(
+    session: &Session,
+    profile: crate::mcp_binding::ProcessProfile,
+) -> Result<(), Lapse> {
+    let mut cancelled = session.subscribe_cancellation()?;
+    let deadline = session.admission.lock().deadline();
+    let request = TransportRequest::Renew {
+        handle: session.remote.handle.clone(),
+        profile: Box::new(profile),
+    };
+    let remote = &session.remote;
+    let response = tokio::select! {
+        biased;
+        _ = cancelled.changed() => return Err(Lapse::Authority),
+        () = tokio::time::sleep_until(deadline) => return Err(Lapse::Authority),
+        response = remote.control.mcp_request_on_connection(&remote.connection, request) => response,
+    };
+    if response == Ok(json!({"renewed":true})) {
+        Ok(())
+    } else {
+        Err(Lapse::Process)
+    }
 }

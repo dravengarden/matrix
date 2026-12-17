@@ -12,7 +12,7 @@ import {
   memoryToolNames,
   sessionExtensions,
 } from "@cowboy/memory-client";
-import { localMcpBindings, localProjectMcpDenials, projectConfigNotice } from "./mcp.mjs";
+import { localMcpBindings, localNativeServers, projectConfigNotice } from "./mcp.mjs";
 export { callGuidance, ZionClient, memoryConfiguration, memoryToolNames, sessionExtensions };
 export function localControlPlaneName(callContext) {
   return callContext ? "matrix" : undefined;
@@ -89,42 +89,29 @@ function initializeSettings(args) {
   return nativeOption(args, "--initialize-fields")?.value?.split(",").includes("settings");
 }
 
-function stringList(value) {
-  return value === undefined || Array.isArray(value);
-}
-
-// The flag settings of one launch: the Matrix mount replaces a stale server of
-// the former name, and unapproved project servers (mcp.mjs) stay off.
-function launchSettings(settings, core, unapproved) {
-  settings ??= {};
+function denyLegacyControlPlane(settings = {}) {
   if (
+    !settings ||
     typeof settings !== "object" ||
     Array.isArray(settings) ||
-    !stringList(settings.deniedMcpServers) ||
-    !stringList(settings.disabledMcpjsonServers)
+    (settings.deniedMcpServers !== undefined && !Array.isArray(settings.deniedMcpServers))
   ) {
     throw new Error("Invalid native Claude flag settings");
   }
-  const result = { ...settings };
-  if (core === "matrix") {
-    const denied = settings.deniedMcpServers ?? [];
-    result.deniedMcpServers = denied.some((entry) => entry?.serverName === "cowboy")
+  const denied = settings.deniedMcpServers ?? [];
+  return {
+    ...settings,
+    deniedMcpServers: denied.some((entry) => entry?.serverName === "cowboy")
       ? denied
-      : [...denied, { serverName: "cowboy" }];
-  }
-  if (unapproved.length) {
-    result.disabledMcpjsonServers = [
-      ...new Set([...(settings.disabledMcpjsonServers ?? []), ...unapproved]),
-    ];
-  }
-  return result;
+      : [...denied, { serverName: "cowboy" }],
+  };
 }
 
 // Claude's native server deny-list is invocation-scoped. Preserve the SDK's
 // delivery choice: settings sent in initialize must NOT also get --settings.
 // Other flag settings are copied into the private stage, never edited in place.
-export async function localControlPlaneArguments(args, core, stage, unapproved = []) {
-  if ((core !== "matrix" && !unapproved.length) || initializeSettings(args)) return args;
+export async function localControlPlaneArguments(args, core, stage) {
+  if (core !== "matrix" || initializeSettings(args)) return args;
   const option = nativeOption(args, "--settings");
   let settings = {};
   if (option) {
@@ -140,12 +127,9 @@ export async function localControlPlaneArguments(args, core, stage, unapproved =
     } catch {
       throw new Error("Invalid native Claude flag settings");
     }
-    if (settings === null) throw new Error("Invalid native Claude flag settings");
   }
   const path = join(stage, "matrix-control-settings.json");
-  await writeFile(path, JSON.stringify(launchSettings(settings, core, unapproved)), {
-    mode: 0o600,
-  });
+  await writeFile(path, JSON.stringify(denyLegacyControlPlane(settings)), { mode: 0o600 });
   if (!option) return [...args, "--settings", path];
   const forwarded = [...args];
   forwarded[option.joined ? option.index : option.index + 1] = option.joined
@@ -154,20 +138,18 @@ export async function localControlPlaneArguments(args, core, stage, unapproved =
   return forwarded;
 }
 
-export function localControlPlaneInitialize(frame, args, core, unapproved = []) {
+export function localControlPlaneInitialize(frame, args, core) {
   if (
-    (core !== "matrix" && !unapproved.length) ||
+    core !== "matrix" ||
     frame.type !== "control_request" ||
     frame.request?.subtype !== "initialize"
   )
     return frame;
   const request = { ...frame.request };
-  if (initializeSettings(args)) {
-    request.settings = launchSettings(request.settings, core, unapproved);
-  }
+  if (initializeSettings(args)) request.settings = denyLegacyControlPlane(request.settings);
   // An SDK caller's stale explicit Matrix entry must not replace the bound
   // control plane. Other native servers (including Zion) are left alone.
-  if (core === "matrix" && request.mcpServers && Object.hasOwn(request.mcpServers, "matrix")) {
+  if (request.mcpServers && Object.hasOwn(request.mcpServers, "matrix")) {
     request.mcpServers = { ...request.mcpServers, matrix: controlMcp() };
   }
   return { ...frame, request };
@@ -213,14 +195,29 @@ async function send(stream, frame) {
 
 // Local sessions retain the upstream ACP tool surface. The remote Mods facade
 // uses the same memory client but still owns every project tool separately.
+//
+// Native would read `.mcp.json` again after this checked it, so it runs with
+// --strict-mcp-config and gets the servers it would have loaded from the
+// bytes checked here. Our file comes first: an SDK caller's own --mcp-config
+// still overrides a user's server of the same name.
 export async function localMemoryNative(executable, args) {
-  const { names: unapproved, denied } = await localProjectMcpDenials(process.cwd());
-  for (const file of denied) process.stderr.write(projectConfigNotice(file));
+  const environment = scrubNativeEnvironment({ ...process.env });
+  const native = args.includes("--strict-mcp-config")
+    ? { servers: {}, denied: [], notices: [] }
+    : await localNativeServers(process.cwd(), {
+        environment,
+        scopes: nativeOption(args, "--setting-sources")?.value?.split(","),
+        executable,
+      });
+  for (const file of native.denied) process.stderr.write(projectConfigNotice(file));
+  for (const notice of native.notices) process.stderr.write(notice);
   const bindings = await localMcpBindings(await sessionExtensions());
   const config = await memoryConfiguration("claude");
   const memory = await ZionClient.open(config);
   const core = localControlPlaneName(callContext());
   const stage = await mkdtemp(join(tmpdir(), "cowboy-zion-"));
+  const snapshot = join(stage, "native-mcp.json");
+  await writeFile(snapshot, JSON.stringify({ mcpServers: native.servers }), { mode: 0o600 });
   const mcp = join(stage, "mcp.json");
   await writeFile(
     mcp,
@@ -237,23 +234,28 @@ export async function localMemoryNative(executable, args) {
   );
   let nativeArgs;
   try {
-    nativeArgs = await localControlPlaneArguments(args, core, stage, unapproved);
+    nativeArgs = await localControlPlaneArguments(args, core, stage);
   } catch (error) {
     await memory?.close();
     await rm(stage, { recursive: true, force: true });
     throw error;
   }
-  const bridge = Boolean(
-    memory || core === "matrix" || (unapproved.length && initializeSettings(args)),
-  );
-  const childEnv = scrubNativeEnvironment({
-    ...process.env,
+  const bridge = Boolean(memory || core === "matrix");
+  const childEnv = {
+    ...environment,
     ...(memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
-  });
-  const child = spawn(executable, [...nativeArgs, "--mcp-config", mcp], {
-    env: childEnv,
-    stdio: bridge ? ["pipe", "pipe", "inherit"] : "inherit",
-  });
+  };
+  const child = spawn(
+    executable,
+    [
+      "--strict-mcp-config",
+      `--mcp-config=${snapshot}`,
+      ...nativeArgs.filter((argument) => argument !== "--strict-mcp-config"),
+      "--mcp-config",
+      mcp,
+    ],
+    { env: childEnv, stdio: bridge ? ["pipe", "pipe", "inherit"] : "inherit" },
+  );
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));
   }
@@ -271,7 +273,7 @@ export async function localMemoryNative(executable, args) {
   }
   const input = (async () => {
     for await (const incoming of frames(process.stdin)) {
-      const frame = localControlPlaneInitialize(incoming, args, core, unapproved);
+      const frame = localControlPlaneInitialize(incoming, args, core);
       if (memory && frame.type === "user") {
         const prompt = claudePrompt(frame);
         if (prompt.trim() && !prompt.trimStart().startsWith("/")) {

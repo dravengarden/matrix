@@ -276,8 +276,11 @@ impl Connection {
                 }
                 Ok(Value::Null)
             }
-            // The stateless revision removed `ping`; a live process answers it.
+            // The stateless revision removed `ping`: the process answers by
+            // being alive, and one that ended ends its handle.
             Some("ping") if stateless => {
+                let exited = self.server.child.try_wait()?;
+                ensure!(exited.is_none(), "MCP server exited");
                 Ok(json!({"jsonrpc":"2.0","id":message["id"],"result":{}}))
             }
             _ if stateless => {

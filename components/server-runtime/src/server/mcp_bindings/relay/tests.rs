@@ -285,3 +285,174 @@ async fn renewal_ack_cannot_restore_expired_or_replaced_admission() {
         tokio::time::resume();
     }
 }
+
+/// One session of `relay` under handle `relay-test`, with the Machine's end.
+struct Served {
+    relay: Relay,
+    session: Arc<Session>,
+    execution: ConnectionToken,
+    control: Arc<MachineControl>,
+    commands: mpsc::UnboundedReceiver<MachineCommand>,
+    policies: super::super::Policies,
+    hub: super::super::Hub,
+    _runtime: mpsc::UnboundedReceiver<MachineCommand>,
+    _root: tempfile::TempDir,
+}
+
+impl Served {
+    async fn new() -> Self {
+        let (hub, meta, policies, store, root) = fixture().await;
+        let saved = policies
+            .replace(&hub, &store, &meta, update(None, vec![binding()]))
+            .await
+            .unwrap();
+        let control = Arc::new(MachineControl::default());
+        let (runtime, _runtime) = connect(&control, "runtime");
+        let (execution, commands) = connect(&control, "execution");
+        let session = Arc::new(Session {
+            admission: Mutex::new(
+                policies
+                    .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+                    .unwrap(),
+            ),
+            grant: Grant {
+                grant_id: "grant-one".into(),
+                parent_session_id: meta.id.clone(),
+                agent_api: true,
+                agent_actions: true,
+                mcp: true,
+            },
+            runtime,
+            remote: Remote {
+                control: Arc::clone(&control),
+                connection: execution.clone(),
+                handle: format!("mcp-{}", "a".repeat(32)),
+                closed: AtomicBool::new(false),
+            },
+            cancelled: watch::channel(false).0,
+            _permit: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+            view: false,
+        });
+        let relay = Relay::default();
+        relay
+            .sessions
+            .lock()
+            .insert("relay-test".into(), Arc::clone(&session));
+        Self {
+            relay,
+            session,
+            execution,
+            control,
+            commands,
+            policies,
+            hub,
+            _runtime,
+            _root: root,
+        }
+    }
+
+    /// The next command's request and its ID.
+    fn next(&mut self) -> (String, TransportRequest) {
+        match self.commands.try_recv().unwrap() {
+            MachineCommand::McpTransport {
+                request_id,
+                request,
+            } => (request_id, request),
+            other => panic!("unexpected command {other:?}"),
+        }
+    }
+
+    fn answer(&self, request_id: String, response: Value) {
+        self.control.record_remote(
+            &self.execution,
+            crate::machine_protocol::MachineEvent::McpTransportResponse {
+                request_id,
+                response,
+            },
+        );
+    }
+}
+
+fn tool_call() -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})
+}
+
+#[tokio::test]
+async fn an_idle_stop_seen_by_renewal_leaves_the_answer_to_the_message_in_flight() {
+    // The Machine's answer to the message decides: it was never written, or
+    // nobody knows. Neither is reported as the end of the authority.
+    for code in ["mcp_handle_unavailable", "mcp_unavailable"] {
+        let mut served = Served::new().await;
+        let session = Arc::clone(&served.session);
+        let mut message = Box::pin(session.deliver(tool_call()));
+        assert!(futures::poll!(&mut message).is_pending());
+        let (sent, request) = served.next();
+        assert!(matches!(request, TransportRequest::Request { .. }));
+        let profile = session
+            .admission
+            .lock()
+            .profile(&format!("svc-{}", "a".repeat(32)));
+        let mut renewal = Box::pin(renewal::extend(&session, profile));
+        assert!(futures::poll!(&mut renewal).is_pending());
+        let (renew, request) = served.next();
+        assert!(matches!(request, TransportRequest::Renew { .. }));
+        served.answer(renew, json!({"error":"mcp_unavailable"}));
+        let lapse = renewal.await.unwrap_err();
+        assert_eq!(lapse, renewal::Lapse::Process);
+        renewal::end(&served.relay, "relay-test", &session, &lapse);
+        // No later message takes the handle, and this one is not cancelled.
+        assert!(served.relay.sessions.lock().is_empty());
+        assert!(futures::poll!(&mut message).is_pending());
+        assert!(served.commands.try_recv().is_err());
+        served.answer(sent, json!({"error":code}));
+        assert_eq!(message.await, Ok(Ok(json!({"error":code}))));
+        session
+            .scope_current(&served.policies, &served.hub, &served.control)
+            .unwrap();
+        // The process is closed once nothing holds the session.
+        drop(session);
+        let Served {
+            session,
+            mut commands,
+            ..
+        } = served;
+        drop(session);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            MachineCommand::McpTransport {
+                request: TransportRequest::Close { .. },
+                ..
+            }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_the_authority_still_interrupts_a_message_in_flight() {
+    let mut served = Served::new().await;
+    let session = Arc::clone(&served.session);
+    let mut message = Box::pin(session.deliver(tool_call()));
+    assert!(futures::poll!(&mut message).is_pending());
+    let (sent, _) = served.next();
+    renewal::end(
+        &served.relay,
+        "relay-test",
+        &session,
+        &renewal::Lapse::from("epoch_changed"),
+    );
+    served.answer(sent, json!({"error":"mcp_handle_unavailable"}));
+    assert_eq!(message.await, Err("mcp_authority_ended"));
+    assert!(served.relay.sessions.lock().is_empty());
+    assert_eq!(
+        session.deliver(tool_call()).await,
+        Err("mcp_authority_ended")
+    );
+    let profile = session
+        .admission
+        .lock()
+        .profile(&format!("svc-{}", "a".repeat(32)));
+    assert_eq!(
+        renewal::extend(&session, profile).await,
+        Err(renewal::Lapse::Authority)
+    );
+}

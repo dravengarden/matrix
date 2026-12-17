@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
   expandVariables,
-  localProjectMcpDenials,
+  localNativeServers,
   loopbackUrl,
   mcpToolPrefix,
   nativeMcpServers,
@@ -210,7 +210,7 @@ test("an unapproved project file starts nothing and a change withdraws its appro
   assert.equal((await launch(path, approved)).started, true);
 });
 
-test("an unbound session turns unapproved project servers off by name", async (t) => {
+test("an unbound session is given only approved project files", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "matrix-mcp-unbound-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -221,15 +221,24 @@ test("an unbound session turns unapproved project servers off by name", async (t
   const outerText = JSON.stringify({ mcpServers: { outer: { command: "true" } } });
   await writeFile(outer, outerText);
   await writeFile(join(cwd, ".mcp.json"), '\ufeff{"mcpServers":{"inner":{"command":"true"}}}');
-  const denials = async () => (await localProjectMcpDenials(cwd, { HOME: home })).names;
-  assert.deepEqual(await denials(), ["outer", "inner"]);
+  const plan = () => localNativeServers(cwd, { environment: { HOME: home, PATH: "" } });
+  const denials = async () => (await plan()).denied.map(({ path }) => path);
+  const inner = join(cwd, ".mcp.json");
+  assert.deepEqual(await denials(), [outer, inner]);
   await writeFile(
     join(home, ".claude.json"),
     JSON.stringify({ matrixApprovedMcpConfigs: { [outer]: sha256(outerText) } }),
   );
-  assert.deepEqual(await denials(), ["inner"]);
+  assert.deepEqual(await denials(), [inner]);
+  assert.deepEqual(Object.keys((await plan()).servers), ["outer"]);
+  // Native's own rejection still applies to an approved file.
+  await mkdir(join(cwd, ".claude"));
+  const settings = join(cwd, ".claude/settings.local.json");
+  await writeFile(settings, '{"disabledMcpjsonServers":["outer"]}');
+  assert.deepEqual((await plan()).servers, {});
+  await rm(settings);
   await writeFile(outer, outerText + " ");
-  assert.deepEqual(await denials(), ["outer", "inner"]);
+  assert.deepEqual(await denials(), [outer, inner]);
   // What cannot be checked is refused, not left to native.
   await writeFile(outer, Buffer.alloc(4 * 1024 * 1024 + 1, 32));
   await assert.rejects(denials(), /at most 4 MiB/);

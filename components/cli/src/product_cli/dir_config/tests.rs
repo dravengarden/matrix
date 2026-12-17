@@ -163,3 +163,68 @@ fn files_are_read_with_their_name_in_every_error() {
     std::fs::write(&path, " ".repeat(65 * 1024)).unwrap();
     assert!(load(&path).is_err());
 }
+
+/// Valid JSON of just under the size limit, nested as deep as that allows.
+fn deeply_nested() -> [(&'static str, String); 2] {
+    let arrays = 32 * 1024 - 64;
+    let objects = 64 * 1024 / 6 - 64;
+    [
+        (
+            "arrays",
+            format!(
+                "{{\"mcp_bindings\":{}{}}}",
+                "[".repeat(arrays),
+                "]".repeat(arrays)
+            ),
+        ),
+        (
+            "objects",
+            format!(
+                "{{\"project\":{}1{}}}",
+                "{\"a\":".repeat(objects),
+                "}".repeat(objects)
+            ),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn deep_nesting_is_refused_where_it_passes_the_limit() {
+    use clap::Parser as _;
+    #[derive(clap::Parser)]
+    struct Connect {
+        #[command(flatten)]
+        connect: ConnectArgs,
+    }
+    let root = tempfile::tempdir().unwrap();
+    // Nothing accepts here and no request may be made: the file is refused
+    // before a client exists.
+    let connect = Connect::parse_from(["fixture"]).connect;
+    for (kind, text) in deeply_nested() {
+        assert!(text.len() as u64 <= MAX_BYTES, "{kind}");
+        let found = messages(&text);
+        assert_eq!(found.len(), 1, "{kind}");
+        assert!(found[0].2.contains("nested deeper than 8"), "{found:?}");
+        let file = root.path().join(kind);
+        std::fs::write(&file, &text).unwrap();
+        for command in [
+            ConfigCommand::Check { file: file.clone() },
+            ConfigCommand::Apply {
+                directory: "research".into(),
+                file: file.clone(),
+            },
+        ] {
+            let error = run(&connect, command).await.unwrap_err().to_string();
+            assert!(error.contains("nested deeper than 8"), "{kind}: {error}");
+        }
+    }
+    // The limit counts open containers, and a long flat list is no problem.
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    assert!(Names::scan(&nested(MAX_DEPTH)).is_ok());
+    assert_eq!(
+        Names::scan(&nested(MAX_DEPTH + 1)).err().unwrap().offset,
+        MAX_DEPTH
+    );
+    let flat = format!("[{}1]", "1,".repeat(30_000));
+    assert_eq!(Names::scan(&flat).unwrap().0.len(), 30_001);
+}

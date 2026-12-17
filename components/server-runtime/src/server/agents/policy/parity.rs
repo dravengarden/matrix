@@ -439,3 +439,107 @@ async fn fresh_head_conflict_precedes_even_attempted_link_capture() -> Result<()
     assert!(state.hub.session_info(id).is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_directory_default_that_selects_nothing_keeps_its_reason() -> Result<()> {
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    let fixture = Fixture::with_pins(
+        Arc::new(peer_notices::tests::UnusedAgentApi),
+        crate::core::Hub::new(),
+        "directory-mcp-test",
+        None,
+        None,
+        &["codex=hawk".into()],
+    )
+    .await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (account, _, preset) = tests_support::legacy_variant(state).await?;
+    let key = "ssh-ed25519 QUJD";
+    db.execute_for_test(&format!("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status,public_key) VALUES ('hawk','hawk','local','linux','x86_64','offline','{key}') ON CONFLICT(id) DO UPDATE SET public_key=excluded.public_key")).await?;
+    let active = |digit: &str| {
+        json!({
+            "plugin_id":"suger","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
+            "generation_digest":format!("sha256:{}", digit.repeat(64)),
+            "contract_fingerprint":format!("sha256:{}", "c".repeat(64)),
+        })
+    };
+    let inventory = json!({
+        "plugins":[active("a"), active("b")],
+    });
+    db.machine_connected("hawk", key, "epoch", "linux", "x86_64", "local", &inventory)
+        .await?;
+    let (tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .machine_control
+        .install("hawk".into(), "epoch".into(), true, 70, tx);
+    let principal = crate::product_auth::ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: crate::admin::AdminRole::Owner,
+    };
+    let defaults = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_read"]}]"#;
+    state
+        .hub
+        .sync_apply_as(
+            &crate::server::client_commands::folder_actor(state, &principal),
+            "folders",
+            "directory".into(),
+            "create",
+            &json!({"id":"work","name":"Work","defaults":{"mcp_bindings":defaults}}),
+        )
+        .map_err(anyhow::Error::msg)?;
+    for (id, split, expected) in [
+        ("ambiguous", Some("hawk"), "several active generations"),
+        ("unsupported", None, "single-Machine sessions"),
+    ] {
+        let session = registration(id, &account, "hawk");
+        reserve(
+            state,
+            &session,
+            None,
+            Some(&preset.id),
+            None,
+            CallerKind::PersonInteractive,
+            Some((&principal, Some("work"), split)),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let meta = crate::core::Hub::prepare_session(session);
+        db.insert_session(&meta).await?;
+        assert!(state.hub.project_persisted_session(meta));
+        mcp_bindings::defaults::resolve_at_creation(state, &principal, id, Some("work")).await;
+        let frozen = db.frozen_policy(id).await?.unwrap();
+        assert_eq!(frozen.maximum.mcp, Some(Vec::new()), "{id}");
+        let outcome = mcp_bindings::defaults::observation(&state.hub, id);
+        assert_eq!(outcome["state"], "skipped", "{id}: {outcome}");
+        let reason = outcome["reason"].as_str().unwrap();
+        assert!(reason.contains(expected), "{id}: {reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ceiling_that_discards_every_optional_binding_says_so() {
+    let binding = |name: &str| -> crate::mcp_binding::Binding {
+        serde_json::from_value(json!({
+            "name":name,"tools":["read"],
+            "server":{"plugin_id":name,"generation_digest":format!("sha256:{}", "a".repeat(64))},
+        }))
+        .unwrap()
+    };
+    let narrowed = |allowed: Vec<crate::mcp_binding::Binding>| {
+        let mut selection = mcp_bindings::defaults::Selection {
+            bindings: vec![binding("one"), binding("two")],
+            ..Default::default()
+        };
+        let mut signed = Floor::signed("a".repeat(32), selection.bindings.clone()).unwrap();
+        let ceiling = Floor::signed("b".repeat(32), allowed).unwrap();
+        narrow_optional(&mut signed, &[ceiling], &mut selection);
+        (signed.policy.mcp.unwrap().len(), selection.skipped)
+    };
+    assert_eq!(narrowed(vec![binding("one")]), (1, None));
+    let (left, skipped) = narrowed(Vec::new());
+    assert_eq!(left, 0);
+    assert!(skipped.unwrap().contains("allows none"));
+}

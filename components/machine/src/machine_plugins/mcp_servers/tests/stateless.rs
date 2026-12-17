@@ -228,3 +228,24 @@ async fn an_idle_process_stops_and_its_handle_reports_an_unsent_request() {
     sessions.request(&next, initialize()).await.unwrap();
     assert_eq!(lines(&root, "starts").len(), 2);
 }
+
+#[tokio::test]
+async fn a_stateless_server_that_exited_answers_no_ping() {
+    let once = DISCOVERED.replace(" ;;", "; exit 0 ;;");
+    let (store, profile, root) = server(&format!("{once}\n{HANDSHAKE}")).await;
+    let (process, _scope, _owner) = open(&store, &profile).await;
+    let reply = process.request(initialize()).await.unwrap();
+    assert_eq!(reply["result"]["serverInfo"]["name"], "stateless-fixture");
+    // The exit itself is asynchronous; a zombie still has its /proc entry.
+    let stat = format!("/proc/{}/stat", lines(&root, "starts")[0]);
+    while !std::fs::read_to_string(&stat).is_ok_and(|stat| stat.contains(") Z ")) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let ping = json!({"jsonrpc":"2.0","id":9,"method":"ping"});
+    let error = process.request(ping.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("exited"), "{error:#}");
+    // The handle ended with it, and no second process was started.
+    let error = process.request(ping).await.unwrap_err();
+    assert!(error.is::<NeverSent>(), "{error:#}");
+    assert_eq!(lines(&root, "starts").len(), 1);
+}

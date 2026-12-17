@@ -78,7 +78,7 @@ pub async fn resolve_at_creation(
                             reason: None,
                         },
                     );
-                } else {
+                } else if !matches!(load(&state.hub, session), Some(Outcome::Skipped { .. })) {
                     record(
                         &state.hub,
                         session,
@@ -223,28 +223,61 @@ async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding
     pin_on(state, &machine, value).await
 }
 
+/// The bindings a new session's frozen policy starts from.
+#[derive(Default)]
+pub(in crate::server) struct Selection {
+    pub bindings: Vec<Binding>,
+    pub required: bool,
+    /// Why a directory default selected nothing.
+    pub skipped: Option<String>,
+}
+
+/// Keep why a reserved policy admits none of the directory's bindings. The
+/// session is registered later; [`resolve_at_creation`] leaves this in place.
+pub(in crate::server) fn skip(hub: &Hub, session: &str, reason: String) {
+    record(hub, session, &Outcome::Skipped { reason });
+}
+
+/// `placement` says whether the session will run where bindings can mount.
 pub(in crate::server) async fn selection(
     state: &AppState,
     machine: &str,
     principal: &crate::product_auth::ProductPrincipal,
     folder: Option<&str>,
     parent: Option<&str>,
-    supported: bool,
-) -> Result<(Vec<Binding>, bool), String> {
+    placement: Result<(), String>,
+) -> Result<Selection, String> {
     let defaults = super::super::folder_defaults::resolve(state, principal, folder)?;
-    let capable = supported
-        && state
+    let capable = placement.and_then(|()| {
+        state
             .machine_control
             .connection_protocol(machine)
             .is_some_and(|(_, v)| {
                 v >= crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION
-            });
+            })
+            .then_some(())
+            .ok_or_else(|| {
+                format!("execution Machine {machine} is offline or does not support MCP bindings")
+            })
+    });
     if let Some(value) = defaults.values.get(&DefaultKey::McpBindings) {
-        let optional = match value {
-            Some(raw) if capable => pin_on(state, machine, raw).await.unwrap_or_default(),
-            _ => Vec::new(),
+        let Some(raw) = value else {
+            return Ok(Selection::default());
         };
-        return Ok((optional, false));
+        let pinned = match capable {
+            Ok(()) => pin_on(state, machine, raw).await,
+            Err(reason) => Err(reason),
+        };
+        return Ok(match pinned {
+            Ok(bindings) => Selection {
+                bindings,
+                ..Selection::default()
+            },
+            Err(reason) => Selection {
+                skipped: Some(reason),
+                ..Selection::default()
+            },
+        });
     }
     if let Some(id) = parent {
         let source = state.hub.session_info(id).ok_or("parent_unavailable")?.meta;
@@ -252,12 +285,16 @@ pub(in crate::server) async fn selection(
             return Err("parent_unavailable".into());
         }
         let selected = bindings_from_session(&state.hub, &source)?;
-        if !selected.is_empty() && !capable {
+        if !selected.is_empty() && capable.is_err() {
             return Err("unsupported_mcp_placement".into());
         }
-        return Ok((selected, true));
+        return Ok(Selection {
+            bindings: selected,
+            required: true,
+            skipped: None,
+        });
     }
-    Ok((Vec::new(), false))
+    Ok(Selection::default())
 }
 
 async fn pin_on(state: &AppState, machine: &str, value: &str) -> Result<Vec<Binding>, String> {

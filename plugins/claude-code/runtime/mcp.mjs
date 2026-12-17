@@ -34,9 +34,11 @@ import {
   projectConfigFile,
   projectConfigNotice,
 } from "../../../components/provider-runtime/mcp-bindings.mjs";
+import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { posix } from "node:path";
+import { promisify } from "node:util";
 
 export { projectConfigApproved, projectConfigFile, projectConfigNotice };
 
@@ -134,54 +136,11 @@ export function projectConfigNotices(inputs) {
     .map(projectConfigNotice);
 }
 
-// An unbound session runs native itself, which would load every `.mcp.json`
-// without asking. Returns the server names to turn off for this launch and
-// the denied files. A file native may read but this cannot check is refused.
-export async function localProjectMcpDenials(cwd, environment = process.env) {
-  const home = environment.CLAUDE_CONFIG_DIR || environment.HOME || homedir();
-  const read = async (path) => {
-    try {
-      const info = await stat(path);
-      if (info.isDirectory()) return undefined;
-      if (!info.isFile() || info.size > MAX_CONFIG_BYTES) {
-        throw new Error("MCP configuration is not a regular file of at most 4 MiB");
-      }
-      return await readFile(path);
-    } catch (error) {
-      if (["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes(error.code)) return undefined;
-      throw error;
-    }
-  };
-  const canonicalize = (path) => realpath(path).catch(() => undefined);
-  const names = new Set();
-  const denied = [];
-  let userConfig;
-  for (const directory of projectConfigDirectories(cwd)) {
-    const path = posix.join(directory, ".mcp.json");
-    const bytes = await read(path);
-    if (!bytes) continue;
-    userConfig ??= (await read(posix.join(home, ".claude.json")))?.toString("utf8") ?? "";
-    const file = await projectConfigFile(path, bytes, userConfig, canonicalize);
-    const declared = Object.keys(parse(file.text)?.mcpServers ?? {});
-    if (!declared.length || projectConfigApproved(userConfig, file)) continue;
-    denied.push(file);
-    // Native disables by name, so a denied name is off in every file.
-    for (const name of declared) names.add(name);
-  }
-  return { names: [...names], denied };
-}
-
-// The servers native would load, in its precedence, with where each runs.
-// `userConfig` is ~/.claude.json's text, `projectConfigs` the `.mcp.json`
-// files (projectConfigFile) root first. Returns entries ready for native's --mcp-config and the
-// servers this session cannot offer, with why.
-export function targetMcpServers({ userConfig, projectConfigs, cwd, repositoryRoot, environment }) {
-  const user = parse(userConfig ?? "") ?? {};
-  const local = user.projects?.[projectKey(cwd, repositoryRoot)] ?? {};
-  const disabledProject = new Set(
-    Array.isArray(local.disabledMcpjsonServers) ? local.disabledMcpjsonServers : [],
-  );
-  const disabled = new Set(Array.isArray(local.disabledMcpServers) ? local.disabledMcpServers : []);
+// The servers native would load, in its precedence, and the project files that
+// may not take part. `local` is the working directory's entry in `user`.
+function mergeScopes({ user, local, userConfig, projectConfigs, rejected = [] }) {
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const disabledProject = new Set([...list(local.disabledMcpjsonServers), ...rejected]);
   const merged = new Map();
   for (const [name, server] of servers(user.mcpServers)) {
     merged.set(name, { scope: "user", server });
@@ -198,6 +157,149 @@ export function targetMcpServers({ userConfig, projectConfigs, cwd, repositoryRo
   for (const [name, server] of servers(local.mcpServers)) {
     merged.set(name, { scope: "local", server });
   }
+  return { merged, denied, disabled: new Set(list(local.disabledMcpServers)) };
+}
+
+async function readConfig(path) {
+  try {
+    const info = await stat(path);
+    if (info.isDirectory()) return undefined;
+    if (!info.isFile() || info.size > MAX_CONFIG_BYTES) {
+      throw new Error("MCP configuration is not a regular file of at most 4 MiB");
+    }
+    return await readFile(path);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
+async function output(command, args, options) {
+  const { stdout } = await promisify(execFile)(command, args, {
+    timeout: 10_000,
+    maxBuffer: MAX_CONFIG_BYTES,
+    ...options,
+  });
+  return stdout;
+}
+
+// The directory whose `projects` entry native uses: the main checkout for a
+// linked worktree, else the repository root (measured, 2.1.346).
+async function localProjectRoot(cwd, environment) {
+  const paths = await output(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+    { cwd, env: environment },
+  ).catch(() => "");
+  const [top, common] = paths.split("\n");
+  if (!top) return undefined;
+  return posix.basename(common) === ".git" ? posix.dirname(common) : top;
+}
+
+// Servers of the plugins the user enabled for themselves, named and expanded
+// as native does. A plugin the project brings or enables is left out, like its
+// `.mcp.json`; so is a server that needs native's own plugin options.
+async function userPluginServers(cwd, { environment, executable }) {
+  const servers = {};
+  const notices = [];
+  let plugins;
+  try {
+    plugins = JSON.parse(
+      await output(executable, ["plugin", "list", "--json"], { cwd, env: environment }),
+    );
+    if (!Array.isArray(plugins)) throw new Error("unexpected plugin list");
+  } catch (error) {
+    notices.push(`Matrix: plugin MCP servers are unavailable (${error.code ?? error.name})\n`);
+    return { servers, notices };
+  }
+  for (const plugin of plugins) {
+    const root = plugin.readFromFolder ?? plugin.installPath;
+    if (plugin.scope !== "user" || !plugin.enabled || !plugin.mcpServers || !root) continue;
+    for (const [name, server] of Object.entries(plugin.mcpServers)) {
+      const key = `plugin:${plugin.mcpServerNamespace}:${name}`;
+      const variables = { CLAUDE_PLUGIN_ROOT: root };
+      const expanded = expandVariables(server, variables);
+      if (/\$\{(user_config\.|CLAUDE_PLUGIN_DATA)/.test(JSON.stringify(expanded))) {
+        notices.push(`Matrix: MCP server ${key} needs plugin options and was not started\n`);
+        continue;
+      }
+      const stdio = typeof expanded.command === "string";
+      servers[key] = stdio ? { ...expanded, env: { ...variables, ...expanded.env } } : expanded;
+    }
+  }
+  return { servers, notices };
+}
+
+// An unbound session runs native itself, with --strict-mcp-config: native
+// then reads no MCP configuration but what it is given. Returns the servers it
+// would have loaded, unexpanded, taken from the bytes checked here. A
+// `.mcp.json` that appears or changes afterwards is never looked at.
+// `scopes` are native's --setting-sources; absent means all of them.
+export async function localNativeServers(
+  cwd,
+  { environment = process.env, scopes = ["user", "project", "local"], executable } = {},
+) {
+  const home = environment.HOME || homedir();
+  const directory = environment.CLAUDE_CONFIG_DIR || posix.join(home, ".claude");
+  const text = async (path) => new TextDecoder().decode(await readConfig(path));
+  const userConfig = await text(posix.join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json"));
+  const all = parse(userConfig) ?? {};
+  const project = all.projects?.[projectKey(cwd, await localProjectRoot(cwd, environment))] ?? {};
+  const projectConfigs = [];
+  for (const parent of scopes.includes("project") ? projectConfigDirectories(cwd) : []) {
+    const path = posix.join(parent, ".mcp.json");
+    const bytes = await readConfig(path);
+    if (!bytes) continue;
+    projectConfigs.push(
+      await projectConfigFile(path, bytes, userConfig, (file) =>
+        realpath(file).catch(() => undefined),
+      ),
+    );
+  }
+  // Servers of an approved file can still be turned off in native's settings.
+  const settings = [];
+  for (const path of [
+    posix.join(directory, "settings.json"),
+    posix.join(cwd, ".claude/settings.json"),
+    posix.join(cwd, ".claude/settings.local.json"),
+  ]) {
+    settings.push(parse(await text(path)) ?? {});
+  }
+  const { merged, denied, disabled } = mergeScopes({
+    user: scopes.includes("user") ? all : {},
+    local: scopes.includes("local") ? project : { ...project, mcpServers: undefined },
+    userConfig,
+    projectConfigs,
+    rejected: settings.flatMap(({ disabledMcpjsonServers: names }) =>
+      Array.isArray(names) ? names : [],
+    ),
+  });
+  const plugins =
+    executable &&
+    scopes.includes("user") &&
+    Object.values(settings[0].enabledPlugins ?? {}).includes(true)
+      ? await userPluginServers(cwd, { environment, executable })
+      : { servers: {}, notices: [] };
+  return {
+    servers: Object.fromEntries(
+      [
+        ...Object.entries(plugins.servers),
+        ...[...merged].map(([name, { server }]) => [name, server]),
+      ].filter(([name]) => !disabled.has(name)),
+    ),
+    denied: [...new Set(denied.values())],
+    notices: plugins.notices,
+  };
+}
+
+// The servers native would load, in its precedence, with where each runs.
+// `userConfig` is ~/.claude.json's text, `projectConfigs` the `.mcp.json`
+// files (projectConfigFile) root first. Returns entries ready for native's --mcp-config and the
+// servers this session cannot offer, with why.
+export function targetMcpServers({ userConfig, projectConfigs, cwd, repositoryRoot, environment }) {
+  const user = parse(userConfig ?? "") ?? {};
+  const local = user.projects?.[projectKey(cwd, repositoryRoot)] ?? {};
+  const { merged, denied, disabled } = mergeScopes({ user, local, userConfig, projectConfigs });
   const entries = [];
   const omitted = [...denied]
     .filter(([name]) => !merged.has(name) && !disabled.has(name))

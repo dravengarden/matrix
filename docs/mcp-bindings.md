@@ -330,7 +330,7 @@ retained generations have none of it: the Machine connection
 (`x-matrix-machine-local-mcp: v1`, sent when its worker passes
 `--check-capability local-mcp-v1`), that worker, and the signed Provider runtime
 (`MATRIX_LOCAL_MCP_BINDINGS=v1`). If one is missing, setting a policy returns
-`unsupported_mcp_placement` and a directory default is skipped with that reason.
+`unsupported_mcp_placement` and a directory default is skipped with the concrete reason.
 
 ## Project `.mcp.json`
 
@@ -352,6 +352,16 @@ worktree has its own path and needs its own entry. A `.mcp.json` that is
 itself a symlink is never approved. A refused
 file is reported on the launcher's stderr with its digest and cannot hide a user
 server of the same name. Servers in `~/.claude.json` itself are unaffected.
+
+A Claude Code session outside an execution environment runs the native program
+with `--strict-mcp-config`, so it never reads `.mcp.json` itself. Matrix hands it
+the servers it would have loaded, taken from the bytes it checked: the user's and
+the directory's servers in `~/.claude.json`, approved project servers, and servers
+of the plugins the user enabled for themselves. A file created or changed after
+the check has no effect until the next start, when it is checked again. Strict
+mode also turns off claude.ai connectors, servers named in an agent file, servers
+of plugins a project installs, and plugin servers that need plugin options or
+`${CLAUDE_PLUGIN_DATA}`; name a server in `~/.claude.json` to keep it.
 
 The pin covers the configuration file, not the programs it names: an approved
 `node ./server.js` runs whatever `server.js` then contains. It also does not stop
@@ -392,8 +402,8 @@ finds out which revision a server speaks when the client initializes:
 1. It sends `server/discover` with protocol version `2026-07-28`, empty client
    capabilities and its name in `params._meta`.
 2. A result listing `2026-07-28` selects the stateless revision. The Machine
-   then answers `initialize` and `ping` itself, adds the same three `_meta`
-   fields to every request (replacing any the caller sent) and removes
+   then answers `initialize` itself, and `ping` while the process lives (an
+   exited one ends the handle), adds the same three `_meta` fields to every request (replacing any the caller sent) and removes
    `resultType`, `ttlMs` and `cacheScope` from results. An `input_required`
    result becomes a JSON-RPC error, since a binding has no way to provide input.
 3. Any other answer selects `initialize` on the same process. So does error
@@ -414,6 +424,10 @@ server that received no request for that long. Lease renewal is not a request.
 This frees one of the eight process slots; the next tool call of the session
 starts the server again with the policy that is current then. A call that may
 have reached a server is never sent again.
+A renewal that finds the process
+stopped does not decide a call in flight: the Machine's answer to that call does,
+and only an unsent call is sent again. The end of the session's authority still
+interrupts every call.
 
 Cancellation, malformed/oversized output and lease termination stop the owned
 process group and reject late results. Machine signed-artifact tests cover

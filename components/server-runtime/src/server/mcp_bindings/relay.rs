@@ -31,6 +31,21 @@ impl Default for Relay {
     }
 }
 
+impl Relay {
+    /// Authority ended: cancels whatever the session still has in flight.
+    fn retire(&self, handle: &str, session: &Session) {
+        session.end();
+        self.forget(handle);
+    }
+
+    /// The process ended, not the authority: no new message takes the handle,
+    /// and one in flight still reports what the Machine answers it. The last
+    /// holder of the session closes the process.
+    fn forget(&self, handle: &str) {
+        self.sessions.lock().remove(handle);
+    }
+}
+
 struct Remote {
     control: Arc<MachineControl>,
     connection: ConnectionToken,
@@ -106,6 +121,21 @@ impl Session {
             return Err("mcp_authority_ended");
         }
         Ok(receiver)
+    }
+
+    /// Sends one message to the process. Only the end of the authority
+    /// interrupts it; a process that ended is the Machine's answer to give.
+    async fn deliver(&self, message: Value) -> Result<Result<Value, String>, &'static str> {
+        let mut cancelled = self.subscribe_cancellation()?;
+        let request = TransportRequest::Request {
+            handle: self.remote.handle.clone(),
+            message,
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err("mcp_authority_ended"),
+            response = self.remote.control.mcp_request_on_connection(&self.remote.connection, request) => Ok(response),
+        }
     }
 
     fn end(&self) {
@@ -234,15 +264,9 @@ async fn handle_inner(
                 handle: handle.clone(),
                 completed: false,
             };
-            let mut cancelled = match session.subscribe_cancellation() {
-                Ok(receiver) => receiver,
+            let response = match session.deliver(message.clone()).await {
+                Ok(response) => response,
                 Err(code) => return failure(code),
-            };
-            let response = tokio::select! {
-                biased;
-                _ = cancelled.changed() => return failure("mcp_authority_ended"),
-                result = state.machine_control.mcp_request_on_connection(&session.remote.connection,
-                    TransportRequest::Request { handle: session.remote.handle.clone(), message: message.clone() }) => result,
             };
             if let Err(code) = session.current(state) {
                 retire(state, handle, &session);
@@ -263,7 +287,8 @@ async fn handle_inner(
                 }
                 // The Machine ended an idle process before this message.
                 Ok(value) if value["error"] == "mcp_handle_unavailable" => {
-                    retire(state, handle, &session);
+                    flight.completed = true;
+                    state.extensions.mcp.forget(handle);
                     failure("mcp_handle_unavailable")
                 }
                 _ => {
@@ -280,8 +305,7 @@ fn failure(code: &str) -> Value {
 }
 
 fn retire(state: &AppState, handle: &str, session: &Session) {
-    session.end();
-    state.extensions.mcp.sessions.lock().remove(handle);
+    state.extensions.mcp.retire(handle, session);
 }
 
 async fn open(
@@ -417,7 +441,7 @@ impl Drop for InFlight {
         if !self.completed {
             self.session.end();
             if let Some(state) = self.state.upgrade() {
-                state.extensions.mcp.sessions.lock().remove(&self.handle);
+                state.extensions.mcp.forget(&self.handle);
             }
         }
     }

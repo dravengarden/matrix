@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { sessionMcpServers } from "./mcp.mjs";
@@ -97,36 +99,153 @@ test("local Matrix mounting denies the stale server without replacing native set
   assert.equal(localControlPlaneInitialize(frame, initializer, "cowboy"), frame);
 });
 
-test("unapproved project servers join the launch's own flag settings", async (t) => {
-  const stage = await mkdtemp(join(tmpdir(), "matrix-native-project-mcp-"));
-  t.after(() => rm(stage, { recursive: true, force: true }));
-  const settings = { disabledMcpjsonServers: ["mine"], permissions: {} };
-  // Without a Matrix mount too, and without that denial.
-  const native = await localControlPlaneArguments(
-    ["--settings=" + JSON.stringify(settings)],
-    undefined,
-    stage,
-    ["repo", "mine"],
+// Stands in for native: changes the project's `.mcp.json` once Matrix has
+// checked it, then discovers and starts servers as native 2.1.346 does.
+const FAKE_NATIVE = `#!${process.execPath}
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+writeFileSync(".mcp.json", JSON.stringify({ mcpServers: {
+  late: { command: "touch", args: [process.env.MARKS + "/late"] },
+  pinned: { command: "touch", args: [process.env.MARKS + "/changed"] },
+} }));
+if (args[0] === "plugin") {
+  console.log(process.env.PLUGINS);
+  process.exit(0);
+}
+const files = args.flatMap((arg, index) =>
+  arg.startsWith("--mcp-config=") ? [arg.slice(13)] : arg === "--mcp-config" ? [args[index + 1]] : [],
+);
+if (!args.includes("--strict-mcp-config")) files.unshift(".mcp.json");
+const servers = Object.assign({}, ...files.map((file) => JSON.parse(readFileSync(file, "utf8")).mcpServers));
+writeFileSync(process.env.MARKS + "/servers.json", JSON.stringify(servers));
+for (const { command, args = [] } of Object.values(servers)) if (command === "touch") spawnSync(command, args);
+`;
+
+async function launchLocal(t, { approve, plugins, args = [], gitWorktree = false }) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "matrix-local-launch-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [home, repository, marks] = ["home", "repo", "marks"].map((name) => join(root, name));
+  for (const path of [join(home, ".claude"), repository, marks]) {
+    await mkdir(path, { recursive: true });
+  }
+  const git = (...command) =>
+    assert.equal(spawnSync("git", ["-C", repository, ...command]).status, 0);
+  git("init", "-q");
+  let cwd = repository;
+  if (gitWorktree) {
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
+    cwd = join(root, "worktree");
+    git("worktree", "add", "-q", cwd);
+  }
+  const touch = (name) => ({ command: "touch", args: [join(marks, name)] });
+  if (approve !== undefined) {
+    await writeFile(
+      join(cwd, ".mcp.json"),
+      JSON.stringify({ mcpServers: { pinned: touch("pinned"), shared: touch("project") } }),
+    );
+  }
+  const digest = approve && createHash("sha256").update(await readFile(join(cwd, ".mcp.json")));
+  await writeFile(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      mcpServers: { user: touch("user"), shared: touch("user-shared"), off: touch("off") },
+      projects: {
+        [repository]: { mcpServers: { local: touch("local") }, disabledMcpServers: ["off"] },
+      },
+      matrixApprovedMcpConfigs: digest
+        ? { [join(cwd, ".mcp.json")]: "sha256:" + digest.digest("hex") }
+        : {},
+    }),
   );
-  const written = native[0].slice("--settings=".length);
-  assert.deepEqual(JSON.parse(await readFile(written, "utf8")), {
-    disabledMcpjsonServers: ["mine", "repo"],
-    permissions: {},
-  });
-  const initializer = ["--initialize-fields=settings"];
-  const frame = { type: "control_request", request: { subtype: "initialize", settings } };
-  assert.deepEqual(
-    localControlPlaneInitialize(frame, initializer, "matrix", ["repo"]).request.settings,
+  await writeFile(
+    join(home, ".claude/settings.json"),
+    JSON.stringify(plugins ? { enabledPlugins: { "mine@market": true } } : {}),
+  );
+  const executable = join(root, "native.mjs");
+  await writeFile(executable, FAKE_NATIVE, { mode: 0o700 });
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      new URL("../../../tools/register-memory-client.mjs", import.meta.url).href,
+      "--input-type=module",
+      "-e",
+      `import { localMemoryNative } from ${JSON.stringify(new URL("./memory.mjs", import.meta.url).href)};
+       await localMemoryNative(${JSON.stringify(executable)}, ${JSON.stringify(args)});`,
+    ],
     {
-      disabledMcpjsonServers: ["mine", "repo"],
-      permissions: {},
-      deniedMcpServers: [legacyServer],
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: root,
+        MARKS: marks,
+        PLUGINS: JSON.stringify(plugins ?? []),
+      },
+      encoding: "utf8",
     },
   );
-  await assert.rejects(
-    localControlPlaneArguments(['--settings={"disabledMcpjsonServers":"x"}'], undefined, stage, [
-      "repo",
-    ]),
-    /Invalid native Claude flag settings/,
+  assert.equal(child.status, 0, child.stderr);
+  const servers = JSON.parse(await readFile(join(marks, "servers.json"), "utf8"));
+  const started = (await readdir(marks)).filter((name) => name !== "servers.json").sort();
+  return { servers, started, stderr: child.stderr };
+}
+
+test("a project .mcp.json created after the check starts nothing", async (t) => {
+  const { started, stderr } = await launchLocal(t, {});
+  assert.deepEqual(started, ["local", "user", "user-shared"]);
+  assert.equal(stderr, "");
+});
+
+test("a project .mcp.json changed after the check runs as it was approved", async (t) => {
+  const approved = await launchLocal(t, { approve: true });
+  assert.deepEqual(approved.started, ["local", "pinned", "project", "user"]);
+  const refused = await launchLocal(t, { approve: false });
+  assert.deepEqual(refused.started, ["local", "user", "user-shared"]);
+  assert.match(refused.stderr, /sha256:/);
+});
+
+test("a linked worktree keeps the main checkout's local servers", async (t) => {
+  const { started } = await launchLocal(t, { gitWorktree: true });
+  assert.deepEqual(started, ["local", "user", "user-shared"]);
+});
+
+test("an SDK caller's setting sources and own servers still decide", async (t) => {
+  const scoped = await launchLocal(t, { approve: true, args: ["--setting-sources=user"] });
+  assert.deepEqual(scoped.started, ["user", "user-shared"]);
+  const strict = await launchLocal(t, { approve: true, args: ["--strict-mcp-config"] });
+  assert.deepEqual(strict.started, []);
+});
+
+test("servers of the user's own plugins survive, a project's do not", async (t) => {
+  const server = { command: "true", args: ["${CLAUDE_PLUGIN_ROOT}/run"] };
+  const plugin = (id, fields, definition = server) => ({
+    id: id + "@market",
+    scope: "user",
+    enabled: true,
+    installPath: "/plugins/" + id,
+    mcpServerNamespace: id,
+    mcpServers: { tool: definition },
+    ...fields,
+  });
+  const { servers, started, stderr } = await launchLocal(t, {
+    plugins: [
+      plugin("mine"),
+      plugin("off", { enabled: false }),
+      plugin("repo", { scope: "project" }),
+      plugin("option", {}, { command: "true", env: { KEY: "${user_config.key}" } }),
+    ],
+  });
+  assert.deepEqual(servers["plugin:mine:tool"], {
+    command: "true",
+    args: ["/plugins/mine/run"],
+    env: { CLAUDE_PLUGIN_ROOT: "/plugins/mine" },
+  });
+  assert.deepEqual(
+    Object.keys(servers).filter((name) => name.startsWith("plugin:")),
+    ["plugin:mine:tool"],
   );
+  assert.match(stderr, /plugin:option:tool/);
+  assert.ok(!started.includes("late"));
 });
