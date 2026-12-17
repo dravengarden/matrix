@@ -54,16 +54,16 @@
         "zion": "zion"
       },
       "locked": {
-        "lastModified": 1797324422,
-        "narHash": "sha256-/WqYIlsSt0Pewn7IJoAhwrybgW7Fu1mXmsBeMHw0Jzg=",
+        "lastModified": 1797488126,
+        "narHash": "sha256-nPLMFMhWaP7fdL0MrIjEihq+Hig7ZxJlGBnIgh7GsxM=",
         "ref": "refs/heads/main",
-        "rev": "a2f2eda127ac731cf1d52a3f06bf74bb62eef30b",
-        "revCount": 9625,
+        "rev": "12bb188926c3499aca066c650ebbad666e1bfa15",
+        "revCount": 9755,
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       },
       "original": {
-        "rev": "a2f2eda127ac731cf1d52a3f06bf74bb62eef30b",
+        "rev": "12bb188926c3499aca066c650ebbad666e1bfa15",
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       }

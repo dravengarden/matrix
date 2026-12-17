@@ -1,11 +1,1 @@
-{
-  "change": "chg-dd1shm",
-  "files": {
-    "components/wire/src/lib.rs": "688aa6f17b48a6a8c6a67b50b104277e40872ba324562a3224796a1d9c121019",
-    "components/wire/src/machine_command_protocol.rs": "7d12ae53bb118e067b1afa5ef891c55ec02e3287f7a07084a56d464cf6a3c13f",
-    "components/wire/src/machine_protocol.rs": "5ff174d4cb093c17ae642dd6e1bfc5a56ee1f22951d23e0b44f34eea15286c39",
-    "components/wire/src/machine_protocol/execution.rs": "f31e979bbe0ad1218436523807803835f991afbfba03c787f46ff2966b290cd4",
-    "components/wire/src/project_environment.rs": "eda1a67ba06cd81fc1aef91c448e7af76bd6877492a807a0e3c440f259809fc6"
-  },
-  "pin": "a2f2eda127ac731cf1d52a3f06bf74bb62eef30b"
-}
+null

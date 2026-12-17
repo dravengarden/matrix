@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=a2f2eda127ac731cf1d52a3f06bf74bb62eef30b";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=12bb188926c3499aca066c650ebbad666e1bfa15";
   # Prevent recursive nesting of older matrix revisions in flake.lock. Safe
   # because the consumed outputs of this pin (machine release, CLI, execution
   # runtime, rev, outPath) never evaluate its nested worker input; keep this
