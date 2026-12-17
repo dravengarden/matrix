@@ -220,8 +220,6 @@ impl Manager {
                 attempt += 1;
                 continue;
             }
-            // A replacement keeper is a new one: it gets today's environment.
-            self.project_environments.admit(&active, &current)?;
             retention::retain(
                 config.retention.as_ref(),
                 &active,

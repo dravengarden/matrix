@@ -1059,7 +1059,6 @@ impl Manager {
             .map_err(|_| Refusal::PreparationFailed)?;
         serde_json::to_writer(&file, &contract).map_err(|_| Refusal::PreparationFailed)?;
         file.sync_all().map_err(|_| Refusal::PreparationFailed)?;
-        self.project_environments.admit(directory, &contract)?;
         std::fs::File::open(directory)
             .and_then(|file| file.sync_all())
             .map_err(|_| Refusal::PreparationFailed)?;
@@ -1089,6 +1088,7 @@ impl Manager {
         binding: &BindingV1,
     ) -> Result<()> {
         liveness::record_boot(directory)?;
+        self.project_environments.admit(directory, binding)?;
         let mut process = if self.systemd {
             let mut process = tokio::process::Command::new("systemd-run");
             process.args([
@@ -1331,8 +1331,7 @@ impl Manager {
         write_close_marker(&directory, "stopped.json", binding)?;
         self.gates.lock().remove(session_id);
         // Worktree and tombstone remain; stopped native bytes need no GC root.
-        let _ = std::fs::remove_file(directory.join("executor-root"));
-        crate::execution_host::project_environment::release(&directory);
+        environment::release(&directory);
         // A stopped lifetime is never contacted again; drop its socket alias.
         remove_control_alias(binding);
         Ok(())

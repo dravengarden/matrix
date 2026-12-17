@@ -6,12 +6,11 @@
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
+use crate::execution_environment::BindingV1;
 use crate::execution_host::limits::Limits;
 use crate::execution_host::project_environment::{
     FILE, Profile, ProjectEnvironment, ToolchainKind,
 };
-use crate::execution_protocol::LaunchContract;
-use crate::machine_protocol::execution::Refusal;
 
 /// Which enrolled workspaces get a project environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,17 +44,14 @@ impl std::str::FromStr for Activation {
 }
 
 impl Activation {
-    /// Store the environment of a new keeper, when its workspace has one. A
-    /// managed child's environment is read-only and stays as it is.
-    pub(super) fn admit(&self, directory: &Path, contract: &LaunchContract) -> Result<(), Refusal> {
-        let workspace = &contract.binding.workspace;
-        if contract.managed.is_none()
-            && self.covers(&workspace.id)
-            && store(directory, Path::new(&workspace.cwd)).is_err()
-        {
-            return Err(Refusal::PreparationFailed);
+    /// Store the environment of a keeper about to start, when its workspace has
+    /// one; a replacement after recovery is a new keeper too. A managed child's
+    /// environment is read-only and stays as it is.
+    pub(super) fn admit(&self, directory: &Path, binding: &BindingV1) -> std::io::Result<()> {
+        if binding.managed.is_some() || !self.covers(&binding.workspace.id) {
+            return Ok(());
         }
-        Ok(())
+        store(directory, Path::new(&binding.workspace.cwd))
     }
 
     fn covers(&self, workspace: &str) -> bool {
@@ -93,6 +89,12 @@ fn resolve(worktree: &Path) -> ProjectEnvironment {
         },
         resources: resources(profile),
     }
+}
+
+/// Let Nix collect what a stopped keeper held: its executor and project shell.
+pub(super) fn release(directory: &Path) {
+    let _ = std::fs::remove_file(directory.join("executor-root"));
+    crate::execution_host::project_environment::release(directory);
 }
 
 /// Write the environment once; a repeated attempt keeps the first.
@@ -135,6 +137,24 @@ mod tests {
             serde_json::from_slice(&std::fs::read(state.path().join(FILE)).unwrap()).unwrap();
         assert_eq!(stored.toolchain, ToolchainKind::Host);
         assert!(resources(Profile::HeavyBuild).validate().is_ok());
+    }
+
+    #[test]
+    fn only_ordinary_keepers_of_an_activated_workspace_get_one() {
+        let mut binding = crate::execution_environment::fixture().decode().unwrap();
+        binding.managed = None;
+        let admitted = |activation: &Activation, binding: &BindingV1| {
+            let state = tempfile::tempdir().unwrap();
+            activation.admit(state.path(), binding).unwrap();
+            state.path().join(FILE).exists()
+        };
+        assert!(!admitted(&Activation::Off, &binding));
+        assert!(admitted(&Activation::All, &binding));
+        binding.managed = Some(crate::execution_environment::ManagedBindingV1 {
+            parent_session_id: "parent".into(),
+            profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+        });
+        assert!(!admitted(&Activation::All, &binding));
     }
 
     #[test]
