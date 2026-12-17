@@ -24,44 +24,53 @@ secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
   peaked below 0.5 GiB.
 - In 14 days, 561 sessions used an execution keeper, including every Claude
   session, and 506 ran colocated without one.
-- `admission.profile_plan` and `admission.profile_apply` are live for the kind
-  `environment_profile`. Its tables hold zero rows, so its payload can change
-  without a data migration.
+- `admission.profile_plan` and `admission.profile_apply` are live for P10
+  kinds, with zero rows. `EnvironmentProfile` is consumed by the admission
+  evaluator, so its type must stay as it is.
+- Claude's startup survey runs `git`, `find` and `uname` on the target through
+  PATH, and its Git output enters the first message. An environment applied to
+  every target process would therefore change Claude's prompt.
 
 ## Decisions
 
 1. **One owner per fact.** The project's `flake.nix` owns its tools. Matrix owns
    the project's profile, limits and variables. Host Nix configuration owns the
    ceiling and the Claude placement pin. `AGENTS.md` keeps only judgement rules.
-2. **No configuration is needed in the common case.** A project with a root
-   `flake.nix` resolves to profile `standard` and toolchain `nix`. Any other
-   project resolves to `standard` and `host`.
-3. **Overrides reuse the existing writer.** Replace the unused
-   `environment_profile` payload instead of adding a second configuration path.
-   The slug is the project's workspace ID:
+2. **No configuration is needed in the common case.** The default is profile
+   `standard` and toolchain `auto`. The target resolves `auto` to `nix` when the
+   prepared worktree has a root `flake.nix`, otherwise to `host`.
+3. **Agent commands opt in.** Every target process keeps today's environment
+   unless it is marked as a command the agent asked for. Provider startup,
+   discovery, hooks, file helpers and user MCP servers are never marked.
+4. **Overrides use a new kind behind the existing writer.** Add
+   `project-environments` beside the P10 kinds. The document is complete, not a
+   patch, so leaving a field out means its default:
 
    ```json
    {
      "version": 1,
-     "kind": "environment-profiles",
+     "kind": "project-environments",
      "id": "matrix",
      "fields": {
+       "project": "matrix",
        "profile": "heavy-build",
-       "toolchain": "nix",
+       "toolchain": "auto",
        "resources": { "memory_mib": 32768 },
        "env": { "RUST_LOG": "info" }
      }
    }
    ```
 
-   Every field is optional and the schema is closed. There are no templates,
-   includes or inheritance beyond the named profile.
-4. **Two profiles.** `standard` keeps today's 24 GiB. `heavy-build` allows
+   The schema is closed. There are no templates or includes, and no inheritance
+   beyond the named profile. `project` holds the exact project identity, because
+   a slug cannot represent every valid ID. One project has at most one document.
+5. **Two profiles.** `standard` keeps today's 24 GiB. `heavy-build` allows
    40 GiB. Both use CPU weight rather than a fixed quota, so an idle host stays
    fully usable. A `host-admin` profile waits for the isolation phase, because
    before that it would not differ from `standard`.
-5. **The structure excludes the model runtime.** The payload has no runtime
-   role. Only the execution keeper reads it.
+6. **Existing wire records stay unchanged.** They reject unknown fields, and
+   Machines reread them for live sessions. Environment data travels in its own
+   message and is stored in its own file beside the launch contract.
 
 ## Non-goals
 
@@ -75,47 +84,65 @@ secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
 
 ## Rollout
 
-1. Ship Controller and Machine readers with activation disabled. An older
-   Machine ignores the absent capability and keeps today's behaviour.
-2. Compare the Claude launch on OVH before and after (req-ev1a05).
-3. Enable for new sessions on one project, then all projects on Hawk, then
-   Falcon. Existing keepers keep the environment they started with.
-4. Roll back by disabling activation. New keepers then start exactly as today.
+Ship in two steps, each useful alone.
 
-Hawk's and Falcon's 24 GiB drop-in currently overrides limits passed at launch.
-Columbus must rename it to sort before systemd's generated `50-*` files. It
-remains the default when Matrix sends no limit.
+1. **Defaults only:** automatic toolchain, limits and Card. No stored
+   configuration.
+2. **Overrides:** the `project-environments` kind, with an additive migration
+   that widens the two `kind` checks on PostgreSQL and SQLite.
+
+For each step, release readers with activation disabled, run the Claude
+comparison in req-ev1a05, then enable new sessions on one project, all of Hawk
+and finally Falcon. Existing keepers keep the environment they started with.
+
+To roll back, disable activation. An older Machine ignores the separate file,
+so its sessions continue with host tools and the host limit.
+
+Hawk's 24 GiB drop-in on the whole unit becomes the host ceiling. Raise it to
+fit `heavy-build` only after the descendant limit in req-ev1a03 is active.
 
 ## Delta
 
 ### ADDED req-ev1a01: Resolve one environment per execution keeper
 
-The Controller resolves an environment from the named profile, the project's
-override and the detected toolchain, then sends it with target preparation. The
-execution Machine applies its own ceiling and returns the effective value. The
-keeper records that value and its source revision for its whole lifetime. Later
-edits affect new keepers only.
+The Controller sends the selected profile, toolchain choice and overrides in a
+message separate from target preparation. It sends this only when the Machine
+advertises support. The Machine resolves `auto` on the prepared worktree,
+applies its own ceiling and stores the effective value beside the launch
+contract. That value stays fixed for the keeper's lifetime, so later edits
+affect new keepers only.
 
-Offer the field only to a Machine that advertises the capability. A Machine
-marked runtime-only refuses any environment. Missing configuration resolves to
-defaults. An invalid or unsupported override refuses preparation with the
-offending field and never falls back silently.
+Without support, default sessions start exactly as today, while a project with
+an explicit override refuses preparation and names the missing capability. A
+Machine marked runtime-only refuses any environment. An invalid override refuses
+with the offending field. Neither case falls back silently.
 
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::effective_environment_is_clamped_and_frozen
+- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::auto_detects_the_flake_on_the_prepared_worktree
 - Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::runtime_only_machines_refuse_an_environment
+- Verified-by: manual:Downgrade a Machine with an activated live session and confirm the session continues
 
-### ADDED req-ev1a02: Activate the project toolchain before the agent asks
+### ADDED req-ev1a02: Activate the project toolchain for agent commands only
 
 For toolchain `nix`, the target resolves the worktree's default development
 shell once per keeper, including its `shellHook`, and holds the result with a
 garbage collection root. It never accepts Nix settings supplied by the flake.
 
-- Resolution starts with the keeper and never delays its readiness. A process
-  start that arrives first waits at most 20 s, then runs with host tools.
-- PATH order is the Matrix CLI, the project shell, then the host. A variable
-  set explicitly by the caller wins.
+- Only a start marked as an agent command receives the project environment. The
+  Provider's tool layer sets the mark. A native client that cannot mark starts
+  may treat all of them as agent commands, except that Claude never may.
+- Resolution starts with the keeper and never delays its readiness. An agent
+  command that arrives first waits at most 20 s, then runs with host tools. A
+  later command uses the project tools once they are ready.
+- The project PATH is in effect when the agent's command runs, even when a
+  Provider first sources a saved shell snapshot. PATH order is the Matrix CLI,
+  the project shell, then the host. A variable the caller sets explicitly wins,
+  and a start that requests no inheritance receives nothing.
+- Admit and replay the original invocation. Merge into the native copy only,
+  before build routing and process-tree wrapping, and keep the trusted call
+  context last.
 - Keep only names that the target environment policy allows. Drop build-phase
-  internals and `HOME`, `SHELL`, `TERM`, `TZ` and every temporary-directory
+  internals, `GIT_*`, `HOME`, `SHELL`, `TERM`, `TZ` and every temporary-directory
   variable. Report dropped names that the shell hook set.
 - Report state as `pending`, `active`, `failed` or `stale`. It is `stale` after
   `flake.nix` or `flake.lock` changes. A failure keeps host tools available and
@@ -123,15 +150,23 @@ garbage collection root. It never accepts Nix settings supplied by the flake.
 - Read-only managed calls keep their current environment.
 
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::project_tools_resolve_without_nix_develop
+- Verified-by: test:components/machine/src/execution_host/toolchain.rs::unmarked_starts_keep_the_original_environment
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::slow_or_failed_resolution_never_blocks_a_session
+- Verified-by: test:components/machine/src/execution_host/toolchain.rs::replay_across_activation_returns_the_original_outcome
 - Verified-by: test:components/machine/src/execution_host/toolchain.rs::reserved_and_build_internal_names_are_dropped
+- Verified-by: manual:Run a Claude Bash command after a resolution slower than 20 s and confirm it finds project tools
 
-### ADDED req-ev1a03: Enforce resource limits on the execution unit
+### ADDED req-ev1a03: Limit the workload without endangering its keeper
 
-Apply `memory_mib`, `cpu_weight` and `tasks_max` to the keeper's systemd unit
-and clamp each to the Machine ceiling. Processes started by the agent, including
-detached ones, stay inside the unit. An out-of-memory kill ends the offending
-process and keeps the session.
+Apply `memory_mib`, `cpu_weight` and `tasks_max` to one descendant cgroup that
+holds every process the agent starts, including detached ones. The keeper and
+native executor stay outside it with reserved capacity. The agent must not be
+able to change the limit from inside.
+
+Clamp each value to the Machine ceiling and to a minimum that still runs basic
+commands: 1024 MiB, weight 10 and 128 tasks. Refuse lower values. An
+out-of-memory kill may end workload processes but never the keeper, executor or
+session.
 
 When the kernel reports such a kill inside a process tree, its result carries
 `{code, what, why, fix, needs_approval}` with the limit and observed peak. Add
@@ -140,7 +175,8 @@ this only from kernel evidence, never by guessing from exit code or output text.
 Work done by the Nix daemon and by the shared build slice is outside this limit.
 The Card states that.
 
-- Verified-by: test:components/machine/src/machine_cli/execution/environment.rs::limits_reach_the_transient_unit
+- Verified-by: test:components/machine/src/execution_host/limits.rs::exhausting_the_workload_never_stops_the_keeper
+- Verified-by: test:components/machine/src/execution_host/limits.rs::hostile_minimums_are_refused
 - Verified-by: test:components/machine/src/execution_host/limits.rs::only_kernel_evidence_reports_an_out_of_memory_kill
 
 ### ADDED req-ev1a04: Agents read the environment and may only lower limits
@@ -151,32 +187,41 @@ peak and kill count, and whether the session is covered. Colocated sessions
 report `covered: false`. Keep it within the existing facet limit. Add no MCP
 tool and no text to any session prompt.
 
-Writes use the existing plan and apply actions. An agent may lower a resource
-limit. Every other change, including variables and toolchain, needs the owner's
-step-up, because it affects later sessions. Variable names follow the target
-environment policy, which refuses credential-shaped and Provider names. Values
-pass the existing secret check and are never logged.
+Writes use the existing plan and apply actions. Classify a change by comparing
+the complete resolved documents before and after, with defaults filled in. An
+agent may apply it only when every resource limit stays equal or goes down and
+everything else, including dependencies, is identical. Any other change needs
+the owner's step-up, because it affects later sessions. MCP, HTTP and mirror
+writes share this one rule.
+
+Variable names follow the target environment policy, which refuses
+credential-shaped and Provider names. Values pass the existing secret check and
+are never logged.
 
 - Verified-by: test:src/portolan/compiler/tests.rs::agents_may_only_lower_environment_limits
+- Verified-by: test:src/portolan/compiler/tests.rs::omitting_an_environment_field_is_compared_as_its_default
 - Verified-by: test:components/server-agent-api/src/server/agent_api/query/tests.rs::environment_facet_is_bounded_and_reports_coverage
 
-### ADDED req-ev1a05: Environments never reach the Claude runtime
+### ADDED req-ev1a05: Environments never change what Claude or its runtime sees
 
-An environment applies only to execution processes on the bound target. It must
-not change the Claude runtime's executable, version, arguments, variables, unit
-properties, egress, prompt or tool definitions. It never carries, stores or
-proxies an Anthropic subscription credential.
+An environment must not change the Claude runtime's executable, version,
+arguments, variables, unit properties or egress. It must not change the first
+message, discovered instructions, hooks, skills or tool definitions that
+Provider startup builds from the target. It never carries, stores or proxies an
+Anthropic subscription credential. No environment may make Claude run on, or
+fall back to, another Machine.
 
-Compare the complete Claude launch with and without an environment in the test
-suite. Before enabling activation in production, compare executable digest,
-arguments, variable names, unit properties and observed egress address on OVH.
-Any difference blocks rollout. No environment may make Claude run on, or fall
-back to, another Machine.
+The test suite compares the complete launch and the assembled startup context
+with and without an environment, using a project whose shell supplies a
+different `git` and sets `GIT_DIR`. Before each production step, compare
+executable digest, arguments, variable names, unit properties and observed
+egress address on OVH. Any difference blocks rollout.
 
 This lowers operational risk. It does not guarantee Anthropic's account
 decisions.
 
 - Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
+- Verified-by: test:plugins/claude-code/runtime/tools.test.mjs::startup_context_ignores_the_project_environment
 - Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
 
 ### ADDED req-ev1a06: Keep the execution boundary replaceable
