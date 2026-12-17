@@ -502,17 +502,22 @@ fn exports(
             quote(value)
         ));
     }
+    // Drop the host's own list, which the shell keeps as a whole, and not its
+    // single entries: a command's PATH may lack one the keeper has.
     let host: Vec<&str> = baseline
         .get("PATH")
         .map_or_else(Vec::new, |path| path.split(':').collect());
-    let mut path: Vec<&str> = Vec::new();
-    for entry in variables
+    let mut entries: Vec<&str> = variables
         .get("PATH")
-        .map_or("", String::as_str)
-        .split(':')
-        .filter(|entry| entry.starts_with('/') && !host.contains(entry))
+        .map_or_else(Vec::new, |path| path.split(':').collect());
+    if !host.is_empty()
+        && let Some(start) = entries.windows(host.len()).rposition(|part| part == host)
     {
-        if !path.contains(&entry) && !entry.contains(scratch) {
+        entries.drain(start..start + host.len());
+    }
+    let mut path: Vec<&str> = Vec::new();
+    for entry in entries {
+        if entry.starts_with('/') && !path.contains(&entry) && !entry.contains(scratch) {
             path.push(entry);
         }
     }

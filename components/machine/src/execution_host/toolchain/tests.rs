@@ -254,6 +254,37 @@ async fn hostile_flake_files_do_not_block_the_keeper() {
     assert_ne!(toolchain.describe()["state"], "failed");
 }
 
+#[test]
+fn a_project_tool_the_keeper_also_has_stays_on_path() {
+    let path = |keeper: &str, shell: &str| {
+        let of = |path: &str| BTreeMap::from([("PATH".to_owned(), path.to_owned())]);
+        let script = exports(
+            &of(shell),
+            &of(keeper),
+            None,
+            Path::new("/scratch"),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{script}echo \"$PATH\"")])
+            .env("PATH", "/login")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(
+        path("/bun:/usr", "/rust:/bun:/bun:/usr"),
+        "/rust:/bun:/login"
+    );
+    assert_eq!(
+        path("/bun:/usr", "/rust:/bun:/usr:/after"),
+        "/rust:/after:/login"
+    );
+    assert_eq!(path("/bun:/usr", "/rust:/bun"), "/rust:/bun:/login");
+    assert_eq!(path("/usr", "/usr"), "/login");
+}
+
 #[tokio::test]
 async fn a_change_beyond_the_read_bound_is_stale() {
     use std::io::Write as _;
