@@ -97,6 +97,7 @@ export default defineSpecConfig({
         "specs/domains/execution/automations.md",
         "specs/domains/execution/managed-calls-and-delegation.md",
         "specs/domains/execution/turns-steering-and-recovery.md",
+        "specs/domains/execution/execution-environment.md",
         "specs/domains/execution/worker-and-machine-lifecycle.md",
         "specs/domains/plugin-uninstall-lifecycle.md",
         "specs/domains/execution/session-residency.md",
