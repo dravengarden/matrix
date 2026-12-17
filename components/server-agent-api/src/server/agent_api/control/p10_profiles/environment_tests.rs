@@ -156,3 +156,16 @@ async fn an_override_is_sent_or_refused_but_never_dropped() {
         Err(SelectError::Refused(message)) if message.contains("env.X")
     ));
 }
+
+/// The same request as `web/src/projectEnvironments/model.test.ts` reads.
+#[test]
+fn the_owner_review_link_carries_the_request_outside_server_logs() {
+    let fields = json!({"project": "matrix", "env": {"NOTE": "é"}});
+    let origins = ["https://matrix.example/".to_owned()];
+    let link = |kind| review_url(&origins, kind, "matrix", 2, &fields);
+    assert_eq!(
+        link(P10ProfileKind::ProjectEnvironment).unwrap(),
+        "https://matrix.example/#environment-request=eyJmaWVsZHMiOnsiZW52Ijp7Ik5PVEUiOiLDqSJ9LCJwcm9qZWN0IjoibWF0cml4In0sInJldmlzaW9uIjoyLCJzbHVnIjoibWF0cml4In0"
+    );
+    assert!(link(P10ProfileKind::CallPolicy).is_none());
+}

@@ -35,6 +35,7 @@ import { useNavbarAtBottom } from "../navbarSettings";
 import type { SessionMeta } from "../protocol";
 import { ResourceLightbox } from "../ResourceLightbox";
 import { AutomationDeepLinkDialog } from "../automations/AutomationDeepLinkDialog";
+import { EnvironmentRequestDialog } from "../projectEnvironments/EnvironmentRequestDialog";
 import { SESSION_FOLDER_SHEET_HOST } from "../SessionFolderUi";
 import { SessionOverviewRows } from "../SessionList";
 import { SessionReloadDialog } from "../SessionReloadDialog";
@@ -497,6 +498,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
       )}
       <ResourceLightbox />
       <AutomationDeepLinkDialog />
+      <EnvironmentRequestDialog />
       <SettingsController
         ref={settingsControllerRef}
         mobile={mobile}

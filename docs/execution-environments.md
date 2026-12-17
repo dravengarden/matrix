@@ -592,7 +592,9 @@ A project may ask for something else in one `project-environments` document:
 - **Writing.** Use `admission.profile_plan` and `admission.profile_apply` with kind
   `project_environment`. An agent may keep or lower limits and change nothing
   else; the owner's step-up covers the rest, including removing a document. A
-  refusal names the `field`. Read it back from
+  refusal names the `field`. When the owner must approve, the reply's
+  `ask_owner.review_url` opens the change for them; give them that link. Settings
+  › Machines lists stored environments and removes them. Read one back from
   `{"ref":"workspace:<machine>:<id>","facet":"environment"}`.
 - **Delivery.** The Controller sends the selection (`SelectEnvironment`, Machine
   protocol 80) before it prepares or replaces a keeper. An older Machine, one

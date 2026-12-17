@@ -19,6 +19,7 @@ import {
   machineVersionPresentation,
 } from "../machineVersions";
 import { NetworkIconButton } from "../NetworkActionFeedback";
+import { ProjectEnvironmentsSection } from "../projectEnvironments/ProjectEnvironmentsSection";
 import { MachineProviderManagement, ProviderAuthenticationManagement } from "../ProviderManagement";
 import { StatusDot } from "../SessionStatusDot";
 import { ConfirmSheet } from "../Sheet";
@@ -94,6 +95,7 @@ export function MachinesContent({
           onInspectUpgrades={onInspectUpgrades}
         />
       ))}
+      <ProjectEnvironmentsSection />
       <ConfirmSheet
         open={deleteTarget !== null}
         onClose={() => !deleting && setDeleteTarget(null)}

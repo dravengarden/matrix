@@ -1,0 +1,72 @@
+import { useState } from "react";
+import preview from "../../../.storybook/preview";
+import type { EnvironmentDocument } from "@cowboy/web/api/projectEnvironments";
+import { EnvironmentRequestView } from "@cowboy/web/projectEnvironments/EnvironmentRequestDialog";
+import { ProjectEnvironmentsView } from "@cowboy/web/projectEnvironments/ProjectEnvironmentsSection";
+
+const meta = preview.meta({
+  title: "Products/Project environments",
+  parameters: { layout: "fullscreen" },
+});
+
+const stored: EnvironmentDocument = {
+  slug: "matrix",
+  revision: 2,
+  archived: false,
+  payload: { project: "matrix", resources: { memory_mib: 8192 }, env: { OLD_FLAG: "1" } },
+};
+const request = {
+  slug: "matrix",
+  revision: 2,
+  fields: {
+    project: "matrix",
+    profile: "heavy-build",
+    env: { RUST_LOG: "info,cowboy_machine=debug" },
+  },
+};
+
+function RequestExample() {
+  const [done, setDone] = useState(false);
+  return (
+    <EnvironmentRequestView
+      request={request}
+      current={stored}
+      error=""
+      busy={false}
+      done={done}
+      onApprove={() => setDone(true)}
+      onClose={() => setDone(false)}
+    />
+  );
+}
+function StaleRequestExample() {
+  return (
+    <EnvironmentRequestView
+      request={{ ...request, revision: 1 }}
+      current={stored}
+      error=""
+      busy={false}
+      done={false}
+      onApprove={() => {}}
+      onClose={() => {}}
+    />
+  );
+}
+function SettingsListExample() {
+  const [target, setTarget] = useState<EnvironmentDocument>();
+  return (
+    <ProjectEnvironmentsView
+      documents={[stored]}
+      loadError=""
+      target={target}
+      busy={false}
+      error=""
+      onSelect={setTarget}
+      onRemove={() => setTarget(undefined)}
+    />
+  );
+}
+
+export const Request = meta.story({ render: () => <RequestExample /> });
+export const StaleRequest = meta.story({ render: () => <StaleRequestExample /> });
+export const SettingsList = meta.story({ render: () => <SettingsListExample /> });

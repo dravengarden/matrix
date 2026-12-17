@@ -83,10 +83,10 @@ pub(super) async fn dispatch(
                 .map_err(control_err("unavailable"))?;
             serde_json::to_value(metrics).map_err(control_err("unavailable"))
         }
-        "admission.profile_plan" => dispatch_plan(store, owner, parent, auth, input).await,
+        "admission.profile_plan" => dispatch_plan(state, store, owner, parent, auth, input).await,
         "admission.profile_apply" => {
             let op = operation.ok_or("invalid_operation")?;
-            dispatch_apply(store, owner, parent, auth, input, op).await
+            dispatch_apply(state, store, owner, parent, auth, input, op).await
         }
         "admission.ask_owner" => dispatch_ask_owner(owner, parent, input),
         _ => Err("unknown_operation".into()),
@@ -161,7 +161,30 @@ async fn environment_refusal(
     )
 }
 
+/// Where the owner reads and approves this change. The request sits in the
+/// fragment, so it reaches no server log. It grants nothing: the page shows it
+/// against the stored document and the write needs the owner's passkey.
+fn review_url(
+    public_origins: &[String],
+    kind: P10ProfileKind,
+    slug: &str,
+    revision: i64,
+    fields: &Value,
+) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    if kind != P10ProfileKind::ProjectEnvironment {
+        return None;
+    }
+    let origin = public_origins.first()?.trim_end_matches('/');
+    let request = canonical(&json!({"slug": slug, "revision": revision, "fields": fields}));
+    Some(format!(
+        "{origin}/#environment-request={}",
+        URL_SAFE_NO_PAD.encode(request)
+    ))
+}
+
 async fn dispatch_plan(
+    state: &AppState,
     store: &crate::store::Store,
     owner: &str,
     parent: &SessionMeta,
@@ -217,11 +240,21 @@ async fn dispatch_plan(
             "plan_digest": staged.plan.digest,
             "message": "Bounded widening or incomparable P10 profile change requires a Human with fresh plan-bound Cardea step-up",
         });
+        if let Some(url) = review_url(
+            &state.public_origins,
+            kind,
+            &req.slug,
+            req.expected_revision,
+            &req.fields,
+        ) {
+            reply["ask_owner"]["review_url"] = json!(url);
+        }
     }
     Ok(reply)
 }
 
 async fn dispatch_apply(
+    state: &AppState,
     store: &crate::store::Store,
     owner: &str,
     parent: &SessionMeta,
@@ -268,7 +301,7 @@ async fn dispatch_apply(
         }));
     }
     if staged.plan.requires_step_up {
-        return Ok(json!({
+        let mut reply = json!({
             "status": "rejected",
             "error": "cardea_step_up_required",
             "requires_human_step_up": true,
@@ -279,7 +312,17 @@ async fn dispatch_apply(
                 "plan_digest": staged.plan.digest,
                 "message": "Agents may only narrow; widening or incomparable changes require a Human with fresh plan-bound Cardea step-up",
             },
-        }));
+        });
+        if let Some(url) = review_url(
+            &state.public_origins,
+            kind,
+            &req.slug,
+            req.expected_revision,
+            &req.fields,
+        ) {
+            reply["ask_owner"]["review_url"] = json!(url);
+        }
+        return Ok(reply);
     }
 
     let payload_json = canonical(&req.fields);
