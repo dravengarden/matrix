@@ -276,18 +276,27 @@ pub fn hmac_sha256_hex(key: &[u8; 32], message: &[u8]) -> String {
 /// Neutral, read-only directory outside `<keeper_state_dir>` and Machine state:
 /// `/tmp/cowboy-user-mcp-<uid>/<incarnation>` (parent `0700`, leaf `0500`).
 pub fn neutral_cwd_root() -> PathBuf {
-    PathBuf::from(format!(
-        "/tmp/cowboy-user-mcp-{}",
+    neutral_cwd_root_in(Path::new("/tmp"))
+}
+
+fn neutral_cwd_root_in(tmp: &Path) -> PathBuf {
+    tmp.join(format!(
+        "cowboy-user-mcp-{}",
         rustix::process::geteuid().as_raw()
     ))
 }
 
 pub fn create_neutral_cwd(incarnation: &str) -> Result<PathBuf> {
+    create_neutral_cwd_in(Path::new("/tmp"), incarnation)
+}
+
+/// The same directory beneath `tmp`, which a view shows as `/tmp`.
+pub(super) fn create_neutral_cwd_in(tmp: &Path, incarnation: &str) -> Result<PathBuf> {
     ensure!(
         crate::execution_protocol::valid_operation_id(incarnation),
         "invalid incarnation for user MCP neutral cwd"
     );
-    let root = neutral_cwd_root();
+    let root = neutral_cwd_root_in(tmp);
     let uid = rustix::process::geteuid().as_raw();
     match std::fs::DirBuilder::new().mode(0o700).create(&root) {
         Ok(()) => {}

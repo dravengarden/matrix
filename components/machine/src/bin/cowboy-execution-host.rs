@@ -16,6 +16,9 @@ struct Args {
     state_dir: Option<PathBuf>,
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// The program that creates an isolated session's view.
+    #[arg(long)]
+    sandbox: Option<PathBuf>,
     #[arg(long, env = cowboy::config::compat::env_name("MATRIX_LOGS_DIR", "COWBOY_LOGS_DIR"))]
     logs_dir: Option<PathBuf>,
 }
@@ -38,6 +41,17 @@ fn main() -> anyhow::Result<()> {
             eprintln!("cowboy-execution-host: cannot run the command: {error}");
         }
         std::process::exit(code);
+    }
+    if let Some(mode) = raw.get(1) {
+        use cowboy_machine::execution_host::{placement, view};
+        if mode == placement::ENTER_VIEW {
+            let (code, line) = placement::enter_and_exec(&raw[2..]);
+            eprintln!("matrix: {line}");
+            std::process::exit(code);
+        }
+        if mode == view::JOIN_VIEW {
+            std::process::exit(view::join_and_run(&raw[2..])?);
+        }
     }
     let mut args = Args::parse();
     // File utilities are short synchronous processes, not keeper daemons.
@@ -75,6 +89,7 @@ async fn serve(args: Args) -> anyhow::Result<()> {
             contract,
             state_dir,
             socket: args.socket,
+            sandbox: args.sandbox,
         })
         .await,
     )

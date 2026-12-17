@@ -361,6 +361,10 @@ pub struct Args {
         default_value = "off"
     )]
     project_environments: execution::environment::Activation,
+    /// Which projects' new sessions run in their own file view, and what those
+    /// may reach. Without this file no session is isolated.
+    #[arg(long, env = "MATRIX_MACHINE_ISOLATION", value_name = "FILE")]
+    isolation: Option<PathBuf>,
     /// Offline maintenance (stop the resident Machine first): roll one uncertain uninstall forward.
     #[arg(long, requires = "service_id", conflicts_with_all = ["controller_url", "provider_usage_status", "check_telemetry_writer_policy", "cache_runtime_artifact"])]
     complete_absent_uninstall: Option<String>,
@@ -730,6 +734,7 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
             worktree_roots: worktree_roots.clone(),
             execution_env,
             project_environments: args.project_environments.clone(),
+            isolation: args.isolation.clone(),
             device_config: device_config.clone(),
             durable_state: durable_state.clone(),
             sockets: [

@@ -3,15 +3,18 @@
 //! under the same incarnation, and admitted effects cannot be retried as new.
 
 pub mod build_slice;
+mod call_relay;
 pub mod file_helper;
 mod identity;
 mod ledger;
 pub mod limits;
+pub mod placement;
 pub mod process_tree;
 pub mod project_environment;
 mod read_only;
 mod toolchain;
 pub mod user_mcp;
+pub mod view;
 
 use crate::execution_protocol::{
     self as wire, Command, LaunchContract, Outcome, Refusal, Request, Response, Scope,
@@ -36,6 +39,7 @@ pub struct Args {
     pub contract: PathBuf,
     pub state_dir: PathBuf,
     pub socket: Option<PathBuf>,
+    pub sandbox: Option<PathBuf>,
 }
 
 /// Validate the private launch identity before initializing target-local logs.
@@ -93,7 +97,13 @@ struct Host {
     tree_helper: Option<PathBuf>,
     /// The project environment this keeper was started with, if any.
     project: Option<project_environment::Active>,
+    /// The view of an isolated session.
+    view: Option<view::Active>,
 }
+
+/// Asks which of the given paths an isolated session's view closes, and how.
+pub const CLOSED_PATHS_METHOD: &str = "matrix/closedPaths";
+const MAX_CLOSED_PATHS: usize = 16;
 
 /// A worker that has not polled for this long is gone: its native client
 /// cannot reattach to the stdio of processes it started. A local session's
@@ -284,6 +294,12 @@ impl Host {
                             reply: self.out_of_memory(&invocation.params),
                         },
                     })
+                } else if invocation.method == CLOSED_PATHS_METHOD {
+                    Ok(Response::Operation {
+                        outcome: Outcome::Completed {
+                            reply: self.closed_paths(&invocation.params),
+                        },
+                    })
                 } else if invocation.method == user_mcp::USER_MCP_START_METHOD {
                     self.handle_start_user_mcp(&invocation, wait_ms).await
                 } else {
@@ -303,7 +319,10 @@ impl Host {
                         let read_only::Decision::Forward(mut native) = native else {
                             unreachable!("refusals return above")
                         };
+                        // The build slice needs the user's service manager,
+                        // which a view hides: builds run under its own limit.
                         if !self.read_only
+                            && self.view.is_none()
                             && invocation.method == "process/start"
                             && let Some(helper) = self.tree_helper.as_deref()
                         {
@@ -418,10 +437,10 @@ impl Host {
                 },
             });
         };
-        let neutral_cwd = if configured_cwd.exists() {
+        let neutral_cwd = if self.view.is_none() && configured_cwd.exists() {
             configured_cwd.clone()
         } else {
-            match user_mcp::create_neutral_cwd(&self.scope.incarnation) {
+            match neutral_cwd(self.view.as_ref(), &self.scope.incarnation) {
                 Ok(recreated) => recreated,
                 Err(_) => {
                     tracing::warn!(
@@ -823,6 +842,28 @@ impl Host {
         exited
     }
 
+    /// Paths this session's view closes, as `{path, state}`; other paths and
+    /// sessions without a view give none.
+    fn closed_paths(&self, params: &Value) -> Value {
+        let paths = params["paths"].as_array().map_or(&[][..], Vec::as_slice);
+        let closed: Vec<Value> = paths
+            .iter()
+            .take(MAX_CLOSED_PATHS)
+            .filter_map(Value::as_str)
+            .filter(|path| path.len() <= 4096)
+            .filter_map(|path| {
+                let asked = self.cwd.join(path);
+                // A path that does not exist is judged by its directory.
+                let real = asked
+                    .ancestors()
+                    .find_map(|above| above.canonicalize().ok())?;
+                let state = self.view.as_ref()?.closes(&real)?;
+                Some(json!({"path": path, "state": state}))
+            })
+            .collect();
+        json!({"result": {"closed": closed}})
+    }
+
     /// Admit one native invocation: a new start runs in a tree of its own,
     /// and an admitted stop also kills the trees of the starts before it.
     fn admit(&self, invocation: &wire::Invocation, native: &Value) -> Result<Admission, Refusal> {
@@ -1131,9 +1172,23 @@ fn handle_native_message(
     result
 }
 
+/// The user MCP servers' working directory, as commands see it. A view keeps it
+/// in the session's private storage.
+fn neutral_cwd(view: Option<&view::Active>, incarnation: &str) -> Result<PathBuf> {
+    let Some(view) = view else {
+        return user_mcp::create_neutral_cwd(incarnation);
+    };
+    let tmp = view
+        .on_host(Path::new("/tmp"))
+        .context("the view has no private /tmp")?;
+    user_mcp::create_neutral_cwd_in(&tmp, incarnation)?;
+    Ok(user_mcp::neutral_cwd_root().join(incarnation))
+}
+
 fn annotate_execution_capabilities(
     initialization: &mut Value,
     contract: &LaunchContract,
+    view: Option<&view::Active>,
 ) -> Result<Option<PathBuf>> {
     let obj = initialization
         .as_object_mut()
@@ -1145,7 +1200,7 @@ fn annotate_execution_capabilities(
         );
         return Ok(None);
     }
-    match user_mcp::create_neutral_cwd(&contract.binding.environment.incarnation) {
+    match neutral_cwd(view, &contract.binding.environment.incarnation) {
         Ok(cwd) => {
             obj.insert(
                 user_mcp::USER_MCP_INITIALIZATION_KEY.to_owned(),
@@ -1163,7 +1218,23 @@ fn annotate_execution_capabilities(
     }
 }
 
+/// Run a keeper until it is stopped. When an isolated session's view cannot be
+/// created, the failed step is left for the Machine to report.
+///
+/// # Errors
+/// An invalid contract, or an executor or view that does not start.
 pub async fn run(args: Args) -> Result<()> {
+    let state_dir = args.state_dir.clone();
+    let isolated = state_dir.join(view::FILE).exists();
+    let result = serve(args).await;
+    if isolated && let Err(error) = &result {
+        let reason: String = format!("{error:#}").chars().take(600).collect();
+        let _ = std::fs::write(state_dir.join(view::FAILURE), reason);
+    }
+    result
+}
+
+async fn serve(args: Args) -> Result<()> {
     let contract_metadata = std::fs::symlink_metadata(&args.contract)?;
     ensure!(
         contract_metadata.is_file() && contract_metadata.mode() & 0o077 == 0,
@@ -1223,8 +1294,25 @@ pub async fn run(args: Args) -> Result<()> {
     let private_home = args.state_dir.join("executor-home");
     std::fs::create_dir(&private_home)?;
     std::fs::set_permissions(&private_home, std::fs::Permissions::from_mode(0o700))?;
+    let isolation = view::read(&args.state_dir)?;
     let project = project_environment::enforce(&args.state_dir, &contract)?;
-    let mut child = ProcessCommand::new(&contract.executor.command)
+    let prepared = isolation
+        .map(|view| view::Prepared::new(view, &args.state_dir, contract.call_context.as_deref()))
+        .transpose()?;
+    let mut command = match &prepared {
+        None => ProcessCommand::new(&contract.executor.command),
+        Some(view) => {
+            let sandbox = args
+                .sandbox
+                .context("this Machine has no sandbox program")?;
+            let mut command = ProcessCommand::new(sandbox);
+            command
+                .args(view.arguments(&physical_cwd))
+                .arg(&contract.executor.command);
+            command
+        }
+    };
+    let mut child = command
         .args(["exec-server", "--listen", "stdio"])
         .current_dir(&physical_cwd)
         .env_clear()
@@ -1242,6 +1330,9 @@ pub async fn run(args: Args) -> Result<()> {
         .stderr
         .take()
         .context("executor diagnostics unavailable")?;
+    // Before the executor speaks, the sandbox's own error is all there is.
+    let sandbox_error = Arc::new(Mutex::new(String::new()));
+    let sandbox_errors = prepared.is_some().then(|| Arc::clone(&sandbox_error));
     let stderr_reader = tokio::spawn(async move {
         // Native stderr is unstructured and may contain command data. Drain it
         // without blocking the executor, retaining only bounded metadata.
@@ -1253,7 +1344,21 @@ pub async fn run(args: Args) -> Result<()> {
             tokio::select! {
                 result = native_errors.read(&mut buffer) => match result {
                     Ok(0) | Err(_) => break,
-                    Ok(count) => { bytes = bytes.saturating_add(count as u64); }
+                    Ok(count) => {
+                        if bytes == 0
+                            && let Some(error) = &sandbox_errors
+                            && let Some(text) = buffer[..count].strip_prefix(b"bwrap: ")
+                        {
+                            *error.lock() = String::from_utf8_lossy(text)
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(300)
+                                .collect();
+                        }
+                        bytes = bytes.saturating_add(count as u64);
+                    }
                 },
                 _ = interval.tick(), if bytes > 0 => {
                     tracing::warn!(event_name = Signal::CowboyExecutionNativeStderr.as_str(), reason = "native_diagnostic_output", bytes, "native executor wrote diagnostics; content excluded");
@@ -1287,11 +1392,44 @@ pub async fn run(args: Args) -> Result<()> {
             json!(url::Url::from_file_path(&cwd).map_err(|()| anyhow::anyhow!("invalid execution workspace URL"))?.as_str());
         write_json(&mut input, &json!({"method": "initialized", "params": {}})).await?;
         Ok::<_, anyhow::Error>(result)
-    }).await??;
-    let mut initialization = initialization;
+    }).await.map_err(anyhow::Error::from).flatten();
+    let mut initialization = match initialization {
+        Ok(initialization) => initialization,
+        Err(error) => {
+            // The sandbox reports on stderr before it closes the executor's output.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let reason = std::mem::take(&mut *sandbox_error.lock());
+            return Err(if reason.is_empty() {
+                error
+            } else {
+                error.context(format!("entering the file view: {reason}"))
+            });
+        }
+    };
+    let first_process = prepared
+        .is_some()
+        .then(|| view::first_process(child.id().context("the sandbox ended")?))
+        .transpose()
+        .context("checking the file view")?;
+    let view = prepared.map(view::Prepared::activate);
     identity::annotate(&mut initialization, &contract)?;
-    let neutral_user_mcp_cwd = annotate_execution_capabilities(&mut initialization, &contract)?;
-    let (trees, project) = project_environment::activate(project, &args.state_dir, &contract);
+    if let Some(object) = initialization.as_object_mut() {
+        // Only the keeper may make this claim, never the executor.
+        object.remove(view::INITIALIZATION_KEY);
+        if let Some(view) = &view {
+            object.insert(view::INITIALIZATION_KEY.to_owned(), view.describe());
+        } else if args.state_dir.join(view::FILE).exists() {
+            object.insert(view::INITIALIZATION_KEY.to_owned(), view::describe_open());
+        }
+    }
+    let neutral_user_mcp_cwd =
+        annotate_execution_capabilities(&mut initialization, &contract, view.as_ref())?;
+    let (trees, project) =
+        project_environment::activate(project, &args.state_dir, &contract, first_process);
+    ensure!(
+        view.is_none() || contract.managed.is_some() || trees.usable(),
+        "placing processes: this keeper has no cgroup of its own"
+    );
     let (writer, mut requests) = mpsc::channel(64);
     tracing::info!(
         event_name = Signal::CowboyExecutionReady.as_str(),
@@ -1303,7 +1441,10 @@ pub async fn run(args: Args) -> Result<()> {
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut user_mcp_key);
     let host = Arc::new(Host {
         scope: Scope::from_binding(&contract.binding),
-        call_context: contract.call_context.clone(),
+        call_context: match &view {
+            Some(view) => view.call_context.clone(),
+            None => contract.call_context.clone(),
+        },
         read_only: contract.managed.is_some(),
         capability_digest: Sha256::digest(contract.capability.as_bytes()).into(),
         initialization,
@@ -1326,6 +1467,7 @@ pub async fn run(args: Args) -> Result<()> {
         trees_settled: std::sync::atomic::AtomicBool::new(false),
         tree_helper: std::env::current_exe().ok(),
         project,
+        view,
     });
     let reaper_host = Arc::clone(&host);
     let reaper = tokio::spawn(async move {
@@ -1469,7 +1611,10 @@ pub async fn run(args: Args) -> Result<()> {
         let _ = stop.send(());
     }
     let _ = backend.await;
-    if let Some(cwd) = &host.neutral_user_mcp_cwd {
+    // A view's own goes with the session's private storage.
+    if host.view.is_none()
+        && let Some(cwd) = &host.neutral_user_mcp_cwd
+    {
         user_mcp::remove_neutral_cwd(cwd);
     }
     tracing::info!(
@@ -1516,6 +1661,7 @@ mod tests {
             trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
             project: None,
+            view: None,
         };
         (host, frames)
     }
@@ -1746,6 +1892,7 @@ mod tests {
             trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
             project: None,
+            view: None,
         };
         (host, frames)
     }

@@ -382,3 +382,100 @@ fn standalone_runner_result_failure_reaches_machine_log_store() {
             == Some("io_NotFound")
     }));
 }
+
+/// A command or workflow of an isolated session enters the session's file view
+/// from inside its own containment.
+#[test]
+fn background_commands_containment_enters_the_sessions_file_view() {
+    use cowboy_machine::background_commands::SessionView;
+    use cowboy_machine::background_commands::storage::ExtraRoMount;
+    use cowboy_machine::execution_host::view::{Mount, View};
+
+    let sandbox = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|directory| directory.join("bwrap"))
+                .find(|program| program.is_file())
+        })
+        .expect("the dev shell has the sandbox program");
+    let base_parent = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache");
+    fs::create_dir_all(&base_parent).unwrap();
+    let root = tempfile::tempdir_in(&base_parent).unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let own = base.join("state/worktrees/own");
+    for directory in ["state/worktrees/own", "keys", "stable", "inputs", "runner"] {
+        fs::create_dir_all(base.join(directory)).unwrap();
+    }
+    fs::write(base.join("keys/token"), "secret").unwrap();
+    fs::write(base.join("inputs/script"), "input").unwrap();
+    let runtime = PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw()));
+    let name = |name: &str| Mount::Private { name: name.into() };
+    let view = View {
+        access: std::collections::BTreeSet::new(),
+        write: std::collections::BTreeSet::new(),
+        machine_writable: 0,
+        scratch: base.join("scratch"),
+        mounts: BTreeMap::from([
+            (base.join("state"), Mount::Hidden),
+            (own.clone(), Mount::Writable),
+            (base.join("state/execution/home"), Mount::Writable),
+            (base.join("keys"), Mount::Hidden),
+            (PathBuf::from("/tmp"), name("tmp")),
+            (PathBuf::from("/var/tmp"), name("var-tmp")),
+            (runtime.join("bus"), Mount::Hidden),
+            (runtime.clone(), name("run")),
+        ]),
+    };
+    view.prepare().unwrap();
+    fs::write(base.join("scratch/var-tmp/note"), "shared").unwrap();
+    let view = SessionView { sandbox, view };
+    let script = format!(
+        r#"set -e
+echo change > here; echo x > /tmp/own; echo x > "{runtime}/own"
+test "$(cat /var/tmp/note)" = shared
+test "$(cat /tmp/cowboy-wf/inputs/script)" = input
+! echo x > /tmp/cowboy-wf/inputs/script
+! cat "{base}/keys/token" && test -d "{base}/keys"
+! echo x > "{base}/stable/file"
+! ls "{base}/state"
+exit 5
+"#,
+        base = base.display(),
+        runtime = runtime.display(),
+    );
+    let shell = resolve_shell();
+    let command = vec![shell.display().to_string(), "-c".into(), script];
+    let gate_slots = PathBuf::from("/tmp/cowboy-gate-slots");
+    fs::create_dir_all(&gate_slots).unwrap();
+    let spec = RunnerSpecV1 {
+        schema: SCHEMA_VERSION,
+        command_id: format!("bg-view-{}", uuid::Uuid::new_v4().simple()),
+        session_id: "own".into(),
+        account_id: String::new(),
+        workspace_root: own.clone(),
+        source_path: None,
+        cwd: own.clone(),
+        shell: view.sandbox.clone(),
+        command: String::new(),
+        environment: build_environment(&[], BTreeMap::new()).unwrap(),
+        deadline_ms: unix_ms() + 15_000,
+        state_dir: base.join("state"),
+        machine_tmpdir: base.join("runner"),
+        gate_slots_dir: gate_slots,
+        external_sockets: Vec::new(),
+        output_path: base.join("runner/out"),
+        result_path: base.join("runner/result.json"),
+        test_cgroup_root: None,
+        extra_ro_mounts: vec![ExtraRoMount {
+            host_dir: base.join("inputs"),
+            target_dir: "/tmp/cowboy-wf/inputs".into(),
+        }],
+        argv_override: Some(view.wrap(&own, command).unwrap()),
+        lease_file: None,
+    };
+    let result = run_bg_spec(&spec, &base.join("runner/spec.json"));
+    assert_eq!(result.exit_code, Some(5), "{}", result.output_tail);
+    assert!(result.cleanup_confirmed);
+    assert_eq!(fs::read_to_string(own.join("here")).unwrap(), "change\n");
+    assert!(base.join("scratch/run/own").is_file());
+}

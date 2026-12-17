@@ -79,6 +79,11 @@ impl FromStr for WorkspaceStorage {
 }
 
 impl WorkspaceStorage {
+    /// Whether `source` is the checkout this route stores worktrees for.
+    pub(super) fn serves(&self, source: &Path) -> bool {
+        source == self.source_alias || source == self.source
+    }
+
     pub(super) fn worktrees(&self) -> &Path {
         &self.worktrees
     }

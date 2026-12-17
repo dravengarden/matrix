@@ -96,6 +96,18 @@ impl WorktreeRoots {
             .chain(self.storage.iter().map(WorkspaceStorage::worktrees))
     }
 
+    /// Roots that also hold checkouts of other projects than `source`.
+    pub fn others(&self, source: Option<&Path>) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.primary.as_path())
+            .chain(self.legacy.as_deref())
+            .chain(
+                self.storage
+                    .iter()
+                    .filter(move |route| source.is_none_or(|source| !route.serves(source)))
+                    .map(WorkspaceStorage::worktrees),
+            )
+    }
+
     /// Host-owned path wiring, validated before accepting sessions. The host
     /// creates each storage root; Cowboy must never recreate a missing disk.
     pub fn with_storage(mut self, storage: Vec<WorkspaceStorage>) -> Result<Self> {

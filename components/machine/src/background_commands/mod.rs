@@ -55,6 +55,35 @@ pub struct TargetContext {
     pub registered_workspaces: Vec<PathBuf>,
     pub worktree_roots: Vec<PathBuf>,
     pub storage_environment: std::collections::BTreeMap<String, String>,
+    /// The file view of an isolated session; its commands run inside it too.
+    /// An error is why it is unknown: nothing may start then.
+    pub view: std::result::Result<Option<SessionView>, String>,
+}
+
+/// How a command of an isolated session enters the session's file view.
+#[derive(Clone)]
+pub struct SessionView {
+    pub sandbox: PathBuf,
+    pub view: crate::execution_host::view::View,
+}
+
+impl SessionView {
+    /// The whole command line that runs `command` in the view, from inside a
+    /// background command's own containment.
+    ///
+    /// # Errors
+    /// A path that is not text.
+    pub fn wrap(&self, cwd: &std::path::Path, command: Vec<String>) -> Result<Vec<String>> {
+        std::iter::once(self.sandbox.clone().into_os_string())
+            .chain(self.view.nested_arguments(cwd))
+            .map(|argument| {
+                argument
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("the file view holds a path that is not text"))
+            })
+            .chain(command.into_iter().map(Ok))
+            .collect()
+    }
 }
 
 /// Configuration for `Manager`.
@@ -613,6 +642,10 @@ impl Manager {
                 "missing Target Machine workspace context",
             );
         };
+        let view = match ctx.view {
+            Ok(view) => view,
+            Err(reason) => return refused("isolation_unavailable", &reason),
+        };
         let verified = match validate::validate_workspace_and_cwd(
             &self.config.state_dir,
             ctx.bound_workspace,
@@ -686,6 +719,7 @@ impl Manager {
                 deadline_ms,
                 now,
                 ctx.storage_environment,
+                view,
                 events,
             )
             .await;
@@ -706,6 +740,7 @@ impl Manager {
         deadline_ms: i64,
         now: i64,
         storage_environment: std::collections::BTreeMap<String, String>,
+        view: Option<SessionView>,
         events: mpsc::UnboundedSender<MachineEvent>,
     ) -> Response {
         let env = match validate::build_environment(
@@ -716,6 +751,20 @@ impl Manager {
             Err(err) => return refused("environment_error", &format!("{err:#}")),
         };
 
+        let mut shell = validate::resolve_shell();
+        let argv_override = match view {
+            None => None,
+            Some(view) => {
+                let inner = vec![shell.display().to_string(), "-c".into(), command.clone()];
+                match view.wrap(&verified.cwd, inner) {
+                    Ok(argv) => {
+                        shell = view.sandbox;
+                        Some(argv)
+                    }
+                    Err(err) => return refused("isolation_unavailable", &format!("{err:#}")),
+                }
+            }
+        };
         let output_path = match self.store.output_path(&command_id) {
             Ok(p) => p,
             Err(err) => return refused("storage_error", &format!("{err:#}")),
@@ -732,7 +781,7 @@ impl Manager {
             workspace_root: verified.workspace_root,
             source_path: verified.source_path,
             cwd: verified.cwd,
-            shell: validate::resolve_shell(),
+            shell,
             command,
             environment: env,
             deadline_ms,
@@ -744,7 +793,7 @@ impl Manager {
             result_path,
             test_cgroup_root: None,
             extra_ro_mounts: Vec::new(),
-            argv_override: None,
+            argv_override,
             lease_file: None,
         };
         let spec_path = match self.store.write_spec(&spec) {

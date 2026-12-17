@@ -64,6 +64,7 @@ pub(super) struct Active {
     toolchain: Option<Result<Arc<Toolchain>>>,
     /// With the host's tools, the script that sets the project's variables.
     variables: Option<Result<PathBuf>>,
+    isolated: bool,
 }
 
 /// Read the stored environment and apply its limits. Call before the keeper
@@ -77,11 +78,12 @@ pub(super) fn activate(
     enforced: Option<Enforced>,
     state_dir: &Path,
     contract: &LaunchContract,
+    view: Option<u32>,
 ) -> (Trees, Option<Active>) {
     match enforced {
         Some(enforced) => {
             let mut trees = enforced.trees();
-            let active = enforced.activate(state_dir, contract, &mut trees);
+            let active = enforced.activate(state_dir, contract, &mut trees, view);
             (trees, Some(active))
         }
         None => (Trees::for_keeper(contract.managed.is_some()), None),
@@ -152,7 +154,13 @@ impl Enforced {
         Trees::own()
     }
 
-    fn activate(self, state_dir: &Path, contract: &LaunchContract, trees: &mut Trees) -> Active {
+    fn activate(
+        self,
+        state_dir: &Path,
+        contract: &LaunchContract,
+        trees: &mut Trees,
+        view: Option<u32>,
+    ) -> Active {
         let toolchain = (self.environment.toolchain == ToolchainKind::Nix).then(|| {
             let launch = Launch {
                 environment: contract.environment.clone(),
@@ -164,6 +172,7 @@ impl Enforced {
                 cgroup: std::env::current_exe()
                     .ok()
                     .and_then(|helper| Some((helper, trees.admit_project_shell()?))),
+                view: std::env::current_exe().ok().zip(view),
                 nix: PathBuf::from("nix"),
                 variables: self.environment.env.clone(),
             };
@@ -176,6 +185,7 @@ impl Enforced {
             enforced: self,
             toolchain,
             variables,
+            isolated: view.is_some(),
         }
     }
 }
@@ -228,7 +238,12 @@ impl Active {
                 "tasks_max": workload.limits.tasks_max,
                 "memory_peak_mib": workload.peak_mib(),
                 "out_of_memory_kills": workload.kills(),
-                "outside": ["nix-daemon", "shared build slice"],
+                // An isolated session's builds run under its own limit.
+                "outside": if self.isolated {
+                    json!(["nix-daemon"])
+                } else {
+                    json!(["nix-daemon", "shared build slice"])
+                },
             });
         }
         value

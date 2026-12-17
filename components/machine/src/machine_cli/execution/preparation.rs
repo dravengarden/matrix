@@ -156,6 +156,7 @@ mod tests {
                     version: "2.0.0".into(),
                 }),
                 retention: None,
+                sandbox: None,
             }),
             false,
         )

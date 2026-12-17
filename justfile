@@ -670,6 +670,24 @@ execution-image-conformance INPUT RECEIPT:
 execution-session-conformance INPUT RECEIPT:
     unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec python3 tools/execution_session_conformance.py "$@"' conformance "{{INPUT}}" "{{RECEIPT}}"
 
+# Real isolated sessions in user units. CONFIGURATION is a packaged
+# cowboy-execution.json; all state is disposable. Needs user systemd.
+[positional-arguments]
+execution-isolation-conformance CONFIGURATION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+    keeper="$(cargo metadata --offline --locked --no-deps --format-version 1 | jq -r .target_directory)/debug/cowboy-execution-host"
+    root="$(mktemp -d)"
+    trap 'chmod -R u+rwX "$root" && rm -rf "$root"' EXIT
+    mkdir -p "$root/tmp" "$root/host/home"
+    input="$(jq -n --arg root "$root" --arg configuration "$1" --arg keeper "$keeper" \
+      --arg sandbox "$(command -v bwrap)" '$ARGS.named')"
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+    MATRIX_TEST_ISOLATION="$input" TMPDIR="$root/tmp" HOME="$root/host/home" \
+      XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+      cargo test --offline --locked -p cowboy-machine --all-features --lib isolated_sessions -- --ignored --nocapture
+
 # Diagnostic only: does not satisfy release coexistence or authorize migration.
 agent-generation-failure-isolation RELEASE ARTIFACTS WORKER *ARGS:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec python3 tools/plugin_generation_failure_isolation.py "$@"' diagnostic "{{RELEASE}}" "{{ARTIFACTS}}" --worker "{{WORKER}}" {{ARGS}}

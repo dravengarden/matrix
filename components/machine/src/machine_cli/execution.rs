@@ -26,6 +26,7 @@ use crate::machine_protocol::execution::{Action, ExecutorInventory, Refusal, Req
 mod abandonment;
 mod automations;
 pub mod environment;
+mod isolation;
 mod liveness;
 mod preparation;
 mod recovery;
@@ -43,6 +44,9 @@ pub struct Configuration {
     pub agent_cli: Option<keeper::Executor>,
     #[serde(default)]
     pub retention: Option<Retention>,
+    /// The program that gives isolated sessions their own file view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,12 +59,16 @@ pub struct Retention {
 pub struct Manager {
     service_id: Option<String>,
     machine_id: String,
+    state_dir: PathBuf,
     root: PathBuf,
     worktrees: crate::session_workspace::WorktreeRoots,
     /// Operator-declared names added to the base target environment.
     extra_environment: Vec<String>,
     /// Workspaces whose new sessions get a project environment.
     project_environments: environment::Activation,
+    /// Which new sessions are isolated, and what those may reach.
+    isolation: Option<isolation::Policy>,
+    sandbox_works: tokio::sync::OnceCell<()>,
     logs: PathBuf,
     configuration: Option<Configuration>,
     systemd: bool,
@@ -186,6 +194,10 @@ impl Manager {
             ensure!(
                 config.schema == 1
                     && config.host_command.is_absolute()
+                    && config
+                        .sandbox
+                        .as_ref()
+                        .is_none_or(|path| path.is_absolute())
                     && Path::new(&config.executor.command).is_absolute()
                     && config.executor.sha256.len() == 64
                     && config
@@ -217,10 +229,13 @@ impl Manager {
         Ok(Self {
             service_id,
             machine_id,
+            state_dir: state_dir.to_owned(),
             root,
             worktrees: crate::session_workspace::WorktreeRoots::single(state_dir.join("worktrees")),
             extra_environment: Vec::new(),
             project_environments: environment::Activation::default(),
+            isolation: None,
+            sandbox_works: tokio::sync::OnceCell::new(),
             logs: crate::logs::directory(state_dir),
             configuration,
             systemd,
@@ -518,7 +533,7 @@ impl Manager {
             Action::Recover { session_id, intent } => {
                 match self.recover(&session_id, &intent).await {
                     Ok(binding) => Response::Prepared { binding },
-                    Err(reason) => Response::Refused { reason },
+                    Err(reason) => self.not_started(&session_id, reason),
                 }
             }
             Action::PrepareRuntime { session_id } => {
@@ -541,7 +556,10 @@ impl Manager {
                 session_id,
                 workspace_id,
                 selection,
-            } => self.select_environment(&session_id, &workspace_id, &selection),
+            } => {
+                self.select_environment(&session_id, &workspace_id, &selection, workspaces)
+                    .await
+            }
             Action::Prepare {
                 session_id,
                 workspace_id,
@@ -594,7 +612,7 @@ impl Manager {
                 .await
             {
                 Ok(binding) => Response::Prepared { binding },
-                Err(reason) => Response::Refused { reason },
+                Err(reason) => self.not_started(&child_session_id, reason),
             },
             Action::CloseManagedChild { child_session_id } => {
                 self.close_managed_child(&child_session_id).await
@@ -619,6 +637,7 @@ impl Manager {
         if let Err(reason) = self.close_managed_environment(child_session_id).await {
             return Response::Refused { reason };
         }
+        self.forget_isolation(child_session_id);
         match crate::managed_calls::snapshot::close(&self.managed_root(), child_session_id) {
             Ok(()) => Response::Closed,
             Err(_) => Response::Refused {
@@ -856,7 +875,7 @@ impl Manager {
             .await
         {
             Ok(binding) => Response::Prepared { binding },
-            Err(reason) => Response::Refused { reason },
+            Err(reason) => self.not_started(session_id, reason),
         }
     }
 
@@ -1064,19 +1083,42 @@ impl Manager {
         self.spawn(config, &path, directory, &binding)
             .await
             .map_err(|_| Refusal::PreparationFailed)?;
+        self.await_ready(directory, &contract).await
+    }
+
+    /// Wait for a keeper that was just started, in the mode admitted for it.
+    async fn await_ready(
+        &self,
+        directory: &Path,
+        contract: &LaunchContract,
+    ) -> Result<BindingV1, Refusal> {
+        let binding = &contract.binding;
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if let Ok(keeper::Response::Ready { scope, .. }) =
-                    exchange(directory, &contract, keeper::Command::Describe).await
-                    && scope == Scope::from_binding(&binding)
+                if let Ok(keeper::Response::Ready {
+                    scope,
+                    initialization,
+                    ..
+                }) = exchange(directory, contract, keeper::Command::Describe).await
+                    && scope == Scope::from_binding(binding)
                 {
-                    return binding;
+                    return if self.isolation_confirmed(directory, &initialization) {
+                        Ok(binding.clone())
+                    } else {
+                        Err(Refusal::IdentityMismatch)
+                    };
+                }
+                if directory
+                    .join(crate::execution_host::view::FAILURE)
+                    .exists()
+                {
+                    return Err(Refusal::PreparationFailed);
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
         .await
-        .map_err(|_| Refusal::EnvironmentLost)
+        .map_err(|_| Refusal::EnvironmentLost)?
     }
 
     async fn spawn(
@@ -1088,6 +1130,11 @@ impl Manager {
     ) -> Result<()> {
         liveness::record_boot(directory)?;
         self.project_environments.admit(directory, binding)?;
+        if let Err(error) = self.admit_isolation(directory, &read_contract(contract)?) {
+            let reason: String = format!("{error:#}").chars().take(600).collect();
+            std::fs::write(directory.join(crate::execution_host::view::FAILURE), reason)?;
+            return Err(error);
+        }
         let mut process = if self.systemd {
             let mut process = tokio::process::Command::new("systemd-run");
             process.args([
@@ -1121,7 +1168,11 @@ impl Manager {
             .arg("--logs-dir")
             .arg(&self.logs)
             .arg("--socket")
-            .arg(control_socket(directory, binding)?)
+            .arg(control_socket(directory, binding)?);
+        if let Some(sandbox) = &config.sandbox {
+            process.arg("--sandbox").arg(sandbox);
+        }
+        process
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

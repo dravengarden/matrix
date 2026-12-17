@@ -12,6 +12,7 @@
 //! a session: without a result, commands run with the host's tools.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -27,6 +28,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use super::process_tree::ENTER_CGROUP;
+use super::view::JOIN_VIEW;
 
 /// A cold shell may have to build or download its tools.
 const EVALUATION_LIMIT: Duration = Duration::from_secs(45 * 60);
@@ -71,6 +73,9 @@ pub(super) struct Launch {
     /// The keeper's executable and the `cgroup.procs` that limits the project's
     /// processes; none runs them beside the keeper.
     pub cgroup: Option<(PathBuf, PathBuf)>,
+    /// The keeper's executable and the first process of the session's view, in
+    /// which the project's code runs; none runs it as the keeper sees the host.
+    pub view: Option<(PathBuf, u32)>,
     /// The evaluator, `nix` in production.
     pub nix: PathBuf,
     /// The project's own variables; they win over the shell's.
@@ -81,7 +86,8 @@ impl Toolchain {
     /// Publish the activation script and start evaluating the shell.
     pub(super) fn start(state_dir: &Path, worktree: &Path, launch: Launch) -> Result<Arc<Self>> {
         let directory = state_dir.join(DIRECTORY);
-        std::fs::create_dir(&directory)?;
+        // An isolated session's view already needed the directory.
+        std::fs::create_dir_all(&directory)?;
         let request = directory.join("request");
         rustix::fs::mknodat(
             rustix::fs::CWD,
@@ -265,19 +271,23 @@ __matrix_capture"#,
     }
 
     fn command(&self, launch: &Launch, program: &Path) -> tokio::process::Command {
-        let mut command = match &launch.cgroup {
-            Some((helper, procs)) => {
-                let mut command = tokio::process::Command::new(helper);
-                command
-                    .arg(ENTER_CGROUP)
-                    .arg(procs)
-                    .arg(program)
-                    .arg(program);
-                command
-            }
-            None => tokio::process::Command::new(program),
-        };
+        let mut line: Vec<OsString> = Vec::new();
+        if let Some((helper, procs)) = &launch.cgroup {
+            let next = launch.view.as_ref().map_or(program, |(helper, _)| helper);
+            line.extend([
+                helper.into(),
+                ENTER_CGROUP.into(),
+                procs.into(),
+                next.into(),
+            ]);
+        }
+        if let Some((helper, first)) = &launch.view {
+            line.extend([helper.into(), JOIN_VIEW.into(), first.to_string().into()]);
+        }
+        line.push(program.into());
+        let mut command = tokio::process::Command::new(&line[0]);
         command
+            .args(&line[1..])
             .current_dir(&self.worktree)
             .env_clear()
             .envs(&launch.environment)
@@ -407,7 +417,7 @@ pub(super) fn publish_variables(
     values: &BTreeMap<String, String>,
 ) -> Result<PathBuf> {
     let directory = state_dir.join(DIRECTORY);
-    std::fs::create_dir(&directory)?;
+    std::fs::create_dir_all(&directory)?;
     let path = directory.join("activate.sh");
     std::fs::write(&path, variables(values))?;
     Ok(path)

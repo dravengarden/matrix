@@ -12,6 +12,7 @@ use super::Manager;
 use crate::execution_environment::BindingV1;
 use crate::execution_host::project_environment::{FILE, ProjectEnvironment, ToolchainKind};
 use crate::execution_target_environment::check_selection;
+use crate::machine_protocol::MachineWorkspace;
 use crate::machine_protocol::execution::{Refusal, Response};
 use crate::project_environment::{Refused, Selection, ToolchainChoice};
 
@@ -70,7 +71,7 @@ impl Activation {
         store(directory, Path::new(&binding.workspace.cwd), &selection)
     }
 
-    fn covers(&self, workspace: &str) -> bool {
+    pub(super) fn covers(&self, workspace: &str) -> bool {
         match self {
             Self::Off | Self::RuntimeOnly => false,
             Self::All => true,
@@ -105,11 +106,12 @@ impl Manager {
     /// Remember what the session's next keeper is started with. Preparation
     /// checks the workspace itself; a retained session may be recovered after
     /// its project left this Machine.
-    pub(super) fn select_environment(
+    pub(super) async fn select_environment(
         &self,
         session_id: &str,
         workspace_id: &str,
         selection: &Selection,
+        workspaces: &[MachineWorkspace],
     ) -> Response {
         let reason = if self.configuration.is_none() {
             Refusal::Unavailable
@@ -119,6 +121,12 @@ impl Manager {
             Refusal::InvalidRequest
         } else {
             if let Err(refused) = self.project_environments.check(selection) {
+                return Response::EnvironmentRefused { refused };
+            }
+            if let Err(refused) = self
+                .check_isolation(session_id, selection, workspaces)
+                .await
+            {
                 return Response::EnvironmentRefused { refused };
             }
             let stored = if selection.overridden().is_empty() {
@@ -142,6 +150,7 @@ impl Manager {
         match result {
             Ok(()) => {
                 let _ = forget(&self.root, session_id);
+                self.forget_isolation(session_id);
                 Response::Closed
             }
             Err(reason) => Response::Refused { reason },
@@ -172,7 +181,7 @@ fn remember(root: &Path, session_id: &str, selection: &Selection) -> std::io::Re
 
 /// The selection for the keeper in `directory`. One that cannot be read fails
 /// the start instead of running with other limits than the owner chose.
-fn selected(directory: &Path, project: &str) -> std::io::Result<Option<Selection>> {
+pub(super) fn selected(directory: &Path, project: &str) -> std::io::Result<Option<Selection>> {
     let (Some(root), Some(session_id)) = (
         directory.parent(),
         directory.file_name().and_then(std::ffi::OsStr::to_str),
@@ -227,7 +236,7 @@ fn store(directory: &Path, worktree: &Path, selection: &Selection) -> std::io::R
 }
 
 /// Replace a private file as a whole.
-fn write(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+pub(super) fn write(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     let staged = path.with_extension("json.new");
     let file = std::fs::OpenOptions::new()
         .create(true)

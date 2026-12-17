@@ -238,14 +238,7 @@ impl Manager {
             )
             .await
             .map_err(|_| Refusal::PreparationFailed)?;
-            return tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if matches!(exchange(&active, &current, keeper::Command::Describe).await,
-                    Ok(keeper::Response::Ready { scope, .. }) if scope == Scope::from_binding(&current.binding))
-                { return current.binding.clone(); }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }).await.map_err(|_| Refusal::EnvironmentLost);
+            return self.await_ready(&active, &current).await;
         }
     }
 }
@@ -301,6 +294,7 @@ mod tests {
                 executor: executor.clone(),
                 agent_cli: None,
                 retention: None,
+                sandbox: None,
             }),
             false,
         )

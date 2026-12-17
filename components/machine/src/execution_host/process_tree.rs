@@ -219,6 +219,14 @@ impl Trees {
         live + self.out_of_memory.get(process).copied().unwrap_or(0)
     }
 
+    /// Whether a start can get a cgroup at all.
+    pub(super) fn usable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.scope.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     /// The tree of the project shell, which lives as long as the keeper.
     pub(super) fn admit_project_shell(&mut self) -> Option<PathBuf> {
         self.admit(None)
@@ -493,8 +501,19 @@ const TREE_SETTLE_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 impl super::Host {
     /// For newly admitted start `id`: its native params running in a new
     /// tree of its own, or `None` to send them unchanged.
+    /// An isolated session's start is always replaced: it runs only once the
+    /// keeper has placed it.
     pub(super) fn start_in_tree(&self, process: &str, id: u64, native: &Value) -> Option<Value> {
         let helper = self.tree_helper.as_deref()?;
+        if let Some(view) = self.view.as_ref().filter(|_| !self.read_only) {
+            let procs = {
+                let mut trees = self.trees.lock();
+                trees
+                    .admit_start(process, id)
+                    .or_else(|| trees.shared_procs())
+            };
+            return Some(view.starts.start(native, helper, procs.as_deref()));
+        }
         // Only params that will be wrapped get a tree.
         wrap_start(native, helper, Path::new(""))?;
         let procs = {

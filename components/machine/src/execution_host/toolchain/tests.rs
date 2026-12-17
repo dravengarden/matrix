@@ -47,6 +47,7 @@ impl Fixture {
                 environment,
                 agent_cli: Some(self.path("cli").display().to_string()),
                 cgroup: None,
+                view: None,
                 nix: self.path("nix"),
                 variables: BTreeMap::from([("PROJECT_MODE".to_owned(), "it's set".to_owned())]),
             },

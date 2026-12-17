@@ -30,7 +30,7 @@ use crate::background_commands::storage::{
     ExtraRoMount, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, sanitize_str, write_atomic_json,
 };
 use crate::background_commands::systemd::{UnitState, query_unit_state, start_unit, stop_unit};
-use crate::background_commands::{TargetContext, validate};
+use crate::background_commands::{SessionView, TargetContext, validate};
 use crate::machine_protocol::MachineEvent;
 use crate::machine_protocol::background_command::Scope;
 use crate::machine_protocol::background_command::TerminalStatus as BgTerminalStatus;
@@ -443,6 +443,9 @@ impl Manager {
                 "Target workspace context missing",
             ));
         };
+        if let Err(reason) = &target.view {
+            return Err(refused("isolation_unavailable", reason));
+        }
         Ok((py_path, target))
     }
 
@@ -611,6 +614,7 @@ impl Manager {
             &args,
             &verified,
             &py_path,
+            target.view.ok().flatten().as_ref(),
             env,
             now,
             deadline_ms,
@@ -734,6 +738,7 @@ impl Manager {
         args: &StartArgs,
         verified: &validate::VerifiedWorkspace,
         py_path: &Path,
+        view: Option<&SessionView>,
         env: std::collections::BTreeMap<String, String>,
         now: i64,
         deadline_ms: i64,
@@ -747,6 +752,18 @@ impl Manager {
         res_path: PathBuf,
         spec_path: &Path,
     ) -> std::result::Result<(), Response> {
+        let mut shell = py_path.to_path_buf();
+        let mut argv = vec![
+            py_path.to_string_lossy().into_owned(),
+            "-u".to_owned(),
+            format!("{CONTAINER_INPUTS_DIR}/runtime.py"),
+        ];
+        if let Some(view) = view {
+            argv = view
+                .wrap(&verified.cwd, argv)
+                .map_err(|err| refused("isolation_unavailable", &format!("{err:#}")))?;
+            shell.clone_from(&view.sandbox);
+        }
         let spec = RunnerSpecV1 {
             schema: SCHEMA_VERSION,
             command_id: args.workflow_id.clone(),
@@ -755,7 +772,7 @@ impl Manager {
             workspace_root: verified.workspace_root.clone(),
             source_path: verified.source_path.clone(),
             cwd: verified.cwd.clone(),
-            shell: py_path.to_path_buf(),
+            shell,
             command: String::new(),
             environment: env,
             deadline_ms,
@@ -780,11 +797,7 @@ impl Manager {
                     target_dir: PathBuf::from(CONTAINER_LEASE_DIR),
                 },
             ],
-            argv_override: Some(vec![
-                py_path.to_string_lossy().into_owned(),
-                "-u".to_owned(),
-                format!("{CONTAINER_INPUTS_DIR}/runtime.py"),
-            ]),
+            argv_override: Some(argv),
             lease_file: Some(lease_file.clone()),
         };
         if let Err(err) = write_atomic_json(spec_path, &spec) {

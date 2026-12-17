@@ -460,6 +460,19 @@ pub fn execve(path: &CStr, argv: &[CString], envp: &[CString]) -> io::Error {
     io::Error::last_os_error()
 }
 
+/// The user namespace that owns the namespace `fd` refers to (`ioctl_ns(2)`).
+#[cfg(target_os = "linux")]
+pub fn owning_user_namespace(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    const NS_GET_USERNS: libc::Ioctl = 0xb701;
+    // SAFETY: the request takes no argument and returns a new descriptor.
+    let owner = unsafe { libc::ioctl(fd.as_raw_fd(), NS_GET_USERNS) };
+    if owner < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel just returned this descriptor, which nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(owner) })
+}
+
 #[cfg(target_os = "linux")]
 pub fn exit_immediate(code: i32) -> ! {
     // SAFETY: `_exit` terminates the child process immediately without running

@@ -111,6 +111,7 @@ async fn native_managed_execution(images: bool) {
                 schema: 1,
                 agent_cli: None,
                 retention: None,
+                sandbox: None,
                 host_command: input_path("keeper"),
                 executor: wire::Executor {
                     command: executor.display().to_string(),

@@ -472,6 +472,7 @@ pub(super) struct ExecutionStartup {
     pub worktree_roots: crate::session_workspace::WorktreeRoots,
     pub execution_env: Vec<String>,
     pub project_environments: execution::environment::Activation,
+    pub isolation: Option<PathBuf>,
     pub device_config: crate::config::Handle,
     pub durable_state: crate::machine_broker::DurableStateView,
     pub sockets: [Option<PathBuf>; 4],
@@ -508,6 +509,7 @@ pub(super) fn start_execution_and_background(
         startup.execution_env.clone(),
         startup.project_environments,
     )
+    .with_isolation(startup.isolation.as_deref())?
     .with_broker_state(startup.durable_state);
     if startup.service_id.is_some() {
         match crate::managed_calls::host::CallHost::new(&startup.state_dir) {
@@ -587,6 +589,32 @@ fn spawn_execution_command(
     });
 }
 
+/// What this Machine knows about the session a command or workflow belongs to.
+fn target_context(
+    execution_manager: &execution::Manager,
+    workspaces: &WorkspaceConfig,
+    worktree_roots: &crate::session_workspace::WorktreeRoots,
+    (session_id, workspace_root, source_path): (&str, &str, Option<&str>),
+) -> crate::background_commands::TargetContext {
+    let (bound_workspace, storage_environment) = execution_manager.background_session_context(
+        session_id,
+        Path::new(workspace_root),
+        source_path.map(Path::new),
+    );
+    crate::background_commands::TargetContext {
+        bound_workspace,
+        registered_workspaces: workspaces
+            .snapshot()
+            .workspaces
+            .into_iter()
+            .map(|workspace| PathBuf::from(workspace.canonical_path))
+            .collect(),
+        worktree_roots: worktree_roots.all().map(Path::to_path_buf).collect(),
+        storage_environment,
+        view: execution_manager.session_view(session_id),
+    }
+}
+
 fn spawn_background_command(
     background_commands: Arc<crate::background_commands::Manager>,
     execution_manager: Arc<execution::Manager>,
@@ -602,26 +630,12 @@ fn spawn_background_command(
             workspace_root,
             source_path,
             ..
-        } => {
-            let (bound, storage_env) = execution_manager.background_session_context(
-                session_id,
-                Path::new(workspace_root),
-                source_path.as_deref().map(Path::new),
-            );
-            let registered = workspaces
-                .snapshot()
-                .workspaces
-                .into_iter()
-                .map(|w| PathBuf::from(w.canonical_path))
-                .collect();
-            let wt_roots = worktree_roots.all().map(Path::to_path_buf).collect();
-            Some(crate::background_commands::TargetContext {
-                bound_workspace: bound,
-                registered_workspaces: registered,
-                worktree_roots: wt_roots,
-                storage_environment: storage_env,
-            })
-        }
+        } => Some(target_context(
+            &execution_manager,
+            &workspaces,
+            &worktree_roots,
+            (session_id, workspace_root, source_path.as_deref()),
+        )),
         _ => None,
     };
     tokio::spawn(async move {
@@ -650,26 +664,12 @@ fn spawn_workflow_command(
             workspace_root,
             source_path,
             ..
-        } => {
-            let (bound, storage_env) = execution_manager.background_session_context(
-                session_id,
-                Path::new(workspace_root),
-                source_path.as_deref().map(Path::new),
-            );
-            let registered = workspaces
-                .snapshot()
-                .workspaces
-                .into_iter()
-                .map(|w| PathBuf::from(w.canonical_path))
-                .collect();
-            let wt_roots = worktree_roots.all().map(Path::to_path_buf).collect();
-            Some(crate::background_commands::TargetContext {
-                bound_workspace: bound,
-                registered_workspaces: registered,
-                worktree_roots: wt_roots,
-                storage_environment: storage_env,
-            })
-        }
+        } => Some(target_context(
+            &execution_manager,
+            &workspaces,
+            &worktree_roots,
+            (session_id, workspace_root, source_path.as_deref()),
+        )),
         _ => None,
     };
     tokio::spawn(async move {
