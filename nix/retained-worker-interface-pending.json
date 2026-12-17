@@ -1,1 +1,9 @@
-null
+{
+  "pin": "12bb188926c3499aca066c650ebbad666e1bfa15",
+  "files": {
+    "components/wire/src/machine_command_protocol.rs": "016f8528675099d8c2d24251302427ab345acff169445853bba8d507743e6470",
+    "components/wire/src/machine_protocol.rs": "684e2c82b596d69f136608b9ffc95115203c23d461b0e6863206afecef8d58b0",
+    "components/wire/src/project_environment.rs": "af68fcac3496ddb7a0a4a427e30c29aabd2c9d6e23860a5794055b6d7c9e837a"
+  },
+  "change": "project environments can ask for host-admin, access names and writable directories"
+}
