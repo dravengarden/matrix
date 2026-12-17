@@ -9,4 +9,10 @@ export default defineSpecChange({
   targets: ["specs/domains/execution/execution-environment.md"],
   created: "2026-12-17T02:36:48.992Z",
   refs: ["chg-m084ea"],
+  approved: {
+    digest: "sha256:31cead28b0d0a387ea4f4835703129a9f643286e2b3463beae3521995add861b",
+    blob: "ce497d0b863fff0bdad890e67662c0d989846634",
+    at: "2026-12-17T03:05:44.920Z",
+    by: "draven <dravengarden@gmail.com>",
+  },
 });
