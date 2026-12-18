@@ -53,6 +53,7 @@ function harness({
   backendIncomplete = false,
   agentCwd = undefined,
   stepRetryDelaysMs = [0, 0],
+  networkStepRetryDelaysMs = [0, 0],
   recycle = undefined,
   recoveryStateDir = undefined,
   mark = async () => 42,
@@ -130,6 +131,7 @@ function harness({
     client: (message) => client.push(message),
     runtime: ready ? Promise.resolve(runtime) : Promise.reject(new Error("policy file missing")),
     stepRetryDelaysMs,
+    networkStepRetryDelaysMs,
     recycle,
     recoveryStateDir,
   });
@@ -6675,4 +6677,103 @@ test("turns that answered, never ran the model, or were stopped are not continue
   await stopped.proxy.fromAgent(nativePromptReply(stopped.retries()[0].id, stopped.usage));
   assert.equal(stopped.reply().result.stopReason, "cancelled");
   assert.equal(stopped.retries().length, 1);
+});
+
+test("network transport failures auto-continue with network backoff and fall back to antigravity_step_failed:unavailable", async () => {
+  // Shape observed 2026-12-18 13:34 UTC when Hawk's egress briefly answered non-TLS bytes.
+  const tail =
+    'request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": tls: first record does not look like a TLS handshake';
+  const logTls = [
+    "I1218 13:34:06.344841     457 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x77 ResponseID: R1",
+    `E1218 13:34:17.709407     457 errorreport.go:282] agent executor error: generating and executing: ${tail}`,
+    `E1218 13:34:17.710315     457 errorreport.go:282] generating and executing: ${tail}`,
+  ].join("\n");
+  const logOk =
+    "I1218 13:35:10.000000     457 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x78 ResponseID: R2";
+  const warn = (proxy) =>
+    proxy.fromAgent({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: `\n⚠ agent executor error: generating and executing: ${tail}\n`,
+          },
+        },
+      },
+    });
+
+  // Recovers: the agy warning owns the failure, the proxy waits the network
+  // backoff (not the 404/5xx one) and continues in-turn.
+  const seq = [classify(parseRecords(logTls)), classify(parseRecords(logOk))];
+  const ok = harness({
+    backend: (call) => seq[call] ?? seq.at(-1),
+    stepRetryDelaysMs: [60_000, 60_000],
+    networkStepRetryDelaysMs: [0, 0],
+  });
+  await ok.proxy.fromClient(
+    request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+  );
+  await ok.proxy.fromClient(request(7, "session/prompt", { sessionId: "s", prompt: [] }));
+  await warn(ok.proxy);
+  await ok.proxy.fromAgent({ jsonrpc: "2.0", id: 7, result: { stopReason: "end_turn" } });
+  const retry = ok.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.ok(retry, "network failure must auto-continue");
+  assert.match(
+    retry.params.prompt[0].text,
+    /transient backend error \(Antigravity lost its network connection to the backend \(TLS handshake failed\)\.\)/,
+  );
+  await ok.proxy.fromAgent({ jsonrpc: "2.0", id: retry.id, result: { stopReason: "end_turn" } });
+  const notices = ok.client
+    .filter(
+      (m) => m.params?.update?.sessionUpdate === "notice" && m.params.update.severity === "info",
+    )
+    .map((m) => m.params.update.title);
+  assert.deepEqual(notices, [
+    "Antigravity: retrying automatically after a network error (TLS handshake failed) (1/2)",
+  ]);
+  const reply = ok.client.find((m) => m.id === 7);
+  assert.equal(reply?.error, undefined);
+  assert.equal(reply?.result?.stopReason, "end_turn");
+
+  // Persistent: two network retries, then the closed step-failure contract the
+  // Controller recognizes (status UNAVAILABLE), never the opaque backend warning.
+  const persistent = harness({
+    backend: classify(parseRecords(logTls)),
+    networkStepRetryDelaysMs: [0, 0],
+  });
+  await persistent.proxy.fromClient(
+    request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+  );
+  await persistent.proxy.fromClient(request(8, "session/prompt", { sessionId: "s", prompt: [] }));
+  await warn(persistent.proxy);
+  await persistent.proxy.fromAgent({ jsonrpc: "2.0", id: 8, result: { stopReason: "end_turn" } });
+  for (const nth of [0, 1]) {
+    const next = persistent.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-"))[nth];
+    assert.ok(next, `retry ${nth + 1}`);
+    await warn(persistent.proxy);
+    await persistent.proxy.fromAgent({
+      jsonrpc: "2.0",
+      id: next.id,
+      result: { stopReason: "end_turn" },
+    });
+  }
+  assert.equal(
+    persistent.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    2,
+  );
+  const failed = persistent.client.find((m) => m.id === 8);
+  assert.equal(failed.error.message, `${STEP_FAILED_PREFIX}unavailable`);
+  assert.equal(failed.error.data.errorKind, "provider_step_failed");
+  assert.equal(
+    failed.error.data.message,
+    "Antigravity lost its network connection to the backend (TLS handshake failed).",
+  );
+  assert.deepEqual(failed.error.data.cowboy.antigravity_step_failure, {
+    status: "UNAVAILABLE",
+    code: null,
+  });
 });

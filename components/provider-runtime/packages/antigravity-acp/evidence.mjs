@@ -136,6 +136,44 @@ const RETRY = new RegExp(`${PREFIX}run\\.go:\\d+\\] Run: attempt \\d+ failed \\(
 const TRANSIENT_CODES = new Set([500, 502, 503, 504]);
 const transient = (record) => record.kind === "retry" && TRANSIENT_CODES.has(record.code);
 
+// Transport-level network failures reaching the Google backend, after `agy`'s
+// own in-step retries gave up (observed 2026-12-18 when Hawk's egress proxy
+// briefly answered non-TLS bytes). Anchored to the request-failure shape `agy`
+// formats for a Go `net/http` error on a `*.googleapis.com` URL, or its bare
+// SSE stream-read error; the trailing Go error must be in this closed list.
+// gRPC classifies these as `UNAVAILABLE`, so the failure keeps that status for
+// the Controller's closed step-failure contract and records the network kind.
+const NETWORK_REQUEST_FAILURE =
+  /^request failed: (?:POST|GET|Post|Get) "https:\/\/[a-z0-9.-]+\.googleapis\.com\/[^"\s]*": (.{1,300})$/;
+const NETWORK_STREAM_FAILURE = /^stream reading error: (unexpected EOF|EOF)$/;
+const NETWORK_ERRORS = Object.freeze([
+  ["tls_handshake", /^tls: first record does not look like a TLS handshake$/],
+  ["tls_handshake", /^net\/http: TLS handshake timeout$/],
+  ["eof", /^(?:unexpected )?EOF$/],
+  ["connection_reset", /: (?:read|write): connection reset by peer$/],
+  ["connection_refused", /^dial tcp [^\s]+: connect: connection refused$/],
+  ["timeout", /^dial tcp [^\s]+: i\/o timeout$/],
+  ["timeout", /: read: i\/o timeout$/],
+  ["timeout", /^context deadline exceeded \(Client\.Timeout exceeded while awaiting headers\)$/],
+  ["dns", /^dial tcp: lookup [a-z0-9.-]+(?: on [^\s]+)?: (?:no such host|server misbehaving)$/],
+]);
+/** Human labels for each closed network failure kind. */
+export const NETWORK_FAILURE_LABELS = Object.freeze({
+  tls_handshake: "TLS handshake failed",
+  eof: "connection closed",
+  connection_reset: "connection reset",
+  connection_refused: "connection refused",
+  timeout: "connection timed out",
+  dns: "DNS lookup failed",
+});
+
+function parseNetworkFailure(tail) {
+  if (NETWORK_STREAM_FAILURE.test(tail)) return "eof";
+  const request = NETWORK_REQUEST_FAILURE.exec(tail);
+  if (!request) return undefined;
+  return NETWORK_ERRORS.find(([, pattern]) => pattern.test(request[1]))?.[0];
+}
+
 // Local `agy` model-catalog miss: a transient `fetchAvailableModels` snapshot
 // dropped the active model key from `agy`'s in-process cache (~5-6 min TTL).
 // Strictly anchored to `errorreport.go`'s `generating and executing:` line so
@@ -147,6 +185,10 @@ function parseStepFailureLine(line) {
   if (!match) return undefined;
   const backend = parseBackendErrorHead(match[2]);
   if (backend) return { ...backend, executor: Boolean(match[1]) };
+  const network = parseNetworkFailure(match[2]);
+  if (network) {
+    return { status: "UNAVAILABLE", code: undefined, network, executor: Boolean(match[1]) };
+  }
   const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(match[2]);
   if (catalogMiss) {
     return {
@@ -187,6 +229,8 @@ export function parseNoticeStepFailure(title) {
       ...(backend.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
     };
   }
+  const network = parseNetworkFailure(unwrapped);
+  if (network) return { status: "UNAVAILABLE", code: null, network };
   const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(unwrapped);
   if (catalogMiss) {
     return {
@@ -218,6 +262,9 @@ export function noticeMatchesStepFailure(title, failure) {
     );
   }
   if (parsed.unrecognizedStatus === true || failure.unrecognizedStatus === true) return false;
+  // A network failure only matches the same network failure kind, never an
+  // HTTP-level `UNAVAILABLE` from the backend (and vice versa).
+  if ((parsed.network ?? null) !== (failure.network ?? null)) return false;
   const nStatus = typeof parsed.status === "string" ? parsed.status : null;
   const nCode = Number.isInteger(parsed.code) ? parsed.code : null;
   const fStatus = typeof failure.status === "string" ? failure.status : null;
@@ -394,6 +441,7 @@ export function parseRecords(text, sessionId, nonce) {
         ...(step.localCatalogMiss ? { localCatalogMiss: true, modelKey: step.modelKey } : {}),
         ...(step.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
         ...(step.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
+        ...(step.network ? { network: step.network } : {}),
       });
       continue;
     }
@@ -576,6 +624,7 @@ function classifyTerminalStepFailure(record) {
     ...(record.localCatalogMiss ? { localCatalogMiss: true, modelKey: record.modelKey } : {}),
     ...(record.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
     ...(record.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
+    ...(record.network ? { network: record.network } : {}),
   };
 }
 
@@ -651,7 +700,13 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
-      if (record.localCatalogMiss === true || record.opaqueExecutorError === true) continue;
+      if (
+        record.localCatalogMiss === true ||
+        record.opaqueExecutorError === true ||
+        record.network !== undefined
+      ) {
+        continue;
+      }
       // Match strictly against the MOST RECENT preceding request_failure on
       // whichever status/code fields the step line provides (requiring at least
       // one field present so `undefined === undefined` never matches) — never
@@ -931,6 +986,13 @@ export function isAutoContinuableStepFailure(failure) {
     return false;
   }
   if (isInvalidArgument(failure)) return failure.midStream === true;
+  if (failure.network !== undefined) {
+    return (
+      Object.hasOwn(NETWORK_FAILURE_LABELS, failure.network) &&
+      failure.status === "UNAVAILABLE" &&
+      (failure.code === null || failure.code === undefined)
+    );
+  }
   const status = typeof failure.status === "string" ? failure.status : null;
   const code = Number.isInteger(failure.code) ? failure.code : null;
   if (status === null && code === null) return false;
@@ -951,6 +1013,8 @@ export function isAutoContinuableStepFailure(failure) {
 
 /** Content-free label (`NOT_FOUND, HTTP 404`, `HTTP 502`, `UNAVAILABLE`) for a step failure. */
 export function stepFailureLabel(failure) {
+  const network = NETWORK_FAILURE_LABELS[failure?.network];
+  if (typeof network === "string") return `a network error (${network})`;
   const status =
     typeof failure?.status === "string" && /^[A-Z][A-Z_]{1,63}$/.test(failure.status)
       ? failure.status
@@ -1018,6 +1082,10 @@ export function incompleteTrailingRecordStart(windowText, { childExited = false 
 export function stepFailureText(failure) {
   if (failure?.localCatalogMiss === true) {
     return "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).";
+  }
+  const network = NETWORK_FAILURE_LABELS[failure?.network];
+  if (typeof network === "string") {
+    return `Antigravity lost its network connection to the backend (${network}).`;
   }
   const label = stepFailureLabel(failure);
   return label !== undefined
@@ -1160,7 +1228,8 @@ export class AgyLog {
           (record.kind === "step_failure" || record.kind === "retry") &&
           !transient(record) &&
           record.localCatalogMiss !== true &&
-          record.opaqueExecutorError !== true,
+          record.opaqueExecutorError !== true &&
+          record.network === undefined,
       );
       const prior = needsPrior
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))

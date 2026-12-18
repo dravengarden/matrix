@@ -132,6 +132,12 @@ export const STEP_RECOVERY_OPEN = "<matrix_step_recovery>";
 export const MAX_STEP_AUTO_CONTINUES = 2;
 /** Default backoff delays (ms) before each automatic in-turn continuation. */
 export const DEFAULT_STEP_RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
+/**
+ * Default backoff delays (ms) after a network failure reaching the backend.
+ * `agy` already spent ~10 s on its own in-step retries, so a short blip in the
+ * egress path needs longer waits than a backend 404/5xx.
+ */
+export const DEFAULT_NETWORK_STEP_RETRY_DELAYS_MS = Object.freeze([5000, 20000]);
 
 /** Internal continuation prompt after a transient non-refusal model step failure. */
 export function stepRecoveryBlock(failure, structuredNonce = undefined, recoveryId = randomUUID()) {
@@ -676,6 +682,7 @@ export class AcpProxy {
     recycle = undefined,
     subagents = {},
     stepRetryDelaysMs = DEFAULT_STEP_RETRY_DELAYS_MS,
+    networkStepRetryDelaysMs = DEFAULT_NETWORK_STEP_RETRY_DELAYS_MS,
     recoveryStateDir = undefined,
   }) {
     this.directNative = mode === DIRECT_NATIVE;
@@ -702,11 +709,17 @@ export class AcpProxy {
       typeof recoveryStateDir === "string" && recoveryStateDir.length > 0
         ? recoveryStateDir
         : undefined;
-    this.stepRetryDelaysMs = Array.isArray(stepRetryDelaysMs)
-      ? stepRetryDelaysMs
-          .slice(0, MAX_STEP_AUTO_CONTINUES)
-          .map((ms) => (Number.isFinite(ms) && ms >= 0 ? ms : 0))
-      : [...DEFAULT_STEP_RETRY_DELAYS_MS];
+    const retryDelays = (delays, fallback) =>
+      Array.isArray(delays)
+        ? delays
+            .slice(0, MAX_STEP_AUTO_CONTINUES)
+            .map((ms) => (Number.isFinite(ms) && ms >= 0 ? ms : 0))
+        : [...fallback];
+    this.stepRetryDelaysMs = retryDelays(stepRetryDelaysMs, DEFAULT_STEP_RETRY_DELAYS_MS);
+    this.networkStepRetryDelaysMs = retryDelays(
+      networkStepRetryDelaysMs,
+      DEFAULT_NETWORK_STEP_RETRY_DELAYS_MS,
+    );
     /** Active abort callbacks for in-flight step-recovery backoff timers (sessionId -> Set<() => void>). */
     this.stepRetryWaiters = new Map();
     /** Exact recovery prompt blocks injected per session so live echo suppression never drops user text. */
@@ -5182,7 +5195,9 @@ export class AcpProxy {
     ) {
       return false;
     }
-    const maxRetries = Math.min(MAX_STEP_AUTO_CONTINUES, this.stepRetryDelaysMs.length);
+    const retryDelaysMs =
+      failure.network !== undefined ? this.networkStepRetryDelaysMs : this.stepRetryDelaysMs;
+    const maxRetries = Math.min(MAX_STEP_AUTO_CONTINUES, retryDelaysMs.length);
     if (turn.stepAutoRetries >= maxRetries) return false;
 
     const { structured } = turn;
@@ -5212,7 +5227,7 @@ export class AcpProxy {
     if (stopped()) return false;
 
     const attemptNumber = turn.stepAutoRetries + 1;
-    const delayMs = this.stepRetryDelaysMs[turn.stepAutoRetries] ?? 0;
+    const delayMs = retryDelaysMs[turn.stepAutoRetries] ?? 0;
     const label = stepFailureLabel(failure) ?? "backend error";
     if (this.notices) {
       this.client({

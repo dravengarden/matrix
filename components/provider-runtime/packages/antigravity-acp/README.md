@@ -344,6 +344,14 @@ succeeding. An `INVALID_ARGUMENT` / HTTP 400 qualifies only when the same
 goroutine logged an SSE `ResponseID` with no intervening request, retry,
 failure, prompt, dispatch or tool confirmation. The paired executor reports
 count as one interruption. Upfront 400 rejections fail immediately.
+Network failures reaching the backend after `agy`'s own in-step retries
+(`request failed: <method> "https://*.googleapis.com/…": <error>` or
+`stream reading error: EOF` with a closed list of Go errors: non-TLS reply, EOF,
+connection reset/refused, dial/read/header timeout, DNS lookup failure) are
+`UNAVAILABLE` step failures carrying a `network` kind. They auto-continue the
+same way with a longer backoff (5 s, 20 s); `agy`'s warning notice owns one
+only for the same network kind. Anything else (`context canceled`, certificate
+errors, non-Google hosts) stays an opaque executor error and fails the turn.
 
 Local `agy` model-catalog
 cache misses (`errorreport.go: generating and executing: unknown model key

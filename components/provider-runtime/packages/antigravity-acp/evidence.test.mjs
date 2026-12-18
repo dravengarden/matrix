@@ -1082,3 +1082,113 @@ test("R5-M11: malformed request_failure JSON marks incomplete instead of empty o
   );
   assert.equal(hasBackendActivity(classified), true);
 });
+
+test("network transport failures parse as recoverable UNAVAILABLE step failures with a closed kind", () => {
+  const url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+  const line = (tail, executor = true) =>
+    `E1218 13:34:17.709407     457 errorreport.go:282] ${executor ? "agent executor error: " : ""}generating and executing: ${tail}`;
+  const cases = [
+    [
+      `request failed: Post "${url}": tls: first record does not look like a TLS handshake`,
+      "tls_handshake",
+    ],
+    [`request failed: Post "${url}": EOF`, "eof"],
+    [`request failed: Post "${url}": unexpected EOF`, "eof"],
+    ["stream reading error: unexpected EOF", "eof"],
+    [
+      `request failed: Post "${url}": read tcp 192.168.0.96:51234->198.18.4.192:443: read: connection reset by peer`,
+      "connection_reset",
+    ],
+    [
+      `request failed: Post "${url}": dial tcp 198.18.4.192:443: connect: connection refused`,
+      "connection_refused",
+    ],
+    [`request failed: Post "${url}": dial tcp 198.18.4.192:443: i/o timeout`, "timeout"],
+    [`request failed: Post "${url}": net/http: TLS handshake timeout`, "tls_handshake"],
+    [
+      `request failed: Post "${url}": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`,
+      "timeout",
+    ],
+    [
+      `request failed: Post "${url}": dial tcp: lookup daily-cloudcode-pa.googleapis.com on 127.0.0.53:53: server misbehaving`,
+      "dns",
+    ],
+  ];
+  for (const [tail, network] of cases) {
+    const settled = classify(parseRecords([line(tail), line(tail, false)].join("\n")));
+    assert.equal(settled.class, "ok", tail);
+    const failure = terminalStepFailureFor(settled);
+    assert.deepEqual(
+      failure,
+      { status: "UNAVAILABLE", code: null, recoverable: true, network },
+      tail,
+    );
+    assert.equal(isAutoContinuableStepFailure(failure), true, tail);
+    assert.equal(stepFailureCode(failure), "unavailable");
+    // agy's own warning notice for the same failure owns it.
+    const notice = `agent executor error: generating and executing: ${tail}`;
+    assert.deepEqual(parseNoticeStepFailure(notice), {
+      status: "UNAVAILABLE",
+      code: null,
+      network,
+    });
+    assert.equal(noticeMatchesStepFailure(notice, failure), true, tail);
+    assert.equal(noticeMatchesStepFailure(`Antigravity: ${notice}`, failure), true, tail);
+  }
+
+  const tls = terminalStepFailureFor(classify(parseRecords(line(cases[0][0]))));
+  assert.equal(
+    stepFailureText(tls),
+    "Antigravity lost its network connection to the backend (TLS handshake failed).",
+  );
+  assert.equal(stepFailureLabel(tls), "a network error (TLS handshake failed)");
+  // A backend HTTP UNAVAILABLE and a network failure never own each other.
+  const http503 = { status: "UNAVAILABLE", code: 503, recoverable: true };
+  assert.equal(
+    noticeMatchesStepFailure(
+      `agent executor error: generating and executing: ${cases[0][0]}`,
+      http503,
+    ),
+    false,
+  );
+  assert.equal(noticeMatchesStepFailure("UNAVAILABLE (code 503): overloaded", tls), false);
+  // A different network kind is a different failure.
+  assert.equal(
+    noticeMatchesStepFailure(`generating and executing: request failed: Post "${url}": EOF`, tls),
+    false,
+  );
+
+  // Anything outside the closed shape stays an opaque, non-retryable executor error.
+  for (const tail of [
+    `request failed: Post "${url}": context canceled`,
+    `request failed: Post "${url}": context deadline exceeded`,
+    `request failed: Post "${url}": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
+    `request failed: Post "https://evil.example.com/v1internal:streamGenerateContent": EOF`,
+    `request failed: Post "${url}": EOF trailing`,
+    "stream reading error: http2: stream closed",
+  ]) {
+    const failure = terminalStepFailureFor(classify(parseRecords(line(tail))));
+    assert.equal(failure?.opaqueExecutorError, true, tail);
+    assert.equal(failure?.network, undefined, tail);
+    assert.equal(isAutoContinuableStepFailure(failure), false, tail);
+    assert.equal(parseNoticeStepFailure(`generating and executing: ${tail}`), undefined, tail);
+  }
+  assert.equal(
+    isAutoContinuableStepFailure({
+      status: "UNAVAILABLE",
+      code: null,
+      recoverable: true,
+      network: "bogus",
+    }),
+    false,
+  );
+  assert.equal(
+    isAutoContinuableStepFailure({
+      status: "UNAVAILABLE",
+      code: 503,
+      recoverable: true,
+      network: "eof",
+    }),
+    false,
+  );
+});
