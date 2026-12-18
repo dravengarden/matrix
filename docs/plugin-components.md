@@ -83,6 +83,13 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.263.0 records provider-runtime 1.3.120 with
+its owned Antigravity ACP package 1.0.86. Antigravity (0.2.134) continues a
+turn in place after a closed set of network failures reaching the Google
+backend (non-TLS reply, EOF, connection reset or refused, timeouts, DNS), with
+a 5 s then 20 s backoff, instead of ending every running turn at once. The
+other 10 Plugins pinning provider-runtime advance one patch version.
+
 Component release 3.262.0 records provider-runtime 1.3.119 with
 its owned Antigravity ACP package 1.0.85. A project `.mcp.json` starts no server
 in Claude Code (3.20.179) or Antigravity (0.2.133) until the operator pins that

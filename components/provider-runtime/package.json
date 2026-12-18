@@ -1,6 +1,6 @@
 {
   "name": "@cowboy/provider-runtime",
-  "version": "1.3.119",
+  "version": "1.3.120",
   "type": "module",
   "exports": {
     "./build": "./build.ts",
