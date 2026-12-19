@@ -1,5 +1,5 @@
 import { MoreVert } from "@mui/icons-material";
-import { Box, IconButton, Menu, MenuItem, Typography } from "@mui/material";
+import { Box, IconButton, Menu, MenuItem, Stack, Typography } from "@mui/material";
 import { useState } from "react";
 import { openAppSettings } from "../appSettings";
 import { swallowStrayDisclosureClick } from "../composerStackDisclosure";
@@ -8,7 +8,15 @@ import type { BrowserRow } from "../sessionTree";
 import type { SessionListRowsContext } from "../sessions/SessionListRows";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { useMachineNames } from "./useMachineNames";
-import { uiSize } from "../ui";
+import { tokenVar } from "../ui/themes/variables";
+import {
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+  uiSize,
+} from "../ui/tokens/designTokens";
 import { clearBrowserData, deleteBrowser, hibernateBrowser } from "./api";
 import { BrowserIcon, BrowserPolicies, browserDetails, TouchRowLead } from "./BrowserIdentity";
 import { browserKey, leaveBrowserWorkspace } from "./route";
@@ -56,15 +64,34 @@ function BrowserActions({ row, ctx }: Props) {
     <Box
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
+      sx={{
+        position: "absolute",
+        right: uiSize(4),
+        top: uiSize(3),
+        display: "flex",
+        alignItems: "center",
+      }}
     >
       <IconButton
+        disableRipple
         className="matrix-session-actions"
+        data-menu-open={menu ? "true" : undefined}
         aria-label={`Actions for ${browser.label}`}
         disabled={browser.deleting}
-        sx={{ width: uiSize(24), height: uiSize(24), p: 0 }}
+        sx={{
+          width: uiSize(22),
+          height: uiSize(22),
+          p: 0,
+          borderRadius: `${UI_RADIUS.inset}px`,
+          color: tokenVar("text.secondary"),
+          "&:hover": {
+            bgcolor: tokenVar("element.selected"),
+            color: tokenVar("text.primary"),
+          },
+        }}
         onClick={(event) => setMenu(event.currentTarget)}
       >
-        <MoreVert fontSize="small" />
+        <MoreVert sx={{ fontSize: UI_ICON.sm }} />
       </IconButton>
       {menu && (
         <Menu anchorEl={menu} open onClose={close}>
@@ -103,12 +130,167 @@ function BrowserActions({ row, ctx }: Props) {
   );
 }
 
+function browserMetaChipSx(tone: "success" | "warning" | "neutral") {
+  const bg =
+    tone === "success"
+      ? "status.success.bg"
+      : tone === "warning"
+        ? "status.warning.bg"
+        : "status.neutral.bg";
+  const fg =
+    tone === "success"
+      ? "status.success.fg"
+      : tone === "warning"
+        ? "status.warning.fg"
+        : "text.secondary";
+  return {
+    display: "inline-block",
+    flex: "0 1 auto",
+    maxWidth: "100%",
+    height: uiSize(16),
+    px: uiSize(4),
+    borderRadius: `${UI_RADIUS.tail}px`,
+    bgcolor: tokenVar(bg),
+    color: tokenVar(fg),
+    fontFamily: UI_FONT_FAMILY.mono,
+    fontSize: UI_TYPE.xs,
+    fontWeight: UI_WEIGHT.strong,
+    lineHeight: uiSize(16),
+    whiteSpace: "nowrap",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  } as const;
+}
+
+function DesktopBrowserRow({
+  row,
+  ctx,
+  keyId,
+  selected,
+  info,
+}: Props & {
+  keyId: string;
+  selected: boolean;
+  info: ReturnType<typeof browserDetails>;
+}): React.JSX.Element {
+  const { browser } = row;
+  const { statusMeta, membersSummary, tone, pin, guarded, details } = info;
+  return (
+    <ReliableListItemButton
+      disableRipple
+      data-desktop-item={keyId}
+      data-workspace-kind="browser"
+      data-desktop-current={selected ? "true" : undefined}
+      selected={selected}
+      disabled={browser.deleting}
+      title={details}
+      ref={row.folder ? ctx.sortable.registerItem(keyId) : undefined}
+      style={row.folder ? ctx.sortable.itemStyle(keyId) : undefined}
+      onActivate={() => ctx.onPick(keyId)}
+      sx={{
+        ...ctx.styles.flushRowSx,
+        ...ctx.styles.treeGuideSx(row.depth),
+        ...ctx.styles.rowIndentSx(row.depth),
+        position: "relative",
+        minHeight: uiSize(30),
+        py: uiSize(4),
+        pr: ctx.styles.ROW_END_PR,
+        alignItems: "flex-start",
+        "&:hover .matrix-browser-policies, &:focus-within .matrix-browser-policies": {
+          opacity: 0,
+          pointerEvents: "none",
+        },
+        "&:has([data-menu-open='true']) .matrix-browser-policies": {
+          opacity: 0,
+          pointerEvents: "none",
+        },
+      }}
+    >
+      <Stack
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          justifyContent: "center",
+          gap: uiSize(2),
+          containerType: "inline-size",
+        }}
+      >
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            minWidth: 0,
+            gap: uiSize(5),
+            minHeight: uiSize(18),
+          }}
+        >
+          <BrowserIcon browser={browser} compact />
+          <Typography
+            noWrap
+            sx={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: UI_TYPE.base,
+              fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+              lineHeight: 1.3,
+              color:
+                !browser.running && !browser.machines.length
+                  ? tokenVar("text.secondary")
+                  : tokenVar("text.primary"),
+            }}
+          >
+            {browser.label}
+          </Typography>
+          <BrowserPolicies pin={pin} guarded={guarded} />
+        </Box>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            minWidth: 0,
+            height: uiSize(16),
+            gap: uiSize(2),
+          }}
+        >
+          <Box component="span" sx={browserMetaChipSx(tone)}>
+            {statusMeta}
+          </Box>
+          {membersSummary && (
+            <Typography
+              component="span"
+              noWrap
+              sx={{
+                flex: "1 1 auto",
+                minWidth: 0,
+                fontSize: UI_TYPE.xs,
+                lineHeight: uiSize(16),
+                color: tokenVar("text.muted"),
+              }}
+            >
+              <Box component="span" aria-hidden sx={{ opacity: 0.45 }}>
+                {" · "}
+              </Box>
+              {membersSummary}
+            </Typography>
+          )}
+        </Box>
+      </Stack>
+      <BrowserActions row={row} ctx={ctx} />
+    </ReliableListItemButton>
+  );
+}
+
 export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
   const { browser } = row;
   const key = browserKey(browser.browser_id);
   const selected = ctx.activeId === key;
   const machines = useMachineNames();
-  const { subtitle, pin, guarded, details } = browserDetails(browser, machines);
+  const info = browserDetails(browser, machines);
+  if (ctx.desktop) {
+    return <DesktopBrowserRow row={row} ctx={ctx} keyId={key} selected={selected} info={info} />;
+  }
+  const { subtitle, pin, guarded } = info;
   return (
     <ReliableListItemButton
       data-desktop-item={key}
@@ -116,10 +298,9 @@ export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
       data-desktop-current={selected ? "true" : undefined}
       selected={selected}
       disabled={browser.deleting}
-      title={ctx.desktop ? details : undefined}
       ref={row.folder ? ctx.sortable.registerItem(key) : undefined}
       style={row.folder ? ctx.sortable.itemStyle(key) : undefined}
-      beforeTouchActivate={ctx.desktop ? undefined : swallowStrayDisclosureClick}
+      beforeTouchActivate={swallowStrayDisclosureClick}
       onActivate={() => ctx.onPick(key)}
       sx={{
         ...ctx.styles.flushRowSx,
@@ -127,17 +308,13 @@ export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
         ...ctx.styles.rowIndentSx(row.depth),
         minHeight: 44,
         py: uiSize(4),
-        gap: ctx.desktop ? uiSize(8) : 0,
+        gap: 0,
         pr: ctx.styles.ROW_END_PR,
       }}
     >
-      {ctx.desktop ? (
+      <TouchRowLead>
         <BrowserIcon browser={browser} />
-      ) : (
-        <TouchRowLead>
-          <BrowserIcon browser={browser} />
-        </TouchRowLead>
-      )}
+      </TouchRowLead>
       <Box sx={{ flex: 1, minWidth: 0, containerType: "inline-size" }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
           <Typography
@@ -151,28 +328,23 @@ export function SidebarBrowserRow({ row, ctx }: Props): React.JSX.Element {
           >
             {browser.label}
           </Typography>
-          {ctx.desktop && <BrowserPolicies pin={pin} guarded={guarded} />}
         </Box>
         <Typography component="div" variant="caption" noWrap color="text.secondary">
           {subtitle}
         </Typography>
       </Box>
-      {ctx.desktop ? (
-        <BrowserActions row={row} ctx={ctx} />
-      ) : (
-        <Box
-          sx={{
-            width: 44,
-            flexShrink: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 0.5,
-          }}
-        >
-          <BrowserPolicies pin={pin} guarded={guarded} iconOnly />
-        </Box>
-      )}
+      <Box
+        sx={{
+          width: 44,
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 0.5,
+        }}
+      >
+        <BrowserPolicies pin={pin} guarded={guarded} iconOnly />
+      </Box>
     </ReliableListItemButton>
   );
 }

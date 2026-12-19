@@ -111,6 +111,71 @@ function MobileSidebar() {
   );
 }
 
+function DesktopSidebar() {
+  const [collapsed, setCollapsed] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>("browser:account/Claude · Lark");
+  const styles = buildSessionListRowStyles(true, false);
+  const ctx = {
+    desktop: true,
+    styles,
+    activeId,
+    allowNewSession: true,
+    onNewInFolder: noop,
+    onPick: (id: string) => setActiveId(id),
+    setFolderCollapsed: (_ids: readonly string[], value: boolean) => setCollapsed(value),
+    sortable: { registerItem: () => noop, itemStyle: () => ({}) },
+  } as unknown as SessionListRowsContext;
+  return (
+    <Box
+      component="ul"
+      sx={{
+        ...buildSessionListSx({
+          desktop: true,
+          mobileDrawer: false,
+          pinned: false,
+          movePicking: false,
+          movePick: null,
+        }),
+        m: 0,
+        listStyle: "none",
+        width: 248,
+        height: "100dvh",
+        boxSizing: "border-box",
+        bgcolor: "var(--cb-surface-subtle, background.default)",
+      }}
+    >
+      <BrowserSection
+        ctx={ctx}
+        row={{
+          kind: "browser",
+          folder: null,
+          depth: 0,
+          browsers: sidebarBrowserRows,
+          creatable: true,
+          collapsed,
+        }}
+      />
+    </Box>
+  );
+}
+
+/** Compact Desktop sidebar rail section matching session rows' density and micro-chips. */
+export const DesktopSidebarSection = {
+  render: () => (
+    <SurfaceScope
+      profile={{
+        kind: "desktop",
+        input: "keyboard-pointer",
+        touchCapable: false,
+        finePointer: true,
+        hover: true,
+      }}
+    >
+      <DesktopSidebar />
+    </SurfaceScope>
+  ),
+};
+
 /** Browser rows share the Trash and Triggers header columns on touch. */
 export const MobileSidebarSection = {
   parameters: {
