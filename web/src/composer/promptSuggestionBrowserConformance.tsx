@@ -2,6 +2,7 @@
  *  editor and product theme: shown only while empty, Tab fills without
  *  sending, typing or Tab dismisses it. */
 import { createRef, useState } from "react";
+import type { EditorView } from "@codemirror/view";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CssBaseline } from "@mui/material";
@@ -18,8 +19,7 @@ const DESKTOP: SurfaceProfile = {
   hover: true,
 };
 
-const tick = (): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, 35));
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 35));
 
 export async function checkPromptSuggestion(): Promise<string> {
   const container = document.createElement("div");
@@ -71,7 +71,7 @@ export async function checkPromptSuggestion(): Promise<string> {
           bubbles: true,
           cancelable: true,
         }),
-      )
+      ),
     );
   };
   const ghost = (): HTMLElement | null =>
@@ -85,7 +85,7 @@ export async function checkPromptSuggestion(): Promise<string> {
             <Harness />
           </BrowserProductTheme>
         </SurfaceContext.Provider>,
-      )
+      ),
     );
     await tick();
     check(!ghost(), "no ghost without a suggestion");
@@ -100,28 +100,26 @@ export async function checkPromptSuggestion(): Promise<string> {
       ghost()?.textContent?.startsWith("Run the full test suite"),
       "the ghost shows the suggestion",
     );
-    check(
-      ghost()?.getAttribute("aria-hidden") === "true",
-      "the ghost is presentation only",
-    );
+    check(ghost()?.getAttribute("aria-hidden") === "true", "the ghost is presentation only");
     const placeholder = container.querySelector<HTMLElement>(".cm-placeholder");
     check(
-      !placeholder || getComputedStyle(placeholder).display === "none",
-      "the ghost replaces the placeholder",
+      !placeholder,
+      "the ghost omits the placeholder widget rather than hiding it with display:none",
     );
+    const view = editorRef.current?.editorIdentity?.() as EditorView | undefined;
+    check(view, "missing editor view");
+    const coords = view.coordsAtPos(0, 1);
     check(
-      editorRef.current?.getValue() === "",
-      "showing a suggestion writes nothing",
+      coords && coords.bottom > coords.top,
+      "empty editor with prompt suggestion keeps measurable pos-0 coordinates",
     );
+    check(editorRef.current?.getValue() === "", "showing a suggestion writes nothing");
 
     editorRef.current?.focus();
     await tick();
     tab();
     await tick();
-    check(
-      editorRef.current?.getValue() === "Run the full test suite",
-      "Tab fills the composer",
-    );
+    check(editorRef.current?.getValue() === "Run the full test suite", "Tab fills the composer");
     check(sent.length === 0, "Tab never sends");
     check(!ghost(), "an accepted suggestion leaves");
     check(dismissals() === 1, "accepting dismisses the held suggestion");
@@ -129,8 +127,7 @@ export async function checkPromptSuggestion(): Promise<string> {
     await tick();
     // Tab in a written prompt keeps its ordinary editing meaning.
     check(
-      (editorRef.current?.getValue().split("Run the full test suite").length ??
-        0) === 2,
+      (editorRef.current?.getValue().split("Run the full test suite").length ?? 0) === 2,
       "Tab in a written prompt does not refill",
     );
 
@@ -144,7 +141,7 @@ export async function checkPromptSuggestion(): Promise<string> {
             <Harness />
           </BrowserProductTheme>
         </SurfaceContext.Provider>,
-      )
+      ),
     );
     await tick();
     flushSync(() => offer("Commit the change"));
@@ -153,10 +150,7 @@ export async function checkPromptSuggestion(): Promise<string> {
     editorRef.current?.focus();
     editorRef.current?.insertText("x");
     await tick();
-    check(
-      !ghost() && editorRef.current?.getValue() === "x",
-      "typing hides the ghost",
-    );
+    check(!ghost() && editorRef.current?.getValue() === "x", "typing hides the ghost");
     check(dismissals() === 2, "typing dismisses the held suggestion");
     check(sent.length === 0, "nothing was sent");
     return "Desktop predicted prompt is ghost text that Tab fills without sending";

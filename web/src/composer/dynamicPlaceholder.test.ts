@@ -1,10 +1,10 @@
 import { readComposerEditorSource } from "../appSource.test.ts";
-import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { createDynamicPlaceholderController } from "./dynamicPlaceholder.ts";
+import { promptSuggestionExtension, setPromptSuggestion } from "./promptSuggestionExtension.ts";
 
 test("dynamicPlaceholder updates via Compartment without destroying sibling plugins or disrupting composition", async () => {
   const controller = createDynamicPlaceholderController();
@@ -106,6 +106,55 @@ test("dynamicPlaceholder defers reconfigure while composing and preserves siblin
     view.contentDOM.dispatchEvent(new Event("compositionend"));
     await Promise.resolve();
     assert(host.textContent?.includes("Message the new agent…"));
+    assertEquals(siblingCreates, 1);
+    assertEquals(siblingDestroys, 0);
+  } finally {
+    view.destroy();
+  }
+});
+
+test("dynamicPlaceholder omits the placeholder widget while a prompt suggestion is visible", () => {
+  if (typeof globalThis.document === "undefined") return;
+  const host = document.createElement("div");
+  const controller = createDynamicPlaceholderController();
+  let siblingCreates = 0;
+  let siblingDestroys = 0;
+  const siblingPlugin = ViewPlugin.define(() => {
+    siblingCreates += 1;
+    return {
+      destroy: (): void => {
+        siblingDestroys += 1;
+      },
+    };
+  });
+  const view = new EditorView({
+    parent: host,
+    state: EditorState.create({
+      doc: "",
+      extensions: [
+        controller.extension("Message the agent…"),
+        promptSuggestionExtension(() => undefined),
+        siblingPlugin,
+      ],
+    }),
+  });
+  try {
+    assertEquals(host.querySelectorAll(".cm-placeholder").length, 1);
+    assertEquals(host.querySelectorAll(".cm-prompt-suggestion").length, 0);
+
+    // Showing a prompt suggestion removes .cm-placeholder from .cm-line
+    // instead of hiding it with CSS display:none (which breaks coordsAtPos(0)
+    // and drops the painted native Insert caret in WebKit).
+    view.dispatch({ effects: setPromptSuggestion.of("Run the full test suite") });
+    assertEquals(host.querySelectorAll(".cm-placeholder").length, 0);
+    assertEquals(host.querySelectorAll(".cm-prompt-suggestion").length, 1);
+    assertEquals(siblingCreates, 1);
+    assertEquals(siblingDestroys, 0);
+
+    // Clearing the suggestion restores .cm-placeholder cleanly.
+    view.dispatch({ effects: setPromptSuggestion.of(null) });
+    assertEquals(host.querySelectorAll(".cm-placeholder").length, 1);
+    assertEquals(host.querySelectorAll(".cm-prompt-suggestion").length, 0);
     assertEquals(siblingCreates, 1);
     assertEquals(siblingDestroys, 0);
   } finally {

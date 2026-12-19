@@ -3562,3 +3562,33 @@ Insert drops the cell synchronously. A nonempty document uses measured
 glyphs as before. Keep telemetry and keyboard probes aware of both shapes.
 No native Selection writes, extra focus calls or Mobile changes. Physical
 macOS WebKit still needs confirmation.
+
+### Empty-editor Insert caret & coordsAtPos(0) with promptSuggestion (2026-12-19)
+
+When an empty Desktop Composer showed a predicted next prompt
+(`promptSuggestionExtension`), `dynamicPlaceholder` still mounted CodeMirror's
+built-in `Placeholder` widget (`side: 1` at offset 0) and
+`promptSuggestionExtension` hid it via CSS (`&.cm-has-prompt-suggestion
+.cm-placeholder { display: none }`). That left a `display: none` uneditable
+`<span class="cm-placeholder" contenteditable="false">` ahead of
+`<span class="cm-prompt-suggestion">` inside `.cm-line`:
+
+1. CodeMirror's `LineTile.resolveInline(0, 1)` selected the hidden
+   `Placeholder` widget first, so `view.coordsAtPos(0)` / `coordsAtPos(0, 1)`
+   returned `null` (firing `richtext.anomaly.cursor_missing` in Insert mode and
+   breaking any coordinate-based cursor/overlay measurement at offset 0).
+2. In WebKit (macOS Safari/WKWebView and WebKitGTK), placing the collapsed
+   native Selection at `(.cm-line, 1)` directly before a `display: none`
+   `contenteditable="false"` sibling caused WebKit to paint no native Insert
+   caret at all (both with Vim Insert and with Vim off).
+
+Fix: `dynamicPlaceholder.ts` now owns its own `EmptyPlaceholderWidget` (matching
+CM6's `Placeholder` DOM, `aria-placeholder`, and `coordsAt`) and returns
+`Decoration.none` whenever `promptSuggestionVisible(state)` is true instead of
+hiding `.cm-placeholder` with CSS `display: none`. `SuggestionWidget` shares the
+same `inlineHintCoordsAt` measurement for wrapped lines. At most one visible
+`side: 1` widget now exists at offset 0. No extra `StateEffect.reconfigure`, no
+native Selection writes, and no Mobile/iOS #69 behavior change. Verified in
+Chromium, Firefox, and WebKitGTK (screenshots confirm painted green Insert caret
+and Normal block across mount, live arrival, live clear, and Vim-off); physical
+macOS WebKit acceptance still pending user refresh.

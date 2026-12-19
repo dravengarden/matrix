@@ -1,15 +1,70 @@
 import { Compartment, type Extension } from "@codemirror/state";
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
-  placeholder as placeholderExt,
+  type Rect,
   ViewPlugin,
+  WidgetType,
 } from "@codemirror/view";
+import { inlineHintCoordsAt, promptSuggestionVisible } from "./promptSuggestionExtension";
 
 export interface DynamicPlaceholderController {
   /** Extension slot to include once in the memoized CM6 extension list. */
   extension: (initialText: string) => Extension;
   /** Apply or defer a placeholder text change without rebuilding sibling plugins. */
   sync: (view: EditorView | null | undefined, nextText: string) => void;
+}
+
+class EmptyPlaceholderWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+
+  override eq(other: EmptyPlaceholderWidget): boolean {
+    return other.text === this.text;
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-placeholder";
+    wrap.style.pointerEvents = "none";
+    wrap.appendChild(document.createTextNode(this.text));
+    wrap.setAttribute("aria-hidden", "true");
+    return wrap;
+  }
+
+  override coordsAt(dom: HTMLElement): Rect | null {
+    return inlineHintCoordsAt(dom);
+  }
+
+  override ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/** Omit the placeholder widget while a prompt suggestion occupies offset 0.
+ *  Hiding `.cm-placeholder` via CSS `display: none` leaves a zero-rect
+ *  uneditable widget first in `.cm-line`, which makes `coordsAtPos(0)` return
+ *  null and causes WebKit to drop the painted Insert caret. */
+function emptyPlaceholderExtension(text: string): Extension {
+  const widget = text
+    ? Decoration.set([
+        Decoration.widget({ widget: new EmptyPlaceholderWidget(text), side: 1 }).range(0),
+      ])
+    : Decoration.none;
+  const plugin = ViewPlugin.fromClass(
+    class {
+      constructor(readonly view: EditorView) {}
+      get decorations(): DecorationSet {
+        return this.view.state.doc.length > 0 || promptSuggestionVisible(this.view.state)
+          ? Decoration.none
+          : widget;
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+  return text ? [plugin, EditorView.contentAttributes.of({ "aria-placeholder": text })] : plugin;
 }
 
 /**
@@ -30,7 +85,7 @@ export function createDynamicPlaceholderController(): DynamicPlaceholderControll
     if (appliedText === desiredText) return;
     appliedText = desiredText;
     view.dispatch({
-      effects: compartment.reconfigure(placeholderExt(appliedText)),
+      effects: compartment.reconfigure(emptyPlaceholderExtension(appliedText)),
     });
   };
 
@@ -48,7 +103,7 @@ export function createDynamicPlaceholderController(): DynamicPlaceholderControll
       desiredText = initialText;
       appliedText = initialText;
       return [
-        compartment.of(placeholderExt(initialText)),
+        compartment.of(emptyPlaceholderExtension(initialText)),
         ViewPlugin.define((view) => {
           activeView = view;
           if (appliedText !== desiredText && !view.composing) {

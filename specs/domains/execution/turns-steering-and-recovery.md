@@ -156,12 +156,14 @@ imply that every other Provider publishes a suggestion.
 
 Source: `web/src/promptSuggestions.ts`,
 `web/src/composer/promptSuggestionExtension.ts`,
+`web/src/composer/dynamicPlaceholder.ts`,
 `components/server-runtime/src/server/session_api/delegation_creation.rs`,
 `third_party/codex-acp/patches/0008-cowboy-prompt-suggestions.patch`.
 
 - Verified-by: `test:web/src/promptSuggestions.test.ts::prompt suggestion updates parse the first non-blank text and an empty list clears`
 - Verified-by: `test:web/src/promptSuggestions.test.ts::a held suggestion is replaced, cleared by the adapter, a new turn, or a dismissal`
 - Verified-by: `test:web/src/promptSuggestions.test.ts::the editor ghost shows only in an empty document and typing ends it`
+- Verified-by: `test:web/src/composer/dynamicPlaceholder.test.ts::dynamicPlaceholder omits the placeholder widget while a prompt suggestion is visible`
 - Verified-by: `test:components/server-runtime/src/server/session_api/delegation_creation.rs::delegation_and_agent_spawn_codex_preferences_require_the_pinned_package_flag`
 
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop

@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../../browserProductTheme";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
+import { setPromptSuggestion } from "../../composer/promptSuggestionExtension";
 import { IME_COMPOSITION_END_HOLD_MS } from "../../imeKey";
 import type { Attachment } from "../../attachments";
 import { SurfaceScope } from "../../surface/SurfaceProfile";
@@ -288,6 +289,45 @@ async function checkEmptyComposition(view: EditorView, sink: HTMLElement): Promi
   }
   check(!key(sink, "KeyI"), "Normal i returns to Insert");
   check(!visibleBlock(), "Insert immediately removes the empty block");
+  // Prompt suggestion ghost text must replace .cm-placeholder in the DOM so
+  // pos 0 remains measurable and WebKit paints the native Insert caret.
+  view.dispatch({ effects: setPromptSuggestion.of("Follow up on the root cause") });
+  await settleInsert();
+  check(
+    !view.contentDOM.querySelector(".cm-placeholder") &&
+      !!view.contentDOM.querySelector(".cm-prompt-suggestion"),
+    "prompt suggestion omits .cm-placeholder instead of hiding it",
+  );
+  const ghostCoords = view.coordsAtPos(0, 1);
+  check(
+    ghostCoords && ghostCoords.bottom > ghostCoords.top,
+    "empty Insert with prompt suggestion keeps measurable pos-0 coordinates",
+  );
+  const sinkMode = () => sink.dataset.vimMode;
+  key(view.contentDOM, "Escape", false);
+  await settleInsert();
+  check(
+    document.activeElement === sink && sinkMode() === "normal" && visibleBlock(),
+    "empty Normal with prompt suggestion keeps its block",
+  );
+  check(!key(sink, "KeyI"), "Normal i with prompt suggestion returns to Insert");
+  await settleInsert();
+  const sel = document.getSelection();
+  check(
+    document.activeElement === view.contentDOM &&
+      sinkMode() === "insert" &&
+      sel?.isCollapsed &&
+      sel.anchorNode &&
+      view.contentDOM.contains(sel.anchorNode) &&
+      view.posAtDOM(sel.anchorNode, sel.anchorOffset) === 0,
+    "Insert with prompt suggestion keeps collapsed native selection at pos 0",
+  );
+  view.dispatch({ effects: setPromptSuggestion.of(null) });
+  await settleInsert();
+  check(
+    !!view.contentDOM.querySelector(".cm-placeholder"),
+    "clearing prompt suggestion restores .cm-placeholder",
+  );
   view.dispatch({ changes: { from: 0, insert: "x" } });
   key(view.contentDOM, "Escape", false);
   await until(
@@ -358,6 +398,7 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
                     value={PREFIX + SUFFIX}
                     inlineAttachments={[image]}
                     onChange={() => {}}
+                    placeholder="Message the agent…"
                     vim
                     borderless
                   />

@@ -3,13 +3,8 @@
 // the placeholder, and Tab copies it into the editor without sending. The
 // suggestion arrives as a state effect, so a new one never reconfigures the
 // editor (no extension churn under Vim or an IME composition).
-import {
-  type EditorState,
-  type Extension,
-  StateEffect,
-  StateField,
-} from "@codemirror/state";
-import { Decoration, EditorView, WidgetType } from "@codemirror/view";
+import { type EditorState, type Extension, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, type Rect, WidgetType } from "@codemirror/view";
 
 export const setPromptSuggestion = StateEffect.define<string | null>();
 
@@ -22,9 +17,7 @@ const suggestionField = StateField.define<string | null>({
     }
     // Typing moves past the prediction; emptying the editor again does not
     // bring it back.
-    if (
-      next !== null && transaction.docChanged && transaction.newDoc.length > 0
-    ) {
+    if (next !== null && transaction.docChanged && transaction.newDoc.length > 0) {
       return null;
     }
     return next;
@@ -34,6 +27,34 @@ const suggestionField = StateField.define<string | null>({
 function visibleSuggestion(state: EditorState): string | null {
   const suggestion = state.field(suggestionField, false) ?? null;
   return suggestion !== null && state.doc.length === 0 ? suggestion : null;
+}
+
+function clientRectsFor(node: Node): DOMRectList | readonly DOMRect[] {
+  if (node.nodeType === 3) {
+    const range = node.ownerDocument?.createRange();
+    if (!range) return [];
+    range.selectNodeContents(node);
+    return range.getClientRects();
+  }
+  return node instanceof Element ? node.getClientRects() : [];
+}
+
+/** Measure the inline start caret rect for an empty-line hint widget, matching
+ *  CodeMirror's built-in Placeholder widget across wrapped lines. */
+export function inlineHintCoordsAt(dom: HTMLElement): Rect | null {
+  let rects = dom.firstChild ? clientRectsFor(dom.firstChild) : [];
+  if (!rects.length) rects = dom.getClientRects();
+  if (!rects.length) return null;
+  const first = rects[0]!;
+  const parent = dom.parentElement;
+  const style = parent ? getComputedStyle(parent) : null;
+  const x = style?.direction === "rtl" ? first.right : first.left;
+  const lineHeight = style ? Number.parseFloat(style.lineHeight) : Number.NaN;
+  const bottom =
+    Number.isFinite(lineHeight) && first.bottom - first.top > lineHeight * 1.5
+      ? first.top + lineHeight
+      : first.bottom;
+  return { left: x, right: x, top: first.top, bottom };
 }
 
 class SuggestionWidget extends WidgetType {
@@ -56,6 +77,10 @@ class SuggestionWidget extends WidgetType {
     key.textContent = "Tab";
     hint.append(key);
     return hint;
+  }
+
+  override coordsAt(dom: HTMLElement): Rect | null {
+    return inlineHintCoordsAt(dom);
   }
 
   override ignoreEvent(): boolean {
@@ -88,17 +113,16 @@ export function promptSuggestionExtension(onDismiss: () => void): Extension {
     suggestionField,
     EditorView.decorations.compute([suggestionField, "doc"], (state) => {
       const suggestion = visibleSuggestion(state);
-      return suggestion === null ? Decoration.none : Decoration.set([
-        Decoration.widget({ widget: new SuggestionWidget(suggestion), side: 1 })
-          .range(0),
-      ]);
+      return suggestion === null
+        ? Decoration.none
+        : Decoration.set([
+            Decoration.widget({ widget: new SuggestionWidget(suggestion), side: 1 }).range(0),
+          ]);
     }),
     EditorView.editorAttributes.compute(
       [suggestionField, "doc"],
       (state): Record<string, string> =>
-        visibleSuggestion(state) === null
-          ? {}
-          : { class: "cm-has-prompt-suggestion" },
+        visibleSuggestion(state) === null ? {} : { class: "cm-has-prompt-suggestion" },
     ),
     EditorView.updateListener.of((update) => {
       const before = update.startState.field(suggestionField, false) ?? null;
@@ -106,7 +130,6 @@ export function promptSuggestionExtension(onDismiss: () => void): Extension {
       if (before !== null && after === null && update.docChanged) onDismiss();
     }),
     EditorView.baseTheme({
-      "&.cm-has-prompt-suggestion .cm-placeholder": { display: "none" },
       ".cm-prompt-suggestion": {
         opacity: "0.5",
         pointerEvents: "none",
