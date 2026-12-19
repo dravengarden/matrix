@@ -42,6 +42,9 @@ struct ComponentRegistryArchive {
 #[serde(deny_unknown_fields)]
 struct ComponentRelease {
     version: String,
+    /// Optional predecessor recorded by the 3.267.0 publisher.
+    #[serde(default, deserialize_with = "deserialize_previous_release")]
+    previous: Option<String>,
     components: Vec<ComponentRecord>,
     plugins: BTreeMap<String, String>,
     closure: Option<ComponentClosure>,
@@ -53,6 +56,13 @@ struct ComponentRelease {
     /// never returns, and earlier releases that recorded it stay immutable.
     #[serde(default, deserialize_with = "deserialize_component_additions")]
     plugin_removals: Option<Vec<String>>,
+}
+
+fn deserialize_previous_release<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_component_additions<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -170,6 +180,13 @@ fn merged_component_registry(live: &str, archive: &str) -> ComponentRegistry {
         semver::Version::parse(&release.version).expect("component release must be a version")
     };
     registry.releases.sort_by_key(version);
+    let mut previous = None;
+    for release in &registry.releases {
+        if let Some(expected) = &release.previous {
+            assert_eq!(Some(expected), previous, "incorrect component predecessor");
+        }
+        previous = Some(&release.version);
+    }
     assert!(
         registry
             .releases
@@ -717,6 +734,18 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "incorrect component predecessor")]
+    fn component_predecessor_must_match_ordered_history() {
+        let live = r#"{"schema_version":3,"active_release":"1.0.0","releases":[
+            {"version":"1.0.0","previous":"0.1.0","components":[],"plugins":{}}
+        ]}"#;
+        let archive = r#"{"schema_version":3,"releases":[
+            {"version":"0.2.0","components":[],"plugins":{}}
+        ]}"#;
+        merged_component_registry(live, archive);
     }
 
     #[test]
