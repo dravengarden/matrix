@@ -16,7 +16,6 @@ import {
   Button,
   CircularProgress,
   IconButton,
-  keyframes,
   Paper,
   Stack,
   Tooltip,
@@ -63,10 +62,6 @@ import {
 import { useReliableTouchTap } from "../useReliableTouchTap";
 
 const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
-export const shimmer = keyframes`
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
-`;
 const USER_BODY_CLAMPED_STYLE: React.CSSProperties = {
   maxHeight: USER_BUBBLE_COLLAPSE_PX,
   overflow: "hidden",
@@ -144,13 +139,12 @@ export function CompactingWidget({
             letterSpacing: 0.2,
             backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${tokenVar("accent.fg")} 50%, ${muted} 60%, ${muted} 100%)`,
             backgroundSize: "340% 100%",
+            backgroundPosition: "50% 0",
             backgroundRepeat: "no-repeat",
             WebkitBackgroundClip: "text",
             backgroundClip: "text",
             color: "transparent",
-            animation: `${shimmer} 2.6s linear infinite`,
             "@media (prefers-reduced-motion: reduce)": {
-              animation: "none",
               background: "none",
               color: muted,
               WebkitTextFillColor: muted,

@@ -23,9 +23,10 @@ const MOBILE_SWIPE_RING_SELECTOR = [
   '[data-obsidian-sheet] &:not([data-session-starting="true"])',
 ].join(", ");
 
-/** Declared once in MuiCssBaseline so mounting another CircularProgress with
- *  a different size/thickness/color never re-injects duplicate @keyframes
- *  rules (which makes WebKit/Blink restart running spinners mid-rotation). */
+/** Declared once in MuiCssBaseline so mounting another CircularProgress,
+ *  LoadingMark, or activity indicator with a different size/thickness/tone
+ *  never re-injects duplicate @keyframes rules (which makes WebKit/Blink
+ *  restart running spinners mid-rotation and bloat style sheets). */
 export const loadingProgressKeyframes = {
   "@keyframes matrix-loading-rotate": {
     from: { transform: "rotate(0deg)" },
@@ -38,6 +39,66 @@ export const loadingProgressKeyframes = {
   "@keyframes matrix-starting-wave": {
     "0%, 60%, 100%": { transform: "scaleY(0.4)" },
     "30%": { transform: "scaleY(1)" },
+  },
+  "@keyframes matrix-status-dot-pulse": {
+    "0%, 100%": { opacity: 1, transform: "scale(1)" },
+    "50%": { opacity: 0.45, transform: "scale(0.84)" },
+  },
+  "@keyframes matrix-loading-sweep": {
+    "0%": { transform: "translateX(-110%)" },
+    "55%, 100%": { transform: "translateX(310%)" },
+  },
+  // Paint-only tool card breath (stays off the compositor inside Transcript).
+  "@keyframes matrix-tool-breath": {
+    "0%, 100%": { backgroundColor: "var(--tool-fill)" },
+    "50%": { backgroundColor: "var(--tool-fill-dim)" },
+  },
+  // Paint-only thought glyph/caret cues (avoid promoting compositor layers
+  // inside the column-reverse Transcript scroller on WebKit).
+  "@keyframes matrix-thought-glyph-pulse": {
+    "0%, 100%": { color: "var(--cb-thought-fg)" },
+    "50%": { color: "var(--cb-thought-shimmer)" },
+  },
+  "@keyframes matrix-thought-dot-pulse": {
+    "0%, 100%": { backgroundColor: "var(--cb-thought-fg)" },
+    "50%": { backgroundColor: "var(--cb-thought-shimmer)" },
+  },
+  "@keyframes matrix-thought-caret": {
+    "0%, 50%": { backgroundColor: "currentColor" },
+    "51%, 100%": { backgroundColor: "transparent" },
+  },
+  "@keyframes matrix-activity-fade": {
+    "0%, 100%": { opacity: 0.34 },
+    "14%, 86%": { opacity: 1 },
+  },
+  "@keyframes matrix-terminal-prompt": {
+    "0%, 100%": { transform: "translateX(0)", opacity: 0.55 },
+    "50%": { transform: "translateX(1.5px)", opacity: 1 },
+  },
+  "@keyframes matrix-terminal-caret": {
+    "0%, 45%": { opacity: 1 },
+    "55%, 100%": { opacity: 0.24 },
+  },
+  "@keyframes matrix-asset-signal": {
+    from: { WebkitMaskPosition: "120% 0", maskPosition: "120% 0" },
+    to: { WebkitMaskPosition: "-20% 0", maskPosition: "-20% 0" },
+  },
+  "@keyframes matrix-asset-pulse": {
+    "0%, 100%": { opacity: 0.46 },
+    "50%": { opacity: 0.92 },
+  },
+  "@keyframes matrix-asset-levitate": {
+    "0%, 100%": { transform: "translateY(1px) rotate(-2deg)" },
+    "50%": { transform: "translateY(-2.5px) rotate(2deg)" },
+  },
+  "@keyframes matrix-asset-levitate-shadow": {
+    "0%, 100%": { transform: "translateX(-50%) scaleX(1)", opacity: 0.32 },
+    "50%": { transform: "translateX(-50%) scaleX(0.55)", opacity: 0.12 },
+  },
+  "@keyframes matrix-asset-levitate-particle": {
+    "0%": { transform: "translateY(0) scale(1)", opacity: 0 },
+    "20%": { opacity: 0.9 },
+    "100%": { transform: "translateY(-13px) scale(0.4)", opacity: 0 },
   },
 } as const;
 

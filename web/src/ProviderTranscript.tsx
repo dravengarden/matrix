@@ -3,7 +3,6 @@ import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_GLYPH_BOX_SX, TRANSCRIPT_GLY
 import {
   Box,
   CircularProgress,
-  keyframes,
   Stack,
   Typography,
   useTheme,
@@ -30,30 +29,22 @@ const DEFAULT_THOUGHT_PRESENTATION: ThoughtPresentation = {
   current_surface: "plain",
 };
 
-const thoughtPulse = keyframes`
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.52; }
-`;
-const thoughtShimmer = keyframes`
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
-`;
-const terminalCaret = keyframes`
-  0%, 50% { opacity: 1; }
-  51%, 100% { opacity: 0; }
-`;
 /** A transformed child establishes its own paint context. An ancestor's
  * background-clip:text does not paint through it (the streaming text would
- * become transparent). Apply the gradient to the actual text layout box. */
+ * become transparent). Apply the static theme-native gradient to the actual
+ * text layout box — animating background-position on background-clip:text at
+ * 60fps forces CoreText glyph shaping + mask rasterization on every frame in
+ * WebKit (`paintMaskForTextFillBox`), while the card's bottom-edge luminous
+ * sweep and paint-only glyph pulse already carry live motion. */
 function currentThoughtTextSx(muted: string, dualAccent: boolean) {
   return {
     backgroundImage: thoughtShimmerGradient(muted, dualAccent),
     backgroundSize: "340% 100%",
+    backgroundPosition: "50% 0",
     backgroundRepeat: "no-repeat",
     WebkitBackgroundClip: "text",
     backgroundClip: "text",
     color: "transparent",
-    animation: `${thoughtShimmer} 2.8s linear infinite`,
     "@media (prefers-reduced-motion: reduce)": {
       animation: "none",
       backgroundImage: "none",
@@ -111,8 +102,9 @@ function ThoughtBulbGlyph({
         display: "block",
         flexShrink: 0,
         animation: current
-          ? `${thoughtPulse} 1.6s ease-in-out infinite`
+          ? "matrix-thought-glyph-pulse 1.6s ease-in-out infinite"
           : "none",
+        animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": {
           animation: "none",
         },
@@ -149,12 +141,6 @@ function ProviderThoughtMark({
         alignItems: "center",
         justifyContent: "center",
         opacity: current ? 1 : 0.78,
-        animation: current
-          ? `${thoughtPulse} 1.8s ease-in-out infinite`
-          : "none",
-        "@media (prefers-reduced-motion: reduce)": {
-          animation: "none",
-        },
       }}
     >
       <ProviderMark
@@ -229,8 +215,9 @@ function VariantGlyph({
             borderRadius: "50%",
             bgcolor: current ? "currentColor" : "text.disabled",
             animation: current
-              ? `${thoughtPulse} 1.4s ease-in-out infinite`
+              ? "matrix-thought-dot-pulse 1.4s ease-in-out infinite"
               : "none",
+            animationPlayState: "inherit",
             "@media (prefers-reduced-motion: reduce)": {
               animation: "none",
             },
@@ -243,8 +230,9 @@ function VariantGlyph({
           sx={{
             fontSize: TRANSCRIPT_LEADING.size,
             animation: current
-              ? `${thoughtPulse} 1.5s ease-in-out infinite`
+              ? "matrix-thought-glyph-pulse 1.5s ease-in-out infinite"
               : "none",
+            animationPlayState: "inherit",
             "@media (prefers-reduced-motion: reduce)": {
               animation: "none",
             },
@@ -283,7 +271,8 @@ function StreamingThoughtCaret(): React.JSX.Element {
         ml: 0.25,
         verticalAlign: "text-bottom",
         bgcolor: "currentColor",
-        animation: `${terminalCaret} 1s steps(2, jump-none) infinite`,
+        animation: "matrix-thought-caret 1s steps(2, jump-none) infinite",
+        animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": {
           animation: "none",
         },
@@ -397,11 +386,11 @@ export function ProviderThoughtSteps({
                 : "0.01em",
               backgroundImage: thoughtShimmerGradient(muted, dualAccent),
               backgroundSize: "340% 100%",
+              backgroundPosition: "50% 0",
               backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
               backgroundClip: "text",
               color: "transparent",
-              animation: `${thoughtShimmer} 2.8s linear infinite`,
               "@media (prefers-reduced-motion: reduce)": {
                 animation: "none",
                 backgroundImage: "none",

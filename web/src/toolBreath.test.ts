@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTheme, ThemeProvider } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath.ts";
+import { loadingProgressKeyframes } from "./loadingProgress.ts";
 import { UI_MOTION } from "./ui/tokens/designTokens";
 import { TOOL_STATUS_SLOT_SX, ToolStatusSlot } from "./ToolStatusSlot.tsx";
 import { ToolStatusChip } from "./tools/ToolStatusChip.tsx";
@@ -13,14 +14,14 @@ const source = await readFile(new URL("./toolBreath.ts", import.meta.url), "utf8
 const items = await readFile(new URL("./TranscriptItems.tsx", import.meta.url), "utf8");
 
 test("a running tool card animates only non-compositor paint properties", () => {
-  const blocks = [...source.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
-  assert(blocks.length >= 1);
-  assert(blocks[0]!.includes("background-color"));
-  for (const frames of blocks) {
-    for (const property of ["opacity", "transform", "filter", "will-change"]) {
-      assertEquals(frames.includes(property), false);
-    }
+  const codeOnly = source.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  assertEquals(codeOnly.includes("keyframes`"), false);
+  const breathFrames = JSON.stringify(loadingProgressKeyframes["@keyframes matrix-tool-breath"]);
+  assert(breathFrames.includes("backgroundColor"));
+  for (const property of ["opacity", "transform", "filter", "will-change", "willChange"]) {
+    assertEquals(breathFrames.includes(property), false);
   }
+  assert(source.includes("matrix-tool-breath"));
   assert(source.includes("bottomEdgeLoadingSx"));
   // The card must not be dimmed or lifted into a layer in any other way.
   const card = items.slice(items.indexOf("...toolBreathSx(running, theme)"));

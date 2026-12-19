@@ -604,15 +604,20 @@ function runningToolGeometry(container: HTMLElement) {
   const glyph = activity.querySelector("[data-transcript-leading-glyph]");
   check(glyph, "the activity glyph is missing");
   const animations = card.getAnimations({ subtree: true });
+  const keyframeProps = (list: Animation[]) =>
+    list.flatMap((animation) =>
+      (animation.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame))
+    );
+  const nonSpinnerAnimations = animations.filter((animation) => {
+    const target = (animation.effect as KeyframeEffect | null)?.target;
+    return !(target instanceof Element && target.closest(".MuiCircularProgress-root") !== null);
+  });
   return {
     glyphGap: glyph.getBoundingClientRect().top - card.getBoundingClientRect().bottom,
     cardBottom: Math.round(card.getBoundingClientRect().bottom),
     activityTop: Math.round(activity.getBoundingClientRect().top),
-    animated: animations.length > 0
-      ? animations.flatMap((animation) =>
-        (animation.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame))
-      )
-      : null,
+    animated: animations.length > 0 ? keyframeProps(animations) : null,
+    nonSpinnerAnimated: nonSpinnerAnimations.length > 0 ? keyframeProps(nonSpinnerAnimations) : null,
     opacity: getComputedStyle(card).opacity,
   };
 }
@@ -1097,9 +1102,24 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   checkActivityGap(running, "touch");
   tail.teardown();
   const desktopTail = await mountRunningToolScenario("desktop");
-  checkActivityGap(runningToolGeometry(desktopTail.container), "desktop");
+  const desktopRunning = runningToolGeometry(desktopTail.container);
+  check(
+    desktopRunning.nonSpinnerAnimated !== null &&
+      desktopRunning.nonSpinnerAnimated.some((property: string) =>
+        property === "backgroundPositionX" || property === "backgroundPosition" || property === "backgroundColor"
+      ),
+    `the desktop running card animates paint-only sheen (${String(desktopRunning.nonSpinnerAnimated)})`,
+  );
+  check(
+    !desktopRunning.nonSpinnerAnimated.some((property: string) =>
+      ["opacity", "transform", "filter", "backdropFilter"].includes(property)
+    ),
+    `the desktop running card surface stays off the compositor (${desktopRunning.nonSpinnerAnimated.join(",")})`,
+  );
+  check(desktopRunning.opacity === "1", `the desktop card itself is never dimmed (${desktopRunning.opacity})`);
+  checkActivityGap(desktopRunning, "desktop");
   desktopTail.teardown();
-  passed.push("A running tool card breathes off the compositor on Mobile and leaves activity clearance on both layouts");
+  passed.push("A running tool card breathes off the compositor on Mobile and Desktop and leaves activity clearance on both layouts");
 
   // Back to Prompt (refusedMessage.ts): a refused message returns to the real
   // Composer with its image as an inline thumbnail where it was sent.

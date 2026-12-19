@@ -9,7 +9,7 @@ import { NoticeRow } from "./NoticeRow";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
 import { memo, useCallback, useMemo } from "react";
-import { Box, keyframes, Paper, Typography } from "@mui/material";
+import { Box, Paper, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { TRANSCRIPT_INLINE_FOCUS_SURFACE_SX } from "./desktop/desktopFocusPrimitives";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
@@ -41,16 +41,12 @@ import { ToolStatusSlot } from "./ToolStatusSlot";
 import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 import { TOOL_GROUP_RAIL_SX, TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
-export { shimmer } from "./transcript/TranscriptBubbleViews";
-
 // Blinking text caret — Claude.ai / Cursor put one at the end of streaming
 // text so the user knows the model is still producing. `steps(2)` makes it
 // blink-on / blink-off rather than fading, which reads as more "alive".
-export const blink = keyframes`
-  0%, 50% { opacity: 1; }
-  51%, 100% { opacity: 0; }
-`;
-
+// Uses hoisted paint-only `matrix-thought-caret` (background-color toggle,
+// never opacity) so the live streaming bubble never promotes a compositor
+// layer inside the column-reverse Transcript scroller on WebKit.
 export function StreamingCaret(): React.JSX.Element {
   return (
     <Box
@@ -62,8 +58,13 @@ export function StreamingCaret(): React.JSX.Element {
         height: "1em",
         ml: 0.25,
         verticalAlign: "text-bottom",
-        bgcolor: "text.primary",
-        animation: `${blink} 1s steps(2, jump-none) infinite`,
+        color: "text.primary",
+        bgcolor: "currentColor",
+        animation: "matrix-thought-caret 1s steps(2, jump-none) infinite",
+        animationPlayState: "inherit",
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+        },
       }}
     />
   );

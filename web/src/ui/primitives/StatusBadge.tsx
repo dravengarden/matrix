@@ -1,4 +1,4 @@
-import { Box, ButtonBase, keyframes, type SxProps, type Theme } from "@mui/material";
+import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
@@ -19,15 +19,9 @@ import { useUiTokens } from "./useUiTokens";
 // Render-time use only, so the StatusGlyph ↔ LoadingMark import cycle is inert.
 import { type GlyphStatus, glyphStatusFromWord, StatusGlyph } from "./StatusGlyph";
 
-const spinKeyframes = keyframes`
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-`;
-
-const pulseKeyframes = keyframes`
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.84); }
-`;
+// Rotation and pulse keyframes are hoisted once in MuiCssBaseline
+// (loadingProgress.ts) so mounting additional size/tone variants never
+// re-injects duplicate @keyframes rules via Emotion's StyleSheet.
 
 export interface StatusDotProps {
   tone?: UiTone | undefined;
@@ -61,7 +55,8 @@ export function StatusDot({
         boxShadow: tone !== "neutral" ? `0 0 0 ${uiSize(2)} ${tokens.tones[tone].bg}` : "none",
         ...(pulse
           ? {
-              animation: `${pulseKeyframes} 1.8s ease-in-out infinite`,
+              animation: "matrix-status-dot-pulse 1.8s ease-in-out infinite",
+              animationPlayState: "inherit",
               "@media (prefers-reduced-motion: reduce)": { animation: "none" },
             }
           : {}),
@@ -107,7 +102,10 @@ export function LoadingMark({
         borderRightColor: color,
         flexShrink: 0,
         boxSizing: "border-box",
-        animation: `${spinKeyframes} 780ms linear infinite`,
+        contain: "layout style",
+        transformOrigin: "center",
+        animation: "matrix-loading-rotate 780ms linear infinite",
+        animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
       }}
     />

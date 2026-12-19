@@ -1,4 +1,4 @@
-import { Box, Skeleton, keyframes, type SxProps, type Theme } from "@mui/material";
+import { Box, Skeleton, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_RADIUS,
@@ -58,11 +58,6 @@ export function LoadingLine({
   );
 }
 
-const sweep = keyframes`
-  0% { transform: translateX(-110%); }
-  55%, 100% { transform: translateX(310%); }
-`;
-
 const stillSweep = { animation: "none", width: "55%", opacity: 0.72 } as const;
 
 export interface LoadingSweepBarProps {
@@ -101,7 +96,7 @@ export function LoadingSweepBar({
             width: "38%",
             borderRadius: "inherit",
             bgcolor: tokens.tones.accent.solid,
-            animation: `${sweep} 1.65s cubic-bezier(.4,0,.2,1) infinite`,
+            animation: "matrix-loading-sweep 1.65s cubic-bezier(.4,0,.2,1) infinite",
             animationPlayState: "inherit",
             ...(paused ? stillSweep : {}),
           },

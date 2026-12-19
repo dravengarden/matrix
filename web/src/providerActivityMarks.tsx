@@ -1,31 +1,8 @@
 // Cowboy-owned motion for a Provider's loading asset in the activity line
 // (ProviderSurface's `activity` node). A Provider selects the strategy and its
 // period; the geometry, colors and reduced-motion behavior stay here.
-import { Box, keyframes } from "@mui/material";
-
-const assetSignalMotion = keyframes`
-  from { -webkit-mask-position: 120% 0; mask-position: 120% 0; }
-  to { -webkit-mask-position: -20% 0; mask-position: -20% 0; }
-`;
-const assetPulseMotion = keyframes`
-  0%, 100% { opacity: 0.46; }
-  50% { opacity: 0.92; }
-`;
-// Levitation: the mark rises off its shadow and settles again; the shadow
-// tightens and fades while it is aloft; particles drift up past it.
-const assetLevitateMotion = keyframes`
-  0%, 100% { transform: translateY(1px) rotate(-2deg); }
-  50% { transform: translateY(-2.5px) rotate(2deg); }
-`;
-const assetLevitateShadow = keyframes`
-  0%, 100% { transform: translateX(-50%) scaleX(1); opacity: 0.32; }
-  50% { transform: translateX(-50%) scaleX(0.55); opacity: 0.12; }
-`;
-const assetLevitateParticle = keyframes`
-  0% { transform: translateY(0) scale(1); opacity: 0; }
-  20% { opacity: 0.9; }
-  100% { transform: translateY(-13px) scale(0.4); opacity: 0; }
-`;
+// Keyframes (`matrix-asset-*`) are hoisted once in MuiCssBaseline.
+import { Box } from "@mui/material";
 
 const centeredGraphic = {
   display: "inline-flex",
@@ -74,7 +51,8 @@ export function AssetActivityMark({
                 maskSize: "300% 100%",
                 WebkitMaskRepeat: "no-repeat",
                 maskRepeat: "no-repeat",
-                animation: `${assetSignalMotion} ${period}ms ease-in-out infinite`,
+                animation: `matrix-asset-signal ${period}ms ease-in-out infinite`,
+                animationPlayState: "inherit",
               },
           }}
         >
@@ -97,7 +75,8 @@ export function AssetActivityMark({
             ...centeredGraphic,
             animation: reducedMotion
               ? "none"
-              : `${assetPulseMotion} ${period}ms ease-in-out infinite`,
+              : `matrix-asset-pulse ${period}ms ease-in-out infinite`,
+            animationPlayState: "inherit",
           }}
         >
           {graphic()}
@@ -137,7 +116,8 @@ export function AssetActivityMark({
               opacity: 0.24,
               animation: reducedMotion
                 ? "none"
-                : `${assetLevitateShadow} ${period}ms ease-in-out infinite`,
+                : `matrix-asset-levitate-shadow ${period}ms ease-in-out infinite`,
+              animationPlayState: "inherit",
             }}
           />
           {!reducedMotion && particles.map((particle) => (
@@ -154,7 +134,8 @@ export function AssetActivityMark({
                 bgcolor: particle.color,
                 opacity: 0,
                 animation:
-                  `${assetLevitateParticle} ${period}ms ease-out ${particle.delay}ms infinite`,
+                  `matrix-asset-levitate-particle ${period}ms ease-out ${particle.delay}ms infinite`,
+                animationPlayState: "inherit",
               }}
             />
           ))}
@@ -167,7 +148,8 @@ export function AssetActivityMark({
               transformOrigin: "center",
               animation: reducedMotion
                 ? "none"
-                : `${assetLevitateMotion} ${period}ms ease-in-out infinite`,
+                : `matrix-asset-levitate ${period}ms ease-in-out infinite`,
+              animationPlayState: "inherit",
             }}
           >
             {graphic()}

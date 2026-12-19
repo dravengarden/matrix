@@ -158,11 +158,14 @@ test("every Mobile transcript tail shares one external boundary gap", () => {
   assertEquals(transcriptSource.includes("mobileTranscriptActivitySurfaceGap"), false);
 });
 
-test("Provider thought shimmer crosses each glyph run once per cycle", () => {
-  assertEquals(providerTranscriptSource.includes("from { background-position: 100% 0; }"), true);
-  assertEquals(providerTranscriptSource.includes("to { background-position: 0% 0; }"), true);
+test("Provider thought shimmer uses a static non-repeating gradient and paint-only glyph pulses", () => {
+  assertEquals(providerTranscriptSource.includes("keyframes`"), false);
+  assertEquals(providerTranscriptSource.match(/backgroundPosition: "50% 0"/g)?.length, 2);
   assertEquals(providerTranscriptSource.match(/backgroundRepeat: "no-repeat"/g)?.length, 2);
   assertEquals(providerTranscriptSource.includes("background-position: -110% 0"), false);
+  assertEquals(providerTranscriptSource.includes("matrix-thought-glyph-pulse"), true);
+  assertEquals(providerTranscriptSource.includes("matrix-thought-dot-pulse"), true);
+  assertEquals(providerTranscriptSource.includes("matrix-thought-caret"), true);
 });
 
 test("thought indicators align to the inherited first-line box", () => {

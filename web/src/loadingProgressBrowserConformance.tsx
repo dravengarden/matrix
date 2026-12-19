@@ -6,6 +6,7 @@ import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
 import { Sheet } from "./Sheet";
 import { StatusDot } from "./SessionStatusDot";
+import { LoadingMark } from "./ui/primitives/StatusBadge";
 import { SessionMachineBadge } from "./SessionMachineBadge";
 import { SessionUpdateBadge } from "./SessionUpdateBadge";
 import { mobileCompositorFlattenSx, mobilePresentationMovingRootSx } from "./mobilePresentationMotion";
@@ -79,6 +80,13 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
           <CircularProgress size={16} thickness={3.6} aria-label="Mobile thin ring" />
           <CircularProgress size={16} thickness={5} aria-label="Mobile thick ring" />
         </Box>
+        <Stack direction="row" spacing={1.5} alignItems="center" data-desktop-loading-marks>
+          <StatusDot desktop status="busy" />
+          <LoadingMark size={10.5} decorative />
+          <Box component="span" sx={{ display: "inline-flex", animationPlayState: "paused" }}>
+            <LoadingMark size="sm" label="Paused desktop mark" />
+          </Box>
+        </Stack>
 
       </Stack>
     </BrowserProductTheme>,
@@ -232,6 +240,85 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
       check(getComputedStyle(mark).animationName === "cowboy-splash-rotate" && getComputedStyle(mark).animationDuration === "0.6s" && /conic-gradient\(.* 120deg,/.test(getComputedStyle(mark).backgroundImage) && getComputedStyle(mark).maskImage.includes("radial-gradient"), "Pre-mount splash uses a one-third arc over a faint full track");
     } finally {
       shell.remove();
+    }
+    const countRotateKeyframes = (): number => {
+      let total = 0;
+      for (const sheet of document.styleSheets) {
+        try {
+          for (const rule of sheet.cssRules) {
+            if (rule instanceof CSSKeyframesRule && rule.name === "matrix-loading-rotate") {
+              total += 1;
+            }
+          }
+        } catch {
+          // Cross-origin sheets are unreadable.
+        }
+      }
+      return total;
+    };
+    const desktopRow = container.querySelector("[data-desktop-loading-marks]")!;
+    const desktopMarks = Array.from(desktopRow.querySelectorAll<HTMLElement>("[data-mobile-css-animation]"));
+    const primaryMark = desktopMarks[0]!;
+    const childMark = desktopMarks[1]!;
+    const pausedMark = desktopRow.querySelector<HTMLElement>('[aria-label="Paused desktop mark"]')!;
+    const hasLayoutStyleContain = (el: HTMLElement): boolean => {
+      const tokens = new Set(getComputedStyle(el).contain.split(/\s+/).filter(Boolean));
+      return tokens.has("layout") && tokens.has("style");
+    };
+    const kfBefore = countRotateKeyframes();
+    const tBefore = Number(primaryMark.getAnimations()[0]?.currentTime ?? -1);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const extraHost = document.createElement("div");
+    container.append(extraHost);
+    const extraRoot = createRoot(extraHost);
+    try {
+      flushSync(() => extraRoot.render(
+        <BrowserProductTheme>
+          <LoadingMark size={16} tone="warning" label="Extra desktop mark" />
+        </BrowserProductTheme>,
+      ));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const kfAfter = countRotateKeyframes();
+      const tAfter = Number(primaryMark.getAnimations()[0]?.currentTime ?? -1);
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const primaryStyle = getComputedStyle(primaryMark);
+      const pausedStyle = getComputedStyle(pausedMark);
+      const diag = {
+        marks: desktopMarks.length,
+        kfBefore,
+        kfAfter,
+        primaryContain: primaryStyle.contain,
+        childContain: getComputedStyle(childMark).contain,
+        pausedPlayState: pausedStyle.animationPlayState,
+        primaryName: primaryStyle.animationName,
+        primaryDuration: primaryStyle.animationDuration,
+        primaryPlayState: primaryStyle.animationPlayState,
+        tBefore,
+        tAfter,
+        reducedMotion,
+      };
+      const ok =
+        desktopMarks.length === 3 &&
+        kfBefore >= 1 &&
+        kfBefore <= 2 &&
+        kfAfter === kfBefore &&
+        hasLayoutStyleContain(primaryMark) &&
+        hasLayoutStyleContain(childMark) &&
+        pausedStyle.animationPlayState === "paused" &&
+        (reducedMotion
+          ? primaryStyle.animationName === "none"
+          : primaryStyle.animationName === "matrix-loading-rotate" &&
+            primaryStyle.animationDuration === "0.78s" &&
+            primaryStyle.animationPlayState === "running" &&
+            tBefore >= 0 &&
+            tAfter > tBefore);
+      if (!ok) {
+        throw new Error(`Desktop LoadingMark conformance failed: ${JSON.stringify(diag)}`);
+      }
+      results.push("Desktop LoadingMark reuses the single hoisted rotate keyframe across variants without resetting or duplicating rules");
+    } finally {
+      flushSync(() => extraRoot.unmount());
+      extraHost.remove();
     }
     return results;
   } finally {

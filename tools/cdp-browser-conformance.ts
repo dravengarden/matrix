@@ -25,7 +25,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "transcript-expansion-handoff": ["runTranscriptExpansionHandoffBrowserConformance", 1],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1],
   "mobile-session-switch": ["runMobileSessionSwitchBrowserConformance", 3],
-  "loading-progress": ["runLoadingProgressBrowserConformance", 11],
+  "loading-progress": ["runLoadingProgressBrowserConformance", 12],
   "review-context": ["runReviewContextBrowserConformance", 8],
   "review-compare": ["runReviewCompareBrowserConformance", 4],
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],

@@ -1,5 +1,4 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { keyframes } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { UI_MOTION } from "./ui/tokens/designTokens";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
@@ -11,11 +10,7 @@ import { TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 // Transcript scroller that layer can be stranded when rows below change height.
 // `background-color`, `background-position`, and `box-shadow` repaint in the
 // ordinary flow, so they cannot strand. Never animate opacity, transform or
-// filter here.
-const breath = keyframes`
-  0%, 100% { background-color: var(--tool-fill); }
-  50%      { background-color: var(--tool-fill-dim); }
-`;
+// filter here. Keyframe `matrix-tool-breath` is hoisted once in MuiCssBaseline.
 
 // Smooth single-curve surface transition. Every status shares identical 2-layer
 // box-shadow structure (2 drop shadows in light, 1 drop + 1 inset in dark) and
@@ -34,7 +29,8 @@ export function toolBreathSx(running: boolean, theme: Theme) {
     ...(running && {
       "--tool-fill": fill,
       "--tool-fill-dim": accentMix,
-      animation: `${breath} 1.6s ease-in-out infinite`,
+      animation: "matrix-tool-breath 1.6s ease-in-out infinite",
+      animationPlayState: "inherit",
       "@media (prefers-reduced-motion: reduce)": {
         animation: "none",
         bgcolor: accentMix,

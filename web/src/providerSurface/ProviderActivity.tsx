@@ -11,7 +11,6 @@ import {
 import {
   Box,
   CircularProgress,
-  keyframes,
   Stack,
   Typography,
   useMediaQuery,
@@ -27,25 +26,10 @@ import {
   providerMarkNeedsPlate,
 } from "./ProviderMarks";
 
-// Seamless left-to-right text shimmer across a 340%-wide non-repeating
-// gradient: with the highlight band inside 40%..60%, the visible 29.4% window
-// sees only muted text at both 0% and 100%, eliminating loop-seam jumps.
-const activityShimmer = keyframes`
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
-`;
-const activityFade = keyframes`
-  0%, 100% { opacity: 0.34; }
-  14%, 86% { opacity: 1; }
-`;
-const terminalPromptMotion = keyframes`
-  0%, 100% { transform: translateX(0); opacity: 0.55; }
-  50% { transform: translateX(1.5px); opacity: 1; }
-`;
-const terminalCaretMotion = keyframes`
-  0%, 45% { opacity: 1; }
-  55%, 100% { opacity: 0.24; }
-`;
+// Activity motion keyframes (`matrix-activity-fade`, `matrix-terminal-prompt`,
+// `matrix-terminal-caret`) are hoisted once in MuiCssBaseline (`loadingProgress.ts`).
+// Shimmer labels keep a static theme-colored gradient so WebKit never runs
+// 60fps CoreText glyph shaping + text-mask rasterization (`paintMaskForTextFillBox`).
 export function LegacyProviderActivity(): React.JSX.Element {
   return (
     <Stack
@@ -130,12 +114,14 @@ function ProviderActivityIndicator({
             "& .provider-terminal-prompt": {
               animation: reducedMotion
                 ? "none"
-                : `${terminalPromptMotion} ${indicator.interval_ms}ms ease-in-out infinite`,
+                : `matrix-terminal-prompt ${indicator.interval_ms}ms ease-in-out infinite`,
+              animationPlayState: "inherit",
             },
             "& .provider-terminal-caret": {
               animation: reducedMotion
                 ? "none"
-                : `${terminalCaretMotion} ${indicator.interval_ms}ms ease-in-out infinite`,
+                : `matrix-terminal-caret ${indicator.interval_ms}ms ease-in-out infinite`,
+              animationPlayState: "inherit",
             },
           }}
         >
@@ -284,18 +270,19 @@ export function ProviderActivity({
             ? {
                 backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${labelAccent} 47%, ${labelAccent} 53%, ${muted} 60%, ${muted} 100%)`,
                 backgroundSize: "340% 100%",
+                backgroundPosition: "50% 0",
                 backgroundRepeat: "no-repeat",
                 WebkitBackgroundClip: "text",
                 backgroundClip: "text",
                 color: "transparent",
-                animation: reducedMotion ? "none" : `${activityShimmer} 2.8s linear infinite`,
               }
             : effect === "fade"
               ? {
                   color: muted,
                   animation: reducedMotion
                     ? "none"
-                    : `${activityFade} ${Math.max(1200, phraseInterval || 2400)}ms ease-in-out infinite`,
+                    : `matrix-activity-fade ${Math.max(1200, phraseInterval || 2400)}ms ease-in-out infinite`,
+                  animationPlayState: "inherit",
                 }
               : {}),
           ...(effect === "none" ? { color: muted } : {}),
