@@ -27,7 +27,11 @@ import { AddRounded } from "@mui/icons-material";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { uiHoverControl, uiHoverGhost, uiHoverRow } from "../primitives/hoverStyles";
 import { useUiScale } from "../primitives/useUiScale";
-import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
+import {
+  computeAdaptiveTabLayout,
+  TAB_LAYOUT_BOUNDS,
+  type TabWidthSpec,
+} from "./tabStripLayout";
 
 export interface TabStripItem {
   readonly id: string;
@@ -133,6 +137,8 @@ function TabStripTab({
   isT1,
   compact,
   allocatedWidth,
+  maxWidth,
+  compressed,
   tokens,
   onSelect,
   onClose,
@@ -143,6 +149,8 @@ function TabStripTab({
   isT1: boolean;
   compact: boolean;
   allocatedWidth: number;
+  maxWidth: number;
+  compressed: boolean;
   tokens: MatrixUiTokens;
   onSelect: (id: string) => void;
   onClose: ((id: string) => void) | undefined;
@@ -176,10 +184,21 @@ function TabStripTab({
         display: "inline-flex",
         alignItems: "center",
         flexShrink: 0,
+        boxSizing: "border-box",
         height: isT1 ? uiSize(26) : uiSize(27),
         // Allocations are design px (tabStripLayout), so they follow the scale.
-        width: allocatedWidth > 0 ? uiSize(allocatedWidth) : undefined,
-        maxWidth: allocatedWidth > 0 ? uiSize(allocatedWidth) : isT1 ? uiSize(268) : uiSize(244),
+        // When uncompressed (ample space), let tabs size to their natural DOM
+        // width up to `maxWidth` so font-metric variance never forces false
+        // ellipsis; when compressed, lock to the exact allocated budget.
+        width: allocatedWidth > 0 && compressed ? uiSize(allocatedWidth) : undefined,
+        maxWidth:
+          allocatedWidth > 0
+            ? uiSize(compressed ? allocatedWidth : maxWidth)
+            : uiSize(
+                item.pinned
+                  ? TAB_LAYOUT_BOUNDS[isT1 ? "t1" : "t2"].pinnedMaxWideCap
+                  : TAB_LAYOUT_BOUNDS[isT1 ? "t1" : "t2"].maxWideCap,
+              ),
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? tokens.surface.selected : "transparent",
@@ -533,6 +552,8 @@ export function TabStrip({
               isT1={isT1}
               compact={layout.compact}
               allocatedWidth={availableWidth > 0 ? alloc.width : 0}
+              maxWidth={alloc.maxWidth}
+              compressed={alloc.compressed}
               tokens={tokens}
               onSelect={onSelect}
               onClose={onClose}
@@ -607,6 +628,7 @@ function tabWidthSpecs(
       id: item.id,
       label: item.label,
       active,
+      pinned: item.pinned,
       hasLeadingDot: Boolean(item.running || item.statusTone),
       hasIcon: Boolean(item.icon),
       hasDirty: Boolean(item.dirty),

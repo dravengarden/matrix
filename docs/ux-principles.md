@@ -88,26 +88,43 @@ add a second shortcut grammar. See the
 [focus/keyboard policy](../web/src/desktop/FOCUS.md). Touch tablets still need
 reachable, adequately sized controls even when their screens are wide.
 
-## Tight-space and overflow adaptation (mandatory)
+## Dynamic space adaptation and overflow (mandatory)
 
-Every Matrix surface — Desktop panes, split views, resizable sidebars, modals,
-iPad multitasking columns and narrow phones — MUST explicitly design for
-insufficient horizontal and vertical space from the outset. Tight-space
-adaptation is a permanent product invariant, never an afterthought.
+Every Matrix surface — Desktop panes, split views, resizable sidebars, tab
+strips, modals, iPad multitasking columns and narrow phones — MUST adapt
+dynamically in **both** directions: making full, legible use of available space
+when sparse, and compressing smoothly before overflowing when crowded.
+Dynamic space adaptation is a permanent product invariant, never an
+afterthought.
 
-1. **Zero overlap and zero crush**: Sibling controls in a tab strip, header,
-   chrome bar, chip group or toolbar must never crush below readable width or
-   paint on top of neighboring controls. Any composite flex item containing
-   fixed-size children (icons, badges, keycaps, close buttons) must either use
-   `flex-shrink: 0` inside a bounded scroll/overflow rail or enforce a readable
-   `min-width` + `overflow: hidden` with a single explicit truncation target —
-   never `min-width: 0` with default `flex-shrink: 1` and unclipped overflow.
+1. **Three-regime space utilization (expand with bounds → compress smoothly → overflow)**:
+   - **Ample space (bounded natural expansion)**: Never truncate a label while
+     unused horizontal space sits empty beside it. Size items (tabs, inline
+     chips, document headers) to their natural content width up to an explicit
+     aesthetic visual ceiling (for example `320–340` design px for unpinned
+     Desktop tabs, `240` for pinned tabs, `220` for inline agent tabs) so full
+     titles read cleanly without sprawling awkwardly across wide screens or
+     inflating short labels (`Main`, `Code`, `Evals`) with dead padding.
+   - **Crowded space (elastic proportional compression)**: As item count grows
+     or the container narrows, dynamically shrink items proportionally — taking
+     slack from longer items first while protecting the active item's legible
+     floor — down to explicit readable minimums (`108` design px inactive /
+     `148` active for workspace tabs; `88` / `128` for work tabs) before
+     folding anything into overflow.
+   - **Tight space (zero overlap, zero crush, explicit overflow)**: Once items
+     reach their readable floor, never crush them further, paint them over
+     siblings, or leave half-clipped edge items. Any composite flex item
+     containing fixed-size children (icons, badges, keycaps, close buttons)
+     must enforce a readable `min-width` + `overflow: hidden` with a single
+     explicit truncation target — never `min-width: 0` with unclipped overflow.
 2. **Explicit overflow mechanism per component class**:
-   - **Tab strips & activity rails** (`TabStrip`, `Navigator` views): keep tabs
-     non-crushing (`flex-shrink: 0`) inside a hidden-scrollbar horizontal scroll
-     rail with soft edge fade masks, automatic scroll-into-view for the active
-     tab, and an automatic `+N` overflow menu/trigger whenever items exceed the
-     visible track width.
+   - **Tab strips & activity rails** (`TabStrip`, `DesktopTabStrip`,
+     `DesktopWorkTabStrip`, `Navigator` views): apply the three-regime adaptive
+     allocator (`tabStripLayout.ts`) — natural label width up to the visual
+     ceiling when sparse, proportional compression down to readable floors as
+     tabs multiply, and clean overflow into an automatic `+N` menu (backed by a
+     hidden-scrollbar horizontal rail with soft edge fades and active-tab
+     scroll-into-view) once the floor is reached.
    - **Operational telemetry strips** (`QuotaStrip`, `RunConfigStrip`): shed
      density smoothly from container width (`full` → `compact` → `minimal` or
      single right-edge ellipsis) so critical signals (tightest/active quota,

@@ -4,6 +4,7 @@ import type { StageAgent } from "./agentsModel";
 import { foldedAgentStatusCounts } from "./DesktopAgentsGroup";
 import {
   computeInlineAgentLimit,
+  computeInlineAgentMaxWidth,
   selectInlineAgentRows,
   summarizeFoldedAgents,
 } from "./inlineAgentTabs";
@@ -176,4 +177,24 @@ test("each fold mode reserves Main before any inline agent, including a selected
     const rows = [agent("child", "running")];
     assert.deepEqual(selectInlineAgentRows({ rows, pinnedKeys: new Set(), activeKey: "child", maxInline: limit }), { inline: [], foldedCount: 1 });
   }
+});
+
+test("inline agent max width expands cleanly when space is ample and shrinks smoothly as agents multiply", () => {
+  const oneAgent = computeInlineAgentMaxWidth({
+    stripWidth: 960,
+    otherTabCount: 0,
+    otherTabFloor: 0,
+    fold: "none",
+    inlineCount: 1,
+  });
+  const fourAgents = computeInlineAgentMaxWidth({
+    stripWidth: 960,
+    otherTabCount: 0,
+    otherTabFloor: 0,
+    fold: "none",
+    inlineCount: 4,
+  });
+  assert.equal(oneAgent, 220);
+  assert(fourAgents < oneAgent, `expected 4 agents (${fourAgents}) to shrink below 1 agent (${oneAgent})`);
+  assert(fourAgents >= 124, `expected 4 agents (${fourAgents}) to keep readable floor 124`);
 });

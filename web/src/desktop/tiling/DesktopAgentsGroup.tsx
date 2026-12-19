@@ -339,10 +339,12 @@ function AgentsFlyout({
 function InlineAgentTab({
   row,
   selected,
+  maxWidth,
   onClick,
 }: {
   row: StageAgent;
   selected: boolean;
+  maxWidth: number;
   onClick: () => void;
 }) {
   const tokens = useUiTokens();
@@ -361,7 +363,7 @@ function InlineAgentTab({
           alignItems: "center",
           gap: uiSize(4),
           height: uiSize(24),
-          maxWidth: uiSize(124),
+          maxWidth: uiSize(maxWidth),
           minWidth: 0,
           px: uiSize(6),
           borderRadius: `${UI_RADIUS.control}px`,
@@ -515,11 +517,13 @@ export function AgentsSummaryTooltip({
 export function DesktopAgentsGroup({
   paneId,
   inlineLimit = 0,
+  inlineMaxWidth = 180,
   pinnedKeys,
 }: {
   paneId: PaneSlotId;
   compact?: boolean;
   inlineLimit?: number;
+  inlineMaxWidth?: number;
   pinnedKeys?: ReadonlySet<string> | undefined;
 }) {
   const stage = useDesktopStage();
@@ -546,6 +550,7 @@ export function DesktopAgentsGroup({
           key={row.key}
           row={row}
           selected={activeKey === row.key}
+          maxWidth={inlineMaxWidth}
           onClick={() => agents.pick(paneId, row)}
         />
       ))}

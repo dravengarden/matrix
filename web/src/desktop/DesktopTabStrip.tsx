@@ -2,12 +2,17 @@ import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { tokenVar } from "../ui/themes/variables";
 import { type MatrixUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
-  desktopTabCardSx,
+  DESKTOP_TAB_ACTIVE_MIN_WIDTH,
+  DESKTOP_TAB_MAX_WIDTH,
   DESKTOP_TAB_MIN_WIDTH,
+  DESKTOP_TAB_PINNED_MAX_WIDTH,
+  type DesktopTabWidthAllocation,
+  desktopTabCardSx,
   type TabMenuAnchor as TabMenu,
   TabStripActionsButton,
   TabStripContextMenu,
 } from "./DesktopTabStripMenus";
+import { allocateVisibleTabWidths } from "../ui/workbench/tabStripLayout";
 import { Box } from "@mui/material";
 import { Close, PushPin } from "@mui/icons-material";
 import {
@@ -70,16 +75,24 @@ function useVisibleTabLimit(count: number) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  if (width === null) return { root, limit: TAB_LIMIT };
+  if (width === null) return { root, limit: TAB_LIMIT, availableWidth: 0 };
   const room = width / scale - GROUP_RESERVE;
-  const need = Math.min(count, TAB_LIMIT) * (DESKTOP_TAB_MIN_WIDTH + TAB_GAP);
+  const activeExtra = Math.max(0, DESKTOP_TAB_ACTIVE_MIN_WIDTH - DESKTOP_TAB_MIN_WIDTH);
+  const visibleCount = Math.min(count, TAB_LIMIT);
+  const need =
+    visibleCount > 0
+      ? visibleCount * DESKTOP_TAB_MIN_WIDTH + activeExtra + Math.max(0, visibleCount - 1) * TAB_GAP
+      : 0;
   const hasOverflow = count > TAB_LIMIT || need > room;
-  const available = room - (hasOverflow ? OVERFLOW_RESERVE : 0);
+  const availableWidth = Math.max(0, room - (hasOverflow ? OVERFLOW_RESERVE : 0));
   const limit = Math.min(
     TAB_LIMIT,
-    Math.max(1, Math.floor(available / (DESKTOP_TAB_MIN_WIDTH + TAB_GAP))),
+    Math.max(
+      1,
+      Math.floor((availableWidth - activeExtra + TAB_GAP) / (DESKTOP_TAB_MIN_WIDTH + TAB_GAP)),
+    ),
   );
-  return { root, limit };
+  return { root, limit, availableWidth };
 }
 
 /** A tab resolved against the live Sessions and Drafts. */
@@ -173,8 +186,31 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
     setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
-  const { root, limit } = useVisibleTabLimit(items.length);
+  const { root, limit, availableWidth } = useVisibleTabLimit(items.length);
   const workingSet = useStableWorkingSet(items, currentKey, visits, limit);
+  const allocations = useMemo(() => {
+    if (availableWidth <= 0 || workingSet.visible.length === 0) return null;
+    const closable = items.length > 1;
+    const specs = workingSet.visible.map((item, index) => ({
+      id: item.key,
+      label: item.title,
+      active: item.key === currentKey,
+      pinned: item.pinned,
+      maxWidth: item.pinned ? DESKTOP_TAB_PINNED_MAX_WIDTH : DESKTOP_TAB_MAX_WIDTH,
+      hasLeadingDot: false,
+      hasIcon: true,
+      hasDirty: false,
+      shortcut: index < TAB_LIMIT ? `␣${index + 1}` : undefined,
+      showClose: item.pinned || closable,
+    }));
+    const list = allocateVisibleTabWidths({
+      items: specs,
+      availableWidth,
+      level: "t1",
+      gap: TAB_GAP,
+    });
+    return new Map(list.map((alloc) => [alloc.id, alloc]));
+  }, [availableWidth, workingSet.visible, currentKey, items.length]);
   const live = useRef({
     items,
     visible: workingSet.visible,
@@ -313,6 +349,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
               selected={item.key === currentKey}
               closable={items.length > 1}
               digits={true}
+              allocation={allocations?.get(item.key)}
               onOpen={onOpen}
               actions={actions}
               drop={drop}
@@ -355,13 +392,14 @@ interface DesktopTabProps {
   selected: boolean;
   closable: boolean;
   digits: boolean;
+  allocation?: DesktopTabWidthAllocation | undefined;
   onOpen: (key: string) => void;
   actions: ReturnType<typeof useTabActions>;
   drop: TabDrop;
   setDrop: (drop: TabDrop) => void;
   setMenu: (menu: TabMenu) => void;
 }
-type TabPointerProps = Omit<DesktopTabProps, "index" | "closable" | "digits">;
+type TabPointerProps = Omit<DesktopTabProps, "index" | "closable" | "digits" | "allocation">;
 function tabPointerHandlers({
   item,
   selected,
@@ -448,12 +486,17 @@ function DesktopTabTooltipContent({
 /** The shared card supplies the established geometry. Replace its legacy
  * hover/display rules; revealing the preallocated close slot never reflows
  * a tab title or downgrades the selected tint. */
-function tabHoverCardSx(tokens: MatrixUiTokens, pinned: boolean, selected: boolean) {
+function tabHoverCardSx(
+  tokens: MatrixUiTokens,
+  pinned: boolean,
+  selected: boolean,
+  allocation?: DesktopTabWidthAllocation | undefined,
+) {
   const {
     "&:hover": _legacyHover,
     "&:hover [data-desktop-tab-close], &:focus-within [data-desktop-tab-close]": _legacyClose,
     ...base
-  } = desktopTabCardSx(pinned, selected);
+  } = desktopTabCardSx(pinned, selected, allocation);
   const hover = uiHoverRow(tokens, selected);
   return {
     ...base,
@@ -473,6 +516,7 @@ function DesktopTab({
   selected,
   closable,
   digits,
+  allocation,
   onOpen,
   actions,
   drop,
@@ -503,7 +547,7 @@ function DesktopTab({
         draggable
         {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
         sx={{
-          ...tabHoverCardSx(tokens, item.pinned, selected),
+          ...tabHoverCardSx(tokens, item.pinned, selected, allocation),
           ...(drop?.key === item.key && {
             "&::after": {
               content: '""',
