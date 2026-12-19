@@ -188,7 +188,7 @@ async fn prepare_target(
         &mut input.input,
     )
     .await?;
-    let delegation = if input.name == "sessions.delegate" {
+    let mut delegation = if input.name == "sessions.delegate" {
         let omitted = input.input.get("preset").is_none();
         if omitted {
             input.input["preset"] =
@@ -199,11 +199,20 @@ async fn prepare_target(
         None
     };
     if let Some((b, _, overrides)) = &selected {
-        if delegation.is_some() && b.pin.is_some() {
+        if delegation
+            .as_ref()
+            .is_some_and(|d| d.get("runtime_machine_id").is_none())
+            && b.pin.is_some()
+        {
             // Delegation initially uses the project Machine as a placeholder.
             input.input["body"]["runtime_machine_id"] = Value::Null;
         }
         agent_target::project(&mut input.input["body"], b, overrides, true)?;
+        if let Some(delegation) = &mut delegation
+            && let Some(pin) = &b.pin
+        {
+            delegation["runtime_machine_id"] = json!(pin);
+        }
     }
     Ok((
         delegation,
@@ -681,5 +690,129 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_target_records_agent_pin_and_rejects_conflicting_runtime() {
+        let fixture = Fixture::with_pins(
+            Arc::new(crate::server::agent_api::Bridge),
+            crate::core::Hub::new(),
+            "pin-test",
+            None,
+            None,
+            &["codex=ovh".into()],
+        )
+        .await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner-pin", "codex", false).await;
+        let account = web::agents::tests_support::deny_account(state).await;
+        let store = state.store.as_ref().unwrap();
+        let revision = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+        store
+            .mutate_provider_accounts(
+                OWNER_ID,
+                "allow-pin-account",
+                &crate::store::provider_accounts::Mutation {
+                    expected_revision: revision,
+                    change: crate::store::provider_accounts::Change::SetAgentInitiatedUse {
+                        id: account.clone(),
+                        value: crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let agent_id = store
+            .create_agent(
+                OWNER_ID,
+                "Pinned Codex",
+                &crate::store::reader_floor::AgentRevision {
+                    required_policy_schema: None,
+                    runtime: "codex".into(),
+                    backend_id: "codex.openai".into(),
+                    account_id: account.as_str().to_owned(),
+                    model: json!("gpt-6.3-astra"),
+                    effort: json!("medium"),
+                    override_policy: [("preset".to_owned(), json!("codex/astra-6-3-medium"))]
+                        .into_iter()
+                        .collect(),
+                    placement: Default::default(),
+                    explicit_empty_tools: false,
+                    tools: vec![],
+                    mcp_bindings: vec![],
+                    skills: vec![],
+                    budgets: Default::default(),
+                    concurrency: 1,
+                    roles: vec![],
+                    unattended_eligible: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let auth = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+
+        // Omitted runtime_machine_id clears the placeholder and records the pin.
+        let mut omitted = Apply {
+            name: "sessions.delegate".into(),
+            input: json!({
+                "agent": agent_id,
+                "task_id": "t-pin-omitted",
+                "title": "Pinned",
+                "brief": "Work."
+            }),
+        };
+        let (delegation, _, selection) = prepare_target(state, &parent, &auth, &mut omitted)
+            .await
+            .unwrap();
+        assert_eq!(
+            selection.as_ref().and_then(|b| b.pin.as_deref()),
+            Some("ovh")
+        );
+        assert_eq!(delegation.unwrap()["runtime_machine_id"], json!("ovh"));
+        assert_eq!(omitted.input["body"]["runtime_machine_id"], json!("ovh"));
+
+        // Matching explicit runtime_machine_id succeeds and preserves the pin.
+        let mut matching = Apply {
+            name: "sessions.delegate".into(),
+            input: json!({
+                "agent": agent_id,
+                "runtime_machine_id": "ovh",
+                "task_id": "t-pin-match",
+                "title": "Pinned",
+                "brief": "Work."
+            }),
+        };
+        let (delegation, _, _) = prepare_target(state, &parent, &auth, &mut matching)
+            .await
+            .unwrap();
+        assert_eq!(delegation.unwrap()["runtime_machine_id"], json!("ovh"));
+        assert_eq!(matching.input["body"]["runtime_machine_id"], json!("ovh"));
+
+        // Conflicting explicit runtime_machine_id fails closed with runtime_policy.
+        let mut conflicting = Apply {
+            name: "sessions.delegate".into(),
+            input: json!({
+                "agent": agent_id,
+                "runtime_machine_id": "hawk",
+                "task_id": "t-pin-conflict",
+                "title": "Pinned",
+                "brief": "Work."
+            }),
+        };
+        let err = prepare_target(state, &parent, &auth, &mut conflicting)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "runtime_policy");
     }
 }

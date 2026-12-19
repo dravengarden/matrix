@@ -38,6 +38,7 @@ pub(super) struct Delegate {
     escalation_trigger: Option<String>,
     cwd: Option<String>,
     machine_id: Option<String>,
+    runtime_machine_id: Option<String>,
     title: String,
     #[serde(default)]
     task_id: Value,
@@ -259,7 +260,7 @@ impl Delegate {
         }
         prompt.push_str(&request.brief);
         let mut create = json!({"body":{"provider":provider,"preset":preset,"title":request.title,
-            "machine_id":machine,"runtime_machine_id":machine,"cwd":cwd,"initial_prompt":prompt},
+            "machine_id":machine,"runtime_machine_id":request.runtime_machine_id.as_deref().unwrap_or(machine),"cwd":cwd,"initial_prompt":prompt},
             "notify":true});
         // Use the same effective folder (including an implicit project
         // placement) as ordinary spawn/continuation placement.
@@ -274,6 +275,9 @@ impl Delegate {
         }
         let mut setting = json!({"task_id":task,"owns":request.owns,"planner":parent.id,
             "base":request.base,"contract":"v4","preset":preset,"goal_mode":goal.is_some()});
+        if let Some(runtime) = &request.runtime_machine_id {
+            setting["runtime_machine_id"] = json!(runtime);
+        }
         let mut routing = json!(request.routing());
         if let Some(risk) = request.risk {
             routing["risk"] = json!(risk);
@@ -433,11 +437,20 @@ pub(super) async fn admit(
             tracing::debug!(%error,"invalid delegation account");
             refuse("invalid_account")
         })?;
+    let requested_runtime = delegation["runtime_machine_id"].as_str();
     let reservation = gate::reserve(state, parent, provider, preset).await?;
     let Some(reservation) = reservation else {
         // Preserve the ordinary delegation route and error ordering when
         // the policy is off or a different Provider is requested.
-        let runtime = resolve_runtime(state, auth, parent, create, selected.as_ref()).await?;
+        let runtime = resolve_runtime(
+            state,
+            auth,
+            parent,
+            create,
+            selected.as_ref(),
+            requested_runtime,
+        )
+        .await?;
         create["body"]["runtime_machine_id"] = json!(runtime);
         return Ok(None);
     };
@@ -445,7 +458,15 @@ pub(super) async fn admit(
     let account =
         reserved_account(state, auth, parent, (provider, preset), selected.as_ref()).await?;
     gate::check_quota(state, parent, owner, &account).await?;
-    let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
+    let runtime = resolve_runtime(
+        state,
+        auth,
+        parent,
+        create,
+        Some(&account),
+        requested_runtime,
+    )
+    .await?;
     create["body"]["runtime_machine_id"] = json!(runtime);
     create["body"]["provider_account_id"] = json!(account);
     Ok(Some(reservation))
@@ -508,10 +529,19 @@ async fn resolve_runtime(
     parent: &SessionMeta,
     create: &Value,
     account: Option<&ProviderAccountId>,
+    requested_runtime: Option<&str>,
 ) -> Result<String, Value> {
-    resolve_runtime_match(state, auth, parent, create, account, None)
-        .await
-        .map(|(runtime, _)| runtime)
+    resolve_runtime_match(
+        state,
+        auth,
+        parent,
+        create,
+        account,
+        None,
+        requested_runtime,
+    )
+    .await
+    .map(|(runtime, _)| runtime)
 }
 
 /// Delegation is always agent-initiated; refuse a `deny` Account before any
@@ -552,6 +582,7 @@ async fn resolve_runtime_match(
     create: &Value,
     account: Option<&ProviderAccountId>,
     candidate: Option<&crate::store::preferences::skills::Candidate>,
+    requested_runtime: Option<&str>,
 ) -> Result<(String, String), Value> {
     use super::super::super::provider_accounts;
     let body = &create["body"];
@@ -602,21 +633,22 @@ async fn resolve_runtime_match(
         .map(|row| row.id.as_str())
         .collect();
     enrolled.sort_unstable();
-    let candidates = runtime_candidates(
+    let candidates = delegation_runtime_candidates(
+        requested_runtime,
         state.supervisor.preferred_runtime_machines(provider),
         target,
         &parent.machine_id,
         policy.default_runtime_machine_id.as_deref(),
         colocated,
         &enrolled,
-    );
+    )?;
     let executor = tokio::sync::OnceCell::new();
     let (policy, machines, account, executor) = (&policy, &machines, account, &executor);
     let requires_bound_execution =
         web::mcp_bindings::defaults::requires_bound_execution(&state.hub, parent)
             .map_err(refuse)?;
     select_runtime_match(
-        candidates,
+        candidates.into_iter(),
         body["preset"].as_str(),
         candidate.is_some(),
         move |runtime| async move {
@@ -727,13 +759,11 @@ fn candidate_matches(
         return false;
     };
     let model = model.split('[').next().unwrap_or(model);
+    let model = model.rsplit('/').next().unwrap_or(model);
     let family = candidate.family.as_str();
     let matches = match family {
         "sol" | "astra" => model.starts_with("gpt-") && model.ends_with(&format!("-{family}")),
-        "gemini-helium" => {
-            model == "gemini-helium" || (model.starts_with("gemini-") && model.ends_with("-helium"))
-        }
-        "gemini-neon" | "gemini-hydrogen" => {
+        "gemini-helium" | "gemini-neon" | "gemini-hydrogen" => {
             model.starts_with("gemini-") && model.ends_with(family.trim_start_matches("gemini"))
         }
         "opus" | "sonnet" | "fable" => {
@@ -785,13 +815,22 @@ pub(super) async fn default_preset(
         .as_str()
         .or(bound_workspace.as_deref())
         .or(parent.workspace_id.as_deref());
+    let requested_runtime = request.runtime_machine_id.as_deref();
     first_runnable_standard(&config, |row| {
         let probe = json!({"body":{"provider":row.provider,"machine_id":target,"cwd":cwd}});
         async move {
-            resolve_runtime_match(state, auth, parent, &probe, None, Some(&row))
-                .await
-                .ok()
-                .map(|(_, preset)| preset)
+            resolve_runtime_match(
+                state,
+                auth,
+                parent,
+                &probe,
+                None,
+                Some(&row),
+                requested_runtime,
+            )
+            .await
+            .ok()
+            .map(|(_, preset)| preset)
         }
     })
     .await
@@ -853,6 +892,24 @@ pub(super) fn mcp_runtime_allowed(
         || runtime != target
         || local
         || (colocated && provider == "antigravity")
+}
+
+fn delegation_runtime_candidates<'a>(
+    requested: Option<&'a str>,
+    preferred: &'a [String],
+    target: &'a str,
+    parent: &'a str,
+    default: Option<&'a str>,
+    colocated: bool,
+    enrolled: &'a [&'a str],
+) -> Result<Vec<&'a str>, Value> {
+    if let Some(requested) = requested {
+        if !colocated && requested != target && requested != parent {
+            return Err(refuse("machine_scope_denied"));
+        }
+        return Ok(vec![requested]);
+    }
+    Ok(runtime_candidates(preferred, target, parent, default, colocated, enrolled).collect())
 }
 
 fn runtime_candidates<'a>(
@@ -1021,9 +1078,10 @@ mod tests {
         let create = json!({"body":{"provider":"codex","preset":"codex/astra-6-3-medium",
             "machine_id":"nowhere","cwd":"cowboy"}});
         // Refused ahead of the placement lookups (the Machine does not exist).
-        let refused = resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None)
-            .await
-            .unwrap_err();
+        let refused =
+            resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None, None)
+                .await
+                .unwrap_err();
         assert_eq!(refused["status"], "rejected");
         assert_eq!(refused["error"], "agent_initiated_use_denied");
         assert_eq!(refused["account"], "OpenAI API");
@@ -1048,9 +1106,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let next = resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None)
-            .await
-            .unwrap_err();
+        let next =
+            resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None, None)
+                .await
+                .unwrap_err();
         assert_eq!(next, refuse("unknown_machine"));
     }
 
@@ -1143,10 +1202,11 @@ mod tests {
                 let account = account.clone();
                 async move {
                     for selected in [None, Some(&account)] {
-                        let err =
-                            resolve_runtime_match(state, &auth, &parent, &create, selected, None)
-                                .await
-                                .unwrap_err();
+                        let err = resolve_runtime_match(
+                            state, &auth, &parent, &create, selected, None, None,
+                        )
+                        .await
+                        .unwrap_err();
                         if expected_allowed {
                             assert_eq!(err, refuse("unknown_machine"), "{provider}");
                         } else {
@@ -1712,6 +1772,229 @@ mod tests {
         assert_eq!(
             Delegate::prepare(&hub, &actor, &parent, input).map_err(|error| error.code),
             Err("invalid_preset")
+        );
+    }
+
+    #[test]
+    fn candidate_matches_normalizes_vendor_prefixes_and_gemini_helium() {
+        use crate::store::preferences::skills::Candidate;
+        let preset =
+            |model: &str, effort_key: &str, effort: &str| provider_sdk::ConfigurationPreset {
+                id: "test".into(),
+                name: "Test".into(),
+                detail: String::new(),
+                is_default: false,
+                values: [
+                    ("model".to_owned(), model.to_owned()),
+                    (effort_key.to_owned(), effort.to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            };
+        let candidate = |provider: &str, family: &str, effort: &str| Candidate {
+            provider: provider.into(),
+            family: family.into(),
+            effort: effort.into(),
+        };
+        assert!(candidate_matches(
+            &candidate("antigravity", "gemini-helium", "high"),
+            "antigravity",
+            &preset("gemini-helium", "thought_level", "high"),
+        ));
+        assert!(candidate_matches(
+            &candidate("matrix-pi-gemini", "gemini-helium", "high"),
+            "matrix-pi-gemini",
+            &preset("google-ai-ultra/gemini-helium", "reasoning_effort", "high"),
+        ));
+        assert!(candidate_matches(
+            &candidate("matrix-pi-gemini", "gemini-neon", "high"),
+            "matrix-pi-gemini",
+            &preset("google-ai-ultra/gemini-4-neon", "reasoning_effort", "high"),
+        ));
+        assert!(candidate_matches(
+            &candidate("matrix-pi-gemini", "gemini-neon", "high"),
+            "matrix-pi-gemini",
+            &preset(
+                "google-ai-ultra/gemini-4-neon[1m]",
+                "reasoning_effort",
+                "high"
+            ),
+        ));
+        assert!(candidate_matches(
+            &candidate("matrix-pi-openai", "sol", "medium"),
+            "matrix-pi-openai",
+            &preset("openai/gpt-6.2-sol", "reasoning_effort", "medium"),
+        ));
+        assert!(candidate_matches(
+            &candidate("matrix-pi-anthropic", "opus", "high"),
+            "matrix-pi-anthropic",
+            &preset("anthropic/claude-opus-5-5", "reasoning_effort", "high"),
+        ));
+        assert!(!candidate_matches(
+            &candidate("matrix-pi-gemini", "gemini-helium", "high"),
+            "matrix-pi-gemini",
+            &preset("google-ai-ultra/gemini-4-neon", "reasoning_effort", "high"),
+        ));
+        assert!(!candidate_matches(
+            &candidate("matrix-pi-anthropic", "sonnet", "high"),
+            "matrix-pi-anthropic",
+            &preset("anthropic/claude-opus-5-5", "reasoning_effort", "high"),
+        ));
+    }
+
+    #[test]
+    fn delegate_prepare_handles_optional_runtime_machine_id() {
+        let hub = crate::core::Hub::new();
+        let mut parent: SessionMeta = serde_json::from_value(json!({
+            "id":"planner","provider":"codex","cwd":"/worktrees/planner",
+            "title":"Plan","status":"running","machine_id":"hawk","workspace_id":"project"
+        }))
+        .unwrap();
+        parent.workspace_id = Some("project".into());
+        assert!(hub.project_persisted_session(parent.clone()));
+        let actor = crate::session_folders::FolderActor::local();
+        let input = json!({
+            "preset":"codex/astra-6-3-medium","title":"Execute","task_id":"t3","brief":"Work."
+        });
+        let (create, setting) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert_eq!(create["body"]["machine_id"], "hawk");
+        assert_eq!(create["body"]["runtime_machine_id"], "hawk");
+        assert!(setting.get("runtime_machine_id").is_none());
+
+        let mut explicit = input;
+        explicit["runtime_machine_id"] = json!("ovh");
+        let (create, setting) = Delegate::prepare(&hub, &actor, &parent, explicit).unwrap();
+        assert_eq!(create["body"]["machine_id"], "hawk");
+        assert_eq!(create["body"]["runtime_machine_id"], "ovh");
+        assert_eq!(setting["runtime_machine_id"], "ovh");
+    }
+
+    #[tokio::test]
+    async fn explicit_runtime_machine_id_is_strictly_fail_closed() {
+        let enrolled = ["hawk", "ovh", "spare"];
+        let preferred = ["hawk".to_owned(), "ovh".to_owned()];
+
+        // Selects explicit "ovh" instead of falling back to preferred "hawk".
+        let candidates = delegation_runtime_candidates(
+            Some("ovh"),
+            &preferred,
+            "hawk",
+            "hawk",
+            Some("hawk"),
+            true,
+            &enrolled,
+        )
+        .unwrap();
+        assert_eq!(candidates, vec!["ovh"]);
+        assert_eq!(
+            select_runtime(
+                candidates.into_iter(),
+                Some("codex/astra-6-3-medium"),
+                |_| async { Ok(vec!["codex/astra-6-3-medium".into()]) },
+                |_| false,
+            )
+            .await
+            .unwrap(),
+            "ovh"
+        );
+
+        // Fails closed when requested runtime is disallowed/missing/unavailable
+        // even though another runtime ("hawk") is eligible.
+        for reason in [
+            "placement_not_allowed",
+            "runtime_not_enrolled",
+            "machine_disconnected",
+        ] {
+            let candidates = delegation_runtime_candidates(
+                Some("ovh"),
+                &preferred,
+                "hawk",
+                "hawk",
+                Some("hawk"),
+                true,
+                &enrolled,
+            )
+            .unwrap();
+            let err = select_runtime(
+                candidates.into_iter(),
+                Some("codex/astra-6-3-medium"),
+                |runtime| async move {
+                    if runtime == "ovh" {
+                        Err(reason)
+                    } else {
+                        Ok(vec!["codex/astra-6-3-medium".into()])
+                    }
+                },
+                |_| false,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err["error"], "preset_unavailable");
+            assert_eq!(err["reasons"], json!([reason]));
+        }
+
+        // Non-colocated parent cannot request a runtime outside {target, parent}.
+        assert_eq!(
+            delegation_runtime_candidates(
+                Some("spare"),
+                &preferred,
+                "hawk",
+                "ovh",
+                Some("spare"),
+                false,
+                &enrolled,
+            ),
+            Err(refuse("machine_scope_denied"))
+        );
+        // Non-colocated parent can request its own parent or target runtime.
+        assert_eq!(
+            delegation_runtime_candidates(
+                Some("ovh"),
+                &preferred,
+                "hawk",
+                "ovh",
+                Some("spare"),
+                false,
+                &enrolled,
+            ),
+            Ok(vec!["ovh"])
+        );
+
+        // Explicit runtime "ovh" targeting "ovh" for matrix-pi-gemini still
+        // fails closed with execution_target_required.
+        let source: provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../../../../plugins/matrix-pi-gemini/provider.json"
+        ))
+        .unwrap();
+        let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let candidates = delegation_runtime_candidates(
+            Some("ovh"),
+            &preferred,
+            "ovh",
+            "ovh",
+            Some("hawk"),
+            true,
+            &enrolled,
+        )
+        .unwrap();
+        assert_eq!(
+            select_runtime(
+                candidates.into_iter(),
+                Some("matrix-pi-gemini/gemini-helium-high"),
+                |runtime| {
+                    std::future::ready(runtime_presets(
+                        &package,
+                        "matrix-pi-gemini",
+                        runtime,
+                        "ovh",
+                        None,
+                    ))
+                },
+                |_| false,
+            )
+            .await
+            .unwrap_err(),
+            refuse("execution_target_required")
         );
     }
 
