@@ -1,4 +1,5 @@
 import { Box } from "@mui/material";
+import { useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { CompactFuzzyPicker, type CompactPickerMode } from "../../ui/workbench/FuzzyPickerCompact";
 import { rememberUse } from "../../ui/workbench/fuzzyPickerSearch";
@@ -147,6 +148,8 @@ function paletteHints(mode: CompactPickerMode, query: string): InputPickerHint[]
   ];
 }
 
+const isItemAvailable = (item: DesktopPaletteItem): boolean => item.available;
+
 /** Product controller for the shared compact fuzzy picker. The same source
  * and execution checks are used by all palette entry points including Recent,
  * explicit commands, and the session-switch fallback. */
@@ -160,27 +163,39 @@ export function DesktopCommandPalette({
   initialScope?: "all" | "sessions";
 }): React.JSX.Element {
   const { registry, items, openPinnedReview } = useDesktopPaletteItems(!!onOpenItem);
-  const run = (item: DesktopPaletteItem): void => {
-    if (!item.available || !items.includes(item)) return;
+  const runDeps = useRef({ registry, items, openPinnedReview, onClose, onOpenItem });
+  runDeps.current = { registry, items, openPinnedReview, onClose, onOpenItem };
+  const run = useCallback((item: DesktopPaletteItem): void => {
+    const deps = runDeps.current;
+    if (!item.available || !deps.items.includes(item)) return;
     if (item.kind === "review") {
       rememberUse(item.id, Date.now());
-      onClose();
-      void openPinnedReview(item.pick);
+      deps.onClose();
+      void deps.openPinnedReview(item.pick);
     } else if (item.kind === "workspace") {
       rememberUse(item.id, Date.now());
-      onClose();
-      onOpenItem?.(item.key);
+      deps.onClose();
+      deps.onOpenItem?.(item.key);
     } else if (
-      registry.list().find((command) => command.id === item.command.id) === item.command &&
-      registry.execute(item.command.id, { anyScope: true })
+      deps.registry.list().find((command) => command.id === item.command.id) === item.command &&
+      deps.registry.execute(item.command.id, { anyScope: true })
     ) {
       // Stale command identities never execute; registry rechecks availability.
       rememberUse(item.id, Date.now());
-      onClose();
+      deps.onClose();
     }
-  };
+  }, []);
   const nav = usePaletteNavigation(items, initialScope, run, onClose);
   const branches = usePaletteBranches(nav.current?.session);
+  const columns = useCallback(
+    (item: DesktopPaletteItem) =>
+      paletteRowColumns(
+        item,
+        nav.openedAt,
+        item.session ? paletteBranch(branches, item.session) : undefined,
+      ),
+    [branches, nav.openedAt],
+  );
   return createPortal(
     <Box
       data-desktop-palette=""
@@ -203,14 +218,8 @@ export function DesktopCommandPalette({
           listRef={nav.listRef}
           hints={paletteHints(nav.mode, nav.query)}
           Hint={PaletteHint}
-          available={(item) => item.available}
-          columns={(item) =>
-            paletteRowColumns(
-              item,
-              nav.openedAt,
-              item.session ? paletteBranch(branches, item.session) : undefined,
-            )
-          }
+          available={isItemAvailable}
+          columns={columns}
           renderPreview={(result) => (
             <DesktopPalettePreview
               result={result}

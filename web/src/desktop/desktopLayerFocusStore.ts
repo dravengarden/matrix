@@ -213,7 +213,7 @@ function paintHost(root: Element | undefined): HTMLElement | null {
     node = node.parentElement
   ) {
     if (node.matches("[data-desktop-workspace-root]")) break;
-    if (getComputedStyle(node).position === "fixed") return node;
+    if (node.style.position === "fixed" || getComputedStyle(node).position === "fixed") return node;
   }
   return root.matches(HOST_SELECTOR) ? (root as HTMLElement) : null;
 }
@@ -236,6 +236,11 @@ function restorePaintSlot(host: HTMLElement, slot: PaintSlot, write: StyleWrite)
   });
 }
 
+interface PreparedPaintHost {
+  readonly host: HTMLElement;
+  readonly floor: number;
+}
+
 /** MUI Dialog and Popover use different z-index bands; a ChoiceMenu's
  * Popper otherwise sits behind a modal that opened it. The same stack now
  * projects paint order onto independent portal hosts as well. A host shared
@@ -244,28 +249,41 @@ function layerPaintProjection(doc: Document, write: StyleWrite) {
   const saved = new Map<HTMLElement, PaintSlot>();
   const style = doc.documentElement.style;
   const previousTop = style.getPropertyValue(TOP_Z_PROPERTY);
-  const sync = (layers: readonly DomFocusLayer[]): void => {
-    const roots = new Map(layers.map(({ entry, root }) => [entry.id, root]));
+  // Read all paint hosts and computed z-index values BEFORE focusLayerStore
+  // mutates `html.dataset.desktopOverlayActive`, avoiding forced full-document
+  // style recalculation between write and read.
+  const prepare = (layers: readonly DomFocusLayer[]): Map<string, PreparedPaintHost> => {
+    const resolved = new Map<string, PreparedPaintHost>();
+    for (const { entry, root } of layers) {
+      const host = paintHost(root);
+      if (!host) continue;
+      const existing = saved.get(host);
+      const floor = existing
+        ? existing.floor
+        : Number.parseInt(host.style.zIndex || getComputedStyle(host).zIndex, 10) || 0;
+      resolved.set(entry.id, { host, floor });
+    }
+    return resolved;
+  };
+  const sync = (prepared: ReadonlyMap<string, PreparedPaintHost>): void => {
     const hosts = new Set<HTMLElement>();
     for (const entry of focusLayerStore.snapshot()) {
-      const host = paintHost(roots.get(entry.id));
-      if (!host) continue;
-      hosts.delete(host);
-      hosts.add(host);
+      const info = prepared.get(entry.id);
+      if (!info) continue;
+      hosts.delete(info.host);
+      hosts.add(info.host);
+      if (!saved.has(info.host)) {
+        saved.set(info.host, {
+          original: info.host.style.zIndex,
+          priority: info.host.style.getPropertyPriority("z-index"),
+          floor: info.floor,
+        });
+      }
     }
     for (const [host, slot] of saved) {
       if (!hosts.has(host)) {
         restorePaintSlot(host, slot, write);
         saved.delete(host);
-      }
-    }
-    for (const host of hosts) {
-      if (!saved.has(host)) {
-        saved.set(host, {
-          original: host.style.zIndex,
-          priority: host.style.getPropertyPriority("z-index"),
-          floor: Number.parseInt(getComputedStyle(host).zIndex, 10) || 0,
-        });
       }
     }
     const floor = Math.max(1400, ...[...saved.values()].map((slot) => slot.floor));
@@ -285,6 +303,7 @@ function layerPaintProjection(doc: Document, write: StyleWrite) {
     }
   };
   return {
+    prepare,
     sync,
     dispose() {
       for (const [host, slot] of saved) restorePaintSlot(host, slot, write);
@@ -364,8 +383,9 @@ function observeDomLayers(doc: Document): () => void {
   const sync = (): void => {
     candidates = [...doc.querySelectorAll(LAYER_SELECTOR)];
     const layers = readDomLayers(doc, candidates);
+    const prepared = paint.prepare(layers);
     focusLayerStore.syncDom(layers);
-    paint.sync(layers);
+    paint.sync(prepared);
   };
   sync();
   observer.observe(doc.documentElement, {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ScrollbackLoadingSkeleton } from "./TranscriptEmptyViews";
 
@@ -14,21 +14,23 @@ export function canReleaseScrollbackBoundary(
   return Math.abs(scrollTop) <= Math.max(0, scrollHeight - clientHeight - height);
 }
 
-export function ScrollbackBoundary({
-  visible,
-  reachedStart,
-  height,
-  loading,
-  failed,
-  onRetry,
-}: {
+interface ScrollbackBoundaryProps {
   visible: boolean;
   reachedStart: boolean;
   height: number;
   loading: boolean;
   failed: boolean;
   onRetry: () => void;
-}) {
+}
+
+function ScrollbackBoundaryInner({
+  visible,
+  reachedStart,
+  height,
+  loading,
+  failed,
+  onRetry,
+}: ScrollbackBoundaryProps) {
   const [reserved, setReserved] = useState(0);
   const spacer = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -88,3 +90,16 @@ export function ScrollbackBoundary({
     />
   );
 }
+
+/** Memoize the boundary so streaming transcript chunks never re-render the
+ * 5-turn ScrollbackLoadingSkeleton when paging props are unchanged. */
+export const ScrollbackBoundary = memo(
+  ScrollbackBoundaryInner,
+  (prev, next) =>
+    prev.visible === next.visible &&
+    prev.reachedStart === next.reachedStart &&
+    prev.height === next.height &&
+    prev.loading === next.loading &&
+    prev.failed === next.failed &&
+    (!next.failed || prev.onRetry === next.onRetry),
+);

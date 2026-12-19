@@ -447,7 +447,7 @@ async function checkActivation(fixture: Fixture) {
   press("l", "KeyL");
   await until(() => !q("[role=dialog]"), "Normal l did not run");
   check(fixture.commandsRun.join(",") === "run-config", "Wrong or repeated command executed");
-  const usage = JSON.parse(localStorage.getItem("cowboy:picker-frecency") ?? "{}");
+  const usage = JSON.parse(localStorage.getItem("matrix:picker-frecency") ?? "{}");
   check(usage["command:run-config"]?.count === 1, "Command MRU was not recorded");
   fixture.reopen("sessions");
   await until(

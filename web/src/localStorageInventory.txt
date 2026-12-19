@@ -189,8 +189,8 @@ device-cache web/src/desktop/commands/commandPaletteModel.ts | key "matrix:deskt
 device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
 device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
 device-cache web/src/desktop/commands/commandPaletteModel.ts | setItem PALETTE_RECENT_STORAGE_KEY = "matrix:desktop-palette-recent-v1"
-device-cache web/src/desktop/commands/paletteBrowserChecks.ts | getItem "cowboy:picker-frecency"
-device-cache web/src/desktop/commands/paletteBrowserChecks.ts | key "cowboy:picker-frecency"
+device-cache web/src/desktop/commands/paletteBrowserChecks.ts | getItem "matrix:picker-frecency"
+device-cache web/src/desktop/commands/paletteBrowserChecks.ts | key "matrix:picker-frecency"
 device-cache web/src/desktop/commands/paletteBrowserChecks.ts | localStorage
 device-cache web/src/desktop/docReview/annotations.ts | getItem key = annotationKey(sessionId, docPath, docId)
 device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:v1:"

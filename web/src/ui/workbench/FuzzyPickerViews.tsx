@@ -242,7 +242,7 @@ export function progressiveRowLimit(previous: number, selected: number, reset: b
 export function useProgressiveRows(resetKey: unknown, selected: number) {
   const [window, setWindow] = useState({ resetKey, limit: 60 });
   const limit = progressiveRowLimit(window.limit, selected, window.resetKey !== resetKey);
-  if (window.resetKey !== resetKey || window.limit !== limit) {
+  if (window.limit !== limit) {
     setWindow({ resetKey, limit });
   }
   return {
@@ -250,7 +250,10 @@ export function useProgressiveRows(resetKey: unknown, selected: number) {
     onScroll: (event: React.UIEvent<HTMLElement>) => {
       const el = event.currentTarget;
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) {
-        setWindow((current) => ({ resetKey, limit: current.limit + 60 }));
+        setWindow((current) => ({
+          resetKey,
+          limit: current.resetKey === resetKey ? current.limit + 60 : 120,
+        }));
       }
     },
   };

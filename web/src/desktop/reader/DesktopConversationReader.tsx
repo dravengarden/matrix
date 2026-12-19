@@ -25,6 +25,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -697,16 +698,27 @@ export function FollowBar({
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
-  const toggleJump = () => setJumpOpen((open) => !open);
   useDockCommands(paneFocused, messages, onOpenBranches, setJumpOpen);
-  const messageActions = cursor ? (
-    <MessageFocusActions
-      cursor={cursor}
-      inScope={inScope}
-      onMessageAction={onMessageAction}
-      onClearCursor={onClearCursor}
-    />
-  ) : null;
+  const actionsRef = useRef({ onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor });
+  actionsRef.current = { onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor };
+  const hasBranches = Boolean(onOpenBranches);
+  const dockLive = !jumpOpen && topLayer === null;
+  const totalMessages = messages.length;
+  // Streaming chunks update `messages` every 60ms without changing dock state;
+  // memoizing the control bar prevents re-rendering 7 DockActions + Keycaps per chunk.
+  const dockChildren = useMemo(() => (
+    <KeyLayerGate live={dockLive}>
+      {sessionId && <DesktopBtwButton id={sessionId} />}
+      <MessageJumpTrigger id={jumpId} triggerRef={triggerRef} open={jumpOpen} index={cursor?.index} total={totalMessages} inScope={inScope} onClick={() => setJumpOpen((open) => !open)} />
+      <PaneControlDockDivider />
+      {cursor && <MessageFocusActions cursor={cursor} inScope={inScope} onMessageAction={(a) => actionsRef.current.onMessageAction(a)} onClearCursor={() => actionsRef.current.onClearCursor()} />}
+      {cursor && !wrapped && <PaneControlDockDivider />}
+      <ViewControls projection={projection} inScope={inScope} paneFocused={paneFocused} onToggleProjection={() => actionsRef.current.onToggleProjection()} onOpenBranches={hasBranches ? () => actionsRef.current.onOpenBranches?.() : undefined} />
+      <PaneControlDockDivider />
+      <FollowControl following={following} newCount={newCount} paneId={paneId} inScope={inScope} onClick={() => actionsRef.current.onClick()} />
+      <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
+    </KeyLayerGate>
+  ), [dockLive, sessionId, jumpId, jumpOpen, cursor, totalMessages, inScope, wrapped, projection, paneFocused, hasBranches, following, newCount, paneId, lifecycle]);
   return (
     <Box
       sx={{
@@ -751,37 +763,7 @@ export function FollowBar({
           ) : null
         }
       >
-        <KeyLayerGate live={!jumpOpen && topLayer === null}>
-          {sessionId && <DesktopBtwButton id={sessionId} />}
-          <MessageJumpTrigger
-            id={jumpId}
-            triggerRef={triggerRef}
-            open={jumpOpen}
-            index={cursor?.index}
-            total={messages.length}
-            inScope={inScope}
-            onClick={toggleJump}
-          />
-          <PaneControlDockDivider />
-          {messageActions}
-          {messageActions && !wrapped && <PaneControlDockDivider />}
-          <ViewControls
-            projection={projection}
-            inScope={inScope}
-            paneFocused={paneFocused}
-            onToggleProjection={onToggleProjection}
-            onOpenBranches={onOpenBranches}
-          />
-          <PaneControlDockDivider />
-          <FollowControl
-            following={following}
-            newCount={newCount}
-            paneId={paneId}
-            inScope={inScope}
-            onClick={onClick}
-          />
-          <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
-        </KeyLayerGate>
+        {dockChildren}
       </PaneControlDock>
     </Box>
   );

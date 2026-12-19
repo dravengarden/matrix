@@ -326,3 +326,13 @@ test("disconnected and explicitly hidden layers never reach browser layout reads
     );
   }
 });
+
+test("[ci-count] observeDomLayers prepares paint hosts before focusLayerStore mutates root dataset", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./desktopLayerFocusStore.ts", import.meta.url), "utf8");
+  const syncBlock = src.slice(src.indexOf("const sync = (): void =>"), src.indexOf("sync();\n  observer.observe"));
+  const preparePos = syncBlock.indexOf("paint.prepare(layers)");
+  const syncDomPos = syncBlock.indexOf("focusLayerStore.syncDom(layers)");
+  const paintSyncPos = syncBlock.indexOf("paint.sync(prepared)");
+  assert.ok(preparePos >= 0 && syncDomPos > preparePos && paintSyncPos > syncDomPos);
+});

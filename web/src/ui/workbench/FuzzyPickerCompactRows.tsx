@@ -1,24 +1,33 @@
-import { Box, ButtonBase } from "@mui/material";
+import { Box } from "@mui/material";
 import {
   Fragment,
+  memo,
   type ReactNode,
   type ReactElement,
   type ComponentType,
   type RefObject,
+  useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
 } from "react";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Keycap } from "../primitives/Keycap";
 import { Text } from "../primitives/layout";
 import { RowLeadingGlyph } from "../primitives/RowBadge";
-import { UI_TYPE, UI_WEIGHT, uiSize } from "../tokens/designTokens";
+import {
+  type MatrixUiTokens,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_TYPOGRAPHY_VARIANTS,
+  UI_WEIGHT,
+  uiSize,
+} from "../tokens/designTokens";
 import { useUiTokens } from "../primitives/useUiTokens";
 import type { FuzzyPickerItem } from "./FuzzyPicker";
-import { Highlighted, matchesFor } from "./FuzzyPickerPreview";
+import { matchesFor } from "./FuzzyPickerPreview";
 import { useProgressiveRows } from "./FuzzyPickerViews";
 import type { FuzzySearchResult } from "./fuzzyScore";
-import { inputPickerRowSx } from "./InputPickerChrome";
 
 /** The shared workbench is below Layer T in the UI dependency graph. A
  * product embedding supplies its tooltip presentation through this port. */
@@ -47,43 +56,228 @@ export interface CompactPickerColumns {
   readonly tooltip?: readonly string[] | undefined;
 }
 
-/** Every row shares this one grid. The end slot holds either activity age or
- * a shortcut (never both). At smaller *list* widths metadata columns yield
- * before the icon, title, or status, regardless of viewport/preview size. */
-const GRID = {
-  display: "grid",
-  gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 1fr) ${uiSize(20)} ${uiSize(80)} ${uiSize(48)} ${uiSize(78)} ${uiSize(22)}`,
-  columnGap: uiSize(6),
+const TRUNCATE_CSS = {
+  display: "block",
+  maxWidth: "100%",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  minWidth: 0,
+} as const;
+
+const PICKER_LIST_CONTAINER_GRID = {
   "@container picker-list (max-width: 64rem)": {
-    gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 1fr) ${uiSize(20)} ${uiSize(70)} ${uiSize(78)} ${uiSize(22)}`,
+    "& [data-ui-fuzzy-row]": {
+      gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 1fr) ${uiSize(20)} ${uiSize(70)} ${uiSize(78)} ${uiSize(22)}`,
+    },
     "& [data-picker-column='reasoning']": { display: "none" },
   },
   "@container picker-list (max-width: 46rem)": {
-    gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 0.65fr) ${uiSize(20)} ${uiSize(78)} ${uiSize(22)}`,
+    "& [data-ui-fuzzy-row]": {
+      gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 0.65fr) ${uiSize(20)} ${uiSize(78)} ${uiSize(22)}`,
+    },
     "& [data-picker-column='model']": { display: "none" },
   },
   "@container picker-list (max-width: 36rem)": {
-    gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) ${uiSize(20)} ${uiSize(78)} ${uiSize(22)}`,
+    "& [data-ui-fuzzy-row]": {
+      gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) ${uiSize(20)} ${uiSize(78)} ${uiSize(22)}`,
+    },
     "& [data-picker-column='secondary']": { display: "none" },
   },
   "@container picker-list (max-width: 26rem)": {
-    gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) ${uiSize(20)} ${uiSize(22)}`,
+    "& [data-ui-fuzzy-row]": {
+      gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) ${uiSize(20)} ${uiSize(22)}`,
+    },
     "& [data-picker-column='ending']": { display: "none" },
   },
 } as const;
 
-function CompactPickerRow<T extends FuzzyPickerItem>({
-  result,
-  columns,
-  Hint,
-  index,
-  listId,
-  selected,
-  available,
-  label,
-  onHover,
-  onSelect,
+/** Every row shares this one grid, scoped once on the list container so
+ * typing never re-runs Emotion/MUI `sx` container-query merges per row.
+ * The end slot holds either activity age or a shortcut (never both). At
+ * smaller *list* widths metadata columns yield before icon/title/status. */
+function compactResultsListSx(tokens: MatrixUiTokens) {
+  return {
+    position: "relative",
+    flex: 1,
+    minWidth: 0,
+    outline: "none",
+    overflowY: "auto",
+    overflowX: "hidden",
+    scrollbarGutter: "stable",
+    p: uiSize(6),
+    display: "flex",
+    flexDirection: "column",
+    containerType: "inline-size",
+    containerName: "picker-list",
+    "& [data-picker-group]": {
+      display: "flex",
+      alignItems: "center",
+      gap: uiSize(6),
+      px: uiSize(6),
+      height: uiSize(23),
+      flexShrink: 0,
+    },
+    "& [data-picker-group][data-picker-group-sep='true']": {
+      borderTop: `1px solid ${tokens.border.subtle}`,
+    },
+    "& [data-picker-group-label]": {
+      ...UI_TYPOGRAPHY_VARIANTS.overline,
+      color: tokens.text.muted,
+    },
+    "& [data-picker-group-count]": {
+      ...UI_TYPOGRAPHY_VARIANTS.mono,
+      color: tokens.text.muted,
+      fontSize: UI_TYPE.xs,
+    },
+    "& [data-ui-fuzzy-row]": {
+      appearance: "none",
+      border: 0,
+      margin: 0,
+      font: "inherit",
+      boxSizing: "border-box",
+      display: "grid",
+      gridTemplateColumns: `${uiSize(18)} minmax(0, 1fr) minmax(0, 1fr) ${uiSize(20)} ${uiSize(80)} ${uiSize(48)} ${uiSize(78)} ${uiSize(22)}`,
+      columnGap: uiSize(6),
+      // A picker is a click-to-select option, not a toolbar target. Its
+      // fixed, scaled 28px row never grows on selection, loading or labels.
+      height: uiSize(28),
+      minHeight: uiSize(28),
+      flexShrink: 0,
+      width: "100%",
+      px: uiSize(6),
+      borderRadius: uiSize(UI_RADIUS.control - 1),
+      bgcolor: "transparent",
+      boxShadow: "none",
+      textAlign: "left",
+      alignItems: "center",
+      color: tokens.text.primary,
+      cursor: "pointer",
+      outline: "none",
+      userSelect: "none",
+      "&:hover": { bgcolor: tokens.surface.hover },
+    },
+    "& [data-ui-fuzzy-row][aria-selected='true']": {
+      bgcolor: tokens.accent.softBg,
+      boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
+      "&:hover": { bgcolor: tokens.accent.softBg },
+      "& [data-picker-column='title'] > span": { fontWeight: UI_WEIGHT.strong },
+    },
+    "& [data-ui-fuzzy-row][aria-disabled='true']": {
+      color: tokens.text.muted,
+      cursor: "default",
+    },
+    "& [data-picker-column='icon']": {
+      display: "inline-flex",
+      justifyContent: "center",
+      alignItems: "center",
+      color: tokens.text.secondary,
+    },
+    "& [data-picker-column='title']": { minWidth: 0 },
+    "& [data-picker-column='title'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.body,
+      ...TRUNCATE_CSS,
+      fontWeight: UI_WEIGHT.medium,
+      lineHeight: 1.35,
+      color: "inherit",
+    },
+    "& [data-picker-column='secondary']": {
+      display: "flex",
+      alignItems: "center",
+      gap: uiSize(4),
+      minWidth: 0,
+      overflow: "hidden",
+    },
+    "& [data-picker-column='secondary'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.caption,
+      ...TRUNCATE_CSS,
+      color: tokens.text.muted,
+      flex: "0 1 auto",
+    },
+    "& [data-picker-column='branch']": { minWidth: 0, flex: "1 1 0" },
+    "& [data-picker-column='branch'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.caption,
+      ...TRUNCATE_CSS,
+      color: tokens.text.muted,
+    },
+    "& [data-picker-column='status']": {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      minWidth: 0,
+    },
+    "& [data-picker-column='model']": { minWidth: 0 },
+    "& [data-picker-column='model'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.caption,
+      ...TRUNCATE_CSS,
+      color: tokens.text.secondary,
+    },
+    "& [data-picker-column='reasoning']": { minWidth: 0 },
+    "& [data-picker-column='reasoning'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.caption,
+      ...TRUNCATE_CSS,
+      color: tokens.text.muted,
+    },
+    "& [data-picker-column='ending']": {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      minWidth: 0,
+      overflow: "hidden",
+    },
+    "& [data-picker-column='age'] > span": {
+      ...UI_TYPOGRAPHY_VARIANTS.mono,
+      color: tokens.text.muted,
+      fontSize: UI_TYPE.sm,
+    },
+    "& [data-picker-column='label']": {
+      display: "inline-flex",
+      justifyContent: "flex-end",
+    },
+    "& mark[data-fuzzy-mark]": {
+      color: tokens.accent.fg,
+      bgcolor: tokens.accent.softBg,
+      fontWeight: UI_WEIGHT.heading,
+      borderRadius: "2px",
+      px: "1px",
+    },
+    ...PICKER_LIST_CONTAINER_GRID,
+  } as const;
+}
+
+function CompactHighlighted({
+  text,
+  indices,
 }: {
+  text: string;
+  indices: readonly number[] | undefined;
+}): React.JSX.Element {
+  if (!indices || indices.length === 0) return <>{text}</>;
+  const hit = new Set(indices);
+  const runs: { text: string; hit: boolean }[] = [];
+  let idx = 0;
+  for (const ch of text) {
+    const isHit = hit.has(idx++);
+    const last = runs[runs.length - 1];
+    if (last && last.hit === isHit) last.text += ch;
+    else runs.push({ text: ch, hit: isHit });
+  }
+  return (
+    <>
+      {runs.map((run, i) =>
+        run.hit ? (
+          <mark key={i} data-fuzzy-mark="">
+            {run.text}
+          </mark>
+        ) : (
+          <Fragment key={i}>{run.text}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
+interface CompactPickerRowProps<T extends FuzzyPickerItem> {
   result: FuzzySearchResult<T>;
   columns: CompactPickerColumns;
   Hint: CompactPickerHint;
@@ -94,9 +288,23 @@ function CompactPickerRow<T extends FuzzyPickerItem>({
   label?: string | undefined;
   onHover: (index: number, x: number, y: number) => void;
   onSelect: (item: T) => void;
-}) {
-  const tokens = useUiTokens();
+}
+
+function CompactPickerRowInner<T extends FuzzyPickerItem>({
+  result,
+  columns,
+  Hint,
+  index,
+  listId,
+  selected,
+  available,
+  label,
+  onHover,
+  onSelect,
+}: CompactPickerRowProps<T>) {
   const item = result.item.payload;
+  const titleMatches = matchesFor(result, "title");
+  const subtitleMatches = matchesFor(result, "subtitle");
   return (
     <Hint
       group="list"
@@ -105,8 +313,8 @@ function CompactPickerRow<T extends FuzzyPickerItem>({
           <Text role="micro" weight={UI_WEIGHT.strong} sx={{ overflowWrap: "anywhere" }}>
             {item.title}
           </Text>
-          {columns.tooltip?.map((line, index) => (
-            <Text key={index} role="micro" sx={{ overflowWrap: "anywhere" }}>
+          {columns.tooltip?.map((line, i) => (
+            <Text key={i} role="micro" sx={{ overflowWrap: "anywhere" }}>
               {line}
             </Text>
           ))}
@@ -119,7 +327,8 @@ function CompactPickerRow<T extends FuzzyPickerItem>({
         )
       }
     >
-      <ButtonBase
+      <button
+        type="button"
         id={`${listId}-${index}`}
         role="option"
         tabIndex={-1}
@@ -135,153 +344,55 @@ function CompactPickerRow<T extends FuzzyPickerItem>({
         onClick={() => {
           if (available) onSelect(item);
         }}
-        sx={{
-          ...inputPickerRowSx(tokens, selected),
-          ...GRID,
-          // A picker is a click-to-select option, not a toolbar target. Its
-          // fixed, scaled 28px row never grows on selection, loading or labels.
-          height: uiSize(28),
-          minHeight: uiSize(28),
-          flexShrink: 0,
-          width: "100%",
-          px: uiSize(6),
-          textAlign: "left",
-          alignItems: "center",
-          color: available ? tokens.text.primary : tokens.text.muted,
-          cursor: available ? "pointer" : "default",
-        }}
       >
-        <Box
-          component="span"
-          data-picker-column="icon"
-          sx={{
-            display: "inline-flex",
-            justifyContent: "center",
-            alignItems: "center",
-            color: tokens.text.secondary,
-          }}
+        <span data-picker-column="icon">{columns.icon ?? <RowLeadingGlyph row={item} />}</span>
+        <span data-picker-column="title">
+          <span>
+            <CompactHighlighted text={item.title} indices={titleMatches} />
+          </span>
+        </span>
+        <span data-picker-column="secondary">
+          <span>
+            {columns.subtitle === undefined || columns.subtitle === item.subtitle ? (
+              <CompactHighlighted text={item.subtitle ?? ""} indices={subtitleMatches} />
+            ) : (
+              columns.subtitle
+            )}
+          </span>
+          {columns.branch && (
+            <span data-picker-column="branch">
+              <span>· {columns.branch}</span>
+            </span>
+          )}
+        </span>
+        <span data-picker-column="status">{columns.status}</span>
+        <span
+          data-picker-column="model"
+          data-picker-model-id={columns.model?.raw}
+          aria-label={columns.model?.raw}
         >
-          {columns.icon ?? <RowLeadingGlyph row={item} />}
-        </Box>
-        <Box component="span" data-picker-column="title" sx={{ minWidth: 0 }}>
-          <Text
-            role="body"
-            truncate
-            sx={{
-              fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
-              lineHeight: 1.35,
-              color: "inherit",
-            }}
-          >
-            <Highlighted text={item.title} indices={matchesFor(result, "title")} tokens={tokens} />
-          </Text>
-        </Box>
-        <CompactSecondary result={result} columns={columns} />
-        <CompactMetadataCells columns={columns} />
-        <Box
-          component="span"
-          data-picker-column="label"
-          sx={{ display: "inline-flex", justifyContent: "flex-end" }}
-        >
+          <span>{columns.model?.label}</span>
+        </span>
+        <span data-picker-column="reasoning">
+          <span>{columns.reasoning}</span>
+        </span>
+        <span data-picker-column="ending">
+          {columns.shortcut ??
+            (columns.age ? (
+              <span data-picker-column="age">
+                <span>{columns.age}</span>
+              </span>
+            ) : null)}
+        </span>
+        <span data-picker-column="label">
           {label && <Keycap keys={label.toUpperCase()} size="xs" state="active" />}
-        </Box>
-      </ButtonBase>
+        </span>
+      </button>
     </Hint>
   );
 }
 
-function CompactSecondary<T extends FuzzyPickerItem>({
-  result,
-  columns,
-}: {
-  result: FuzzySearchResult<T>;
-  columns: CompactPickerColumns;
-}) {
-  const tokens = useUiTokens();
-  const item = result.item.payload;
-  return (
-    <Box
-      component="span"
-      data-picker-column="secondary"
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: uiSize(4),
-        minWidth: 0,
-        overflow: "hidden",
-      }}
-    >
-      <Text role="caption" tone="muted" truncate sx={{ flex: "0 1 auto" }}>
-        {columns.subtitle === undefined || columns.subtitle === item.subtitle ? (
-          <Highlighted
-            text={item.subtitle ?? ""}
-            indices={matchesFor(result, "subtitle")}
-            tokens={tokens}
-          />
-        ) : (
-          columns.subtitle
-        )}
-      </Text>
-      {columns.branch && (
-        <Box component="span" data-picker-column="branch" sx={{ minWidth: 0, flex: "1 1 0" }}>
-          <Text role="caption" tone="muted" truncate>
-            · {columns.branch}
-          </Text>
-        </Box>
-      )}
-    </Box>
-  );
-}
-
-function CompactMetadataCells({ columns }: { columns: CompactPickerColumns }) {
-  return (
-    <>
-      <Box
-        component="span"
-        data-picker-column="status"
-        sx={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 0 }}
-      >
-        {columns.status}
-      </Box>
-      <Box
-        component="span"
-        data-picker-column="model"
-        data-picker-model-id={columns.model?.raw}
-        aria-label={columns.model?.raw}
-        sx={{ minWidth: 0 }}
-      >
-        <Text role="caption" tone="secondary" truncate>
-          {columns.model?.label}
-        </Text>
-      </Box>
-      <Box component="span" data-picker-column="reasoning" sx={{ minWidth: 0 }}>
-        <Text role="caption" tone="muted" truncate>
-          {columns.reasoning}
-        </Text>
-      </Box>
-      <Box
-        component="span"
-        data-picker-column="ending"
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          minWidth: 0,
-          overflow: "hidden",
-        }}
-      >
-        {columns.shortcut ??
-          (columns.age ? (
-            <Box component="span" data-picker-column="age">
-              <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.sm }}>
-                {columns.age}
-              </Text>
-            </Box>
-          ) : null)}
-      </Box>
-    </>
-  );
-}
+const CompactPickerRow = memo(CompactPickerRowInner) as typeof CompactPickerRowInner;
 
 export function CompactFuzzyPickerResults<T extends FuzzyPickerItem>({
   entries,
@@ -313,15 +424,44 @@ export function CompactFuzzyPickerResults<T extends FuzzyPickerItem>({
   onScrollCancelLabels: () => void;
 }) {
   const tokens = useUiTokens();
+  const listSx = useMemo(() => compactResultsListSx(tokens), [tokens]);
   const { limit, onScroll } = useProgressiveRows(resetKey, activeIndex);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  const hoverLatest = useRef({ labelsSize: labels.size, onHover });
+  hoverLatest.current = { labelsSize: labels.size, onHover };
+  const handleRowHover = useCallback((next: number, x: number, y: number) => {
+    if (lastPointer.current?.x === x && lastPointer.current.y === y) return;
+    lastPointer.current = { x, y };
+    if (!hoverLatest.current.labelsSize) hoverLatest.current.onHover(next);
+  }, []);
   const activeId = entries[activeIndex]?.result.item.id;
+  const prevScroll = useRef({ activeIndex, resetKey });
   useLayoutEffect(() => {
+    const list = listRef.current;
+    const prev = prevScroll.current;
+    prevScroll.current = { activeIndex, resetKey };
+    if (!list) return;
+    // Typing resets the cursor to row 0: avoid forcing a full-page
+    // scrollIntoView layout when the list is already at the top.
+    if (activeIndex === 0 && prev.resetKey !== resetKey) {
+      if (list.scrollTop !== 0) list.scrollTop = 0;
+      return;
+    }
+    if (activeIndex === 0 && list.scrollTop === 0) return;
     // The keyboard can move beyond the previous mounted prefix; the prefix
     // grows before this layout effect, so the new cursor is always reachable.
-    listRef.current
-      ?.querySelector<HTMLElement>(`[data-palette-index="${activeIndex}"]`)
-      ?.scrollIntoView({ block: "nearest" });
+    const row = list.querySelector<HTMLElement>(`[data-palette-index="${activeIndex}"]`);
+    if (!row) return;
+    if (row.offsetParent === list) {
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      const viewTop = list.scrollTop;
+      const viewBottom = viewTop + list.clientHeight;
+      if (top < viewTop) list.scrollTop = top;
+      else if (bottom > viewBottom) list.scrollTop = bottom - list.clientHeight;
+    } else {
+      row.scrollIntoView({ block: "nearest" });
+    }
   }, [activeIndex, activeId, resetKey, listRef]);
   return (
     <Box
@@ -337,19 +477,7 @@ export function CompactFuzzyPickerResults<T extends FuzzyPickerItem>({
         onScrollCancelLabels();
         onScroll(event);
       }}
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        outline: "none",
-        overflowY: "auto",
-        overflowX: "hidden",
-        scrollbarGutter: "stable",
-        p: uiSize(6),
-        display: "flex",
-        flexDirection: "column",
-        containerType: "inline-size",
-        containerName: "picker-list",
-      }}
+      sx={listSx}
     >
       {entries.length === 0 ? (
         <Box
@@ -367,26 +495,14 @@ export function CompactFuzzyPickerResults<T extends FuzzyPickerItem>({
         entries.slice(0, limit).map(({ result, group }, index) => (
           <Fragment key={result.item.id}>
             {group && (
-              <Box
+              <div
                 data-picker-group={group.id}
+                data-picker-group-sep={index ? "true" : undefined}
                 role="presentation"
-                sx={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: uiSize(6),
-                  px: uiSize(6),
-                  height: uiSize(23),
-                  flexShrink: 0,
-                  borderTop: index ? `1px solid ${tokens.border.subtle}` : undefined,
-                }}
               >
-                <Text role="overline" tone="muted">
-                  {group.label}
-                </Text>
-                <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>
-                  {group.count}
-                </Text>
-              </Box>
+                <span data-picker-group-label="">{group.label}</span>
+                <span data-picker-group-count="">{group.count}</span>
+              </div>
             )}
             <CompactPickerRow
               result={result}
@@ -397,11 +513,7 @@ export function CompactFuzzyPickerResults<T extends FuzzyPickerItem>({
               selected={activeIndex === index}
               available={available(result.item.payload)}
               label={labels.get(result.item.id)}
-              onHover={(next, x, y) => {
-                if (lastPointer.current?.x === x && lastPointer.current.y === y) return;
-                lastPointer.current = { x, y };
-                if (!labels.size) onHover(next);
-              }}
+              onHover={handleRowHover}
               onSelect={onSelect}
             />
           </Fragment>

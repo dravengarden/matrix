@@ -84,7 +84,8 @@ function cursorIndex(
 }
 
 /** Re-anchor for a new query/scope; otherwise keep the same item identity
- * while live sessions/registers update and reorder. */
+ * while live sessions/registers update and reorder. Derive without calling
+ * setState during render so typing never double-renders the palette. */
 function usePaletteCursor(items: readonly DesktopPaletteItem[], key: string) {
   const [cursor, setCursor] = useState<PaletteCursor>(() => ({
     key,
@@ -92,26 +93,45 @@ function usePaletteCursor(items: readonly DesktopPaletteItem[], key: string) {
   }));
   const selected = cursorIndex(cursor, key, items);
   const current = items[selected];
-  if (cursor.key !== key || cursor.id !== current?.id) setCursor({ key, id: current?.id });
-  const choose = (next: number) => setCursor({ key, id: items[next]?.id });
-  const move = (delta: number) => {
-    setCursor((prior) => {
-      let next = cursorIndex(prior, key, items);
-      for (let step = 0; step < Math.abs(delta); step++)
-        next = stepPaletteSelection(items, next, delta > 0 ? 1 : -1);
-      return { key, id: items[next]?.id };
-    });
-  };
-  const end = (last: boolean) => {
-    const tail = items.findLastIndex((item) => item.available);
-    choose(
-      last
-        ? tail >= 0
-          ? tail
-          : Math.max(0, items.length - 1)
-        : firstSelectablePaletteIndex(items),
-    );
-  };
+  const latest = useRef({ items, key });
+  latest.current = { items, key };
+  const choose = useMemo(
+    () => (next: number) => {
+      const { items: curItems, key: curKey } = latest.current;
+      const nextId = curItems[next]?.id;
+      setCursor((prior) =>
+        prior.key === curKey && prior.id === nextId ? prior : { key: curKey, id: nextId },
+      );
+    },
+    [],
+  );
+  const move = useMemo(
+    () => (delta: number) => {
+      const { items: curItems, key: curKey } = latest.current;
+      setCursor((prior) => {
+        let next = cursorIndex(prior, curKey, curItems);
+        for (let step = 0; step < Math.abs(delta); step++)
+          next = stepPaletteSelection(curItems, next, delta > 0 ? 1 : -1);
+        const nextId = curItems[next]?.id;
+        return prior.key === curKey && prior.id === nextId ? prior : { key: curKey, id: nextId };
+      });
+    },
+    [],
+  );
+  const end = useMemo(
+    () => (last: boolean) => {
+      const { items: curItems } = latest.current;
+      const tail = curItems.findLastIndex((item) => item.available);
+      choose(
+        last
+          ? tail >= 0
+            ? tail
+            : Math.max(0, curItems.length - 1)
+          : firstSelectablePaletteIndex(curItems),
+      );
+    },
+    [choose],
+  );
   return { selected, current, choose, move, end };
 }
 

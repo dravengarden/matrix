@@ -1,9 +1,10 @@
-import { Tooltip, type TooltipProps, useTheme } from "@mui/material";
+import { Box, Grow, Popper, type PopperProps, Tooltip, type TooltipProps, useTheme } from "@mui/material";
 import {
   cloneElement,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
   useId,
   useLayoutEffect,
   useRef,
@@ -43,6 +44,9 @@ export interface LayerTTooltipProps extends Omit<TooltipProps, "title"> {
 }
 
 type AnchorHandlers = {
+  ref?: Ref<Element> | undefined;
+  "aria-label"?: string | undefined;
+  "aria-describedby"?: string | undefined;
   onMouseOver?: (event: ReactMouseEvent<Element>) => void;
   onMouseLeave?: (event: ReactMouseEvent<Element>) => void;
   onPointerOver?: (event: ReactPointerEvent<Element>) => void;
@@ -52,6 +56,11 @@ type AnchorHandlers = {
 
 function contains(element: Element | null | undefined, target: EventTarget | null): boolean {
   return target instanceof Node && element?.contains(target) === true;
+}
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") ref(value);
+  else if (ref && "current" in ref) (ref as { current: T | null }).current = value;
 }
 
 function layerTSlots({
@@ -125,6 +134,114 @@ function layerTSlots({
   };
 }
 
+/** Mounted ONLY for the single admitted open tooltip in the viewport (0 at rest).
+ * Keeps identical MUI Popper placement, viewport clamping, z-index and surface. */
+function LayerTTooltipPopper({
+  tooltipId,
+  anchorEl,
+  placement,
+  density,
+  canInteract,
+  snackbar,
+  title,
+  slotProps,
+  componentsProps,
+  onLeave,
+}: {
+  tooltipId: string;
+  anchorEl: Element | null;
+  placement: TooltipProps["placement"];
+  density: TooltipDensity;
+  canInteract: boolean;
+  snackbar: number;
+  title: TooltipProps["title"];
+  slotProps: LayerTTooltipProps["slotProps"];
+  componentsProps: LayerTTooltipProps["componentsProps"];
+  onLeave: (event: HoverEvent) => void;
+}) {
+  const surface = tooltipSurface(density);
+  const padding = tooltipViewportPadding();
+  const ownerState = {} as never;
+  const callerPopper = (
+    typeof slotProps?.popper === "function"
+      ? slotProps.popper(ownerState)
+      : (slotProps?.popper ?? componentsProps?.popper)
+  ) as Partial<PopperProps> | undefined;
+  const callerTooltip =
+    typeof slotProps?.tooltip === "function"
+      ? slotProps.tooltip(ownerState)
+      : (slotProps?.tooltip ?? componentsProps?.tooltip);
+  const resolvedAnchor = callerPopper?.anchorEl ?? anchorEl;
+  if (!resolvedAnchor || title === "" || title == null || title === false) return null;
+  const {
+    sx: callerPopperSx,
+    popperOptions: callerPopperOptions,
+    anchorEl: _ignoredAnchor,
+    open: _ignoredOpen,
+    ...restPopper
+  } = callerPopper ?? {};
+  const { sx: callerTooltipSx, ...restTooltip } = callerTooltip ?? {};
+  return (
+    <Popper
+      open
+      id={tooltipId}
+      role="tooltip"
+      anchorEl={resolvedAnchor}
+      placement={placement ?? "bottom"}
+      transition
+      {...restPopper}
+      onMouseLeave={(event) => {
+        if (canInteract) onLeave(event);
+        (restPopper as { onMouseLeave?: (e: ReactMouseEvent<HTMLDivElement>) => void })
+          .onMouseLeave?.(event);
+      }}
+      sx={[
+        { zIndex: tooltipLayerZIndex(snackbar), ...(!canInteract && { pointerEvents: "none" }) },
+        ...(Array.isArray(callerPopperSx)
+          ? callerPopperSx
+          : callerPopperSx
+            ? [callerPopperSx]
+            : []),
+      ]}
+      popperOptions={{
+        ...callerPopperOptions,
+        modifiers: [
+          { name: "offset", options: { offset: [0, 6] } },
+          ...(callerPopperOptions?.modifiers ?? []),
+          ...tooltipViewportModifiers(padding),
+        ],
+      }}
+    >
+      {({ TransitionProps }) => (
+        <Grow {...TransitionProps} timeout={{ enter: 120, exit: 0 }}>
+          <Box
+            {...restTooltip}
+            data-ui-layer-t=""
+            data-ui-tooltip-density={density}
+            sx={[
+              surface,
+              {
+                maxWidth: `min(${surface.maxWidth}, calc(100vw - 16px))`,
+                maxHeight: `calc(100dvh - ${padding.top + padding.bottom}px)`,
+                overflowY: "auto",
+                margin: 0,
+                ...(canInteract && { userSelect: "text" }),
+              },
+              ...(Array.isArray(callerTooltipSx)
+                ? callerTooltipSx
+                : callerTooltipSx
+                  ? [callerTooltipSx]
+                  : []),
+            ]}
+          >
+            {title}
+          </Box>
+        </Grow>
+      )}
+    </Popper>
+  );
+}
+
 type HoverEvent = ReactMouseEvent<Element> | ReactPointerEvent<Element>;
 interface IntentOptions {
   id: string;
@@ -149,12 +266,16 @@ function useLayerTIntent(options: IntentOptions) {
   const { id, hasContent, suppressed, canHover, requestedOpen } = options;
   const latest = useRef(options);
   latest.current = options;
+  const armedRef = useRef(false);
+  const anchorRef = useRef<Element | null>(null);
   const [shown, setShown] = useState(false);
 
   function arm(anchor?: Element, event?: HoverEvent) {
     const opts = latest.current;
     if (!opts.hasContent || opts.suppressed) return;
     if (anchor && (!opts.canHover || contextDockOwnsHint(anchor))) return;
+    if (anchor) anchorRef.current = anchor;
+    armedRef.current = true;
     tooltipStorm.enter({
       id,
       group: layerTGroup(opts.density, opts.tooltipGroup, anchor),
@@ -182,6 +303,7 @@ function useLayerTIntent(options: IntentOptions) {
         if (event) latest.current.onOpen?.(event);
       },
       onDismiss: (dismissEvent) => {
+        armedRef.current = false;
         setShown(false);
         if (latest.current.requestedOpen !== false) latest.current.onClose?.(dismissEvent);
       },
@@ -189,22 +311,34 @@ function useLayerTIntent(options: IntentOptions) {
   }
 
   const observes = hasContent && (canHover || requestedOpen !== undefined);
-  useLayoutEffect(
-    () => (observes ? acquireLayerT({ document, window, layers: focusLayerStore }) : undefined),
-    [observes],
-  );
-  useLayoutEffect(() => () => tooltipStorm.release(id), [id]);
+  useLayoutEffect(() => {
+    const releaseLayer = observes
+      ? acquireLayerT({ document, window, layers: focusLayerStore })
+      : undefined;
+    return () => {
+      releaseLayer?.();
+      if (armedRef.current) {
+        armedRef.current = false;
+        tooltipStorm.release(id);
+      }
+    };
+  }, [observes, id]);
   useLayoutEffect(() => {
     if (suppressed || !hasContent || (!canHover && requestedOpen !== true)) {
-      tooltipStorm.cancel(id, new Event("tooltip-suppressed"));
+      if (armedRef.current) {
+        armedRef.current = false;
+        tooltipStorm.cancel(id, new Event("tooltip-suppressed"));
+      }
     } else if (requestedOpen === false) {
-      tooltipStorm.release(id);
+      if (armedRef.current) {
+        armedRef.current = false;
+        tooltipStorm.release(id);
+      }
       setShown(false);
+    } else if (requestedOpen === true) {
+      arm();
     }
   }, [id, suppressed, hasContent, canHover, requestedOpen]);
-  useLayoutEffect(() => {
-    if (requestedOpen === true) arm();
-  }, [requestedOpen]);
 
   function enter(event: HoverEvent) {
     // Ignore descendant transitions, which must never re-arm a cancelled hint.
@@ -213,11 +347,12 @@ function useLayerTIntent(options: IntentOptions) {
     }
   }
   function leave(event: HoverEvent) {
-    tooltipStorm.leave(id, event.relatedTarget, event.nativeEvent);
+    if (armedRef.current) tooltipStorm.leave(id, event.relatedTarget, event.nativeEvent);
   }
 
   return {
     open: shown && hasContent && !suppressed && requestedOpen !== false,
+    anchorRef,
     enter,
     leave,
   };
@@ -229,6 +364,10 @@ function useLayerTIntent(options: IntentOptions) {
  * owns hover admission, scoped delays, pointer rest, and singleton dismissal.
  * Legacy enterDelay/enterNextDelay props remain source-compatible but the
  * group policy supplies the actual delays.
+ *
+ * At rest (`!intent.open`, 99.9% of instances), standard anchors skip
+ * mounting MUI `<Tooltip>` and `<Popper>` altogether so dense lists
+ * (Command Palette, Sessions sidebar, toolbars) pay zero Popper/sx overhead.
  */
 export function LayerTTooltip({
   density = "compact",
@@ -273,48 +412,110 @@ export function LayerTTooltip({
     onClose,
   });
   const child = children as ReactElement<AnchorHandlers>;
+  const describeChild = props.describeChild ?? true;
+  const groupAttr = tooltipGroup ?? (density === "card" ? "list" : undefined);
+
+  // Follow-cursor, arrow, and custom-slot hints retain MUI Tooltip's wrapper.
+  if (props.followCursor || props.arrow || props.slots) {
+    return (
+      <Tooltip
+        {...props}
+        id={tooltipId}
+        title={resolveLayerTTitle(title, intent.open || Boolean(props.slots))}
+        describeChild={describeChild}
+        open={intent.open}
+        disableHoverListener
+        disableFocusListener
+        disableTouchListener
+        disableInteractive={!canInteract}
+        componentsProps={componentsProps}
+        slotProps={layerTSlots({
+          slotProps,
+          componentsProps,
+          density,
+          canInteract,
+          snackbar: theme.zIndex.snackbar,
+          open: intent.open,
+        })}
+      >
+        {cloneElement(child, {
+          "data-ui-tooltip-group": groupAttr,
+          onPointerOver: (event) => {
+            if (event.pointerType !== "touch") intent.enter(event);
+            child.props.onPointerOver?.(event);
+          },
+          onMouseOver: (event) => {
+            intent.enter(event);
+            child.props.onMouseOver?.(event);
+          },
+          onPointerLeave: (event) => {
+            if (event.pointerType !== "touch") intent.leave(event);
+            child.props.onPointerLeave?.(event);
+          },
+          onMouseLeave: (event) => {
+            intent.leave(event);
+            child.props.onMouseLeave?.(event);
+          },
+        })}
+      </Tooltip>
+    );
+  }
+
+  const labelFallback =
+    !describeChild && typeof title === "string" && title && !child.props["aria-label"]
+      ? title
+      : undefined;
+  const childRef = child.props.ref;
+  const mergedRef =
+    requestedOpen !== undefined
+      ? (node: Element | null) => {
+          intent.anchorRef.current = node;
+          assignRef(childRef, node);
+        }
+      : undefined;
+
+  const anchor = cloneElement(child, {
+    ...(mergedRef ? { ref: mergedRef } : {}),
+    ...(labelFallback ? { "aria-label": labelFallback } : {}),
+    ...(intent.open ? { "aria-describedby": tooltipId } : {}),
+    "data-ui-tooltip-group": groupAttr,
+    // Support both pointer-capable browsers and mouse-only synthetic
+    // entries. The coordinator deduplicates the two on the same anchor.
+    onPointerOver: (event) => {
+      if (event.pointerType !== "touch") intent.enter(event);
+      child.props.onPointerOver?.(event);
+    },
+    onMouseOver: (event) => {
+      intent.enter(event);
+      child.props.onMouseOver?.(event);
+    },
+    onPointerLeave: (event) => {
+      if (event.pointerType !== "touch") intent.leave(event);
+      child.props.onPointerLeave?.(event);
+    },
+    onMouseLeave: (event) => {
+      intent.leave(event);
+      child.props.onMouseLeave?.(event);
+    },
+  });
+
   return (
-    <Tooltip
-      {...props}
-      id={tooltipId}
-      title={resolveLayerTTitle(title, intent.open)}
-      describeChild={props.describeChild ?? true}
-      open={intent.open}
-      disableHoverListener
-      disableFocusListener
-      disableTouchListener
-      disableInteractive={!canInteract}
-      componentsProps={componentsProps}
-      slotProps={layerTSlots({
-        slotProps,
-        componentsProps,
-        density,
-        canInteract,
-        snackbar: theme.zIndex.snackbar,
-        open: intent.open,
-      })}
-    >
-      {cloneElement(child, {
-        "data-ui-tooltip-group": tooltipGroup ?? (density === "card" ? "list" : undefined),
-        // Support both pointer-capable browsers and mouse-only synthetic
-        // entries. The coordinator deduplicates the two on the same anchor.
-        onPointerOver: (event) => {
-          if (event.pointerType !== "touch") intent.enter(event);
-          child.props.onPointerOver?.(event);
-        },
-        onMouseOver: (event) => {
-          intent.enter(event);
-          child.props.onMouseOver?.(event);
-        },
-        onPointerLeave: (event) => {
-          if (event.pointerType !== "touch") intent.leave(event);
-          child.props.onPointerLeave?.(event);
-        },
-        onMouseLeave: (event) => {
-          intent.leave(event);
-          child.props.onMouseLeave?.(event);
-        },
-      })}
-    </Tooltip>
+    <>
+      {anchor}
+      {intent.open ? (
+        <LayerTTooltipPopper
+          tooltipId={tooltipId}
+          anchorEl={intent.anchorRef.current}
+          placement={props.placement}
+          density={density}
+          canInteract={canInteract}
+          snackbar={theme.zIndex.snackbar}
+          title={resolveLayerTTitle(title, true)}
+          slotProps={slotProps}
+          componentsProps={componentsProps}
+          onLeave={intent.leave}
+        />
+      ) : null}
+    </>
   );
 }

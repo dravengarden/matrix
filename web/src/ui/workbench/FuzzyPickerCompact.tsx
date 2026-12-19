@@ -252,13 +252,14 @@ export function CompactFuzzyPicker<T extends FuzzyPickerItem>(props: CompactFuzz
   const live = useFocusLayerTop(id);
   const fuzzy = props.state.query.groups.length > 0;
   // ModalLayer already owns exclusive focus, the scrim and placement. The
-  // picker publishes its actual mode, not an extra modal pane/status bar.
+  // picker publishes its actual mode and scope without churning the global
+  // focus-layer store (StatusLine + every Keycap) on each keystroke count.
   useFocusLayer(
     {
       id,
       kind: "modal",
       label: "Search",
-      subLabel: `${scopeLabel} · ${props.entries.length} results`,
+      subLabel: scopeLabel,
       mode: insert ? "INSERT" : "NORMAL",
       hints: [],
     },

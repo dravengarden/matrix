@@ -88,3 +88,23 @@ test("Desktop starts one preference-gated Vim preload per workspace mount", () =
     /useEffect\(\(\) => \{\s*if \(getVimSetting\(\)\) void preloadDesktopVimRuntime\(\)\.catch\([^;]+;\s*\}, \[\]\)/,
   );
 });
+
+test("[ci-count] Command Palette rows keep container grid on list host, skip idle scrollIntoView, and avoid per-keystroke render churn", () => {
+  const rows = source("../ui/workbench/FuzzyPickerCompactRows.tsx");
+  const compact = source("../ui/workbench/FuzzyPickerCompact.tsx");
+  const nav = source("./commands/usePaletteNavigation.ts");
+  const views = source("../ui/workbench/FuzzyPickerViews.tsx");
+  // Container-query grid lives once on the list container, never inside CompactPickerRow.
+  const rowFn = rows.slice(rows.indexOf("function CompactPickerRowInner"), rows.indexOf("const CompactPickerRow"));
+  assert(!rowFn.includes("@container"));
+  assert(!rowFn.includes("ButtonBase"));
+  assert.match(rows, /const CompactPickerRow = memo\(CompactPickerRowInner\)/);
+  assert.match(rows, /if \(activeIndex === 0 && list\.scrollTop === 0\) return;/);
+  // Typing does not publish live result counts into the global focus layer store.
+  assert(!compact.includes("entries.length} results"));
+  // Cursor and progressive row window do not call setState during render on every keystroke.
+  const cursorFn = nav.slice(nav.indexOf("function usePaletteCursor"), nav.indexOf("interface PaletteLabels"));
+  assert(!/if \(cursor\.key !== key[^)]*\)\s*setCursor/.test(cursorFn));
+  const progFn = views.slice(views.indexOf("export function useProgressiveRows"), views.indexOf("export function FuzzyPickerResultsList"));
+  assert(!progFn.includes("window.resetKey !== resetKey || window.limit !== limit"));
+});

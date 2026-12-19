@@ -62,124 +62,285 @@ export interface FuzzySearchOptions<T> {
 type Hit = { score: number; indices: number[]; typo?: boolean };
 type Field = FuzzySearchItem<unknown>["fields"][number];
 
+interface PreparedField {
+  readonly field: Field;
+  readonly lower: string;
+  readonly boundaries: Uint8Array;
+  readonly hasNonAscii: boolean;
+  pinyin?: readonly PreparedPinyin[] | undefined;
+}
+
+interface PreparedPinyin {
+  readonly text: string;
+  readonly lower: string;
+  readonly boundaries: Uint8Array;
+  readonly indices: readonly number[];
+}
+
+interface PreparedItem {
+  readonly fields: readonly PreparedField[];
+  readonly facets: ReadonlyMap<string, readonly PreparedField[]> | null;
+}
+
+function isBoundarySep(code: number): boolean {
+  return (
+    code <= 32 ||
+    code === 45 || // -
+    code === 95 || // _
+    code === 47 || // /
+    code === 46 || // .
+    code === 58 || // :
+    code === 183 || // ·
+    (code > 127 && /\s/.test(String.fromCharCode(code)))
+  );
+}
+
 function boundary(text: string, i: number): number {
   if (!i) return 24;
-  const prev = text[i - 1] ?? "";
-  const curr = text[i] ?? "";
-  return /[\s\-_/.:·]/.test(prev) ||
-    (/[a-z]/.test(prev) && /[A-Z]/.test(curr)) ||
-    /\d/.test(prev) !== /\d/.test(curr)
-    ? 12
-    : 0;
+  const prev = text.charCodeAt(i - 1);
+  if (isBoundarySep(prev)) return 12;
+  const curr = text.charCodeAt(i);
+  if (prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90) return 12;
+  const prevDigit = prev >= 48 && prev <= 57;
+  const currDigit = curr >= 48 && curr <= 57;
+  return prevDigit !== currDigit ? 12 : 0;
+}
+
+function computeBoundaries(text: string): Uint8Array {
+  const n = text.length;
+  const out = new Uint8Array(n);
+  if (!n) return out;
+  out[0] = 24;
+  for (let i = 1; i < n; i++) out[i] = boundary(text, i);
+  return out;
+}
+
+function hasNonAsciiChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 127) return true;
+  }
+  return false;
+}
+
+function prepareField(field: Field): PreparedField {
+  return {
+    field,
+    lower: field.text.toLowerCase(),
+    boundaries: computeBoundaries(field.text),
+    hasNonAscii: hasNonAsciiChars(field.text),
+  };
+}
+
+function preparedPinyin(id: string, field: PreparedField): readonly PreparedPinyin[] {
+  if (!field.hasNonAscii) return EMPTY_PINYIN;
+  if (field.pinyin !== undefined) return field.pinyin;
+  const mapped = pinyinFields(id, field.field.text);
+  const prepared =
+    mapped.length === 0
+      ? EMPTY_PINYIN
+      : mapped.map((entry) => ({
+          text: entry.text,
+          lower: entry.text.toLowerCase(),
+          boundaries: computeBoundaries(entry.text),
+          indices: entry.indices,
+        }));
+  field.pinyin = prepared;
+  return prepared;
+}
+
+const EMPTY_PINYIN: readonly PreparedPinyin[] = [];
+const preparedCache = new WeakMap<FuzzySearchItem<unknown>, PreparedItem>();
+
+function prepareItem<T>(item: FuzzySearchItem<T>): PreparedItem {
+  const cached = preparedCache.get(item as FuzzySearchItem<unknown>);
+  if (cached) return cached;
+  const fields = fieldsFor(item).map(prepareField);
+  let facets: Map<string, readonly PreparedField[]> | null = null;
+  if (item.facets) {
+    facets = new Map();
+    for (const [key, value] of Object.entries(item.facets)) {
+      const values = typeof value === "string" ? [value] : value;
+      facets.set(
+        key,
+        values.map((text) => prepareField({ name: key, label: key, weight: 1, text })),
+      );
+    }
+  }
+  const prepared: PreparedItem = { fields, facets };
+  preparedCache.set(item as FuzzySearchItem<unknown>, prepared);
+  return prepared;
 }
 
 function span(start: number, length: number): number[] {
-  return Array.from({ length }, (_, i) => start + i);
+  const out = new Array<number>(length);
+  for (let i = 0; i < length; i++) out[i] = start + i;
+  return out;
 }
+
+// Reusable scratch buffers for `align`: avoids per-field TypedArray GC churn.
+let alignPaths = new Int32Array(2048);
+let alignPrev = new Float64Array(512);
+let alignCurr = new Float64Array(512);
 
 // Optimal alignment: each cell keeps the best path ending at this character.
 // A running maximum of prior nonadjacent endpoints gives affine gap costs.
-function align(text: string, hay: string, needle: string, original: string): Hit | null {
+function align(
+  text: string,
+  hay: string,
+  boundaries: Uint8Array,
+  needle: string,
+  original: string,
+): Hit | null {
+  const m = needle.length;
   let cursor = 0;
-  for (let i = 0; i < needle.length; i++) {
+  for (let i = 0; i < m; i++) {
     const next = hay.indexOf(needle[i]!, cursor);
     if (next < 0) return null;
     cursor = next + 1;
   }
   const n = hay.length;
-  const paths = new Int32Array(n * needle.length).fill(-1);
-  let prev = new Float64Array(n).fill(-Infinity);
-  for (let q = 0; q < needle.length; q++) {
-    const row = new Float64Array(n).fill(-Infinity);
+  const neededPaths = n * m;
+  if (alignPaths.length < neededPaths) alignPaths = new Int32Array(neededPaths * 2);
+  if (alignPrev.length < n) {
+    const cap = Math.max(n * 2, 512);
+    alignPrev = new Float64Array(cap);
+    alignCurr = new Float64Array(cap);
+  }
+  let prev = alignPrev;
+  let row = alignCurr;
+  for (let i = 0; i < n; i++) prev[i] = -Infinity;
+  for (let q = 0; q < m; q++) {
+    for (let i = 0; i < n; i++) row[i] = -Infinity;
     let gap = -Infinity;
     let gapIndex = -1;
+    const ch = needle.charCodeAt(q);
+    const orig = original.charCodeAt(q);
+    const baseOffset = q * n;
     for (let i = 0; i < n; i++) {
-      if (i >= 2 && prev[i - 2]! + 4 * (i - 2) > gap) {
-        gap = prev[i - 2]! + 4 * (i - 2);
-        gapIndex = i - 2;
+      if (i >= 2) {
+        const candidateGap = prev[i - 2]! + 4 * (i - 2);
+        if (candidateGap > gap) {
+          gap = candidateGap;
+          gapIndex = i - 2;
+        }
       }
-      if (hay[i] !== needle[q]) continue;
-      const reward = 16 + boundary(text, i) + (text[i] === original[q] ? 2 : 0);
+      if (hay.charCodeAt(i) !== ch) continue;
+      const reward = 16 + boundaries[i]! + (text.charCodeAt(i) === orig ? 2 : 0);
       if (!q) row[i] = reward;
       else {
         const adjacent = i ? prev[i - 1]! + 14 : -Infinity;
         const distant = gap - 4 * i - 3;
-        row[i] = reward + Math.max(adjacent, distant);
-        paths[q * n + i] = adjacent >= distant ? i - 1 : gapIndex;
+        if (adjacent >= distant) {
+          row[i] = reward + adjacent;
+          alignPaths[baseOffset + i] = i - 1;
+        } else {
+          row[i] = reward + distant;
+          alignPaths[baseOffset + i] = gapIndex;
+        }
       }
     }
+    const tmp = prev;
     prev = row;
+    row = tmp;
   }
   let end = 0;
   for (let i = 1; i < n; i++) if (prev[i]! > prev[end]!) end = i;
   const score = Math.max(1, prev[end]! + Math.max(0, 12 - n));
-  const indices: number[] = [];
-  for (let q = needle.length - 1; q >= 0; q--) {
-    indices.push(end);
-    end = paths[q * n + end]!;
+  const indices = new Array<number>(m);
+  for (let q = m - 1; q >= 0; q--) {
+    indices[q] = end;
+    end = alignPaths[q * n + end]!;
   }
-  return { score, indices: indices.reverse() };
+  return { score, indices };
+}
+
+function matchesSuffix(hay: string, hayPos: number, needle: string, needlePos: number): boolean {
+  const rem = needle.length - needlePos;
+  if (hayPos + rem > hay.length) return false;
+  for (let k = 0; k < rem; k++) {
+    if (hay.charCodeAt(hayPos + k) !== needle.charCodeAt(needlePos + k)) return false;
+  }
+  return true;
 }
 
 // One edit against a contiguous window; exact/subsequence matches take precedence.
 function typo(hay: string, needle: string): Hit | null {
   const n = needle.length;
-  for (let start = 0; start <= hay.length - n + 1; start++) {
+  const hayLen = hay.length;
+  for (let start = 0; start <= hayLen - n + 1; start++) {
     let i = 0;
-    while (i < n && hay[start + i] === needle[i]) i++;
-    const tail = needle.slice(i + 1);
-    const at = start + i;
+    while (i < n && hay.charCodeAt(start + i) === needle.charCodeAt(i)) i++;
     if (i === n) continue;
+    const at = start + i;
     let length = 0;
-    if (hay.startsWith(tail, at)) length = n - 1;
-    else if (at < hay.length && hay.startsWith(tail, at + 1)) length = n;
-    else if (at < hay.length && hay.startsWith(needle.slice(i), at + 1)) length = n + 1;
+    if (matchesSuffix(hay, at, needle, i + 1)) length = n - 1;
+    else if (at < hayLen && matchesSuffix(hay, at + 1, needle, i + 1)) length = n;
+    else if (at < hayLen && matchesSuffix(hay, at + 1, needle, i)) length = n + 1;
     else if (
       i + 1 < n &&
-      hay[at] === needle[i + 1] &&
-      hay[at + 1] === needle[i] &&
-      hay.startsWith(needle.slice(i + 2), at + 2)
+      hay.charCodeAt(at) === needle.charCodeAt(i + 1) &&
+      hay.charCodeAt(at + 1) === needle.charCodeAt(i) &&
+      matchesSuffix(hay, at + 2, needle, i + 2)
     )
       length = n;
-    if (length && start + length <= hay.length)
+    if (length && start + length <= hayLen)
       return { score: 0.25, indices: span(start, length), typo: true };
   }
   return null;
 }
 
-function matchText(text: string, term: FuzzyTerm): Hit | null {
-  const needle = term.caseSensitive ? term.value : term.value.toLowerCase();
-  const hay = term.caseSensitive ? text : text.toLowerCase();
+function matchPreparedText(
+  text: string,
+  lower: string,
+  boundaries: Uint8Array,
+  term: FuzzyTerm,
+  needle: string,
+): Hit | null {
+  const hay = term.caseSensitive ? text : lower;
   const op = term.operator ?? term.kind;
-  const start =
-    op === "prefix"
-      ? hay.startsWith(needle)
-        ? 0
-        : -1
-      : op === "suffix"
-        ? hay.endsWith(needle)
-          ? hay.length - needle.length
-          : -1
-        : hay.indexOf(needle);
   if (op !== "term" || hay.length > 512) {
+    const start =
+      op === "prefix"
+        ? hay.startsWith(needle)
+          ? 0
+          : -1
+        : op === "suffix"
+          ? hay.endsWith(needle)
+            ? hay.length - needle.length
+            : -1
+          : hay.indexOf(needle);
     return start < 0
       ? null
-      : { score: needle.length * 32 + boundary(text, start), indices: span(start, needle.length) };
+      : { score: needle.length * 32 + boundaries[start]!, indices: span(start, needle.length) };
   }
-  const aligned = align(text, hay, needle, term.value);
+  const aligned = align(text, hay, boundaries, needle, term.value);
   return aligned ?? (needle.length >= 4 ? typo(hay, needle) : null);
 }
 
-function matchField(id: string, field: Field, term: FuzzyTerm): Hit | null {
-  let hit = matchText(field.text, term);
-  for (const mapped of pinyinFields(id, field.text)) {
-    const candidate = matchText(mapped.text, term);
-    if (candidate && (!hit || candidate.score * 0.9 > hit.score)) {
-      hit = {
-        ...candidate,
-        score: candidate.score * 0.9,
-        indices: [...new Set(candidate.indices.map((i) => mapped.indices[i]!))],
-      };
+function matchPreparedField(id: string, prepared: PreparedField, term: FuzzyTerm, needle: string): Hit | null {
+  let hit = matchPreparedText(
+    prepared.field.text,
+    prepared.lower,
+    prepared.boundaries,
+    term,
+    needle,
+  );
+  if (prepared.hasNonAscii) {
+    for (const mapped of preparedPinyin(id, prepared)) {
+      const candidate = matchPreparedText(
+        mapped.text,
+        mapped.lower,
+        mapped.boundaries,
+        term,
+        needle,
+      );
+      if (candidate && (!hit || candidate.score * 0.9 > hit.score)) {
+        hit = {
+          ...candidate,
+          score: candidate.score * 0.9,
+          indices: [...new Set(candidate.indices.map((i) => mapped.indices[i]!))],
+        };
+      }
     }
   }
   return hit;
@@ -200,59 +361,74 @@ function fieldsFor<T>(item: FuzzySearchItem<T>): Field[] {
   ];
 }
 
-function bestTerm<T>(item: FuzzySearchItem<T>, fields: Field[], term: FuzzyTerm) {
-  const facet = term.key ? item.facets?.[term.key] : undefined;
-  const candidates = term.key
-    ? (typeof facet === "string" ? [facet] : (facet ?? [])).map((text) => ({
-        name: term.key!,
-        label: term.key!,
-        weight: 1,
-        text,
-      }))
-    : fields;
+function bestTerm<T>(
+  item: FuzzySearchItem<T>,
+  prepared: PreparedItem,
+  term: FuzzyTerm,
+  needle: string,
+) {
+  const candidates = term.key ? (prepared.facets?.get(term.key) ?? EMPTY_FIELDS) : prepared.fields;
   let best: { field: Field; hit: Hit; score: number } | undefined;
-  for (const field of candidates) {
-    const hit = matchField(item.id, field, term);
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!;
+    const hit = matchPreparedField(item.id, candidate, term, needle);
     if (!hit) continue;
-    const score = hit.typo ? hit.score : hit.score * field.weight;
-    if (!best || score > best.score) best = { field, hit, score };
+    const score = hit.typo ? hit.score : hit.score * candidate.field.weight;
+    if (!best || score > best.score) best = { field: candidate.field, hit, score };
   }
   if (term.kind === "negate")
-    return best ? undefined : { field: fields[0]!, hit: { score: 0, indices: [] }, score: 0 };
+    return best
+      ? undefined
+      : { field: prepared.fields[0]!.field, hit: { score: 0, indices: [] }, score: 0 };
   return best;
 }
+
+const EMPTY_FIELDS: readonly PreparedField[] = [];
 
 function scopeMatches(scope: string | undefined, actual: string): boolean {
   return !scope || scope === actual || (scope === "doc" && actual === "draft");
 }
 
-function evaluate<T>(item: FuzzySearchItem<T>, query: FuzzyQuery, options: FuzzySearchOptions<T>) {
+function evaluate<T>(
+  item: FuzzySearchItem<T>,
+  query: FuzzyQuery,
+  needles: readonly (readonly string[])[],
+  options: FuzzySearchOptions<T>,
+) {
   if (!scopeMatches(query.scope, item.scope) || !scopeMatches(options.scope, item.scope))
     return null;
-  const fields = fieldsFor(item);
   let score = 0;
   let reason = { field: "title", label: "Title" };
   let reasonScore = 0;
   let typos = 0;
-  const matches = new Map<string, number[]>();
-  for (const group of query.groups) {
-    let winner: ReturnType<typeof bestTerm<T>>;
-    for (const term of group) {
-      const hit = bestTerm(item, fields, term);
-      if (hit && (!winner || hit.score > winner.score)) winner = hit;
-    }
-    if (!winner) return null;
-    score += winner.score;
-    if (winner.hit.typo) typos++;
-    const { name, label } = winner.field;
-    if (winner.hit.indices.length) {
-      matches.set(
-        name,
-        [...new Set([...(matches.get(name) ?? []), ...winner.hit.indices])].sort((a, b) => a - b),
-      );
-      if (name !== "title" && winner.score > reasonScore) {
-        reason = { field: name, label };
-        reasonScore = winner.score;
+  let matches: Map<string, number[]> | undefined;
+  if (query.groups.length > 0) {
+    const prepared = prepareItem(item);
+    for (let g = 0; g < query.groups.length; g++) {
+      const group = query.groups[g]!;
+      const groupNeedles = needles[g]!;
+      let winner: ReturnType<typeof bestTerm<T>>;
+      for (let t = 0; t < group.length; t++) {
+        const hit = bestTerm(item, prepared, group[t]!, groupNeedles[t]!);
+        if (hit && (!winner || hit.score > winner.score)) winner = hit;
+      }
+      if (!winner) return null;
+      score += winner.score;
+      if (winner.hit.typo) typos++;
+      const { name, label } = winner.field;
+      if (winner.hit.indices.length) {
+        matches ??= new Map();
+        const prior = matches.get(name);
+        matches.set(
+          name,
+          prior
+            ? [...new Set([...prior, ...winner.hit.indices])].sort((a, b) => a - b)
+            : winner.hit.indices,
+        );
+        if (name !== "title" && winner.score > reasonScore) {
+          reason = { field: name, label };
+          reasonScore = winner.score;
+        }
       }
     }
   }
@@ -264,11 +440,13 @@ function evaluate<T>(item: FuzzySearchItem<T>, query: FuzzyQuery, options: Fuzzy
     item,
     score,
     reason,
-    matches: [...matches].map(([field, indices]) => ({ field, indices })),
+    matches: matches ? [...matches].map(([field, indices]) => ({ field, indices })) : EMPTY_MATCHES,
     frequency,
     typos,
   };
 }
+
+const EMPTY_MATCHES: { field: string; indices: number[] }[] = [];
 
 export function searchFuzzy<T>(
   items: readonly FuzzySearchItem<T>[],
@@ -276,8 +454,11 @@ export function searchFuzzy<T>(
   options: FuzzySearchOptions<T> = { now: Date.now() },
 ): FuzzySearchResult<T>[] {
   const parsed = typeof query === "string" ? parseFuzzyQuery(query) : query;
+  const needles = parsed.groups.map((group) =>
+    group.map((term) => (term.caseSensitive ? term.value : term.value.toLowerCase())),
+  );
   const results = items
-    .map((item) => evaluate(item, parsed, options))
+    .map((item) => evaluate(item, parsed, needles, options))
     .filter((result) => result !== null);
   results.sort(
     (a, b) =>

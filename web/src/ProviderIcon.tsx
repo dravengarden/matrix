@@ -1,13 +1,15 @@
 import { SvgIcon, type SvgIconProps } from "@mui/material";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
-import { useId } from "react";
+import { memo, useId } from "react";
 import {
-  providerPresentationEntry,
-  useProviderCatalog,
+  cachedProviderPresentationEntry,
+  useProviderCatalogSnapshot,
 } from "./providerCatalog";
 
+const EMPTY_PROVIDERS: readonly ProviderCatalogEntry[] = [];
+
 /** Render only the asset supplied by the installed Provider contract. */
-export function ProviderIcon({
+export const ProviderIcon = memo(function ProviderIcon({
   provider,
   providerVersion,
   providerDigest,
@@ -19,9 +21,9 @@ export function ProviderIcon({
   providerDigest?: string | undefined;
   installedEntry?: ProviderCatalogEntry | undefined;
 }): React.JSX.Element | null {
-  const { catalog } = useProviderCatalog();
-  const entries = catalog?.providers ?? (installedEntry ? [installedEntry] : []);
-  const presentationEntry = providerPresentationEntry(
+  const catalog = useProviderCatalogSnapshot();
+  const entries = catalog?.providers ?? (installedEntry ? [installedEntry] : EMPTY_PROVIDERS);
+  const presentationEntry = cachedProviderPresentationEntry(
     entries,
     provider,
     providerVersion,
@@ -86,4 +88,4 @@ export function ProviderIcon({
       />
     </SvgIcon>
   );
-}
+});

@@ -48,11 +48,9 @@ export function HintTooltip({
       tooltipGroup={tooltipGroup}
       title={
         content ??
-        (title === "" || title == null || title === false ? (
-          ""
-        ) : (
-          <HintContent title={title} shortcut={shortcut} detail={detail} />
-        ))
+        (title === "" || title == null || title === false
+          ? ""
+          : () => <HintContent title={title} shortcut={shortcut} detail={detail} />)
       }
     />
   );

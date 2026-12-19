@@ -8,6 +8,7 @@ import {
   TerminalOutlined,
 } from "@mui/icons-material";
 import { Box } from "@mui/material";
+import { memo } from "react";
 import type { SessionMeta } from "../../protocol";
 import { ProviderIcon } from "../../ProviderIcon";
 import { LoadingMark, StatusDot } from "../../ui/primitives/StatusBadge";
@@ -31,29 +32,29 @@ export function PaletteHint({ group, ...props }: CompactPickerHintProps) {
   return <LayerTTooltip tooltipGroup={group} {...props} />;
 }
 
-function PaletteIcon({ item }: { item: DesktopPaletteItem }) {
+const ICON_MD_SX = { fontSize: UI_ICON.md } as const;
+const PROVIDER_ICON_WRAP_SX = {
+  display: "inline-grid",
+  placeItems: "center",
+  width: UI_ICON.md,
+  height: UI_ICON.md,
+  "& > *": { gridArea: "1 / 1" },
+  "&:has(> svg + svg) > svg:first-of-type": { visibility: "hidden" },
+} as const;
+
+const PaletteIcon = memo(function PaletteIcon({ item }: { item: DesktopPaletteItem }) {
   if (item.session) {
     const session = item.session;
     // Preserve the provider's signed logo; the neutral conversation glyph
     // underneath it is only a fallback for uncatalogued legacy Providers.
     return (
-      <Box
-        data-palette-provider={session.provider}
-        sx={{
-          display: "inline-grid",
-          placeItems: "center",
-          width: UI_ICON.md,
-          height: UI_ICON.md,
-          "& > *": { gridArea: "1 / 1" },
-          "&:has(> svg + svg) > svg:first-of-type": { visibility: "hidden" },
-        }}
-      >
-        <ChatBubbleOutline sx={{ fontSize: UI_ICON.md }} />
+      <Box data-palette-provider={session.provider} sx={PROVIDER_ICON_WRAP_SX}>
+        <ChatBubbleOutline sx={ICON_MD_SX} />
         <ProviderIcon
           provider={session.provider}
           providerVersion={session.provider_version}
           providerDigest={session.provider_generation_digest}
-          sx={{ fontSize: UI_ICON.md }}
+          sx={ICON_MD_SX}
         />
       </Box>
     );
@@ -64,12 +65,12 @@ function PaletteIcon({ item }: { item: DesktopPaletteItem }) {
       : item.scope === "settings"
         ? SettingsOutlined
         : TerminalOutlined;
-  return <Icon sx={{ fontSize: UI_ICON.md }} />;
-}
+  return <Icon sx={ICON_MD_SX} />;
+});
 
 /** Same lifecycle tones as the sidebar, with one aggregate row tooltip
  * instead of a second nested tooltip just for the status. */
-function PaletteStatus({ session }: { session: SessionMeta }) {
+const PaletteStatus = memo(function PaletteStatus({ session }: { session: SessionMeta }) {
   const tokens = useUiTokens();
   const state = paletteSessionState(session);
   return (
@@ -110,19 +111,18 @@ function PaletteStatus({ session }: { session: SessionMeta }) {
       )}
     </Box>
   );
-}
+});
 
-function CommandSlot({ item }: { item: DesktopPaletteItem }) {
+const CommandSlot = memo(function CommandSlot({ item }: { item: DesktopPaletteItem }) {
   if (!item.shortcut) return null;
   const caps = item.shortcut.startsWith("␣") ? [item.shortcut] : desktopShortcutCaps(item.shortcut);
   // The palette executes a row, not the underlying workspace chord.
   // The slot is reference material; unavailable commands still dim.
   return (
-    <Box
-      component="span"
+    <span
       data-picker-column="shortcut"
       data-shortcut-reference=""
-      sx={{ display: "inline-flex", gap: uiSize(2), flexShrink: 0 }}
+      style={{ display: "inline-flex", gap: uiSize(2), flexShrink: 0 }}
     >
       {caps.map((cap, index) => (
         <Keycap
@@ -132,9 +132,9 @@ function CommandSlot({ item }: { item: DesktopPaletteItem }) {
           state={item.available ? "available" : "inactive"}
         />
       ))}
-    </Box>
+    </span>
   );
-}
+});
 
 function rowTooltip(item: DesktopPaletteItem, branch?: string | null): readonly string[] {
   if (item.session) {
@@ -156,11 +156,18 @@ function rowTooltip(item: DesktopPaletteItem, branch?: string | null): readonly 
   return (item.previewMeta ?? []).map((meta) => `${meta.label}: ${meta.value}`);
 }
 
+const rowColumnsCache = new WeakMap<
+  DesktopPaletteItem,
+  { now: number; branch: string | null | undefined; columns: CompactPickerColumns }
+>();
+
 export function paletteRowColumns(
   item: DesktopPaletteItem,
   now: number,
   branch?: string | null,
 ): CompactPickerColumns {
+  const cached = rowColumnsCache.get(item);
+  if (cached && cached.now === now && cached.branch === branch) return cached.columns;
   const secondary =
     item.kind === "command" ? (item.unavailableReason ?? item.category) : item.subtitle;
   const age =
@@ -169,7 +176,7 @@ export function paletteRowColumns(
       : item.kind === "command"
         ? undefined
         : "—";
-  return {
+  const columns: CompactPickerColumns = {
     icon: <PaletteIcon item={item} />,
     subtitle: secondary,
     branch: branch ?? undefined,
@@ -180,6 +187,8 @@ export function paletteRowColumns(
     shortcut: item.shortcut ? <CommandSlot item={item} /> : undefined,
     tooltip: rowTooltip(item, branch),
   };
+  rowColumnsCache.set(item, { now, branch, columns });
+  return columns;
 }
 
 function withPreviewItem(result: PaletteResult, item: DesktopPaletteItem): PaletteResult {

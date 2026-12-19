@@ -85,3 +85,11 @@ test("desktop history layout repin respects the native scroll owner and marks se
   const text = source("./transcript/useTranscriptAnchorEffects.ts");
   assert.match(text, /const sRaf = requestAnimationFrame[\s\S]*?stick\.current &&\s*!viewportRestoreActiveRef\.current &&\s*!nativeScrollActiveRef\.current\s*\) \{\s*pinTranscriptToLatest\(el, freezeRef\.current\)/);
 });
+
+test("[ci-count] FollowBar memoizes dock controls against streaming messages array churn", () => {
+  const text = source("./desktop/reader/DesktopConversationReader.tsx");
+  const followBar = text.slice(text.indexOf("export function FollowBar("));
+  assert.match(followBar, /const totalMessages = messages\.length;/);
+  assert.match(followBar, /const dockChildren = useMemo\(/);
+  assert.match(followBar, /\{dockChildren\}/);
+});
