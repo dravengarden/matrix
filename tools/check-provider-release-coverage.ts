@@ -1,5 +1,6 @@
 import { Command } from "./lib/command.ts";
 import { lstat, readdir, readFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
 interface PluginManifest {
   id: string;
@@ -60,6 +61,15 @@ export async function checkProviderReleaseCoverage(
 ): Promise<ProviderReleaseCoverage[]> {
   const requirements = await providerRequirements(pluginRoot);
   const releases = await catalogReleases(catalogRoot);
+  const resolvedCatalogRoot = resolve(catalogRoot);
+  const siblingLegacyRoot =
+    basename(resolvedCatalogRoot) === "catalog" &&
+      basename(dirname(resolvedCatalogRoot)) === "plugins"
+      ? join(dirname(dirname(resolvedCatalogRoot)), "plugin-catalog")
+      : undefined;
+  const legacyReleases = siblingLegacyRoot && await exists(siblingLegacyRoot)
+    ? await catalogReleases(siblingLegacyRoot)
+    : [];
   const coverage: ProviderReleaseCoverage[] = [];
   for (const requirement of requirements) {
     const candidates = releases.filter(({ release }) =>
@@ -67,6 +77,26 @@ export async function checkProviderReleaseCoverage(
       release.plugin_version === requirement.version &&
       release.publisher === requirement.publisher
     );
+    const allDigests = new Set(
+      [...releases, ...legacyReleases]
+        .filter(({ release }) =>
+          release.plugin_id === requirement.id &&
+          release.plugin_version === requirement.version
+        )
+        .map(({ release }) => release.artifact_digest),
+    );
+    if (allDigests.size > 1) {
+      coverage.push({
+        plugin_id: requirement.id,
+        plugin_version: requirement.version,
+        covered: false,
+        detail:
+          `ambiguous releases for ${requirement.id}@${requirement.version}: multiple digests published (${
+            [...allDigests].sort().join(", ")
+          })`,
+      });
+      continue;
+    }
     let failure = "no exact signed release is published";
     let covered = false;
     for (const candidate of candidates) {

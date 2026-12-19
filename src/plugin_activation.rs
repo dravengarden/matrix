@@ -257,6 +257,10 @@ impl HostActivationPolicy {
         self.pins.contains_key(id) && self.required_bundles.contains(id)
     }
 
+    pub fn has_pin(&self, id: &str) -> bool {
+        self.pins.contains_key(id)
+    }
+
     pub fn strict_activation(&self) -> bool {
         self.source == HostSourcePolicy::CatalogOnly || !self.pins.is_empty()
     }

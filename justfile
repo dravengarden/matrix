@@ -477,7 +477,7 @@ plugin-isolation-check PLUGIN="codex":
 agent-plugin-runtime-build PLUGIN BASE_URL:
     case "{{PLUGIN}}" in (*[!a-z0-9-]*|"") echo "invalid plugin id" >&2; exit 2;; esac
     test "$(jq -r .kind "plugins/{{PLUGIN}}/plugin.json")" = agent_provider
-    if test -f "plugins/{{PLUGIN}}/runtime/build.ts"; then bun "plugins/{{PLUGIN}}/runtime/build.ts" "{{BASE_URL}}"; else bun components/provider-runtime/build.ts "plugins/{{PLUGIN}}" "{{BASE_URL}}"; fi
+    umask 0022 && if test -f "plugins/{{PLUGIN}}/runtime/build.ts"; then bun "plugins/{{PLUGIN}}/runtime/build.ts" "{{BASE_URL}}"; else bun components/provider-runtime/build.ts "plugins/{{PLUGIN}}" "{{BASE_URL}}"; fi
 
 # No Service credentials or inference: copy an existing rollout into a private
 # home and exercise the real packaged ACP launch in a network namespace.

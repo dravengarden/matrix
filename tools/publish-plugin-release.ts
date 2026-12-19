@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
 import {
   evalMetricPackBinding,
@@ -8,6 +9,8 @@ import { compareVersion } from "./plugin-component-closure.ts";
 import { rejectRetiredArtifactOrigin, resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
 import { copyImmutable, copyImmutableText, exists, sha256 } from "./immutable-publication.ts";
+
+export const PLUGIN_PACKAGE_EXTENSION = ".cowboy-plugin";
 
 interface PluginRelease {
   release_schema: number;
@@ -35,144 +38,178 @@ interface PluginRelease {
   }>;
 }
 
-const pluginId = process.argv.slice(2)[0] ?? "";
-const catalogRoot = process.argv.slice(2)[1] ?? "";
-const publicKeyPath = process.argv.slice(2)[2] ?? "";
-// Third-party publishers build outside this repository and pass their output.
-const outputRoot = process.argv.slice(2)[3];
-if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pluginId)) {
-  throw new Error("Plugin id must use lowercase kebab-case");
-}
-if (!catalogRoot.startsWith("/")) {
-  throw new Error("Catalog root must be absolute");
-}
-if (outputRoot !== undefined && !outputRoot.startsWith("/")) {
-  throw new Error("Plugin output directory must be absolute");
+if (import.meta.main) {
+  await publishFromCli();
 }
 
-const sourceRoot = outputRoot ?? `dist/plugins/${pluginId}`;
-const packagePath = `${sourceRoot}/${pluginId}.cowboy-plugin`;
-const releasePath = `${sourceRoot}/${pluginId}.release.json`;
-const release = JSON.parse(await readFile(releasePath, "utf8")) as PluginRelease;
-if (
-  release.plugin_id !== pluginId ||
-  ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(release.release_schema) ||
-  (release.release_schema === 9) !== (release.plugin_kind === "eval_metric_pack") ||
-  (release.release_schema === 3 && release.plugin_kind !== "workspace_extension") ||
-  (release.release_schema === 4 && release.plugin_kind !== "agent_provider") ||
-  (release.release_schema === 5 &&
-    !["memory_backend", "call_profile"].includes(release.plugin_kind)) ||
-  (release.release_schema === 6 && release.plugin_kind !== "mcp_server") ||
-  (release.release_schema === 7 && release.plugin_kind !== "machine_browser") ||
-  (release.release_schema === 8 &&
-    !["workspace_extension", "review_extension"].includes(release.plugin_kind))
-) {
-  throw new Error("release identity or schema mismatch");
-}
-if (!release.signature.trim()) throw new Error("Plugin release is unsigned");
-rejectRetiredArtifactOrigin(release);
-const packageDigest = await sha256(packagePath);
-if (release.package_digest !== `sha256:${packageDigest}`) {
-  throw new Error("Plugin package digest mismatch");
-}
-// Schema 8 is an exact rollback boundary, not an optional newer spelling
-// for old workspace contracts. Check the package binding before copying any
-// artifact or publishing its release marker.
-if (release.plugin_kind === "workspace_extension" || release.plugin_kind === "review_extension") {
-  const binding = reviewPackageBinding(
-    JSON.parse(await readFile(packagePath, "utf8")),
-    compareVersion,
-  );
+async function validateReleasePayload(
+  pluginId: string,
+  sourceRoot: string,
+  packagePath: string,
+  release: PluginRelease,
+): Promise<string> {
   if (
-    binding.plugin_id !== release.plugin_id ||
-    binding.plugin_version !== release.plugin_version ||
-    binding.plugin_kind !== release.plugin_kind ||
-    binding.release_schema !== release.release_schema ||
-    release.host_bundle_digest !== undefined ||
-    !Array.isArray(release.runtime_artifacts) ||
-    release.runtime_artifacts.some(
-      (target) => !Array.isArray(target.components) || target.components.length !== 0,
-    )
+    release.plugin_id !== pluginId ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(release.release_schema) ||
+    (release.release_schema === 9) !== (release.plugin_kind === "eval_metric_pack") ||
+    (release.release_schema === 3 && release.plugin_kind !== "workspace_extension") ||
+    (release.release_schema === 4 && release.plugin_kind !== "agent_provider") ||
+    (release.release_schema === 5 &&
+      !["memory_backend", "call_profile"].includes(release.plugin_kind)) ||
+    (release.release_schema === 6 && release.plugin_kind !== "mcp_server") ||
+    (release.release_schema === 7 && release.plugin_kind !== "machine_browser") ||
+    (release.release_schema === 8 &&
+      !["workspace_extension", "review_extension"].includes(release.plugin_kind))
   ) {
-    throw new Error("Invalid data-only review Plugin release binding");
+    throw new Error("release identity or schema mismatch");
   }
-}
-if (release.plugin_kind === "eval_metric_pack") {
-  const binding = evalMetricPackBinding(JSON.parse(await readFile(packagePath, "utf8")));
+  if (!release.signature.trim()) throw new Error("Plugin release is unsigned");
+  rejectRetiredArtifactOrigin(release);
+  const packageDigest = await sha256(packagePath);
+  if (release.package_digest !== `sha256:${packageDigest}`) {
+    throw new Error("Plugin package digest mismatch");
+  }
+  // Schema 8 is an exact rollback boundary, not an optional newer spelling
+  // for old workspace contracts. Check the package binding before copying any
+  // artifact or publishing its release marker.
+  if (release.plugin_kind === "workspace_extension" || release.plugin_kind === "review_extension") {
+    const binding = reviewPackageBinding(
+      JSON.parse(await readFile(packagePath, "utf8")),
+      compareVersion,
+    );
+    if (
+      binding.plugin_id !== release.plugin_id ||
+      binding.plugin_version !== release.plugin_version ||
+      binding.plugin_kind !== release.plugin_kind ||
+      binding.release_schema !== release.release_schema ||
+      release.host_bundle_digest !== undefined ||
+      !Array.isArray(release.runtime_artifacts) ||
+      release.runtime_artifacts.some(
+        (target) => !Array.isArray(target.components) || target.components.length !== 0,
+      )
+    ) {
+      throw new Error("Invalid data-only review Plugin release binding");
+    }
+  }
+  if (release.plugin_kind === "eval_metric_pack") {
+    const binding = evalMetricPackBinding(JSON.parse(await readFile(packagePath, "utf8")));
+    if (
+      binding.plugin_id !== release.plugin_id ||
+      binding.plugin_version !== release.plugin_version ||
+      release.host_bundle_digest !== undefined ||
+      !Array.isArray(release.supported_platforms) ||
+      release.supported_platforms.length !== 0 ||
+      !Array.isArray(release.runtime_artifacts) ||
+      release.runtime_artifacts.length !== 0
+    ) {
+      throw new Error("Invalid declarative eval metric pack release binding");
+    }
+  }
+  // Verification deliberately accepts previously signed packages. Publication
+  // must not reintroduce a retired backend, even with a pre-existing signature.
+  if (release.plugin_kind === "memory_backend") {
+    const { payload } = JSON.parse(await readFile(packagePath, "utf8"));
+    if (
+      pluginId !== "zion" ||
+      payload?.kind !== "memory_backend" ||
+      payload.contract?.id !== "zion" ||
+      payload.contract?.protocol !== "zion_http_v1"
+    ) {
+      throw new Error("Memory backend is retired or unsupported; use Zion instead");
+    }
+    // Match MemoryBackendContract.validate_for_use: historical verification
+    // accepts old tool names, but new publication admits only Zion's catalog.
+    const tools: unknown = payload.contract.tools;
+    const allowed = memoryBackendSchema.properties.tools.items.enum;
+    if (
+      !Array.isArray(tools) ||
+      tools.some((tool) => typeof tool !== "string" || !allowed.includes(tool)) ||
+      new Set(tools).size !== tools.length
+    ) {
+      throw new Error("Unsupported memory backend tools; install the current Zion Plugin");
+    }
+  }
   if (
-    binding.plugin_id !== release.plugin_id ||
-    binding.plugin_version !== release.plugin_version ||
-    release.host_bundle_digest !== undefined ||
-    !Array.isArray(release.supported_platforms) ||
-    release.supported_platforms.length !== 0 ||
-    !Array.isArray(release.runtime_artifacts) ||
-    release.runtime_artifacts.length !== 0
+    release.release_schema !== 4 &&
+    (release.release_schema === 2) !== (release.host_bundle_digest !== undefined)
   ) {
-    throw new Error("Invalid declarative eval metric pack release binding");
+    throw new Error("Plugin release/host bundle schema mismatch");
   }
+  const hostBundleSource = `${sourceRoot}/${pluginId}.hostbundle.json`;
+  if (release.host_bundle_digest !== undefined) {
+    digestValue(release.host_bundle_digest);
+    if (!(await exists(hostBundleSource))) {
+      throw new Error("bound Plugin host bundle is missing");
+    }
+    if (release.host_bundle_digest !== `sha256:${await sha256(hostBundleSource)}`) {
+      throw new Error("Plugin host bundle digest mismatch");
+    }
+  } else if (await exists(hostBundleSource)) {
+    throw new Error("Plugin host bundle is not bound by the signed release");
+  }
+  return hostBundleSource;
 }
-// Verification deliberately accepts previously signed packages. Publication
-// must not reintroduce a retired backend, even with a pre-existing signature.
-if (release.plugin_kind === "memory_backend") {
-  const { payload } = JSON.parse(await readFile(packagePath, "utf8"));
-  if (
-    pluginId !== "zion" ||
-    payload?.kind !== "memory_backend" ||
-    payload.contract?.id !== "zion" ||
-    payload.contract?.protocol !== "zion_http_v1"
-  ) {
-    throw new Error("Memory backend is retired or unsupported; use Zion instead");
+
+async function publishFromCli() {
+  const pluginId = process.argv.slice(2)[0] ?? "";
+  const rawCatalogRoot = process.argv.slice(2)[1] ?? "";
+  const publicKeyPath = process.argv.slice(2)[2] ?? "";
+  // Third-party publishers build outside this repository and pass their output.
+  const outputRoot = process.argv.slice(2)[3];
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pluginId)) {
+    throw new Error("Plugin id must use lowercase kebab-case");
   }
-  // Match MemoryBackendContract.validate_for_use: historical verification
-  // accepts old tool names, but new publication admits only Zion's catalog.
-  const tools: unknown = payload.contract.tools;
-  const allowed = memoryBackendSchema.properties.tools.items.enum;
-  if (
-    !Array.isArray(tools) ||
-    tools.some((tool) => typeof tool !== "string" || !allowed.includes(tool)) ||
-    new Set(tools).size !== tools.length
-  ) {
-    throw new Error("Unsupported memory backend tools; install the current Zion Plugin");
+  if (!rawCatalogRoot.startsWith("/")) {
+    throw new Error("Catalog root must be absolute");
   }
-}
-if (
-  release.release_schema !== 4 &&
-  (release.release_schema === 2) !== (release.host_bundle_digest !== undefined)
-) {
-  throw new Error("Plugin release/host bundle schema mismatch");
-}
-const hostBundleSource = `${sourceRoot}/${pluginId}.hostbundle.json`;
-if (release.host_bundle_digest !== undefined) {
-  digestValue(release.host_bundle_digest);
-  if (!(await exists(hostBundleSource))) {
-    throw new Error("bound Plugin host bundle is missing");
+  const catalogRoot = resolve(rawCatalogRoot);
+  if (basename(catalogRoot) === "plugin-catalog") {
+    const canonical = join(dirname(catalogRoot), "plugins", "catalog");
+    throw new Error(
+      `Refusing to publish into legacy read-only Catalog root ${catalogRoot}; publish into ${canonical} instead`,
+    );
   }
-  if (release.host_bundle_digest !== `sha256:${await sha256(hostBundleSource)}`) {
-    throw new Error("Plugin host bundle digest mismatch");
+  if (outputRoot !== undefined && !outputRoot.startsWith("/")) {
+    throw new Error("Plugin output directory must be absolute");
   }
-} else if (await exists(hostBundleSource)) {
-  throw new Error("Plugin host bundle is not bound by the signed release");
-}
+
+  const sourceRoot = outputRoot ?? `dist/plugins/${pluginId}`;
+  const packagePath = `${sourceRoot}/${pluginId}${PLUGIN_PACKAGE_EXTENSION}`;
+  const releasePath = `${sourceRoot}/${pluginId}.release.json`;
+  const release = JSON.parse(await readFile(releasePath, "utf8")) as PluginRelease;
+  const hostBundleSource = await validateReleasePayload(pluginId, sourceRoot, packagePath, release);
 
 const publicKey = (await readFile(publicKeyPath, "utf8")).trim();
 if (!publicKey.startsWith("ssh-ed25519 ") || publicKey.includes("PRIVATE KEY")) {
   throw new Error("Plugin publisher public key is not Ed25519");
 }
-// A version names one release forever. Two releases of one Plugin version,
-// built from different sources (concurrent tasks bumping to the same number),
-// would otherwise sit side by side and a reader could install either.
+// A version names one release forever across every Catalog root the Controller
+// reads. Two releases of one Plugin version (whether from concurrent tasks or
+// across the canonical `plugins/catalog` and legacy `plugin-catalog` roots)
+// would make the latest version ambiguous and fail closed all default hosts.
 const otherRelease = new RegExp(
   `^${escapeRegExp(pluginId)}-${escapeRegExp(
     release.plugin_version,
   )}-([0-9a-f]{64})\\.release\\.json$`,
 );
-const sameVersion = (await readdir(catalogRoot).catch(() => []))
-  .map((name) => otherRelease.exec(name)?.[1])
-  .filter((digest) => digest !== undefined && digest !== digestValue(release.artifact_digest));
+const siblingLegacyRoot =
+  basename(catalogRoot) === "catalog" && basename(dirname(catalogRoot)) === "plugins"
+    ? join(dirname(dirname(catalogRoot)), "plugin-catalog")
+    : undefined;
+const conflictRoots = siblingLegacyRoot ? [catalogRoot, siblingLegacyRoot] : [catalogRoot];
+const sameVersion: string[] = [];
+for (const root of conflictRoots) {
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const digest = otherRelease.exec(name)?.[1];
+    if (digest !== undefined && digest !== digestValue(release.artifact_digest)) {
+      sameVersion.push(root === catalogRoot ? `sha256:${digest}` : `sha256:${digest} in ${root}`);
+    }
+  }
+}
 if (sameVersion.length > 0) {
   throw new Error(
-    `${pluginId} ${release.plugin_version} is already published as a different release (sha256:${sameVersion.join(
-      ", sha256:",
+    `${pluginId} ${release.plugin_version} is already published as a different release (${sameVersion.join(
+      ", ",
     )}); bump the version instead of publishing beside it`,
   );
 }
@@ -212,7 +249,7 @@ for (const target of release.runtime_artifacts) {
 
 const releaseDigest = digestValue(release.artifact_digest);
 const catalogStem = `${pluginId}-${release.plugin_version}-${releaseDigest}`;
-const catalogPackage = `${catalogRoot}/${catalogStem}.cowboy-plugin`;
+const catalogPackage = `${catalogRoot}/${catalogStem}${PLUGIN_PACKAGE_EXTENSION}`;
 const catalogRelease = `${catalogRoot}/${catalogStem}.release.json`;
 const catalogHostBundle = `${catalogRoot}/${catalogStem}.hostbundle.json`;
 await copyImmutable(packagePath, catalogPackage, 0o644);
@@ -242,6 +279,7 @@ const existingReceipt = (await exists(receiptPath))
 const { receipt, text: receiptText } = resolveImmutableReceipt(receiptIdentity, existingReceipt);
 await copyImmutableText(receiptText, receiptPath, 0o644);
 console.log(JSON.stringify({ ...receipt, receipt: receiptPath }));
+}
 
 function publicationTarget(
   artifactUrl: string,

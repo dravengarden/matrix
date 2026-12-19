@@ -639,6 +639,12 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
    nix develop -c just plugin-publish <plugin-id> <catalog-directory> <publisher-public-key>
    ```
 
+   Always publish into the canonical `<controller-data-dir>/plugins/catalog`
+   directory (on Hawk: `/var/lib/matrix/plugins/catalog`). `plugin-publish`
+   rejects the legacy read-only `plugin-catalog` compatibility directory and
+   refuses same-version releases whose `artifact_digest` conflicts with an
+   existing release in either catalog root.
+
    Publish repository-owned SBOM/provenance alongside them when available, but
    do not put them in the signed Plugin trust claim.
 5. Resolve every published package and runtime URL back to immutable bytes and

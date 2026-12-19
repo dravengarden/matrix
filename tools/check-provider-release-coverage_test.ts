@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "./test-assert.ts";
 import { checkProviderReleaseCoverage } from "./check-provider-release-coverage.ts";
+import { PLUGIN_PACKAGE_EXTENSION } from "./publish-plugin-release.ts";
 
 test("Provider release coverage requires the exact signed published version", async () => {
   const root = await mkdtemp(join(tmpdir(), "cowboy-provider-coverage-"));
@@ -160,6 +161,97 @@ test("Provider release coverage requires the exact signed published version", as
       covered: false,
       detail: "no exact signed release is published",
     }]);
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test("Provider release coverage fails closed on ambiguous digests within or across catalog roots", async () => {
+  const root = await mkdtemp(join(tmpdir(), "matrix-provider-coverage-ambig-"));
+  try {
+    const plugins = `${root}/src-plugins`;
+    const canonical = `${root}/plugins/catalog`;
+    const legacy = `${root}/plugin-catalog`;
+    await mkdir(`${plugins}/example`, { recursive: true });
+    await mkdir(`${canonical}/trusted-publishers`, { recursive: true });
+    await mkdir(`${canonical}/receipts`, { recursive: true });
+    await mkdir(legacy, { recursive: true });
+    const packageDigest = `sha256:${await sha256("package")}`;
+    const packageValue = packageDigest.slice("sha256:".length);
+    const digestA = `sha256:${"a".repeat(64)}`;
+    const digestB = `sha256:${"b".repeat(64)}`;
+    const valueA = "a".repeat(64);
+    const valueB = "b".repeat(64);
+    const pkgFile = `example${PLUGIN_PACKAGE_EXTENSION}`;
+    await writeFile(
+      `${plugins}/example/plugin.json`,
+      JSON.stringify({
+        id: "example",
+        version: "1.2.3",
+        publisher: "matrix-first-party",
+        kind: "agent_provider",
+      }),
+    );
+    await writeFile(
+      `${canonical}/trusted-publishers/matrix-first-party.pub`,
+      "ssh-ed25519 fixture\n",
+    );
+    await mkdir(`${canonical}/artifacts/${packageValue}`, { recursive: true });
+    await writeFile(`${canonical}/artifacts/${packageValue}/${pkgFile}`, "package");
+    const stemA = `${canonical}/example-1.2.3-${valueA}`;
+    const packagePathA = `${stemA}${PLUGIN_PACKAGE_EXTENSION}`;
+    await writeFile(packagePathA, "package");
+    const releaseA = {
+      release_schema: 4,
+      plugin_id: "example",
+      plugin_version: "1.2.3",
+      plugin_kind: "agent_provider",
+      package_digest: packageDigest,
+      artifact_digest: digestA,
+      artifact_url:
+        `https://matrix.example/plugin-artifacts/${packageValue}/${pkgFile}`,
+      publisher: "matrix-first-party",
+      signature: "signed",
+      runtime_artifacts: [],
+    };
+    await writeFile(`${stemA}.release.json`, JSON.stringify(releaseA));
+    await writeFile(
+      `${canonical}/receipts/example-1.2.3-${valueA}.json`,
+      JSON.stringify({
+        schema_version: 1,
+        plugin_id: releaseA.plugin_id,
+        plugin_version: releaseA.plugin_version,
+        package_digest: releaseA.package_digest,
+        artifact_digest: releaseA.artifact_digest,
+        publisher: releaseA.publisher,
+        catalog_package: packagePathA,
+        catalog_release: `${stemA}.release.json`,
+      }),
+    );
+
+    // Clean single digest passes.
+    assertEquals((await checkProviderReleaseCoverage(plugins, canonical))[0]?.covered, true);
+
+    // Conflicting digest in sibling legacy plugin-catalog fails coverage.
+    const legacyConflict = `${legacy}/example-1.2.3-${valueB}.release.json`;
+    await writeFile(legacyConflict, JSON.stringify({ ...releaseA, artifact_digest: digestB }));
+    const [crossRoot] = await checkProviderReleaseCoverage(plugins, canonical);
+    assertEquals(crossRoot?.covered, false);
+    assertEquals(
+      crossRoot?.detail,
+      `ambiguous releases for example@1.2.3: multiple digests published (${digestA}, ${digestB})`,
+    );
+
+    // Conflicting digest inside canonical catalog itself also fails coverage.
+    await rm(legacyConflict);
+    const sameRootConflict = `${canonical}/example-1.2.3-${valueB}.release.json`;
+    await writeFile(sameRootConflict, JSON.stringify({ ...releaseA, artifact_digest: digestB }));
+    const [sameRoot] = await checkProviderReleaseCoverage(plugins, canonical);
+    assertEquals(sameRoot?.covered, false);
+    assertEquals(
+      sameRoot?.detail,
+      `ambiguous releases for example@1.2.3: multiple digests published (${digestA}, ${digestB})`,
+    );
   } finally {
     await rm(root, { recursive: true });
   }

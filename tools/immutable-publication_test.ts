@@ -1,10 +1,11 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertMatch, assertNotEquals, assertEquals } from "./test-assert.ts";
 import { Command } from "./lib/command.ts";
-import { copyImmutable, copyImmutableText } from "./immutable-publication.ts";
+import { copyImmutable, copyImmutableText, sha256 } from "./immutable-publication.ts";
+import { PLUGIN_PACKAGE_EXTENSION } from "./publish-plugin-release.ts";
 
 async function fixture(run: (root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "cowboy-publication-test-"));
@@ -122,4 +123,100 @@ test("a historically signed Zion package with obsolete tools cannot be published
     assertNotEquals(child.code, 0);
     assertMatch(new TextDecoder().decode(child.stderr), /install the current Zion Plugin/);
     assertEquals(await readdir(root), []);
+  }));
+
+async function writePublishableAgentFixture(
+  source: string,
+  pluginId: string,
+  version: string,
+  artifactDigestHex: string,
+) {
+  await mkdir(source, { recursive: true });
+  const packagePath = join(source, `${pluginId}${PLUGIN_PACKAGE_EXTENSION}`);
+  await writeFile(packagePath, JSON.stringify({ id: pluginId, version }));
+  const packageDigest = await sha256(packagePath);
+  await writeFile(
+    join(source, `${pluginId}.release.json`),
+    JSON.stringify({
+      release_schema: 4,
+      plugin_id: pluginId,
+      plugin_version: version,
+      plugin_kind: "agent_provider",
+      package_digest: `sha256:${packageDigest}`,
+      artifact_digest: `sha256:${artifactDigestHex}`,
+      artifact_url:
+        `https://matrix.stormbird.xyz/plugin-artifacts/${packageDigest}/${pluginId}${PLUGIN_PACKAGE_EXTENSION}`,
+      publisher: "matrix-first-party",
+      signature: "signed-fixture",
+      supported_platforms: [],
+      runtime_artifacts: [],
+    }),
+  );
+  const pubKey = join(source, "publisher.pub");
+  await writeFile(pubKey, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKey test@example\n");
+  return pubKey;
+}
+
+test("plugin-publish refuses writes into the legacy read-only plugin-catalog directory", () =>
+  fixture(async (root) => {
+    const source = join(root, "source");
+    const pubKey = await writePublishableAgentFixture(source, "example", "1.0.0", "a".repeat(64));
+    const legacyCatalog = join(root, "plugin-catalog");
+    const child = await new Command(process.execPath, { args: [
+      "tools/publish-plugin-release.ts",
+      "example",
+      legacyCatalog,
+      pubKey,
+      source,
+    ] }).output();
+    assertNotEquals(child.code, 0);
+    assertMatch(
+      new TextDecoder().decode(child.stderr),
+      /Refusing to publish into legacy read-only Catalog root/,
+    );
+    assertEquals((await readdir(root)).includes("plugin-catalog"), false);
+  }));
+
+test("plugin-publish rejects cross-root version collisions against legacy plugin-catalog", () =>
+  fixture(async (root) => {
+    const source = join(root, "source");
+    const canonicalDigest = "b".repeat(64);
+    const legacyDigest = "c".repeat(64);
+    const pubKey = await writePublishableAgentFixture(source, "example", "1.0.0", canonicalDigest);
+    const legacyCatalog = join(root, "plugin-catalog");
+    const canonicalCatalog = join(root, "plugins", "catalog");
+    await mkdir(legacyCatalog, { recursive: true });
+    await writeFile(
+      join(legacyCatalog, `example-1.0.0-${legacyDigest}.release.json`),
+      "{}",
+    );
+
+    const conflicting = await new Command(process.execPath, { args: [
+      "tools/publish-plugin-release.ts",
+      "example",
+      canonicalCatalog,
+      pubKey,
+      source,
+    ] }).output();
+    assertNotEquals(conflicting.code, 0);
+    assertMatch(
+      new TextDecoder().decode(conflicting.stderr),
+      new RegExp(`already published as a different release.*sha256:${legacyDigest}`),
+    );
+    assertEquals((await readdir(root)).includes("plugins"), false);
+
+    // An identical digest in legacy plugin-catalog is not a conflict.
+    await rm(join(legacyCatalog, `example-1.0.0-${legacyDigest}.release.json`));
+    await writeFile(
+      join(legacyCatalog, `example-1.0.0-${canonicalDigest}.release.json`),
+      "{}",
+    );
+    const matching = await new Command(process.execPath, { args: [
+      "tools/publish-plugin-release.ts",
+      "example",
+      canonicalCatalog,
+      pubKey,
+      source,
+    ] }).output();
+    assertEquals(matching.code, 0);
   }));

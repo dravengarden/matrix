@@ -2474,3 +2474,87 @@ fn cardea_v4_catalog_only_core_security_requires_exact_signed_host() {
     assert!(format!("{:#}", prepare(&args).err().unwrap()).contains("mixed Cardea profiles"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn refresh_rejects_new_cross_root_latest_version_ambiguity_and_preserves_live_default() {
+    let fixture = ReaderFixture::new();
+    let canonical = fixture.0.join("plugins/catalog");
+    let legacy = fixture.0.join("plugin-catalog");
+    fs::create_dir_all(&canonical).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+
+    let copy_into = |stage: &Path, target: &Path, prefix: &str| {
+        let external = stage.join("external");
+        let trust_target = target.join("trusted-publishers");
+        fs::create_dir_all(&trust_target).unwrap();
+        for entry in fs::read_dir(external.join("trusted-publishers")).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), trust_target.join(entry.file_name())).unwrap();
+        }
+        for entry in fs::read_dir(&external).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let name = entry.file_name();
+                let renamed = format!("{prefix}-{}", name.to_string_lossy());
+                fs::copy(entry.path(), target.join(renamed)).unwrap();
+            }
+        }
+    };
+
+    let stage = fixture.0.join("stage");
+    let original = publish_auth_fixture(&stage, "google", "1.0.0", |host| {
+        host["label"] = serde_json::json!("Google A");
+    });
+    copy_into(&stage, &canonical, "a");
+    fs::remove_dir_all(stage.join("external")).unwrap();
+
+    let catalog = PluginCatalog::open(&fixture.0, None).unwrap();
+    let storage = crate::plugin_storage::PluginStorage::sqlite_files(
+        crate::plugin_dir::PluginDir::open(&fixture.0).unwrap(),
+    );
+    let initial = catalog.activate_runtime(&storage).await.unwrap();
+    assert_eq!(
+        initial
+            .default_host("google")
+            .and_then(|host| host.artifact_digest.as_deref()),
+        Some(original.artifact_digest.as_str())
+    );
+
+    // Dropping a conflicting digest for the same latest version into the legacy
+    // compatibility root must reject live refresh and keep the healthy snapshot.
+    let conflicting = publish_auth_fixture(&stage, "google", "1.0.0", |host| {
+        host["label"] = serde_json::json!("Google B");
+    });
+    assert_ne!(original.artifact_digest, conflicting.artifact_digest);
+    copy_into(&stage, &legacy, "b");
+    fs::remove_dir_all(stage.join("external")).unwrap();
+
+    let error = catalog.refresh_with_runtime(&storage).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("latest Plugin version 1.0.0 for google is ambiguous"),
+        "unexpected error: {error:#}"
+    );
+    let preserved = catalog.runtime().unwrap();
+    assert!(Arc::ptr_eq(&initial, &preserved));
+    assert_eq!(
+        preserved
+            .default_host("google")
+            .and_then(|host| host.artifact_digest.as_deref()),
+        Some(original.artifact_digest.as_str())
+    );
+
+    // Publishing a clean higher version resolves the ambiguity on refresh.
+    let bumped = publish_auth_fixture(&stage, "google", "1.0.1", |host| {
+        host["label"] = serde_json::json!("Google C");
+    });
+    copy_into(&stage, &canonical, "c");
+
+    assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 3);
+    let recovered = catalog.runtime().unwrap();
+    assert_eq!(
+        recovered
+            .default_host("google")
+            .and_then(|host| host.artifact_digest.as_deref()),
+        Some(bumped.artifact_digest.as_str())
+    );
+}

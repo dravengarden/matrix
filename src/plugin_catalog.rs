@@ -432,6 +432,13 @@ impl PluginCatalog {
         let _refresh = self.refresh_lock.lock().await;
         let current = self.state.read().clone();
         let mut external = self.load_external()?;
+        let previous_ambiguous = ambiguous_unpinned_latest(&current.external, &self.host_policy);
+        for (plugin_id, version) in ambiguous_unpinned_latest(&external, &self.host_policy) {
+            ensure!(
+                previous_ambiguous.get(&plugin_id).map(String::as_str) == Some(version.as_str()),
+                "refusing Catalog refresh: latest Plugin version {version} for {plugin_id} is ambiguous across multiple digests; remove the conflicting release or publish a bumped version"
+            );
+        }
         let (releases, _) = self.select_host_releases(&external, &self.host_policy)?;
         let eval_registry = build_eval_registry(&external, &releases, Some(&current))?;
         let candidate_ids = releases
@@ -1159,6 +1166,37 @@ pub fn latest_unique_release_identity<'a>(
         }
     }
     (!ambiguous).then_some(latest).flatten()
+}
+
+fn ambiguous_unpinned_latest(
+    external: &BTreeMap<(String, String, String), CatalogArtifact>,
+    policy: &HostActivationPolicy,
+) -> BTreeMap<String, String> {
+    let mut latest = BTreeMap::<&str, (&str, &str, bool)>::new();
+    for (id, version, digest) in external.keys() {
+        if policy.has_pin(id) {
+            continue;
+        }
+        latest
+            .entry(id.as_str())
+            .and_modify(
+                |(cur_ver, cur_dig, ambig)| match compare_versions(version, cur_ver) {
+                    std::cmp::Ordering::Greater => {
+                        *cur_ver = version.as_str();
+                        *cur_dig = digest.as_str();
+                        *ambig = false;
+                    }
+                    std::cmp::Ordering::Equal if digest.as_str() != *cur_dig => *ambig = true,
+                    std::cmp::Ordering::Equal | std::cmp::Ordering::Less => {}
+                },
+            )
+            .or_insert((version.as_str(), digest.as_str(), false));
+    }
+    latest
+        .into_iter()
+        .filter(|(_, (_, _, ambig))| *ambig)
+        .map(|(id, (ver, _, _))| (id.to_owned(), ver.to_owned()))
+        .collect()
 }
 
 #[cfg(test)]
