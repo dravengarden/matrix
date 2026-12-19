@@ -16,7 +16,7 @@ const inventory = Object.keys(
 
 // Native tools the plugin neither routes, runs on the runtime nor disallows:
 // they are not in the session's tool set, so the model never sees them.
-const NOT_OFFERED = ["DesignSync", "ListAgents", "ScheduleWakeup", "Workflow"];
+const NOT_OFFERED = ["ListAgents", "ScheduleWakeup", "Workflow"];
 
 test("every native tool has a disposition", () => {
   const classified = new Set([

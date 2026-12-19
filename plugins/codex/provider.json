@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.7.22",
+  "version": "3.7.23",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -33,7 +33,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "…",
+      "suffix": "\u2026",
       "effect": "shimmer"
     },
     "accessible_label": "Codex is working"
@@ -41,8 +41,8 @@
   "configuration_presets": [
     {
       "id": "astra-6-3-medium",
-      "name": "Astra 6.3 · Medium",
-      "detail": "GPT-6.3-Astra · Medium reasoning",
+      "name": "Astra 6.3 \u00b7 Medium",
+      "detail": "GPT-6.3-Astra \u00b7 Medium reasoning",
       "is_default": true,
       "values": {
         "model": "gpt-6.3-astra",
@@ -51,8 +51,8 @@
     },
     {
       "id": "astra-6-3-low",
-      "name": "Astra 6.3 · Low",
-      "detail": "GPT-6.3-Astra · Low reasoning",
+      "name": "Astra 6.3 \u00b7 Low",
+      "detail": "GPT-6.3-Astra \u00b7 Low reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -61,8 +61,8 @@
     },
     {
       "id": "astra-6-3-high",
-      "name": "Astra 6.3 · High",
-      "detail": "GPT-6.3-Astra · High reasoning",
+      "name": "Astra 6.3 \u00b7 High",
+      "detail": "GPT-6.3-Astra \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -71,8 +71,8 @@
     },
     {
       "id": "astra-6-3-xhigh",
-      "name": "Astra 6.3 · XHigh",
-      "detail": "GPT-6.3-Astra · Extra high reasoning",
+      "name": "Astra 6.3 \u00b7 XHigh",
+      "detail": "GPT-6.3-Astra \u00b7 Extra high reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -81,8 +81,8 @@
     },
     {
       "id": "astra-6-3-max",
-      "name": "Astra 6.3 · Max",
-      "detail": "GPT-6.3-Astra · Max reasoning",
+      "name": "Astra 6.3 \u00b7 Max",
+      "detail": "GPT-6.3-Astra \u00b7 Max reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -91,8 +91,8 @@
     },
     {
       "id": "astra-6-3-ultra",
-      "name": "Astra 6.3 · Ultra",
-      "detail": "GPT-6.3-Astra · Ultra reasoning",
+      "name": "Astra 6.3 \u00b7 Ultra",
+      "detail": "GPT-6.3-Astra \u00b7 Ultra reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -299,23 +299,23 @@
     "dependencies": [
       {
         "id": "codex-acp",
-        "version": "2.15.0",
-        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.15.0.tgz",
-        "integrity": "sha512-OVSf/4r1x0C9qPABdJTxmcMk18JlkabAAvYFGo5T9/zXqKEtcqwbwDc07XtUJVRstfj/+U8jHLmj4a1DlV3uIg==",
+        "version": "2.16.1",
+        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.16.1.tgz",
+        "integrity": "sha512-N37j29uZeTTd56RZEIkAAMUy8ptRGstpopBOQAg6dVdlJcdp2DLsNSfa+SUw4EFcalQhJg75ZOOxd8xjvpn7uw==",
         "private": true
       },
       {
         "id": "openai-codex",
-        "version": "0.177.4",
-        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4.tgz",
-        "integrity": "sha512-lfogbYX9uDPAxBbIsVx1RbkYqwmi3Ir8EtY5O/yc3C2/lw0wFT91gNxh52Pv3jAymVjG67t5xByWEms3IX7rpw==",
+        "version": "0.179.0",
+        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0.tgz",
+        "integrity": "sha512-lLH1ba5CW1xIqlyMLUttVB/zL+TZ+z+2BpBIJ0aczOooIhiNA+XgDpPiG9PMh4XwKAxFBwl5bPeyoiICYVRtgA==",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

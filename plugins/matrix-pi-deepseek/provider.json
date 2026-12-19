@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-deepseek",
-  "version": "0.1.37",
+  "version": "0.1.38",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -33,8 +33,8 @@
   "configuration_presets": [
     {
       "id": "deepseek-flash-max",
-      "name": "Flash · Max",
-      "detail": "DeepSeek V4.1 Flash · Max reasoning",
+      "name": "Flash \u00b7 Max",
+      "detail": "DeepSeek V4.1 Flash \u00b7 Max reasoning",
       "is_default": true,
       "values": {
         "model": "deepseek/deepseek-flash",
@@ -43,8 +43,8 @@
     },
     {
       "id": "deepseek-flash-high",
-      "name": "Flash · High",
-      "detail": "DeepSeek V4.1 Flash · High reasoning",
+      "name": "Flash \u00b7 High",
+      "detail": "DeepSeek V4.1 Flash \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "deepseek/deepseek-flash",
@@ -71,7 +71,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "…",
+      "suffix": "\u2026",
       "effect": "shimmer"
     },
     "accessible_label": "Matrix Pi is working"
@@ -219,9 +219,9 @@
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

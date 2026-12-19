@@ -15,41 +15,41 @@ Drop-When: Cowboy image calls stop launching codex-acp with the image-v1 profile
 Tests: src/__tests__/CowboyImageProfile.test.ts
 
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
-index 991f199f343231cdba00c43a063f5225d043f761..b782851cff15d96b38fcd3c763302a0116d69076 100644
+index 2cb161f66a32ee1eccfc259a5e6d90607ca2f2b2..d5f00b00c5ad9da07de2e1fe8f138b92b5c729dc 100644
 --- a/src/CodexAcpClient.ts
 +++ b/src/CodexAcpClient.ts
-@@ -28,7 +28,7 @@ import type {SpeedTier} from "./FastModeConfig";
- import type {JsonValue} from "./app-server/serde_json/JsonValue";
+@@ -30,7 +30,7 @@ import type {JsonValue} from "./app-server/serde_json/JsonValue";
  import {ModelId} from "./ModelId";
- import {AgentMode, type ModeRequirements} from "./AgentMode";
+ import {AgentMode, type ModeConfig} from "./AgentMode";
+ import {homedir} from "node:os";
 -import {MANAGED_SANDBOX_POLICY, managedProfileActive, managedTurn, managedConfiguration} from "./CowboyManagedProfile";
 +import {MANAGED_SANDBOX_POLICY, managedProfileActive, managedTurn, imageProfileActive, managedConfiguration} from "./CowboyManagedProfile";
  import path from "node:path";
  import {isDeepStrictEqual} from "node:util";
  import {logger} from "./Logger";
-@@ -1094,6 +1094,7 @@ export class CodexAcpClient {
-             modelProvider: this.getModelProvider(),
+@@ -1103,6 +1103,7 @@ export class CodexAcpClient {
              cwd: request.cwd,
              ...(developerInstructions !== undefined && {developerInstructions}),
+             ...(skillRoots.length > 0 && {selectedCapabilityRoots: selectedCapabilityRoots(skillRoots)}),
 +            ...(imageProfileActive() && {baseInstructions: "Generate or edit the requested image with the native image tool. Use only the supplied references or this conversation's images. Do not perform unrelated work. Return a short caption when complete."}),
          });
+         this.threadSkillRoots.remember(response.thread.id, skillRoots);
  
-         const codexModels = await this.fetchAvailableModels();
-@@ -1705,7 +1706,11 @@ export class CodexAcpClient {
+@@ -1698,6 +1699,12 @@ export class CodexAcpClient {
          // Resolve before any effect: a managed turn without its metadata, or
          // an ordinary turn carrying it, is refused instead of downgraded.
          const managed = managedTurn(request._meta);
--        await this.refreshSkills(cwd, additionalDirectories);
 +        if (imageProfileActive()) {
 +            await this.codexClient.requireImageGeneration();
-+        } else {
-+            await this.refreshSkills(cwd, additionalDirectories);
++            if (shouldCancel?.() || stopSignal?.aborted) {
++                return null;
++            }
 +        }
-         if (shouldCancel?.() || stopSignal?.aborted) {
-             return null;
-         }
+         return await this.runPromptTurn({
+             threadId: request.sessionId,
+             input: input,
 diff --git a/src/CodexAppServerClient.ts b/src/CodexAppServerClient.ts
-index 0c8710aebe8b0a58aae25c31fa384ce27461aa52..511747594cfe45bf9c409860538fa2a0e33c01ac 100644
+index 11ac89422e5e9efd7b00d638804e3822de003c8e..7532c4d3fa6398c3df5c9d5c3688b456afef9893 100644
 --- a/src/CodexAppServerClient.ts
 +++ b/src/CodexAppServerClient.ts
 @@ -356,6 +356,19 @@ export class CodexAppServerClient {

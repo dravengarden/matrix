@@ -1,108 +1,108 @@
 {
   "schema_version": 1,
   "node": {
-    "version": "24.23.0",
+    "version": "24.24.0",
     "targets": {
       "linux-x86_64": {
-        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-x64.tar.gz",
-        "sha256": "87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a",
-        "entrypoint": "node-v24.23.0-linux-x64/bin/node"
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz",
+        "sha256": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+        "entrypoint": "node-v24.24.0-linux-x64/bin/node"
       },
       "linux-aarch64": {
-        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.gz",
-        "sha256": "bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd",
-        "entrypoint": "node-v24.23.0-linux-arm64/bin/node"
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz",
+        "sha256": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+        "entrypoint": "node-v24.24.0-linux-arm64/bin/node"
       },
       "macos-aarch64": {
-        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-darwin-arm64.tar.gz",
-        "sha256": "fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6",
-        "entrypoint": "node-v24.23.0-darwin-arm64/bin/node"
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+        "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+        "entrypoint": "node-v24.24.0-darwin-arm64/bin/node"
       }
     }
   },
   "components": {
     "nodejs": {
       "kind": "node_runtime",
-      "version": "24.23.0",
+      "version": "24.24.0",
       "probe": [
         "--version"
       ]
     },
     "anthropic-claude-code": {
       "kind": "npm_archive",
-      "version": "2.1.346",
+      "version": "2.1.353",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.346.tgz",
-          "integrity": "sha512-Q6rFxBhRL4snF1iEsAVkDXGYQbSEDjgkbDmmtCBhFHYt1N3v0k7AB0R6MZFbqkUBvRclX5RD9lDNfYMqrPrM8w==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.353.tgz",
+          "integrity": "sha512-LLVrbo5J4D4//6I7dIgjByiWa11cKTS4Urj61LyE454PR8oa4jnp9xmDXqTihZ9qd6tvGhVaxwHvUBsM2htqcg==",
           "entrypoint": "package/claude"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.346.tgz",
-          "integrity": "sha512-iQs5/P0ZcPgI3pkT8wN3m1eQFGrIO9YotOAGJic7Zsx5YNJzMxi2oBroNsj1SJgcY7f2nyQeDj5T/qaYw+lYcA==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.353.tgz",
+          "integrity": "sha512-iMeS4NTdjNypoqMUR+m/trI72QFVaFtNxKO6WsOHksDU3K+YLNBc759A3dxiz5qfIAxsplElfzlqMQc+GU7qnQ==",
           "entrypoint": "package/claude"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.346.tgz",
-          "integrity": "sha512-y5SNU2NyjJZ3Qsmy9wlaxRe2QC0j1EsEM9KZnzMeCSehVSzCDb0tP1c9LOW1gJ1hhkzPDnnTQWSAXkq10ut/pg==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.353.tgz",
+          "integrity": "sha512-o5vzf9VKgwPGl5M3l9OFogz26AI/xo+bL+jjc4WxizIz2wy/gGIojT3ea1nX3UaGDK9ay5Ul1G0pKhJ781eE1g==",
           "entrypoint": "package/claude"
         }
       }
     },
     "openai-codex": {
       "kind": "npm_archive",
-      "version": "0.177.4",
+      "version": "0.179.0",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz",
-          "integrity": "sha512-DRvCCqRt4krDATyxcEYVHHniCshGkSlDOAyZXp0APe1y9F3ZFlDnNKZSnGVtQVUPhjR/h5t4GeT8jCp/kUnfFw==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-x64.tgz",
+          "integrity": "sha512-4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==",
           "entrypoint": "package/vendor/x86_64-unknown-linux-musl/bin/codex"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-arm64.tgz",
-          "integrity": "sha512-vjnkpPe0ZsQRgJSin3gjQ7pxkwXwjNKl6JCVna1aATurelz76ezktRGvjhkZY+T8GK/bGsjFiBgVAtOXt1nM1Q==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-arm64.tgz",
+          "integrity": "sha512-lC8ru79BqsM45MgS5GD7oRYKucRp7KrKrSPkk9WMecOZPJ2M9HQc/RAHn7kujvevS5UDQG1d+eBAExAvL9jTzg==",
           "entrypoint": "package/vendor/aarch64-unknown-linux-musl/bin/codex"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-darwin-arm64.tgz",
-          "integrity": "sha512-3oTLmYi96o82dAFaxdxj0k1csY1Jw4if54aIrYUB1rE5UWNPv/mLzCQW9R4HjsVkuAOn4PUltYc41IJMDBh/9Q==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-darwin-arm64.tgz",
+          "integrity": "sha512-JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==",
           "entrypoint": "package/vendor/aarch64-apple-darwin/bin/codex"
         }
       }
     },
     "xai-grok": {
       "kind": "npm_brotli",
-      "version": "1.0.106",
+      "version": "1.0.116",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.106.tgz",
-          "integrity": "sha512-ZYx23oPx9WicfBZ1M1QrvFt7YdEdLcz5M8XWCvypdQqxsOGHez4xrPOfQXJuvopQzkUUdvNOoZgW0Yn8Kh2EnA==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.116.tgz",
+          "integrity": "sha512-8paGAxVrCWlR55W7hWKl+uMabl7Bm2xYzYaXfhyF1+mP8voIyXHtFFA78tYCivpu78TBcPdb9H1Lr1BSCzFD2Q==",
           "entrypoint": "package/bin/grok.br"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.106.tgz",
-          "integrity": "sha512-a9o0vbycbz4p4kPUFl3Iehg8rLhDtFJyrxJoXEluGDPc6HfylbzSmhxb1Xi/TQw3RpV0wCl3HL2Ju92Si2AQCA==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.116.tgz",
+          "integrity": "sha512-8cCntNoZHX5oiHnFOH8KkylyhGpKen5xsvfCsL0p4LJ88nvGjZrs0QmtSCrTJCvqlXFOt+w2jUiFfv6Qlb1Z4g==",
           "entrypoint": "package/bin/grok.br"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.106.tgz",
-          "integrity": "sha512-6Nt91h3GpVP6iBPjosYiXrNQha0Gx2KfwLxnNuhgg02HN+nMaQnmrO/9AHNZyNcaHVcypzrkRdqxakZ8i4mryg==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.116.tgz",
+          "integrity": "sha512-isDYq1P4d5a2CV6TDopOmMgZgdidFuiaXBDl3FReqamtb+hvuYUK+y6JM0bjT0oscCOdtajUhh9fFXYSTXcUcA==",
           "entrypoint": "package/bin/grok.br"
         }
       }
     },
     "claude-agent-acp": {
       "kind": "node_npm",
-      "version": "0.117.1",
+      "version": "0.118.1",
       "package_dir": "packages/claude-agent-acp",
       "script": "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
       "launcher": "packages/claude-agent-acp/launch.mjs",
@@ -113,7 +113,7 @@
     },
     "codex-acp": {
       "kind": "node_npm",
-      "version": "2.15.0",
+      "version": "2.16.1",
       "package_dir": "packages/codex-acp",
       "script": "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
       "launcher": "packages/codex-acp/launch.mjs",
@@ -124,7 +124,7 @@
     },
     "deepseek-harness": {
       "kind": "node_npm",
-      "version": "0.3.0-rc.2",
+      "version": "0.3.0-rc.4",
       "package_dir": "packages/deepseek-harness",
       "script": "node_modules/@deepseek-ai/dsh/lib/bin.js",
       "launcher": "packages/deepseek-harness/launch.mjs",
@@ -142,7 +142,7 @@
       "probe": [
         "--version"
       ],
-      "integrity": "sha256:7b2b28234412ed7d3d9cdde1ba1961ae6ffda3ded884bda5da19d57c0ea358c5",
+      "integrity": "sha256:631d1464e3b5772458cf1179086a4af5be9d1d90bf6b600e4a9efefc8754372d",
       "bundle_node": false
     },
     "claude-deepseek-gateway": {
@@ -174,28 +174,28 @@
     },
     "google-antigravity-cli": {
       "kind": "vendor_archive",
-      "version": "1.5.29",
-      "release": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/",
+      "version": "1.6.1",
+      "release": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-aarch64": {
-          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_linux_arm64.tar.gz",
-          "sha512": "040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b",
-          "sha256": "b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20",
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_linux_arm64.tar.gz",
+          "sha512": "285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474",
+          "sha256": "ca5075ade756035c111c4e7a94387e28aa51d07e2eba7f3cdebd44a01ae895aa",
           "entrypoint": "antigravity"
         },
         "linux-x86_64": {
-          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_linux_x64.tar.gz",
-          "sha512": "c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26",
-          "sha256": "617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555",
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_linux_x64.tar.gz",
+          "sha512": "30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0",
+          "sha256": "773d7e6bdcd48d5d522e09ffa100b56d3247a95d570f41ad72fe4ce4dd2f963b",
           "entrypoint": "antigravity"
         },
         "macos-aarch64": {
-          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/agy_cli_mac_arm64.tar.gz",
-          "sha512": "262f2eaadd97abf27d27a313240c83a05179ea1904c85ab9454d8c0da13ec4ff5dc40d7d1e0ce7ea158805c8c1c5c6ac57b57361199d11f4ece618b23da590b5",
-          "sha256": "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/agy_cli_mac_arm64.tar.gz",
+          "sha512": "d520f3b82986213f36b05220ce6fd4b249b4d41a5ac6b18de3db81631d79bbb6cf996550ebe74e7c46c638e11e9e01a3af05a9d95c375df4be956aac4c961e78",
+          "sha256": "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf",
           "entrypoint": "antigravity"
         }
       }

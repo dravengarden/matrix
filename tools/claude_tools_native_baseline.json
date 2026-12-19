@@ -10,7 +10,7 @@
   },
   "Bash": {
    "input_schema": "3379156a3255357b",
-   "description": "6e91209469068584"
+   "description": "9f4497b55773c3ed"
   },
   "CronCreate": {
    "input_schema": "6ccb32658c919aec",
@@ -23,10 +23,6 @@
   "CronList": {
    "input_schema": "277aa041eeeb5241",
    "description": "40538034826fbee5"
-  },
-  "DesignSync": {
-   "input_schema": "849d5e079660d559",
-   "description": "4ae0271585bc8e80"
   },
   "Edit": {
    "input_schema": "934f1e057d134875",
@@ -62,14 +58,14 @@
   },
   "Read": {
    "input_schema": "d7da38e66005e00a",
-   "description": "98b5f0d4ee26b770"
+   "description": "6a438ede2f043105"
   },
   "ReportFindings": {
-   "input_schema": "7082b667b633daa9",
+   "input_schema": "ac25ff429879e97e",
    "description": "fefdaf49d466b3b3"
   },
   "ScheduleWakeup": {
-   "input_schema": "fb0e02f46f22ea81",
+   "input_schema": "10949e7c047948ed",
    "description": "cebb34b0166c7cd5"
   },
   "SendMessage": {
@@ -110,7 +106,7 @@
   },
   "Workflow": {
    "input_schema": "684063ecd76bded9",
-   "description": "b438a364f0b7d528"
+   "description": "9dd2d4eead2a9332"
   },
   "Write": {
    "input_schema": "d24e60ae1c8771d8",

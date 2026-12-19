@@ -10,7 +10,7 @@ Drop-When: Matrix adopts native ACP side questions with isolated cancellation an
 Tests: src/__tests__/CodexACPAgent/session-close.test.ts src/__tests__/CodexACPAgent/initialize.test.ts src/__tests__/scenarios/client-profiles.test.ts
 
 diff --git a/src/AcpAgentRouter.ts b/src/AcpAgentRouter.ts
-index 3ac0a25a6688783be517045ad62972dc6c8e7153..d3484bbb1086d73288ac510a3e30b97753d03d69 100644
+index cd18ba4ed95f73516fa7166bdc19bd016ab3a650..5cd077e68db7c7d3fe6f3d07104276f76006ed9c 100644
 --- a/src/AcpAgentRouter.ts
 +++ b/src/AcpAgentRouter.ts
 @@ -1,3 +1,4 @@
@@ -18,7 +18,7 @@ index 3ac0a25a6688783be517045ad62972dc6c8e7153..d3484bbb1086d73288ac510a3e30b977
  import * as acp from "@agentclientprotocol/sdk/unstable";
  import * as acpV2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
  import {McpOverAcpHttpBridge} from "@agentclientprotocol/sdk/experimental/mcp-http";
-@@ -233,6 +234,9 @@ function connectAgent(
+@@ -234,6 +235,9 @@ function connectAgent(
          .onRequest("authentication/status", emptyExtensionParamsParser, (ctx) => getAgent().extMethod("authentication/status", ctx.params))
          .onRequest("authentication/logout", emptyExtensionParamsParser, (ctx) => getAgent().extMethod("authentication/logout", ctx.params))
          .onRequest(LEGACY_SET_SESSION_MODEL_METHOD, legacySetSessionModelParamsParser, (ctx) => getAgent(ctx.params).extMethod(LEGACY_SET_SESSION_MODEL_METHOD, ctx.params))
@@ -28,7 +28,7 @@ index 3ac0a25a6688783be517045ad62972dc6c8e7153..d3484bbb1086d73288ac510a3e30b977
          .onRequest(SESSION_STEERING_METHOD, sessionSteerParamsParser, (ctx) => getAgent(ctx.params).extMethod(SESSION_STEERING_METHOD, ctx.params))
          .onRequest(SESSION_READ_METHOD, sessionReadParamsParser, (ctx) => getAgentForPaths({sessionId: ctx.params.sessionId, cwd: ctx.params.cwd ?? null}).readSession(ctx.params, ctx.signal))
          .onRequest(ASYNC_TASK_STOP_METHOD, asyncTaskStopParamsParser, (ctx) => getAgent(ctx.params).extMethod(ASYNC_TASK_STOP_METHOD, ctx.params))
-@@ -292,6 +296,9 @@ function connectAgent(
+@@ -294,6 +298,9 @@ function connectAgent(
          .onRequest(acpV2.methods.agent.providers.set, (ctx) => getAgent().setProvider(ctx.params))
          .onRequest(acpV2.methods.agent.providers.disable, (ctx) => getAgent().disableProvider(ctx.params))
          .onRequest(PROVIDERS_MODELS_METHOD, providersModelsParamsParser, (ctx) => getAgent().listKnownModels(ctx.params))
@@ -39,7 +39,7 @@ index 3ac0a25a6688783be517045ad62972dc6c8e7153..d3484bbb1086d73288ac510a3e30b977
          .onRequest(SESSION_READ_METHOD, sessionReadParamsParser, (ctx) => getAgentForPaths({sessionId: ctx.params.sessionId, cwd: ctx.params.cwd ?? null}).readSession(ctx.params, ctx.signal))
          .onRequest(GOAL_CONTROL_METHOD, goalControlParamsParser, (ctx) => getAgent(ctx.params).extMethod(GOAL_CONTROL_METHOD, ctx.params))
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf990c57983 100644
+index 3ca902344e94867694eecef05c54e6e13effa4b6..f50be339052a4ad9803c8dbfc63fa2c96601b0ec 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -1,3 +1,4 @@
@@ -47,7 +47,7 @@ index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf9
  import * as acp from "@agentclientprotocol/sdk/unstable";
  import {cowboyGoalInput, cowboyGoalModeEnabled, validGoalTokenBudget, type CowboyGoalInput} from "./CowboyGoal";
  import {RequestError, type SessionId, type SessionModeState} from "@agentclientprotocol/sdk/unstable";
-@@ -1039,6 +1040,7 @@ export class CodexAcpServer {
+@@ -1044,6 +1045,7 @@ export class CodexAcpServer {
                      // Presence means "this agent pushes `_auth/status_update`". It
                      // never carries a payload, and the client never asks for one.
                      [AUTH_STATUS_META_KEY]: authStatusCapability(),
@@ -55,7 +55,7 @@ index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf9
                  },
              },
              authMethods: getCodexAuthMethods(params.clientCapabilities),
-@@ -1061,6 +1063,7 @@ export class CodexAcpServer {
+@@ -1066,6 +1068,7 @@ export class CodexAcpServer {
                  version: packageJson.version,
              },
              capabilities: {
@@ -63,7 +63,7 @@ index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf9
                  auth: {
                      status: {},
                      _meta: {
-@@ -1173,6 +1176,11 @@ export class CodexAcpServer {
+@@ -1178,6 +1181,11 @@ export class CodexAcpServer {
          return {trusted: await this.runWithProcessCheck(() => trustCodexHooks(this.codexAcpClient.appServerClient, cwd, hooks))};
      }
  
@@ -75,7 +75,7 @@ index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf9
      async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
          const methodRequest = { method: method, params: params };
          if (!isExtMethodRequest(methodRequest)) {
-@@ -2845,6 +2853,7 @@ export class CodexAcpServer {
+@@ -2871,6 +2879,7 @@ export class CodexAcpServer {
          this.beginSessionCloseFence(params.sessionId);
  
          try {
@@ -302,10 +302,10 @@ index 630594ece7b1cb38a4d5675948931a3478c5ef04..85cffb66fbd0e06b3804ca5d93a9e876
              },
              authMethods: getCodexAuthMethods(),
 diff --git a/src/__tests__/CodexACPAgent/session-close.test.ts b/src/__tests__/CodexACPAgent/session-close.test.ts
-index 991bc366c29bd102dd955e98c95bd654fee9c43e..a454949f89ee6c9af6ef5b5cab13c039e8ddb1b6 100644
+index 393a93e22cf786d991fa58cb28a1cc581fdef8cf..c3a34ebf592626525047ad40669f73c6734b8c2e 100644
 --- a/src/__tests__/CodexACPAgent/session-close.test.ts
 +++ b/src/__tests__/CodexACPAgent/session-close.test.ts
-@@ -605,3 +605,86 @@ function createSessionMetadata(): SessionMetadata {
+@@ -577,3 +577,86 @@ function createSessionMetadata(): SessionMetadata {
  async function waitForMicrotasks(): Promise<void> {
      await new Promise(resolve => setTimeout(resolve, 10));
  }
@@ -393,7 +393,7 @@ index 991bc366c29bd102dd955e98c95bd654fee9c43e..a454949f89ee6c9af6ef5b5cab13c039
 +    });
 +});
 diff --git a/src/__tests__/scenarios/client-profiles.test.ts b/src/__tests__/scenarios/client-profiles.test.ts
-index c6312d92fa704b3f6dd3cc4f19b5d8dc5d23321a..13e3ad8760dd702112d90cefa3b55eef50d90c8f 100644
+index 58665f2acbe720dcb82dd1d400ff3e53924e5b53..dc92ebd339b01d2d1af9ee1a84b59c62b4539573 100644
 --- a/src/__tests__/scenarios/client-profiles.test.ts
 +++ b/src/__tests__/scenarios/client-profiles.test.ts
 @@ -59,7 +59,17 @@ function response(profile: ProfileName, name: string, method: string): Update {

@@ -10,7 +10,7 @@ Drop-When: ACP carries structured permission decision provenance end to end
 Tests: src/tests/permission-presentation.test.ts
 
 diff --git a/src/permissions/presentation.ts b/src/permissions/presentation.ts
-index d9bec2634c94189068cc3d4db6593b129d5b9901..02139a88ad4b32985845d14cecaf0fa34c860abd 100644
+index 8b9297e9458254469788fc8e26741a1787b1e56d..249217cc5a36d405d725d53d4b0cb05be0fd6e93 100644
 --- a/src/permissions/presentation.ts
 +++ b/src/permissions/presentation.ts
 @@ -164,18 +164,27 @@ export function permissionToolCallMeta({
@@ -86,10 +86,10 @@ index 043a6ed9cd5682db683472945da44ede041ad9c0..b943076719deeca73939481a7517101e
 +  );
 +});
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index 486c536f8e9d6098c6b86e5776dd4f21cb742893..4bb43c0a72c4a1ca34933317c2582a03939951e8 100644
+index 658d6a3de64e80c59808de3c76ab85bd9629b5f4..fc05399d7642a467731d398685322f3136c25a32 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -6390,7 +6390,7 @@ describe("permission request cancellation", () => {
+@@ -6456,7 +6456,7 @@ describe("permission request cancellation", () => {
        title: "Claude wants to read /outside/a.ts",
        displayName: "Read file",
        description: "Read a.ts",
@@ -98,7 +98,7 @@ index 486c536f8e9d6098c6b86e5776dd4f21cb742893..4bb43c0a72c4a1ca34933317c2582a03
        blockedPath: "/outside/a.ts",
      });
  
-@@ -6401,7 +6401,7 @@ describe("permission request cancellation", () => {
+@@ -6467,7 +6467,7 @@ describe("permission request cancellation", () => {
            permission: {
              version: 1,
              title: "Read /outside/a.ts",
@@ -107,7 +107,7 @@ index 486c536f8e9d6098c6b86e5776dd4f21cb742893..4bb43c0a72c4a1ca34933317c2582a03
            },
          },
        },
-@@ -6411,6 +6411,14 @@ describe("permission request cancellation", () => {
+@@ -6477,6 +6477,14 @@ describe("permission request cancellation", () => {
        toolCallId: "tool-1",
        title: "Read /outside/a.ts",
        rawInput: input,
@@ -123,10 +123,10 @@ index 486c536f8e9d6098c6b86e5776dd4f21cb742893..4bb43c0a72c4a1ca34933317c2582a03
      expect(request?.toolCall.rawInput).toBe(input);
      expect(result?.behavior === "allow" && result.updatedInput).toBe(input);
 diff --git a/src/tests/v2/v2.test.ts b/src/tests/v2/v2.test.ts
-index 9bd7e8fc670c715f5a3fac90d438943a2a6c50bb..7af05bcc2eee69fccdaf934227286f03398f92dd 100644
+index 45da78cf873235eb51e296fd8b86780b3ac039ff..40d37835955267be6c6123cb1e98ecd77bc4f0e9 100644
 --- a/src/tests/v2/v2.test.ts
 +++ b/src/tests/v2/v2.test.ts
-@@ -6468,7 +6468,7 @@ describe("ACP v2 core", () => {
+@@ -6800,7 +6800,7 @@ describe("ACP v2 core", () => {
            {
              agentID: "child",
              mcpServer: { name: "docs", source: "sdk" },
@@ -135,7 +135,7 @@ index 9bd7e8fc670c715f5a3fac90d438943a2a6c50bb..7af05bcc2eee69fccdaf934227286f03
            },
          );
        });
-@@ -6477,22 +6477,23 @@ describe("ACP v2 core", () => {
+@@ -6809,22 +6809,23 @@ describe("ACP v2 core", () => {
        expect(request.sessionId).toBe("child");
        const subject = request.subject as { toolCall: { _meta?: unknown } };
        const mcpServer = { name: "docs", source: "sdk" };
@@ -163,10 +163,10 @@ index 9bd7e8fc670c715f5a3fac90d438943a2a6c50bb..7af05bcc2eee69fccdaf934227286f03
        }
      });
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
-index 7fcc6456ffb6b30af11bc83d94c38d71815aab06..301660dd214b5f80c754872e4d0020ca3489b3c3 100644
+index b94f7e88eb3488fe0210d049ddc6f73fb695ab85..02f2f836b23a8b64517d471bbc52112dff5a3c73 100644
 --- a/src/v1/acp-agent.ts
 +++ b/src/v1/acp-agent.ts
-@@ -9919,6 +9919,7 @@ export class ClaudeAcpAgent {
+@@ -10075,6 +10075,7 @@ export class ClaudeAcpAgent {
          parentToolUseId,
          mcpServer,
          airClient: capabilities.air.client,

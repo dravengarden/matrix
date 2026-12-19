@@ -1,11 +1,11 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-openai",
-  "version": "0.1.33",
+  "version": "0.1.34",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
-    "name": "Matrix Pi · OpenAI",
+    "name": "Matrix Pi \u00b7 OpenAI",
     "vendor": "Pi",
     "summary": "Matrix-tuned Pi coding agent on the OpenAI API, with byte-stable prompt caching",
     "accent": "#0F766E",
@@ -33,8 +33,8 @@
   "configuration_presets": [
     {
       "id": "gpt-6-2-sol-medium",
-      "name": "Sol · Medium",
-      "detail": "GPT-6.2 Sol · Medium reasoning",
+      "name": "Sol \u00b7 Medium",
+      "detail": "GPT-6.2 Sol \u00b7 Medium reasoning",
       "is_default": true,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -43,8 +43,8 @@
     },
     {
       "id": "gpt-6-2-sol-high",
-      "name": "Sol · High",
-      "detail": "GPT-6.2 Sol · High reasoning",
+      "name": "Sol \u00b7 High",
+      "detail": "GPT-6.2 Sol \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -53,8 +53,8 @@
     },
     {
       "id": "gpt-6-2-sol-max",
-      "name": "Sol · Max",
-      "detail": "GPT-6.2 Sol · Max reasoning",
+      "name": "Sol \u00b7 Max",
+      "detail": "GPT-6.2 Sol \u00b7 Max reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -63,8 +63,8 @@
     },
     {
       "id": "gpt-6-luna-high",
-      "name": "Luna · High",
-      "detail": "GPT-6 Luna · High reasoning",
+      "name": "Luna \u00b7 High",
+      "detail": "GPT-6 Luna \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6-luna",
@@ -91,7 +91,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "…",
+      "suffix": "\u2026",
       "effect": "shimmer"
     },
     "accessible_label": "Matrix Pi is working"
@@ -213,9 +213,9 @@
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

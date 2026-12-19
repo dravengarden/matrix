@@ -679,9 +679,16 @@ test("PDFs read on the target as native's document and page images", async (t) =
   assert.equal(whole.result.type, "pdf");
   assert.equal(whole.result.file.filePath, join(project, "pdf-one.pdf"));
   assert.ok(Buffer.from(whole.result.file.base64, "base64").toString().startsWith("%PDF-"));
-  assert.match(
-    (await tools.dispatch("Read", { file_path: "pdf-many.pdf" })).deny,
-    /^This PDF has 25 pages, which is too many to read at once\./,
+  const many = await tools.dispatch("Read", { file_path: "pdf-many.pdf" });
+  assert.equal(many.result.type, "parts");
+  assert.equal(many.result.firstPage, 1);
+  assert.equal(many.result.totalPages, 25);
+  assert.equal(many.result.file.count, 10);
+  assert.equal(many.result.pages.length, 10);
+  assert.ok(
+    many.result.pages.every(
+      (page) => page.mediaType === "image/jpeg" && Buffer.from(page.base64, "base64")[0] === 0xff,
+    ),
   );
   const parts = await tools.dispatch("Read", {
     file_path: "pdf-many.pdf",

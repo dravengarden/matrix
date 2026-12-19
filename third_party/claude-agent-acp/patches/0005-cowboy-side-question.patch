@@ -41,10 +41,10 @@ index 244f6ddaedd37fb7c05d21f3846ef4220f05b490..22bfe9943c0db1594ba98ee265c0056c
          withoutTopLevelAgentCapability(
            withoutAgentCapability(
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index 4bb43c0a72c4a1ca34933317c2582a03939951e8..ddda6279c012a7d504e6bdf5ecd52504ebcf8e46 100644
+index fc05399d7642a467731d398685322f3136c25a32..7ee63af89f200154e3be9ab511736f91880a0460 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -20623,6 +20623,60 @@ describe("emitRawSDKMessages", () => {
+@@ -20825,6 +20825,60 @@ describe("emitRawSDKMessages", () => {
      };
    }
  
@@ -172,7 +172,7 @@ index 0000000000000000000000000000000000000000..6fae2380b8d3e7a06726b2cf80e1e855
 +  expect(sessionUpdate).not.toHaveBeenCalled();
 +});
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
-index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c95eca7491 100644
+index 02f2f836b23a8b64517d471bbc52112dff5a3c73..6fdd47c1835910d1078c6a5e32f2b9b25c7a3714 100644
 --- a/src/v1/acp-agent.ts
 +++ b/src/v1/acp-agent.ts
 @@ -1,3 +1,4 @@
@@ -180,7 +180,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
  import {
    agent as acpAgent,
    AgentApp,
-@@ -1734,6 +1735,13 @@ type SessionCreation = {
+@@ -1742,6 +1743,13 @@ type SessionCreation = {
  };
  
  export class ClaudeAcpAgent {
@@ -194,7 +194,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
    sessions: {
      [key: string]: Session;
    };
-@@ -1962,6 +1970,13 @@ export class ClaudeAcpAgent {
+@@ -1972,6 +1980,13 @@ export class ClaudeAcpAgent {
        protocolVersion: 1,
        agentCapabilities: {
          _meta: {
@@ -208,7 +208,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
            claudeCode: {
              promptQueueing: true,
            },
-@@ -5159,6 +5174,14 @@ export class ClaudeAcpAgent {
+@@ -5291,6 +5306,14 @@ export class ClaudeAcpAgent {
            return;
          }
  
@@ -223,7 +223,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
          if (
            session.emitRawSDKMessages &&
            shouldEmitRawMessage(session.emitRawSDKMessages, message)
-@@ -6163,10 +6186,6 @@ export class ClaudeAcpAgent {
+@@ -6296,10 +6319,6 @@ export class ClaudeAcpAgent {
                    lastRefusalExplanation = message.api_refusal_explanation ?? message.content;
                  }
                  break;
@@ -234,7 +234,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
                case "background_tasks_changed": {
                  await asyncTasks.backgroundTasksChanged(message.tasks);
                  // A level signal: the full live background-task set on every
-@@ -8332,6 +8351,7 @@ export class ClaudeAcpAgent {
+@@ -8468,6 +8487,7 @@ export class ClaudeAcpAgent {
        return;
      }
      session.queryClosed = true;
@@ -242,7 +242,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
      for (const [sessionId, candidate] of Object.entries(this.sessions)) {
        if (candidate !== session) continue;
        // Its list row now shows what the registry and the transcript tell.
-@@ -12361,6 +12381,13 @@ export function v1AgentApp(
+@@ -12519,6 +12539,13 @@ export function v1AgentApp(
        ofRootSession("prompt", (ctx) => runPromptWithCancellation(agent, ctx.params, ctx.signal)),
      )
      .onNotification(methods.agent.session.cancel, (ctx) => agent.cancel(ctx.params))

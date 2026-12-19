@@ -1078,7 +1078,7 @@ mod tests {
         let pkg = cowboy_provider_sdk::build_package(parsed.compile().unwrap()).unwrap();
         assert_eq!(
             super::agy_build_from_package(&pkg).as_deref(),
-            Some("1.5.29")
+            Some("1.6.1")
         );
     }
 }

@@ -15,34 +15,32 @@ Drop-When: upstream awaits natively configured MCP servers, or Cowboy passes its
 Tests: src/__tests__/CodexACPAgent/cowboy-configured-mcp-wait.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 5e8f23d6d699129fe3fa5084744d55f06e487d91..f32c7015a36d5a7b0c1a6243bba6be412d5e1100 100644
+index 0203839e13b876dc5b1b403f7ac45fe3df43fbfc..1e59c474cc97d7f2fda7c2b98feeabe3cd9036ec 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -16,6 +16,7 @@ import {isDeepStrictEqual} from "node:util";
  import {createMcpServerSignIn} from "./mcp/McpServerSignIn";
  import {attributeMcpRequest} from "./mcp/McpRequestAttribution";
- import {getRequestedMcpServerNames, McpSessionStartup, parseMcpStartupAwaitTimeoutMs} from "./mcp/McpSessionStartup";
+ import {McpSessionStartup, parseMcpStartupAwaitTimeoutMs} from "./mcp/McpSessionStartup";
 +import {configuredStartupServers} from "./CowboyMcpStartup";
  import {
      CodexAcpClient,
      type GatewayConfig,
-@@ -1497,7 +1498,9 @@ export class CodexAcpServer {
+@@ -1506,6 +1507,8 @@ export class CodexAcpServer {
              : null;
          const knownAccount = await this.checkAuthorization();
          const requestedMcpServers = request.mcpServers ?? [];
--        const readMcpServerStartupVersion = () => requestedMcpServers.length > 0
 +        const configuredMcpServers = configuredStartupServers(request._meta);
 +        const awaitsMcpServers = requestedMcpServers.length > 0 || configuredMcpServers.length > 0;
-+        const readMcpServerStartupVersion = () => awaitsMcpServers
-             ? this.codexAcpClient.getMcpServerStartupVersion()
-             : null;
-         let mcpServerStartupVersion = readMcpServerStartupVersion();
-@@ -1639,12 +1642,13 @@ export class CodexAcpServer {
+ 
+         let opened;
+         let resumeSubscribed = false;
+@@ -1621,12 +1624,13 @@ export class CodexAcpServer {
          if (request.configOptions?.length) await this.applyInitialConfigOptions(sessionState, request.configOptions);
  
          const canPublishSessionUpdates = operation !== "fork";
--        if (requestedMcpServers.length > 0 && mcpServerStartupVersion !== null) {
-+        if (awaitsMcpServers && mcpServerStartupVersion !== null) {
+-        if (requestedMcpServers.length > 0) {
++        if (awaitsMcpServers) {
              const startupWait = this.peer.mcpStartup.begin(sessionId, requestedMcpServers, mcpServerStartupVersion, {
                  publish: canPublishSessionUpdates || this.protocolVersion === 2 || !!sessionMetadata.mcpStartupFailures?.length,
                  awaitTimeoutMs: parseMcpStartupAwaitTimeoutMs(request._meta),
@@ -247,10 +245,10 @@ index 0000000000000000000000000000000000000000..9a61ad545229cc90390caeb8d3297e54
 +    return {promise, resolve};
 +}
 diff --git a/src/mcp/McpSessionStartup.ts b/src/mcp/McpSessionStartup.ts
-index 052e0d391e513b3f15a03edbe86de233ba67b7f1..d3ee94b2eb357fe5b015b191fb1a36f75837eb0d 100644
+index d11003e93db35d1d8a3fd2295731065fa342d240..ce072db582b69ffeaad021e3c330b8410c6aa31f 100644
 --- a/src/mcp/McpSessionStartup.ts
 +++ b/src/mcp/McpSessionStartup.ts
-@@ -29,6 +29,8 @@ export interface McpSessionStartupOptions {
+@@ -28,6 +28,8 @@ export interface McpSessionStartupOptions {
      skippedServers?: Array<string> | undefined;
      /** Servers that failed before reaching Codex, such as an unavailable bridge listener. */
      failures?: McpStartupResult["failed"] | undefined;
@@ -259,7 +257,7 @@ index 052e0d391e513b3f15a03edbe86de233ba67b7f1..d3ee94b2eb357fe5b015b191fb1a36f7
  }
  
  /**
-@@ -74,7 +76,14 @@ export class McpSessionStartup {
+@@ -73,7 +75,14 @@ export class McpSessionStartup {
          afterVersion: number,
          options: McpSessionStartupOptions,
      ): Promise<void> | null {
@@ -275,16 +273,16 @@ index 052e0d391e513b3f15a03edbe86de233ba67b7f1..d3ee94b2eb357fe5b015b191fb1a36f7
          if (options.publish) {
              this.pendingSessions.set(sessionId, pendingStartup);
          }
-@@ -130,9 +139,12 @@ export class McpSessionStartup {
+@@ -129,9 +138,12 @@ export class McpSessionStartup {
          afterVersion: number,
          skippedServers: Array<string>,
          failures: McpStartupResult["failed"],
 +        configuredServers: Array<string>,
      ): PendingMcpStartupSession {
--        const requestedServers = new Set(getRequestedMcpServerNames(mcpServers)
+-        const requestedServers = new Set(mcpServers.map(codexMcpServerName)
 -            .filter(server => !skippedServers.includes(server)));
 +        const requestedServers = new Set([
-+            ...getRequestedMcpServerNames(mcpServers).filter(server => !skippedServers.includes(server)),
++            ...mcpServers.map(codexMcpServerName).filter(server => !skippedServers.includes(server)),
 +            ...configuredServers,
 +        ]);
          const failedNames = new Set(failures.map(failure => failure.server));

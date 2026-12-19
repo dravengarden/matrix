@@ -758,19 +758,22 @@ export function textFile(bytes) {
   };
 }
 
-// Native 2.1.302 (wording as 2.1.346) refuses both Edit and Write on undecodable or NUL-bearing
+// Native 2.1.302 (wording as 2.1.353) refuses both Edit and Write on undecodable or NUL-bearing
 // files, even when the replacement text itself is valid UTF-8.
 function encodingRefusal(bytes, file) {
-  const reason =
-    !file.utf16 && bytes.subarray(0, 8192).includes(0)
-      ? "File has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs."
-      : file.lossy
-        ? "File is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, or it is binary."
-        : null;
+  const nul = !file.utf16 && bytes.subarray(0, 8192).includes(0);
+  const reason = nul
+    ? "File has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs."
+    : file.lossy
+      ? "File is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, it is UTF-8 with damaged or cut-off characters, or it is binary."
+      : null;
+  const shellHint = nul
+    ? "(iconv, or PowerShell Get-Content/Set-Content -Encoding)"
+    : "(iconv, or PowerShell Get-Content/Set-Content -Encoding; for damaged UTF-8, a command that works on bytes, such as LC_ALL=C sed)";
   return (
     reason &&
     reason +
-      " These tools write UTF-8 (or UTF-16LE behind its byte-order mark) and never convert a file's encoding on their own, so nothing was written. If the file is text, make the change with a shell command that reads and writes it in its own encoding (iconv, or PowerShell Get-Content/Set-Content -Encoding), or ask the user whether to convert it to UTF-8 first. To replace the whole file with new UTF-8 text anyway, delete it first, then Write it."
+      ` These tools write UTF-8 (or UTF-16LE behind its byte-order mark) and never convert a file's encoding on their own, so nothing was written. If the file is text, make the change with a shell command that reads and writes it in its own encoding ${shellHint} and keeps its other bytes, or ask the user whether to convert it to UTF-8 or repair it first. To replace the whole file with new UTF-8 text anyway, delete it first, then Write it.`
   );
 }
 
@@ -779,11 +782,11 @@ function encodingWarning(bytes, file) {
     !file.utf16 && bytes.subarray(0, 8192).includes(0)
       ? "This file has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs."
       : file.lossy
-        ? "This file is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, or it is binary. Its undecodable bytes show above as U+FFFD."
+        ? "This file is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, it is UTF-8 with damaged or cut-off characters, or it is binary. Its undecodable bytes show above as U+FFFD."
         : null;
   return (
     reason &&
-    `[${reason} Edit and Write will refuse it: change it with a shell command that keeps its encoding, or ask the user whether to convert it to UTF-8.]`
+    `[${reason} Edit and Write will refuse it: to change it, use a shell command that keeps its encoding and other bytes, or ask the user whether to convert it to UTF-8 or repair it.]`
   );
 }
 // Native's answer to allow_large where the read does not run beside it. The
@@ -1759,7 +1762,7 @@ export class WorkspaceTools {
   // becomes a document, and `pages` renders JPEG images with `pdftoppm -jpeg
   // -r 100`. Undefined for a file that does not exist, which reads as usual.
   async readPdf(path, pages, call) {
-    const range = pages === undefined ? undefined : pdfPages(pages);
+    let range = pages === undefined ? undefined : pdfPages(pages);
     let metadata;
     try {
       metadata = await this.connection.call("fs/getMetadata", {
@@ -1770,6 +1773,7 @@ export class WorkspaceTools {
       throw error;
     }
     const size = metadata.size;
+    let totalPages;
     if (range === undefined) {
       const info = await this.command(
         [
@@ -1786,10 +1790,12 @@ export class WorkspaceTools {
       const count =
         info?.exitCode === 0 ? Number(/^Pages:\s+(\d+)/m.exec(info.output)?.[1] ?? NaN) : NaN;
       if (count > PDF_WHOLE_PAGES) {
-        throw new Error(
-          `This PDF has ${count} pages, which is too many to read at once. Use the pages parameter to read specific page ranges (e.g., pages: "1-5"). Maximum ${PDF_PAGES} pages per request.`,
-        );
+        // Native 2.1.347+ renders the first PDF_WHOLE_PAGES pages instead of failing.
+        range = { firstPage: 1, lastPage: PDF_WHOLE_PAGES };
+        totalPages = count;
       }
+    }
+    if (range === undefined) {
       if (size === 0) throw new Error(`PDF file is empty: ${path}`);
       if (size > PDF_WHOLE_BYTES) {
         throw new Error("PDF file exceeds maximum allowed size of 20MB.");
@@ -1892,7 +1898,13 @@ export class WorkspaceTools {
         const image = await this.connection.call("fs/readFile", { path: page });
         images.push({ base64: image.dataBase64, mediaType: "image/jpeg" });
       }
-      return text(`PDF pages extracted: ${names.length} page(s) from ${path}`, {
+      const nextEnd =
+        totalPages !== undefined ? Math.min(totalPages, names.length + PDF_WHOLE_PAGES) : undefined;
+      const summary =
+        totalPages !== undefined
+          ? `PDF pages extracted: ${names.length} page(s) from ${path} (${fileSize(size)}). This PDF has ${totalPages} pages. These are pages 1-${names.length}. Use the pages parameter to read other pages (e.g., pages: "${names.length + 1}-${nextEnd}").`
+          : `PDF pages extracted: ${names.length} page(s) from ${path}`;
+      return text(summary, {
         type: "parts",
         file: {
           filePath: path,
@@ -1901,6 +1913,7 @@ export class WorkspaceTools {
           count: names.length,
         },
         firstPage: range.firstPage,
+        ...(totalPages !== undefined ? { totalPages } : {}),
         pages: images,
       });
     } finally {
@@ -3562,20 +3575,6 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
               interrupted: false,
             }),
             running: true,
-          };
-        }
-        if (!result.closed && /^\s*sleep\b/.test(command)) {
-          // Natively a timed-out command that starts with `sleep` is killed,
-          // not moved to the background (measured on 2.1.287).
-          await this.cancelTasks([id]);
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Exit code 143\nCommand timed out after ${shellDuration(timeout)}`,
-              },
-            ],
-            isError: true,
           };
         }
         if (!result.closed) {

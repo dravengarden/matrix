@@ -1,9 +1,9 @@
 {
   "name": "cowboy-runtime-deepseek-harness",
-  "version": "0.3.0-rc.2",
+  "version": "0.3.0-rc.4",
   "private": true,
   "dependencies": {
-    "@deepseek-ai/dsh": "0.3.0-rc.2",
-    "ws": "8.23.2"
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "ws": "8.23.4"
   }
 }

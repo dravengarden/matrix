@@ -18,10 +18,10 @@ Drop-When: Cowboy's worker reads ACP prompt_suggestions_update and codex-acp pub
 Tests: src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c60c7a482d 100644
+index 1e59c474cc97d7f2fda7c2b98feeabe3cd9036ec..b7e8430e4ffb9626708d551499519f21153219be 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -264,6 +264,12 @@ import {
+@@ -262,6 +262,12 @@ import {
  import {randomUUID} from "node:crypto";
  import {TitleGenerator} from "./TitleGenerator";
  import {PromptSuggestionGenerator, promptSuggestionsEnabled, promptSuggestionsMeta} from "./PromptSuggestionGenerator";
@@ -43,7 +43,7 @@ index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c6
  }
  
  /** The count of children that a quiet `_session/read` poll probes at once. */
-@@ -3694,6 +3702,9 @@ export class CodexAcpServer {
+@@ -3728,6 +3736,9 @@ export class CodexAcpServer {
          if (params.configId === COLLABORATION_MODE_CONFIG_ID) {
              return this.applyCollaborationModeChange(sessionState, this.stringConfigValue(params));
          }
@@ -53,8 +53,8 @@ index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c6
          this.changeLocalConfigOption(sessionState, params);
      }
  
-@@ -3742,6 +3753,27 @@ export class CodexAcpServer {
-         sessionState.speedTier = changeSpeedTier(sessionState.speedTier, tier, enabled);
+@@ -3772,6 +3783,27 @@ export class CodexAcpServer {
+         sessionState.speedTier = speedTier;
      }
  
 +    private async applyPromptSuggestionsChange(
@@ -81,7 +81,7 @@ index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c6
      private stringConfigValue(params: acp.InitialSessionConfigOption): string {
          if (typeof params.value !== "string") {
              throw RequestError.invalidParams();
-@@ -4336,6 +4368,9 @@ export class CodexAcpServer {
+@@ -4355,6 +4387,9 @@ export class CodexAcpServer {
              ),
              createCollaborationModeConfigOption(sessionState.collaborationMode),
          );
@@ -91,7 +91,7 @@ index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c6
          return configOptions;
      }
  
-@@ -5096,7 +5131,9 @@ export class CodexAcpServer {
+@@ -5094,7 +5129,9 @@ export class CodexAcpServer {
      }
  
      private createPromptSuggestions(sessionState: SessionState): PromptSuggestionGenerator | undefined {
@@ -102,7 +102,7 @@ index f32c7015a36d5a7b0c1a6243bba6be412d5e1100..db1c7a22b12f716c19d0fc45b90393c6
          return new PromptSuggestionGenerator(
              this.codexAcpClient.appServerClient,
              async text => {
-@@ -6598,7 +6635,7 @@ export class CodexAcpServer {
+@@ -6509,7 +6546,7 @@ export class CodexAcpServer {
              );
  
              // A predicted follow-up comes after the answer and is skipped in plan mode.

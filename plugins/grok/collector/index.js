@@ -20,7 +20,7 @@ const WEB_BASE = "https://grok.com";
 // The chat proxy the pinned CLI reads billing from (its default base URL).
 const CHAT_PROXY_BASE = "https://cli-chat-proxy.grok.com/v1";
 // The client headers the pinned Grok CLI sends with its billing request.
-export const GROK_CLI_VERSION = "1.0.106";
+export const GROK_CLI_VERSION = "1.0.116";
 // A token this close to expiry would be renewed by the CLI; without the CLI
 // the collector reports authentication required instead.
 const EXPIRY_MARGIN_MS = 60_000;
@@ -454,7 +454,7 @@ async function accountMetadata(credential, fetchImpl = fetch, timeoutMs = POLL_B
       headers: {
         ...authHeaders(credential),
         "x-grok-client-version": GROK_CLI_VERSION,
-        "x-grok-client-mode": "interactive",
+        "x-grok-client-mode": "stdio",
         accept: "application/json",
       },
       signal: AbortSignal.timeout(timeoutMs),
@@ -617,7 +617,7 @@ async function billingWithoutCli(credential, fetchImpl, timeoutMs = POLL_BUDGET_
     headers: {
       ...authHeaders(credential),
       "x-grok-client-version": GROK_CLI_VERSION,
-      "x-grok-client-mode": "interactive",
+      "x-grok-client-mode": "stdio",
     },
     signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
   });
