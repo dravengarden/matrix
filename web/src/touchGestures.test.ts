@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
+  bindTouchHoldSafetyGuards,
   createRetargetedTouchClickGuard,
   drawerIgnoresTouch,
   expandedSelection,
@@ -175,4 +176,83 @@ test("an idle writing page lets its editor yield the drawer swipe", () => {
     true,
   );
   assertEquals(drawerIgnoresTouch(null, ignore), false);
+});
+
+test("touch hold safety guards release unclaimed holds on pointerup, selection, hide, and pagehide", () => {
+  const root = new EventTarget();
+  const fakeDoc = Object.assign(new EventTarget(), {
+    visibilityState: "visible" as DocumentVisibilityState,
+  });
+  const origDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origGetSelection = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "getSelection",
+  );
+  let selectionCollapsed = true;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    writable: true,
+    value: fakeDoc,
+  });
+  Object.defineProperty(globalThis, "getSelection", {
+    configurable: true,
+    writable: true,
+    value: () => ({ rangeCount: 1, isCollapsed: selectionCollapsed }),
+  });
+  const events: string[] = [];
+  const dispose = bindTouchHoldSafetyGuards(root, {
+    onUnclaimedEnd: () => events.push("unclaimed"),
+    onInterrupt: () => events.push("interrupt"),
+  });
+  try {
+    // Non-touch and secondary touch pointerup must not disturb an active hold.
+    root.dispatchEvent(
+      Object.assign(new Event("pointerup"), { pointerType: "mouse", isPrimary: true }),
+    );
+    root.dispatchEvent(
+      Object.assign(new Event("pointerup"), { pointerType: "touch", isPrimary: false }),
+    );
+    assertEquals(events, []);
+
+    // Primary touch pointerup releases finger-down holds even if WebKit omits touchend.
+    root.dispatchEvent(
+      Object.assign(new Event("pointerup"), { pointerType: "touch", isPrimary: true }),
+    );
+    assertEquals(events, ["unclaimed"]);
+
+    // Selection expansion without touchmove releases unclaimed holds; collapsed does not.
+    fakeDoc.dispatchEvent(new Event("selectionchange"));
+    assertEquals(events, ["unclaimed"]);
+    selectionCollapsed = false;
+    fakeDoc.dispatchEvent(new Event("selectionchange"));
+    assertEquals(events, ["unclaimed", "unclaimed"]);
+
+    // Backgrounding or pagehide interrupts any stranded touch hold.
+    fakeDoc.dispatchEvent(new Event("visibilitychange"));
+    assertEquals(events, ["unclaimed", "unclaimed"]);
+    fakeDoc.visibilityState = "hidden";
+    fakeDoc.dispatchEvent(new Event("visibilitychange"));
+    globalThis.dispatchEvent(new Event("pagehide"));
+    assertEquals(events, ["unclaimed", "unclaimed", "interrupt", "interrupt"]);
+
+    dispose();
+    root.dispatchEvent(
+      Object.assign(new Event("pointerup"), { pointerType: "touch", isPrimary: true }),
+    );
+    fakeDoc.dispatchEvent(new Event("selectionchange"));
+    fakeDoc.dispatchEvent(new Event("visibilitychange"));
+    globalThis.dispatchEvent(new Event("pagehide"));
+    assertEquals(events, ["unclaimed", "unclaimed", "interrupt", "interrupt"]);
+  } finally {
+    if (origDocument) {
+      Object.defineProperty(globalThis, "document", origDocument);
+    } else {
+      delete (globalThis as Record<string, unknown>).document;
+    }
+    if (origGetSelection) {
+      Object.defineProperty(globalThis, "getSelection", origGetSelection);
+    } else {
+      delete (globalThis as Record<string, unknown>).getSelection;
+    }
+  }
 });

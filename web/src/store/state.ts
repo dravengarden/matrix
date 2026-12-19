@@ -309,21 +309,23 @@ export function flushNotify(): void {
   for (const listener of listeners) listener();
 }
 
+const activePresentationHolds = new Set<() => void>();
+
 /** Freeze visible store subscribers while canonical websocket state continues
  * reducing. Reference-counted so a gesture that begins during another release
  * window cannot unfreeze the workspace early. Releasing coalesces the entire
  * interval into one latest-snapshot notification. */
 export function holdStorePresentation(): () => void {
-  rt.presentationHoldCount += 1;
-  let released = false;
-  return (): void => {
-    if (released) return;
-    released = true;
-    rt.presentationHoldCount = Math.max(0, rt.presentationHoldCount - 1);
+  const release = (): void => {
+    if (!activePresentationHolds.delete(release)) return;
+    rt.presentationHoldCount = activePresentationHolds.size;
     if (rt.presentationHoldCount === 0 && rt.notifyScheduled) {
       scheduleNotifyFrame();
     }
   };
+  activePresentationHolds.add(release);
+  rt.presentationHoldCount = activePresentationHolds.size;
+  return release;
 }
 
 /** Canonical timeline access for the transcript's post-freeze catch-up. Unlike
@@ -404,14 +406,48 @@ export function waitForState(
   return waitForSnapshot(() => rt.state, canonicalAckListeners, predicate, label, NETWORK_ACTION_TIMEOUT_MS);
 }
 
+const PRESENTATION_HOLD_RESCUE_MS = 1_500;
+
 /** Composer clear must wait for the painted snapshot, not canonical reduce.
  * A drawer/pager hold keeps `presentedState` frozen while IndexedDB already
- * has the overlay, and clearing then leaves a blank hole until the hold ends. */
+ * has the overlay, and clearing then leaves a blank hole until the hold ends.
+ * If presentation stays frozen past any settle animation while canonical state
+ * already reflects the send, release stranded holds and flush instead of
+ * rejecting an already-committed prompt after 10 s. */
 export function waitForPresentedState(
   predicate: (snapshot: State) => boolean,
   label: string,
+  rescueMs = PRESENTATION_HOLD_RESCUE_MS,
 ): Promise<void> {
-  return waitForSnapshot(() => rt.presentedState, listeners, predicate, label, NETWORK_ACTION_TIMEOUT_MS);
+  if (predicate(rt.presentedState)) return Promise.resolve();
+  const rescueTimer = globalThis.setTimeout(() => {
+    if (predicate(rt.presentedState) || !predicate(rt.state)) return;
+    if (rt.presentationHoldCount > 0) {
+      const released = activePresentationHolds.size;
+      activePresentationHolds.clear();
+      rt.presentationHoldCount = 0;
+      console.warn("released stranded store presentation hold", {
+        label,
+        heldCount: released,
+        rescueMs,
+      });
+      reportClientLog(
+        "warn",
+        "delivery_confirmation_delayed",
+        "Released stranded store presentation hold",
+        {
+          connected: isConnected(),
+          ...(rt.openedSessionId !== undefined ? { session_id: rt.openedSessionId } : {}),
+        },
+      );
+    }
+    rt.notifyScheduled = true;
+    flushNotify();
+  }, rescueMs);
+  return waitForSnapshot(() => rt.presentedState, listeners, predicate, label, NETWORK_ACTION_TIMEOUT_MS)
+    .finally(() => {
+      globalThis.clearTimeout(rescueTimer);
+    });
 }
 
 export function acknowledgeActionProbe(nonce: number): boolean {

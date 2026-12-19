@@ -211,3 +211,54 @@ export function followDetachedTouchStream(
     node.removeEventListener("touchcancel", cancel as EventListener);
   };
 }
+
+export interface TouchHoldSafetyHandlers {
+  onUnclaimedEnd: () => void;
+  onInterrupt: () => void;
+}
+
+/** Release finger-down presentation holds when iOS WebKit omits touchend
+ *  (e.g. disabling a button during pointerup, long-press selection without
+ *  touchmove, or hiding/backgrounding the page mid-touch). */
+export function bindTouchHoldSafetyGuards(
+  target: EventTarget,
+  handlers: TouchHoldSafetyHandlers,
+): () => void {
+  const onPointerUp = (event: Event): void => {
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType !== "touch" || !pointer.isPrimary) return;
+    handlers.onUnclaimedEnd();
+  };
+  const onSelectionChange = (): void => {
+    if (expandedSelection(globalThis.getSelection?.() ?? null)) {
+      handlers.onUnclaimedEnd();
+    }
+  };
+  const onVisibilityChange = (): void => {
+    if (globalThis.document?.visibilityState === "hidden") {
+      handlers.onInterrupt();
+    }
+  };
+  const onPageHide = (): void => {
+    handlers.onInterrupt();
+  };
+  target.addEventListener("pointerup", onPointerUp, {
+    capture: true,
+    passive: true,
+  });
+  globalThis.document?.addEventListener("selectionchange", onSelectionChange);
+  globalThis.document?.addEventListener("visibilitychange", onVisibilityChange);
+  globalThis.addEventListener("pagehide", onPageHide);
+  return () => {
+    target.removeEventListener("pointerup", onPointerUp, true);
+    globalThis.document?.removeEventListener(
+      "selectionchange",
+      onSelectionChange,
+    );
+    globalThis.document?.removeEventListener(
+      "visibilitychange",
+      onVisibilityChange,
+    );
+    globalThis.removeEventListener("pagehide", onPageHide);
+  };
+}

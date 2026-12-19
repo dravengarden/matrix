@@ -281,3 +281,49 @@ test("an iOS long-press selection releases an unclaimed drawer and pager", () =>
       pagerMove.indexOf("return;", pagerSelection),
   );
 });
+
+test("ignored touches, fast settles, and missing touchend never leak presentation holds", async () => {
+  // Both drawer and pager must wire safety guards (pointerup, selectionchange,
+  // visibilitychange, pagehide) so a dropped touchend cannot freeze the store.
+  assert(drawerSource.includes("bindTouchHoldSafetyGuards(gestureTarget,"));
+  assert(productShellSource.includes("bindTouchHoldSafetyGuards(shell,"));
+
+  // Starting a touch on an ignored target (e.g. focused composer or Send) must
+  // release any orphaned unclaimed hold instead of clearing gesture silently.
+  const drawerStart = drawerSource.slice(
+    drawerSource.indexOf("const onTouchStart = (event: TouchEvent): void => {"),
+    drawerSource.indexOf("const onTouchMove = (event: TouchEvent): void => {"),
+  );
+  const drawerIgnoreBranch = drawerStart.slice(
+    drawerStart.indexOf("hasHorizontalScroller("),
+  );
+  assert(drawerIgnoreBranch.includes("abandonUnclaimed();"));
+  assertEquals(drawerIgnoreBranch.includes("gesture = null;"), false);
+
+  const pagerStart = productShellSource.slice(
+    productShellSource.indexOf("const onTouchStart = (event: TouchEvent): void => {"),
+    productShellSource.indexOf("const onTouchMove = (event: TouchEvent): void => {"),
+  );
+  const pagerIgnoreBranch = pagerStart.slice(
+    pagerStart.indexOf("!shouldReservePagerStart("),
+  );
+  assert(pagerIgnoreBranch.includes("disarmPagerPresentation();"));
+
+  // A fast pager flick settling before bookkeepingFrame fires must cancel the
+  // pending frame and release the finger-down presentation hold.
+  const pagerSettle = productShellSource.slice(
+    productShellSource.indexOf("const settle = ("),
+    productShellSource.indexOf("const restoreWedgedPage ="),
+  );
+  assert(pagerSettle.includes("cancelAnimationFrame(bookkeepingFrame)"));
+  assert(pagerSettle.includes("else disarmPagerPresentation();"));
+
+  // Sheet presentation hold must observe subtree removal, not only attribute edits.
+  const motionSource = await readFile(
+    new URL("./mobilePresentationMotion.ts", import.meta.url),
+    "utf8",
+  );
+  const observeAt = motionSource.indexOf("observer.observe(root,");
+  assert(observeAt >= 0);
+  assert(motionSource.slice(observeAt, observeAt + 160).includes("childList: true"));
+});

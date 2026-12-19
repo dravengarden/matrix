@@ -30,6 +30,7 @@ import {
   pushDrawerVelocitySample,
 } from "./obsidianDrawerGesture";
 import {
+  bindTouchHoldSafetyGuards,
   drawerIgnoresTouch,
   expandedSelection,
   followDetachedTouchStream,
@@ -50,6 +51,15 @@ export type MobileSpatialDrawerSettle = (
 export interface MobileSpatialDrawerBinding {
   settle: MobileSpatialDrawerSettle;
   dispose: () => void;
+}
+
+function cancelScheduledIdle(id: number | undefined): void {
+  if (id === undefined) return;
+  if (typeof globalThis.cancelIdleCallback === "function") {
+    globalThis.cancelIdleCallback(id);
+  } else {
+    globalThis.clearTimeout(id);
+  }
 }
 
 function drawerTouchThresholds(
@@ -240,14 +250,8 @@ export function bindMobileSpatialDrawer({
     // this one: cancel it before deciding the freeze is already owned.
     if (releaseFrame !== 0) cancelAnimationFrame(releaseFrame);
     releaseFrame = 0;
-    if (releaseIdle !== undefined) {
-      if (typeof globalThis.cancelIdleCallback === "function") {
-        globalThis.cancelIdleCallback(releaseIdle);
-      } else {
-        globalThis.clearTimeout(releaseIdle);
-      }
-      releaseIdle = undefined;
-    }
+    cancelScheduledIdle(releaseIdle);
+    releaseIdle = undefined;
     if (directManipulationActive) return;
     settleGen += 1;
     globalThis.clearTimeout(settleTimer);
@@ -415,6 +419,7 @@ export function bindMobileSpatialDrawer({
       directManipulationActive && releaseFrame === 0 &&
       releaseIdle === undefined
     ) releaseDirectManipulation();
+    else if (presentationArmed) disarmPresentation();
     const width = presentationWidth > 1 ? presentationWidth : drawerWidth();
     const open = getOpen();
     if (Math.abs(currentOffset - (open ? width : 0)) <= 0.5) return;
@@ -435,7 +440,7 @@ export function bindMobileSpatialDrawer({
       gesture = null;
       commit = false;
       settle(orphan.startOpen, 0, releaseDirectManipulation, orphan.width);
-    }
+    } else if (gesture !== null) abandonUnclaimed();
     restoreWedgedPeek();
     const touch = event.touches[0];
     const target = event.target instanceof Element ? event.target : null;
@@ -451,7 +456,7 @@ export function bindMobileSpatialDrawer({
       drawerIgnoresTouch(target, ignoreSelector) ||
       hasHorizontalScroller(event.target, gestureTarget)
     ) {
-      gesture = null;
+      abandonUnclaimed();
       return;
     }
     const now = performance.now();
@@ -580,7 +585,7 @@ export function bindMobileSpatialDrawer({
   };
   const onTouchEnd = (): void => {
     stopFollowingDetachedStream();
-    if (!gesture) return;
+    if (!gesture) { if (presentationArmed) disarmPresentation(); return; }
     if (!gesture.locked) {
       abandonUnclaimed();
       return;
@@ -629,13 +634,16 @@ export function bindMobileSpatialDrawer({
   gestureTarget.addEventListener("touchmove", onTouchMove, { passive: false });
   gestureTarget.addEventListener("touchend", onTouchEnd, { passive: true });
   gestureTarget.addEventListener("touchcancel", onTouchCancel, { passive: true });
-  const onPageHide = (): void => { if (gesture) onTouchCancel(); else restoreWedgedPeek(); };
+  const releaseHoldGuards = bindTouchHoldSafetyGuards(gestureTarget, {
+    onUnclaimedEnd: () => { if (gesture?.locked === true) return; stopFollowingDetachedStream(); if (gesture) abandonUnclaimed(); else if (presentationArmed) disarmPresentation(); },
+    onInterrupt: () => { if (gesture) onTouchCancel(); else restoreWedgedPeek(); },
+  });
   globalThis.addEventListener("resize", onResize);
-  globalThis.addEventListener("pagehide", onPageHide);
 
   return {
     settle,
     dispose: () => {
+      releaseHoldGuards();
       stopFollowingDetachedStream();
       if (gesture?.locked || directManipulationActive) {
         globalThis.dispatchEvent(new CustomEvent("cowboy:transcript-direct-manipulation-end"));
@@ -646,7 +654,6 @@ export function bindMobileSpatialDrawer({
       gestureTarget.removeEventListener("touchend", onTouchEnd);
       gestureTarget.removeEventListener("touchcancel", onTouchCancel);
       globalThis.removeEventListener("resize", onResize);
-      globalThis.removeEventListener("pagehide", onPageHide);
       globalThis.clearTimeout(settleTimer);
       pendingSettle = false;
       gestureTarget.removeAttribute("data-mobile-drawer-moving"); gestureTarget.removeAttribute("data-mobile-drawer-claimed");
@@ -662,13 +669,7 @@ export function bindMobileSpatialDrawer({
       }
       lastPublishedProgress = null;
       if (releaseFrame !== 0) cancelAnimationFrame(releaseFrame);
-      if (releaseIdle !== undefined) {
-        if (typeof globalThis.cancelIdleCallback === "function") {
-          globalThis.cancelIdleCallback(releaseIdle);
-        } else {
-          globalThis.clearTimeout(releaseIdle);
-        }
-      }
+      cancelScheduledIdle(releaseIdle);
       if (!shouldKeepDrawerDepth(getOpen(), currentOffset)) {
         gestureTarget.removeAttribute("data-mobile-drawer-open");
         gestureTarget.removeAttribute("data-mobile-drawer-progress");

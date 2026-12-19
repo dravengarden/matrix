@@ -215,6 +215,7 @@ export function bindMobileSheetPresentationHold(
   const observer = new MutationObserver(applyMoving);
   observer.observe(root, {
     subtree: true,
+    childList: true,
     attributes: true,
     attributeFilter: ["data-detent-moving"],
   });

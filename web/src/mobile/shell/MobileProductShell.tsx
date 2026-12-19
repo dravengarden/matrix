@@ -24,6 +24,7 @@ import {
   obsidianDrawerLockPx,
 } from "../../obsidianDrawerGesture";
 import {
+  bindTouchHoldSafetyGuards,
   expandedSelection,
   followDetachedTouchStream,
   hasHorizontalScroller,
@@ -259,22 +260,16 @@ export function MobileProductShell(
       cachedWidth?: number,
     ): void => {
       globalThis.clearTimeout(settleTimer);
+      if (bookkeepingFrame !== 0) { globalThis.cancelAnimationFrame(bookkeepingFrame); bookkeepingFrame = 0; }
       const releaseOffset = currentOffset;
-      // Complete geometry reads before transition/style writes. Both pages are
-      // large application surfaces, so a forced layout here is expensive.
+      // Complete geometry reads before transition/style writes.
       const width = cachedWidth ?? shell.clientWidth;
       presentationWidth = width;
       const targetOffset = pagerTargetOffset(next, width);
-      const remaining = Math.min(
-        1,
-        Math.abs(targetOffset - releaseOffset) / width,
-      );
+      const remaining = Math.min(1, Math.abs(targetOffset - releaseOffset) / width);
       const duration = mobileDrawerSettleDurationMs(remaining, releaseVelocity);
-      const transition =
-        `transform ${String(duration)}ms ${MOBILE_DRAWER_SETTLE_EASING}`;
-      if (targetOffset !== releaseOffset) {
-        shell.setAttribute("data-mobile-product-settling", "true");
-      }
+      const transition = `transform ${String(duration)}ms ${MOBILE_DRAWER_SETTLE_EASING}`;
+      if (targetOffset !== releaseOffset) shell.setAttribute("data-mobile-product-settling", "true");
       setPagerTransition(agentPage, reviewPage, transition);
       render(targetOffset, width);
       const changed = next !== productRef.current;
@@ -286,6 +281,7 @@ export function MobileProductShell(
         shell.removeAttribute("data-mobile-product-settling");
         setProduct(next);
         if (directManipulationActive) releaseDirectManipulation();
+        else disarmPagerPresentation();
       }, duration + 20);
       writeDualStorage(PRODUCT_STORAGE_KEY, next);
       if (next === "review") dismissMobileSoftwareKeyboardForSwipe();
@@ -306,28 +302,20 @@ export function MobileProductShell(
       settle(productRef.current, 0, width);
     };
     const onTouchStart = (event: TouchEvent): void => {
-      if (draftActiveRef.current) return;
-      // Keep a claimed swipe on the finger that claimed it. Restarting the
-      // recognizer for a second contact drops `locked`, and the touchend that
-      // follows then returns without settling.
-      if (
-        pagerIgnoresAdditionalTouch(
-          gesture?.locked === true,
-          event.touches.length,
-        )
-      ) return;
+      if (draftActiveRef.current) { disarmPagerPresentation(); return; }
+      if (pagerIgnoresAdditionalTouch(gesture?.locked === true, event.touches.length)) return;
       stopFollowingDetachedStream();
       if (gesture?.locked === true) {
-        // A single new contact while this pager still believes a swipe is
-        // claimed means the previous stream never delivered its end. Land that
-        // page before interpreting the new touch.
         const orphan = gesture;
         gesture = null;
         settle(orphan.product, 0, orphan.width);
+      } else if (gesture !== null) {
+        gesture = null;
+        disarmPagerPresentation();
       }
       restoreWedgedPage();
       const touch = event.touches[0];
-      if (!touch) return;
+      if (!touch) { disarmPagerPresentation(); return; }
       const ignored = ignoredGestureTarget(event.target, shell);
       const overlayOwnsGesture =
         modalOwnsGesture() ||
@@ -336,6 +324,7 @@ export function MobileProductShell(
         (productRef.current === "review" && reviewDrawerOpenRef.current);
       if (!shouldReservePagerStart(ignored, overlayOwnsGesture)) {
         gesture = null;
+        disarmPagerPresentation();
         return;
       }
       const now = performance.now();
@@ -455,7 +444,7 @@ export function MobileProductShell(
     };
     const onTouchEnd = (): void => {
       stopFollowingDetachedStream();
-      if (!gesture) return;
+      if (!gesture) { disarmPagerPresentation(); return; }
       if (!gesture.locked) {
         gesture = null;
         disarmPagerPresentation();
@@ -516,8 +505,13 @@ export function MobileProductShell(
       passive: true,
     });
     globalThis.addEventListener("resize", onResize);
+    const releaseHoldGuards = bindTouchHoldSafetyGuards(shell, {
+      onUnclaimedEnd: () => { if (gesture?.locked === true) return; stopFollowingDetachedStream(); gesture = null; disarmPagerPresentation(); },
+      onInterrupt: () => { if (gesture) onTouchCancel(); else { restoreWedgedPage(); disarmPagerPresentation(); } },
+    });
     const releaseSheetHold = bindMobileSheetPresentationHold(shell);
     return () => {
+      releaseHoldGuards();
       releaseSheetHold();
       stopFollowingDetachedStream();
       globalThis.removeEventListener(MOBILE_OPEN_PRODUCT_EVENT, onOpenProduct);
