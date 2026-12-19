@@ -119,7 +119,7 @@ impl Likelihood {
         let [m, cross, c] = self.hessian;
         let det = m * c - cross.powi(2);
         let [gm, gc] = self.gradient;
-        (m < 0.0 && det > 0.0).then(|| [(cross * gc - c * gm) / det, (cross * gm - m * gc) / det])
+        (m < 0.0 && det > 0.0).then_some([(cross * gc - c * gm) / det, (cross * gm - m * gc) / det])
     }
 }
 

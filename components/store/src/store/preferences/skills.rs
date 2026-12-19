@@ -49,8 +49,16 @@ fn families(purpose: Purpose, provider: &str) -> &'static [&'static str] {
         (_, "codex") => &["sol", "astra"],
         (Purpose::Review, "claude-code") => &["opus", "fable"],
         (_, "claude-code") => &["opus", "fable", "sonnet"],
-        (Purpose::Review, "antigravity") => &["gemini-neon", "gemini-hydrogen", "opus"],
-        (_, "antigravity") => &["gemini-neon", "gemini-hydrogen", "opus", "sonnet"],
+        (Purpose::Review, "antigravity") => {
+            &["gemini-neon", "gemini-helium", "gemini-hydrogen", "opus"]
+        }
+        (_, "antigravity") => &[
+            "gemini-neon",
+            "gemini-helium",
+            "gemini-hydrogen",
+            "opus",
+            "sonnet",
+        ],
         _ => &[],
     }
 }
@@ -136,7 +144,7 @@ impl Default for ReviewSkillConfig {
                 analysis: vec![
                     c("codex", "astra", "medium"),
                     c("claude-code", "sonnet", "medium"),
-                    c("antigravity", "gemini-hydrogen", "high"),
+                    c("antigravity", "gemini-helium", "high"),
                 ],
             },
             quota_conserve_threshold_percent: 20,
@@ -144,7 +152,7 @@ impl Default for ReviewSkillConfig {
                 routine: vec![
                     c("codex", "astra", "medium"),
                     c("claude-code", "opus", "default"),
-                    c("antigravity", "gemini-hydrogen", "high"),
+                    c("antigravity", "gemini-helium", "high"),
                 ],
             },
             avoid_same_family: true,

@@ -463,13 +463,13 @@ async fn generated_variants_keep_legacy_targets_and_use_catalog_overrides() -> R
         "s",
         "antigravity",
         Some(account.clone()),
-        Some("gemini-hydrogen-xhigh".into()),
+        Some("gemini-helium-xhigh".into()),
     );
     let (key, mut fields) = variant.resolve(state, &registry)?;
     fields.allow_session_override = false;
     let definition = catalog::definition(state, &fields, variant.preset.as_deref())?;
     let id = db
-        .create_agent(OWNER_ID, "hydrogen", &definition, Some(&key))
+        .create_agent(OWNER_ID, "helium", &definition, Some(&key))
         .await?;
     defaults::generate(&state.accounts, OWNER_ID).await?;
     defaults::generate(&state.accounts, OWNER_ID).await?;

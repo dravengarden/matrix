@@ -291,26 +291,29 @@ enforced by `tools/check-ui-boundaries.ts`):
   revocation. Signed plugins stay pure data IR; sandboxed apps never receive
   host React context, MUI theme objects, or global command registration.
 
-### 5.2 Tight-Space & Overflow Adaptation Laws (Mandatory)
+### 5.2 Dynamic Space & Overflow Adaptation Laws (Mandatory)
 
-Every L1/L2/L3 component must treat constrained space as a primary design state
-(mirroring `docs/ux-principles.md#tight-space-and-overflow-adaptation-mandatory`):
+Every L1/L2/L3 component must treat both ample space and constrained space as
+primary design states
+(mirroring `docs/ux-principles.md#dynamic-space-adaptation-and-overflow-mandatory`):
 
-1. **Zero-crush / zero-overlap invariant:** Composite flex items containing
-   non-shrinking icons, badges, keycaps, or close buttons MUST NOT combine
-   `min-width: 0` with unclipped default `flex-shrink: 1`. Either keep items
-   `flex-shrink: 0` inside a bounded scroll/overflow rail or enforce a readable
-   `min-width` + `overflow: hidden` around a single truncating label span.
+1. **Bounded natural expansion & zero-crush invariant:** Never prematurely
+   truncate labels while unused track space sits empty beside them; expand
+   items to their natural title width up to a visual ceiling without inflating
+   short labels. When crowded, compress proportionally down to explicit readable
+   floors before overflowing. Composite flex items containing non-shrinking
+   icons, badges, keycaps, or close buttons MUST NOT combine `min-width: 0`
+   with unclipped default `flex-shrink: 1`.
 2. **Container-aware adaptation:** Components inside panes, splits, or bars
-   (`TabStrip`, `QuotaStrip`, `RunConfigStrip`, `PaneHeader`, `Navigator`) must
-   observe their own container box (`ResizeObserver` / container queries) —
-   never rely solely on `window.innerWidth`.
+   (`TabStrip`, `DesktopTabStrip`, `QuotaStrip`, `RunConfigStrip`, `PaneHeader`,
+   `Navigator`) must observe their own container box (`ResizeObserver` /
+   container queries) — never rely solely on `window.innerWidth`.
 3. **Class-specific overflow contracts:**
-   - `TabStrip` & `Navigator` activity rails: non-crushing `flex-shrink: 0`
-     items, hidden-scrollbar horizontal scroll with wheel support and soft edge
-     fade masks, active-tab auto-scroll into view, compact inactive-tab
-     compression (`< 540px`), and an automatic `+N` overflow menu whenever
-     items exceed visible track width.
+   - `TabStrip`, `DesktopTabStrip`, & `Navigator` activity rails: three-regime
+     adaptive width allocation (natural fit up to visual ceiling → elastic
+     proportional compression down to readable floors with active-tab
+     protection → automatic `+N` overflow menu + edge-faded scroll rail and
+     active-tab auto-scroll).
    - `QuotaStrip` & `RunConfigStrip`: progressive density shedding (`full` →
      `compact` → `pill` / single right-edge ellipsis) preserving highest-signal
      data first and degrading to StatusLine / Mobile `+` sheet when host chrome

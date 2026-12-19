@@ -106,7 +106,10 @@ pub(in crate::server::evals) trait ReadQuery: Sized + Send {
     fn echo_windows(&self) -> Vec<(&'static str, Value)> {
         vec![("window", json!(self.window()))]
     }
-    fn compute(self, ctx: &mut Context<'_>) -> impl Future<Output = Result<Value, Failure>> + Send;
+    fn compute<'a>(
+        self,
+        ctx: &'a mut Context<'_>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send + 'a>>;
 }
 
 pub(in crate::server::evals) async fn serve<Q: ReadQuery>(

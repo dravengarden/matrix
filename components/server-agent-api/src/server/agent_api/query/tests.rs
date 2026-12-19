@@ -664,15 +664,15 @@ fn device_observation_reports_cli_capacity_without_revising_declarations() {
 async fn profile_resolution_is_inside_the_precheck_deadline() {
     struct Slow;
     impl super::super::Host for Slow {
-        async fn query_profile(&self) -> Profile {
-            std::future::pending().await
+        fn query_profile(&self) -> super::super::BoxFuture<'_, Profile> {
+            Box::pin(std::future::pending())
         }
-        async fn call(
-            &self,
-            _: &str,
+        fn call<'a>(
+            &'a self,
+            _: &'a str,
             _: Value,
             _: std::time::Duration,
-        ) -> std::result::Result<Value, String> {
+        ) -> super::super::BoxFuture<'a, std::result::Result<Value, String>> {
             panic!("unexpected broker read")
         }
     }

@@ -340,6 +340,286 @@ test("a failed command asks the keeper only about paths it was refused", async (
   assert.equal(asked.length, 1);
 });
 
+test("isolated file tools report path_closed_by_isolation only for filesystem refusals", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "matrix-file-isolation-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "work");
+  const home = join(root, "home");
+  const stateDir = join(root, "state");
+  await mkdir(cwd, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(stateDir, { mode: 0o700 });
+
+  const generic =
+    "Target operation failed or its result is unknown. Do not repeat a mutation; inspect its state first.";
+  const roFile = join(root, "ro", "file.txt");
+  const roNew = join(root, "ro", "missing", "new.txt");
+  const roNotebook = join(root, "ro", "book.ipynb");
+  const roUnreadable = join(root, "ro", "chmod000.txt");
+  const hiddenFile = join(root, "hidden", "token");
+  const hiddenDirFile = join(root, "hidden-dir", "creds");
+  const hiddenNotebook = join(root, "hidden", "secret.ipynb");
+  const writableFile = join(cwd, "plain.txt");
+
+  const hiddenPaths = new Set([hiddenFile, hiddenDirFile, hiddenNotebook]);
+  const readOnlyPaths = new Set([roFile, roNew, roNotebook, roUnreadable]);
+  const notebookJson = JSON.stringify({
+    cells: [{ id: "c1", cell_type: "code", metadata: {}, source: ["x = 1\n"], outputs: [] }],
+    metadata: { language_info: { name: "python" } },
+  });
+  const contents = new Map([
+    [roFile, "before\n"],
+    [roNotebook, notebookJson],
+    [writableFile, "plain\n"],
+  ]);
+
+  const remoteError = (code, message, data) =>
+    Object.assign(new Error("Target operation failed"), {
+      remote: { code, message, ...(data ? { data } : {}) },
+    });
+  const closedEvent = (path, state) => ({
+    code: "path_closed_by_isolation",
+    what:
+      state === "hidden"
+        ? `${path} exists, and this session may not open it.`
+        : `${path} is read-only in this session.`,
+    why: "Sessions of this project are isolated.",
+    fix: "Work in this session's worktree or $TMPDIR.",
+    needs_approval: "Ask the owner to add it to the project environment.",
+  });
+
+  const asked = [];
+  let closedPathsMode = "normal";
+  let overrideError = null;
+  let applyCalls = 0;
+
+  const connection = {
+    isolated: true,
+    info: { userHomeDir: pathToFileURL(home).href },
+    async call(method, params) {
+      if (method === "matrix/closedPaths") {
+        asked.push(params);
+        if (closedPathsMode === "throw") throw new Error("Target request timed out");
+        if (closedPathsMode === "null") return { event: null };
+        const denied = (params.denied ?? []).find((p) => hiddenPaths.has(p));
+        if (denied) return { event: closedEvent(denied, "hidden") };
+        const ro = (params.read_only ?? []).find((p) => readOnlyPaths.has(p));
+        if (ro) return { event: closedEvent(ro, "read_only") };
+        return { event: null };
+      }
+      const target = params.path ? fileURLToPath(params.path) : undefined;
+      if (overrideError && method !== "fs/getMetadata") throw overrideError;
+      if (method === "fs/getMetadata") {
+        if (target === hiddenDirFile) throw remoteError(-32600, "Permission denied (os error 13)");
+        if (hiddenPaths.has(target)) return { isFile: true, isDirectory: false, size: 0 };
+        if (target === roUnreadable) return { isFile: true, isDirectory: false, size: 12 };
+        if (contents.has(target)) {
+          return {
+            isFile: true,
+            isDirectory: false,
+            size: Buffer.byteLength(contents.get(target)),
+          };
+        }
+        throw remoteError(-32004, "No such file or directory (os error 2)");
+      }
+      if (method === "fs/readFile") {
+        if (hiddenPaths.has(target) || target === roUnreadable) {
+          throw remoteError(-32600, "Permission denied (os error 13)");
+        }
+        if (contents.has(target)) {
+          return { dataBase64: Buffer.from(contents.get(target)).toString("base64") };
+        }
+        throw remoteError(-32004, "No such file or directory (os error 2)");
+      }
+      if (method === "fs/createDirectory") {
+        if (target === dirname(roNew)) {
+          throw remoteError(-32603, "Read-only file system (os error 30)");
+        }
+        return {};
+      }
+      if (method === "fs/writeFile") {
+        if (readOnlyPaths.has(target)) {
+          throw remoteError(-32603, "Read-only file system (os error 30)");
+        }
+        if (hiddenPaths.has(target)) {
+          throw remoteError(-32600, "Permission denied (os error 13)");
+        }
+        contents.set(target, Buffer.from(params.dataBase64, "base64").toString("utf8"));
+        return {};
+      }
+      throw new Error(`Unexpected ${method}`);
+    },
+  };
+
+  const tools = new WorkspaceTools(
+    connection,
+    { workspace: { cwd }, environment: { id: "isolation-file-tools" } },
+    join(stateDir, "state.json"),
+  );
+  await tools.load();
+  const expectClosed = (path, state) => {
+    const ev = closedEvent(path, state);
+    return [ev.what, ev.why, ev.fix, ev.needs_approval].join(" ");
+  };
+
+  // Isolated Read: hidden file (fs/readFile EACCES) and hidden dir (fs/getMetadata EACCES).
+  for (const target of [hiddenFile, hiddenDirFile]) {
+    asked.length = 0;
+    const res = await tools.call("read", { file_path: target });
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text, expectClosed(target, "hidden"));
+    assert.deepEqual(asked, [{ denied: [target], read_only: [] }]);
+  }
+
+  // Isolated Read on a read-only path that fails with EACCES must never report read_only isolation.
+  asked.length = 0;
+  let res = await tools.call("read", { file_path: roUnreadable });
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, generic);
+  assert.deepEqual(asked, [{ denied: [roUnreadable], read_only: [] }]);
+
+  // Isolated Read failing with an unexpected EROFS error does not query closedPaths.
+  asked.length = 0;
+  overrideError = remoteError(-32603, "Read-only file system (os error 30)");
+  res = await tools.call("read", { file_path: roFile });
+  overrideError = null;
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, generic);
+  assert.deepEqual(asked, []);
+
+  // Isolated Write: read-only existing file (fs/writeFile EROFS), read-only missing parent
+  // (fs/createDirectory EROFS), and hidden file (fs/readFile EACCES).
+  for (const [target, state] of [
+    [roFile, "read_only"],
+    [roNew, "read_only"],
+    [hiddenFile, "hidden"],
+  ]) {
+    asked.length = 0;
+    res = await tools.call("write", { file_path: target, content: "after\n" });
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text, expectClosed(target, state));
+    assert.deepEqual(asked, [{ denied: [target], read_only: [target] }]);
+  }
+
+  // Isolated Edit: unbuffered read-only and hidden paths.
+  for (const [target, state] of [
+    [roFile, "read_only"],
+    [hiddenFile, "hidden"],
+  ]) {
+    asked.length = 0;
+    res = await tools.call("edit", {
+      file_path: target,
+      old_string: "before",
+      new_string: "after",
+    });
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text, expectClosed(target, state));
+    assert.deepEqual(asked, [{ denied: [target], read_only: [target] }]);
+  }
+
+  // Isolated NotebookEdit: read-only (after Read) and hidden paths.
+  assert.equal((await tools.call("read", { file_path: roNotebook })).isError, false);
+  asked.length = 0;
+  res = await tools.call("notebookedit", {
+    notebook_path: roNotebook,
+    cell_id: "c1",
+    new_source: "x = 2\n",
+  });
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, expectClosed(roNotebook, "read_only"));
+  assert.deepEqual(asked, [{ denied: [roNotebook], read_only: [roNotebook] }]);
+
+  asked.length = 0;
+  res = await tools.call("notebookedit", {
+    notebook_path: hiddenNotebook,
+    cell_id: "c1",
+    new_source: "x = 2\n",
+  });
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, expectClosed(hiddenNotebook, "hidden"));
+  assert.deepEqual(asked, [{ denied: [hiddenNotebook], read_only: [hiddenNotebook] }]);
+
+  // Buffered file-helper path: Read caches copy, apply helper fails with EROFS, fallback
+  // fs/writeFile fails with EROFS, and both Write and Edit report path_closed_by_isolation.
+  tools.fileHelper = "/usr/bin/fake-file-helper";
+  tools.command = async (argv) => {
+    if (argv.includes("apply")) {
+      applyCalls++;
+      return {
+        exitCode: 0,
+        exited: true,
+        closed: true,
+        output: JSON.stringify({
+          schema: 1,
+          status: "error",
+          error: "Read-only file system (os error 30)",
+        }),
+      };
+    }
+    throw new Error(`Unexpected command ${argv.join(" ")}`);
+  };
+  assert.equal((await tools.call("read", { file_path: roFile })).isError, false);
+  asked.length = 0;
+  res = await tools.call("edit", { file_path: roFile, old_string: "before", new_string: "after" });
+  assert.equal(res.isError, true);
+  assert.equal(applyCalls, 1);
+  assert.equal(res.content[0].text, expectClosed(roFile, "read_only"));
+  assert.deepEqual(asked, [{ denied: [roFile], read_only: [roFile] }]);
+
+  asked.length = 0;
+  res = await tools.call("write", { file_path: roFile, content: "after\n" });
+  assert.equal(res.isError, true);
+  assert.equal(applyCalls, 2);
+  assert.equal(res.content[0].text, expectClosed(roFile, "read_only"));
+  assert.deepEqual(asked, [{ denied: [roFile], read_only: [roFile] }]);
+  tools.fileHelper = undefined;
+
+  // Non-isolated fallback: never queries matrix/closedPaths and preserves generic message.
+  connection.isolated = false;
+  asked.length = 0;
+  res = await tools.call("read", { file_path: hiddenFile });
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, generic);
+  res = await tools.call("write", { file_path: roFile, content: "after\n" });
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, generic);
+  assert.deepEqual(asked, []);
+
+  // Non-refusal remote errors while isolated never query matrix/closedPaths.
+  connection.isolated = true;
+  for (const err of [
+    remoteError(
+      -32000,
+      "Execution unavailable or result unknown; no local fallback and no replay",
+      { outcome: "unknown" },
+    ),
+    remoteError(-32000, "Permission denied", { outcome: "unknown" }),
+    remoteError(
+      -32000,
+      "This is a read-only managed call: fs/writeFile is unavailable. Inspect the snapshot and report findings instead of changing files.",
+    ),
+    remoteError(-32603, "No space left on device (os error 28)"),
+  ]) {
+    asked.length = 0;
+    overrideError = err;
+    res = await tools.call("write", { file_path: writableFile, content: "x\n" });
+    overrideError = null;
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text, generic);
+    assert.deepEqual(asked, []);
+  }
+
+  // Keeper returning null event or RPC failure preserves the exact generic message.
+  for (const mode of ["null", "throw"]) {
+    closedPathsMode = mode;
+    asked.length = 0;
+    res = await tools.call("write", { file_path: roFile, content: "after\n" });
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text, generic);
+    assert.deepEqual(asked, [{ denied: [roFile], read_only: [roFile] }]);
+  }
+});
+
 test("the startup survey answers every walk as the per-walk queries do", async (t) => {
   const paths = await tree(t);
   const surveyed = await discover(t, paths);

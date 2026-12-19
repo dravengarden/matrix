@@ -113,68 +113,74 @@ impl ReadQuery for Drilldown {
         filter_hash(&(self.filters_hash, self.window.bounds(), &self.cursor))
     }
 
-    async fn compute(self, ctx: &mut Context<'_>) -> Result<Value, Failure> {
-        if self.cursor.as_ref().is_some_and(|cursor| {
-            cursor.scope != ctx.scope.fingerprint()
-                || cursor.registry_digest != ctx.registry.digest
-                || cursor.complete_through_ms != ctx.watermark()
-                || cursor.filters != self.filters_hash
-        }) {
-            return Err(CURSOR_ERROR.into());
-        }
-        let bounds = self.window.bounds();
-        let metric = ctx.registry.metric(&self.metric).expect("validated metric");
-        let families = families(metric);
-        let coverage = ctx.cover(&families, bounds).await?;
-        let tier = coverage.tier(&families, bounds);
-        let mut plan = ScanPlan::default();
-        plan.require(tier, &families, bounds);
-        let data = ctx.scan(plan).await?;
-        let slice = Slice {
-            tier,
-            bounds,
-            metric,
-            families: &families,
-            filters: &self.filters,
-        };
-        let cells = slice
-            .fold(
-                &data,
-                &ctx.budget,
-                (bounds.to_ms - bounds.from_ms).max(1),
-                Some(&self.dim),
-                None,
-            )
-            .filter(|_| !coverage.expired);
-        let mut rows = if let Some(cells) = cells {
-            let cells = cells
-                .into_iter()
-                .map(|(key, cells)| (key, cells.into_values().next().unwrap()));
-            breakdown(ctx, &self, tier, cells.collect())
-        } else {
-            ctx.budget.exhaust(&self.metric);
-            Vec::new()
-        };
-        if let Some(cursor) = &self.cursor {
-            rows.retain(|row| row.0.order(&cursor.after).is_gt());
-        }
-        let mut resolved = ctx.resolved(
-            &self.window,
-            tier.name(),
-            &self.filters,
-            self.detail,
-            [&metric.pack],
-        );
-        resolved["metric"] = json!(self.metric);
-        resolved["dim"] = json!(self.dim);
-        if tier == Tier::Daily {
-            resolved["covered"] = json!(coverage.covered(&families));
-        }
-        let body = json!({
-            "schema": "matrix.evals.drilldown/v1", "resolved_query": resolved,
-            "budget": ctx.budget.body(), "omitted": {},
-        });
-        Ok(self.page(ctx, body, rows))
+    fn compute<'a>(
+        self,
+        ctx: &'a mut Context<'_>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if self.cursor.as_ref().is_some_and(|cursor| {
+                cursor.scope != ctx.scope.fingerprint()
+                    || cursor.registry_digest != ctx.registry.digest
+                    || cursor.complete_through_ms != ctx.watermark()
+                    || cursor.filters != self.filters_hash
+            }) {
+                return Err(CURSOR_ERROR.into());
+            }
+            let bounds = self.window.bounds();
+            let metric = ctx.registry.metric(&self.metric).expect("validated metric");
+            let families = families(metric);
+            let coverage = ctx.cover(&families, bounds).await?;
+            let tier = coverage.tier(&families, bounds);
+            let mut plan = ScanPlan::default();
+            plan.require(tier, &families, bounds);
+            let data = ctx.scan(plan).await?;
+            let slice = Slice {
+                tier,
+                bounds,
+                metric,
+                families: &families,
+                filters: &self.filters,
+            };
+            let cells = slice
+                .fold(
+                    &data,
+                    &ctx.budget,
+                    (bounds.to_ms - bounds.from_ms).max(1),
+                    Some(&self.dim),
+                    None,
+                )
+                .filter(|_| !coverage.expired);
+            let mut rows = if let Some(cells) = cells {
+                let cells = cells
+                    .into_iter()
+                    .map(|(key, cells)| (key, cells.into_values().next().unwrap()));
+                breakdown(ctx, &self, tier, cells.collect())
+            } else {
+                ctx.budget.exhaust(&self.metric);
+                Vec::new()
+            };
+            if let Some(cursor) = &self.cursor {
+                rows.retain(|row| row.0.order(&cursor.after).is_gt());
+            }
+            let mut resolved = ctx.resolved(
+                &self.window,
+                tier.name(),
+                &self.filters,
+                self.detail,
+                [&metric.pack],
+            );
+            resolved["metric"] = json!(self.metric);
+            resolved["dim"] = json!(self.dim);
+            if tier == Tier::Daily {
+                resolved["covered"] = json!(coverage.covered(&families));
+            }
+            let body = json!({
+                "schema": "matrix.evals.drilldown/v1", "resolved_query": resolved,
+                "budget": ctx.budget.body(), "omitted": {},
+            });
+            Ok(self.page(ctx, body, rows))
+        })
     }
 }
 
@@ -206,7 +212,7 @@ fn excesses(
     let total: f64 = excess.iter().sum();
     excess
         .into_iter()
-        .map(|value| (total > 0.0).then(|| value / total))
+        .map(|value| (total > 0.0).then_some(value / total))
         .collect()
 }
 

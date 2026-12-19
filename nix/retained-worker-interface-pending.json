@@ -1,1 +1,13 @@
-null
+{
+  "pin": "cb08354f16f1a381a161086517d7d20dff80f40a",
+  "files": {
+    "Cargo.toml": "cf9173a401831f106503e1dd477748db5cba2f4291572f54b89fe8fdc38b2c5f",
+    "components/store/Cargo.toml": "f5a62a2bcffd69259226a103d71b9b6d8b0985d1856a55a33bba791269a3fa53",
+    "components/wire/Cargo.toml": "09935c5ee1f5e6710a42f3f1ea280913d8da44383f0238d638bf49bdcd9b9ba8",
+    "components/wire/src/automations/capture.rs": "5939d0b1adda4d9ca2ca58490c0f40714948accaca83af6dcfc11df40affc7ab",
+    "components/wire/src/machine_protocol/execution.rs": "da86b05578da9a5c5469b553dc05ebc1451e755cc8b85b52c173aa1e8f472e43",
+    "components/wire/src/provider_account/portable_contract.rs": "f5b9cc726944897aeeabdd3bf2f3eb35086571bd0efaa7bb4f46a22231ea00d6",
+    "components/wire/src/session_agent_advance.rs": "add5ef8dc8e1e9910347186f57782f865558f2f1e5f07d9eeecf4eaf42dc93a7"
+  },
+  "change": "Upgrade Rust toolchain to nightly-2026-12-18 (1.102.0-nightly) with parallel frontend (-Z threads=8) and non-wire clippy/macOS fixes"
+}

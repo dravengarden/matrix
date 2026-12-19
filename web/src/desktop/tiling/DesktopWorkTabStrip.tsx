@@ -41,7 +41,7 @@ import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 import { useAgentsGroup } from "./agentsContext";
 import { DesktopAgentsGroup } from "./DesktopAgentsGroup";
-import { computeInlineAgentLimit } from "./inlineAgentTabs";
+import { computeInlineAgentLimit, computeInlineAgentMaxWidth } from "./inlineAgentTabs";
 import { PaneHeaderBadge, PaneHeaderChrome } from "./PaneHeaderChrome";
 import { useStageMessageDocTitles } from "./useStageSurfaces";
 
@@ -326,6 +326,14 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
     otherTabFloor: tabFloor,
     fold,
   });
+  const unpinnedAgentCount = agents.rows.filter((row) => !pinnedKeys.has(row.key)).length;
+  const inlineAgentMaxWidth = computeInlineAgentMaxWidth({
+    stripWidth: width,
+    otherTabCount: unique.length,
+    otherTabFloor: tabFloor,
+    fold,
+    inlineCount: Math.min(inlineAgentLimit, unpinnedAgentCount),
+  });
   const root = stage.root;
   if (!root) return null;
   return (
@@ -378,6 +386,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
             paneId={pane.id}
             compact={compact}
             inlineLimit={inlineAgentLimit}
+            inlineMaxWidth={inlineAgentMaxWidth}
             pinnedKeys={pinnedKeys}
           />
         </>

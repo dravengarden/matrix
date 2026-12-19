@@ -4,6 +4,7 @@
 //! lock. No lock survives an await. Transport scope is NOT session ownership.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -374,9 +375,7 @@ impl LiveState {
 
     fn observe_plugins(&mut self, machine_id: &str, plugins: &[PluginInventory]) {
         let previous = self.plugin_inventory.get(machine_id);
-        let old_slots = previous
-            .map(|old| unique_plugins(&old.plugins))
-            .unwrap_or_default();
+        let old_slots = previous.map_or_default(|old| unique_plugins(&old.plugins));
         let slot_revisions = unique_plugins(plugins)
             .into_iter()
             .map(|(id, plugin)| {
@@ -746,7 +745,7 @@ impl MachineControl {
     fn request_id(&self, prefix: &str) -> Result<String, String> {
         let sequence = self
             .next_request
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map_err(|_| "Machine request identity exhausted".to_owned())?;

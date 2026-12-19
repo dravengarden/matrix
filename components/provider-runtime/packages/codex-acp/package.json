@@ -1,8 +1,8 @@
 {
   "name": "cowboy-runtime-codex-acp",
-  "version": "2.15.0",
+  "version": "2.16.1",
   "private": true,
   "dependencies": {
-    "@agentclientprotocol/codex-acp": "2.15.0"
+    "@agentclientprotocol/codex-acp": "2.16.1"
   }
 }

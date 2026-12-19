@@ -344,8 +344,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
             .pending_worker_events
             .lock()
             .get_mut(&id)
-            .map(std::mem::take)
-            .unwrap_or_default();
+            .map_or_default(std::mem::take);
         for (frame, _) in frames {
             let Frame::WorkerEvent {
                 agent_no,

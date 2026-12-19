@@ -8,6 +8,33 @@ function rank(row: StageAgent): number {
     : 1;
 }
 
+const INLINE_AGENT_MIN_WIDTH = 124;
+const INLINE_AGENT_MAX_WIDTH = 220;
+
+function inlineAgentAvailableWidth({
+  stripWidth,
+  otherTabCount,
+  otherTabFloor,
+  fold,
+}: {
+  stripWidth: number;
+  otherTabCount: number;
+  otherTabFloor: number;
+  fold: "none" | "secondary" | "all";
+}): number {
+  if (!Number.isFinite(stripWidth) || stripWidth <= 0) return 0;
+  // Reserve generous room for explicit open work tabs first (up to 240px per
+  // tab, capped against the strip share) so inline agent chips never squeeze an
+  // open document/work tab into premature truncation.
+  const otherTabsBudget =
+    otherTabCount <= 0
+      ? 0
+      : Math.min(otherTabCount * 240, Math.max(otherTabFloor, Math.floor(stripWidth * 0.56)));
+  const trailingBudget = fold === "all" ? 96 : fold === "secondary" ? 132 : 168;
+  const fixedBudget = 100 /* badge + Main label, glyph and keycap */ + 104 /* Agents trigger */ + trailingBudget;
+  return stripWidth - fixedBudget - otherTabsBudget;
+}
+
 /**
  * Compute how many unpinned Agents rows can expand inline in DesktopWorkTabStrip.
  * Explicit open work tabs (`otherTabCount`) reserve space first, so expanded
@@ -25,16 +52,36 @@ export function computeInlineAgentLimit({
   otherTabFloor: number;
   fold: "none" | "secondary" | "all";
 }): number {
-  if (!Number.isFinite(stripWidth) || stripWidth <= 0) return 0;
-  const otherTabsBudget =
-    otherTabCount <= 0
-      ? 0
-      : Math.min(otherTabCount * 140, Math.max(otherTabFloor, Math.floor(stripWidth * 0.52)));
-  const trailingBudget = fold === "all" ? 96 : fold === "secondary" ? 132 : 168;
-  const fixedBudget = 100 /* badge + Main label, glyph and keycap */ + 104 /* Agents trigger */ + trailingBudget;
-  const available = stripWidth - fixedBudget - otherTabsBudget;
+  const available = inlineAgentAvailableWidth({ stripWidth, otherTabCount, otherTabFloor, fold });
   if (available < 116) return 0;
   return Math.min(8, Math.floor(available / 122));
+}
+
+/**
+ * Compute the adaptive per-tab visual cap (in design px) for inline agent tabs:
+ * expand up to 220px when space is ample so agent names read clearly, and
+ * compress smoothly down to 124px as more inline agents share the strip.
+ */
+export function computeInlineAgentMaxWidth({
+  stripWidth,
+  otherTabCount,
+  otherTabFloor,
+  fold,
+  inlineCount,
+}: {
+  stripWidth: number;
+  otherTabCount: number;
+  otherTabFloor: number;
+  fold: "none" | "secondary" | "all";
+  inlineCount: number;
+}): number {
+  if (inlineCount <= 0 || !Number.isFinite(stripWidth) || stripWidth <= 0) {
+    return INLINE_AGENT_MAX_WIDTH;
+  }
+  const available = inlineAgentAvailableWidth({ stripWidth, otherTabCount, otherTabFloor, fold });
+  const gaps = Math.max(0, inlineCount - 1) * 4;
+  const perTab = Math.floor((available - gaps) / inlineCount);
+  return Math.max(INLINE_AGENT_MIN_WIDTH, Math.min(INLINE_AGENT_MAX_WIDTH, perTab));
 }
 
 /**

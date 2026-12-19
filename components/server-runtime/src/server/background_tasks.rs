@@ -374,40 +374,6 @@ pub async fn lookup_items(
     })))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_newer_observation_wins_and_keeps_the_durable_anchor() {
-        let durable = vec![crate::store::transcript_anchors::AnchoredRow {
-            key: "subagent:a".into(),
-            anchor_seq: 5,
-            update: json!({"sessionId":"a","state":"running","observedSeq":5,"revision":1}),
-        }];
-        let live = vec![(
-            900,
-            json!({"sessionId":"a","state":"idle","observedSeq":400,"revision":2}),
-        )];
-        let merged = merge_observations(durable, live);
-        assert_eq!(merged["a"].0, 5);
-        assert_eq!(merged["a"].1["state"], "idle");
-        let older_live = vec![(
-            900,
-            json!({"sessionId":"a","state":"running","observedSeq":3,"revision":0}),
-        )];
-        let durable = vec![crate::store::transcript_anchors::AnchoredRow {
-            key: "subagent:a".into(),
-            anchor_seq: 5,
-            update: json!({"sessionId":"a","state":"idle","observedSeq":400,"revision":2}),
-        }];
-        assert_eq!(
-            merge_observations(durable, older_live)["a"].1["state"],
-            "idle"
-        );
-    }
-}
-
 /// Rows one observed-transcript page holds at most.
 const TRANSCRIPT_PAGE_ROWS: usize = 200;
 /// Serialized bytes one observed-transcript page holds at most.
@@ -496,4 +462,38 @@ fn transcript_page(rows: Vec<(i64, i64, Value)>, newest_first: bool) -> (Vec<Val
         events.reverse();
     }
     (events, trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newer_observation_wins_and_keeps_the_durable_anchor() {
+        let durable = vec![crate::store::transcript_anchors::AnchoredRow {
+            key: "subagent:a".into(),
+            anchor_seq: 5,
+            update: json!({"sessionId":"a","state":"running","observedSeq":5,"revision":1}),
+        }];
+        let live = vec![(
+            900,
+            json!({"sessionId":"a","state":"idle","observedSeq":400,"revision":2}),
+        )];
+        let merged = merge_observations(durable, live);
+        assert_eq!(merged["a"].0, 5);
+        assert_eq!(merged["a"].1["state"], "idle");
+        let older_live = vec![(
+            900,
+            json!({"sessionId":"a","state":"running","observedSeq":3,"revision":0}),
+        )];
+        let durable = vec![crate::store::transcript_anchors::AnchoredRow {
+            key: "subagent:a".into(),
+            anchor_seq: 5,
+            update: json!({"sessionId":"a","state":"idle","observedSeq":400,"revision":2}),
+        }];
+        assert_eq!(
+            merge_observations(durable, older_live)["a"].1["state"],
+            "idle"
+        );
+    }
 }

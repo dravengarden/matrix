@@ -12343,9 +12343,9 @@ var CATALOG = [
     thinking: ["low", "medium", "high"]
   },
   {
-    value: "google-ai-ultra/gemini-4-hydrogen",
-    name: "Gemini 4 Hydrogen",
-    thinking: ["low", "medium", "high"]
+    value: "google-ai-ultra/gemini-helium",
+    name: "Gemini Helium",
+    thinking: ["low", "medium", "high", "xhigh"]
   },
   {
     value: "google-ai-ultra/gemini-3.5-flash-lite",
@@ -12397,6 +12397,48 @@ function deepseekGatewayModels(baseUrl) {
     }
   };
 }
+function googleAiUltraOverlayModels() {
+  return {
+    providers: {
+      "google-ai-ultra": {
+        models: [
+          {
+            id: "gemini-helium",
+            name: "Gemini Helium",
+            api: "google-interactions",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            reasoning: true,
+            thinkingLevelMap: {
+              off: null,
+              minimal: "minimal",
+              low: "low",
+              medium: "medium",
+              high: "high",
+              xhigh: "xhigh",
+              max: null
+            },
+            input: ["text", "image"],
+            inputLimits: {
+              maxRequestBytes: 104857600,
+              images: {
+                maxPerRequest: 3600,
+                resize: {
+                  maxWidth: 2e3,
+                  maxHeight: 2e3,
+                  maxBytes: 4718592,
+                  jpegQuality: 80
+                }
+              }
+            },
+            cost: ZERO_COST,
+            contextWindow: 1048576,
+            maxTokens: 65536
+          }
+        ]
+      }
+    }
+  };
+}
 function agentModels(inputs) {
   const providers = {};
   if (inputs.deepseekBaseUrl !== void 0) {
@@ -12404,6 +12446,9 @@ function agentModels(inputs) {
       providers,
       deepseekGatewayModels(inputs.deepseekBaseUrl).providers
     );
+  }
+  if (inputs.googleAiUltra) {
+    Object.assign(providers, googleAiUltraOverlayModels().providers);
   }
   if (inputs.anthropic) {
     const { token, baseUrl } = inputs.anthropic;
@@ -26473,6 +26518,7 @@ var PiSession = class _PiSession {
       if (agentDir && (split || gate))
         prepareAgentDir(agentDir, {
           deepseekBaseUrl: settings2.deepseekBaseUrl,
+          googleAiUltra: !isolated && settings2.allowedProviders.includes("google-ai-ultra"),
           openai: settings2.openai,
           anthropic: gate
         });
@@ -27026,6 +27072,7 @@ function createAgent(settings2, start = PiSession.start) {
   if (settings2.agentDir !== void 0 && !settings2.mcp.split && !settings2.anthropic) {
     prepareAgentDir(settings2.agentDir, {
       deepseekBaseUrl: settings2.deepseekBaseUrl,
+      googleAiUltra: settings2.allowedProviders.includes("google-ai-ultra"),
       openai: settings2.openai
     });
   }

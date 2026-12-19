@@ -91,7 +91,7 @@ impl Cache {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Persisted>(&bytes).ok())
             .filter(|persisted| persisted.schema == 1)
-            .map(|persisted| {
+            .map_or_default(|persisted| {
                 persisted
                     .entries
                     .into_iter()
@@ -106,8 +106,7 @@ impl Cache {
                         ((entry.owner, entry.account), Arc::new(slot))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Self(
             Arc::new(parking_lot::Mutex::new(entries)),
             Some(Arc::new(path)),

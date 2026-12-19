@@ -33,11 +33,11 @@ The shared runtime component remains unchanged. This Provider owns the changes
 - (`native-launch-arguments`) The Provider launcher passes its validated leading `-c` options to the native
   client, which launches the exact bound `CODEX_PATH` directly. No intermediary
   executable owns or rewrites the native protocol.
-- (`server-overloaded-failure`) A terminal `serverOverloaded` error ("Selected model is at capacity") fails
-  the prompt with its native error data, as upstream already does for
-  `usageLimitExceeded`, and keeps the readable message in the transcript. A
-  managed call then reports `provider_error` instead of treating the message as
-  model output such as an invalid structured review.
+- A terminal `serverOverloaded` error fails the prompt with `-32603` and
+  `codexErrorInfo: "serverOverloaded"` while keeping the readable message in
+  the transcript. Upstream PR #874 (ACP 2.16.0+) now implements this for ACP v1
+  terminal provider failures; the `server-overloaded-failure` delta was dropped
+  at ACP 2.16.1.
 - (`steer-prompt-required`) `initialize` advertises steering
   `idleBehavior: "promptRequired"`, and an opted-in host may replay a steer
   only after an explicit native no-active-turn refusal.

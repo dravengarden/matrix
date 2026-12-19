@@ -7,7 +7,7 @@ Subject: [PATCH] Handle ephemeral ACP side questions on the active Claude
 Cowboy-Delta: cowboy-side-question
 Upstream: cowboy-specific
 Drop-When: Matrix adopts native ACP side questions with isolated cancellation and history
-Tests: src/tests/v1/side-question.test.ts src/tests/v1/acp-agent.test.ts src/tests/acp-scenarios/compare.ts
+Tests: src/tests/v1/side-question.test.ts src/tests/v1/acp-agent.test.ts src/tests/v2/side-question.test.ts src/tests/v2/acp-scenarios-v2.test.ts src/tests/acp-scenarios/compare.ts
 
 diff --git a/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl b/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl
 index 7948e10913b7c73be48894d174e710a3443d93df..a6e2385e9b9e707251259ff3d968be1a27672e2a 100644
@@ -41,10 +41,10 @@ index 244f6ddaedd37fb7c05d21f3846ef4220f05b490..22bfe9943c0db1594ba98ee265c0056c
          withoutTopLevelAgentCapability(
            withoutAgentCapability(
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index 4bb43c0a72c4a1ca34933317c2582a03939951e8..ddda6279c012a7d504e6bdf5ecd52504ebcf8e46 100644
+index fc05399d7642a467731d398685322f3136c25a32..7ee63af89f200154e3be9ab511736f91880a0460 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -20623,6 +20623,60 @@ describe("emitRawSDKMessages", () => {
+@@ -20825,6 +20825,60 @@ describe("emitRawSDKMessages", () => {
      };
    }
  
@@ -171,8 +171,269 @@ index 0000000000000000000000000000000000000000..6fae2380b8d3e7a06726b2cf80e1e855
 +  expect(query.interrupt).not.toHaveBeenCalled();
 +  expect(sessionUpdate).not.toHaveBeenCalled();
 +});
+diff --git a/src/tests/v2/acp-scenarios-v2.test.ts b/src/tests/v2/acp-scenarios-v2.test.ts
+index 0919c3be8fdb4bc840f12085f329f012188110d9..59ad2665ccbc914b5df60f728019011fd9a811b7 100644
+--- a/src/tests/v2/acp-scenarios-v2.test.ts
++++ b/src/tests/v2/acp-scenarios-v2.test.ts
+@@ -21,6 +21,7 @@ import * as os from "node:os";
+ import * as path from "node:path";
+ import { fileURLToPath } from "node:url";
+ import type { AgentHandle } from "../../v2/agent.js";
++import * as side from "../../v1/side-question.js";
+ import {
+   resetIds,
+   runScenarioV2,
+@@ -114,8 +115,21 @@ function run(scenario: string): ScenarioRunV2 {
+   return recorded;
+ }
+ 
++function withoutSideQuestionCapability(record: WireRecorded): WireRecorded {
++  if (record.kind !== "response" || record.method !== "initialize") return record;
++  const payload = structuredClone(record.payload) as {
++    capabilities?: { _meta?: Record<string, unknown> };
++  };
++  const meta = payload.capabilities?._meta;
++  if (meta && side.capabilityKey in meta) {
++    delete meta[side.capabilityKey];
++    if (Object.keys(meta).length === 0) delete payload.capabilities!._meta;
++  }
++  return { ...record, payload };
++}
++
+ function toJsonLines(recorded: WireRecorded[]): string {
+-  return recorded.map((record) => `${canonical(record)}\n`).join("");
++  return recorded.map((record) => `${canonical(withoutSideQuestionCapability(record))}\n`).join("");
+ }
+ 
+ describe("ACP v2 scenarios", () => {
+diff --git a/src/tests/v2/side-question.test.ts b/src/tests/v2/side-question.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5129e65a6be69d9e679f9cad225c60b972ea93a9
+--- /dev/null
++++ b/src/tests/v2/side-question.test.ts
+@@ -0,0 +1,220 @@
++import * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
++import * as side from "../../v1/side-question.js";
++import { v2AgentApp, type AgentHandle } from "../../v2/agent.js";
++import { makeMockQuery } from "../helpers.js";
++
++const sdk = vi.hoisted(() => ({
++  run: async function* (_prompt: AsyncIterable<SDKUserMessage>, _options: Options): AsyncGenerator<SDKMessage> {
++    yield* [];
++  },
++  pendingControlResponses: new Map<string, unknown>(),
++  askSideQuestion: vi.fn<
++    (
++      question: string,
++      options: { signal: AbortSignal; history: { question: string; response: string }[] },
++    ) => Promise<{ response: string; synthetic?: boolean } | null>
++  >(),
++}));
++
++vi.mock("node:child_process", async () => {
++  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
++  return {
++    ...actual,
++    execFile: vi.fn((_cmd: string, _args: unknown, _opts: unknown, cb?: (...args: unknown[]) => void) => {
++      const done = typeof _opts === "function" ? (_opts as (...args: unknown[]) => void) : cb;
++      done?.(
++        null,
++        JSON.stringify({
++          loggedIn: true,
++          authMethod: "claude.ai",
++          apiProvider: "firstParty",
++          email: "user@example.com",
++          subscriptionType: "max",
++        }),
++        "",
++      );
++    }),
++  };
++});
++
++vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
++  const actual = await vi.importActual<typeof import("@anthropic-ai/claude-agent-sdk")>(
++    "@anthropic-ai/claude-agent-sdk",
++  );
++  return {
++    ...actual,
++    query: ({ prompt, options }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
++      const messages = sdk.run(prompt, options);
++      const controls = makeMockQuery({
++        [Symbol.asyncIterator]: () => messages,
++        pendingControlResponses: sdk.pendingControlResponses,
++        askSideQuestion: sdk.askSideQuestion,
++      });
++      return Object.assign(messages, controls);
++    },
++  };
++});
++
++function connectV2() {
++  const agents: AgentHandle[] = [];
++  const quiet = { log: () => {}, error: () => {} };
++  const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
++  const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
++  v2AgentApp(quiet, (handle) => agents.push(handle)).connect(
++    v2.ndJsonStream(agentToClient.writable, clientToAgent.readable),
++  );
++  return {
++    stream: v2.ndJsonStream(clientToAgent.writable, agentToClient.readable),
++    dispose: () => Promise.all(agents.map((handle) => handle.dispose())),
++  };
++}
++
++beforeEach(() => {
++  vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "/usr/bin/false");
++  sdk.pendingControlResponses = new Map();
++  sdk.askSideQuestion.mockReset();
++});
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.restoreAllMocks();
++});
++
++it("negotiates side questions in ACP v2, routes progress during a live turn, and isolates cancel/discard/close", async () => {
++  const progressFrame = Promise.withResolvers<SDKMessage>();
++  const finishMain = Promise.withResolvers<void>();
++  let finishFirst!: () => void;
++  sdk.askSideQuestion.mockImplementation((question, { signal }) => {
++    sdk.pendingControlResponses.set("sdk-" + question, true);
++    if (question === "aside?") {
++      progressFrame.resolve({
++        type: "system",
++        subtype: "control_request_progress",
++        request_id: "sdk-aside?",
++        status: "started",
++      } as unknown as SDKMessage);
++      return new Promise((resolve) => {
++        finishFirst = () => resolve({ response: "side answer", synthetic: true });
++      });
++    }
++    return new Promise((_, reject) =>
++      signal.addEventListener("abort", () => reject(new Error("cancelled"))),
++    );
++  });
++  sdk.run = async function* (prompt, options) {
++    for await (const msg of prompt) {
++      yield {
++        type: "user",
++        message: msg.message,
++        parent_tool_use_id: null,
++        uuid: msg.uuid,
++        session_id: options.sessionId ?? "s",
++        isReplay: true,
++      } as unknown as SDKMessage;
++      yield await progressFrame.promise;
++      await finishMain.promise;
++      yield {
++        type: "result",
++        subtype: "success",
++        session_id: options.sessionId ?? "s",
++        duration_ms: 1,
++        duration_api_ms: 1,
++        is_error: false,
++        num_turns: 1,
++        result: "main done",
++        stop_reason: "end_turn",
++        total_cost_usd: 0,
++        usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
++        modelUsage: {},
++        permission_denials: [],
++        uuid: "00000000-0000-4000-8000-000000000001",
++      } as unknown as SDKMessage;
++    }
++  };
++  const sessionUpdates: v2.UpdateSessionNotification[] = [];
++  const sideUpdates: Record<string, unknown>[] = [];
++  const client = v2
++    .client({ name: "v2-side-test" })
++    .onNotification(v2.methods.client.session.update, ({ params }) => {
++      sessionUpdates.push(params);
++    })
++    .onNotification(
++      side.method + "/update",
++      (params) => params as Record<string, unknown>,
++      ({ params }) => {
++        sideUpdates.push(params);
++      },
++    );
++  const { stream, dispose } = connectV2();
++  try {
++    await client.connectWith(stream, async (agent) => {
++      const hello = await agent.request(v2.methods.agent.initialize, {
++        protocolVersion: v2.PROTOCOL_VERSION,
++        info: { name: "v2-side-test", version: "1.0.0" },
++        capabilities: {},
++      });
++      expect(hello.capabilities?._meta?.[side.capabilityKey]).toEqual(
++        side.capability[side.capabilityKey],
++      );
++      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd: "/tmp" });
++      await agent.request(v2.methods.agent.session.prompt, {
++        sessionId,
++        prompt: [{ type: "text", text: "main" }],
++      });
++      await vi.waitFor(() =>
++        expect(sessionUpdates.some((u) => u.update.sessionUpdate === "state_update" && u.update.state === "running")).toBe(true),
++      );
++      const ids = { sessionId, conversationId: "aside", requestId: "r1" };
++      const first = agent.request(side.method, {
++        ...ids,
++        question: "aside?",
++        history: [{ question: "prev", answer: "yes" }],
++      });
++      await vi.waitFor(() =>
++        expect(sideUpdates).toContainEqual({ ...ids, kind: "status", status: "started" }),
++      );
++      finishFirst();
++      expect(await first).toEqual({
++        requestId: "r1",
++        conversationId: "aside",
++        answer: "side answer",
++        synthetic: true,
++      });
++      expect(sdk.askSideQuestion).toHaveBeenCalledWith("aside?", {
++        history: [{ question: "prev", response: "yes" }],
++        signal: expect.any(AbortSignal),
++      });
++      const second = agent.request(side.method, { ...ids, requestId: "r2", question: "cancel-me" });
++      const secondError = expect(second).rejects.toMatchObject({ code: -32603 });
++      await vi.waitFor(() => expect(sdk.askSideQuestion).toHaveBeenCalledTimes(2));
++      expect(await agent.request(side.method + "/cancel", { ...ids, requestId: "r2" })).toEqual({
++        cancelled: true,
++      });
++      await secondError;
++      const third = agent.request(side.method, { ...ids, requestId: "r3", question: "discard-me" });
++      const thirdError = expect(third).rejects.toMatchObject({ code: -32603 });
++      await vi.waitFor(() => expect(sdk.askSideQuestion).toHaveBeenCalledTimes(3));
++      expect(
++        await agent.request(side.method + "/discard", { sessionId, conversationId: "aside" }),
++      ).toEqual({ discarded: true });
++      await thirdError;
++      finishMain.resolve();
++      await vi.waitFor(() =>
++        expect(sessionUpdates.some((u) => u.update.sessionUpdate === "state_update" && u.update.state === "idle")).toBe(true),
++      );
++      expect(JSON.stringify(sessionUpdates)).not.toContain("side answer");
++      expect(JSON.stringify(sessionUpdates)).not.toContain("control_request_progress");
++      const fourth = agent.request(side.method, { ...ids, requestId: "r4", question: "close-me" });
++      const fourthError = expect(fourth).rejects.toMatchObject({ code: -32603 });
++      await vi.waitFor(() => expect(sdk.askSideQuestion).toHaveBeenCalledTimes(4));
++      await agent.request(v2.methods.agent.session.close, { sessionId });
++      await fourthError;
++    });
++  } finally {
++    finishMain.resolve();
++    progressFrame.resolve({ type: "system", subtype: "control_request_progress", request_id: "x", status: "started" } as unknown as SDKMessage);
++    await dispose();
++  }
++});
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
-index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c95eca7491 100644
+index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32a164bf58 100644
 --- a/src/v1/acp-agent.ts
 +++ b/src/v1/acp-agent.ts
 @@ -1,3 +1,4 @@
@@ -180,7 +441,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
  import {
    agent as acpAgent,
    AgentApp,
-@@ -1734,6 +1735,13 @@ type SessionCreation = {
+@@ -1742,6 +1743,13 @@ type SessionCreation = {
  };
  
  export class ClaudeAcpAgent {
@@ -194,21 +455,15 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
    sessions: {
      [key: string]: Session;
    };
-@@ -1962,6 +1970,13 @@ export class ClaudeAcpAgent {
+@@ -1972,6 +1980,7 @@ export class ClaudeAcpAgent {
        protocolVersion: 1,
        agentCapabilities: {
          _meta: {
-+          "cowboy/sideQuestion": {
-+            version: 1,
-+            streaming: false,
-+            multiTurn: true,
-+            cancel: true,
-+            promote: false,
-+          },
++          ...side.capability,
            claudeCode: {
              promptQueueing: true,
            },
-@@ -5159,6 +5174,14 @@ export class ClaudeAcpAgent {
+@@ -5291,6 +5300,14 @@ export class ClaudeAcpAgent {
            return;
          }
  
@@ -223,7 +478,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
          if (
            session.emitRawSDKMessages &&
            shouldEmitRawMessage(session.emitRawSDKMessages, message)
-@@ -6163,10 +6186,6 @@ export class ClaudeAcpAgent {
+@@ -6296,10 +6313,6 @@ export class ClaudeAcpAgent {
                    lastRefusalExplanation = message.api_refusal_explanation ?? message.content;
                  }
                  break;
@@ -234,7 +489,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
                case "background_tasks_changed": {
                  await asyncTasks.backgroundTasksChanged(message.tasks);
                  // A level signal: the full live background-task set on every
-@@ -8332,6 +8351,7 @@ export class ClaudeAcpAgent {
+@@ -8468,6 +8481,7 @@ export class ClaudeAcpAgent {
        return;
      }
      session.queryClosed = true;
@@ -242,7 +497,7 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
      for (const [sessionId, candidate] of Object.entries(this.sessions)) {
        if (candidate !== session) continue;
        // Its list row now shows what the registry and the transcript tell.
-@@ -12361,6 +12381,13 @@ export function v1AgentApp(
+@@ -12519,6 +12533,13 @@ export function v1AgentApp(
        ofRootSession("prompt", (ctx) => runPromptWithCancellation(agent, ctx.params, ctx.signal)),
      )
      .onNotification(methods.agent.session.cancel, (ctx) => agent.cancel(ctx.params))
@@ -258,14 +513,24 @@ index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c9
      )
 diff --git a/src/v1/side-question.ts b/src/v1/side-question.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f8d4aa98244d310ba3a91b1e2b2e2900c5f0db58
+index 0000000000000000000000000000000000000000..bcf9c0fd24a8819db9e354fac840bedea9f18da5
 --- /dev/null
 +++ b/src/v1/side-question.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,117 @@
 +import { RequestError } from "@agentclientprotocol/sdk/unstable";
 +import { z } from "zod";
 +
 +export const method = "_session/side_question";
++export const capabilityKey = "cowboy/sideQuestion";
++export const capability = {
++  [capabilityKey]: {
++    version: 1,
++    streaming: false,
++    multiTurn: true,
++    cancel: true,
++    promote: false,
++  },
++};
 +export const conversation = z.object({
 +  sessionId: z.string().min(1),
 +  conversationId: z.string().min(1),
@@ -369,3 +634,117 @@ index 0000000000000000000000000000000000000000..f8d4aa98244d310ba3a91b1e2b2e2900
 +    for (const item of this.active) if (item.query === query) item.controller.abort();
 +  }
 +}
+diff --git a/src/v2/agent.ts b/src/v2/agent.ts
+index 4c5436caa2fe8067a95d66d12cb9f0a93b992392..e388909f95dff1433519713d8189c35a1dba7700 100644
+--- a/src/v2/agent.ts
++++ b/src/v2/agent.ts
+@@ -12,6 +12,7 @@
+ import { randomUUID } from "node:crypto";
+ import * as fs from "node:fs/promises";
+ import * as path from "node:path";
++import * as side from "../v1/side-question.js";
+ import {
+   RequestError,
+   type CompleteElicitationNotification,
+@@ -273,6 +274,13 @@ export function v2AgentApp(
+       .onRequest(v2.methods.agent.toolCall.cancel, ({ params }) =>
+         agent.cancelItem(params.sessionId, { toolCallId: params.toolCallId }),
+       )
++      .onRequest(side.method, side.ask, ({ params }) => agent.sideQuestions.ask(params))
++      .onRequest(side.method + "/cancel", side.request, async ({ params }) =>
++        agent.sideQuestions.cancel(params),
++      )
++      .onRequest(side.method + "/discard", side.conversation, async ({ params }) =>
++        agent.sideQuestions.discard(params),
++      )
+       // `session/cancel` of a session that is not active is ignored. A
+       // subagent's session advertises `cancel`: it stops the subagent's run.
+       .onNotification(v2.methods.agent.session.cancel, ({ params }) =>
+@@ -283,6 +291,7 @@ export function v2AgentApp(
+ 
+ class V2Agent implements AgentHandle, SessionConnection {
+   readonly sessions = new Map<string, V2Session>();
++  readonly sideQuestions: side.SideQuestions;
+   /**
+    * The sessions whose query ended without `session/close`, with what to tell
+    * the client. v2 keeps a session active until it is closed or the
+@@ -343,6 +352,10 @@ class V2Agent implements AgentHandle, SessionConnection {
+     /** Serves the client's `acp` MCP servers to Claude Code (see `mcp-servers.ts`). */
+     private readonly mcp: McpOverAcp,
+   ) {
++    this.sideQuestions = new side.SideQuestions(
++      (id) => this.sessions.get(id)?.liveQuery,
++      (method, params) => this.ctx.notify(method, params),
++    );
+     this.sessionIndex = new V2SessionIndex({
+       logError: (message, error) => logger.error(`[session-index] ${message}:`, error),
+       liveSessionState: (id) => this.restarts.indexSession(id)?.indexState(),
+@@ -542,6 +555,14 @@ class V2Agent implements AgentHandle, SessionConnection {
+     return this.quota.status();
+   }
+ 
++  sideQuestionProgress(query: Query, requestId: string, status: string): Promise<void> {
++    return this.sideQuestions.progress(query, requestId, status);
++  }
++
++  sideQuestionClose(query: Query): void {
++    this.sideQuestions.close(query);
++  }
++
+   // --- Requests --------------------------------------------------------------
+ 
+   /**
+@@ -578,7 +599,7 @@ class V2Agent implements AgentHandle, SessionConnection {
+         auth,
+         // `quota/status` and `quota/status_update`.
+         quota: {},
+-        _meta,
++        _meta: { ..._meta, ...side.capability },
+       },
+       authMethods,
+     };
+diff --git a/src/v2/session.ts b/src/v2/session.ts
+index 8f3ab25d38115d8e941ccc6180210aa845788765..53e81147d437dd60c4b0e5c2095e0ddcd3a3133f 100644
+--- a/src/v2/session.ts
++++ b/src/v2/session.ts
+@@ -155,6 +155,8 @@ export interface SessionConnection {
+   rateLimit(info: SDKRateLimitInfo): Promise<void> | undefined;
+   /** The `-32003` error of a turn whose rate limit rejected it (see `QuotaStatusReporter`). */
+   quotaExceeded(rateLimit: SDKRateLimitInfo, message?: string): RequestError;
++  sideQuestionProgress(query: Query, requestId: string, status: string): Promise<void>;
++  sideQuestionClose(query: Query): void;
+ }
+ 
+ type PendingPrompt = {
+@@ -1004,6 +1006,7 @@ export class V2Session implements RequestTarget {
+       this.closeTurn();
+       this.failPending(RequestError.requestCancelled());
+       this.closed = true;
++      if (this.query) this.connection.sideQuestionClose(this.query);
+       this.checkBoundary();
+       this.endReports();
+       this.input.end();
+@@ -1213,6 +1216,15 @@ export class V2Session implements RequestTarget {
+     try {
+       for await (const message of query) {
+         if (this.closed) break;
++        if (message.type === "system" && message.subtype === "control_request_progress") {
++          // A failed progress write must not tear down the main query consumer.
++          await this.connection
++            .sideQuestionProgress(query, message.request_id, message.status)
++            .catch((error) =>
++              this.connection.logger.error("Side question progress delivery failed", error),
++            );
++          continue;
++        }
+         try {
+           await this.handle(message);
+           this.reportState(this.cancelledWork);
+@@ -1700,6 +1712,7 @@ export class V2Session implements RequestTarget {
+       });
+     }
+     this.closed = true;
++    if (this.query) this.connection.sideQuestionClose(this.query);
+     this.checkBoundary();
+     this.connection.ended(this, this.cancelledWork);
+   }

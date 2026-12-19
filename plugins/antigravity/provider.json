@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.134",
+  "version": "0.2.136",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -93,22 +93,22 @@
       }
     },
     {
-      "id": "gemini-hydrogen-xhigh",
-      "name": "Gemini 4 Hydrogen · Extra",
-      "detail": "Gemini 4 Hydrogen · Extra thinking",
+      "id": "gemini-helium-xhigh",
+      "name": "Gemini Helium · Extra",
+      "detail": "Gemini Helium · Extra thinking",
       "is_default": false,
       "values": {
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "thought_level": "xhigh"
       }
     },
     {
-      "id": "gemini-hydrogen-high",
-      "name": "Gemini 4 Hydrogen · High",
-      "detail": "Gemini 4 Hydrogen · High thinking · daily",
+      "id": "gemini-helium-high",
+      "name": "Gemini Helium · High",
+      "detail": "Gemini Helium · High thinking · daily",
       "is_default": false,
       "values": {
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "thought_level": "high"
       }
     },
@@ -319,16 +319,16 @@
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.29",
-        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/",
-        "integrity": "sha256:8f5c08661286d3eec4e502e792c16497f04c3b0cc346f9bf6020908e64abe167",
+        "version": "1.6.1",
+        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.1/",
+        "integrity": "sha256:0f3fe8011862880dc44ebb7b0a9325dd522105171ea4933c26b3f384b337322e",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

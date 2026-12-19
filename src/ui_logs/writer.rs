@@ -231,7 +231,7 @@ impl UiLogWriter {
         if self
             .health
             .pending_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
                 let total = pending.checked_add(payload.len())?;
                 (total <= MAX_PENDING_BYTES).then_some(total)
             })

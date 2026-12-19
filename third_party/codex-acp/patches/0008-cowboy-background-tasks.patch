@@ -11,10 +11,10 @@ Drop-When: Cowboy consumes a standard ACP background terminal inventory in place
 Tests: src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index db1c7a22b12f716c19d0fc45b90393c60c7a482d..9e334abf401765eed688f8505d6c1f6d0f4fdc07 100644
+index b7e8430e4ffb9626708d551499519f21153219be..19007d25662b9ed464613288bcac105c9b3dfded 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -1821,7 +1821,7 @@ export class CodexAcpServer {
+@@ -1803,7 +1803,7 @@ export class CodexAcpServer {
  
      private createAsyncTasks(sessionId: string): CodexBackgroundTasks {
          const existing = this.sessions.get(sessionId)?.asyncTasks;
@@ -23,7 +23,7 @@ index db1c7a22b12f716c19d0fc45b90393c60c7a482d..9e334abf401765eed688f8505d6c1f6d
          return new CodexBackgroundTasks(
              this.protocolVersion === 1 && clientSupportsAirCapability(this.clientCapabilities, AIR_ASYNC_TASKS_KEY),
              sessionId,
-@@ -1829,6 +1829,8 @@ export class CodexAcpServer {
+@@ -1811,6 +1811,8 @@ export class CodexAcpServer {
              new ACPSessionConnection(this.connection, sessionId),
              this.protocolVersion === 2,
              this.usesStandardSubagents(),
@@ -32,7 +32,7 @@ index db1c7a22b12f716c19d0fc45b90393c60c7a482d..9e334abf401765eed688f8505d6c1f6d
          );
      }
  
-@@ -2003,8 +2005,11 @@ export class CodexAcpServer {
+@@ -1988,8 +1990,11 @@ export class CodexAcpServer {
          event: ServerNotification,
          eventHandler: CodexEventHandler,
      ): Promise<void> {

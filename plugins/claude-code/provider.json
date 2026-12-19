@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.180",
+  "version": "3.20.184",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -326,23 +326,23 @@
     "dependencies": [
       {
         "id": "claude-agent-acp",
-        "version": "0.117.1",
-        "source": "https://registry.npmjs.org/@agentclientprotocol/claude-agent-acp/-/claude-agent-acp-0.117.1.tgz",
-        "integrity": "sha512-Rop5/GkKlJxsEolZKiWgXafiEWv5zFV4EjiMekAGYJAhGGZRoHuAZ6iIptRIuxfeswGKc7QCwOymkSzbpFUOXw==",
+        "version": "0.118.1",
+        "source": "https://registry.npmjs.org/@agentclientprotocol/claude-agent-acp/-/claude-agent-acp-0.118.1.tgz",
+        "integrity": "sha512-n7NQAQufMt8U+TGohmFpx+0/fc4SOXblDUxc+PoDphCwYKKgjw+pdiHk5tpHmldLFnaUwhAOT5uXBFS3NnCDRA==",
         "private": true
       },
       {
         "id": "anthropic-claude-code",
-        "version": "2.1.346",
-        "source": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.346.tgz",
-        "integrity": "sha512-V43QT4ASZlnSE5Jo0gUkg/JDWcjUS2OhQNuNp5d2ULYUj+NuvWg5LRCc4jizUSTnt63Pci6E+4aZOMDSX5whVA==",
+        "version": "2.1.353",
+        "source": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.353.tgz",
+        "integrity": "sha512-bBT0iIYSrKzLLmCLj/dDVHGgTuofL7E5jlVm3agjgkTiMK+BXxnlWgHzt17rBNyaGyivaQWBLTGEStTWiYEEtw==",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

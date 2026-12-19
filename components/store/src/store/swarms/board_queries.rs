@@ -406,8 +406,9 @@ macro_rules! swarm_board_impl {
                         .collect::<Result<Vec<_>>>()?
                 };
                 let highest_returned_seq = messages.last().map_or(effective_since, |m| m.seq);
-                let cursors_advanced = if advance_cursors && !messages.is_empty() {
-                    Self::advance_read_cursors_tx(
+                let cursors_advanced = advance_cursors
+                    && !messages.is_empty()
+                    && Self::advance_read_cursors_tx(
                         &mut tx,
                         swarm_id,
                         participant_id,
@@ -417,10 +418,7 @@ macro_rules! swarm_board_impl {
                         highest_returned_seq,
                         now_ms,
                     )
-                    .await?
-                } else {
-                    false
-                };
+                    .await?;
                 if cursors_advanced && participant_id == COORDINATOR_PARTICIPANT_ID {
                     Self::withdraw_fully_covered_coordinator_notice_tx(&mut tx, swarm_id, now_ms)
                         .await?;

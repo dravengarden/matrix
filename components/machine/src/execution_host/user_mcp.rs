@@ -622,10 +622,7 @@ fn clean_base_environment(
                 }
             }
             // CLAUDE_PROJECT_DIR intentionally omitted (Round 3 Medium 1).
-            if key.eq_ignore_ascii_case("CLAUDE_PROJECT_DIR") {
-                return false;
-            }
-            true
+            !key.eq_ignore_ascii_case("CLAUDE_PROJECT_DIR")
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()

@@ -7,6 +7,7 @@
 //! The supervisor talks to that thread only through a `Send` command channel.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -599,8 +600,7 @@ impl Supervisor {
 
     pub fn delivery_controls(&self, session_id: &str) -> crate::runtime_wire::DeliveryControls {
         self.runtime_for_session(session_id)
-            .map(|runtime| runtime.delivery_controls(session_id))
-            .unwrap_or_default()
+            .map_or_default(|runtime| runtime.delivery_controls(session_id))
     }
 
     pub fn delivery_target(

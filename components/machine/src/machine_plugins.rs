@@ -6,6 +6,7 @@
 //! implementation prerequisites of that signed Provider package.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -3689,10 +3690,7 @@ fn projection_contains_uncommitted_refresh(
     let sealed = base64::engine::general_purpose::STANDARD
         .decode(sealed_value)
         .context("decoding sealed Provider credential")?;
-    if projected == sealed || fs::read(immutable).is_ok_and(|value| value == projected) {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!(projected == sealed || fs::read(immutable).is_ok_and(|value| value == projected)))
 }
 
 fn repair_missing_projected_bundle(

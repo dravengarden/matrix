@@ -569,7 +569,7 @@ impl Hub {
 
     fn reserve_pin(&self) -> bool {
         self.pinned
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count < MAX_PINNED_PEERS).then_some(count + 1)
             })
             .is_ok()

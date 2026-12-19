@@ -10,7 +10,7 @@ Drop-When: the Cowboy launcher can grant and verify exact keeper task controls t
 Tests: src/tests/v2/acp-v2.test.ts
 
 diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
-index ca1b27f99980d8e9222b326038fe4160ad786c90..8b68aa15f1ea1bdde6a94e895d3a305fc3e2faab 100644
+index 5e8a4d45b616d871f3593645980dd9e531b61cae..fe663eca271e2e167b566d09adcca8fed7733238 100644
 --- a/src/tests/v2/acp-v2.test.ts
 +++ b/src/tests/v2/acp-v2.test.ts
 @@ -36,7 +36,11 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
@@ -26,7 +26,7 @@ index ca1b27f99980d8e9222b326038fe4160ad786c90..8b68aa15f1ea1bdde6a94e895d3a305f
  import {
    v1ForkSessionRequest,
    initialConfigRequests,
-@@ -3860,6 +3864,50 @@ it("Cowboy managed v2 rejects mode changes and steering at the adapter", async (
+@@ -3864,6 +3868,50 @@ it("Cowboy managed v2 rejects mode changes and steering at the adapter", async (
    }
  });
  
@@ -78,10 +78,10 @@ index ca1b27f99980d8e9222b326038fe4160ad786c90..8b68aa15f1ea1bdde6a94e895d3a305f
  function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
    return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
 diff --git a/src/v2/agent.ts b/src/v2/agent.ts
-index e2d796e31e70ba3fff7b9cb1ed0eb57fdb1f98c1..6a33f03373c70635f0aadce4de603dca1f9aba63 100644
+index c812e3576fc3090d3fad598e92bed1cc18325e44..4c5436caa2fe8067a95d66d12cb9f0a93b992392 100644
 --- a/src/v2/agent.ts
 +++ b/src/v2/agent.ts
-@@ -113,9 +113,11 @@ import { createPostToolUseHook } from "../tools.js";
+@@ -119,9 +119,11 @@ import { createPostToolUseHook } from "../tools.js";
  import { Pushable } from "../utils.js";
  import {
    COWBOY_STEERING_METHOD,
@@ -93,7 +93,7 @@ index e2d796e31e70ba3fff7b9cb1ed0eb57fdb1f98c1..6a33f03373c70635f0aadce4de603dca
  } from "./cowboy.js";
  import { V2_SESSION_CAPABILITIES } from "./initialize.js";
  import {
-@@ -251,6 +253,12 @@ export function v2AgentApp(
+@@ -259,6 +261,12 @@ export function v2AgentApp(
          (params) => params,
          ({ params, signal }) => agent.cowboySteer(params, signal),
        )
@@ -106,7 +106,7 @@ index e2d796e31e70ba3fff7b9cb1ed0eb57fdb1f98c1..6a33f03373c70635f0aadce4de603dca
        .onRequest(v2.methods.agent.terminal.cancel, ({ params }) =>
          agent.cancelItem(params.sessionId, { terminalId: params.terminalId }),
        )
-@@ -1107,6 +1115,12 @@ class V2Agent implements AgentHandle, SessionConnection {
+@@ -1157,6 +1165,12 @@ class V2Agent implements AgentHandle, SessionConnection {
      sessionId: string,
      target: { terminalId: string } | { toolCallId: string },
    ): Promise<Record<string, never>> {
@@ -181,7 +181,7 @@ index 1fa72ad39880278b63764b6da8f4f11ca9827312..cc31887ec700cf18c6c5e792fc2b0f91
 +  return { id: target.id, owner: target.owner, generation: target.generation };
 +}
 diff --git a/src/v2/session.ts b/src/v2/session.ts
-index 776b93eb34c498bebffbcc43cb452530f403305e..7ba35cec807eb1710581683258ebc76092074544 100644
+index a2e017053262cf0ee379481fe97ab5b61b020ea0..8f3ab25d38115d8e941ccc6180210aa845788765 100644
 --- a/src/v2/session.ts
 +++ b/src/v2/session.ts
 @@ -33,7 +33,13 @@
@@ -199,7 +199,7 @@ index 776b93eb34c498bebffbcc43cb452530f403305e..7ba35cec807eb1710581683258ebc760
  import { steeringPriority } from "../steering-priority.js";
  import {
    RequestError,
-@@ -184,6 +190,7 @@ export class V2Session implements RequestTarget {
+@@ -195,6 +201,7 @@ export class V2Session implements RequestTarget {
    /** Whether a turn of Claude Code is open: the session's foreground work. */
    private foreground = false;
    private foregroundRevision = 0;
@@ -207,7 +207,7 @@ index 776b93eb34c498bebffbcc43cb452530f403305e..7ba35cec807eb1710581683258ebc760
    /** The prompt whose `started` frame came last in the open turn. */
    private turnCommand: string | undefined;
    /**
-@@ -425,6 +432,9 @@ export class V2Session implements RequestTarget {
+@@ -442,6 +449,9 @@ export class V2Session implements RequestTarget {
      keys: PromptKeys,
      { resumed = false, mcpServersRefused = false } = {},
    ): void {
@@ -217,7 +217,7 @@ index 776b93eb34c498bebffbcc43cb452530f403305e..7ba35cec807eb1710581683258ebc760
      this.query = query;
      this.config = config;
      this.keys = keys;
-@@ -584,6 +594,19 @@ export class V2Session implements RequestTarget {
+@@ -601,6 +611,19 @@ export class V2Session implements RequestTarget {
      return this.keys.once(key, (attempt) => this.submit(prepared, request, guard, attempt, signal));
    }
  
@@ -237,7 +237,7 @@ index 776b93eb34c498bebffbcc43cb452530f403305e..7ba35cec807eb1710581683258ebc760
    async cowboySteer(
      params: v2.PromptRequest,
      timing: "now" | "next",
-@@ -1647,6 +1670,8 @@ export class V2Session implements RequestTarget {
+@@ -1684,6 +1707,8 @@ export class V2Session implements RequestTarget {
    /** The session ends: its idle compaction is off, and its own `/compact` settles. */
    private endReports(): void {
      this.reports.dispose();

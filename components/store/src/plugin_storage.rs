@@ -6,6 +6,7 @@
 //! the candidate runtime; an explicitly selected host must activate at startup.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

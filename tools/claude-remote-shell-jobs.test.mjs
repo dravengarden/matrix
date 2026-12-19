@@ -47,13 +47,17 @@ test("a directory reset follows a persisted output's preview", async (t) => {
   assert.match(shown, new RegExp(`</persisted-output>\\nShell cwd was reset to ${project}$`));
 });
 
-test("a timed-out command starting with sleep is killed, as natively", async (t) => {
+test("a timed-out command (including leading sleep) moves to the background, as natively", async (t) => {
   const { tools } = await shellFixture(t);
-  const killed = await tools.dispatch("Bash", {
+  const slept = await tools.dispatch("Bash", {
     command: "  sleep 5 && echo x",
     timeout: 1500,
   });
-  assert.equal(killed.deny, "Exit code 143\nCommand timed out after 1s");
+  assert.match(
+    slept.result.stdout,
+    /^Command did not complete within its 2s timeout and was moved to the background \(ID: [^)]+\)\./,
+  );
+  await tools.dispatch("TaskStop", { task_id: slept.task.id });
   const moved = await tools.dispatch("Bash", {
     command: "(sleep 2); echo x",
     timeout: 1500,

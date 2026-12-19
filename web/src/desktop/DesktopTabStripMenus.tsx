@@ -39,20 +39,54 @@ export interface TabStripMenuActions {
   canReopen: () => boolean;
 }
 
-export const DESKTOP_TAB_MIN_WIDTH = 150;
+export const DESKTOP_TAB_MIN_WIDTH = 108;
+export const DESKTOP_TAB_ACTIVE_MIN_WIDTH = 148;
+export const DESKTOP_TAB_MAX_WIDTH = 320;
+export const DESKTOP_TAB_PINNED_MAX_WIDTH = 240;
+
+export interface DesktopTabWidthAllocation {
+  readonly width: number;
+  readonly maxWidth: number;
+  readonly compressed: boolean;
+}
 
 /** A raised active card against the quiet, recessed tab rail. Both production
- * and the presentational strip keep the same geometry. */
-export function desktopTabCardSx(pinned: boolean, selected: boolean) {
+ * and the presentational strip share the same dynamic-adaptive geometry: tabs
+ * expand up to an aesthetic visual ceiling when space is ample so full titles
+ * remain legible, and compress smoothly down to their readable floor as more
+ * tabs open. */
+export function desktopTabCardSx(
+  pinned: boolean,
+  selected: boolean,
+  allocation?: DesktopTabWidthAllocation | undefined,
+) {
+  const floor = selected ? DESKTOP_TAB_ACTIVE_MIN_WIDTH : DESKTOP_TAB_MIN_WIDTH;
+  const fallbackCap = pinned ? DESKTOP_TAB_PINNED_MAX_WIDTH : DESKTOP_TAB_MAX_WIDTH;
+  const widthStyles = allocation
+    ? allocation.compressed
+      ? {
+          flex: `0 1 ${uiSize(allocation.width)}`,
+          width: uiSize(allocation.width),
+          minWidth: uiSize(Math.min(allocation.width, floor)),
+          maxWidth: uiSize(allocation.width),
+        }
+      : {
+          flex: "0 1 auto",
+          minWidth: uiSize(Math.min(allocation.width, DESKTOP_TAB_MIN_WIDTH)),
+          maxWidth: uiSize(allocation.maxWidth),
+        }
+    : {
+        flex: "0 1 auto",
+        minWidth: uiSize(floor),
+        maxWidth: uiSize(fallbackCap),
+      };
   return {
     position: "relative",
     display: "flex",
     alignItems: "center",
     gap: uiSize(5),
     height: `min(${uiSize(26)}, calc(100% - ${uiSize(4)}))`,
-    flex: pinned ? `0 1 ${uiSize(184)}` : `1 1 ${uiSize(DESKTOP_TAB_MIN_WIDTH)}`,
-    minWidth: uiSize(DESKTOP_TAB_MIN_WIDTH),
-    maxWidth: uiSize(pinned ? 184 : 228),
+    ...widthStyles,
     boxSizing: "border-box",
     pl: uiSize(7),
     pr: uiSize(4),

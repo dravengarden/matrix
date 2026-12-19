@@ -125,13 +125,18 @@ down for passive beginners.
   - `Sessions` rail (`272px` default), `Prompt` workbench (`420px` default,
     maximizable), and `Conversation` reader (primary pane).
   - Every pane can be hidden, restored, or maximized (`␣ [` / `]` / `\`).
-  - Controls adapt from real container width — never hidden by a coarse
-    viewport breakpoint and never allowed to crush or overlap siblings when a
-    pane or split narrows (see `docs/ux-principles.md#tight-space-and-overflow-adaptation-mandatory`).
-  - Tab strips and activity rails keep `flex-shrink: 0` items inside a bounded
-    scroll rail with soft edge fades, active-tab auto-scroll, and an automatic
-    `+N` overflow menu; telemetry strips (`QuotaStrip`, `RunConfigStrip`) shed
-    density progressively by container width.
+  - Controls adapt dynamically in both directions from real container width —
+    never hidden by a coarse viewport breakpoint, never truncating labels beside
+    empty space when room is ample, and never crushing or overlapping siblings
+    when a pane or split narrows (see
+    `docs/ux-principles.md#dynamic-space-adaptation-and-overflow-mandatory`).
+  - Tab strips and activity rails follow the three-regime adaptive allocator:
+    expand naturally up to an explicit visual width ceiling when space is ample
+    so full titles read clearly (without over-stretching short labels), compress
+    proportionally down to readable floors as tabs multiply, and fold cleanly
+    into an automatic `+N` overflow menu + edge-faded scroll rail past the
+    floor; telemetry strips (`QuotaStrip`, `RunConfigStrip`) shed density
+    progressively by container width.
 - **Three-level focus hierarchy**: `pane` → `region` → `item`
   (`data-desktop-pane`, `data-desktop-region`, `data-desktop-item`). Top Bar is
   a workspace region, not a fourth pane.

@@ -26,10 +26,10 @@ index d4662b008d7dc116d8620579aae999c1ba74de16..cf635c33f4c8e28abee97a9ce78c1c84
          }
      }
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
-index b782851cff15d96b38fcd3c763302a0116d69076..1a6a424305b7bbbddebb3a5235733dab66fc8d69 100644
+index d5f00b00c5ad9da07de2e1fe8f138b92b5c729dc..337e159ffbe9b3df43c3c94c5cd965768d351709 100644
 --- a/src/CodexAcpClient.ts
 +++ b/src/CodexAcpClient.ts
-@@ -1306,11 +1306,13 @@ export class CodexAcpClient {
+@@ -1315,11 +1315,13 @@ export class CodexAcpClient {
          onTurnStarted?: (turnId: string) => void,
          onGoalSet?: (goal: ThreadGoal) => void,
          onAccepted?: () => void,
@@ -44,7 +44,7 @@ index b782851cff15d96b38fcd3c763302a0116d69076..1a6a424305b7bbbddebb3a5235733dab
          if (onGoalSet === undefined && onAccepted === undefined) {
              return await this.codexClient.runGoalSet(params, onTurnStarted);
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959 100644
+index 19007d25662b9ed464613288bcac105c9b3dfded..3ca902344e94867694eecef05c54e6e13effa4b6 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -1,4 +1,5 @@
@@ -53,8 +53,8 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
  import {RequestError, type SessionId, type SessionModeState} from "@agentclientprotocol/sdk/unstable";
  import {CodexEventHandler, type CompletedPlan, failureWasShownAsMessage, SessionFailureIds} from "./CodexEventHandler";
  import {AccountQuota, readAccountQuota} from "./AccountQuota";
-@@ -405,6 +406,10 @@ export interface SessionState extends SessionIndexTitleState, SessionOptionState
-     sessionMcpServers?: Array<string>;
+@@ -404,6 +405,10 @@ export interface SessionState extends SessionIndexTitleState, SessionOptionState
+     mcpServers: AcpMcpServer[];
      currentGoal?: ThreadGoalSnapshot | null;
      goalRevision: number;
 +    /** Live native goal boundaries for Cowboy (including unowned continuations). */
@@ -64,7 +64,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
      sessionTitle: string | null;
      sessionTitleSource: "unset" | "fallback" | "explicit" | "unknown";
      sessionFailure?: SessionFailure;
-@@ -1220,8 +1225,17 @@ export class CodexAcpServer {
+@@ -1225,8 +1230,17 @@ export class CodexAcpServer {
                  }
                  const sessionGeneration = this.getSessionGeneration(sessionState.sessionId);
                  if (methodRequest.params.action === "set") {
@@ -84,7 +84,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
                  } else if (methodRequest.params.action === "pause") {
                      const goal = await this.runWithProcessCheck(() => this.codexAcpClient.setGoalStatus(sessionState.sessionId, "paused"));
                      if (this.sessionPublishIsCurrent(sessionState, sessionGeneration)) {
-@@ -1677,7 +1691,10 @@ export class CodexAcpServer {
+@@ -1659,7 +1673,10 @@ export class CodexAcpServer {
              this.publishAvailableCommandsAsync(sessionState, sessionGeneration);
          }
          if (operation === "resume") {
@@ -96,16 +96,16 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
              this.publishAsyncTasksAsync(sessionState, sessionGeneration);
          }
          const sessionModelState = this.createModelState(sessionState.availableModels, sessionState.currentModelId);
-@@ -1952,7 +1969,7 @@ export class CodexAcpServer {
+@@ -1935,7 +1952,7 @@ export class CodexAcpServer {
      /**
       * Tracks runtime work before prompt insertion, including parallel items that can still progress.
       */
 -    private async trackCodexForegroundWork(sessionState: SessionState, event: ServerNotification): Promise<void> {
 +    private async trackCodexForegroundWork(sessionState: SessionState, event: ServerNotification, startingGoal = false): Promise<void> {
+         // `thread/revert` reloads the thread: it reports `notLoaded`, then `idle`, as before the rewind.
+         if (sessionState.rewinding && event.method === "thread/status/changed" && event.params.threadId === sessionState.sessionId) return;
          const v2 = AcpV2Connection.of(this.connection);
-         if (v2 && (event.method === "thread/closed" || event.method === "thread/archived"
-             || event.method === "thread/status/changed" && event.params.status.type === "notLoaded")
-@@ -1992,6 +2009,19 @@ export class CodexAcpServer {
+@@ -1977,6 +1994,19 @@ export class CodexAcpServer {
              return;
          }
          sessionState.codexReportedRunningTurnId = event.params.turn.id;
@@ -125,7 +125,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
          await this.reportCodexTurnState(sessionState.sessionId, {state: "running"});
      }
  
-@@ -2011,6 +2041,18 @@ export class CodexAcpServer {
+@@ -1996,6 +2026,18 @@ export class CodexAcpServer {
              // Check the terminal inventory before the ACP prompt response can make the worker idle.
              await sessionState.asyncTasks.reconcile();
          }
@@ -144,7 +144,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
          // A turn Codex started itself counts as history for the cursor of the next prompt.
          sessionState.hasTurn = true;
          sessionState.lastEndedTurnId = event.params.turn.id;
-@@ -2021,12 +2063,54 @@ export class CodexAcpServer {
+@@ -2006,12 +2048,54 @@ export class CodexAcpServer {
          if (this.protocolVersion === 2 && failure !== null && !this.v2PromptsInFlight.has(sessionState.sessionId)) {
              await this.finishOutstandingToolCalls(sessionState);
          }
@@ -199,7 +199,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
      private releaseRuntimeTurn(sessionId: string, turnId?: string): void {
          const stopping = this.stoppingRuntimeTurns.get(sessionId);
          if (!stopping || (turnId !== undefined && stopping.turnId !== turnId)) return;
-@@ -2544,6 +2628,9 @@ export class CodexAcpServer {
+@@ -2521,6 +2605,9 @@ export class CodexAcpServer {
              if (state.subagents instanceof StandardSubagentEventRouter) {
                  await state.subagents.snapshotBackground((threadId, childId) => state.asyncTasks.snapshot(threadId, childId));
              }
@@ -209,7 +209,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
              await v2.snapshotSessionInfo(sessionId, state.sessionTitle);
              v2.setBackgroundSync([sessionId], false);
              await v2.snapshotForegroundState(sessionId);
-@@ -4498,12 +4585,12 @@ export class CodexAcpServer {
+@@ -4517,12 +4604,12 @@ export class CodexAcpServer {
          if (incrementRevision) {
              sessionState.goalRevision += 1;
          }
@@ -224,7 +224,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
      }
  
      /** The models of a root session, for the configuration of its native subagent sessions. */
-@@ -5931,7 +6018,19 @@ export class CodexAcpServer {
+@@ -5910,7 +5997,19 @@ export class CodexAcpServer {
                      logger.error(`Failed to close tools for failed work in session ${sessionId}`, error);
                  }
              }
@@ -244,7 +244,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
          };
          return await new Promise<acpV2.PromptResponse>((resolve, reject) => {
              let running: Promise<void> | null = null;
-@@ -6154,6 +6253,24 @@ export class CodexAcpServer {
+@@ -6129,6 +6228,24 @@ export class CodexAcpServer {
          let promptClient = this.codexAcpClient;
          let promptCommands = this.availableCommands;
          let promptGeneration = this.recovery?.generation ?? 0;
@@ -269,7 +269,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
          const appServerLost = new AbortController();
          let removeAppServerLossListener: () => void = () => {};
          const interactionConnection = this.recovery === null
-@@ -6257,7 +6374,18 @@ export class CodexAcpServer {
+@@ -6232,7 +6349,18 @@ export class CodexAcpServer {
                      // Tracks turns this prompt doesn't own too (a `/goal` continuation after this
                      // prompt's own turn already went idle): the same subscription keeps receiving
                      // notifications for as long as no later prompt replaces it.
@@ -289,7 +289,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
                      await this.trackSteerLanding(sessionState, event);
                      this.handleSkillsChanged(sessionState, event);
                      if (isInsertedUserMessage(event, params.sessionId, insertion?.clientUserMessageId ?? null)) {
-@@ -6416,6 +6544,7 @@ export class CodexAcpServer {
+@@ -6383,6 +6511,7 @@ export class CodexAcpServer {
              // running here, it is unowned (this prompt hasn't started one yet) and already sent
              // its own `running`.
              const priorRunningTurnId = sessionState.codexReportedRunningTurnId;
@@ -297,7 +297,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
              const sendPromptPromise = this.runOnAppServer(promptGeneration, promptClient,
                  () => promptClient.sendPrompt(
                      params,
-@@ -6439,6 +6568,8 @@ export class CodexAcpServer {
+@@ -6406,6 +6535,8 @@ export class CodexAcpServer {
                          }
                          sessionState.currentTurnId = turnId;
                          pendingTurnStart?.resolve(turnId);
@@ -307,7 +307,7 @@ index 9e334abf401765eed688f8505d6c1f6d0f4fdc07..ad33fbc7c1252a79fed6a20d1a2416f8
                          if (cursor && liveCursorAnchor !== null && this.protocolVersion === 1) {
                              const cursorUpdate = forkCursorUpdate(turnId, liveCursorAnchor);
 diff --git a/src/CodexEventHandler.ts b/src/CodexEventHandler.ts
-index 5f180269d911ff188d76427683adf629ad9bcdc1..5f0b76e9c6feeec5667021246701bf4e107b9a2f 100644
+index 95d32e3708992c8f596b897d481e46708bdb5701..bbfc1ac46d4696235caf68a1eb753bcfe7dc1949 100644
 --- a/src/CodexEventHandler.ts
 +++ b/src/CodexEventHandler.ts
 @@ -57,6 +57,7 @@ import {
@@ -318,7 +318,7 @@ index 5f180269d911ff188d76427683adf629ad9bcdc1..5f0b76e9c6feeec5667021246701bf4e
  import {logger} from "./Logger";
  import {recordOrNull} from "./permissions/json";
  import {
-@@ -1004,24 +1005,30 @@ export class CodexEventHandler {
+@@ -977,24 +978,30 @@ export class CodexEventHandler {
      }
  
      private createThreadGoalUpdatedEvent(event: ThreadGoalUpdatedNotification): UpdateSessionEvent | null {

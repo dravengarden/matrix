@@ -48,23 +48,6 @@ pub struct AdvanceReceipt {
     pub from_exit: ExitProof,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exit_proof_requires_every_fact() {
-        for mask in 0..8 {
-            let proof = ExitProof {
-                tree_exited: mask & 1 != 0,
-                stops_settled: mask & 2 != 0,
-                admission_released: mask & 4 != 0,
-            };
-            assert_eq!(proof.complete(), mask == 7);
-        }
-    }
-}
-
 /// Current agent and the last applied advance, or just durable abort evidence
 /// before the first advance. Never recycle an operation identity when a
 /// session activates a previously retired agent again.
@@ -138,4 +121,21 @@ pub enum Outcome {
         pre_effect: bool,
         reason: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_proof_requires_every_fact() {
+        for mask in 0..8 {
+            let proof = ExitProof {
+                tree_exited: mask & 1 != 0,
+                stops_settled: mask & 2 != 0,
+                admission_released: mask & 4 != 0,
+            };
+            assert_eq!(proof.complete(), mask == 7);
+        }
+    }
 }

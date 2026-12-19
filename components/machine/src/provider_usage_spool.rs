@@ -1,6 +1,7 @@
 //! Durable local outbox for provider usage observed by Machine-local gateways.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

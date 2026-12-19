@@ -186,6 +186,38 @@ fn record_session(sessions: &mut BTreeMap<(String, i64), EvalExemplarSession>, f
     session.first_at_ms = fact.observed_at_ms;
 }
 
+#[derive(sqlx::FromRow)]
+struct RawReleaseMarker {
+    observed_at_ms: i64,
+    dims: String,
+}
+
+impl Store {
+    pub async fn eval_release_markers(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+        from_ms: i64,
+        to_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, Value)>> {
+        let rows: Vec<RawReleaseMarker> = read_snapshot!(snapshot, |tx, _Db| {
+            sql::query_as(
+                "SELECT observed_at_ms, dims FROM eval_facts
+                 WHERE family = 'release_marker' AND observed_at_ms >= $1 AND observed_at_ms < $2
+                 ORDER BY observed_at_ms DESC, fact_id DESC LIMIT $3",
+            )
+            .bind(from_ms)
+            .bind(to_ms)
+            .bind(i64::try_from(limit.min(20)).expect("bounded marker page size"))
+            .fetch_all(&mut **tx)
+            .await?
+        });
+        rows.into_iter()
+            .map(|row| Ok((row.observed_at_ms, serde_json::from_str(&row.dims)?)))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,37 +275,5 @@ mod tests {
             (owned.events, owned.first_at_ms, owned.last_at_ms),
             (2, 2, 6)
         );
-    }
-}
-
-#[derive(sqlx::FromRow)]
-struct RawReleaseMarker {
-    observed_at_ms: i64,
-    dims: String,
-}
-
-impl Store {
-    pub async fn eval_release_markers(
-        &self,
-        snapshot: &mut EvalReadSnapshot,
-        from_ms: i64,
-        to_ms: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, Value)>> {
-        let rows: Vec<RawReleaseMarker> = read_snapshot!(snapshot, |tx, _Db| {
-            sql::query_as(
-                "SELECT observed_at_ms, dims FROM eval_facts
-                 WHERE family = 'release_marker' AND observed_at_ms >= $1 AND observed_at_ms < $2
-                 ORDER BY observed_at_ms DESC, fact_id DESC LIMIT $3",
-            )
-            .bind(from_ms)
-            .bind(to_ms)
-            .bind(i64::try_from(limit.min(20)).expect("bounded marker page size"))
-            .fetch_all(&mut **tx)
-            .await?
-        });
-        rows.into_iter()
-            .map(|row| Ok((row.observed_at_ms, serde_json::from_str(&row.dims)?)))
-            .collect()
     }
 }

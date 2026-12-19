@@ -62,92 +62,98 @@ impl ReadQuery for Overview {
         ))
     }
 
-    async fn compute(self, ctx: &mut Context<'_>) -> Result<Value, Failure> {
-        let selected: Vec<_> = ctx
-            .registry
-            .metrics()
-            .filter(|metric| {
-                self.domains
-                    .as_ref()
-                    .is_none_or(|domains| domains.contains(&metric.declaration.domain))
-            })
-            .map(|metric| (metric, families(metric)))
-            .collect();
-        let all_families: Vec<_> = selected
-            .iter()
-            .flat_map(|(_, families)| families.iter().copied())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let current = self.window.bounds();
-        let previous = current.previous(self.window.range.duration_ms);
-        let coverage = ctx
-            .cover(&all_families, Bounds::new(previous.from_ms, current.to_ms))
-            .await?;
-        let mut plan = ScanPlan::default();
-        plan.require(Tier::Daily, &[Family::LaneHealth], current);
-        plan_markers(&mut plan, current, raw_floor(ctx));
-        for (_, family) in &selected {
-            plan.require(coverage.tier(family, current), family, current);
-            if coverage.covers(family, current) && coverage.covers(family, previous) {
-                plan.require(Tier::SessionDaily, family, previous);
-            }
-        }
-        let data = ctx.scan(plan).await?;
-        let release_markers = markers(ctx, &data, current).await?;
-        let capture_drop_rate = data.capture_drop_rate(current);
-        let mut domains = BTreeMap::<String, Vec<Value>>::new();
-        let mut tiers = BTreeSet::new();
-        for (metric, families) in &selected {
-            let tier = coverage.tier(families, current);
-            tiers.insert(tier);
-            let row = self.metric_row(
-                ctx,
-                &data,
-                &coverage,
-                MetricWindow {
-                    metric,
-                    families,
-                    tier,
-                    current,
-                    previous,
-                    capture_drop_rate,
-                },
-            );
-            domains
-                .entry(metric.declaration.domain.clone())
-                .or_default()
-                .push(row);
-        }
-        let tier = match tiers.len() {
-            0 => Tier::Daily.name(),
-            1 => tiers.first().unwrap().name(),
-            _ => "mixed",
-        };
-        let resolved = ctx.resolved(
-            &self.window,
-            tier,
-            &self.filters,
-            self.detail,
-            selected.iter().map(|(metric, _)| &metric.pack),
-        );
-        let domains: Vec<_> = domains
-            .into_iter()
-            .map(|(domain, metrics)| {
-                json!({
-                    "domain": domain, "metrics": metrics,
+    fn compute<'a>(
+        self,
+        ctx: &'a mut Context<'_>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let selected: Vec<_> = ctx
+                .registry
+                .metrics()
+                .filter(|metric| {
+                    self.domains
+                        .as_ref()
+                        .is_none_or(|domains| domains.contains(&metric.declaration.domain))
                 })
-            })
-            .collect();
-        Ok(cap(
-            json!({
-                "schema": "matrix.evals.overview/v1", "resolved_query": resolved,
-                "domains": domains, "release_markers": release_markers, "omitted": {},
-                "budget": ctx.budget.body(),
-            }),
-            self.detail,
-            trim,
-        ))
+                .map(|metric| (metric, families(metric)))
+                .collect();
+            let all_families: Vec<_> = selected
+                .iter()
+                .flat_map(|(_, families)| families.iter().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let current = self.window.bounds();
+            let previous = current.previous(self.window.range.duration_ms);
+            let coverage = ctx
+                .cover(&all_families, Bounds::new(previous.from_ms, current.to_ms))
+                .await?;
+            let mut plan = ScanPlan::default();
+            plan.require(Tier::Daily, &[Family::LaneHealth], current);
+            plan_markers(&mut plan, current, raw_floor(ctx));
+            for (_, family) in &selected {
+                plan.require(coverage.tier(family, current), family, current);
+                if coverage.covers(family, current) && coverage.covers(family, previous) {
+                    plan.require(Tier::SessionDaily, family, previous);
+                }
+            }
+            let data = ctx.scan(plan).await?;
+            let release_markers = markers(ctx, &data, current).await?;
+            let capture_drop_rate = data.capture_drop_rate(current);
+            let mut domains = BTreeMap::<String, Vec<Value>>::new();
+            let mut tiers = BTreeSet::new();
+            for (metric, families) in &selected {
+                let tier = coverage.tier(families, current);
+                tiers.insert(tier);
+                let row = self.metric_row(
+                    ctx,
+                    &data,
+                    &coverage,
+                    MetricWindow {
+                        metric,
+                        families,
+                        tier,
+                        current,
+                        previous,
+                        capture_drop_rate,
+                    },
+                );
+                domains
+                    .entry(metric.declaration.domain.clone())
+                    .or_default()
+                    .push(row);
+            }
+            let tier = match tiers.len() {
+                0 => Tier::Daily.name(),
+                1 => tiers.first().unwrap().name(),
+                _ => "mixed",
+            };
+            let resolved = ctx.resolved(
+                &self.window,
+                tier,
+                &self.filters,
+                self.detail,
+                selected.iter().map(|(metric, _)| &metric.pack),
+            );
+            let domains: Vec<_> = domains
+                .into_iter()
+                .map(|(domain, metrics)| {
+                    json!({
+                        "domain": domain, "metrics": metrics,
+                    })
+                })
+                .collect();
+            Ok(cap(
+                json!({
+                    "schema": "matrix.evals.overview/v1", "resolved_query": resolved,
+                    "domains": domains, "release_markers": release_markers, "omitted": {},
+                    "budget": ctx.budget.body(),
+                }),
+                self.detail,
+                trim,
+            ))
+        })
     }
 }
 

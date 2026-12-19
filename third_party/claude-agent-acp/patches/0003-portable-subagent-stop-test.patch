@@ -9,10 +9,10 @@ Drop-When: the upstream subagent stop fixture stubs the unrelated auth probe
 Tests: src/tests/v1/acp-agent.test.ts
 
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index 23d7059c5a52cbecd83c8b00bd2f9092e0bb7778..486c536f8e9d6098c6b86e5776dd4f21cb742893 100644
+index 3b1105df0915a899b14c675b21be9d130e3e7163..658d6a3de64e80c59808de3c76ab85bd9629b5f4 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -9631,6 +9631,9 @@ describe("subagent permission attribution (issue #851)", () => {
+@@ -9697,6 +9697,9 @@ describe("subagent permission attribution (issue #851)", () => {
          } as unknown as AcpClient,
          { log: () => {}, error: logError },
        );

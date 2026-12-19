@@ -1477,6 +1477,10 @@ mod tests {
         ));
         assert!(reviewer_family_allowed(
             "antigravity",
+            Some("gemini-helium")
+        ));
+        assert!(reviewer_family_allowed(
+            "antigravity",
             Some("gemini-4-hydrogen")
         ));
         assert!(reviewer_family_allowed(

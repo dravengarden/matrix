@@ -397,6 +397,48 @@ pub enum Refusal {
     Capacity,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileStatus {
+    Present,
+    Absent,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    Routine,
+    Elevated,
+    Critical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    SecurityCompromise,
+    IrreversibleDestruction,
+    BlastRadius,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub schema: u16,
+    #[serde(default, rename = "rule")]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub paths: Vec<String>,
+    pub class: Class,
+    pub category: Option<Category>,
+    #[serde(default)]
+    pub traits: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use crate::machine_protocol::{
@@ -457,46 +499,4 @@ mod tests {
             assert_eq!(serde_json::to_value(event).unwrap(), wire);
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProfileStatus {
-    Present,
-    Absent,
-    Invalid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Class {
-    Routine,
-    Elevated,
-    Critical,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    SecurityCompromise,
-    IrreversibleDestruction,
-    BlastRadius,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Profile {
-    pub schema: u16,
-    #[serde(default, rename = "rule")]
-    pub rules: Vec<Rule>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    pub paths: Vec<String>,
-    pub class: Class,
-    pub category: Option<Category>,
-    #[serde(default)]
-    pub traits: Vec<String>,
 }

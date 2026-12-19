@@ -1375,13 +1375,10 @@ fn finalize_cancelled_reset(
         let _ = shared.notify.send(());
     }
     tracing::warn!(session = %session_id, ?status, "reset declaration denied; reset cancelled");
-    let applied = if cancellation_owner_still_active(shared, session_id, cancel_gen) {
-        shared
+    let applied = cancellation_owner_still_active(shared, session_id, cancel_gen)
+        && shared
             .hub
-            .set_status_if_revision(session_id, status_rev, status, detail)
-    } else {
-        false
-    };
+            .set_status_if_revision(session_id, status_rev, status, detail);
     {
         let mut active_owners = shared.active_reset_owners.lock();
         if active_owners.get(session_id) == Some(&cancel_gen) {

@@ -2,12 +2,19 @@ use super::*;
 
 struct FixtureHost;
 impl Host for FixtureHost {
-    async fn call(&self, op: &str, _args: Value, _remaining: Duration) -> Result<Value, String> {
-        match op {
-            "fixture.large" => Ok(json!("x".repeat(MAX_REPLY_BYTES))),
-            "fixture.slow" => std::future::pending().await,
-            _ => Ok(Value::Null),
-        }
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
+        _args: Value,
+        _remaining: Duration,
+    ) -> crate::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            match op {
+                "fixture.large" => Ok(json!("x".repeat(MAX_REPLY_BYTES))),
+                "fixture.slow" => std::future::pending().await,
+                _ => Ok(Value::Null),
+            }
+        })
     }
 
     fn finish(&self, _done: bool, frame: Value) -> Value {

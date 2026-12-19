@@ -163,120 +163,126 @@ impl ReadQuery for Compare {
         ))
     }
 
-    async fn compute(self, ctx: &mut Context<'_>) -> Result<Value, Failure> {
-        let metric = ctx.registry.metric(&self.metric).expect("validated metric");
-        let families = families(metric);
-        let (a, b) = (self.a.bounds(), self.b.bounds());
-        let coverage = ctx
-            .cover(
-                &families,
-                Bounds::new(a.from_ms.min(b.from_ms), a.to_ms.max(b.to_ms)),
-            )
-            .await?;
-        let tier = if coverage.covers(&families, a) && coverage.covers(&families, b) {
-            Tier::SessionDaily
-        } else {
-            Tier::Daily
-        };
-        let mut plan = ScanPlan::default();
-        plan.require(tier, &families, a);
-        plan.require(tier, &families, b);
-        let data = ctx.scan(plan).await?;
-        let build = |bounds, only, budget: &super::query::Budget| {
-            (!coverage.expired)
-                .then(|| {
-                    Slice {
-                        tier,
-                        bounds,
-                        metric,
-                        families: &families,
-                        filters: &self.filters,
-                    }
-                    .total(&data, budget, only)
-                })
-                .flatten()
-        };
-        let a_cell = build(
-            a,
-            self.strata.as_ref().map(|s| (s.dim.as_str(), s.a.as_str())),
-            &ctx.budget,
-        );
-        let b_cell = build(
-            b,
-            self.strata.as_ref().map(|s| (s.dim.as_str(), s.b.as_str())),
-            &ctx.budget,
-        );
-        let seed = format!("{}|{}", ctx.registry.digest, self.fingerprint());
-        let a_est = estimate(
-            metric,
-            a_cell.as_ref(),
-            tier,
-            coverage.excluded(&families, a),
-            &mut ctx.budget,
-            &format!("{seed}|a"),
-        );
-        let b_est = estimate(
-            metric,
-            b_cell.as_ref(),
-            tier,
-            coverage.excluded(&families, b),
-            &mut ctx.budget,
-            &format!("{seed}|b"),
-        );
-        let (difference, relative) = compare(
-            metric,
-            SideEstimate {
-                totals: a_cell.as_ref(),
-                estimate: &a_est,
-            },
-            SideEstimate {
-                totals: b_cell.as_ref(),
-                estimate: &b_est,
-            },
-            &mut ctx.budget,
-            &seed,
-        );
-        let shared = a_cell
-            .as_ref()
-            .zip(b_cell.as_ref())
-            .filter(|_| tier == Tier::SessionDaily)
-            .map(|(a, b)| a.shared_units(b, metric.declaration.statistic));
-        let mut resolved = ctx.resolved(
-            &self.a,
-            tier.name(),
-            &self.filters,
-            self.detail,
-            [&metric.pack],
-        );
-        resolved["metric"] = json!(self.metric);
-        if let Some(strata) = &self.strata {
-            resolved["dim"] = json!(strata.dim);
-            resolved["a"] = json!(strata.a);
-            resolved["b"] = json!(strata.b);
-        } else {
-            let b_resolved = ctx.resolved(
-                &self.b,
+    fn compute<'a>(
+        self,
+        ctx: &'a mut Context<'_>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let metric = ctx.registry.metric(&self.metric).expect("validated metric");
+            let families = families(metric);
+            let (a, b) = (self.a.bounds(), self.b.bounds());
+            let coverage = ctx
+                .cover(
+                    &families,
+                    Bounds::new(a.from_ms.min(b.from_ms), a.to_ms.max(b.to_ms)),
+                )
+                .await?;
+            let tier = if coverage.covers(&families, a) && coverage.covers(&families, b) {
+                Tier::SessionDaily
+            } else {
+                Tier::Daily
+            };
+            let mut plan = ScanPlan::default();
+            plan.require(tier, &families, a);
+            plan.require(tier, &families, b);
+            let data = ctx.scan(plan).await?;
+            let build = |bounds, only, budget: &super::query::Budget| {
+                (!coverage.expired)
+                    .then(|| {
+                        Slice {
+                            tier,
+                            bounds,
+                            metric,
+                            families: &families,
+                            filters: &self.filters,
+                        }
+                        .total(&data, budget, only)
+                    })
+                    .flatten()
+            };
+            let a_cell = build(
+                a,
+                self.strata.as_ref().map(|s| (s.dim.as_str(), s.a.as_str())),
+                &ctx.budget,
+            );
+            let b_cell = build(
+                b,
+                self.strata.as_ref().map(|s| (s.dim.as_str(), s.b.as_str())),
+                &ctx.budget,
+            );
+            let seed = format!("{}|{}", ctx.registry.digest, self.fingerprint());
+            let a_est = estimate(
+                metric,
+                a_cell.as_ref(),
+                tier,
+                coverage.excluded(&families, a),
+                &mut ctx.budget,
+                &format!("{seed}|a"),
+            );
+            let b_est = estimate(
+                metric,
+                b_cell.as_ref(),
+                tier,
+                coverage.excluded(&families, b),
+                &mut ctx.budget,
+                &format!("{seed}|b"),
+            );
+            let (difference, relative) = compare(
+                metric,
+                SideEstimate {
+                    totals: a_cell.as_ref(),
+                    estimate: &a_est,
+                },
+                SideEstimate {
+                    totals: b_cell.as_ref(),
+                    estimate: &b_est,
+                },
+                &mut ctx.budget,
+                &seed,
+            );
+            let shared = a_cell
+                .as_ref()
+                .zip(b_cell.as_ref())
+                .filter(|_| tier == Tier::SessionDaily)
+                .map(|(a, b)| a.shared_units(b, metric.declaration.statistic));
+            let mut resolved = ctx.resolved(
+                &self.a,
                 tier.name(),
                 &self.filters,
                 self.detail,
                 [&metric.pack],
             );
-            resolved["a_window"] = resolved["window"].clone();
-            resolved["b_window"] = b_resolved["window"].clone();
-        }
-        if tier == Tier::Daily {
-            resolved["covered"] = json!(coverage.covered(&families));
-        }
-        Ok(cap(
-            json!({
-                "schema": "matrix.evals.compare/v1", "resolved_query": resolved,
-                "a": a_est.summary, "b": b_est.summary,
-                "difference": difference, "relative": relative, "shared_units": shared,
-                "observational": true, "omitted": {}, "budget": ctx.budget.body(),
-            }),
-            self.detail,
-            trim_covered,
-        ))
+            resolved["metric"] = json!(self.metric);
+            if let Some(strata) = &self.strata {
+                resolved["dim"] = json!(strata.dim);
+                resolved["a"] = json!(strata.a);
+                resolved["b"] = json!(strata.b);
+            } else {
+                let b_resolved = ctx.resolved(
+                    &self.b,
+                    tier.name(),
+                    &self.filters,
+                    self.detail,
+                    [&metric.pack],
+                );
+                resolved["a_window"] = resolved["window"].clone();
+                resolved["b_window"] = b_resolved["window"].clone();
+            }
+            if tier == Tier::Daily {
+                resolved["covered"] = json!(coverage.covered(&families));
+            }
+            Ok(cap(
+                json!({
+                    "schema": "matrix.evals.compare/v1", "resolved_query": resolved,
+                    "a": a_est.summary, "b": b_est.summary,
+                    "difference": difference, "relative": relative, "shared_units": shared,
+                    "observational": true, "omitted": {}, "budget": ctx.budget.body(),
+                }),
+                self.detail,
+                trim_covered,
+            ))
+        })
     }
 }
 

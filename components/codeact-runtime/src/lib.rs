@@ -184,44 +184,46 @@ pub struct Sandbox {
     pub runtime_directory: Option<PathBuf>,
     pub bun_loader: Option<PathBuf>,
 }
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 pub trait Host: Sync {
-    fn call(
-        &self,
-        op: &str,
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
         args: Value,
         remaining: Duration,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send;
-    fn call_with_budget(
-        &self,
-        op: &str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    fn call_with_budget<'a>(
+        &'a self,
+        op: &'a str,
         args: Value,
         remaining: Duration,
-        _budget: &CallBudget<'_>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send {
+        _budget: &'a CallBudget<'_>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
         self.call(op, args, remaining)
     }
     /// Re-verify final authorization immediately before the broker writes an
     /// accepted reply to the sandbox, without committing side effects yet.
     /// Never invoked during post-exit cleanup after a budget refusal or protocol error.
-    fn authorize_before_relay(
-        &self,
-        _op: &str,
-        _args: &Value,
-        _reply: &Value,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
-        std::future::ready(Ok(()))
+    fn authorize_before_relay<'a>(
+        &'a self,
+        _op: &'a str,
+        _args: &'a Value,
+        _reply: &'a Value,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     /// Commit staged side effects (such as marking a completion notice consumed
     /// on `calls.result`) ONLY AFTER final authorization passed AND the reply
     /// bytes were successfully written and flushed to the sandbox.
-    fn commit_after_relay(
-        &self,
-        _op: &str,
-        _args: &Value,
-        _reply: &Value,
-    ) -> impl std::future::Future<Output = ()> + Send {
-        std::future::ready(())
+    fn commit_after_relay<'a>(
+        &'a self,
+        _op: &'a str,
+        _args: &'a Value,
+        _reply: &'a Value,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
     }
     fn finish(&self, done: bool, frame: Value) -> Value;
     fn call_error(&self, op: &str, echo: &str, code: String) -> Value;

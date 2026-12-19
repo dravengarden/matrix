@@ -98,6 +98,89 @@ pub fn identity_in_credentials(
     }
 }
 
+/// Preserve the exact authenticated tuple even when a caller needs the native alias.
+#[derive(Debug)]
+pub struct Source<'a> {
+    pub method: &'a str,
+    pub schema: &'a str,
+    pub fingerprint: &'a str,
+    pub projection: &'a str,
+    pub generation: u64,
+    pub normalized_method: &'a str,
+}
+
+pub fn verified_source<'a>(
+    package: &'a ProviderPackage,
+    bundle: &'a super::PortableCredentialBundle,
+    proof: &'a str,
+    projection: &'a str,
+    generation: u64,
+) -> Result<Source<'a>> {
+    use anyhow::{Context as _, ensure};
+    let auth = &package.manifest.authentication;
+    ensure!(
+        generation > 0
+            && fingerprint(package)? == proof
+            && auth.projection_schema == projection
+            && auth.portable_schema == bundle.portable_schema,
+        "portable credential source mismatch"
+    );
+    let method = auth
+        .methods
+        .iter()
+        .find(|m| m.id == bundle.method_id)
+        .context("portable credential method missing")?;
+    ensure!(
+        method
+            .required_bundle_keys
+            .iter()
+            .all(|k| bundle.values.contains_key(k))
+            && bundle.values.keys().all(|key| auth
+                .credential_files
+                .iter()
+                .any(|file| &file.bundle_key == key)
+                || auth.environment_projection.values().any(|k| k == key)),
+        "portable credential projection mismatch"
+    );
+    let normalized_method = if auth.schema_version == 1 {
+        ensure!(
+            method.native_identity.is_none(),
+            "native method cannot be a portable source"
+        );
+        let mut aliases = auth
+            .methods
+            .iter()
+            .filter(|m| portable_twin(auth, m).is_some_and(|t| t.id == method.id));
+        let alias = aliases.next().unwrap_or(method);
+        ensure!(aliases.next().is_none(), "ambiguous portable method alias");
+        alias.id.as_str()
+    } else {
+        let mut backends = package
+            .manifest
+            .backends
+            .iter()
+            .flatten()
+            .filter(|b| b.available && b.projection == *auth);
+        let backend = backends.next().context("no matching portable Backend")?;
+        ensure!(
+            backends.next().is_none()
+                && backend.methods.iter().any(|m| m.id == method.id
+                    && m.custody == cowboy_provider_sdk::backend::Custody::Portable
+                    && m.credential_schema == bundle.portable_schema),
+            "portable Backend method mismatch"
+        );
+        method.id.as_str()
+    };
+    Ok(Source {
+        method: &bundle.method_id,
+        schema: &bundle.portable_schema,
+        fingerprint: proof,
+        projection,
+        generation,
+        normalized_method,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,87 +344,4 @@ mod tests {
             );
         }
     }
-}
-
-/// Preserve the exact authenticated tuple even when a caller needs the native alias.
-#[derive(Debug)]
-pub struct Source<'a> {
-    pub method: &'a str,
-    pub schema: &'a str,
-    pub fingerprint: &'a str,
-    pub projection: &'a str,
-    pub generation: u64,
-    pub normalized_method: &'a str,
-}
-
-pub fn verified_source<'a>(
-    package: &'a ProviderPackage,
-    bundle: &'a super::PortableCredentialBundle,
-    proof: &'a str,
-    projection: &'a str,
-    generation: u64,
-) -> Result<Source<'a>> {
-    use anyhow::{Context as _, ensure};
-    let auth = &package.manifest.authentication;
-    ensure!(
-        generation > 0
-            && fingerprint(package)? == proof
-            && auth.projection_schema == projection
-            && auth.portable_schema == bundle.portable_schema,
-        "portable credential source mismatch"
-    );
-    let method = auth
-        .methods
-        .iter()
-        .find(|m| m.id == bundle.method_id)
-        .context("portable credential method missing")?;
-    ensure!(
-        method
-            .required_bundle_keys
-            .iter()
-            .all(|k| bundle.values.contains_key(k))
-            && bundle.values.keys().all(|key| auth
-                .credential_files
-                .iter()
-                .any(|file| &file.bundle_key == key)
-                || auth.environment_projection.values().any(|k| k == key)),
-        "portable credential projection mismatch"
-    );
-    let normalized_method = if auth.schema_version == 1 {
-        ensure!(
-            method.native_identity.is_none(),
-            "native method cannot be a portable source"
-        );
-        let mut aliases = auth
-            .methods
-            .iter()
-            .filter(|m| portable_twin(auth, m).is_some_and(|t| t.id == method.id));
-        let alias = aliases.next().unwrap_or(method);
-        ensure!(aliases.next().is_none(), "ambiguous portable method alias");
-        alias.id.as_str()
-    } else {
-        let mut backends = package
-            .manifest
-            .backends
-            .iter()
-            .flatten()
-            .filter(|b| b.available && b.projection == *auth);
-        let backend = backends.next().context("no matching portable Backend")?;
-        ensure!(
-            backends.next().is_none()
-                && backend.methods.iter().any(|m| m.id == method.id
-                    && m.custody == cowboy_provider_sdk::backend::Custody::Portable
-                    && m.credential_schema == bundle.portable_schema),
-            "portable Backend method mismatch"
-        );
-        method.id.as_str()
-    };
-    Ok(Source {
-        method: &bundle.method_id,
-        schema: &bundle.portable_schema,
-        fingerprint: proof,
-        projection,
-        generation,
-        normalized_method,
-    })
 }

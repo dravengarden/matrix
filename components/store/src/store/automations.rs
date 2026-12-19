@@ -494,17 +494,15 @@ type AdmissionCheck = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub(super) struct RuntimePolicy(Option<AdmissionCheck>);
 impl RuntimePolicy {
     fn allows(&self, provider: &str, machine: &str) -> bool {
-        self.0.as_ref().map_or_else(
-            || {
-                !matches!(
-                    provider,
-                    "claude-code"
-                        | "claude-code.anthropic"
-                        | "matrix-pi-anthropic"
-                        | "matrix-pi.anthropic"
-                        | "antigravity"
-                )
-            },
+        self.0.as_ref().map_or(
+            !matches!(
+                provider,
+                "claude-code"
+                    | "claude-code.anthropic"
+                    | "matrix-pi-anthropic"
+                    | "matrix-pi.anthropic"
+                    | "antigravity"
+            ),
             |check| check(provider, machine),
         )
     }

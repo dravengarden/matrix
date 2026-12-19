@@ -18,6 +18,7 @@
 //! per-session client state ([`ClientState`]) uses `Arc` + `Mutex`/atomics.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

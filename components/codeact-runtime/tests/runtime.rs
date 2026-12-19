@@ -1,4 +1,4 @@
-use cowboy_codeact_runtime::{Host, Sandbox};
+use cowboy_codeact_runtime::{BoxFuture, Host, Sandbox};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -11,9 +11,16 @@ fn executable(name: &str) -> PathBuf {
 }
 struct ParallelHost(tokio::sync::Barrier);
 impl Host for ParallelHost {
-    async fn call(&self, _op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
-        self.0.wait().await;
-        Ok(args)
+    fn call<'a>(
+        &'a self,
+        _op: &'a str,
+        args: Value,
+        _remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.0.wait().await;
+            Ok(args)
+        })
     }
     fn finish(&self, done: bool, frame: Value) -> Value {
         json!({"done":done,"value":frame["value"]})
@@ -56,10 +63,17 @@ for await(const line of console) {
 
 struct CompletingHost(std::sync::atomic::AtomicBool);
 impl Host for CompletingHost {
-    async fn call(&self, _op: &str, _args: Value, _remaining: Duration) -> Result<Value, String> {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(Value::Null)
+    fn call<'a>(
+        &'a self,
+        _op: &'a str,
+        _args: Value,
+        _remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Null)
+        })
     }
     fn finish(&self, done: bool, frame: Value) -> Value {
         json!({"done":done,"value":frame["value"]})

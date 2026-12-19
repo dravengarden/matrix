@@ -6,6 +6,9 @@ test("compact model names preserve distinguishing variants and versions", () => 
   const cases = [
     ["Gemini 4 Neon", "Neon"],
     ["gemini-4-neon", "Neon"],
+    ["Gemini Helium", "Helium"],
+    ["gemini-helium", "Helium"],
+    ["google-ai-ultra/gemini-helium", "Helium"],
     ["Gemini 4 Hydrogen", "Hydrogen"],
     ["gemini-4-hydrogen", "Hydrogen"],
     ["Gemini 3.1 Pro", "3.1 Pro"],

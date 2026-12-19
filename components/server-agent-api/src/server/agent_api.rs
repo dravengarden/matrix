@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use cowboy_codeact_runtime::{BoxFuture, CallBudget};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
@@ -27,6 +28,8 @@ use crate::managed_calls::service::Ledger;
 use crate::agent_api::MAX_REPLY_BYTES;
 
 mod experiments_runtime;
+mod host;
+use host::Host;
 mod sandbox;
 use sandbox::Sandbox;
 mod account_actions;
@@ -176,51 +179,6 @@ pub(super) async fn read(
 // ---------------------------------------------------------------------------
 // Operations
 
-trait Host: Sync {
-    fn query_profile(&self) -> impl std::future::Future<Output = query::Profile> + Send {
-        std::future::ready(query::Profile::OFF)
-    }
-
-    fn call(
-        &self,
-        op: &str,
-        args: Value,
-        remaining: Duration,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send;
-
-    fn call_with_budget(
-        &self,
-        op: &str,
-        args: Value,
-        remaining: Duration,
-        _budget: &cowboy_codeact_runtime::CallBudget<'_>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send {
-        self.call(op, args, remaining)
-    }
-
-    fn spill(&self, _value: &Value) -> Option<Value> {
-        None
-    }
-
-    fn authorize_before_relay(
-        &self,
-        _op: &str,
-        _args: &Value,
-        _reply: &Value,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
-        std::future::ready(Ok(()))
-    }
-
-    fn commit_after_relay(
-        &self,
-        _op: &str,
-        _args: &Value,
-        _reply: &Value,
-    ) -> impl std::future::Future<Output = ()> + Send {
-        std::future::ready(())
-    }
-}
-
 struct SessionHost<'a> {
     query_budget: query::Budget,
     state: &'a Arc<AppState>,
@@ -340,17 +298,19 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
 }
 
 impl Host for SessionHost<'_> {
-    async fn query_profile(&self) -> query::Profile {
-        let release = self.state.query_release();
-        if release == query::Profile::OFF {
-            return release;
-        }
-        let Ok(owner) = actions::preference_owner(self.state, self.meta).await else {
-            return query::Profile::OFF;
-        };
-        query::current_profile(self.state, &owner)
-            .await
-            .unwrap_or_default()
+    fn query_profile(&self) -> BoxFuture<'_, query::Profile> {
+        Box::pin(async move {
+            let release = self.state.query_release();
+            if release == query::Profile::OFF {
+                return release;
+            }
+            let Ok(owner) = actions::preference_owner(self.state, self.meta).await else {
+                return query::Profile::OFF;
+            };
+            query::current_profile(self.state, &owner)
+                .await
+                .unwrap_or_default()
+        })
     }
 
     fn spill(&self, value: &Value) -> Option<Value> {
@@ -366,345 +326,369 @@ impl Host for SessionHost<'_> {
         overflow::spill(&scope, value)
     }
 
-    async fn call(&self, op: &str, args: Value, remaining: Duration) -> Result<Value, String> {
-        // Programs can run for a minute. A parent may close, change owner or
-        // lose its account while a preceding operation is awaiting a reply.
-        if !skills_reads::is_skills_read(op, &args) {
-            actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
-        }
-        authorize_tool(self.state, self.meta, op).await?;
-        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
-        if self.meta.swarm_member_id.is_some() {
-            let allowed = match op {
-                "swarm.status" | "swarm.models" | "swarm.read" | "session.info" => true,
-                "api.help" => args
-                    .get("topic")
-                    .and_then(Value::as_str)
-                    .is_none_or(|t| matches!(t, "swarm" | "index")),
-                _ => false,
-            };
-            if !allowed {
-                return Err("swarm_worker_read_forbidden".to_owned());
-            }
-        }
-        if let Some(value) = self.discovery(op, &args).await? {
-            return Ok(value);
-        }
-        match op {
-            "query.batch" => query::batch(self, args).await,
-            op if op.starts_with("code.") => self.code(op, &args).await,
-            op if op.starts_with("skills.") => {
-                skills_reads::read(self.state, self.meta, op, &args, &self.observed_skills).await
-            }
-            "session.event" | "sessions.event" | "session.search" | "sessions.search"
-            | "session.history" | "sessions.history" => {
-                let value = event_reads::transcript(
-                    &self.state.hub,
-                    self.state.store.as_ref(),
-                    self.meta,
-                    op,
-                    args,
-                )
-                .await?;
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
+        args: Value,
+        remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            // Programs can run for a minute. A parent may close, change owner or
+            // lose its account while a preceding operation is awaiting a reply.
+            if !skills_reads::is_skills_read(op, &args) {
                 actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
-                Ok(value)
             }
-            "calls.list" => self.list_calls(&args).await,
-            "session.info" | "session.usage" | "session.queue" | "session.drafts"
-            | "session.message" | "session.events" | "sessions.info" | "sessions.usage"
-            | "sessions.queue" | "sessions.drafts" | "sessions.message" | "sessions.events" => {
-                session_reads::read(
-                    &self.state.hub,
-                    &self.state.provider_catalog,
-                    self.meta,
-                    op,
-                    args,
-                )
-                .await
-            }
-            "usage.list" | "usage.read" => {
-                usage_reads::read(self.state, self.meta, op, &args).await
-            }
-            "preferences.schema" => {
-                only_keys(&args, &[])?;
-                Ok(crate::store::preferences::schema())
-            }
-            "accounts.list" => {
-                only_keys(&args, &[])?;
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                super::provider_accounts::read_value(&self.state.accounts, &owner)
-                    .await
-                    .map_err(str::to_owned)
-            }
-            "accounts.transition_status" => {
-                only_keys(&args, &["operation"])?;
-                let operation = arg_str(&args, "operation")?;
-                if !crate::managed_calls::valid_id(operation) {
-                    return Err("invalid_argument".into());
+            authorize_tool(self.state, self.meta, op).await?;
+            automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
+            if self.meta.swarm_member_id.is_some() {
+                let allowed = match op {
+                    "swarm.status" | "swarm.models" | "swarm.read" | "session.info" => true,
+                    "api.help" => args
+                        .get("topic")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| matches!(t, "swarm" | "index")),
+                    _ => false,
+                };
+                if !allowed {
+                    return Err("swarm_worker_read_forbidden".to_owned());
                 }
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                let mut value = super::provider_accounts::transitions::status(
-                    &self.state.accounts,
-                    &owner,
-                    &actions::document_operation(&self.meta.id, operation),
-                )
-                .await
-                .map_err(str::to_owned)?;
-                value["operation"] = json!(operation);
-                Ok(value)
             }
-            "accounts.revocation_status" => {
-                only_keys(&args, &["account_id"])?;
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                let account = crate::provider_account::ProviderAccountId::try_from(
-                    arg_str(&args, "account_id")?.to_owned(),
-                )
-                .map_err(|_| "invalid_argument".to_owned())?;
-                super::provider_accounts::lifecycle::status(&self.state.accounts, &owner, &account)
+            if let Some(value) = self.discovery(op, &args).await? {
+                return Ok(value);
+            }
+            match op {
+                "query.batch" => query::batch(self, args).await,
+                op if op.starts_with("code.") => self.code(op, &args).await,
+                op if op.starts_with("skills.") => {
+                    skills_reads::read(self.state, self.meta, op, &args, &self.observed_skills)
+                        .await
+                }
+                "session.event" | "sessions.event" | "session.search" | "sessions.search"
+                | "session.history" | "sessions.history" => {
+                    let value = event_reads::transcript(
+                        &self.state.hub,
+                        self.state.store.as_ref(),
+                        self.meta,
+                        op,
+                        args,
+                    )
+                    .await?;
+                    actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta)
+                        .await?;
+                    Ok(value)
+                }
+                "calls.list" => self.list_calls(&args).await,
+                "session.info" | "session.usage" | "session.queue" | "session.drafts"
+                | "session.message" | "session.events" | "sessions.info" | "sessions.usage"
+                | "sessions.queue" | "sessions.drafts" | "sessions.message" | "sessions.events" => {
+                    session_reads::read(
+                        &self.state.hub,
+                        &self.state.provider_catalog,
+                        self.meta,
+                        op,
+                        args,
+                    )
                     .await
-                    .map_err(str::to_owned)
-            }
-            "accounts.logins" | "accounts.login_status" => {
-                only_keys(
-                    &args,
-                    if op == "accounts.logins" {
-                        &["account_id", "after_machine", "limit"]
-                    } else {
-                        &["account_id", "request_id"]
-                    },
-                )?;
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                let account = crate::provider_account::ProviderAccountId::try_from(
-                    arg_str(&args, "account_id")?.to_owned(),
-                )
-                .map_err(|_| "invalid_argument".to_owned())?;
-                if op == "accounts.login_status" {
-                    return super::provider_accounts::login::continue_request(
+                }
+                "usage.list" | "usage.read" => {
+                    usage_reads::read(self.state, self.meta, op, &args).await
+                }
+                "preferences.schema" => {
+                    only_keys(&args, &[])?;
+                    Ok(crate::store::preferences::schema())
+                }
+                "accounts.list" => {
+                    only_keys(&args, &[])?;
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    super::provider_accounts::read_value(&self.state.accounts, &owner)
+                        .await
+                        .map_err(str::to_owned)
+                }
+                "accounts.transition_status" => {
+                    only_keys(&args, &["operation"])?;
+                    let operation = arg_str(&args, "operation")?;
+                    if !crate::managed_calls::valid_id(operation) {
+                        return Err("invalid_argument".into());
+                    }
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    let mut value = super::provider_accounts::transitions::status(
+                        &self.state.accounts,
+                        &owner,
+                        &actions::document_operation(&self.meta.id, operation),
+                    )
+                    .await
+                    .map_err(str::to_owned)?;
+                    value["operation"] = json!(operation);
+                    Ok(value)
+                }
+                "accounts.revocation_status" => {
+                    only_keys(&args, &["account_id"])?;
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    let account = crate::provider_account::ProviderAccountId::try_from(
+                        arg_str(&args, "account_id")?.to_owned(),
+                    )
+                    .map_err(|_| "invalid_argument".to_owned())?;
+                    super::provider_accounts::lifecycle::status(
                         &self.state.accounts,
                         &owner,
                         &account,
-                        arg_str(&args, "request_id")?,
-                        false,
                     )
                     .await
-                    .map_err(str::to_owned);
+                    .map_err(str::to_owned)
                 }
-                let mut query = args;
-                query
-                    .as_object_mut()
-                    .ok_or("invalid_argument")?
-                    .remove("account_id");
-                let query =
-                    serde_json::from_value(query).map_err(|_| "invalid_argument".to_owned())?;
-                super::provider_accounts::login::logins_value(
-                    &self.state.accounts,
-                    &owner,
-                    &account,
-                    query,
-                )
-                .await
-                .map_err(str::to_owned)
-            }
-            "accounts.usage" => self.account_usage(&args).await,
-            "accounts.browser" => self.account_browser(&args).await,
-            "browsers.list" => {
-                only_keys(&args, &[])?;
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                super::standalone_browsers::list_value(&self.state.accounts, &owner)
+                "accounts.logins" | "accounts.login_status" => {
+                    only_keys(
+                        &args,
+                        if op == "accounts.logins" {
+                            &["account_id", "after_machine", "limit"]
+                        } else {
+                            &["account_id", "request_id"]
+                        },
+                    )?;
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    let account = crate::provider_account::ProviderAccountId::try_from(
+                        arg_str(&args, "account_id")?.to_owned(),
+                    )
+                    .map_err(|_| "invalid_argument".to_owned())?;
+                    if op == "accounts.login_status" {
+                        return super::provider_accounts::login::continue_request(
+                            &self.state.accounts,
+                            &owner,
+                            &account,
+                            arg_str(&args, "request_id")?,
+                            false,
+                        )
+                        .await
+                        .map_err(str::to_owned);
+                    }
+                    let mut query = args;
+                    query
+                        .as_object_mut()
+                        .ok_or("invalid_argument")?
+                        .remove("account_id");
+                    let query =
+                        serde_json::from_value(query).map_err(|_| "invalid_argument".to_owned())?;
+                    super::provider_accounts::login::logins_value(
+                        &self.state.accounts,
+                        &owner,
+                        &account,
+                        query,
+                    )
                     .await
                     .map_err(str::to_owned)
-            }
-            "accounts.login_options" => {
-                only_keys(&args, &["account_id", "machine_id"])?;
-                let owner = actions::account_owner(self.state, self.meta).await?;
-                let account = crate::provider_account::ProviderAccountId::try_from(
-                    arg_str(&args, "account_id")?.to_owned(),
-                )
-                .map_err(|_| "invalid_argument".to_owned())?;
-                super::provider_accounts::login::options_value(
-                    &self.state.accounts,
-                    &owner,
-                    &account,
-                    arg_str(&args, "machine_id")?,
-                )
-                .await
-                .map_err(str::to_owned)
-            }
-            "preferences.get" => self.preference_read(&args).await,
-            "models.resolve" => self.resolve_models(args).await,
-            "calls.capabilities" => self.call_capabilities(&args).await,
-            "calls.inspect" => {
-                only_keys(&args, &["call_id"])?;
-                let call_id = arg_str(&args, "call_id")?.to_owned();
-                self.calls(Action::Inspect { call_id }).await
-            }
-            "calls.result" => self.read_call_result(&args, None).await,
-            "calls.wait" => {
-                only_keys(&args, &["call_id", "timeout_ms"])?;
-                let call_id = arg_str(&args, "call_id")?.to_owned();
-                let requested = arg_u64(
-                    &args,
-                    "timeout_ms",
-                    30_000,
-                    crate::managed_calls::protocol::MAX_WAIT_MS,
-                )?;
-                // Leave the program time to use what it waited for.
-                let budget = remaining.saturating_sub(Duration::from_millis(1000));
-                let timeout_ms = requested.min(u64::try_from(budget.as_millis()).unwrap_or(0));
-                self.calls(Action::Wait {
-                    call_id,
-                    timeout_ms,
-                })
-                .await
-            }
-            "calls.observe" => {
-                only_keys(&args, &["request_id"])?;
-                let request_id = arg_str(&args, "request_id")?.to_owned();
-                self.calls(Action::Observe { request_id }).await
-            }
-            "commands.list" => command_actions::read_list(self.state, self.meta, &args).await,
-            "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
-            "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
-            "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
-            "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
-            "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
-            "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
-            "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
-            "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,
-            "sessions.list" => {
-                session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
-            }
-            "documents.list" | "documents.read" => {
-                let owner = self.meta.owner_user_id.as_deref().ok_or("unavailable")?;
-                let store = self.state.store.as_ref().ok_or("unavailable")?;
-                if op == "documents.list" {
-                    document_page(store, owner, &args).await
-                } else {
-                    only_keys(&args, &["id", "offset", "chars", "include_deleted"])?;
-                    let id = arg_str(&args, "id")?;
-                    let deleted = optional_bool(&args, "include_deleted")?;
-                    let document = store
-                        .draft_document(owner, id)
-                        .await
-                        .map_err(|_| "unavailable")?
-                        .filter(|document| deleted || !document.deleted)
-                        .ok_or("not_found")?;
-                    let mut value = document_view(&document, true);
-                    text_window(&mut value, "body", &args)?;
-                    Ok(value)
                 }
+                "accounts.usage" => self.account_usage(&args).await,
+                "accounts.browser" => self.account_browser(&args).await,
+                "browsers.list" => {
+                    only_keys(&args, &[])?;
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    super::standalone_browsers::list_value(&self.state.accounts, &owner)
+                        .await
+                        .map_err(str::to_owned)
+                }
+                "accounts.login_options" => {
+                    only_keys(&args, &["account_id", "machine_id"])?;
+                    let owner = actions::account_owner(self.state, self.meta).await?;
+                    let account = crate::provider_account::ProviderAccountId::try_from(
+                        arg_str(&args, "account_id")?.to_owned(),
+                    )
+                    .map_err(|_| "invalid_argument".to_owned())?;
+                    super::provider_accounts::login::options_value(
+                        &self.state.accounts,
+                        &owner,
+                        &account,
+                        arg_str(&args, "machine_id")?,
+                    )
+                    .await
+                    .map_err(str::to_owned)
+                }
+                "preferences.get" => self.preference_read(&args).await,
+                "models.resolve" => self.resolve_models(args).await,
+                "calls.capabilities" => self.call_capabilities(&args).await,
+                "calls.inspect" => {
+                    only_keys(&args, &["call_id"])?;
+                    let call_id = arg_str(&args, "call_id")?.to_owned();
+                    self.calls(Action::Inspect { call_id }).await
+                }
+                "calls.result" => self.read_call_result(&args, None).await,
+                "calls.wait" => {
+                    only_keys(&args, &["call_id", "timeout_ms"])?;
+                    let call_id = arg_str(&args, "call_id")?.to_owned();
+                    let requested = arg_u64(
+                        &args,
+                        "timeout_ms",
+                        30_000,
+                        crate::managed_calls::protocol::MAX_WAIT_MS,
+                    )?;
+                    // Leave the program time to use what it waited for.
+                    let budget = remaining.saturating_sub(Duration::from_millis(1000));
+                    let timeout_ms = requested.min(u64::try_from(budget.as_millis()).unwrap_or(0));
+                    self.calls(Action::Wait {
+                        call_id,
+                        timeout_ms,
+                    })
+                    .await
+                }
+                "calls.observe" => {
+                    only_keys(&args, &["request_id"])?;
+                    let request_id = arg_str(&args, "request_id")?.to_owned();
+                    self.calls(Action::Observe { request_id }).await
+                }
+                "commands.list" => command_actions::read_list(self.state, self.meta, &args).await,
+                "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
+                "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
+                "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
+                "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
+                "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
+                "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
+                "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
+                "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,
+                "sessions.list" => {
+                    session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
+                }
+                "documents.list" | "documents.read" => {
+                    let owner = self.meta.owner_user_id.as_deref().ok_or("unavailable")?;
+                    let store = self.state.store.as_ref().ok_or("unavailable")?;
+                    if op == "documents.list" {
+                        document_page(store, owner, &args).await
+                    } else {
+                        only_keys(&args, &["id", "offset", "chars", "include_deleted"])?;
+                        let id = arg_str(&args, "id")?;
+                        let deleted = optional_bool(&args, "include_deleted")?;
+                        let document = store
+                            .draft_document(owner, id)
+                            .await
+                            .map_err(|_| "unavailable")?
+                            .filter(|document| deleted || !document.deleted)
+                            .ok_or("not_found")?;
+                        let mut value = document_view(&document, true);
+                        text_window(&mut value, "body", &args)?;
+                        Ok(value)
+                    }
+                }
+                _ => Err("unknown_operation".into()),
             }
-            _ => Err("unknown_operation".into()),
-        }
+        })
     }
 
-    async fn call_with_budget(
-        &self,
-        op: &str,
+    fn call_with_budget<'a>(
+        &'a self,
+        op: &'a str,
         args: Value,
         remaining: Duration,
-        budget: &cowboy_codeact_runtime::CallBudget<'_>,
-    ) -> Result<Value, String> {
-        authorize_tool(self.state, self.meta, op).await?;
-        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
-        if op == "calls.result" {
-            actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
-            return self.stage_call_result(&args, budget).await;
-        }
-        self.call(op, args, remaining).await
+        budget: &'a CallBudget<'_>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            authorize_tool(self.state, self.meta, op).await?;
+            automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
+            if op == "calls.result" {
+                actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+                return self.stage_call_result(&args, budget).await;
+            }
+            self.call(op, args, remaining).await
+        })
     }
 
-    async fn authorize_before_relay(
-        &self,
-        op: &str,
-        args: &Value,
-        reply: &Value,
-    ) -> Result<(), String> {
-        authorize_tool(self.state, self.meta, op).await?;
-        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
-        if skills_reads::is_skills_read(op, args) && reply.get("ok").is_some() {
-            super::cowboy_skills::resolve_skills_owner(self.state, self.meta).await?;
-            super::managed_calls::authorize(self.state, self.connection, self.grant)
-                .map_err(str::to_owned)?;
-        }
-        if matches!(op, "docs.list" | "docs.read" | "query.batch") {
+    fn authorize_before_relay<'a>(
+        &'a self,
+        op: &'a str,
+        args: &'a Value,
+        reply: &'a Value,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            authorize_tool(self.state, self.meta, op).await?;
+            automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
+            if skills_reads::is_skills_read(op, args) && reply.get("ok").is_some() {
+                super::cowboy_skills::resolve_skills_owner(self.state, self.meta).await?;
+                super::managed_calls::authorize(self.state, self.connection, self.grant)
+                    .map_err(str::to_owned)?;
+            }
+            if matches!(op, "docs.list" | "docs.read" | "query.batch") {
+                actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+                super::managed_calls::authorize(self.state, self.connection, self.grant)
+                    .map_err(str::to_owned)?;
+            }
+            if op != "calls.result" {
+                return Ok(());
+            }
+            let Some(ok_payload) = reply.get("ok") else {
+                return Ok(());
+            };
+            if ok_payload.get("state").and_then(Value::as_str) == Some("error") {
+                return Ok(());
+            }
+            // Round 3 #4: run awaited policy/store reads FIRST, then run the
+            // synchronous live worker grant check LAST at the exact relay boundary.
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+            if super::superagent::restricted(self.state, self.meta).await? {
+                return Err("superagent_scope_denied".to_owned());
+            }
             super::managed_calls::authorize(self.state, self.connection, self.grant)
                 .map_err(str::to_owned)?;
-        }
-        if op != "calls.result" {
-            return Ok(());
-        }
-        let Some(ok_payload) = reply.get("ok") else {
-            return Ok(());
-        };
-        if ok_payload.get("state").and_then(Value::as_str) == Some("error") {
-            return Ok(());
-        }
-        // Round 3 #4: run awaited policy/store reads FIRST, then run the
-        // synchronous live worker grant check LAST at the exact relay boundary.
-        actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
-        if super::superagent::restricted(self.state, self.meta).await? {
-            return Err("superagent_scope_denied".to_owned());
-        }
-        super::managed_calls::authorize(self.state, self.connection, self.grant)
-            .map_err(str::to_owned)?;
-        // Round 3 #5: reserve the notice synchronously across the sandbox write
-        // + flush so the dispatcher cannot claim it before `commit_after_relay`.
-        if let Ok(call_id) = arg_str(args, "call_id") {
+            // Round 3 #5: reserve the notice synchronously across the sandbox write
+            // + flush so the dispatcher cannot claim it before `commit_after_relay`.
+            if let Ok(call_id) = arg_str(args, "call_id") {
+                let completion_id = format!("{}{call_id}", crate::agent_model::CALL_NOTICE_PREFIX);
+                if !self
+                    .state
+                    .hub
+                    .try_reserve_result_relay(&self.meta.id, &completion_id)
+                {
+                    return Err("notice_dispatching".to_owned());
+                }
+                self.reserved_relays.lock().push(completion_id);
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_after_relay<'a>(
+        &'a self,
+        op: &'a str,
+        args: &'a Value,
+        reply: &'a Value,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if op != "calls.result" {
+                return;
+            }
+            let Some(ok_payload) = reply.get("ok") else {
+                return;
+            };
+            if ok_payload.get("state").and_then(Value::as_str) == Some("error") {
+                return;
+            }
+            let Ok(call_id) = arg_str(args, "call_id") else {
+                return;
+            };
             let completion_id = format!("{}{call_id}", crate::agent_model::CALL_NOTICE_PREFIX);
-            if !self
-                .state
-                .hub
-                .try_reserve_result_relay(&self.meta.id, &completion_id)
+            // Round 3 #5: synchronously promote the pre-relay reservation into a
+            // durable `pending_result_consumptions` fence BEFORE any await, then
+            // run bounded settlement retries in a tracked background task that
+            // survives beyond the CodeAct broker deadline and drains on shutdown.
             {
-                return Err("notice_dispatching".to_owned());
+                let mut reserved = self.reserved_relays.lock();
+                if let Some(pos) = reserved.iter().position(|id| id == &completion_id) {
+                    reserved.swap_remove(pos);
+                }
             }
-            self.reserved_relays.lock().push(completion_id);
-        }
-        Ok(())
-    }
-
-    async fn commit_after_relay(&self, op: &str, args: &Value, reply: &Value) {
-        if op != "calls.result" {
-            return;
-        }
-        let Some(ok_payload) = reply.get("ok") else {
-            return;
-        };
-        if ok_payload.get("state").and_then(Value::as_str) == Some("error") {
-            return;
-        }
-        let Ok(call_id) = arg_str(args, "call_id") else {
-            return;
-        };
-        let completion_id = format!("{}{call_id}", crate::agent_model::CALL_NOTICE_PREFIX);
-        // Round 3 #5: synchronously promote the pre-relay reservation into a
-        // durable `pending_result_consumptions` fence BEFORE any await, then
-        // run bounded settlement retries in a tracked background task that
-        // survives beyond the CodeAct broker deadline and drains on shutdown.
-        {
-            let mut reserved = self.reserved_relays.lock();
-            if let Some(pos) = reserved.iter().position(|id| id == &completion_id) {
-                reserved.swap_remove(pos);
+            self.state.hub.promote_result_relay_to_pending_consumption(
+                &self.meta.id,
+                call_id,
+                &completion_id,
+            );
+            let rx = super::managed_calls::spawn_commit_windowed_result(
+                self.state,
+                &self.meta.id,
+                call_id,
+                &completion_id,
+            );
+            if matches!(rx.await, Ok(Err(()))) {
+                self.unresolved_notice_settlements
+                    .lock()
+                    .push(call_id.to_owned());
             }
-        }
-        self.state.hub.promote_result_relay_to_pending_consumption(
-            &self.meta.id,
-            call_id,
-            &completion_id,
-        );
-        let rx = super::managed_calls::spawn_commit_windowed_result(
-            self.state,
-            &self.meta.id,
-            call_id,
-            &completion_id,
-        );
-        if matches!(rx.await, Ok(Err(()))) {
-            self.unresolved_notice_settlements
-                .lock()
-                .push(call_id.to_owned());
-        }
+        })
     }
 }
 

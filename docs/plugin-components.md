@@ -83,6 +83,27 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.264.0 records provider-runtime 1.3.121 with upgraded
+upstream provider CLIs, ACP adapters, and Node 24.24.0 LTS across all 11 Agent
+Provider Plugins:
+- `antigravity` `0.2.135`: pins `google-antigravity-cli` `1.6.1` and Node `24.24.0`
+  (verified with `agy-evidence-probe`).
+- `claude-code` `3.20.181` and `claude-deepseek` `3.1.192`: pin native Claude
+  Code `2.1.353`, source-built `claude-agent-acp` `0.118.1` (all 5 deltas
+  rebased, 5,547 upstream tests pass), and Node `24.24.0`. Remote Claude facade
+  follows 2.1.353 measured behavior (large PDF default 1-10 page rendering,
+  updated non-UTF-8/NUL refusal wording, leading-`sleep` timeouts moving to the
+  background, `DesignSync` removal).
+- `codex` `3.7.23` and `codex-deepseek` `3.1.191`: pin native Codex `0.179.0`,
+  source-built `codex-acp` `2.16.1` (10 deltas kept, `server-overloaded-failure`
+  dropped after upstream #874, 3,300 upstream tests pass), and Node `24.24.0`.
+- `grok` `3.2.133`: pins `xai-grok` `1.0.116` (all 31 billing capture cases
+  unchanged).
+- `deepseek-harness` `1.0.148`: pins `@deepseek-ai/dsh` `0.3.0-rc.4` and Node
+  `24.24.0`.
+- `matrix-pi-{anthropic,deepseek,gemini,openai}` advance one patch with Node
+  `24.24.0`.
+
 Component release 3.263.0 records provider-runtime 1.3.120 with
 its owned Antigravity ACP package 1.0.86. Antigravity (0.2.134) continues a
 turn in place after a closed set of network failures reaching the Google
@@ -1782,3 +1803,9 @@ stable resume prefixes in `cowboy.provider-runtime` 1.3.77,
 Antigravity 0.2.86 declares the split-execution executor arguments while
 retaining the colocated direct-native selection. All seven Agent Provider
 Plugins advance by one patch and pin the new runtime component.
+
+Release 3.266.0 records `cowboy.provider-runtime` 1.3.122 and `matrix-pi` 0.6.6
+(from `dravengarden/matrix-pi` `d4280c4`), replacing the default Gemini 4
+Hydrogen presets and routing rows on Antigravity (`0.2.136`) and Matrix Pi ·
+Gemini (`0.1.24`) with Gemini Helium (`gemini-helium`). All eleven Agent
+Provider Plugins advance by one patch and pin the new runtime component.

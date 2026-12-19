@@ -46,6 +46,8 @@ pub struct Context {
     pub session: String,
     pub environment: String,
     pub generation: String,
+    #[cfg(test)]
+    executable_path: Option<String>,
 }
 impl Context {
     pub fn new(service: &str) -> Self {
@@ -55,6 +57,16 @@ impl Context {
         }
     }
     fn resource(&self, instance: &str) -> Resource {
+        #[cfg(test)]
+        let executable = self.executable_path.clone().unwrap_or_else(|| {
+            std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        });
+        #[cfg(not(test))]
+        let executable = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         Resource {
             attributes: vec![
                 text("service.name", &self.service),
@@ -62,12 +74,7 @@ impl Context {
                 text("service.instance.id", instance),
                 text("host.id", &self.machine),
                 text("cowboy.generation", &self.generation),
-                text(
-                    "process.executable.path",
-                    &std::env::current_exe()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                ),
+                text("process.executable.path", &executable),
             ],
             ..Default::default()
         }
@@ -105,7 +112,7 @@ impl Capture {
             && !self.stopping.load(Ordering::Relaxed)
             && self
                 .pending
-                .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |v| {
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |v| {
                     v.checked_add(bytes).filter(|n| *n <= budget)
                 })
                 .is_ok();
@@ -1046,10 +1053,9 @@ pub(super) fn collect_local_entries(f: impl FnOnce()) -> Vec<Entry> {
 fn test_local_entry(f: impl FnOnce(&Context, &str) -> Entry) -> bool {
     TEST_LOCAL_ENTRIES.with(|entries| {
         if let Some(entries) = entries.borrow_mut().as_mut() {
-            entries.push(f(
-                &Context::new("cowboy-controller"),
-                "0123456789abcdef0123456789abcdef",
-            ));
+            let mut context = Context::new("cowboy-controller");
+            context.executable_path = Some("/usr/bin/matrix-controller".into());
+            entries.push(f(&context, "0123456789abcdef0123456789abcdef"));
             true
         } else {
             false

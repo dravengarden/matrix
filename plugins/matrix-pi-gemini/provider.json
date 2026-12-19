@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.22",
+  "version": "0.1.24",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -52,13 +52,23 @@
       }
     },
     {
-      "id": "gemini-hydrogen-high",
-      "name": "Hydrogen · High",
-      "detail": "Gemini 4 Hydrogen · High reasoning",
+      "id": "gemini-helium-high",
+      "name": "Helium · High",
+      "detail": "Gemini Helium · High reasoning",
       "is_default": false,
       "values": {
-        "model": "google-ai-ultra/gemini-4-hydrogen",
+        "model": "google-ai-ultra/gemini-helium",
         "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "gemini-helium-xhigh",
+      "name": "Helium · XHigh",
+      "detail": "Gemini Helium · Xhigh reasoning",
+      "is_default": false,
+      "values": {
+        "model": "google-ai-ultra/gemini-helium",
+        "reasoning_effort": "xhigh"
       }
     },
     {
@@ -206,16 +216,16 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.6.5",
+        "version": "0.6.6",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:ca76e77fc8502997036e6fe3d73cd5095c36422b1a2c0e2ecf8a9aab65664393",
+        "integrity": "sha256:d7382e9d1636b2dc2af426323d486be6a4c76da4d9884c732ab1a8e0ebc1646c",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

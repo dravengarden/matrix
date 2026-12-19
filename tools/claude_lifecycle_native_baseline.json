@@ -25,8 +25,8 @@
    "content": "body\ntrapped"
   },
   "timeout_kills_tree": {
-   "is_error": true,
-   "content": "Exit code 143\nCommand timed out after 1s"
+   "is_error": false,
+   "content": "Command did not complete within its 2s timeout and was moved to the background (ID: <task>). Output is being written to: <file>. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. No output had been read from it when it was moved. A program that buffers its output, or a pipe into one such as tail, can keep the output file empty until the command finishes. To check interim output, use Read on that file path."
   },
   "timeout_moves": {
    "is_error": false,
@@ -74,7 +74,7 @@
   "lc-moved.beat": false,
   "lc-quiet.beat": true,
   "lc-session.beat": true,
-  "lc-timeout.beat": false
+  "lc-timeout.beat": true
  },
  "left_running_notified": true
 }

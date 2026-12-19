@@ -321,7 +321,7 @@ impl Transport {
 
     fn message_id(zed: &ZedRuntime) -> Result<u32> {
         zed.next_message_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
                 (id > 0 && id < 1_000_000_000).then_some(id + 1)
             })
             .map_err(|_| anyhow::anyhow!("native request IDs exhausted"))
@@ -329,7 +329,7 @@ impl Transport {
 
     pub(super) fn navigation_id(&self) -> Result<u64> {
         self.navigation_sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| anyhow::anyhow!("navigation operation IDs exhausted"))
     }
 

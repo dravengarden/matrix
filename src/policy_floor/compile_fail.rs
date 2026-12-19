@@ -6,24 +6,50 @@ use std::{
     process::Command,
 };
 
-fn libraries(dir: &Path, name: &str) -> Vec<PathBuf> {
+fn dependency_dirs(dir: &Path) -> Vec<PathBuf> {
+    if dir.file_name().is_some_and(|name| name == "out")
+        && let Some(build_root) = dir.ancestors().nth(3)
+        && build_root.file_name().is_some_and(|name| name == "build")
+    {
+        let mut dirs = Vec::new();
+        for pkg in fs::read_dir(build_root).into_iter().flatten().flatten() {
+            for hash in fs::read_dir(pkg.path()).into_iter().flatten().flatten() {
+                let out = hash.path().join("out");
+                if out.is_dir() {
+                    dirs.push(out);
+                }
+            }
+        }
+        dirs.sort();
+        return dirs;
+    }
+    vec![dir.to_path_buf()]
+}
+
+fn libraries(dep_dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
     let prefix = format!("lib{name}-");
-    let mut found: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .flatten()
+    let mut found: Vec<_> = dep_dirs
+        .iter()
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
         .map(|f| f.path())
         .filter(|p| {
             let file = p.file_name().unwrap().to_string_lossy();
-            file.starts_with(&prefix) && file.ends_with(".rlib")
+            file.starts_with(&prefix) && (file.ends_with(".rmeta") || file.ends_with(".rlib"))
         })
         .collect();
-    found.sort();
+    // Prefer full `.rmeta` artifacts over `.rlib` stubs when Cargo emits
+    // separate metadata files.
+    found.sort_by_key(|p| {
+        let is_rlib = p.extension().is_some_and(|ext| ext == "rlib");
+        (is_rlib, p.clone())
+    });
     found
 }
 #[test]
 fn downstream_cannot_forge_or_reuse_capabilities() {
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap();
+    let dep_dirs = dependency_dirs(dir);
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("probe.rs");
     // Build from this module's exact sources. A concurrent incremental
@@ -37,9 +63,11 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
             "--emit=metadata",
             "--out-dir",
         ])
-        .arg(tmp.path())
-        .arg("-L")
-        .arg(format!("dependency={}", dir.display()));
+        .arg(tmp.path());
+        for dep_dir in &dep_dirs {
+            cmd.arg("-L")
+                .arg(format!("dependency={}", dep_dir.display()));
+        }
         cmd
     };
     let lib = tmp.path().join("libmatrix_policy_floor.rmeta");
@@ -62,9 +90,9 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
             .unwrap()
     };
     let mut failure = String::new();
-    for ring in libraries(dir, "ring") {
-        for serde in libraries(dir, "serde") {
-            for json in libraries(dir, "serde_json") {
+    for ring in libraries(&dep_dirs, "ring") {
+        for serde in libraries(&dep_dirs, "serde") {
+            for json in libraries(&dep_dirs, "serde_json") {
                 let build = rustc()
                     .args(["--crate-name", "matrix_policy_floor"])
                     .arg("--extern")

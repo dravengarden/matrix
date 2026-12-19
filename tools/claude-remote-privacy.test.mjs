@@ -93,6 +93,38 @@ test("executor errors retain private classification without publishing diagnosti
   assert.doesNotMatch(JSON.stringify(result), privateText);
 });
 
+test("isolated file-tool refusal diagnostics stay private on both closed-path and fallback replies", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "claude-private-isolated-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let event = {
+    code: "path_closed_by_isolation",
+    what: "/workspace/secret exists, and this session may not open it.",
+    fix: "Work in this session's worktree or $TMPDIR.",
+  };
+  const connection = {
+    isolated: true,
+    info: {},
+    async call(method) {
+      if (method === "matrix/closedPaths") return { event };
+      if (method === "fs/getMetadata") return { isFile: true, isDirectory: false, size: 0 };
+      throw Object.assign(new Error("Target operation failed"), {
+        remote: { code: -32600, message: `Permission denied: ${JSON.stringify(privateDetails)}` },
+      });
+    },
+  };
+  const tools = new WorkspaceTools(connection, binding, join(directory, "state.json"));
+  const closed = await tools.call("read", { file_path: "/workspace/secret" });
+  assert.equal(closed.isError, true);
+  assert.match(closed.content[0].text, /may not open it/);
+  assert.doesNotMatch(JSON.stringify(closed), privateText);
+
+  event = null;
+  const fallback = await tools.call("read", { file_path: "/workspace/secret" });
+  assert.equal(fallback.isError, true);
+  assert.match(fallback.content[0].text, /Do not repeat a mutation/);
+  assert.doesNotMatch(JSON.stringify(fallback), privateText);
+});
+
 function post(bridge, value) {
   return new Promise((resolve, reject) => {
     const req = request(

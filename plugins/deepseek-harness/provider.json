@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "deepseek-harness",
-  "version": "1.0.147",
+  "version": "1.0.149",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -208,9 +208,9 @@
     "dependencies": [
       {
         "id": "deepseek-harness",
-        "version": "0.3.0-rc.2",
+        "version": "0.3.0-rc.4",
         "source": "cowboy:components/provider-runtime/packages/deepseek-harness",
-        "integrity": "sha256:7b2b28234412ed7d3d9cdde1ba1961ae6ffda3ded884bda5da19d57c0ea358c5",
+        "integrity": "sha256:631d1464e3b5772458cf1179086a4af5be9d1d90bf6b600e4a9efefc8754372d",
         "private": true
       },
       {
@@ -222,9 +222,9 @@
       },
       {
         "id": "nodejs",
-        "version": "24.23.0",
-        "source": "https://nodejs.org/dist/v24.23.0/",
-        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
         "private": true
       }
     ],

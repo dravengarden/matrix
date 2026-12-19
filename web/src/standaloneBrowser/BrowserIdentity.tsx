@@ -9,46 +9,86 @@ import { Box, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { ProviderIcon } from "../ProviderIcon";
 import type { SidebarBrowser } from "../sessionTree";
+import { tokenVar } from "../ui/themes/variables";
+import {
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+  uiSize,
+} from "../ui/tokens/designTokens";
 import { machineName, type MachineNames, pinnedLabel } from "./destination";
 
-export function BrowserProvider({ provider }: { provider: string }) {
+export function BrowserProvider({
+  provider,
+  compact = false,
+}: {
+  provider: string;
+  compact?: boolean;
+}) {
+  const iconSx = compact
+    ? { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }
+    : undefined;
   return (
     <Box
       component="span"
-      sx={{ display: "inline-flex", "& > svg:not(:only-child):last-child": { display: "none" } }}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        flexShrink: 0,
+        "& > svg:not(:only-child):last-child": { display: "none" },
+      }}
     >
-      <ProviderIcon provider={provider} fontSize="small" />
-      <PersonOutline fontSize="small" />
+      <ProviderIcon provider={provider} fontSize={compact ? undefined : "small"} sx={iconSx} />
+      <PersonOutline fontSize={compact ? undefined : "small"} sx={iconSx} />
     </Box>
   );
 }
 
-export function BrowserIcon({ browser }: { browser: SidebarBrowser }) {
+export function BrowserIcon({
+  browser,
+  compact = false,
+}: {
+  browser: SidebarBrowser;
+  compact?: boolean;
+}) {
+  const iconSx = compact
+    ? { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }
+    : undefined;
+  const dotSize = compact ? uiSize(6) : 9;
   return (
     <Box
       component="span"
-      sx={{ position: "relative", display: "inline-flex", color: "text.secondary" }}
+      sx={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+        color: browser.running ? tokenVar("text.primary") : tokenVar("text.secondary"),
+      }}
     >
       {browser.origin === "general" ? (
-        <PublicOutlined fontSize="small" />
+        <PublicOutlined fontSize={compact ? undefined : "small"} sx={iconSx} />
       ) : browser.origin === "shared" ? (
-        <GroupsOutlined fontSize="small" />
+        <GroupsOutlined fontSize={compact ? undefined : "small"} sx={iconSx} />
       ) : (
-        <BrowserProvider provider={browser.accounts[0]?.provider ?? ""} />
+        <BrowserProvider provider={browser.accounts[0]?.provider ?? ""} compact={compact} />
       )}
       {browser.running && (
         <Box
           component="span"
           sx={{
             position: "absolute",
-            right: -2,
-            bottom: -1,
-            width: 9,
-            height: 9,
-            bgcolor: "success.main",
+            right: compact ? uiSize(-2) : -2,
+            bottom: compact ? uiSize(-1.5) : -1,
+            width: dotSize,
+            height: dotSize,
+            bgcolor: tokenVar("status.success.solid"),
             borderRadius: "50%",
-            border: 1,
-            borderColor: "background.paper",
+            border: compact ? "1.5px solid" : 1,
+            borderColor: tokenVar("surface.subtle"),
           }}
         />
       )}
@@ -68,13 +108,11 @@ export function browserDetails(row: SidebarBrowser, names: MachineNames) {
         : machines.length
           ? "Idle"
           : "Not started";
-  const subtitle = [
-    status,
-    machines.join(", "),
-    row.origin === "shared" ? members || "No linked accounts" : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const statusMeta = [status, machines.join(", ")].filter(Boolean).join(" · ");
+  const membersSummary = row.origin === "shared" ? members || "No linked accounts" : "";
+  const subtitle = [statusMeta, membersSummary].filter(Boolean).join(" · ");
+  const tone: "success" | "warning" | "neutral" =
+    row.deleting || row.state === "stopping" ? "warning" : row.running ? "success" : "neutral";
   const pin = row.pinned ? pinnedLabel(row.pinned_machine, names) : "";
   const guarded = new Set(
     row.machines.filter((m) => m.guarded).map((m) => machineName(m.machine_id, names)),
@@ -93,7 +131,7 @@ export function browserDetails(row: SidebarBrowser, names: MachineNames) {
   ]
     .filter(Boolean)
     .join("\n");
-  return { subtitle, pin, guarded: guarded.size > 0, details };
+  return { subtitle, statusMeta, membersSummary, tone, pin, guarded: guarded.size > 0, details };
 }
 
 /** Touch row columns: the section chevron's, then the section icon's. */
@@ -126,19 +164,48 @@ export function BrowserPolicies({
   guarded: boolean;
   iconOnly?: boolean;
 }) {
-  const iconSx = { fontSize: iconOnly ? "1rem" : "0.8125rem" };
-  const sx = {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 0.25,
-    color: "text.secondary",
-    fontSize: "0.6875rem",
-    whiteSpace: "nowrap",
-    ...(!iconOnly && { px: 0.5, bgcolor: "action.hover", borderRadius: 1 }),
-    "@container (max-width: 205px)": { "& span": { display: "none" } },
-  };
+  if (!pin && !guarded) return null;
+  const iconSx = iconOnly
+    ? { fontSize: "1rem" }
+    : { fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs, flexShrink: 0 };
+  const sx = iconOnly
+    ? {
+        display: "inline-flex",
+        alignItems: "center",
+        color: "text.secondary",
+      }
+    : {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: uiSize(2.5),
+        height: uiSize(16),
+        px: uiSize(4),
+        borderRadius: `${UI_RADIUS.tail}px`,
+        bgcolor: tokenVar("status.neutral.bg"),
+        color: tokenVar("text.muted"),
+        fontFamily: UI_FONT_FAMILY.mono,
+        fontSize: UI_TYPE.xs,
+        fontWeight: UI_WEIGHT.medium,
+        lineHeight: 1,
+        whiteSpace: "nowrap",
+        flexShrink: 0,
+        "@container (max-width: 215px)": {
+          px: uiSize(3),
+          "& span": { display: "none" },
+        },
+      };
   return (
-    <>
+    <Box
+      className={iconOnly ? undefined : "matrix-browser-policies"}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: iconOnly ? 0.5 : uiSize(3),
+        flexShrink: 0,
+        transition: "opacity 120ms ease",
+      }}
+    >
       {pin && (
         <Typography component="span" sx={sx} aria-label={pin}>
           <LockOutlined sx={iconSx} />
@@ -151,6 +218,6 @@ export function BrowserPolicies({
           {!iconOnly && <span>Guarded</span>}
         </Typography>
       )}
-    </>
+    </Box>
   );
 }

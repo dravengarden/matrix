@@ -4,6 +4,7 @@
 //! still NOT grants: Operator/standing policy, time budget, durable namespace
 //! CAS and Machine-private policy remain independently required by the caller.
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

@@ -470,13 +470,12 @@ pub fn extract_session_model(
     let equivalences = worker_model
         .as_deref()
         .and_then(|wm| active_model_option(config_options).map(|opt| (opt, wm)))
-        .map(|(opt, wm)| provider_declared_equivalences(opt, wm))
-        .unwrap_or_default();
+        .map_or_default(|(opt, wm)| provider_declared_equivalences(opt, wm));
 
     let usage_models: Vec<String> = last_usage
         .and_then(|value| value.pointer("/raw/_cowboy/modelUsage"))
         .and_then(Value::as_array)
-        .map(|rows| {
+        .map_or_default(|rows| {
             rows.iter()
                 .filter_map(|row| {
                     row.get("model")
@@ -485,8 +484,7 @@ pub fn extract_session_model(
                         .filter(|value| !value.is_empty())
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     // R3-F12: Validate any pending user preference against the worker-confirmed
     // model and its declared equivalence set BEFORE inspecting usage rows so

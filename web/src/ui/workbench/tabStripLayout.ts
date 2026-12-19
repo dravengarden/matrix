@@ -4,6 +4,8 @@ export interface TabWidthSpec {
   readonly id: string;
   readonly label: string;
   readonly active: boolean;
+  readonly pinned?: boolean | undefined;
+  readonly maxWidth?: number | undefined;
   readonly hasLeadingDot: boolean;
   readonly hasIcon: boolean;
   readonly hasDirty: boolean;
@@ -16,6 +18,10 @@ export interface AdaptiveTabAllocation {
   readonly id: string;
   readonly width: number;
   readonly preferredWidth: number;
+  /** Upper bound in design px: equals `width` when compressed, or expands into
+   * unused track up to the visual ceiling so real DOM text never ellipsizes
+   * prematurely when space is ample. */
+  readonly maxWidth: number;
   readonly compressed: boolean;
 }
 
@@ -63,10 +69,15 @@ function defaultMeasureText(text: string, font: string): number {
   return Math.ceil(px);
 }
 
-const LEVEL_BOUNDS = {
-  t1: { inactiveFloor: 112, activeFloor: 148, maxWideCap: 268 },
-  t2: { inactiveFloor: 88, activeFloor: 128, maxWideCap: 244 },
+export const TAB_LAYOUT_BOUNDS = {
+  t1: { inactiveFloor: 108, activeFloor: 148, maxWideCap: 340, pinnedMaxWideCap: 240 },
+  t2: { inactiveFloor: 88, activeFloor: 128, maxWideCap: 340, pinnedMaxWideCap: 240 },
 } as const;
+
+function tabCapFor(spec: TabWidthSpec, level: "t1" | "t2"): number {
+  const bounds = TAB_LAYOUT_BOUNDS[level];
+  return spec.maxWidth ?? (spec.pinned ? bounds.pinnedMaxWideCap : bounds.maxWideCap);
+}
 
 export function estimateTabPreferredWidth(
   spec: TabWidthSpec,
@@ -74,7 +85,8 @@ export function estimateTabPreferredWidth(
   compact: boolean,
   measureText: (text: string, font: string) => number = defaultMeasureText,
 ): number {
-  const bounds = LEVEL_BOUNDS[level];
+  const bounds = TAB_LAYOUT_BOUNDS[level];
+  const cap = tabCapFor(spec, level);
   // Design px at the default scale: `TabStrip` measures its room in design
   // px too (measured CSS px / font scale), so every width here is design px
   // and the strip renders allocations with `uiSize` (L50). Fonts match the
@@ -82,9 +94,11 @@ export function estimateTabPreferredWidth(
   const labelFont = `${String(spec.active ? UI_WEIGHT.strong : UI_WEIGHT.medium)} ${String(LABEL_PX)}px ${UI_FONT_FAMILY.ui}`;
   const monoFont = `${String(UI_WEIGHT.strong)} ${String(KEYCAP_PX)}px ${UI_FONT_FAMILY.mono}`;
 
-  const padX = compact ? 15 : 18;
+  // Account for horizontal padding + 2px border + slight font-metric cushion so
+  // canvas vs. real DOM width differences never trigger false ellipsis.
+  const padX = compact ? 16 : 20;
   const gapPx = compact ? 5 : 6;
-  let content = measureText(spec.label, labelFont) + 2;
+  let content = Math.ceil(measureText(spec.label, labelFont) * 1.04) + 6;
 
   if (spec.hasLeadingDot) content += 11 + gapPx;
   if (spec.hasIcon) content += 14 + gapPx;
@@ -98,11 +112,18 @@ export function estimateTabPreferredWidth(
   // Only the active closable tab reserves width for the inline close glyph.
   if (spec.showClose) content += 20;
 
-  return Math.min(bounds.maxWideCap, Math.max(bounds.inactiveFloor, Math.ceil(padX + content)));
+  return Math.min(cap, Math.max(bounds.inactiveFloor, Math.ceil(padX + content)));
+}
+
+interface TabEntry {
+  readonly spec: TabWidthSpec;
+  readonly pref: number;
+  readonly floor: number;
+  readonly cap: number;
 }
 
 function distributeWidth(
-  entries: readonly { spec: TabWidthSpec; pref: number; floor: number }[],
+  entries: readonly TabEntry[],
   budget: number,
   gap: number,
 ): AdaptiveTabAllocation[] {
@@ -111,10 +132,13 @@ function distributeWidth(
   const totalPref = entries.reduce((sum, e) => sum + e.pref, 0);
 
   if (totalPref + totalGaps <= budget) {
+    const spare = Math.max(0, budget - (totalPref + totalGaps));
+    const extraPerTab = Math.floor(spare / entries.length);
     return entries.map((e) => ({
       id: e.spec.id,
       width: e.pref,
       preferredWidth: e.pref,
+      maxWidth: Math.min(e.cap, e.pref + extraPerTab),
       compressed: false,
     }));
   }
@@ -134,21 +158,23 @@ function distributeWidth(
     );
     const width = Math.min(rawW, maxAllowed);
     used += width;
+    const compressed = width < e.pref;
     return {
       id: e.spec.id,
       width,
       preferredWidth: e.pref,
-      compressed: width < e.pref,
+      maxWidth: width,
+      compressed,
     };
   });
 }
 
 function selectVisibleEntries(
-  entries: readonly { spec: TabWidthSpec; pref: number; floor: number }[],
+  entries: readonly TabEntry[],
   fitBudget: number,
   gap: number,
-): readonly { spec: TabWidthSpec; pref: number; floor: number }[] {
-  const picked: { spec: TabWidthSpec; pref: number; floor: number }[] = [];
+): readonly TabEntry[] {
+  const picked: TabEntry[] = [];
   let sumFloor = 0;
 
   for (const entry of entries) {
@@ -177,13 +203,56 @@ function selectVisibleEntries(
   return picked;
 }
 
+function buildTabEntries(
+  items: readonly TabWidthSpec[],
+  level: "t1" | "t2",
+  compact: boolean,
+  measureText: (text: string, font: string) => number,
+): TabEntry[] {
+  const bounds = TAB_LAYOUT_BOUNDS[level];
+  return items.map((spec) => {
+    const cap = tabCapFor(spec, level);
+    const pref = estimateTabPreferredWidth(spec, level, compact, measureText);
+    const floor = Math.min(pref, spec.active ? bounds.activeFloor : bounds.inactiveFloor);
+    return { spec, pref, floor, cap };
+  });
+}
+
+/**
+ * Allocate adaptive widths for a pre-selected visible working set (such as the
+ * Desktop top tab strip, where `partitionDesktopTabWorkingSet` owns overflow
+ * and digit-slot stability).
+ */
+export function allocateVisibleTabWidths({
+  items,
+  availableWidth,
+  level,
+  gap = 3,
+  measureText = defaultMeasureText,
+}: Omit<AdaptiveTabLayoutOptions, "overflowButtonWidth">): readonly AdaptiveTabAllocation[] {
+  if (items.length === 0) return [];
+  const compact = availableWidth > 0 && availableWidth < 540;
+  const entries = buildTabEntries(items, level, compact, measureText);
+  if (availableWidth <= 0) {
+    return entries.map((e) => ({
+      id: e.spec.id,
+      width: e.pref,
+      preferredWidth: e.pref,
+      maxWidth: e.cap,
+      compressed: false,
+    }));
+  }
+  return distributeWidth(entries, availableWidth, gap);
+}
+
 /**
  * Adaptive three-regime tab allocator (Chrome / VS Code / Zed style):
- * 1. Wide: every tab gets its intrinsic title width up to maxWideCap.
+ * 1. Ample space: every tab gets its natural title width up to `maxWideCap`,
+ *    with breathing room so real DOM labels never ellipsize prematurely.
  * 2. Elastic shrink: proportional slack compression down to readable floors
- *    (keeping longer titles wider and active tab protected) with zero clipping.
+ *    (keeping longer titles wider and the active tab protected) with zero clipping.
  * 3. Progressive overflow: guarantees the active tab stays visible, expands
- *    chosen tabs smoothly into fitBudget, and routes overflow cleanly to `+N`.
+ *    chosen tabs smoothly into `fitBudget`, and routes overflow cleanly to `+N`.
  */
 export function computeAdaptiveTabLayout({
   items,
@@ -198,12 +267,8 @@ export function computeAdaptiveTabLayout({
     return { visible: [], hiddenIds: [], compact };
   }
 
-  const bounds = LEVEL_BOUNDS[level];
-  const entries = items.map((spec) => {
-    const pref = estimateTabPreferredWidth(spec, level, compact, measureText);
-    const floor = Math.min(pref, spec.active ? bounds.activeFloor : bounds.inactiveFloor);
-    return { spec, pref, floor };
-  });
+  const bounds = TAB_LAYOUT_BOUNDS[level];
+  const entries = buildTabEntries(items, level, compact, measureText);
 
   if (availableWidth <= 0) {
     return {
@@ -211,6 +276,7 @@ export function computeAdaptiveTabLayout({
         id: e.spec.id,
         width: e.pref,
         preferredWidth: e.pref,
+        maxWidth: e.cap,
         compressed: false,
       })),
       hiddenIds: [],
