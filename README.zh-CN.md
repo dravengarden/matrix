@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <img src="site/assets/matrix-readme-mark.svg" width="132" height="120" alt="Matrix — 哑光石墨微缩终端与三列翡翠数字光雨标志">
   </a>
 </p>
@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <img src="https://img.shields.io/badge/website-live-0E8F64?style=flat-square" alt="Matrix 官网">
   </a>
-  <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
-    <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="官网构建状态">
+  <a href="https://github.com/dravengarden/matrix/actions/workflows/website.yml">
+    <img src="https://github.com/dravengarden/matrix/actions/workflows/website.yml/badge.svg" alt="官网构建状态">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-0A7B55?style=flat-square" alt="MIT 许可证">
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/"><strong>官网</strong></a>
+  <a href="https://dravengarden.github.io/matrix/"><strong>官网</strong></a>
   · <a href="#快速开始">快速开始</a>
   · <a href="#支持的-agent">Agent</a>
   · <a href="#架构">架构</a>
@@ -40,10 +40,10 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-remote-topology-dark-v4.webp">
-      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Matrix Desktop 与 Mobile 通过一个自托管 Hub 连接三台通用 macOS 和 Linux Machine，并运行多个编码 Agent" width="1100">
+      <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-remote-topology-dark-v4.webp">
+      <img src="site/assets/matrix-remote-topology-light-v3.webp" alt="Matrix Desktop 与 Mobile 通过一个自托管 Hub 连接三台通用 macOS 和 Linux Machine，并运行多个编码 Agent" width="1100">
     </picture>
   </a>
 </p>
@@ -89,8 +89,8 @@ Codex、Claude Code、Antigravity、Grok、DeepSeek 或你自己的插件。稍�
 克隆 Matrix，进入固定版本的开发环境，安装当前 checkout 的前端依赖并构建发布：
 
 ```sh
-git clone https://github.com/dravengarden/cowboy.git
-cd cowboy
+git clone https://github.com/dravengarden/matrix.git
+cd matrix
 nix develop
 just install
 just build
@@ -101,8 +101,8 @@ just build
 使用 SQLite 持久化启动本地 Hub：
 
 ```sh
-COWBOY_PUBLIC_ORIGIN=https://cowboy.example ./target/release/cowboy-controller serve \
-  --database-url sqlite:///tmp/cowboy.sqlite3
+MATRIX_PUBLIC_ORIGIN=https://matrix.example ./target/release/cowboy-controller serve \
+  --database-url sqlite:///tmp/matrix.sqlite3
 ```
 
 在同一台主机上配置 TLS 反向代理，转发到 `127.0.0.1:3333`，然后打开配置的
@@ -121,7 +121,7 @@ Passkeys 或标准 OIDC（包括自托管
 创建一次性 enrollment code，然后在那台 Machine 上运行生成的命令：
 
 ```sh
-cowboy register https://cowboy.example --background
+matrix register https://matrix.example --background
 ```
 
 Token 通过掩码提示输入，无需出现在 shell history 中。安装、身份验证、后台服务和
@@ -193,8 +193,8 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-desktop-surface-dark-v3.webp">
-    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Matrix Desktop 抽象工作区，包含 Session 导航、prompt 编辑器和实时 Agent timeline" width="1100">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-desktop-surface-dark-v3.webp">
+    <img src="site/assets/matrix-desktop-surface-light-v2.webp" alt="Matrix Desktop 抽象工作区，包含 Session 导航、prompt 编辑器和实时 Agent timeline" width="1100">
   </picture>
 </p>
 
@@ -204,8 +204,8 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-mobile-dark-v3.webp">
-    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Matrix Mobile 的 Session、Agent 工作与代码审查抽象界面" width="960">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-mobile-dark-v3.webp">
+    <img src="site/assets/matrix-mobile-light-v2.webp" alt="Matrix Mobile 的 Session、Agent 工作与代码审查抽象界面" width="960">
   </picture>
 </p>
 
@@ -239,7 +239,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | 身份认证       | [Better Auth](examples/authentication/better-auth/README.md)、Passkeys、Password、Google、Apple —— 已签名纯数据本地与 OIDC 登录（[总览](examples/authentication/README.md)） |
 | 遥测           | 默认采用本地 Clio 观测；可选已签名 OTLP 导出插件（[契约](docs/telemetry-plugins.md)）              |
 
-在[官网](https://dravengarden.github.io/cowboy/#ecosystem)浏览所有插件及其实时版本。
+在[官网](https://dravengarden.github.io/matrix/#ecosystem)浏览所有插件及其实时版本。
 
 扩展边界被刻意限制在很小的范围内：
 
@@ -328,7 +328,7 @@ commit，并在升级前阅读仓库历史。
 欢迎提交 Issue 和 Pull Request。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，
 了解环境设置、项目契约、验证要求，以及提交变更时需要附带的信息。
 
-- 使用 [GitHub Issues](https://github.com/dravengarden/cowboy/issues) 提交可复现的
+- 使用 [GitHub Issues](https://github.com/dravengarden/matrix/issues) 提交可复现的
   bug 和聚焦的功能提案。
 - 请求 review 前运行 <code>just check</code>。
 - 视觉变更请附截图，行为变更请补回归测试。

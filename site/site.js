@@ -38,7 +38,7 @@ function setThemeMode(mode, { persist = true } = {}) {
   });
   if (!persist) return;
   try {
-    localStorage.setItem("cowboy-site-theme", mode);
+    localStorage.setItem("matrix-site-theme", mode);
   } catch (_) {
     // A theme choice can remain session-local when storage is unavailable.
   }
@@ -242,7 +242,7 @@ const zhMessages = {
   "auth.local": "可选本地密码登录与 WebAuthn Passkeys，支持主登录及高敏操作二次验证",
   "auth.social": "面向 Google、Apple 或任意符合规范的 OIDC 身份提供方的标准插件包",
   "auth.config":
-    "客户端凭据、上游 subject 映射与登录顺序均保留在 Controller 受保护的私有 COWBOY_AUTH_CONFIG 中。精确的版本与摘要固定确保发布新包不会静默替换正在使用的登录方式。",
+    "客户端凭据、上游 subject 映射与登录顺序均保留在 Controller 受保护的私有 MATRIX_AUTH_CONFIG 中。精确的版本与摘要固定确保发布新包不会静默替换正在使用的登录方式。",
   "auth.guide": "身份认证插件总览 →",
   "auth.betterAuthGuide": "Better Auth OIDC 配置指南 →",
   "telemetry.title": "默认本地记录，三种信号，一个可选插件。",
@@ -304,7 +304,7 @@ const zhMessages = {
     "在固定版本的 Nix shell 中从源码构建，在你的 HTTPS 域名后用 SQLite 或 PostgreSQL 运行一个 Hub，再加入实际工作所在的 Linux 与 macOS Machines。",
   "start.github": "在 GitHub 查看",
   "start.plugin": "构建插件",
-  "start.quick": "cowboy — 快速开始",
+  "start.quick": "matrix — 快速开始",
   "start.copy": "复制",
   "footer.tagline": "为持续流动的工作而生的远程 Agent IDE。",
   "footer.product": "产品",
@@ -417,7 +417,7 @@ function setLanguage(nextLanguage, { persist = true } = {}) {
   }
   if (!persist) return;
   try {
-    localStorage.setItem("cowboy-site-language", language);
+    localStorage.setItem("matrix-site-language", language);
   } catch (_) {
     // A language choice can remain session-local when storage is unavailable.
   }

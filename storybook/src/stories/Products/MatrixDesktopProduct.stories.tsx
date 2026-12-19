@@ -342,7 +342,7 @@ interface DesktopProductProps {
   initialEmpty?: boolean;
 }
 
-function CowboyDesktopProduct({
+function MatrixDesktopProduct({
   initialWorkView = "conversation",
   initialSection = "workspace",
   initialApprovalsOpen = false,
@@ -1235,25 +1235,25 @@ const meta = preview.meta({
 
 export const ActiveCockpit = meta.story({
   name: "Active Multi-Agent Cockpit",
-  render: () => <CowboyDesktopProduct />,
+  render: () => <MatrixDesktopProduct />,
 });
 
 export const CodeReviewWorkbench = meta.story({
   name: "Code Review Split Workbench",
-  render: () => <CowboyDesktopProduct initialWorkView="review" />,
+  render: () => <MatrixDesktopProduct initialWorkView="review" />,
 });
 
 export const ApprovalsAndTasks = meta.story({
   name: "Approvals, Plan & Background Tasks",
-  render: () => <CowboyDesktopProduct initialApprovalsOpen />,
+  render: () => <MatrixDesktopProduct initialApprovalsOpen />,
 });
 
 export const ControlCenterAndLogs = meta.story({
   name: "Control Center, Providers & Logs",
-  render: () => <CowboyDesktopProduct initialSection="control-center" />,
+  render: () => <MatrixDesktopProduct initialSection="control-center" />,
 });
 
 export const EmptyWorkspace = meta.story({
   name: "Empty First-Run Workspace",
-  render: () => <CowboyDesktopProduct initialEmpty />,
+  render: () => <MatrixDesktopProduct initialEmpty />,
 });

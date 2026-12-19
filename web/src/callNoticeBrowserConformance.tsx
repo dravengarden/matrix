@@ -92,7 +92,7 @@ export async function checkCallNoticeLayout(): Promise<string> {
           check(!queued.textContent?.includes("cowboy_read"), "Agent instruction stays out of the line");
           const queueRows = queued.closest("[data-pending-edit-target]");
           check(queueRows && !queueRows.querySelector(".cm-editor"), "Callback row skips the Markdown preview");
-          // A Cowboy cmid is required: identical text a person queued keeps its preview.
+          // A Matrix cmid is required: identical text a person queued keeps its preview.
           check(container.querySelectorAll(".cm-editor").length >= 1, "Human row keeps the Markdown preview");
           queued.click();
           await tick();

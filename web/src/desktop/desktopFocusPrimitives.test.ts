@@ -212,7 +212,7 @@ test("Transcript card and inline record surfaces do not masquerade as selectable
   const cases = [
     ["../ThoughtCard.tsx", 1, /data-thought-card\s+data-transcript-focus-surface="true"/],
     ["../TaskRow.tsx", 2, /data-task-row=\{task.key\}\s+data-transcript-focus-surface="true"[\s\S]*data-call-row-pending\s+data-transcript-focus-surface="true"/],
-    // Agent and Cowboy notes mark the inner card; a managed Call marks its
+    // Agent and Matrix notes mark the inner card; a managed Call marks its
     // coextensive wrapper instead of the padded origin container.
     ["../PromptOriginNote.tsx", 3, /data-transcript-focus-surface="true"\s+sx=\{\(theme\)/],
     ["../NoticeRow.tsx", 2, /<Box\s+data-transcript-focus-surface="true"\s+role="status"/],

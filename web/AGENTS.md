@@ -322,9 +322,9 @@ backend sockets or global store singletons:
     load (e.g. use `() => rt.ops.commitSessions()` in `store/replica.ts` and
     dynamic `globalThis.CowboyDeviceProof` lookup in `browserDevice.ts`).
   - Keep pure TypeScript hooks without JSX in `.ts` files (never `.tsx`).
-  - `storybook/src/stories/App/CowboyLiveApp.stories.tsx` mounts the **real**
+  - `storybook/src/stories/App/MatrixLiveApp.stories.tsx` mounts the **real**
     `<DesktopApp />` and `<MobileApp />` against the stateful in-browser
-    `MockCowboyServer` (`storybook/src/runtime/mockCowboyServer.ts`) with
+    `MockMatrixServer` (`storybook/src/runtime/mockMatrixServer.ts`) with
     per-boot isolated IndexedDB datasets so reviewers can exercise CM6
     composer, streaming turns, approvals, Code Review, Trash, and Settings
     freely without a live daemon.

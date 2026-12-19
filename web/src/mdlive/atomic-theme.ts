@@ -8,7 +8,7 @@ import { EditorView } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import type { Extension } from '@codemirror/state';
 
-// LOCAL: colour fallback aliases use Cowboy's semantic theme variables.
+// LOCAL: colour fallback aliases use Matrix's semantic theme variables.
 // The prefixed customization seam remains available; no local palette.
 export const atomicEditorTheme: Extension = EditorView.theme(
   {

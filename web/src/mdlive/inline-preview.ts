@@ -692,7 +692,7 @@ const inlinePreviewPlugin = ViewPlugin.fromClass(
 );
 
 // LOCAL: upstream's Prec.highest tight-list Enter (`insertTightListItem`)
-// is removed. Cowboy's composer uses Obsidian's list Enter in both live preview
+// is removed. Matrix's composer uses Obsidian's list Enter in both live preview
 // and Source mode (web/src/composer/markdownEditing.ts); the upstream version
 // duplicated the marker when Enter was pressed at the start of an item.
 

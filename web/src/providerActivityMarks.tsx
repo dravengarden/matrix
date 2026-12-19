@@ -1,4 +1,4 @@
-// Cowboy-owned motion for a Provider's loading asset in the activity line
+// Matrix-owned motion for a Provider's loading asset in the activity line
 // (ProviderSurface's `activity` node). A Provider selects the strategy and its
 // period; the geometry, colors and reduced-motion behavior stay here.
 // Keyframes (`matrix-asset-*`) are hoisted once in MuiCssBaseline.

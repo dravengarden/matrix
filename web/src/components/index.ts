@@ -1,5 +1,5 @@
 // Public pure-component entrypoint (`cowboy-web/components`; see docs/design-primitives.md).
-// Storybook 11 stories and composed prototypes import real Cowboy-level and
+// Storybook 11 stories and composed prototypes import real Matrix-level and
 // Provider-level views from here so accepted prototypes ship with zero drift.
 
 // Foundations & Theme

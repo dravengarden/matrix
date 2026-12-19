@@ -7,8 +7,8 @@ import { setActiveSessionId } from "@cowboy/web/controlPlane";
 import { openSession } from "@cowboy/web/store";
 import { requestPickSession } from "@cowboy/web/sessionPickRequest";
 import { recordDesktopVisit } from "@cowboy/web/desktop/sessionVisits";
-import { PALETTE_DRAFT, type LiveScenarioId } from "./mockCowboyFixtures";
-import { mockMatrixServer } from "./mockCowboyServer";
+import { PALETTE_DRAFT, type LiveScenarioId } from "./mockMatrixFixtures";
+import { mockMatrixServer } from "./mockMatrixServer";
 
 export const LIVE_SCENARIOS: readonly LiveScenarioId[] = ["workspace", "approval", "empty", "palette"];
 

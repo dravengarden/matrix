@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://dravengarden.github.io/cowboy/sitemap.xml
+Sitemap: https://dravengarden.github.io/matrix/sitemap.xml

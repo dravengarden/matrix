@@ -251,17 +251,17 @@ const NON_AGENT_PRESENTATION: Record<
 const REQUIRED_ASSETS = [
   ["site/assets/matrix-themes-preview.svg", "assets/matrix-themes-preview.svg"],
   ["site/assets/matrix-tab-icon.svg", "assets/matrix-tab-icon.svg"],
-  ["site/assets/cowboy-hero-devices-dark-v5.webp", "assets/cowboy-hero-devices-dark.webp"],
-  ["site/assets/cowboy-desktop-surface-dark-v3.webp", "assets/cowboy-desktop-surface-dark.webp"],
-  ["site/assets/cowboy-mobile-dark-v3.webp", "assets/cowboy-mobile-dark.webp"],
+  ["site/assets/matrix-hero-devices-dark-v5.webp", "assets/matrix-hero-devices-dark.webp"],
+  ["site/assets/matrix-desktop-surface-dark-v3.webp", "assets/matrix-desktop-surface-dark.webp"],
+  ["site/assets/matrix-mobile-dark-v3.webp", "assets/matrix-mobile-dark.webp"],
   ["site/assets/matrix-tab-icon-16.png", "assets/matrix-tab-icon-16.png"],
   ["site/assets/matrix-tab-icon-32.png", "assets/matrix-tab-icon-32.png"],
   ["site/assets/matrix-tab-icon.ico", "assets/matrix-tab-icon.ico"],
-  ["site/assets/matrix-brand-icon-512.png", "assets/cowboy-logo-512.png"],
-  ["site/assets/matrix-brand-icon-512.png", "assets/cowboy-brand-mark.png"],
-  ["site/assets/cowboy-hero-devices-light-v4.webp", "assets/cowboy-hero-devices-light.webp"],
-  ["site/assets/cowboy-desktop-surface-light-v2.webp", "assets/cowboy-desktop-surface-light.webp"],
-  ["site/assets/cowboy-mobile-light-v2.webp", "assets/cowboy-mobile-light.webp"],
+  ["site/assets/matrix-brand-icon-512.png", "assets/matrix-logo-512.png"],
+  ["site/assets/matrix-brand-icon-512.png", "assets/matrix-brand-mark.png"],
+  ["site/assets/matrix-hero-devices-light-v4.webp", "assets/matrix-hero-devices-light.webp"],
+  ["site/assets/matrix-desktop-surface-light-v2.webp", "assets/matrix-desktop-surface-light.webp"],
+  ["site/assets/matrix-mobile-light-v2.webp", "assets/matrix-mobile-light.webp"],
 ] as const;
 
 const PUBLIC_SITE_FORBIDDEN_TEXT = [

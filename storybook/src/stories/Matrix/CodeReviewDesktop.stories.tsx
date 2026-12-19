@@ -48,7 +48,7 @@ const DEMO_CHANGES: CodeChange[] = [
     deletions: 12,
   },
   {
-    path: "storybook/src/stories/Cowboy/CodeReviewDesktop.stories.tsx",
+    path: "storybook/src/stories/Matrix/CodeReviewDesktop.stories.tsx",
     status: "untracked",
     staged: false,
     unstaged: true,

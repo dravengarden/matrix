@@ -1,7 +1,7 @@
 /**
  * Desktop Cockpit v4 keyboard conformance (`just v4-key-audit`).
  *
- * Drives the real CowboyLiveApp DesktopApp in Hawk Chrome (anonymous, isolated
+ * Drives the real MatrixLiveApp DesktopApp in Hawk Chrome (anonymous, isolated
  * BrowserContext) with real `Input.dispatchKeyEvent` keys through a scripted
  * set of states, at each reading scale, and asserts the keyboard-ownership
  * rules of specs/ui/web/desktop-cockpit-and-shortcuts.md and

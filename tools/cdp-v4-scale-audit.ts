@@ -1,5 +1,5 @@
 /** Desktop v4 production scale/layout evidence. Run through just v4-scale-audit.
- * Only CowboyLiveApp stories are measured, in a disposable browser context. */
+ * Only MatrixLiveApp stories are measured, in a disposable browser context. */
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 import {

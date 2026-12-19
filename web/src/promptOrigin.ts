@@ -19,7 +19,7 @@ const SYSTEM_REMINDER_OPEN = /<system-reminder\b/i;
 
 /** Sol delegation guidance or its off notice (design D4): Matrix appends it
  * to an ordinary prompt as a separate trailing text block, exactly
- * `<system-reminder>\nMatrix delegation: …\n</system-reminder>` (legacy Cowboy also accepted). The model
+ * `<system-reminder>\nMatrix delegation: …\n</system-reminder>` (legacy Matrix also accepted). The model
  * reads it; the person's bubble shows what they wrote. */
 const DELEGATION_REMINDER =
   /(?:^|\n)[ \t]*<system-reminder>\n(?:Cowboy|Matrix) delegation: [^\n]*(?:\n(?!<\/system-reminder>)[^\n]*)*\n<\/system-reminder>\s*$/;

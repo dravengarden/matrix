@@ -168,7 +168,7 @@ test("website explains telemetry activation, routing, and privacy", async () => 
 
 for (const failure of ["duplicate", "unknown kind"] as const) {
   test(`website catalog rejects ${failure} across source roots`, async () => {
-    const temporary = await mkdtemp(join(tmpdir(), "cowboy-site-catalog-"));
+    const temporary = await mkdtemp(join(tmpdir(), "matrix-site-catalog-"));
     try {
       await mkdir(`${temporary}/plugins/zed`, { recursive: true });
       await mkdir(`${temporary}/examples/authentication`, { recursive: true });
@@ -236,7 +236,7 @@ test("website authentication has its own category, Better Auth card, and guide",
     "private_key_jwt Ed25519",
     "RFC 9207 iss",
     "Back-Channel Logout",
-    "COWBOY_AUTH_CONFIG",
+    "MATRIX_AUTH_CONFIG",
     "examples/authentication/README.md",
     "examples/authentication/better-auth/README.md",
   ]) {
@@ -327,23 +327,23 @@ test("repository landing pages use only privacy-safe product artwork", async () 
   );
   assert(
     readme.includes("site/assets/matrix-readme-mark.svg") &&
-      readme.includes("site/assets/cowboy-remote-topology-light-v3.webp") &&
-      readme.includes("site/assets/cowboy-remote-topology-dark-v4.webp") &&
-      readme.includes("site/assets/cowboy-desktop-surface-light-v2.webp") &&
-      readme.includes("site/assets/cowboy-desktop-surface-dark-v3.webp") &&
-      readme.includes("site/assets/cowboy-mobile-light-v2.webp") &&
-      readme.includes("site/assets/cowboy-mobile-dark-v3.webp") &&
+      readme.includes("site/assets/matrix-remote-topology-light-v3.webp") &&
+      readme.includes("site/assets/matrix-remote-topology-dark-v4.webp") &&
+      readme.includes("site/assets/matrix-desktop-surface-light-v2.webp") &&
+      readme.includes("site/assets/matrix-desktop-surface-dark-v3.webp") &&
+      readme.includes("site/assets/matrix-mobile-light-v2.webp") &&
+      readme.includes("site/assets/matrix-mobile-dark-v3.webp") &&
       !readme.includes("docs/screenshots/"),
     "repository landing page should use the abstract public artwork instead of private product captures",
   );
   for (const asset of [
     "site/assets/matrix-readme-mark.svg",
-    "site/assets/cowboy-remote-topology-light-v3.webp",
-    "site/assets/cowboy-remote-topology-dark-v4.webp",
-    "site/assets/cowboy-desktop-surface-light-v2.webp",
-    "site/assets/cowboy-desktop-surface-dark-v3.webp",
-    "site/assets/cowboy-mobile-light-v2.webp",
-    "site/assets/cowboy-mobile-dark-v3.webp",
+    "site/assets/matrix-remote-topology-light-v3.webp",
+    "site/assets/matrix-remote-topology-dark-v4.webp",
+    "site/assets/matrix-desktop-surface-light-v2.webp",
+    "site/assets/matrix-desktop-surface-dark-v3.webp",
+    "site/assets/matrix-mobile-light-v2.webp",
+    "site/assets/matrix-mobile-dark-v3.webp",
   ]) {
     assert(readmeZhCn.includes(asset), `Chinese repository landing page should share ${asset}`);
   }
@@ -393,7 +393,7 @@ test("repository landing pages use only privacy-safe product artwork", async () 
 });
 
 test("website build produces a complete self-contained Pages artifact", async () => {
-  const temporary = await mkdtemp(join(ROOT, ".cowboy-site-test-"));
+  const temporary = await mkdtemp(join(ROOT, ".matrix-site-test-"));
   const output = `${temporary}/site-dist`;
 
   try {
@@ -454,7 +454,7 @@ test("website build produces a complete self-contained Pages artifact", async ()
     assert(html.includes('href="#main"'), "document should include a skip link");
     assert(html.includes('id="plugin-filter-status"'), "Plugin filter should announce results");
     assert(
-      html.includes('src="assets/cowboy-hero-devices-light.webp"'),
+      html.includes('src="assets/matrix-hero-devices-light.webp"'),
       "hero should use one privacy-safe Desktop and Phone composition",
     );
     assert(
@@ -469,7 +469,7 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "hero wiring should start at both client component edges, connect to one Hub, and branch to three Machines without ornamental endpoint circles",
     );
     assert(
-      !html.includes('src="assets/cowboy-brand-mark.png"') &&
+      !html.includes('src="assets/matrix-brand-mark.png"') &&
         (html.match(/class="brand-icon"/gu) ?? []).length === 2 &&
         html.includes('class="matrix-chassis"') &&
         html.includes('class="matrix-rain"') &&
@@ -526,7 +526,7 @@ test("website build produces a complete self-contained Pages artifact", async ()
       html.includes('data-language="en"') &&
         html.includes('data-language-choice="en"') &&
         html.includes('data-language-choice="zh"') &&
-        script.includes('localStorage.setItem("cowboy-site-language"') &&
+        script.includes('localStorage.setItem("matrix-site-language"') &&
         script.includes('"preferences.title": "偏好设置"'),
       "English should remain the default while the complete site supports Chinese",
     );
@@ -596,7 +596,7 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "hero should use one adaptive control dock instead of floating Provider cards",
     );
     assert(
-      html.includes('src="assets/cowboy-mobile-light.webp"'),
+      html.includes('src="assets/matrix-mobile-light.webp"'),
       "mobile surface should use the privacy-safe Matrix illustration",
     );
     assert(
@@ -692,14 +692,14 @@ test("website build produces a complete self-contained Pages artifact", async ()
     );
 
     for (const asset of [
-      "cowboy-hero-devices-light.webp",
-      "cowboy-brand-mark.png",
+      "matrix-hero-devices-light.webp",
+      "matrix-brand-mark.png",
       "matrix-tab-icon-16.png",
       "matrix-tab-icon-32.png",
       "matrix-tab-icon.ico",
       "matrix-themes-preview.svg",
-      "cowboy-desktop-surface-light.webp",
-      "cowboy-mobile-light.webp",
+      "matrix-desktop-surface-light.webp",
+      "matrix-mobile-light.webp",
     ]) {
       const info = await stat(`${output}/assets/${asset}`);
       assert(info.size < 100_000, `${asset} should remain lightweight`);
@@ -730,7 +730,7 @@ test("website build cannot remove a directory outside the repository", async () 
   let rejected = false;
 
   try {
-    await buildSite(ROOT, "../outside-cowboy-site");
+    await buildSite(ROOT, "../outside-matrix-site");
   } catch (error) {
     rejected =
       error instanceof Error && error.message.includes("refusing unsafe website output path");

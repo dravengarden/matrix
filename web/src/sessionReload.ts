@@ -53,7 +53,7 @@ export async function loadSessionReloadPlan(
   return value as SessionReloadPlan;
 }
 
-/** Reload a session runtime while keeping its durable Cowboy/native session. */
+/** Reload a session runtime while keeping its durable Matrix/native session. */
 export async function reloadSession(
   sessionId: string,
   options: SessionReloadOptions = {},

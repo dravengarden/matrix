@@ -82,7 +82,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
         chunks={[
           {
             type: "text",
-            text: "Audit Matrix's frontend components, separate Cowboy-level from Provider-level surfaces, and wire up Storybook 11 CSF 4.",
+            text: "Audit Matrix's frontend components, separate Matrix-level from Provider-level surfaces, and wire up Storybook 11 CSF 4.",
           },
         ]}
       />
@@ -122,7 +122,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
             text: [
               "Separated Matrix's design primitives into two clean layers:",
               "",
-              "- **Cowboy-level**: neutral chrome, 50 Curlseal accents, Desktop Vim shortcuts, Mobile bottom docks & 1:1 swipe compositor.",
+              "- **Matrix-level**: neutral chrome, 50 Curlseal accents, Desktop Vim shortcuts, Mobile bottom docks & 1:1 swipe compositor.",
               "- **Provider-level**: pure-data `ProviderUiManifest` IR rendered by Matrix host components.",
             ].join("\n"),
           },

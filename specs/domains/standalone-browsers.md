@@ -131,7 +131,7 @@ touch keyboard, navigation, paste, address paste and remote clipboard.
 - Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key
 - Verified-by: test:web/src/standaloneBrowser/browserPresentation.test.ts::mobile_browser_rows_offer_open_only
-- Verified-by: story:storybook/src/stories/App/CowboyLiveApp.stories.tsx::MobileBrowserSessions
+- Verified-by: story:storybook/src/stories/App/MatrixLiveApp.stories.tsx::MobileBrowserSessions
 
 ### req-brc4p1: Browser admission keeps a session reserve
 

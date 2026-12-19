@@ -377,7 +377,7 @@ index 4a912cd..f82d910 100644
 `,
     },
     {
-      path: "storybook/src/runtime/mockCowboyServer.ts",
+      path: "storybook/src/runtime/mockMatrixServer.ts",
       status: "added",
       additions: 148,
       deletions: 0,
@@ -391,11 +391,11 @@ export interface MockServerStatus {
   scenario: "workspace" | "approval" | "empty";
 }
 `,
-      diff: `diff --git a/storybook/src/runtime/mockCowboyServer.ts b/storybook/src/runtime/mockCowboyServer.ts
+      diff: `diff --git a/storybook/src/runtime/mockMatrixServer.ts b/storybook/src/runtime/mockMatrixServer.ts
 new file mode 100644
 index 0000000..903f12a
 --- /dev/null
-+++ b/storybook/src/runtime/mockCowboyServer.ts
++++ b/storybook/src/runtime/mockMatrixServer.ts
 @@ -0,0 +1,18 @@
 +/**
 + * In-browser Mock Matrix Server powering real <DesktopApp /> and <MobileApp />

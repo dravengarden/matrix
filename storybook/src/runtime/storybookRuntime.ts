@@ -11,8 +11,8 @@ import type { AuthStatus, ProductMe } from "@cowboy/web/auth/authTypes";
 import { webPluginHosts } from "@cowboy/web/pluginHost/inventory";
 import type { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { bindProductSyncPrincipal } from "@cowboy/web/productSyncIdentity";
-import { STORYBOOK_USER_ID } from "./mockCowboyFixtures";
-import { mockMatrixServer } from "./mockCowboyServer";
+import { STORYBOOK_USER_ID } from "./mockMatrixFixtures";
+import { mockMatrixServer } from "./mockMatrixServer";
 
 const INSTALL_FLAG = "__cowboyStorybookRuntimeInstalled__";
 

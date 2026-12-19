@@ -1,5 +1,5 @@
 import { recordActionFailure, clientCause } from "./clientFailure";
-/** Cowboy-owned native port. No Plugin ID, Catalog lookup, native capability
+/** Matrix-owned native port. No Plugin ID, Catalog lookup, native capability
  * name, registration API or arbitrary native dispatch crosses this boundary.
  * The installed v1 ceremony ABI remains unchanged during ownership migration.
  */

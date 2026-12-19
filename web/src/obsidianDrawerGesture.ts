@@ -8,7 +8,7 @@
  *  the UIScrollView constant, not a linear 0.18 scale.
  *
  *  The Sessions rail keeps a larger slop so a row tap cannot become a
- *  close. That is Cowboy-specific; Obsidian's file list is not a
+ *  close. That is Matrix-specific; Obsidian's file list is not a
  *  tap-vs-swipe conflict in the same way. */
 
 export const OBSIDIAN_DRAWER_TRACK_PX = 2;

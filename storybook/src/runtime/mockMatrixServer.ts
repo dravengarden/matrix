@@ -110,7 +110,7 @@ import {
   type LiveScenarioState,
   type MockQueueWire,
   machinesWithSessions,
-} from "./mockCowboyFixtures";
+} from "./mockMatrixFixtures";
 import { DEMO_SUBSCRIPTIONS, DEMO_PROVIDERS, DEMO_PROVIDER_IDS } from "../fixtures/providerFacts";
 import { MockStreamClock, type StreamHandle, type StreamSpeed } from "./mockStreamClock";
 

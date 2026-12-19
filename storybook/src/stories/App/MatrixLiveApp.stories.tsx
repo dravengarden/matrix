@@ -18,8 +18,8 @@ import { UndoHistoryHost } from "@cowboy/web/UndoHistorySheet";
 import { useStoreSelector } from "@cowboy/web/store";
 import { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { activateScenario, focusScenarioSession } from "../../runtime/activateScenario";
-import type { LiveScenarioId } from "../../runtime/mockCowboyFixtures";
-import { installDesktopLiveCatalog } from "../../runtime/mockCowboyServer";
+import type { LiveScenarioId } from "../../runtime/mockMatrixFixtures";
+import { installDesktopLiveCatalog } from "../../runtime/mockMatrixServer";
 import { registerMatrixReviewRuntime } from "../../runtime/reviewRuntime";
 
 initializeAppIcons();
@@ -88,7 +88,7 @@ function useAppThemeMode(): [ThemeMode, (mode: ThemeMode) => void] {
 // Review mode is fixed for the document's lifetime, so the hook is too.
 const useHostThemeMode = REVIEW_MODE ? useAppThemeMode : useToolbarThemeMode;
 
-function CowboyLiveAppHost({
+function MatrixLiveAppHost({
   surface,
   scenario,
 }: {
@@ -190,7 +190,7 @@ function CowboyLiveAppHost({
 
 const meta = preview.meta({
   title: "App/Matrix Live App",
-  component: CowboyLiveAppHost,
+  component: MatrixLiveAppHost,
   parameters: {
     layout: "fullscreen",
     // Story Bar (Storybook Canvas top-bar centre). Ids bind to the review

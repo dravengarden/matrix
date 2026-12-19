@@ -44,7 +44,7 @@ export function ProviderUsage({
   );
 }
 
-/** Cowboy-owned detail renderer for usage plugins with activity telemetry. */
+/** Matrix-owned detail renderer for usage plugins with activity telemetry. */
 export function ProviderUsageActivity({
   context,
 }: {

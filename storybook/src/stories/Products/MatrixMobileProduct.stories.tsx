@@ -231,7 +231,7 @@ interface MobileProductProps {
   wideTablet?: boolean;
 }
 
-function CowboyMobileProduct({
+function MatrixMobileProduct({
   initialOverlay = "none",
   initialMode = "chat",
   wideTablet = false,
@@ -778,31 +778,31 @@ const IPHONE_PARAMS = {
 export const IPhoneActiveChat = meta.story({
   name: "iPhone · Active Chat & Composer",
   parameters: IPHONE_PARAMS,
-  render: () => <CowboyMobileProduct />,
+  render: () => <MatrixMobileProduct />,
 });
 
 export const IPhoneSessionsDrawer = meta.story({
   name: "iPhone · Sessions Drawer & Dock",
   parameters: IPHONE_PARAMS,
-  render: () => <CowboyMobileProduct initialOverlay="sessions" />,
+  render: () => <MatrixMobileProduct initialOverlay="sessions" />,
 });
 
 export const IPhoneCodeReview = meta.story({
   name: "iPhone · Bottom Code Review Workbench",
   parameters: IPHONE_PARAMS,
-  render: () => <CowboyMobileProduct initialOverlay="review" />,
+  render: () => <MatrixMobileProduct initialOverlay="review" />,
 });
 
 export const IPhoneExploreAndApprovals = meta.story({
   name: "iPhone · Explore Page View & Approvals",
   parameters: IPHONE_PARAMS,
-  render: () => <CowboyMobileProduct initialMode="explore" />,
+  render: () => <MatrixMobileProduct initialMode="explore" />,
 });
 
 export const IPhoneSettingsAndLogs = meta.story({
   name: "iPhone · Settings, Quotas & Logs",
   parameters: IPHONE_PARAMS,
-  render: () => <CowboyMobileProduct initialOverlay="settings" />,
+  render: () => <MatrixMobileProduct initialOverlay="settings" />,
 });
 
 export const IPadWideWorkspace = meta.story({
@@ -818,5 +818,5 @@ export const IPadWideWorkspace = meta.story({
       },
     },
   },
-  render: () => <CowboyMobileProduct wideTablet />,
+  render: () => <MatrixMobileProduct wideTablet />,
 });

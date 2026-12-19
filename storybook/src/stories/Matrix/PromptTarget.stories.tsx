@@ -7,7 +7,7 @@ import { DesktopStageContext } from "@cowboy/web/desktop/tiling/stageContext";
 import type { DesktopStageController } from "@cowboy/web/desktop/tiling/useDesktopStageController";
 import type { PromptTarget } from "@cowboy/web/desktop/stage/promptTargetStore";
 import type { SessionMeta } from "@cowboy/web/protocol";
-import { installDesktopLiveCatalog } from "../../runtime/mockCowboyServer";
+import { installDesktopLiveCatalog } from "../../runtime/mockMatrixServer";
 
 const main: SessionMeta = {
   id: "main",

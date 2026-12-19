@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <img src="site/assets/matrix-readme-mark.svg" width="132" height="120" alt="Matrix — matte graphite mini-console displaying three emerald digital rain columns">
   </a>
 </p>
@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <img src="https://img.shields.io/badge/website-live-0E8F64?style=flat-square" alt="Matrix website">
   </a>
-  <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
-    <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="Website build">
+  <a href="https://github.com/dravengarden/matrix/actions/workflows/website.yml">
+    <img src="https://github.com/dravengarden/matrix/actions/workflows/website.yml/badge.svg" alt="Website build">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-0A7B55?style=flat-square" alt="MIT license">
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/"><strong>Website</strong></a>
+  <a href="https://dravengarden.github.io/matrix/"><strong>Website</strong></a>
   · <a href="#quick-start">Quick start</a>
   · <a href="#supported-agents">Agents</a>
   · <a href="#architecture">Architecture</a>
@@ -40,10 +40,10 @@
 </p>
 
 <p align="center">
-  <a href="https://dravengarden.github.io/cowboy/">
+  <a href="https://dravengarden.github.io/matrix/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-remote-topology-dark-v4.webp">
-      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Matrix Desktop and Mobile connect through one self-hosted Hub to three generic macOS and Linux Machines running multiple coding agents" width="1100">
+      <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-remote-topology-dark-v4.webp">
+      <img src="site/assets/matrix-remote-topology-light-v3.webp" alt="Matrix Desktop and Mobile connect through one self-hosted Hub to three generic macOS and Linux Machines running multiple coding agents" width="1100">
     </picture>
   </a>
 </p>
@@ -93,8 +93,8 @@ Clone Matrix, enter its pinned environment, install checkout-local frontend
 dependencies, and build a release:
 
 ```sh
-git clone https://github.com/dravengarden/cowboy.git
-cd cowboy
+git clone https://github.com/dravengarden/matrix.git
+cd matrix
 nix develop
 just install
 just build
@@ -105,8 +105,8 @@ just build
 Start a local Hub with SQLite persistence:
 
 ```sh
-COWBOY_PUBLIC_ORIGIN=https://cowboy.example ./target/release/cowboy-controller serve \
-  --database-url sqlite:///tmp/cowboy.sqlite3
+MATRIX_PUBLIC_ORIGIN=https://matrix.example ./target/release/cowboy-controller serve \
+  --database-url sqlite:///tmp/matrix.sqlite3
 ```
 
 Put a same-host TLS reverse proxy in front of `127.0.0.1:3333`, then open your
@@ -119,7 +119,7 @@ for proxy setup and device enrollment. SQLite is the zero-operations store;
 PostgreSQL implements the same Store API for larger deployments.
 
 The Controller requires a database for durable device bindings. Use
-`cowboy store-copy --source postgresql://… --destination sqlite:///…` for a
+`matrix store-copy --source postgresql://… --destination sqlite:///…` for a
 fail-closed production migration into a new SQLite file.
 
 ### 3. Enroll a Machine
@@ -129,7 +129,7 @@ To add another Linux or macOS host, build the target-platform bootstrap with
 Matrix, then run the generated command on that Machine:
 
 ```sh
-cowboy register https://cowboy.example --background
+matrix register https://matrix.example --background
 ```
 
 The token is entered through a masked prompt and never needs to appear in shell
@@ -208,8 +208,8 @@ keyboard/Vim control for sustained engineering work.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-desktop-surface-dark-v3.webp">
-    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Abstract Matrix Desktop workspace with a session rail, prompt editor, and live Agent timeline" width="1100">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-desktop-surface-dark-v3.webp">
+    <img src="site/assets/matrix-desktop-surface-light-v2.webp" alt="Abstract Matrix Desktop workspace with a session rail, prompt editor, and live Agent timeline" width="1100">
   </picture>
 </p>
 
@@ -220,8 +220,8 @@ same durable worker.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-mobile-dark-v3.webp">
-    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Abstract Matrix Mobile surfaces for sessions, Agent work, and code review" width="960">
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/matrix-mobile-dark-v3.webp">
+    <img src="site/assets/matrix-mobile-light-v2.webp" alt="Abstract Matrix Mobile surfaces for sessions, Agent work, and code review" width="960">
   </picture>
 </p>
 
@@ -262,7 +262,7 @@ source → signed .cowboy-plugin → Catalog → stage + probe → atomic activa
 | Authentication      | [Better Auth](examples/authentication/better-auth/README.md), Passkeys, Password, Google, Apple — signed data-only local and OIDC sign-in ([overview](examples/authentication/README.md)) |
 | Telemetry           | Local Clio observability by default; optional signed OTLP export plugins ([contract](docs/telemetry-plugins.md)) |
 
-Browse every Plugin, with live versions, on the [website](https://dravengarden.github.io/cowboy/#ecosystem).
+Browse every Plugin, with live versions, on the [website](https://dravengarden.github.io/matrix/#ecosystem).
 
 The extension boundary is deliberately narrow:
 
@@ -364,7 +364,7 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md)
 for environment setup, project contracts, verification expectations, and the
 information to include with a change.
 
-- Use [GitHub Issues](https://github.com/dravengarden/cowboy/issues) for
+- Use [GitHub Issues](https://github.com/dravengarden/matrix/issues) for
   reproducible bugs and focused feature proposals.
 - Run <code>just check</code> before requesting review.
 - Include screenshots for visual changes and regression coverage for behavior

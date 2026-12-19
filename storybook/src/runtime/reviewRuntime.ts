@@ -10,8 +10,8 @@ import {
   type RuntimeSchema,
 } from "@columbus/storybook-addon-apple-device/review";
 import { activateScenario, isLiveScenario, LIVE_SCENARIOS } from "./activateScenario";
-import type { LiveScenarioId } from "./mockCowboyFixtures";
-import { mockMatrixServer } from "./mockCowboyServer";
+import type { LiveScenarioId } from "./mockMatrixFixtures";
+import { mockMatrixServer } from "./mockMatrixServer";
 
 /** "scenario" keeps the value the active scenario seeds. */
 const SEEDED = "scenario";

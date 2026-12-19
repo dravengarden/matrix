@@ -70,7 +70,7 @@ export interface AuthProtocolRequest {
   signal?: AbortSignal;
 }
 
-/** Restricted transport for Cowboy-owned authentication renderers. */
+/** Restricted transport for Matrix-owned authentication renderers. */
 export function authProtocolRequest<T = unknown>(
   path: string,
   request: AuthProtocolRequest = {},

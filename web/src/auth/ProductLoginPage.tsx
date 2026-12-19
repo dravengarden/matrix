@@ -568,7 +568,7 @@ export function ProductLoginPage({
   );
 }
 
-/** Cowboy-owned renderer for the closed login-method context union. */
+/** Matrix-owned renderer for the closed login-method context union. */
 export function LoginMethodFallback(
   { context }: { context: LoginMethodContext },
 ): React.JSX.Element {
