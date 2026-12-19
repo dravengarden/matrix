@@ -27,13 +27,13 @@ def artifact(value, writer):
     root = Path(value)
     ipc.require(root.parent == Path('/nix/store') and root.resolve() == root,
                 'exact immutable store root required')
-    source = json.loads((root / 'etc/cowboy-release/source.json').read_text())
-    ipc.require(source['component'] == 'cowboy' and source['lane'] == 'machine'
+    source = ipc.read_release_source(root)
+    ipc.require(source['component'] in ('matrix', 'cowboy') and source['lane'] == 'machine'
                 and source['schema'] == 1 and source['dirty'] is False
                 and len(source['revision']) == 40
                 and source['sessionDeletionJournal'] == {'readerSchema': 1, 'writerSchema': int(writer)},
                 'unexpected production release declaration')
-    native = (root / 'libexec/cowboy-machine').resolve().parent / '.cowboy-machine-wrapped'
+    native = ipc.resolve_wrapped_machine_elf(root)
     with native.open('rb') as file:
         ipc.require(file.read(4) == b'\x7fELF', 'native ELF required')
         file.seek(0)
@@ -117,7 +117,9 @@ class Authority:
 
 @contextmanager
 def masked_source(release, data):
-    target = Path(release['release']) / 'etc/cowboy-release/source.json'
+    target = Path(release['release']) / 'etc/matrix-release/source.json'
+    if not target.exists():
+        target = Path(release['release']) / 'etc/cowboy-release/source.json'
     with tempfile.TemporaryDirectory(prefix='cw-source-', dir='/tmp') as temporary:
         source = Path(temporary) / 'source.json'
         source.write_bytes(data)

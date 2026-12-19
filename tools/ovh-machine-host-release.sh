@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Replace the OVH Machine host binary; detached ACP workers keep running.
 # With --workers, also select the release's worker bundle: idle sessions are
-# hibernated first (through this computer's `cowboy login`) and adopt it when
+# hibernated first (through this computer's `matrix login`) and adopt it when
 # next opened; busy ones at their native safe boundary.
 # See docs/ovh-machine-maintenance.md.
 # With --max-sessions N, also set the host's worker capacity in the same
@@ -9,11 +9,11 @@
 # With --controller-url URL, also move the host to that Controller origin.
 # Run on Hawk from the repository root:
 #   tools/ovh-machine-host-release.sh [--workers] [--max-sessions N] \
-#     [--controller-url URL] /nix/store/<hash>-cowboy-machine-release
+#     [--controller-url URL] /nix/store/<hash>-matrix-machine-release
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--workers] [--max-sessions N] [--controller-url URL] /nix/store/<hash>-cowboy-machine-release" >&2
+  echo "usage: $0 [--workers] [--max-sessions N] [--controller-url URL] /nix/store/<hash>-(matrix|cowboy)-machine-release" >&2
   exit 2
 }
 workers=0
@@ -38,18 +38,18 @@ done
 (($# == 1)) || usage
 release=$1
 host=${OVH_SSH_ALIAS:-ovh}
-unit_dropin=/home/ubuntu/.config/systemd/user/cowboy-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service.d/10-plugin-admission.conf
 script_dir=$(cd "$(dirname "$0")" && pwd)
 
-[[ $release =~ ^/nix/store/[a-z0-9]{32}-cowboy-machine-release$ ]] || {
-  echo "release must be an immutable cowboy-machine-release store path" >&2
+[[ $release =~ ^/nix/store/[a-z0-9]{32}-(matrix|cowboy)-machine-release$ ]] || {
+  echo "release must be an immutable matrix-machine-release or cowboy-machine-release store path" >&2
   exit 2
 }
-source_json=$release/etc/cowboy-release/source.json
+source_json=$release/etc/matrix-release/source.json
+[[ -f $source_json ]] || source_json=$release/etc/cowboy-release/source.json
 revision=$(python3 - "$source_json" <<'PY'
 import json, re, sys
 source = json.load(open(sys.argv[1]))
-assert source.get("component") == "cowboy" and source.get("lane") == "machine", source
+assert source.get("component") in ("matrix", "cowboy") and source.get("lane") == "machine", source
 assert source.get("dirty") is False and not source.get("bootstrap", False), source
 assert re.fullmatch(r"[a-f0-9]{40}", source.get("revision", "")), source
 print(source["revision"])
@@ -65,14 +65,26 @@ short=${revision:0:12}
 receipt=/var/lib/columbus/ovh-machine-$short-$stamp
 units=columbus-machine-$short-$stamp
 scratch="$(bash "$script_dir/gate-tmpdir.sh")"
-work="$(mktemp -d -p "$scratch" cowboy-machine-transfer.XXXXXX)"
+work="$(mktemp -d -p "$scratch" matrix-machine-transfer.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 
 remote() { ssh -o BatchMode=yes "$host" "$@"; }
 
 echo "== target identity"
+unit_dropin=$(remote "sudo -n bash -c '
+  for u in matrix-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service cowboy-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service; do
+    p=/home/ubuntu/.config/systemd/user/\${u}.d/10-plugin-admission.conf
+    if [[ -f \$p ]] && runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active --quiet \"\$u\"; then
+      echo \"\$p\"; exit 0
+    fi
+  done
+  exit 1
+'") || {
+  echo "no active OVH Matrix/Cowboy Machine unit drop-in found" >&2
+  exit 1
+}
 remote "sudo -n grep -q -- '--machine-id ovh ' $unit_dropin"
-remote "sudo -n grep -c '^ExecStart=/nix/store/[a-z0-9]\{32\}-cowboy-machine-release/libexec/cowboy-machine ' $unit_dropin" |
+remote "sudo -n grep -Ec '^ExecStart=/nix/store/[a-z0-9]{32}-(matrix|cowboy)-machine-release/libexec/(matrix|cowboy)-machine ' $unit_dropin" |
   grep -qx 1 || {
   echo "live drop-in does not name exactly one Machine host release" >&2
   exit 1
@@ -121,11 +133,12 @@ from pathlib import Path
 d = Path(os.environ["D"])
 release = os.environ["RELEASE"]
 text = (d / "previous.conf").read_text()
-pattern = r"^(ExecStart=)/nix/store/[a-z0-9]{32}-cowboy-machine-release(/libexec/cowboy-machine )"
-text, count = re.subn(pattern, r"\g<1>" + release + r"\g<2>", text, flags=re.MULTILINE)
+host_bin = "matrix-machine" if (Path(release) / "libexec/matrix-machine").exists() else "cowboy-machine"
+pattern = r"^(ExecStart=)/nix/store/[a-z0-9]{32}-(?:matrix|cowboy)-machine-release/libexec/(?:matrix|cowboy)-machine( )"
+text, count = re.subn(pattern, r"\g<1>" + release + f"/libexec/{host_bin}" + r"\g<2>", text, flags=re.MULTILINE)
 assert count == 1, "expected one Machine host ExecStart"
-text = re.sub(r"^# Machine host: Cowboy [a-f0-9]{40}$",
-              "# Machine host: Cowboy " + os.environ["REVISION"], text, flags=re.MULTILINE)
+text = re.sub(r"^# Machine host: (?:Matrix|Cowboy) [a-f0-9]{40}$",
+              "# Machine host: Matrix " + os.environ["REVISION"], text, flags=re.MULTILINE)
 if os.environ["MAX_SESSIONS"]:
     text, count = re.subn(r"(--max-sessions )[0-9]+", r"\g<1>" + os.environ["MAX_SESSIONS"], text)
     assert count == 1, "expected one --max-sessions"
@@ -133,13 +146,17 @@ if os.environ["CONTROLLER_URL"]:
     text, count = re.subn(r"(--controller-url )https://\S+", r"\g<1>" + os.environ["CONTROLLER_URL"], text)
     assert count == 1, "expected one --controller-url"
 if os.environ["WORKERS"] == "1":
-    source = json.loads((Path(release) / "etc/cowboy-release/source.json").read_text())
+    src_path = Path(release) / "etc/matrix-release/source.json"
+    if not src_path.exists():
+        src_path = Path(release) / "etc/cowboy-release/source.json"
+    source = json.loads(src_path.read_text())
     generation = source["workerGeneration"]
     assert re.fullmatch(r"worker-[a-f0-9]{20}", generation), source
     text, count = re.subn(r"(--desired-generation )worker-[a-f0-9]{20}", r"\g<1>" + generation, text)
     assert count == 1, "expected one desired worker generation"
-    text, count = re.subn(r"(--worker-command )/nix/store/[a-z0-9]{32}-cowboy-machine-release/bin/cowboy-acp-worker",
-                          r"\g<1>" + release + "/bin/cowboy-acp-worker", text)
+    worker_bin = "matrix-acp-worker" if (Path(release) / "bin/matrix-acp-worker").exists() else "cowboy-acp-worker"
+    text, count = re.subn(r"(--worker-command )/nix/store/[a-z0-9]{32}-(?:matrix|cowboy)-machine-release/bin/(?:matrix|cowboy)-acp-worker",
+                          r"\g<1>" + release + f"/bin/{worker_bin}", text)
     assert count == 1, "expected one worker command"
     (d / "worker-rollout.json").write_text(json.dumps({"schema": 1, "release": release}))
     os.chmod(d / "worker-rollout.json", 0o600)
@@ -148,7 +165,7 @@ os.chmod(d / "candidate.conf", 0o600)
 PY
 touch "$D/maintenance.lock"
 cd "$D"
-COLUMBUS_COWBOY_MAINTENANCE_RECEIPT="$D" python3 - <<'PY'
+COLUMBUS_MATRIX_MAINTENANCE_RECEIPT="$D" python3 - <<'PY'
 import importlib.util, json, os
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("m", "maintenance.py")
@@ -165,7 +182,7 @@ else:
     workers = [{k: item[k] for k in ("pid", "start", "exe")}
                for entry in Path("/proc").iterdir()
                if entry.name.isdigit() and (item := m.process(entry.name))
-               and Path(item["exe"]).name == "cowboy-acp-worker"]
+               and Path(item["exe"]).name in ("matrix-acp-worker", "cowboy-acp-worker")]
 Path("workers.json").write_text(json.dumps(workers))
 os.chmod("host.json", 0o600)
 os.chmod("workers.json", 0o600)
@@ -184,11 +201,11 @@ fi
 
 echo "== $activate (automatic rollback in 4 minutes unless accepted)"
 remote "sudo -n systemd-run --unit=$units-rollback --on-active=4min \
-    --setenv=COLUMBUS_COWBOY_MAINTENANCE_RECEIPT=$receipt /usr/bin/python3 $receipt/maintenance.py rollback"
-# A Cowboy session on OVH may lose this SSH connection while its host restarts;
+    --setenv=COLUMBUS_MATRIX_MAINTENANCE_RECEIPT=$receipt /usr/bin/python3 $receipt/maintenance.py rollback"
+# A Matrix session on OVH may lose this SSH connection while its host restarts;
 # the activation unit and rollback timer are independent of it.
 remote "sudo -n systemd-run --unit=$units-activate --wait --collect \
-    --setenv=COLUMBUS_COWBOY_MAINTENANCE_RECEIPT=$receipt /usr/bin/python3 $receipt/maintenance.py $activate" || true
+    --setenv=COLUMBUS_MATRIX_MAINTENANCE_RECEIPT=$receipt /usr/bin/python3 $receipt/maintenance.py $activate" || true
 
 echo "== verify"
 pid=0
@@ -212,7 +229,7 @@ echo "== $accept"
 # anything until it succeeds, so repeat it within the rollback window.
 accepted=0
 for _ in $(seq 1 $((workers ? 20 : 1))); do
-  if remote "sudo -n env COLUMBUS_COWBOY_MAINTENANCE_RECEIPT=$receipt python3 $receipt/maintenance.py $accept"; then
+  if remote "sudo -n env COLUMBUS_MATRIX_MAINTENANCE_RECEIPT=$receipt python3 $receipt/maintenance.py $accept"; then
     accepted=1
     break
   fi
@@ -225,4 +242,4 @@ done
 remote "sudo -n systemctl stop $units-rollback.timer && sudo -n rm -rf $receipt/__pycache__ &&
   sudo -n cat $receipt/committed.json"
 echo
-echo "OVH Machine host now runs Cowboy $revision ($receipt)"
+echo "OVH Machine host now runs Matrix $revision ($receipt)"

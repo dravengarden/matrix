@@ -888,7 +888,14 @@ fn managed_provider_environment(
     // Keep npm ownership of the Codex adapter while correcting its App Server
     // resume request at the worker boundary. A signed standalone ACP runtime
     // may omit the sibling shim and own its complete provider contract instead.
-    let codex_proxy = worker_command.with_file_name("cowboy-codex-app-server");
+    let codex_proxy = {
+        let matrix_proxy = worker_command.with_file_name("matrix-codex-app-server");
+        if matrix_proxy.is_file() {
+            matrix_proxy
+        } else {
+            worker_command.with_file_name("cowboy-codex-app-server")
+        }
+    };
     if crate::plugin_runtime_args::adapter_runtime_enabled("codex", &disabled)
         && codex_proxy.is_file()
     {

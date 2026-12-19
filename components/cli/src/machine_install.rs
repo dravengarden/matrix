@@ -215,9 +215,14 @@ pub async fn run_foreground(report: &RegisterReport) -> Result<()> {
 fn machine_host_binary(explicit: Option<&Path>) -> PathBuf {
     explicit.map_or_else(
         || {
-            std::env::current_exe()
-                .unwrap_or_else(|_| PathBuf::from("cowboy-machine-install"))
-                .with_file_name("cowboy-machine")
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("matrix-machine-install"));
+            let canonical = exe.with_file_name("matrix-machine");
+            if canonical.is_file() {
+                canonical
+            } else {
+                exe.with_file_name("cowboy-machine")
+            }
         },
         Path::to_path_buf,
     )

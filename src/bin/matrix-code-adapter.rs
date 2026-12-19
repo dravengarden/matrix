@@ -2,13 +2,30 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+fn compat_env_name(primary: &'static str, legacy: &'static str) -> &'static str {
+    if std::env::var_os(primary).is_some() {
+        primary
+    } else {
+        legacy
+    }
+}
+
 #[derive(Debug, Parser)]
 struct Args {
-    #[arg(long, env = "COWBOY_CODE_ADAPTER_SOCKET")]
+    #[arg(
+        long,
+        env = compat_env_name(
+            "MATRIX_CODE_ADAPTER_SOCKET",
+            "COWBOY_CODE_ADAPTER_SOCKET",
+        )
+    )]
     socket: PathBuf,
     #[arg(
         long = "workspace",
-        env = "COWBOY_MACHINE_WORKSPACE",
+        env = compat_env_name(
+            "MATRIX_MACHINE_WORKSPACE",
+            "COWBOY_MACHINE_WORKSPACE",
+        ),
         value_delimiter = ','
     )]
     workspaces: Vec<PathBuf>,
@@ -25,7 +42,9 @@ async fn main() -> anyhow::Result<()> {
         cowboy::logs::directory(root),
         cowboy::logs::Context {
             service: "cowboy-code-adapter".into(),
-            machine: std::env::var("COWBOY_LOGS_MACHINE_ID").unwrap_or_default(),
+            machine: std::env::var("MATRIX_LOGS_MACHINE_ID")
+                .or_else(|_| std::env::var("COWBOY_LOGS_MACHINE_ID"))
+                .unwrap_or_default(),
             ..Default::default()
         },
     )?

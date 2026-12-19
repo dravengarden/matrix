@@ -18,13 +18,57 @@ import sys
 import tempfile
 import time
 
-UNIT = "cowboy-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service"
+DEFAULT_UNIT = "matrix-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service"
+LEGACY_UNIT = "cowboy-machine-svc-4e4d5154f3df9aa109d7d841dd925fd7.service"
+ADAPTER_EXECUTABLES = ("matrix-code-adapter", "cowboy-code-adapter")
+WORKER_EXECUTABLES = ("matrix-acp-worker", "cowboy-acp-worker")
+RELEASE_SOURCE_FILES = (
+    "etc/matrix-release/source.json",
+    "etc/cowboy-release/source.json",
+)
+EXEC_START_PATTERN = (
+    r"^ExecStart=(/nix/store/[a-z0-9]{32}-(?:matrix|cowboy)-machine-release)"
+    r"/libexec/(?:matrix|cowboy)-machine(?: |$)"
+)
+
+
+def _detect_unit():
+    explicit = os.environ.get("COLUMBUS_MATRIX_MAINTENANCE_UNIT") or os.environ.get(
+        "COLUMBUS_COWBOY_MAINTENANCE_UNIT"
+    )
+    if explicit:
+        return explicit
+    for candidate in (DEFAULT_UNIT, LEGACY_UNIT):
+        if (Path("/home/ubuntu/.config/systemd/user") / (candidate + ".d/10-plugin-admission.conf")).exists():
+            try:
+                state = subprocess.check_output(
+                    ["runuser", "-u", "ubuntu", "--", "env", "XDG_RUNTIME_DIR=/run/user/1000",
+                     "systemctl", "--user", "is-active", candidate],
+                    text=True, stderr=subprocess.DEVNULL, timeout=15,
+                ).strip()
+                if state in ("active", "activating", "reloading"):
+                    return candidate
+            except (subprocess.CalledProcessError, OSError):
+                pass
+    return DEFAULT_UNIT
+
+
+UNIT = _detect_unit()
 TARGET = Path("/home/ubuntu/.config/systemd/user") / (UNIT + ".d/10-plugin-admission.conf")
 RUNTIME = Path("/run/user/1000/systemd/user") / (UNIT + ".d/99-usage-host-maintenance.conf")
-RECEIPT = Path(os.environ.get(
-    "COLUMBUS_COWBOY_MAINTENANCE_RECEIPT",
-    "/var/lib/columbus/ovh-cowboy-usage-20261001",
-))
+RECEIPT = Path(
+    os.environ.get("COLUMBUS_MATRIX_MAINTENANCE_RECEIPT")
+    or os.environ.get("COLUMBUS_COWBOY_MAINTENANCE_RECEIPT")
+    or "/var/lib/columbus/ovh-matrix-usage-20261001"
+)
+
+
+def read_release_source(release):
+    for rel in RELEASE_SOURCE_FILES:
+        path = release / rel
+        if path.exists():
+            return json.loads(path.read_text())
+    raise RuntimeError(f"Release lacks source.json: {release}")
 
 
 def systemctl(*args):
@@ -92,7 +136,7 @@ def switch(configuration, *, preserve_before_start=False):
     auxiliary = json.loads(adapter_receipt.read_text()) if adapter_receipt.exists() else []
     for entry in Path("/proc").iterdir():
         if entry.name.isdigit() and (item := process(entry.name)):
-            if item["parent"] == old_pid and "cowboy-code-adapter" in Path(item["exe"]).name:
+            if item["parent"] == old_pid and any(tok in Path(item["exe"]).name for tok in ADAPTER_EXECUTABLES):
                 if item not in auxiliary:
                     auxiliary.append(item)
     # Retain identities across partial activation and reparenting. The rollback
@@ -119,7 +163,7 @@ def switch(configuration, *, preserve_before_start=False):
                 time.sleep(0.1)
     if preserve_before_start:
         # The transaction must preserve every original worker through its own
-        # stop boundary. After start, Cowboy alone owns idle/busy generation drain.
+        # stop boundary. After start, Matrix alone owns idle/busy generation drain.
         preserved()
     write_atomic(TARGET, configuration)
     systemctl("daemon-reload")
@@ -146,8 +190,8 @@ def rollout_release():
     release = Path(plan["release"])
     if release.parent != Path("/nix/store") or release.resolve() != release:
         raise RuntimeError("Worker rollout requires an immutable release")
-    source = json.loads((release / "etc/cowboy-release/source.json").read_text())
-    if (source.get("component") != "cowboy" or source.get("lane") != "machine"
+    source = read_release_source(release)
+    if (source.get("component") not in ("matrix", "cowboy") or source.get("lane") != "machine"
             or source.get("dirty") is not False or source.get("bootstrap", False) is not False
             or not re.fullmatch(r"[a-f0-9]{40}", source.get("revision", ""))
             or not re.fullmatch(r"worker-[a-f0-9]{20}", source.get("workerGeneration", ""))):
@@ -157,7 +201,7 @@ def rollout_release():
 
 def worker_identity(pid):
     current = process(pid)
-    if current is None or Path(current["exe"]).name != "cowboy-acp-worker":
+    if current is None or Path(current["exe"]).name not in WORKER_EXECUTABLES:
         return None
     try:
         raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
@@ -177,34 +221,42 @@ def worker_identity(pid):
 
 
 def native_host(release):
-    entry = (release / "libexec/cowboy-machine").resolve(strict=True)
-    with entry.open("rb") as stream:
-        if stream.read(4) == b"\x7fELF":
-            return str(entry)
-    # The owned Nix package adds a PATH wrapper beside this exact ELF; do not
-    # execute or parse an arbitrary shell program to infer an identity.
-    entry = entry.with_name(".cowboy-machine-wrapped")
-    with entry.open("rb") as stream:
-        if stream.read(4) != b"\x7fELF":
-            raise RuntimeError("Machine release lacks its declared native host")
-    return str(entry.resolve(strict=True))
+    for rel, wrapped in (
+        ("libexec/matrix-machine", ".matrix-machine-wrapped"),
+        ("libexec/cowboy-machine", ".cowboy-machine-wrapped"),
+    ):
+        candidate = release / rel
+        if not candidate.exists():
+            continue
+        entry = candidate.resolve(strict=True)
+        with entry.open("rb") as stream:
+            if stream.read(4) == b"\x7fELF":
+                return str(entry)
+        # The owned Nix package adds a PATH wrapper beside this exact ELF; do not
+        # execute or parse an arbitrary shell program to infer an identity.
+        for wrapped_name in (wrapped, ".matrix-machine-wrapped", ".cowboy-machine-wrapped"):
+            wrapped_entry = entry.with_name(wrapped_name)
+            if wrapped_entry.exists():
+                with wrapped_entry.open("rb") as stream:
+                    if stream.read(4) == b"\x7fELF":
+                        return str(wrapped_entry.resolve(strict=True))
+    raise RuntimeError("Machine release lacks its declared native host")
 
 
 def configuration_preflight():
-    """Run the candidate release's own `cowboy config check` against the Device
+    """Run the candidate release's own `matrix config check` against the Device
     configuration its host will read, before anything changes. An invalid file,
     or a release that cannot read the current one, refuses maintenance while the
-    running host keeps serving. A release older than Cowboy's unified
+    running host keeps serving. A release older than Matrix's unified
     configuration has no such command and is admitted unchanged."""
     text = (RECEIPT / "candidate.conf").read_text()
-    release = re.search(
-        r"^ExecStart=(/nix/store/[a-z0-9]{32}-cowboy-machine-release)/libexec/cowboy-machine(?: |$)",
-        text, re.MULTILINE,
-    )
+    release = re.search(EXEC_START_PATTERN, text, re.MULTILINE)
     state = re.search(r"--state-dir (/\S+)", text)
     if release is None or state is None:
         return  # candidate_host() refuses a candidate without one release.
-    binary = Path(release.group(1)) / "bin/cowboy"
+    binary = Path(release.group(1)) / "bin/matrix"
+    if not binary.exists():
+        binary = Path(release.group(1)) / "bin/cowboy"
     if not binary.exists():
         return
     result = subprocess.run(
@@ -245,7 +297,7 @@ def plugin_lifecycle_preflight():
 
 def candidate_host():
     matches = re.findall(
-        r"^ExecStart=(/nix/store/[a-z0-9]{32}-cowboy-machine-release)/libexec/cowboy-machine(?: |$)",
+        EXEC_START_PATTERN,
         (RECEIPT / "candidate.conf").read_text(), re.MULTILINE,
     )
     if len(matches) != 1:
@@ -253,8 +305,8 @@ def candidate_host():
     release = Path(matches[0])
     if release.resolve(strict=True) != release:
         raise RuntimeError("Candidate release is not immutable")
-    source = json.loads((release / "etc/cowboy-release/source.json").read_text())
-    if (source.get("component") != "cowboy" or source.get("lane") != "machine"
+    source = read_release_source(release)
+    if (source.get("component") not in ("matrix", "cowboy") or source.get("lane") != "machine"
             or source.get("dirty") is not False
             or source.get("bootstrap", False) is not False
             or not re.fullmatch(r"[a-f0-9]{40}", source.get("revision", ""))):
@@ -278,7 +330,10 @@ def settled_host(result):
 
 def rollout_workers():
     release, source = rollout_release()
-    expected_exe = str((release / "bin/cowboy-acp-worker").resolve(strict=True))
+    worker_bin = release / "bin/matrix-acp-worker"
+    if not worker_bin.exists():
+        worker_bin = release / "bin/cowboy-acp-worker"
+    expected_exe = str(worker_bin.resolve(strict=True))
     active = []
     for entry in Path("/proc").iterdir():
         if entry.name.isdigit() and (worker := worker_identity(entry.name)):

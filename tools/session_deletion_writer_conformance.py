@@ -24,26 +24,51 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def read_release_source(root):
+    for rel in ("etc/matrix-release/source.json", "etc/cowboy-release/source.json"):
+        path = root / rel
+        if path.exists():
+            return json.loads(path.read_text())
+    raise RuntimeError(f"missing release source.json under {root}")
+
+
+def resolve_wrapped_machine_elf(root):
+    for rel in ("libexec/matrix-machine", "libexec/cowboy-machine"):
+        entry = root / rel
+        if not entry.exists():
+            continue
+        parent = entry.resolve().parent
+        for name in (".matrix-machine-wrapped", ".cowboy-machine-wrapped"):
+            candidate = parent / name
+            if candidate.exists():
+                return candidate
+    raise RuntimeError(f"missing wrapped machine ELF under {root}")
+
+
 def artifact(value, fixture):
     root = Path(value)
     require(root.is_absolute() and root.parent == Path("/nix/store")
             and root.resolve() == root, "artifact must be an exact immutable store root")
-    source = json.loads((root / "etc/cowboy-release/source.json").read_text())
+    source = read_release_source(root)
     require(source["schema"] == 1 and not source["dirty"]
             and len(source["revision"]) == 40, "clean revision required")
-    require(source["repository"] == "git@github.com:dravengarden/cowboy.git",
-            "unexpected repository")
+    require(source["repository"] in (
+                "git@github.com:dravengarden/matrix.git",
+                "git@github.com:dravengarden/cowboy.git",
+            ), "unexpected repository")
     if fixture:
-        require(source["component"] == "cowboy-test" and source["lane"] == "conformance"
+        require(source["component"] in ("matrix-test", "cowboy-test") and source["lane"] == "conformance"
                 and source["fixture"] == "session-deletion-private-broker"
                 and source["sessionDeletionJournal"] == {"readerSchema": 1, "writerSchema": 1},
                 "only nondeployable private broker fixtures may supply a writer")
-        binary = root / "bin/cowboy-deletion-conformance-native"
+        binary = root / "bin/matrix-deletion-conformance-native"
+        if not binary.exists():
+            binary = root / "bin/cowboy-deletion-conformance-native"
     else:
-        require(source["component"] == "cowboy" and source["lane"] == "machine"
+        require(source["component"] in ("matrix", "cowboy") and source["lane"] == "machine"
                 and source["sessionDeletionJournal"] == {"readerSchema": 1, "writerSchema": 0},
                 "production reader must remain writer-disabled")
-        binary = (root / "libexec/cowboy-machine").resolve().parent / ".cowboy-machine-wrapped"
+        binary = resolve_wrapped_machine_elf(root)
     with binary.open("rb") as file:
         require(file.read(4) == b"\x7fELF", "native ELF required")
         file.seek(0)
@@ -74,7 +99,10 @@ class Process:
             self.controller = socket.socket()
             self.controller.bind(("127.0.0.1", 0))
             self.controller.listen()
-            command = [str(Path(release["release"]) / "bin/cowboy-machine"),
+            machine_bin = Path(release["release"]) / "bin/matrix-machine"
+            if not machine_bin.exists():
+                machine_bin = Path(release["release"]) / "bin/cowboy-machine"
+            command = [str(machine_bin),
                        "--controller-url", f"http://127.0.0.1:{self.controller.getsockname()[1]}",
                        "--service-id", SERVICE, "--machine-id", "release-fixture",
                        "--spawn-mode", "direct", "--worker-command", "/no-fixture-worker",

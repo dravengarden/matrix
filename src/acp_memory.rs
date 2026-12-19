@@ -203,7 +203,8 @@ impl AcpMemory {
         if !bridged(provider_id) {
             return None;
         }
-        let path = std::env::var_os("COWBOY_SESSION_EXTENSIONS")?;
+        let path = std::env::var_os("MATRIX_SESSION_EXTENSIONS")
+            .or_else(|| std::env::var_os("COWBOY_SESSION_EXTENSIONS"))?;
         if path == "disabled" {
             return None;
         }

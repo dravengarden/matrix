@@ -24,7 +24,9 @@ fn clock() -> AuthResult<u64> {
     u64::try_from(auth_now_ms() / 1000).map_err(|_| Error::Expired)
 }
 fn enabled() -> bool {
-    std::env::var("COWBOY_CARDEA_OPERATIONS_ENABLED").is_ok_and(|v| v == "true")
+    std::env::var("MATRIX_CARDEA_OPERATIONS_ENABLED")
+        .or_else(|_| std::env::var("COWBOY_CARDEA_OPERATIONS_ENABLED"))
+        .is_ok_and(|v| v == "true")
 }
 async fn operator(state: &AppState, subject: &str) -> AuthResult<crate::store::ProductUser> {
     if !state.product_auth_enabled {

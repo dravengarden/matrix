@@ -40,8 +40,9 @@ pub(super) fn freeze(
         accepts_mcp(args, capable),
         "MCP requires a capable ordinary worker"
     );
-    let path =
-        std::env::var_os("COWBOY_SESSION_EXTENSIONS").context("required MCP descriptor missing")?;
+    let path = std::env::var_os("MATRIX_SESSION_EXTENSIONS")
+        .or_else(|| std::env::var_os("COWBOY_SESSION_EXTENSIONS"))
+        .context("required MCP descriptor missing")?;
     snapshot(plan, std::path::Path::new(&path)).map(Some)
 }
 
