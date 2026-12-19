@@ -29,8 +29,8 @@ matrix-server-code = { version = "0.1.0", path = "../server-code" }
 matrix-server-code-buffers = { version = "0.1.0", path = "../server-code-buffers" }
 matrix-server-telemetry = { version = "0.1.0", path = "../server-telemetry" }
 cowboy = { version = "0.1.0", path = "../.." }
-cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
-cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
+cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0" }
+cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0" }
 agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_usage"] }
 futures = "0.3"
 tokio = { version = "1", features = ["full"] }

@@ -2,7 +2,7 @@
 //! Only a matching live operator can hand a receipt to the signed consumer.
 use super::super::product_continuation::ProductContinuation;
 use super::*;
-use crate::oidc::cardea_v4::{Action, Approval, Profile};
+use crate::oidc::cardea_v4::{Action, Approval, Profile, sha256_digest_b64url};
 use anyhow::ensure;
 use serde_json::{Value, json};
 
@@ -97,22 +97,32 @@ impl<'a> Review<'a> {
             .provider("cardea")
             .context("provider unavailable")?;
         let policy = revision(self.auth.hub, self.user, provider).context("policy unavailable")?;
-        let revision = crate::admin::hex_sha256(&serde_json::to_vec(
+        let target_revision = crate::admin::hex_sha256(&serde_json::to_vec(
             input.target.as_ref().context("missing target")?,
         )?);
-        let envelope = input
-            .envelope_digest
-            .as_deref()
-            .context("missing envelope")?;
-        let scope = format!(
-            "artifact={} envelope={envelope} target={revision} policy={policy}",
-            input.digest
-        );
-        let resource = serde_json::to_string(&("plugin.install", self.service, &input.plugin))?;
-        let target = serde_json::to_string(&(&input.plugin, &input.version))?;
+        let artifact_digest = sha256_digest_b64url(&input.digest)?;
+        let envelope_digest = sha256_digest_b64url(
+            input
+                .envelope_digest
+                .as_deref()
+                .context("missing envelope")?,
+        )?;
+        let policy_digest =
+            sha256_digest_b64url(&crate::admin::hex_sha256(&serde_json::to_vec(&json!({
+                "service": self.service,
+                "policy": policy,
+                "target": target_revision,
+            }))?))?;
         Ok((
-            self.profile
-                .action(self.operation, &resource, &target, &scope, &input.machine)?,
+            self.profile.plugin_install_action(
+                self.operation,
+                &input.machine,
+                &input.plugin,
+                &input.version,
+                &artifact_digest,
+                &envelope_digest,
+                &policy_digest,
+            )?,
             policy,
         ))
     }

@@ -913,11 +913,20 @@ pub async fn adopt(
         let Some(Extension(challenges)) = challenges else {
             return StatusCode::FORBIDDEN.into_response();
         };
-        let mut approval =
-            match replace::approval(&state, &auth, &challenges, peer, &digest, step).await {
-                Ok(proof) => proof,
-                Err(reply) => return *reply,
-            };
+        let mut approval = match replace::approval(
+            &state,
+            &auth,
+            &challenges,
+            peer,
+            &digest,
+            step,
+            preferences::step_up::V4Operation::AgentPatch { agent: &id },
+        )
+        .await
+        {
+            Ok(proof) => proof,
+            Err(reply) => return *reply,
+        };
         let result: Result<_> = async {
             let db = store(&state)?;
             let agent = db.agent(owner, &id).await?.context("agent_not_found")?;

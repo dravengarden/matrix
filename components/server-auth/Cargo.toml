@@ -19,8 +19,8 @@ test-support = ["cowboy/test-support", "dep:tempfile"]
 
 [dependencies]
 cowboy = { version = "0.1.0", path = "../.." }
-cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
-cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
+cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0" }
+cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

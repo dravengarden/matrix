@@ -522,7 +522,17 @@ async fn patch(
         Ok(policy) => policy,
         Err(e) => return response(Err(e)),
     };
-    match replace::approval(&s, &a, &challenges, peer, &approved.digest, &step).await {
+    match replace::approval(
+        &s,
+        &a,
+        &challenges,
+        peer,
+        &approved.digest,
+        &step,
+        preferences::step_up::V4Operation::AgentPatch { agent: &id },
+    )
+    .await
+    {
         Ok(mut approval) => {
             approved.bind(&mut approval);
             response(crate::store::portolan::authorization::authorized(approval, work).await)

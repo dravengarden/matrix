@@ -12,7 +12,25 @@ use std::time::{Duration, Instant};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::server) enum StepUp {
     Begin,
-    Confirm { challenge: String, assertion: Value },
+    Confirm {
+        challenge: String,
+        assertion: Value,
+    },
+    V4Begin {
+        intent_id: String,
+    },
+    V4Confirm {
+        intent_id: String,
+        approval: crate::oidc::cardea_v4::Approval,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::server) enum V4Operation<'a> {
+    PreferenceUpdate { scope: &'a str },
+    BlueprintCommit,
+    AgentReplace { agent: &'a str },
+    AgentPatch { agent: &'a str },
 }
 struct Pending {
     digest: String,
@@ -57,10 +75,10 @@ pub(super) async fn execute(
                 tracing::warn!(%cause,"preference approval digest unavailable");
                 "invalid_preferences"
             })?;
-    if matches!(step, StepUp::Begin) {
+    if matches!(step, StepUp::Begin | StepUp::V4Begin { .. }) {
         validate_begin(state, owner, input).await?;
     }
-    let request = match authorize(
+    let request = match authorize_for(
         state,
         auth,
         challenges,
@@ -68,6 +86,9 @@ pub(super) async fn execute(
         digest.clone(),
         step,
         crate::store::portolan::authorization::Purpose::Preference,
+        Some(V4Operation::PreferenceUpdate {
+            scope: &input.change.scope,
+        }),
     )
     .await?
     {
@@ -157,6 +178,123 @@ pub(in crate::server) async fn authorize(
     step: &StepUp,
     purpose: crate::store::portolan::authorization::Purpose,
 ) -> Result<Proof, &'static str> {
+    let op = matches!(
+        purpose,
+        crate::store::portolan::authorization::Purpose::Blueprint
+    )
+    .then_some(V4Operation::BlueprintCommit);
+    authorize_for(state, auth, challenges, peer, digest, step, purpose, op).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn authorize_v4(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    provider: &crate::oidc::OidcProvider,
+    profile: &crate::oidc::cardea_v4::Profile,
+    session: &crate::store::ProductUserSession,
+    observed: &crate::core::ProductPermissionObservation,
+    digest: String,
+    step: &StepUp,
+    purpose: crate::store::portolan::authorization::Purpose,
+    v4_operation: Option<V4Operation<'_>>,
+) -> Result<Proof, &'static str> {
+    let owner = &auth.principal.user_id;
+    let Some(operation) = v4_operation else {
+        return Err(denied("operation"));
+    };
+    let Some(store) = state.store.as_ref() else {
+        return Err("unavailable");
+    };
+    if session.user_id != *owner
+        || session.auth_provider_id.as_deref() != Some("cardea")
+        || session.auth_issuer.as_deref() != Some(provider.issuer())
+        || session.auth_subject.as_deref() != Some(profile.subject())
+        || provider.account() != auth.principal.username
+        || !observed.current(&state.hub, &auth.principal.username)
+        || observed.role() != auth.principal.role
+    {
+        return Err(denied("identity"));
+    }
+    let digest_b64 =
+        crate::oidc::cardea_v4::sha256_digest_b64url(&digest).map_err(challenge_error)?;
+    let build = |intent_id: &str| match operation {
+        V4Operation::PreferenceUpdate { scope } => {
+            profile.preference_update_action(intent_id, scope, &digest_b64)
+        }
+        V4Operation::BlueprintCommit => profile.blueprint_commit_action(intent_id, &digest_b64),
+        V4Operation::AgentReplace { agent } => {
+            profile.agent_replace_action(intent_id, agent, &digest_b64)
+        }
+        V4Operation::AgentPatch { agent } => {
+            profile.agent_patch_action(intent_id, agent, &digest_b64)
+        }
+    };
+    match step {
+        StepUp::Begin | StepUp::Confirm { .. } => Err(denied("identity")),
+        StepUp::V4Begin { intent_id } => {
+            let action = build(intent_id).map_err(challenge_error)?;
+            let request_id = profile
+                .submit(store, intent_id, &action)
+                .await
+                .map_err(challenge_error)?;
+            Ok(Proof::Challenge(json!({
+                "status": "step_up_required",
+                "protocol": "v4",
+                "operation": action.operation(),
+                "digest": digest,
+                "intent_id": intent_id,
+                "request_id": request_id,
+            })))
+        }
+        StepUp::V4Confirm {
+            intent_id,
+            approval,
+        } => {
+            let action = build(intent_id).map_err(challenge_error)?;
+            let admission = profile
+                .consume(store, intent_id, &action, approval)
+                .await
+                .map_err(challenge_error)?;
+            let now_secs = chrono::Utc::now().timestamp();
+            let started = store
+                .start_v4_install(intent_id, action.binding(), now_secs)
+                .await
+                .map_err(challenge_error)?;
+            if !started {
+                return Err(denied("replay"));
+            }
+            let expires_ms = admission
+                .deadline
+                .checked_mul(1000)
+                .ok_or_else(|| denied("deadline"))?;
+            let hub = state.hub.clone();
+            let account = auth.principal.username.clone();
+            let applying = observed.clone();
+            Ok(Proof::Verified(Box::new(Request {
+                purpose,
+                session: session.clone(),
+                digest,
+                proof: Some(intent_id.clone()),
+                proof_expires_ms: Some(expires_ms),
+                current: Box::new(move || applying.current(&hub, &account)),
+                registry_revision: None,
+            })))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) async fn authorize_for(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    challenges: &Challenges,
+    peer: Option<SocketAddr>,
+    digest: String,
+    step: &StepUp,
+    purpose: crate::store::portolan::authorization::Purpose,
+    v4_operation: Option<V4Operation<'_>>,
+) -> Result<Proof, &'static str> {
     let owner = &auth.principal.user_id;
     automations::auth::require_interactive_browser(auth).map_err(|(_, code)| code)?;
     let session = auth
@@ -171,8 +309,25 @@ pub(in crate::server) async fn authorize(
         .product_authentication
         .provider("cardea")
         .ok_or_else(|| denied("provider"))?;
-    if provider.v4().is_some()
-        || session.user_id != *owner
+    if let Some(profile) = provider.v4() {
+        return authorize_v4(
+            state,
+            auth,
+            provider,
+            profile,
+            session,
+            observed,
+            digest,
+            step,
+            purpose,
+            v4_operation,
+        )
+        .await;
+    }
+    if matches!(step, StepUp::V4Begin { .. } | StepUp::V4Confirm { .. }) {
+        return Err(denied("protocol"));
+    }
+    if session.user_id != *owner
         || session.auth_provider_id.as_deref() != Some("cardea")
         || session.auth_issuer.as_deref() != Some(provider.issuer())
         || provider.account() != auth.principal.username

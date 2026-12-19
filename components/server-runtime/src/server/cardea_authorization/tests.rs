@@ -133,12 +133,17 @@ impl Harness {
                 scope: version(&serde_json::json!("service-test")),
                 expected_revision: "v1".into(),
             }],
-            input: serde_json::to_value(selected).unwrap(),
+            input: {
+                let mut value = serde_json::to_value(selected).unwrap();
+                value.sort_all_objects();
+                value
+            },
             review: cardea_core::ApprovalDisplay {
                 title: "Install fixture".into(),
                 summary: "Synthetic exact release".into(),
                 facts: vec![],
             },
+            requester_note: None,
             created_at: at - 10,
             review_until: at + 540,
             execute_until: at + 600,
@@ -440,7 +445,7 @@ async fn verified_sdk_context_obeys_native_purpose_role_aba_disabled_freeze_and_
         })
         .await
         .unwrap();
-        assert!(outcome.is_ok());
+        assert!(outcome.is_ok(), "{change}: {outcome:?}");
         let result = outcome.unwrap();
         assert_eq!(
             observed.load(Ordering::SeqCst),

@@ -49,7 +49,17 @@ pub(super) async fn replace(
         let Some(step) = &req.step_up else {
             return StatusCode::PRECONDITION_REQUIRED.into_response();
         };
-        match approval(&s, &auth, &challenges, peer, &digest, step).await {
+        match approval(
+            &s,
+            &auth,
+            &challenges,
+            peer,
+            &digest,
+            step,
+            preferences::step_up::V4Operation::AgentReplace { agent: source },
+        )
+        .await
+        {
             Ok(r) => Some(r),
             Err(response) => return *response,
         }
@@ -76,15 +86,16 @@ pub(super) async fn approval(
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     digest: &str,
     step: &preferences::step_up::StepUp,
+    v4_operation: preferences::step_up::V4Operation<'_>,
 ) -> Result<crate::store::portolan::authorization::Request, Box<Response>> {
-    use preferences::step_up::{Proof, advice, authorize};
+    use preferences::step_up::{Proof, advice, authorize_for};
     let owner = &auth.principal.user_id;
     let scoped = crate::managed_calls::canonical_digest(&json!([
         owner,
         auth.cookie_session.as_ref().map(|s| &s.session_id),
         digest
     ]));
-    match authorize(
+    match authorize_for(
         s,
         auth,
         challenges,
@@ -92,6 +103,7 @@ pub(super) async fn approval(
         scoped,
         step,
         crate::store::portolan::authorization::Purpose::Agent,
+        Some(v4_operation),
     )
     .await
     {

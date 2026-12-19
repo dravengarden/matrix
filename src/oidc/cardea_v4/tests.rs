@@ -1,63 +1,164 @@
 //! Independent request verifier and closed response fixtures modelled on
-//! Cardea b86a1501 tools/vnext-identity-integration.mjs.
+//! Cardea v4 Phase 2 (`bb74850ac54ff0b2ee7fb2108ecdcf7fac655302`).
 use super::*;
+use cardea_core::{
+    kernel_v4::{
+        assertion_v5::{AccessTokenV5, ConfirmationV5},
+        audience::ReviewEnvironment,
+        codecs::Codec,
+        hybrid::{
+            Context, JOSE_ALG, PublicJwk as HybridPublicJwk, PublicKey as HybridPublicKey,
+            SEED_LEN, SigningKey as HybridSigningKey, SigningSet, sign_jws, verify_jws,
+        },
+    },
+    review_v4::{
+        ActionV2, ConsumerClaims, ConsumerV2, DecisionV2, PresentationMode, PurposeV2, ReceiptBody,
+        ReceiptGrant, ReceiptV5, VerdictV4, digest_v4,
+    },
+};
+use cardea_oidc_client::{
+    actions::{ActionOutcome, ActionPhase, ActionStatusResponse},
+    v4::V4_ISSUER,
+};
 use std::os::unix::fs::PermissionsExt;
 
 const CALLBACK: &str = "https://matrix.stormbird.xyz/api/auth/providers/cardea/callback";
-fn key(index: u8) -> SigningKey {
-    SigningKey::from_bytes(&[index; 32])
-}
-fn x(index: u8) -> String {
-    B64.encode(key(index).verifying_key().as_bytes())
-}
-fn principal() -> String {
-    B64.encode([7; 16])
-}
-fn request_id() -> String {
-    B64.encode([4; 32])
-}
-fn intent() -> String {
-    B64.encode([3; 16])
-}
-fn jti() -> String {
-    B64.encode([8; 16])
-}
-fn kid(index: u8) -> String {
-    if index == 1 {
-        return B64.encode(Sha256::digest(key(index).verifying_key().as_bytes()));
+const MATRIX_AUD: &str = "https://matrix.stormbird.xyz";
+
+fn seed(tag: u8) -> [u8; SEED_LEN] {
+    let mut s = [0u8; SEED_LEN];
+    for (i, b) in s.iter_mut().enumerate() {
+        *b = tag.wrapping_mul(37).wrapping_add(i as u8);
     }
-    format!("key-{index}")
+    s
 }
-fn pin(index: u8, suffix: &str) -> Value {
-    json!({"uri":format!("{ISSUER}/jwks{suffix}"),"kid":kid(index),"x":x(index)})
+
+fn rnd(tag: u8) -> [u8; 32] {
+    let mut r = [0u8; 32];
+    for (i, b) in r.iter_mut().enumerate() {
+        *b = tag.wrapping_mul(53).wrapping_add(i as u8);
+    }
+    r
 }
-fn write(path: &Path, data: &Value) {
+
+fn hybrid_key(tag: u8) -> HybridSigningKey {
+    HybridSigningKey::from_seed(&seed(tag))
+}
+
+fn hybrid_pub(tag: u8) -> HybridPublicKey {
+    let sk = hybrid_key(tag);
+    HybridPublicKey::from_bytes(sk.alg(), sk.public_key()).unwrap()
+}
+
+fn pub_b64(tag: u8) -> String {
+    B64.encode(hybrid_key(tag).public_key())
+}
+
+fn kid(tag: u8) -> String {
+    hybrid_key(tag).key_id()
+}
+
+fn principal_bytes() -> [u8; 16] {
+    [7u8; 16]
+}
+
+fn principal() -> String {
+    B64.encode(principal_bytes())
+}
+
+fn request_id_bytes() -> [u8; 32] {
+    [4u8; 32]
+}
+
+fn request_id() -> String {
+    B64.encode(request_id_bytes())
+}
+
+fn intent() -> String {
+    B64.encode([3u8; 16])
+}
+
+fn jti_bytes() -> [u8; 16] {
+    [8u8; 16]
+}
+
+fn jti() -> String {
+    B64.encode(jti_bytes())
+}
+
+fn digest_fixture(tag: u8) -> String {
+    B64.encode([tag; 32])
+}
+
+fn pin(tag: u8, suffix: &str) -> Value {
+    json!({
+        "uri": format!("{ISSUER}/jwks{suffix}"),
+        "kid": kid(tag),
+        "alg": JOSE_ALG,
+        "pub": pub_b64(tag),
+    })
+}
+
+fn write_json(path: &Path, data: &Value) {
     std::fs::write(path, serde_json::to_vec(data).unwrap()).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+fn write_seed(path: &Path, text: &[u8]) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 fn config(dir: &Path) -> Value {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let path = dir.join("client");
-    write(
-        &path,
-        &json!({"kty":"OKP","crv":"Ed25519","x":x(1),"d":B64.encode([1;32])}),
-    );
-    json!({"protocol":"v4","origin":ORIGIN,"issuer":ISSUER,"client_id":principal(),"kid":kid(1),
-        "client_private_key_file":path,"account_epoch":1,"key_generation":2,"capability_generation":3,
-        "redirect_uri":CALLBACK,"subject":"owner","account":"draven","environment":"test",
-        "identity_audience":"app.test","action_audience":"app.test","id_jwks":pin(2,""),
-        "access_jwks":pin(3,"/at"),"receipt_jwks":pin(4,"/receipt")})
+    write_seed(&path, B64.encode(seed(1)).as_bytes());
+    json!({
+        "protocol": "v4",
+        "origin": ORIGIN,
+        "issuer": ISSUER,
+        "client_id": principal(),
+        "kid": kid(1),
+        "public_key": pub_b64(1),
+        "client_private_key_file": path,
+        "account_epoch": 1,
+        "key_generation": 2,
+        "capability_generation": 3,
+        "redirect_uri": CALLBACK,
+        "subject": "owner",
+        "account": "draven",
+        "identity_audience": MATRIX_AUD,
+        "action_audience": MATRIX_AUD,
+        "id_jwks": pin(2, ""),
+        "access_jwks": pin(3, "/at"),
+        "receipt_jwks": pin(4, "/receipt"),
+    })
 }
+
 fn fixture() -> OidcProvider {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
-    write(&path, &config(dir.path()));
+    write_json(&path, &config(dir.path()));
     let provider = OidcProvider::load(&path).unwrap();
     *provider.v4().unwrap().fixture.lock() = Some(Worker::default());
     provider
 }
-fn sign(index: u8, typ: &str, claims: &Value) -> String {
-    let header = json!({"alg":"EdDSA","typ":typ,"kid":kid(index)});
+
+fn sign_hybrid(tag: u8, typ: &str, claims: &Value) -> String {
+    let sk = hybrid_key(tag);
+    sign_jws(&sk, typ, &serde_json::to_vec(claims).unwrap(), &rnd(tag))
+}
+
+fn sign_raw_hybrid(tag: u8, header: &str, body: &str) -> String {
+    let sk = hybrid_key(tag);
+    let input = format!("{}.{}", B64.encode(header), B64.encode(body));
+    let sig = sk.sign(Context::Jws, input.as_bytes(), &rnd(tag));
+    format!("{input}.{}", B64.encode(sig))
+}
+
+fn sign_eddsa(tag: u8, typ: &str, claims: &Value) -> String {
+    let ed = ed25519_dalek::SigningKey::from_bytes(&[tag; 32]);
+    let header = json!({"alg": "EdDSA", "typ": typ, "kid": kid(tag)});
     let input = format!(
         "{}.{}",
         B64.encode(header.to_string()),
@@ -65,27 +166,121 @@ fn sign(index: u8, typ: &str, claims: &Value) -> String {
     );
     format!(
         "{input}.{}",
-        B64.encode(key(index).sign(input.as_bytes()).to_bytes())
+        B64.encode(ed.sign(input.as_bytes()).to_bytes())
     )
 }
-fn access(time: u64) -> Value {
-    let jwk = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, x(1));
-    json!({"iss":ISSUER,"sub":principal(),"aud":"app.test","scope":"openid","iat":time,"exp":time+300,
-        "cnf":{"jkt":B64.encode(Sha256::digest(jwk.as_bytes())),"kid":kid(1)},
-        "key_generation":2,"capability_generation":3,"account_epoch":1})
+
+fn access_claims(time: u64) -> Value {
+    let at = AccessTokenV5 {
+        iss: V4_ISSUER.into(),
+        sub: principal(),
+        aud: MATRIX_AUD.into(),
+        scope: "openid".into(),
+        iat: time as i64,
+        exp: (time + 300) as i64,
+        key_generation: 2,
+        capability_generation: 3,
+        account_epoch: 1,
+        cnf: ConfirmationV5 { kid: kid(1) },
+    };
+    serde_json::to_value(at).unwrap()
 }
-fn identity(nonce: &str, time: u64) -> Value {
-    json!({"iss":ISSUER,"aud":principal(),"sub":"owner","nonce":nonce,"auth_time":time,
-        "request_id":request_id(),"receipt_jti":jti(),"iat":time,"exp":time+300})
+
+fn identity_claims(nonce: &str, time: u64) -> Value {
+    json!({
+        "iss": ISSUER,
+        "aud": principal(),
+        "sub": "owner",
+        "nonce": nonce,
+        "auth_time": time,
+        "request_id": request_id(),
+        "receipt_jti": jti(),
+        "iat": time,
+        "exp": time + 300,
+    })
 }
-fn receipt(action: &Action, time: u64) -> Value {
-    json!({"version":4,"iss":ISSUER,"sub":"owner","aud":"app.test","principal_id":principal(),
-        "principal_generation":2,"capability_generation":3,"account_epoch":1,"request_id":request_id(),
-        "kind":"action.execute","action_digest":action.binding(),"ui_digest":digest(b"null"),
-        "presentation_mode":"none","decision":"approve","uv_at":time,"jti":jti(),"iat":time,"exp":time+60})
+
+fn receipt_v5(action: &Action, time: u64, r_tag: u8) -> (String, ReceiptV5) {
+    let approved = action.action_v2().as_approved();
+    let approved_digest = approved.digest().unwrap();
+    let action_digest: [u8; 32] = raw::<32>(action.binding()).unwrap();
+    let decision = DecisionV2 {
+        purpose: PurposeV2::ActionAuthorize,
+        account_epoch: 1,
+        request_id: request_id_bytes(),
+        requester_id: principal_bytes(),
+        requester_key_generation: 2,
+        requester_capability_generation: 3,
+        consumer: Some(ConsumerV2 {
+            id: principal_bytes(),
+            key_generation: 2,
+            capability_generation: 3,
+            catalog_digest: [0x11; 32],
+            operation_digest: [0x22; 32],
+        }),
+        environment: ReviewEnvironment::Production,
+        pending_deadline: time + 300,
+        action_digest,
+        ui_digest: Sha256::digest(b"null").into(),
+        approved_digest,
+        presentation_mode: PresentationMode::None,
+        decision: VerdictV4::Approve,
+    };
+    let grant = ReceiptGrant {
+        subject: "owner",
+        audience: MATRIX_AUD,
+        uv_at: time as i64,
+        approval_time: time as i64,
+        lifetime_secs: 120,
+        jti: jti_bytes(),
+    };
+    let body = ReceiptBody::ActionAuthorize {
+        consumer: ConsumerClaims {
+            id: principal(),
+            key_generation: 2,
+            capability_generation: 3,
+            catalog_digest: B64.encode([0x11; 32]),
+            operation_digest: B64.encode([0x22; 32]),
+        },
+        operation: action.operation().to_owned(),
+        resource: action.action_v2().resource.clone(),
+        approved,
+    };
+    let receipt = ReceiptV5::issue(&decision, &grant, body).unwrap();
+    let canonical = receipt.canonical().unwrap();
+    let token = sign_jws(
+        &hybrid_key(4),
+        SigningSet::Receipt.typ(),
+        &canonical,
+        &rnd(r_tag),
+    );
+    (token, receipt)
 }
-fn approval(token: String) -> Approval {
-    serde_json::from_value(json!({"request_id":request_id(),"revision":2,"receipt":token})).unwrap()
+
+fn sample_install_action(p: &Profile) -> Action {
+    p.plugin_install_action(
+        &intent(),
+        "hawk",
+        "codex",
+        "1.2.3",
+        &digest_fixture(0xaa),
+        &digest_fixture(0xbb),
+        &digest_fixture(0xcc),
+    )
+    .unwrap()
+}
+
+fn explicit_approval(token: String) -> Approval {
+    serde_json::from_value(json!({
+        "request_id": request_id(),
+        "revision": 2,
+        "receipt": token,
+    }))
+    .unwrap()
+}
+
+fn polled_approval() -> Approval {
+    serde_json::from_value(json!({"request_id": request_id()})).unwrap()
 }
 
 #[derive(Default)]
@@ -97,39 +292,56 @@ pub(super) struct Worker {
     par_sequence: Option<u8>,
     inactive: bool,
     wrong_set: bool,
+    eddsa_jwks: bool,
+    rotating: bool,
+    positional_cnf: bool,
     lost: bool,
+    consumed_on_server: bool,
     revoked: bool,
     consumes: usize,
+    reconciles: usize,
     statuses: usize,
     status_reply: Option<Value>,
-    deadline: u64,
+    approved_digest: String,
+    deadline: i64,
 }
+
 impl Worker {
     fn proof(&mut self, url: &str, body: &str, jwt: &str) -> Result<()> {
-        let (input, sig) = jwt.rsplit_once('.').unwrap();
-        let (header, claims) = input.split_once('.').unwrap();
-        key(1)
-            .verifying_key()
-            .verify_strict(input.as_bytes(), &Signature::from_slice(&B64.decode(sig)?)?)?;
-        let h: Value = serde_json::from_slice(&B64.decode(header)?)?;
+        let payload = verify_jws(jwt, "cardea-assertion+jwt", &[hybrid_pub(1)])
+            .map_err(|_| anyhow::anyhow!("bad hybrid assertion"))?;
+        let header_b64 = jwt.split('.').next().unwrap();
+        let h: Value = serde_json::from_slice(&B64.decode(header_b64)?)?;
         assert_eq!(
             h,
-            json!({"typ":"cardea-assertion+jwt","alg":"EdDSA","kid":kid(1)})
+            json!({"typ": "cardea-assertion+jwt", "alg": JOSE_ALG, "kid": kid(1)})
         );
-        let c: Value = serde_json::from_slice(&B64.decode(claims)?)?;
-        let t = c["iat"].as_u64().unwrap();
-        assert!(t.abs_diff(now_seconds()?) <= 10);
+        let c: Value = serde_json::from_slice(&payload)?;
+        let t = c["iat"].as_i64().unwrap();
+        assert!(t.abs_diff(now_seconds()? as i64) <= 10);
         let id = c["jti"].as_str().unwrap();
         assert_eq!(B64.decode(id)?.len(), 16);
         assert!(self.proofs.insert(id.to_owned()));
         assert_eq!(
             c,
-            json!({"iss":principal(),"sub":principal(),"htm":"POST","htu":url,"aud":url,
-            "jti":id,"iat":t,"exp":t+60,"body_digest":B64.encode(Sha256::digest(body.as_bytes())),
-            "key_generation":2,"capability_generation":3,"account_epoch":1})
+            json!({
+                "iss": principal(),
+                "sub": principal(),
+                "htm": "POST",
+                "htu": url,
+                "aud": url,
+                "jti": id,
+                "iat": t,
+                "exp": t + 60,
+                "body_digest": digest_v4(body.as_bytes()),
+                "key_generation": 2,
+                "capability_generation": 3,
+                "account_epoch": 1,
+            })
         );
         Ok(())
     }
+
     fn form(&mut self, url: &str, body: &str) -> Result<Value> {
         let (prefix, proof) = body.rsplit_once("&client_assertion=").unwrap();
         self.proof(url, prefix, proof)?;
@@ -154,7 +366,7 @@ impl Worker {
             } else {
                 request_id()
             };
-            return Ok(json!({"request_uri":format!("{PREFIX}{id}"),"expires_in":300}));
+            return Ok(json!({"request_uri": format!("{PREFIX}{id}"), "expires_in": 300}));
         }
         assert_eq!(url, format!("{ISSUER}/token"));
         assert_eq!(fields.len(), 6);
@@ -164,16 +376,32 @@ impl Worker {
             self.par["code_challenge"]
         );
         let t = now_seconds()?;
-        self.access = access(t);
-        Ok(
-            json!({"id_token":sign(2,"id+jwt",&identity(&self.par["nonce"],t)),
-            "token_type":"PoP","expires_in":300,"access_token":sign(3,"cardea-at+jwt",&self.access)}),
-        )
+        self.access = access_claims(t);
+        Ok(json!({
+            "id_token": sign_hybrid(2, "id+jwt", &identity_claims(&self.par["nonce"], t)),
+            "token_type": "PoP",
+            "expires_in": 300,
+            "access_token": sign_hybrid(3, "cardea-at+jwt", &self.access),
+        }))
     }
+
     pub(super) fn respond(&mut self, request: reqwest::Request) -> Result<Vec<u8>> {
         let url = request.url().as_str();
         assert!(url.starts_with(&format!("{ORIGIN}/")));
         if request.method() == reqwest::Method::GET {
+            if self.eddsa_jwks {
+                let ed = ed25519_dalek::SigningKey::from_bytes(&[2; 32]);
+                return Ok(serde_json::to_vec(&json!({
+                    "keys": [{
+                        "kid": kid(2),
+                        "alg": "EdDSA",
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "use": "sig",
+                        "x": B64.encode(ed.verifying_key().as_bytes()),
+                    }]
+                }))?);
+            }
             let index = match request.url().path() {
                 "/oauth2/v4/jwks" => 2,
                 "/oauth2/v4/jwks/at" => 3,
@@ -186,9 +414,11 @@ impl Worker {
                 }
                 _ => panic!("unexpected set"),
             };
-            return Ok(serde_json::to_vec(
-                &json!({"keys":[{"kid":kid(index),"alg":"EdDSA","kty":"OKP","crv":"Ed25519","use":"sig","x":x(index)}]}),
-            )?);
+            let mut keys = vec![HybridPublicJwk::new(&hybrid_pub(index))];
+            if self.rotating {
+                keys.insert(0, HybridPublicJwk::new(&hybrid_pub(index + 10)));
+            }
+            return Ok(serde_json::to_vec(&json!({"keys": keys}))?);
         }
         assert_eq!(request.method(), reqwest::Method::POST);
         let body = std::str::from_utf8(request.body().unwrap().as_bytes().unwrap())?;
@@ -205,45 +435,95 @@ impl Worker {
         let b: Value = serde_json::from_str(body)?;
         let answer = match request.url().path() {
             "/v4/introspect" => {
-                assert_eq!(b, json!({"token":sign(3,"cardea-at+jwt",&self.access)}));
+                let token = b["token"].as_str().unwrap();
+                let verified = verify_jws(token, "cardea-at+jwt", &[hybrid_pub(3)]).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&verified)?, self.access);
                 let mut live = self.access.clone();
                 live["active"] = json!(!self.inactive);
+                if self.positional_cnf {
+                    live["cnf"] = json!([kid(1)]);
+                }
                 if let Some(extra) = &self.introspection_extra {
                     live["extra"] = extra.clone();
                 }
                 live
             }
             "/v4/actions" => {
-                let canonical = format!(
-                    r#"{{"audience":"app.test","environment":"test","idempotency_id":"{}","kind":"action.execute","parameters":{{"amount":1,"destructive":true,"recipient":"hawk","scope":"binding","target":"plugin","unit":"plugin installation"}},"principal_id":"{}","resource":"install","version":4}}"#,
-                    intent(),
-                    principal()
-                );
-                assert_eq!(
-                    b,
-                    json!({"action":canonical,"action_digest":B64.encode(Sha256::digest(canonical.as_bytes())),"ui_digest":B64.encode(Sha256::digest(b"null"))})
-                );
-                json!({"request_id":request_id(),"phase":"pending","revision":0})
+                let action_str = b["action"].as_str().unwrap();
+                let (parsed, canonical) = ActionV2::parse(action_str.as_bytes()).unwrap();
+                assert_eq!(parsed.version, 2);
+                assert_eq!(parsed.audience, MATRIX_AUD);
+                assert_eq!(parsed.principal_id, principal());
+                assert!(!action_str.contains("\"environment\""));
+                assert_eq!(b["action_digest"], digest_v4(&canonical));
+                assert_eq!(b["ui_digest"], digest_v4(b"null"));
+                self.approved_digest = B64.encode(parsed.as_approved().digest().unwrap());
+                json!({"request_id": request_id(), "phase": "pending", "revision": 0})
             }
-            path => {
-                assert_eq!(
-                    b,
-                    json!({"intent_id":intent(),"receipt_jti":jti(),"expected_revision":2})
-                );
-                if path == format!("/v4/review/{}/consume", request_id()) {
-                    self.consumes += 1;
-                    if self.lost {
-                        anyhow::bail!("lost response")
-                    }
-                } else {
-                    assert_eq!(path, format!("/v4/review/{}/status", request_id()));
-                    self.statuses += 1;
-                    if let Some(reply) = &self.status_reply {
-                        return Ok(serde_json::to_vec(reply)?);
-                    }
+            path if path == format!("/v4/actions/{}/status", request_id()) => {
+                assert_eq!(body, "{}");
+                self.statuses += 1;
+                if let Some(reply) = &self.status_reply {
+                    return Ok(serde_json::to_vec(reply)?);
                 }
-                json!({"intent_id":intent(),"phase":if self.revoked{"voided"}else{"consumed"},"revision":4,"consume_until":self.deadline})
+                json!({
+                    "phase": if self.revoked { "voided" } else { "consumed" },
+                    "revision": 4,
+                    "outcome": "once",
+                    "deadline": self.deadline,
+                })
             }
+            path if path == format!("/v4/actions/{}/consume", request_id()) => {
+                assert_eq!(
+                    b,
+                    json!({
+                        "approved_digest": self.approved_digest,
+                        "expected_revision": 2,
+                        "intent_id": intent(),
+                        "receipt_jti": jti(),
+                    })
+                );
+                self.consumes += 1;
+                if self.lost {
+                    anyhow::bail!("lost response");
+                }
+                self.consumed_on_server = !self.revoked;
+                json!({
+                    "phase": if self.revoked { "voided" } else { "consumed" },
+                    "revision": 4,
+                    "consumed": !self.revoked,
+                    "intent_id": intent(),
+                    "receipt_jti": jti(),
+                    "approved_digest": self.approved_digest,
+                    "consumed_at": self.deadline - 120,
+                    "deadline": self.deadline,
+                })
+            }
+            path if path == format!("/v4/actions/{}/reconcile", request_id()) => {
+                assert_eq!(
+                    b,
+                    json!({
+                        "intent_id": intent(),
+                        "receipt_jti": jti(),
+                    })
+                );
+                self.reconciles += 1;
+                if self.consumed_on_server {
+                    json!({
+                        "phase": "consumed",
+                        "revision": 4,
+                        "consumed": true,
+                        "intent_id": intent(),
+                        "receipt_jti": jti(),
+                        "approved_digest": self.approved_digest,
+                        "consumed_at": self.deadline - 120,
+                        "deadline": self.deadline,
+                    })
+                } else {
+                    json!({"consumed": false})
+                }
+            }
+            other => panic!("unexpected path {other}"),
         };
         Ok(serde_json::to_vec(&answer)?)
     }
@@ -254,52 +534,129 @@ fn cardea_v4_closed_startup_and_legacy_isolation() {
     let tmp = tempfile::tempdir().unwrap();
     let base = config(tmp.path());
     let path = tmp.path().join("profile");
+
+    // Verify all three seed encodings work: base64url, hex, raw 64 bytes.
+    write_json(&path, &base);
+    assert!(OidcProvider::load(&path).unwrap().v4().is_some());
+
+    let hex_path = tmp.path().join("client-hex");
+    let hex_seed: String = seed(1).iter().map(|b| format!("{b:02x}")).collect();
+    write_seed(&hex_path, format!("{hex_seed}\n").as_bytes());
+    let mut with_hex = base.clone();
+    with_hex["client_private_key_file"] = json!(hex_path);
+    write_json(&path, &with_hex);
+    assert!(OidcProvider::load(&path).unwrap().v4().is_some());
+
+    let raw_path = tmp.path().join("client-raw");
+    write_seed(&raw_path, &seed(1));
+    let mut with_raw = base.clone();
+    with_raw["client_private_key_file"] = json!(raw_path);
+    write_json(&path, &with_raw);
+    assert!(OidcProvider::load(&path).unwrap().v4().is_some());
+
+    // Optional matching environment is accepted; mismatched environment is refused.
+    let mut with_env = base.clone();
+    with_env["environment"] = json!("production");
+    write_json(&path, &with_env);
+    assert!(OidcProvider::load(&path).unwrap().v4().is_some());
+    with_env["environment"] = json!("development");
+    write_json(&path, &with_env);
+    assert!(OidcProvider::load(&path).is_err());
+
+    // Legacy Ed25519 JWK private key file is refused in v4 Phase 2.
+    let ed_key = tmp.path().join("legacy-ed25519-key");
+    let ed_sk = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let ed_x = B64.encode(ed_sk.verifying_key().as_bytes());
+    write_json(
+        &ed_key,
+        &json!({"kty": "OKP", "crv": "Ed25519", "x": ed_x, "d": B64.encode([9; 32])}),
+    );
+    let mut with_legacy_key = base.clone();
+    with_legacy_key["client_private_key_file"] = json!(ed_key);
+    write_json(&path, &with_legacy_key);
+    assert!(OidcProvider::load(&path).is_err());
+
+    // Duplicate halves in 64-byte seed are refused.
+    let dup_path = tmp.path().join("dup-seed");
+    let dup_seed = [0x42u8; SEED_LEN];
+    let dup_sk = HybridSigningKey::from_seed(&dup_seed);
+    write_seed(&dup_path, B64.encode(dup_seed).as_bytes());
+    let mut with_dup = base.clone();
+    with_dup["client_private_key_file"] = json!(dup_path);
+    with_dup["kid"] = json!(dup_sk.key_id());
+    with_dup["public_key"] = json!(B64.encode(dup_sk.public_key()));
+    write_json(&path, &with_dup);
+    assert!(OidcProvider::load(&path).is_err());
+
+    let mut eddsa_pin = pin(2, "");
+    eddsa_pin["alg"] = json!("EdDSA");
+    let mut wrong_kty_pin = pin(2, "");
+    wrong_kty_pin["kty"] = json!("OKP");
+    let mut wrong_use_pin = pin(2, "");
+    wrong_use_pin["use"] = json!("enc");
+
     for (field, bad) in [
         ("origin", json!("https://other.invalid")),
         ("issuer", json!(ORIGIN)),
         ("client_id", json!("A".repeat(21))),
         ("protocol", json!("legacy")),
         ("kid", json!("")),
+        ("kid", json!(kid(2))),
+        ("public_key", json!(pub_b64(2))),
         ("account_epoch", json!(0)),
         ("key_generation", json!(0)),
         ("capability_generation", json!(0)),
         ("redirect_uri", json!(format!("{CALLBACK}?a=b"))),
+        ("id_jwks", eddsa_pin),
+        ("id_jwks", wrong_kty_pin),
+        ("id_jwks", wrong_use_pin),
         ("access_jwks", pin(2, "/at")),
+        ("access_jwks", pin(1, "/at")),
         ("id_jwks", pin(2, "/id")),
         ("receipt_jwks", pin(4, "/at")),
         ("client_secret", json!("unused")),
         ("token_endpoint", json!(ORIGIN)),
         ("subject", json!("")),
         ("identity_audience", json!("")),
+        ("identity_audience", json!("app.test")),
         ("action_audience", json!("")),
+        ("action_audience", json!(ORIGIN)),
         ("client_private_key_file", json!("relative")),
     ] {
         let mut c = base.clone();
         c[field] = bad;
-        write(&path, &c);
+        write_json(&path, &c);
         assert!(OidcProvider::load(&path).is_err(), "{field}");
     }
+
     for field in base.as_object().unwrap().keys() {
         let mut c = base.clone();
         c.as_object_mut().unwrap().remove(field);
-        write(&path, &c);
+        write_json(&path, &c);
         assert!(OidcProvider::load(&path).is_err(), "{field}");
     }
-    let mut c = base.clone();
-    c["access_jwks"]["kid"] = json!(kid(4));
-    write(&path, &c);
-    assert!(OidcProvider::load(&path).is_err());
-    let mut legacy = json!({"schema":CONFIG_SCHEMA,"display_name":"Cardea","issuer":ORIGIN,
-        "client_id":"legacy","client_key_id":"legacy-key","client_private_key_file":base["client_private_key_file"],
-        "id_token_key_id":"id","id_token_public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":x(2)},
-        "subject":"owner","account":"draven","redirect_uri":"https://matrix.stormbird.xyz/api/auth/oidc/callback"});
-    write(&path, &legacy);
+
+    // Legacy config still loads cleanly and rejects v4 endpoints.
+    let mut legacy = json!({
+        "schema": CONFIG_SCHEMA,
+        "display_name": "Cardea",
+        "issuer": ORIGIN,
+        "client_id": "legacy",
+        "client_key_id": "legacy-key",
+        "client_private_key_file": ed_key,
+        "id_token_key_id": "id",
+        "id_token_public_key_jwk": {"kty": "OKP", "crv": "Ed25519", "x": ed_x},
+        "subject": "owner",
+        "account": "draven",
+        "redirect_uri": "https://matrix.stormbird.xyz/api/auth/oidc/callback",
+    });
+    write_json(&path, &legacy);
     assert!(OidcProvider::load(&path).unwrap().v4().is_none());
     legacy["protocol"] = json!("legacy");
-    write(&path, &legacy);
+    write_json(&path, &legacy);
     assert!(OidcProvider::load(&path).unwrap().v4().is_none());
     legacy["end_session_endpoint"] = json!(format!("{ISSUER}/logout"));
-    write(&path, &legacy);
+    write_json(&path, &legacy);
     assert!(OidcProvider::load(&path).is_err());
 }
 
@@ -320,6 +677,7 @@ async fn transaction(provider: &OidcProvider) -> Result<OidcTransaction> {
     );
     Ok(tx)
 }
+
 async fn store() -> Result<Store> {
     let tmp = tempfile::tempdir()?;
     let store = Store::connect("sqlite::memory:", tmp.path().join("artifacts")).await?;
@@ -361,18 +719,31 @@ async fn cardea_v4_independent_identity_and_access_mutations() -> Result<()> {
     let p = provider.v4().unwrap();
     let tx = transaction(&provider).await?;
     let t = now_seconds()?;
-    let id = identity(&tx.nonce, t);
-    let at = access(t);
+    let id = identity_claims(&tx.nonce, t);
+    let at = access_claims(t);
     let check = |i: String, a: String| {
-        let tokens: login::Tokens = serde_json::from_value(
-            json!({"token_type":"PoP","expires_in":300,"id_token":i,"access_token":a}),
-        )
+        let tokens: login::Tokens = serde_json::from_value(json!({
+            "token_type": "PoP",
+            "expires_in": 300,
+            "id_token": i,
+            "access_token": a,
+        }))
         .unwrap();
         p.validate_pair(&tokens, &tx, t).is_ok()
     };
-    let valid_id = || sign(2, "id+jwt", &id);
-    let valid_at = || sign(3, "cardea-at+jwt", &at);
+    let valid_id = || sign_hybrid(2, "id+jwt", &id);
+    let valid_at = || sign_hybrid(3, "cardea-at+jwt", &at);
     assert!(check(valid_id(), valid_at()));
+
+    // EdDSA tokens are rejected even with valid Ed25519 signatures.
+    assert!(!check(sign_eddsa(2, "id+jwt", &id), valid_at()));
+    assert!(!check(valid_id(), sign_eddsa(3, "cardea-at+jwt", &at)));
+
+    // Oversized tokens (> 12,288 B) are rejected.
+    let huge = "a".repeat(Codec::Header.ceiling() + 1);
+    assert!(!check(huge.clone(), valid_at()));
+    assert!(!check(valid_id(), huge));
+
     for (key, value) in [
         ("nonce", json!("other")),
         ("auth_time", json!(t + 1)),
@@ -382,11 +753,17 @@ async fn cardea_v4_independent_identity_and_access_mutations() -> Result<()> {
     ] {
         let mut changed = id.clone();
         changed[key] = value;
-        assert!(!check(sign(2, "id+jwt", &changed), valid_at()), "{key}");
+        assert!(
+            !check(sign_hybrid(2, "id+jwt", &changed), valid_at()),
+            "{key}"
+        );
     }
+
+    // cnf must be { kid } ONLY — jkt or wrong kid is rejected.
     for (key, value) in [
         ("scope", json!("admin")),
-        ("cnf", json!({"kid":"other","jkt":"x"})),
+        ("cnf", json!({"kid": kid(2)})),
+        ("cnf", json!({"kid": kid(1), "jkt": B64.encode([1u8; 32])})),
         ("key_generation", json!(8)),
         ("account_epoch", json!(8)),
         ("capability_generation", json!(8)),
@@ -395,33 +772,44 @@ async fn cardea_v4_independent_identity_and_access_mutations() -> Result<()> {
         let mut changed = at.clone();
         changed[key] = value;
         assert!(
-            !check(valid_id(), sign(3, "cardea-at+jwt", &changed)),
+            !check(valid_id(), sign_hybrid(3, "cardea-at+jwt", &changed)),
             "{key}"
         );
     }
+
     for (key, value) in [
         ("iss", json!(ORIGIN)),
-        ("aud", json!("other")),
+        ("aud", json!("https://other.stormbird.xyz")),
         ("sub", json!("other")),
         ("exp", json!(t)),
         ("iat", json!(t + 60)),
     ] {
         let mut changed = id.clone();
         changed[key] = value.clone();
-        assert!(!check(sign(2, "id+jwt", &changed), valid_at()), "{key}");
+        assert!(
+            !check(sign_hybrid(2, "id+jwt", &changed), valid_at()),
+            "{key}"
+        );
         let mut changed = at.clone();
         changed[key] = value;
         assert!(
-            !check(valid_id(), sign(3, "cardea-at+jwt", &changed)),
+            !check(valid_id(), sign_hybrid(3, "cardea-at+jwt", &changed)),
             "{key}"
         );
     }
-    assert!(!check(sign(3, "id+jwt", &id), valid_at()));
-    assert!(!check(valid_id(), sign(2, "cardea-at+jwt", &at)));
-    assert!(!check(sign(2, "JWT", &id), valid_at()));
-    assert!(!check(valid_id(), sign(3, "JWT", &at)));
+
+    // Cross-set and wrong-typ refusals.
+    assert!(!check(sign_hybrid(3, "id+jwt", &id), valid_at()));
+    assert!(!check(valid_id(), sign_hybrid(2, "cardea-at+jwt", &at)));
+    assert!(!check(sign_hybrid(2, "JWT", &id), valid_at()));
+    assert!(!check(valid_id(), sign_hybrid(3, "JWT", &at)));
     assert!(decode_id_token(&valid_id(), ISSUER, &principal(), &tx.nonce, t).is_none());
+
+    // Live JWKS checks reject overlapping sets AND EdDSA keys.
     p.fixture.lock().as_mut().unwrap().wrong_set = true;
+    assert!(p.check_sets().await.is_err());
+    p.fixture.lock().as_mut().unwrap().wrong_set = false;
+    p.fixture.lock().as_mut().unwrap().eddsa_jwks = true;
     assert!(p.check_sets().await.is_err());
     Ok(())
 }
@@ -432,19 +820,28 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
         let provider = fixture();
         let p = provider.v4().unwrap();
         let db = store().await?;
-        let a = p.action(&intent(), "install", "plugin", "binding", "hawk")?;
+        let a = sample_install_action(p);
         assert_eq!(p.submit(&db, &intent(), &a).await?, request_id());
-        let changed = p.action(&intent(), "install", "plugin", "changed", "hawk")?;
+        let changed = p.plugin_install_action(
+            &intent(),
+            "hawk",
+            "codex",
+            "1.2.4",
+            &digest_fixture(0xaa),
+            &digest_fixture(0xbb),
+            &digest_fixture(0xcc),
+        )?;
         assert!(p.submit(&db, &intent(), &changed).await.is_err());
         let t = now_seconds()?;
-        let claims = receipt(&a, t);
-        let ok = approval(sign(4, "cardea-receipt+jwt", &claims));
+        let (token, _) = receipt_v5(&a, t, 40);
+        let ok = explicit_approval(token.clone());
         assert!(p.consume(&db, &intent(), &changed, &ok).await.is_err());
         {
             let mut guard = p.fixture.lock();
             let w = guard.as_mut().unwrap();
-            w.deadline = t + 60;
+            w.deadline = (t + 120) as i64;
             w.lost = lost;
+            w.consumed_on_server = lost && !revoked;
             w.revoked = revoked;
         }
         let result = p.consume(&db, &intent(), &a, &ok).await;
@@ -457,6 +854,7 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
             if revoked {
                 continue;
             }
+            // Retry recovers via /reconcile when Cardea already committed the consume!
             p.consume(&db, &intent(), &a, &ok).await?;
         } else {
             result?;
@@ -477,7 +875,57 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
         let guard = p.fixture.lock();
         let worker = guard.as_ref().unwrap();
         assert_eq!(worker.consumes, 1);
-        assert_eq!(worker.statuses, usize::from(lost));
+        assert_eq!(worker.reconciles, usize::from(lost));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_all_five_catalog_operations_end_to_end() -> Result<()> {
+    let provider = fixture();
+    let p = provider.v4().unwrap();
+    let actions = [
+        sample_install_action(p),
+        p.preference_update_action(&intent(), "trash", &digest_fixture(0x11))?,
+        p.blueprint_commit_action(&intent(), &digest_fixture(0x22))?,
+        p.agent_replace_action(&intent(), "agent-1", &digest_fixture(0x33))?,
+        p.agent_patch_action(&intent(), "agent-2", &digest_fixture(0x44))?,
+    ];
+    for action in actions {
+        let db = store().await?;
+        *p.fixture.lock() = Some(Worker::default());
+        assert_eq!(p.submit(&db, &intent(), &action).await?, request_id());
+        let t = now_seconds()?;
+        let (token, _) = receipt_v5(&action, t, 60);
+        {
+            let mut guard = p.fixture.lock();
+            let w = guard.as_mut().unwrap();
+            w.deadline = (t + 120) as i64;
+            w.status_reply = Some(json!({
+                "phase": "approved",
+                "revision": 2,
+                "outcome": "once",
+                "deadline": t + 120,
+                "receipt": token,
+            }));
+        }
+        // Polled approval uses /v4/actions/{id}/status + verify_action_status_receipt + /consume.
+        let admission = p
+            .consume(&db, &intent(), &action, &polled_approval())
+            .await?;
+        assert_eq!(admission.deadline, (t + 120) as i64);
+        assert!(
+            db.start_v4_install(&intent(), action.binding(), t as i64)
+                .await?
+        );
+        assert!(
+            !db.start_v4_install(&intent(), action.binding(), t as i64)
+                .await?
+        );
+        let guard = p.fixture.lock();
+        let worker = guard.as_ref().unwrap();
+        assert_eq!(worker.statuses, 1);
+        assert_eq!(worker.consumes, 1);
     }
     Ok(())
 }
@@ -486,35 +934,92 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
 fn cardea_v4_receipt_claims_are_closed() -> Result<()> {
     let provider = fixture();
     let p = provider.v4().unwrap();
-    let a = p.action(&intent(), "install", "plugin", "binding", "hawk")?;
-    let claims = receipt(&a, 100);
-    let valid = |k, typ: &str, c: &Value| p.receipt(&a, &approval(sign(k, typ, c)), 100).is_ok();
-    let typ = "cardea-receipt+jwt";
-    assert!(valid(4, typ, &claims));
-    assert!(!valid(2, typ, &claims));
-    assert!(!valid(4, "JWT", &claims));
-    for key in claims.as_object().unwrap().keys() {
+    let a = sample_install_action(p);
+    let t = 1_800_000_000u64;
+    let (valid_jwt, receipt) = receipt_v5(&a, t, 41);
+    let claims = serde_json::to_value(&receipt)?;
+
+    let check_jwt = |jwt: String| {
+        let status = ActionStatusResponse {
+            phase: ActionPhase::Approved,
+            revision: 2,
+            outcome: Some(ActionOutcome::Once),
+            deadline: Some((t + 120) as i64),
+            lease_id: None,
+            receipt: Some(jwt),
+        };
+        p.verify_status_receipt(&a, &request_id(), &status, t as i64)
+            .is_ok()
+    };
+
+    assert!(check_jwt(valid_jwt));
+    // Wrong key set, wrong typ, EdDSA, oversized (> 24,576 B) all rejected.
+    assert!(!check_jwt(sign_hybrid(2, "cardea-receipt+jwt", &claims)));
+    assert!(!check_jwt(sign_hybrid(4, "JWT", &claims)));
+    assert!(!check_jwt(sign_eddsa(4, "cardea-receipt+jwt", &claims)));
+    assert!(!check_jwt("a".repeat(Codec::ReceiptJwt.ceiling() + 1)));
+
+    // Mutate every top-level claim and verify refusal.
+    for key in [
+        "iss",
+        "sub",
+        "aud",
+        "version",
+        "purpose",
+        "request_id",
+        "account_epoch",
+        "environment",
+        "action_digest",
+        "ui_digest",
+        "approved_digest",
+        "presentation_mode",
+        "decision",
+        "uv_at",
+        "jti",
+        "iat",
+        "exp",
+        "operation",
+    ] {
         let mut c = claims.clone();
-        c[key] = match key.as_str() {
+        c[key] = match key {
+            "version" => json!(4),
+            "purpose" => json!("session.create"),
             "decision" => json!("deny"),
+            "environment" => json!("development"),
             "request_id" => json!(B64.encode([7; 32])),
-            "uv_at" => json!(101),
-            "exp" => json!(99),
-            _ if c[key].is_number() => json!(999),
+            "uv_at" => json!(t + 1),
+            "exp" => json!(t - 1),
+            "account_epoch" => json!(99),
+            "iat" => json!(t + 60),
+            "operation" => json!("agent.patch"),
             _ => json!("wrong"),
         };
-        assert!(!valid(4, typ, &c), "{key}");
+        assert!(
+            !check_jwt(sign_hybrid(4, "cardea-receipt+jwt", &c)),
+            "{key}"
+        );
     }
+
+    // Mutate consumer and requester bindings.
+    let mut bad_consumer = claims.clone();
+    bad_consumer["consumer"]["id"] = json!(B64.encode([9; 16]));
+    assert!(!check_jwt(sign_hybrid(
+        4,
+        "cardea-receipt+jwt",
+        &bad_consumer
+    )));
+    let mut bad_requester = claims.clone();
+    bad_requester["requester"]["key_generation"] = json!(99);
+    assert!(!check_jwt(sign_hybrid(
+        4,
+        "cardea-receipt+jwt",
+        &bad_requester
+    )));
+
+    // Extra field is rejected.
     let mut extra = claims.clone();
     extra["facts_digest"] = json!(a.binding());
-    assert!(!valid(4, typ, &extra));
-    let mut wrong = claims.clone();
-    wrong["key_generation"] = wrong
-        .as_object_mut()
-        .unwrap()
-        .remove("principal_generation")
-        .unwrap();
-    assert!(!valid(4, typ, &wrong));
+    assert!(!check_jwt(sign_hybrid(4, "cardea-receipt+jwt", &extra)));
     Ok(())
 }
 
@@ -539,30 +1044,38 @@ async fn cardea_v4_cancelled_request_uri_cannot_be_reused() -> Result<()> {
 #[test]
 fn cardea_v4_duplicate_claims_and_remote_header_keys_fail_closed() {
     let provider = fixture();
-    let pin = &provider.v4().unwrap().config.id_jwks;
-    let signed = |h: &str, b: &str| {
-        let input = format!("{}.{}", B64.encode(h), B64.encode(b));
-        format!(
-            "{input}.{}",
-            B64.encode(key(2).sign(input.as_bytes()).to_bytes())
-        )
-    };
-    let body = identity("nonce", 100).to_string();
-    let header = r#"{"alg":"EdDSA","typ":"id+jwt","kid":"key-2"}"#;
+    let p = provider.v4().unwrap();
+    let body = identity_claims("nonce", 100).to_string();
+    let header = format!(
+        r#"{{"alg":"{JOSE_ALG}","kid":"{}","typ":"id+jwt"}}"#,
+        kid(2)
+    );
     for jwt in [
-        signed(header, &body.replacen('{', r#"{"sub":"owner","#, 1)),
-        signed(
+        sign_raw_hybrid(2, &header, &body.replacen('{', r#"{"sub":"owner","#, 1)),
+        sign_raw_hybrid(
+            2,
             &header.replacen('{', r#"{"jku":"https://example.invalid","#, 1),
             &body,
         ),
-        signed(&header.replacen('{', r#"{"kid":"key-2","#, 1), &body),
+        sign_raw_hybrid(2, &header.replacen('{', r#"{"kid":"dup","#, 1), &body),
     ] {
-        assert!(verify::<login::Identity>(pin, "id+jwt", &jwt).is_err());
+        assert!(
+            cardea_oidc_client::v4::verify_v4_id_token(
+                &jwt,
+                &p.id_jwks,
+                ISSUER,
+                &principal(),
+                "nonce",
+                100
+            )
+            .is_err()
+        );
     }
 }
 
 #[tokio::test]
-async fn cardea_v4_introspection_rejects_unknown_fields_before_login_admission() -> Result<()> {
+async fn cardea_v4_introspection_rejects_unknown_fields_and_jkt_before_login_admission()
+-> Result<()> {
     let provider = fixture();
     let db = store().await?;
     let p = provider.v4().unwrap();
@@ -571,6 +1084,9 @@ async fn cardea_v4_introspection_rejects_unknown_fields_before_login_admission()
     p.fixture.lock().as_mut().unwrap().introspection_extra = Some(json!("unrecognized"));
     assert!(p.exchange(&db, &tx, &code).await.is_err());
     p.fixture.lock().as_mut().unwrap().introspection_extra = None;
+    p.fixture.lock().as_mut().unwrap().positional_cnf = true;
+    assert!(p.exchange(&db, &tx, &code).await.is_err());
+    p.fixture.lock().as_mut().unwrap().positional_cnf = false;
     p.exchange(&db, &tx, &code).await?;
     Ok(())
 }
@@ -609,7 +1125,6 @@ async fn cardea_v4_cancelled_browser_handoffs_cannot_exhaust_par() -> Result<()>
         p.fixture.lock().as_ref().unwrap().proofs.len(),
         MAX_TRANSACTIONS_PER_IP
     );
-    // A full replay cache from other sources must still permit a fresh PAR.
     {
         let mut pushed = p.pushed.lock();
         let now = Instant::now();
@@ -633,30 +1148,40 @@ async fn cardea_v4_cancelled_browser_handoffs_cannot_exhaust_par() -> Result<()>
 }
 
 #[tokio::test]
-async fn cardea_v4_consume_retry_after_transport_failure_requires_matching_approved_status()
--> Result<()> {
+async fn cardea_v4_consume_retry_after_transport_failure_uses_reconcile_and_status() -> Result<()> {
     let provider = fixture();
     let p = provider.v4().unwrap();
     let db = store().await?;
-    let action = p.action(&intent(), "install", "plugin", "binding", "hawk")?;
+    let action = sample_install_action(p);
     p.submit(&db, &intent(), &action).await?;
     let t = now_seconds()?;
-    let token = sign(4, "cardea-receipt+jwt", &receipt(&action, t));
-    let approved = approval(token.clone());
+    let (token1, _) = receipt_v5(&action, t, 70);
+    // Hedged ML-DSA-65 produces a different signature string for the same receipt claims on re-poll.
+    let (token2, _) = receipt_v5(&action, t, 71);
+    assert_ne!(token1, token2);
+    let approved = explicit_approval(token1);
     {
         let mut guard = p.fixture.lock();
         let w = guard.as_mut().unwrap();
-        w.deadline = t + 60;
+        w.deadline = (t + 120) as i64;
         w.lost = true;
+        w.consumed_on_server = false;
     }
     assert!(p.consume(&db, &intent(), &action, &approved).await.is_err());
-    let status = json!({"phase":"approved","revision":2,"receipt":token});
+
+    let status = json!({
+        "phase": "approved",
+        "revision": 2,
+        "outcome": "once",
+        "deadline": t + 120,
+        "receipt": token2,
+    });
     for (field, wrong) in [
         ("revision", json!(1)),
         ("receipt", json!("changed")),
         ("phase", json!("pending")),
         ("extra", json!(null)),
-        ("intent_id", json!(intent())),
+        ("outcome", json!("lease")),
     ] {
         let mut bad = status.clone();
         bad[field] = wrong;
@@ -672,6 +1197,7 @@ async fn cardea_v4_consume_retry_after_transport_failure_requires_matching_appro
         w.lost = false;
     }
     p.consume(&db, &intent(), &action, &approved).await?;
+    assert_eq!(p.fixture.lock().as_ref().unwrap().reconciles, 6);
     assert_eq!(p.fixture.lock().as_ref().unwrap().statuses, 6);
     assert_eq!(p.fixture.lock().as_ref().unwrap().consumes, 2);
     assert!(
@@ -682,5 +1208,32 @@ async fn cardea_v4_consume_retry_after_transport_failure_requires_matching_appro
         !db.start_v4_install(&intent(), action.binding(), t as i64)
             .await?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_rotating_pins_require_live_disjoint_keys() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config");
+    let mut c = config(dir.path());
+    for (field, tag) in [("id_jwks", 12), ("access_jwks", 13), ("receipt_jwks", 14)] {
+        c[field]["retiring"] = json!(HybridPublicJwk::new(&hybrid_pub(tag)));
+    }
+    write_json(&path, &c);
+    let provider = OidcProvider::load(&path)?;
+    let p = provider.v4().unwrap();
+    *p.fixture.lock() = Some(Worker::default());
+    assert!(p.check_sets().await.is_err());
+    p.fixture.lock().as_mut().unwrap().rotating = true;
+    p.check_sets().await?;
+    for (set, tag) in [(&p.id_jwks, 2), (&p.access_jwks, 3), (&p.receipt_jwks, 4)] {
+        for signer in [tag, tag + 10] {
+            let jwt = sign_hybrid(signer, "id+jwt", &json!({}));
+            assert!(verify_jws(&jwt, "id+jwt", set.keys()).is_ok());
+        }
+    }
+    c["receipt_jwks"]["retiring"] = json!(HybridPublicJwk::new(&hybrid_pub(12)));
+    write_json(&path, &c);
+    assert!(OidcProvider::load(&path).is_err());
     Ok(())
 }

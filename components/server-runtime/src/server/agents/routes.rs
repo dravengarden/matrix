@@ -199,11 +199,20 @@ pub(super) async fn save(
     Json(change): Json<Edit>,
 ) -> Response {
     let digest = crate::managed_calls::canonical_digest(&json!(["route", id, change]));
-    let approval =
-        match replace::approval(&s, &a, &challenges, peer, &digest, &change.step_up).await {
-            Ok(r) => r,
-            Err(response) => return *response,
-        };
+    let approval = match replace::approval(
+        &s,
+        &a,
+        &challenges,
+        peer,
+        &digest,
+        &change.step_up,
+        preferences::step_up::V4Operation::AgentPatch { agent: &id },
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(response) => return *response,
+    };
     response(
         crate::store::portolan::authorization::authorized(approval, async {
             let role = role(&id).map_err(anyhow::Error::msg)?;

@@ -285,6 +285,64 @@ async fn observe(state: &AppState, mut selected: Input) -> AuthResult<Input> {
     ));
     Ok(selected)
 }
+#[allow(clippy::too_many_arguments)]
+fn build_install_plan(
+    service_id: &str,
+    r: &Requester,
+    action: &str,
+    catalog: &Catalog,
+    policy: String,
+    selected: Input,
+    id: String,
+    at: u64,
+) -> AuthResult<Plan> {
+    Ok(Plan {
+        schema: wire::OPERATION_SCHEMA.into(),
+        operation_id: id,
+        application_id: r.application_id().into(),
+        action: action.into(),
+        catalog_digest: catalog.digest(),
+        policy_revision: policy,
+        subject_id: r.subject_id().into(),
+        grant_id: r.grant_id().into(),
+        binding_key: r.binding_key().into(),
+        resources: vec![wire::Resource {
+            kind: "machine-plugin".into(),
+            id: version(&serde_json::json!([selected.machine, selected.plugin])),
+            scope: version(&serde_json::json!(service_id)),
+            expected_revision: version(
+                &serde_json::to_value(&selected.target).map_err(|_| Error::InvalidContract)?,
+            ),
+        }],
+        review: cardea_core::ApprovalDisplay {
+            title: "Install Cowboy Plugin".into(),
+            summary: format!(
+                "Install {} {} on {}; preserve sessions bound to existing generations.",
+                selected.plugin, selected.version, selected.machine
+            ),
+            facts: vec![
+                cardea_core::DisplayFact {
+                    label: "Artifact digest".into(),
+                    value: selected.digest.clone(),
+                },
+                cardea_core::DisplayFact {
+                    label: "Provider authentication".into(),
+                    value: "Agent Providers synchronize current Service authentication on the selected Machine.".into(),
+                },
+            ],
+        },
+        requester_note: None,
+        input: {
+            let mut value = serde_json::to_value(selected).map_err(|_| Error::InvalidContract)?;
+            value.sort_all_objects();
+            value
+        },
+        created_at: at,
+        review_until: at + 540,
+        execute_until: at + 600,
+    })
+}
+
 struct Plans(Io);
 impl adapter::Plans for Plans {
     fn load(&self, id: &str) -> AuthResult<Plan> {
@@ -335,46 +393,16 @@ impl adapter::Plans for Plans {
             .try_fill_bytes(&mut random)
             .map_err(unavailable)?;
         let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
-        let p = Plan {
-            schema: wire::OPERATION_SCHEMA.into(),
-            operation_id: id,
-            application_id: r.application_id().into(),
-            action: action.into(),
-            catalog_digest: catalog.digest(),
-            policy_revision: policy,
-            subject_id: r.subject_id().into(),
-            grant_id: r.grant_id().into(),
-            binding_key: r.binding_key().into(),
-            resources: vec![wire::Resource {
-                kind: "machine-plugin".into(),
-                id: version(&serde_json::json!([selected.machine, selected.plugin])),
-                scope: version(&serde_json::json!(io.state.service_id)),
-                expected_revision: version(
-                    &serde_json::to_value(&selected.target).map_err(|_| Error::InvalidContract)?,
-                ),
-            }],
-            review: cardea_core::ApprovalDisplay {
-                title: "Install Cowboy Plugin".into(),
-                summary: format!(
-                    "Install {} {} on {}; preserve sessions bound to existing generations.",
-                    selected.plugin, selected.version, selected.machine
-                ),
-                facts: vec![
-                    cardea_core::DisplayFact {
-                        label: "Artifact digest".into(),
-                        value: selected.digest.clone(),
-                    },
-                    cardea_core::DisplayFact {
-                        label: "Provider authentication".into(),
-                        value: "Agent Providers synchronize current Service authentication on the selected Machine.".into(),
-                    },
-                ],
-            },
-            input: serde_json::to_value(selected).map_err(|_| Error::InvalidContract)?,
-            created_at: at,
-            review_until: at + 540,
-            execute_until: at + 600,
-        };
+        let p = build_install_plan(
+            &io.state.service_id,
+            r,
+            action,
+            catalog,
+            policy,
+            selected,
+            id,
+            at,
+        )?;
         if !p.validate(catalog, clock()?) {
             return Err(Error::InvalidContract);
         }
@@ -448,7 +476,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/cardea/v4/install",
-            post(v4::handle).layer(DefaultBodyLimit::max(16384)),
+            post(v4::handle).layer(DefaultBodyLimit::max(32_768)),
         )
         .route("/cardea/v1/capabilities", get(capabilities))
         .route(

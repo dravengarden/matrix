@@ -668,7 +668,7 @@
 
       # Fetch the pinned private SDK as the evaluating caller. The sandboxed
       # vendor builder receives source only, never an SSH agent or credential.
-      cardeaSdkRev = "71f12d90bd1b3212f11530cbd0c20086317a5976";
+      cardeaSdkRev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302";
       cardeaSdkSource = builtins.fetchGit {
         url = "ssh://git@github.com/dravengarden/cardea.git";
         rev = cardeaSdkRev;
@@ -702,7 +702,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-4z53c6mmX8mifLwbF6cP6yLCg1iqycawFDHIzoeTk+c=";
+        hash = "sha256-s9zfRWTa4Y6XdeXAUpUCOOxLH3BM4TvFaMNdsf7/Y4M=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

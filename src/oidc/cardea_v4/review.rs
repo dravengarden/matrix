@@ -1,99 +1,205 @@
-//! Worker b86a1501 accepts only ExecuteFacts and a string-valued canonical action.
+//! Cardea v4 Phase 2 Operation Catalog (`ActionV2`) and `ReceiptV5` admission,
+//! polling, consumption, and reconciliation against `/v4/actions*`.
 use super::*;
-#[derive(Serialize)]
+use cardea_core::{
+    kernel_v4::catalog::{Value as CatalogValue, Values as CatalogValues},
+    review_v4::{
+        ActionKindV2, ActionV2, FulfillmentRequest, PresentationMode, VerdictV4, digest_v4,
+    },
+};
+use cardea_oidc_client::actions::{
+    ActionConsumeResponse, ActionOutcome, ActionPhase, ActionReconcileRequest,
+    ActionReconcileResponse, ActionStatusResponse, VerifiedActionReceipt, action_consume_path,
+    action_reconcile_path, action_status_path, build_action_create_body,
+    parse_action_consume_response, parse_action_create_response, parse_action_reconcile_response,
+    parse_action_status_response, verify_action_status_receipt,
+};
+
+pub const OP_PLUGIN_INSTALL: &str = "plugin.install";
+pub const OP_PREFERENCE_UPDATE: &str = "preference.update";
+pub const OP_BLUEPRINT_COMMIT: &str = "blueprint.commit";
+pub const OP_AGENT_REPLACE: &str = "agent.replace";
+pub const OP_AGENT_PATCH: &str = "agent.patch";
+
 pub struct Action {
-    action: String,
+    action: ActionV2,
+    body: Vec<u8>,
     action_digest: String,
-    ui_digest: String,
+    approved_digest: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
-    request_id: String,
-    revision: i64,
-    receipt: String,
+    pub request_id: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub receipt: Option<String>,
 }
 
 pub struct Admission {
     pub deadline: i64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Created {
-    request_id: String,
-    revision: i64,
-    phase: String,
-}
-#[derive(Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
-enum ReviewStatus {
-    Approved {
-        revision: i64,
-        receipt: String,
-    },
-    Consumed {
-        revision: i64,
-        intent_id: String,
-        consume_until: i64,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Receipt {
-    version: u8,
-    iss: String,
-    sub: String,
-    aud: String,
-    principal_id: String,
-    principal_generation: u64,
-    capability_generation: u64,
-    account_epoch: u64,
-    request_id: String,
-    kind: String,
-    action_digest: String,
-    ui_digest: String,
-    presentation_mode: String,
-    decision: String,
-    uv_at: i64,
-    jti: String,
-    iat: i64,
-    exp: i64,
-}
-
 impl Action {
     pub fn binding(&self) -> &str {
         &self.action_digest
     }
+
+    pub fn approved_digest(&self) -> &str {
+        &self.approved_digest
+    }
+
+    pub fn operation(&self) -> &str {
+        &self.action.operation
+    }
+
+    pub fn action_v2(&self) -> &ActionV2 {
+        &self.action
+    }
+}
+
+/// Convert a 64-char hex SHA-256 string (optionally prefixed with `sha256:`)
+/// or an existing 43-char canonical base64url SHA-256 digest into the 43-char
+/// base64url digest format required by Cardea v4 `ParameterType::Digest`.
+pub fn sha256_digest_b64url(input: &str) -> Result<String> {
+    if input.len() == 43 {
+        raw::<32>(input)?;
+        return Ok(input.to_owned());
+    }
+    let hex = input.strip_prefix("sha256:").unwrap_or(input);
+    ensure!(hex.len() == 64, INVALID);
+    let mut bytes = [0u8; 32];
+    for (dst, pair) in bytes.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *dst = (decode_hex_nibble(pair[0])? << 4) | decode_hex_nibble(pair[1])?;
+    }
+    Ok(B64.encode(bytes))
+}
+
+fn check_text_param(value: &str, max_bytes: usize) -> Result<CatalogValue> {
+    ensure!(
+        !value.is_empty() && value.len() <= max_bytes && value.trim() == value,
+        INVALID
+    );
+    Ok(CatalogValue::Text(value.to_owned()))
+}
+
+fn check_digest_param(value: &str) -> Result<CatalogValue> {
+    raw::<32>(value)?;
+    Ok(CatalogValue::Text(value.to_owned()))
 }
 
 impl Profile {
-    pub fn action(
+    fn build_action(&self, id: &str, operation: &str, parameters: CatalogValues) -> Result<Action> {
+        raw::<16>(id)?;
+        let action = ActionV2 {
+            version: 2,
+            kind: ActionKindV2::Authorize,
+            principal_id: self.config.client_id.clone(),
+            audience: self.config.action_audience.clone(),
+            operation: operation.to_owned(),
+            resource: None,
+            summary: None,
+            parameters,
+            fulfillment: FulfillmentRequest::Once,
+            pending_secs: None,
+            idempotency_id: id.to_owned(),
+        };
+        let raw_action = serde_json::to_vec(&action)?;
+        let (_, canonical) = ActionV2::parse(&raw_action).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let action_digest = digest_v4(&canonical);
+        let approved_digest = B64.encode(
+            action
+                .as_approved()
+                .digest()
+                .map_err(|_| anyhow::anyhow!(INVALID))?,
+        );
+        let body = build_action_create_body(&action, None).map_err(|_| anyhow::anyhow!(INVALID))?;
+        Ok(Action {
+            action,
+            body,
+            action_digest,
+            approved_digest,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn plugin_install_action(
         &self,
         id: &str,
-        resource: &str,
-        target: &str,
-        scope: &str,
-        recipient: &str,
+        machine: &str,
+        plugin: &str,
+        version: &str,
+        artifact_digest: &str,
+        envelope_digest: &str,
+        policy_digest: &str,
     ) -> Result<Action> {
-        raw::<16>(id)?;
-        let c = &self.config;
-        // Closed JCS subset: lexicographic ASCII member names, only strings,
-        // booleans and small unsigned integers. No normalization or floating point.
-        let mut facts = json!({"audience":c.action_audience,"environment":c.environment,"idempotency_id":id,
-            "kind":"action.execute","parameters":{"amount":1,"destructive":true,"recipient":recipient,
-                "scope":scope,"target":target,"unit":"plugin installation"},
-            "principal_id":c.client_id,"resource":resource,"version":4});
-        facts.sort_all_objects();
-        let action = serde_json::to_string(&facts)?;
-        ensure!(action.len() <= 16384, INVALID);
-        Ok(Action {
-            action_digest: digest(action.as_bytes()),
-            action,
-            ui_digest: digest(b"null"),
-        })
+        let mut params = CatalogValues::new();
+        params.insert("machine".into(), check_text_param(machine, 128)?);
+        params.insert("plugin".into(), check_text_param(plugin, 128)?);
+        params.insert("version".into(), check_text_param(version, 128)?);
+        params.insert(
+            "artifact_digest".into(),
+            check_digest_param(artifact_digest)?,
+        );
+        params.insert(
+            "envelope_digest".into(),
+            check_digest_param(envelope_digest)?,
+        );
+        params.insert("policy_digest".into(), check_digest_param(policy_digest)?);
+        self.build_action(id, OP_PLUGIN_INSTALL, params)
+    }
+
+    pub fn preference_update_action(
+        &self,
+        id: &str,
+        scope: &str,
+        approval_digest: &str,
+    ) -> Result<Action> {
+        let mut params = CatalogValues::new();
+        params.insert("scope".into(), check_text_param(scope, 64)?);
+        params.insert(
+            "approval_digest".into(),
+            check_digest_param(approval_digest)?,
+        );
+        self.build_action(id, OP_PREFERENCE_UPDATE, params)
+    }
+
+    pub fn blueprint_commit_action(&self, id: &str, plan_digest: &str) -> Result<Action> {
+        let mut params = CatalogValues::new();
+        params.insert("plan_digest".into(), check_digest_param(plan_digest)?);
+        self.build_action(id, OP_BLUEPRINT_COMMIT, params)
+    }
+
+    pub fn agent_replace_action(
+        &self,
+        id: &str,
+        agent: &str,
+        approval_digest: &str,
+    ) -> Result<Action> {
+        let mut params = CatalogValues::new();
+        params.insert("agent".into(), check_text_param(agent, 128)?);
+        params.insert(
+            "approval_digest".into(),
+            check_digest_param(approval_digest)?,
+        );
+        self.build_action(id, OP_AGENT_REPLACE, params)
+    }
+
+    pub fn agent_patch_action(
+        &self,
+        id: &str,
+        agent: &str,
+        approval_digest: &str,
+    ) -> Result<Action> {
+        let mut params = CatalogValues::new();
+        params.insert("agent".into(), check_text_param(agent, 128)?);
+        params.insert(
+            "approval_digest".into(),
+            check_digest_param(approval_digest)?,
+        );
+        self.build_action(id, OP_AGENT_PATCH, params)
     }
 
     pub async fn submit(&self, store: &Store, id: &str, action: &Action) -> Result<String> {
@@ -102,127 +208,337 @@ impl Profile {
         if let Some(request) = row.request_id {
             return Ok(request);
         }
-        let r: Created = self
-            .post(store, "/v4/actions", serde_json::to_value(action)?)
+        let raw_reply = self
+            .post_raw(store, "/v4/actions", action.body.clone())
             .await?;
-        raw::<32>(&r.request_id)?;
+        let created =
+            parse_action_create_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(
-            r.revision >= 0 && matches!(r.phase.as_str(), "pending" | "approved"),
+            matches!(created.phase, ActionPhase::Pending | ActionPhase::Approved),
             INVALID
         );
         store
-            .bind_v4_request(id, action.binding(), &r.request_id)
+            .bind_v4_request(id, action.binding(), &created.request_id)
             .await?;
-        Ok(r.request_id)
+        Ok(created.request_id)
     }
 
-    pub(super) fn receipt(&self, a: &Action, approval: &Approval, now: i64) -> Result<Receipt> {
+    pub(super) fn verify_status_receipt(
+        &self,
+        action: &Action,
+        request_id: &str,
+        status: &ActionStatusResponse,
+        now: i64,
+    ) -> Result<VerifiedActionReceipt> {
         let c = &self.config;
-        let r: Receipt = verify(&c.receipt_jwks, "cardea-receipt+jwt", &approval.receipt)?;
-        raw::<16>(&r.jti)?;
-        raw::<32>(&r.request_id)?;
+        let verified = verify_action_status_receipt(
+            status,
+            &self.receipt_jwks,
+            &c.action_audience,
+            request_id,
+            now,
+        )
+        .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let r = &verified.receipt;
         ensure!(
-            r.version == 4
-                && r.iss == ISSUER
-                && r.sub == c.subject
-                && r.aud == c.action_audience
-                && r.principal_id == c.client_id
-                && r.principal_generation == c.key_generation
-                && r.capability_generation == c.capability_generation
+            r.sub == c.subject
+                && r.requester.id == c.client_id
+                && r.requester.key_generation == c.key_generation
+                && r.requester.capability_generation == c.capability_generation
+                && verified.consumer.id == c.client_id
+                && verified.consumer.key_generation == c.key_generation
+                && verified.consumer.capability_generation == c.capability_generation
                 && r.account_epoch == c.account_epoch
-                && r.request_id == approval.request_id
-                && r.kind == "action.execute"
-                && r.presentation_mode == "none"
-                && r.decision == "approve"
+                && r.environment == self.environment
+                && verified.operation == action.operation()
+                && verified.resource == action.action.resource
+                && r.action_digest == action.binding()
+                && r.approved_digest == action.approved_digest()
+                && verified.approved == action.action.as_approved()
+                && r.ui_digest == digest_v4(b"null")
+                && r.presentation_mode == PresentationMode::None
+                && r.decision == VerdictV4::Approve
                 && r.uv_at > 0
                 && r.uv_at <= r.iat
                 && r.iat - r.uv_at <= 60
                 && r.iat <= now + 5
-                && r.exp > now
-                && r.exp == r.iat + 60
-                && r.action_digest == digest(a.action.as_bytes())
-                && r.ui_digest == digest(b"null"),
+                && r.exp > now,
             INVALID
         );
-        Ok(r)
+        Ok(verified)
+    }
+
+    async fn poll_status(&self, store: &Store, request_id: &str) -> Result<ActionStatusResponse> {
+        let path = action_status_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let raw_reply = self.post_raw(store, &path, b"{}".to_vec()).await?;
+        parse_action_status_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+    }
+
+    async fn send_consume(
+        &self,
+        store: &Store,
+        request_id: &str,
+        verified: &VerifiedActionReceipt,
+        intent_bytes: [u8; 16],
+    ) -> Result<ActionConsumeResponse> {
+        let path = action_consume_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let body = verified
+            .consume_request(intent_bytes)
+            .to_canonical_bytes()
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let raw_reply = self.post_raw(store, &path, body).await?;
+        parse_action_consume_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+    }
+
+    async fn send_reconcile(
+        &self,
+        store: &Store,
+        request_id: &str,
+        intent_id: &str,
+        receipt_jti: &str,
+    ) -> Result<ActionReconcileResponse> {
+        let path = action_reconcile_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let req = ActionReconcileRequest {
+            intent_id: intent_id.to_owned(),
+            receipt_jti: receipt_jti.to_owned(),
+        };
+        let body = req
+            .to_canonical_bytes()
+            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let raw_reply = self.post_raw(store, &path, body).await?;
+        parse_action_reconcile_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+    }
+
+    async fn obtain_verified_receipt(
+        &self,
+        store: &Store,
+        action: &Action,
+        approval: &Approval,
+        now: i64,
+    ) -> Result<VerifiedActionReceipt> {
+        let status = match (approval.revision, approval.receipt.as_deref()) {
+            (Some(revision), Some(receipt)) => ActionStatusResponse {
+                phase: ActionPhase::Approved,
+                revision,
+                outcome: Some(ActionOutcome::Once),
+                deadline: None,
+                lease_id: None,
+                receipt: Some(receipt.to_owned()),
+            },
+            (None, None) => self.poll_status(store, &approval.request_id).await?,
+            _ => anyhow::bail!(INVALID),
+        };
+        self.verify_status_receipt(action, &approval.request_id, &status, now)
+    }
+
+    fn verify_consumed_reply(
+        action: &Action,
+        id: &str,
+        receipt_jti: &str,
+        expected_revision: u64,
+        expected_deadline: Option<i64>,
+        consumed: &ActionConsumeResponse,
+        now: i64,
+    ) -> Result<()> {
+        ensure!(
+            consumed.consumed
+                && consumed.phase == ActionPhase::Consumed
+                && consumed.intent_id == id
+                && consumed.receipt_jti == receipt_jti
+                && consumed.approved_digest == action.approved_digest()
+                && expected_revision.checked_add(2) == Some(consumed.revision)
+                && expected_deadline.is_none_or(|d| d == consumed.deadline)
+                && now < consumed.deadline,
+            INVALID
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_prepared(
+        &self,
+        store: &Store,
+        id: &str,
+        intent_bytes: [u8; 16],
+        action: &Action,
+        approval: &Approval,
+        saved_jti: &str,
+        expected_rev: u64,
+        saved_deadline: Option<i64>,
+        now: i64,
+    ) -> Result<Admission> {
+        match (approval.revision, approval.receipt.as_deref()) {
+            (Some(rev), Some(receipt)) => {
+                let supplied = self.verify_status_receipt(
+                    action,
+                    &approval.request_id,
+                    &ActionStatusResponse {
+                        phase: ActionPhase::Approved,
+                        revision: rev,
+                        outcome: Some(ActionOutcome::Once),
+                        deadline: None,
+                        lease_id: None,
+                        receipt: Some(receipt.to_owned()),
+                    },
+                    now,
+                )?;
+                ensure!(
+                    supplied.receipt.jti == saved_jti && supplied.expected_revision == expected_rev,
+                    INVALID
+                );
+            }
+            (None, None) => {}
+            _ => anyhow::bail!(INVALID),
+        }
+        let consumed = match self
+            .send_reconcile(store, &approval.request_id, id, saved_jti)
+            .await?
+        {
+            ActionReconcileResponse::Consumed(consumed) => {
+                Self::verify_consumed_reply(
+                    action,
+                    id,
+                    saved_jti,
+                    expected_rev,
+                    saved_deadline,
+                    &consumed,
+                    i64::try_from(now_seconds()?)?,
+                )?;
+                consumed
+            }
+            ActionReconcileResponse::NotConsumed => {
+                ensure!(saved_deadline.is_none(), INVALID);
+                let status = self.poll_status(store, &approval.request_id).await?;
+                let live = self.verify_status_receipt(
+                    action,
+                    &approval.request_id,
+                    &status,
+                    i64::try_from(now_seconds()?)?,
+                )?;
+                ensure!(
+                    live.receipt.jti == saved_jti && live.expected_revision == expected_rev,
+                    INVALID
+                );
+                let consumed = self
+                    .send_consume(store, &approval.request_id, &live, intent_bytes)
+                    .await?;
+                Self::verify_consumed_reply(
+                    action,
+                    id,
+                    saved_jti,
+                    expected_rev,
+                    Some(live.receipt.exp),
+                    &consumed,
+                    i64::try_from(now_seconds()?)?,
+                )?;
+                consumed
+            }
+        };
+        if let Some(deadline) = saved_deadline {
+            ensure!(deadline == consumed.deadline, INVALID);
+        } else {
+            store
+                .confirm_v4_consume(id, action.binding(), saved_jti, consumed.deadline)
+                .await?;
+        }
+        Ok(Admission {
+            deadline: consumed.deadline,
+        })
     }
 
     pub async fn consume(
         &self,
         store: &Store,
         id: &str,
-        a: &Action,
+        action: &Action,
         approval: &Approval,
     ) -> Result<Admission> {
+        let intent_bytes = raw::<16>(id)?;
+        raw::<32>(&approval.request_id)?;
         let pending = store.v4_intent(id).await?;
         ensure!(
-            pending.binding == a.binding()
+            pending.binding == action.binding()
                 && pending.request_id.as_ref() == Some(&approval.request_id)
-                && pending.started == 0
-                && approval.revision >= 0,
+                && pending.started == 0,
             INVALID
         );
         self.check_sets().await?;
-        let r = self.receipt(a, approval, i64::try_from(now_seconds()?)?)?;
+        let now = i64::try_from(now_seconds()?)?;
+        if let (Some(saved_jti), Some(saved_rev)) =
+            (&pending.receipt_jti, pending.expected_revision)
+        {
+            let expected_rev = u64::try_from(saved_rev).map_err(|_| anyhow::anyhow!(INVALID))?;
+            return self
+                .reconcile_prepared(
+                    store,
+                    id,
+                    intent_bytes,
+                    action,
+                    approval,
+                    saved_jti,
+                    expected_rev,
+                    pending.deadline,
+                    now,
+                )
+                .await;
+        }
+        let verified = self
+            .obtain_verified_receipt(store, action, approval, now)
+            .await?;
+        let expected_rev_i64 = i64::try_from(verified.expected_revision)?;
         let first = store
-            .prepare_v4_consume(id, a.binding(), &r.request_id, &r.jti, approval.revision)
+            .prepare_v4_consume(
+                id,
+                action.binding(),
+                &verified.receipt.request_id,
+                &verified.receipt.jti,
+                expected_rev_i64,
+            )
             .await?;
         let journal = store.v4_intent(id).await?;
         ensure!(
-            journal.receipt_jti.as_ref() == Some(&r.jti)
-                && journal.expected_revision == Some(approval.revision)
+            journal.receipt_jti.as_ref() == Some(&verified.receipt.jti)
+                && journal.expected_revision == Some(expected_rev_i64)
                 && journal.started == 0,
             INVALID
         );
-        let body =
-            json!({"expected_revision":approval.revision,"receipt_jti":r.jti,"intent_id":id});
-        let send = |op: &'static str| {
-            let body = body.clone();
-            let path = format!("/v4/review/{}/{op}", r.request_id);
-            async move { self.post::<ReviewStatus>(store, &path, body).await }
-        };
-        let answer = if first {
-            send("consume").await?
-        } else {
-            match send("status").await? {
-                ReviewStatus::Approved { revision, receipt } => {
-                    // The original POST may never have reached Cardea. Only the
-                    // same verified receipt and revision permit that exact CAS.
-                    ensure!(
-                        journal.deadline.is_none()
-                            && revision == approval.revision
-                            && receipt == approval.receipt
-                            && i64::try_from(now_seconds()?)? < r.exp,
-                        INVALID
-                    );
-                    send("consume").await?
-                }
-                consumed @ ReviewStatus::Consumed { .. } => consumed,
-            }
-        };
-        let ReviewStatus::Consumed {
-            revision,
-            intent_id,
-            consume_until,
-        } = answer
-        else {
-            anyhow::bail!(INVALID)
-        };
-        // The Worker increments once on reservation and once on reconciliation.
-        ensure!(
-            intent_id == id
-                && approval.revision.checked_add(2) == Some(revision)
-                && consume_until == r.exp
-                && i64::try_from(now_seconds()?)? < r.exp,
-            INVALID
-        );
-        if let Some(deadline) = journal.deadline {
-            ensure!(deadline == r.exp, INVALID)
-        } else {
-            store
-                .confirm_v4_consume(id, a.binding(), &r.jti, r.exp)
-                .await?
+        if !first {
+            return self
+                .reconcile_prepared(
+                    store,
+                    id,
+                    intent_bytes,
+                    action,
+                    approval,
+                    &verified.receipt.jti,
+                    verified.expected_revision,
+                    journal.deadline,
+                    now,
+                )
+                .await;
         }
-        Ok(Admission { deadline: r.exp })
+        let consumed = self
+            .send_consume(store, &verified.receipt.request_id, &verified, intent_bytes)
+            .await?;
+        Self::verify_consumed_reply(
+            action,
+            id,
+            &verified.receipt.jti,
+            verified.expected_revision,
+            Some(verified.receipt.exp),
+            &consumed,
+            i64::try_from(now_seconds()?)?,
+        )?;
+        store
+            .confirm_v4_consume(
+                id,
+                action.binding(),
+                &verified.receipt.jti,
+                consumed.deadline,
+            )
+            .await?;
+        Ok(Admission {
+            deadline: consumed.deadline,
+        })
     }
 }

@@ -1,4 +1,6 @@
 use super::*;
+use cardea_core::kernel_v4::assertion_v5::{AccessTokenV5, ConfirmationV5};
+use cardea_oidc_client::v4::{VerifiedV4IdToken, verify_v4_access_token, verify_v4_id_token};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,70 +13,57 @@ pub(super) struct Tokens {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Identity {
-    iss: String,
-    sub: String,
-    aud: String,
-    iat: u64,
-    exp: u64,
-    nonce: String,
-    auth_time: u64,
-    request_id: String,
-    receipt_jti: String,
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Confirmation {
-    kid: String,
-    jkt: String,
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Access {
-    iss: String,
-    sub: String,
-    aud: String,
-    scope: String,
-    iat: u64,
-    exp: u64,
-    cnf: Confirmation,
-    key_generation: u64,
-    capability_generation: u64,
-    account_epoch: u64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Introspection {
     active: bool,
     iss: String,
     sub: String,
     aud: String,
     scope: String,
-    iat: u64,
-    exp: u64,
-    cnf: Confirmation,
+    iat: i64,
+    exp: i64,
+    cnf: Object<ConfirmationV5>,
     key_generation: u64,
     capability_generation: u64,
     account_epoch: u64,
 }
 
-impl From<Introspection> for Access {
-    fn from(live: Introspection) -> Self {
-        Self {
-            iss: live.iss,
-            sub: live.sub,
-            aud: live.aud,
-            scope: live.scope,
-            iat: live.iat,
-            exp: live.exp,
-            cnf: live.cnf,
-            key_generation: live.key_generation,
-            capability_generation: live.capability_generation,
-            account_epoch: live.account_epoch,
+// Serde also accepts positional sequences for derived structs. Require maps
+// while retaining the SDK's duplicate-field checks on the original input.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
         }
+        decoder.deserialize_map(Visitor(std::marker::PhantomData))
     }
+}
+
+fn access_matches_introspection(access: &AccessTokenV5, live: &Introspection) -> bool {
+    live.active
+        && live.iss == access.iss
+        && live.sub == access.sub
+        && live.aud == access.aud
+        && live.scope == access.scope
+        && live.iat == access.iat
+        && live.exp == access.exp
+        && live.cnf.0 == access.cnf
+        && live.key_generation == access.key_generation
+        && live.capability_generation == access.capability_generation
+        && live.account_epoch == access.account_epoch
 }
 
 fn component(text: &str) -> String {
@@ -103,7 +92,8 @@ impl Profile {
             .map(|(k, v)| format!("{k}={}", component(&v)))
             .collect::<Vec<_>>()
             .join("&");
-        let signed = self.assertion(url, prefix.as_bytes(), now_seconds()?, &random_id()?)?;
+        let now = i64::try_from(now_seconds()?)?;
+        let signed = self.assertion(url, prefix.as_bytes(), now, random_jti()?)?;
         self.send(
             self.http
                 .post(url)
@@ -112,6 +102,7 @@ impl Profile {
         )
         .await
     }
+
     pub(in crate::oidc) async fn par(
         &self,
         provider: &OidcProvider,
@@ -137,46 +128,53 @@ impl Profile {
         pushed.insert(id, now + TRANSACTION_TTL);
         Ok(location)
     }
+
     pub(super) fn validate_pair(
         &self,
         tokens: &Tokens,
         tx: &OidcTransaction,
         now: u64,
-    ) -> Result<(Identity, Access)> {
+    ) -> Result<(VerifiedV4IdToken, AccessTokenV5)> {
         let c = &self.config;
+        let now_i64 = i64::try_from(now)?;
         ensure!(
             tokens.token_type == "PoP" && tokens.expires_in == 300,
             INVALID
         );
-        let id: Identity = verify(&c.id_jwks, "id+jwt", &tokens.id_token)?;
-        raw::<16>(&id.receipt_jti)?;
-        raw::<32>(&id.request_id)?;
+        let id = verify_v4_id_token(
+            &tokens.id_token,
+            &self.id_jwks,
+            ISSUER,
+            &c.client_id,
+            &tx.nonce,
+            now_i64,
+        )
+        .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let auth_time = u64::try_from(id.auth_time).map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(
-            id.iss == ISSUER
-                && id.aud == c.client_id
-                && id.sub == c.subject
-                && id.nonce == tx.nonce
+            id.sub == c.subject
                 && tx.v4_request.as_ref() == Some(&id.request_id)
-                && id.auth_time > 0
-                && id.auth_time.saturating_add(10) >= tx.started_at_unix_secs
-                && id.auth_time <= id.iat
-                && id.iat <= now + 5
-                && id.exp > now
+                && auth_time > 0
+                && auth_time.saturating_add(10) >= tx.started_at_unix_secs
+                && id.iat <= now_i64 + 5
                 && id.exp == id.iat + 300,
             INVALID
         );
-        let at: Access = verify(&c.access_jwks, "cardea-at+jwt", &tokens.access_token)?;
+        let at = verify_v4_access_token(
+            &tokens.access_token,
+            &self.access_jwks,
+            ISSUER,
+            &c.identity_audience,
+            "openid",
+            now_i64,
+        )
+        .map_err(|_| anyhow::anyhow!(INVALID))?;
         ensure!(
-            at.iss == ISSUER
-                && at.sub == c.client_id
-                && at.aud == c.identity_audience
-                && at.scope == "openid"
+            at.sub == c.client_id
                 && at.iat >= id.iat
-                && at.iat <= now + 5
-                && at.exp > now
+                && at.iat <= now_i64 + 5
                 && at.exp == at.iat + 300
                 && at.cnf.kid == c.kid
-                && at.cnf.jkt == self.thumbprint
                 && at.account_epoch == c.account_epoch
                 && at.key_generation == c.key_generation
                 && at.capability_generation == c.capability_generation,
@@ -213,23 +211,26 @@ impl Profile {
             .await?;
         self.check_sets().await?;
         let (id, access) = self.validate_pair(&tokens, tx, now_seconds()?)?;
-        let live: Introspection = self
+        let Object(live): Object<Introspection> = self
             .post(
                 store,
                 "/v4/introspect",
-                json!({"token":tokens.access_token}),
+                json!({"token": tokens.access_token}),
             )
             .await?;
-        ensure!(live.active && Access::from(live) == access, INVALID);
+        ensure!(access_matches_introspection(&access, &live), INVALID);
         store
             .admit_v4_login(&id.request_id, &id.receipt_jti)
             .await?;
-        ensure!(now_seconds()? < id.exp.min(access.exp), INVALID);
+        ensure!(
+            i64::try_from(now_seconds()?)? < id.exp.min(access.exp),
+            INVALID
+        );
         Ok(VerifiedIdentity {
             issuer: id.iss,
             subject: id.sub,
-            issued_at: id.iat,
-            authenticated_at: Some(id.auth_time),
+            issued_at: u64::try_from(id.iat)?,
+            authenticated_at: Some(u64::try_from(id.auth_time)?),
             session_id: None,
             authentication_methods: vec![],
             authentication_context: None,

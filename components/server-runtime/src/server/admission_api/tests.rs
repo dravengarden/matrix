@@ -1013,5 +1013,93 @@ async fn an_owner_without_an_app_passkey_is_told_to_add_one() {
     assert!(
         preferences::step_up::advice(preferences::step_up::NO_PASSKEY).contains("Add app passkey")
     );
+    // Legacy Cardea profile refuses v4 step-up actions.
+    let v4_on_legacy = preferences::step_up::authorize(
+        &state,
+        &owner,
+        &preferences::Challenges::default(),
+        Some(SocketAddr::from(([127, 0, 0, 1], 4040))),
+        "a".repeat(64),
+        &preferences::step_up::StepUp::V4Begin {
+            intent_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+        },
+        crate::store::portolan::authorization::Purpose::Blueprint,
+    )
+    .await;
+    assert_eq!(v4_on_legacy.err(), Some("step_up_required"));
     cardea.abort();
+}
+
+#[tokio::test]
+async fn cardea_v4_step_up_denies_legacy_passkey_and_validates_v4_inputs() {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    let mut fixture = peer_notices::tests::fixture().await;
+    let root = tempfile::tempdir().unwrap();
+    let provider = crate::oidc::cardea_v4::cardea_v4_provider(root.path());
+    let issuer = provider.issuer().to_owned();
+    Arc::get_mut(&mut fixture.state)
+        .expect("unique AppState")
+        .product_authentication = Arc::new(
+        crate::auth_plugins::ProductAuthentication::test_default(Some(provider)),
+    );
+    let state = fixture.state.clone();
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role": "operator", "grants": [{"account": "operator", "role": "owner"}]}),
+    );
+    let now = chrono::Utc::now().timestamp_millis();
+    let session = crate::store::ProductUserSession {
+        session_id: "cardea-v4-sess-0123456789ab".into(),
+        token_hash: "b".repeat(64),
+        user_id: OWNER_ID.into(),
+        client_kind: "browser".into(),
+        principal_class: "human".into(),
+        auth_provider_id: Some("cardea".into()),
+        auth_issuer: Some(issuer),
+        auth_subject: Some("owner".into()),
+        auth_sid: None,
+        id_token_ciphertext: None,
+        user_agent: None,
+        created_at_ms: now - 1_000,
+        last_seen_at_ms: now,
+        expires_at_ms: now + 3_600_000,
+        passkey_verified_at_ms: None,
+        primary_authenticated_at_ms: now,
+        primary_auth_method: Some("cardea".into()),
+        revoked_at_ms: None,
+        revoke_reason: None,
+    };
+    let owner = auth_req(
+        OWNER_ID,
+        "operator",
+        AdminRole::Owner,
+        RequestCaller::Person,
+        Some(session),
+        state.hub.observe_product_permissions("operator"),
+    );
+    let legacy_begin = preferences::step_up::authorize(
+        &state,
+        &owner,
+        &preferences::Challenges::default(),
+        Some(SocketAddr::from(([127, 0, 0, 1], 4040))),
+        "a".repeat(64),
+        &preferences::step_up::StepUp::Begin,
+        crate::store::portolan::authorization::Purpose::Blueprint,
+    )
+    .await;
+    assert_eq!(legacy_begin.err(), Some("step_up_required"));
+
+    let bad_intent = preferences::step_up::authorize(
+        &state,
+        &owner,
+        &preferences::Challenges::default(),
+        Some(SocketAddr::from(([127, 0, 0, 1], 4040))),
+        "a".repeat(64),
+        &preferences::step_up::StepUp::V4Begin {
+            intent_id: "not-a-valid-intent".into(),
+        },
+        crate::store::portolan::authorization::Purpose::Blueprint,
+    )
+    .await;
+    assert_eq!(bad_intent.err(), Some("step_up_required"));
 }

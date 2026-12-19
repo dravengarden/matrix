@@ -36,6 +36,7 @@ full = [
   "dep:axum",
   "dep:cardea-authorization",
   "dep:cardea-core",
+  "dep:cardea-oidc-client",
   "dep:cowboy-plugin-sdk",
   "dep:cowboy-provider-sdk",
   "dep:matrix-store",
@@ -67,6 +68,7 @@ full = [
   "dep:url",
   "dep:web-push-native",
   "dep:x25519-dalek",
+  "dep:zeroize",
   "matrix-wire/full",
   "matrix-store/full",
 ]
@@ -127,8 +129,9 @@ blitz-discovery = { workspace = true, optional = true }
 blitz-skills = { workspace = true, optional = true }
 blitz-observability = { workspace = true, optional = true }
 blitz-security = { workspace = true, optional = true }
-cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0", optional = true }
-cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0", optional = true }
+cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
+cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
+cardea-oidc-client = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
 agent-client-protocol = { version = "5.6", features = ["stdio", "unstable_end_turn_token_usage", "unstable_protocol_v2", "unstable_session_fork", "unstable_session_options"], optional = true }
 clap = { version = "4", features = ["derive", "env"] }
 futures = { version = "0.3", optional = true }
@@ -187,6 +190,7 @@ tempfile = "3"
 cowboy-plugin-sdk = { version = "=1.30.0", path = "components/plugin-sdk", optional = true }
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
 ed25519-dalek = { version = "2", optional = true }
+zeroize = { version = "1", optional = true }
 fs2 = "0.4"
 libc = "0.2"
 rustix = { version = "1", features = ["process", "fs", "net"] }
@@ -263,6 +267,15 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.module-lattice]
+opt-level = 3
+
+[profile.dev.package.cardea-core]
 opt-level = 3
 
 [profile.dev.package.miniz_oxide]

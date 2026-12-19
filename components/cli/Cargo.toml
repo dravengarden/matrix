@@ -33,7 +33,7 @@ cowboy = { version = "0.1.0", path = "../..", default-features = false }
 agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_usage"], optional = true }
 anyhow = "1"
 base64 = "0.22"
-cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0", optional = true }
+cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 ed25519-dalek = { version = "2", features = ["pkcs8"] }
