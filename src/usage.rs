@@ -5,6 +5,7 @@
 //! reset times, credits, and account activity when an official interface exists.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

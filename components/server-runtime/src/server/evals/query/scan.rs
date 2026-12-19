@@ -285,7 +285,7 @@ impl Data {
                     dropped + row.rollup.stats.get("dropped").map_or(0., |m| m.sum as f64),
                 )
             });
-        (emitted + dropped > 0.0).then(|| dropped / (emitted + dropped))
+        (emitted + dropped > 0.0).then_some(dropped / (emitted + dropped))
     }
 }
 

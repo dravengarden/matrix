@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, ensure_private_run_root};
-use cowboy_codeact_runtime::{CallBudget, Host};
+use cowboy_codeact_runtime::{BoxFuture, CallBudget, Host};
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
 
@@ -73,57 +73,75 @@ impl TestHost {
 }
 
 impl Host for TestHost {
-    async fn call(&self, op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
-        match op {
-            "echo" => Ok(args),
-            "slow" => {
-                tokio::time::sleep(Duration::from_millis(40)).await;
-                Ok(args["n"].clone())
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
+        args: Value,
+        _remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            match op {
+                "echo" => Ok(args),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Ok(args["n"].clone())
+                }
+                "parallel" => {
+                    self.barrier.wait().await;
+                    Ok(args["n"].clone())
+                }
+                "big" => Ok(json!("x".repeat(300_000))),
+                "secret_commit" | "deny_relay" => Ok(json!({"id": args["id"], "state": "ok"})),
+                other => Err(format!("unknown:{other}")),
             }
-            "parallel" => {
-                self.barrier.wait().await;
-                Ok(args["n"].clone())
-            }
-            "big" => Ok(json!("x".repeat(300_000))),
-            "secret_commit" | "deny_relay" => Ok(json!({"id": args["id"], "state": "ok"})),
-            other => Err(format!("unknown:{other}")),
-        }
+        })
     }
 
-    async fn call_with_budget(
-        &self,
-        op: &str,
+    fn call_with_budget<'a>(
+        &'a self,
+        op: &'a str,
         args: Value,
         remaining: Duration,
-        budget: &CallBudget<'_>,
-    ) -> Result<Value, String> {
-        if op == "secret_commit" {
-            let res = budget.reserve(64).map_err(str::to_owned)?;
-            res.commit();
-        }
-        self.call(op, args, remaining).await
+        budget: &'a CallBudget<'_>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            if op == "secret_commit" {
+                let res = budget.reserve(64).map_err(str::to_owned)?;
+                res.commit();
+            }
+            self.call(op, args, remaining).await
+        })
     }
 
-    async fn authorize_before_relay(
-        &self,
-        op: &str,
-        _args: &Value,
-        _reply: &Value,
-    ) -> Result<(), String> {
-        if op == "deny_relay" {
-            return Err("notice_dispatching".into());
-        }
-        if op == "secret_commit" {
-            self.authorized_calls.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(())
+    fn authorize_before_relay<'a>(
+        &'a self,
+        op: &'a str,
+        _args: &'a Value,
+        _reply: &'a Value,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if op == "deny_relay" {
+                return Err("notice_dispatching".into());
+            }
+            if op == "secret_commit" {
+                self.authorized_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        })
     }
 
-    async fn commit_after_relay(&self, op: &str, _args: &Value, _reply: &Value) {
-        if op == "secret_commit" {
-            self.committed_calls.fetch_add(1, Ordering::SeqCst);
-            self.cleanup_finished.store(true, Ordering::SeqCst);
-        }
+    fn commit_after_relay<'a>(
+        &'a self,
+        op: &'a str,
+        _args: &'a Value,
+        _reply: &'a Value,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if op == "secret_commit" {
+                self.committed_calls.fetch_add(1, Ordering::SeqCst);
+                self.cleanup_finished.store(true, Ordering::SeqCst);
+            }
+        })
     }
 
     fn finish(&self, done: bool, frame: Value) -> Value {
@@ -307,8 +325,13 @@ export default async function () {
 struct LargeResultHost;
 
 impl Host for LargeResultHost {
-    async fn call(&self, _op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
-        Ok(args)
+    fn call<'a>(
+        &'a self,
+        _op: &'a str,
+        args: Value,
+        _remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Ok(args) })
     }
 
     fn finish(&self, done: bool, frame: Value) -> Value {

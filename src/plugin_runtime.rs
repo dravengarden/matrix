@@ -6,6 +6,7 @@
 //! Catalog authority; they cannot replace a missing signed release.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -392,9 +393,7 @@ impl PluginRuntime {
         storage: &PluginStorage,
         catalog: Option<&crate::plugin_catalog::PluginCatalog>,
     ) -> Result<Self> {
-        let releases = catalog
-            .map(crate::plugin_catalog::PluginCatalog::host_releases)
-            .unwrap_or_default();
+        let releases = catalog.map_or_default(crate::plugin_catalog::PluginCatalog::host_releases);
         Self::activate_releases(storage, &releases, true).await
     }
 

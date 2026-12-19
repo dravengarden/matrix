@@ -388,10 +388,7 @@ fn eligible(
     }
     let changed =
         (!d.model.is_null() && d.model != model) || (!d.effort.is_null() && d.effort != effort);
-    if changed && d.override_policy.get("allow_session_override") != Some(&Value::Bool(true)) {
-        return false;
-    }
-    true
+    !(changed && d.override_policy.get("allow_session_override") != Some(&Value::Bool(true)))
 }
 
 // Internal transport only. A JSON caller cannot manufacture a pre-admitted pin.

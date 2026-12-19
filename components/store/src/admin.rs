@@ -4,6 +4,7 @@
 //! [`RegistrationPublicStatus`] only — never the invite table.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

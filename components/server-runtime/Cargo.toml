@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 description = "Controller runtime state, session/machine/WS handlers, managed calls, and MCP bindings"
 license = "MIT"
-rust-version = "1.98.1"
+rust-version = "1.102.0"
 
 [lib]
 name = "cowboy_server_runtime"

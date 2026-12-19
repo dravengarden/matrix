@@ -65,8 +65,7 @@ pub(super) fn begin_reset(shared: &Shared, session_id: &str) -> u64 {
         .workers
         .lock()
         .get(session_id)
-        .map(|worker| worker.worker_epoch.clone())
-        .unwrap_or_default();
+        .map_or_default(|worker| worker.worker_epoch.clone());
     let placeholder = format!(
         "pending-reset:{}",
         shared.command_counter.fetch_add(1, Ordering::Relaxed) + 1

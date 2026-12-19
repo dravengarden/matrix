@@ -431,51 +431,58 @@ fn console_budget_counts_utf8_bytes() {
 struct FakeHost;
 
 impl Host for FakeHost {
-    async fn query_profile(&self) -> query::Profile {
-        query::Profile::verified(&["session", "agent", "route"])
+    fn query_profile(&self) -> BoxFuture<'_, query::Profile> {
+        Box::pin(async { query::Profile::verified(&["session", "agent", "route"]) })
     }
-    async fn call(&self, op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
-        match op {
-            "query.batch" => Ok(args["queries"].clone()),
-            "session.info" => Ok(json!({"id":"parent-1","status":"busy","queued":2})),
-            "calls.inspect" => Ok(json!({"call_id": args["call_id"], "state":"running"})),
-            "sessions.info" => Err("not_found".into()),
-            "machines.list" => Ok(json!({"machines":[{"id":"a"},{"id":"b"}],"next":null})),
-            "sessions.list" => Ok(json!({"sessions":[{"id":"s1"},{"id":"s2"}],"next":"s2"})),
-            "configuration.read" => Ok(json!({"op":op,"args":args})),
-            "machines.read" => {
-                arg_str(&args, "id")?;
-                Ok(json!({"op":op,"args":args}))
-            }
-            "api.help" => {
-                only_keys(&args, &["topic"])?;
-                crate::agent_api::help(
-                    arg_str(&args, "topic")?,
-                    &crate::agent_api::HelpExposure::ALL,
-                )
-                .ok_or("invalid_help".into())
-            }
-            "documents.read" => Ok(json!({"body": "x".repeat(MAX_REPLY_BYTES)})),
-            "accounts.transition_status" => {
-                only_keys(&args, &["operation"])?;
-                Ok(json!({"operation":args["operation"],"stage":"completed",
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
+        args: Value,
+        _remaining: Duration,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            match op {
+                "query.batch" => Ok(args["queries"].clone()),
+                "session.info" => Ok(json!({"id":"parent-1","status":"busy","queued":2})),
+                "calls.inspect" => Ok(json!({"call_id": args["call_id"], "state":"running"})),
+                "sessions.info" => Err("not_found".into()),
+                "machines.list" => Ok(json!({"machines":[{"id":"a"},{"id":"b"}],"next":null})),
+                "sessions.list" => Ok(json!({"sessions":[{"id":"s1"},{"id":"s2"}],"next":"s2"})),
+                "configuration.read" => Ok(json!({"op":op,"args":args})),
+                "machines.read" => {
+                    arg_str(&args, "id")?;
+                    Ok(json!({"op":op,"args":args}))
+                }
+                "api.help" => {
+                    only_keys(&args, &["topic"])?;
+                    crate::agent_api::help(
+                        arg_str(&args, "topic")?,
+                        &crate::agent_api::HelpExposure::ALL,
+                    )
+                    .ok_or("invalid_help".into())
+                }
+                "documents.read" => Ok(json!({"body": "x".repeat(MAX_REPLY_BYTES)})),
+                "accounts.transition_status" => {
+                    only_keys(&args, &["operation"])?;
+                    Ok(json!({"operation":args["operation"],"stage":"completed",
                     "evidence":"historical","worker_state":"not_observed"}))
+                }
+                "accounts.logins" | "accounts.login_status" => Ok(json!({"op":op,"args":args})),
+                "accounts.login_options" => {
+                    only_keys(&args, &["account_id", "machine_id"])?;
+                    Ok(
+                        json!({"account_id":args["account_id"],"machine_id":args["machine_id"],"available":false,"reason":"machine_account_protocol_required"}),
+                    )
+                }
+                "session.usage" | "session.history" | "sessions.history" | "sessions.usage"
+                | "sessions.events" | "sessions.message" | "sessions.queue" | "sessions.drafts"
+                | "usage.list" | "usage.read" | "code.search" | "code.outline" | "code.symbols"
+                | "code.diagnostics" | "code.hover" | "code.summary" | "code.checks" => {
+                    Ok(json!({"op":op,"args":args}))
+                }
+                _ => Err("unknown_operation".into()),
             }
-            "accounts.logins" | "accounts.login_status" => Ok(json!({"op":op,"args":args})),
-            "accounts.login_options" => {
-                only_keys(&args, &["account_id", "machine_id"])?;
-                Ok(
-                    json!({"account_id":args["account_id"],"machine_id":args["machine_id"],"available":false,"reason":"machine_account_protocol_required"}),
-                )
-            }
-            "session.usage" | "session.history" | "sessions.history" | "sessions.usage"
-            | "sessions.events" | "sessions.message" | "sessions.queue" | "sessions.drafts"
-            | "usage.list" | "usage.read" | "code.search" | "code.outline" | "code.symbols"
-            | "code.diagnostics" | "code.hover" | "code.summary" | "code.checks" => {
-                Ok(json!({"op":op,"args":args}))
-            }
-            _ => Err("unknown_operation".into()),
-        }
+        })
     }
 }
 

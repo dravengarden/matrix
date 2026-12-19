@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 description = "Controller owned code-buffer API, synchronization, and navigation"
 license = "MIT"
-rust-version = "1.98.1"
+rust-version = "1.102.0"
 
 [lib]
 name = "cowboy_server_code_buffers"

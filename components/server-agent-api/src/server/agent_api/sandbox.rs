@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, default_run_root};
+use cowboy_codeact_runtime::{
+    BoxFuture, CallBudget,
+    blitz::{BlitzConfig, BlitzPool, default_run_root},
+};
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -315,28 +318,38 @@ impl Sandbox {
 
 struct RuntimeHost<'a, H>(&'a H);
 impl<H: Host> cowboy_codeact_runtime::Host for RuntimeHost<'_, H> {
-    async fn call(&self, op: &str, args: Value, remaining: Duration) -> Result<Value, String> {
-        self.0.call(op, args, remaining).await
-    }
-    async fn call_with_budget(
-        &self,
-        op: &str,
+    fn call<'a>(
+        &'a self,
+        op: &'a str,
         args: Value,
         remaining: Duration,
-        budget: &cowboy_codeact_runtime::CallBudget<'_>,
-    ) -> Result<Value, String> {
-        self.0.call_with_budget(op, args, remaining, budget).await
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.0.call(op, args, remaining)
     }
-    async fn authorize_before_relay(
-        &self,
-        op: &str,
-        args: &Value,
-        reply: &Value,
-    ) -> Result<(), String> {
-        self.0.authorize_before_relay(op, args, reply).await
+    fn call_with_budget<'a>(
+        &'a self,
+        op: &'a str,
+        args: Value,
+        remaining: Duration,
+        budget: &'a CallBudget<'_>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.0.call_with_budget(op, args, remaining, budget)
     }
-    async fn commit_after_relay(&self, op: &str, args: &Value, reply: &Value) {
-        self.0.commit_after_relay(op, args, reply).await;
+    fn authorize_before_relay<'a>(
+        &'a self,
+        op: &'a str,
+        args: &'a Value,
+        reply: &'a Value,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.0.authorize_before_relay(op, args, reply)
+    }
+    fn commit_after_relay<'a>(
+        &'a self,
+        op: &'a str,
+        args: &'a Value,
+        reply: &'a Value,
+    ) -> BoxFuture<'a, ()> {
+        self.0.commit_after_relay(op, args, reply)
     }
     fn finish(&self, done: bool, frame: Value) -> Value {
         finish(done, frame, |value| self.0.spill(value))

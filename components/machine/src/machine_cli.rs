@@ -596,10 +596,11 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
         .active()?
         .into_iter()
         .find(|(component, _)| component.id.kind == ComponentKind::AcpRuntime);
-    let desired_generation = active_acp.as_ref().map_or_else(
-        || bootstrap_acp_generation,
-        |(component, _)| component.generation.clone(),
-    );
+    let desired_generation = active_acp
+        .as_ref()
+        .map_or(bootstrap_acp_generation, |(component, _)| {
+            component.generation.clone()
+        });
     let worker_command =
         active_acp.map_or_else(|| args.worker_command.clone(), |(_, executable)| executable);
     let (execution_config_path, mcp_cli) =

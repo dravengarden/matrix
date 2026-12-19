@@ -265,8 +265,7 @@ impl Fixture {
 
     fn copies(&self) -> Vec<PathBuf> {
         fs::read_dir(self.scoped.auth_provider_root("grok").join(PRIVATE_HOMES))
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default()
+            .map_or_default(|entries| entries.flatten().map(|entry| entry.path()).collect())
     }
 
     /// The PID a sleeping collector recorded in its private copy.

@@ -269,8 +269,7 @@ pub(super) fn refresh_recovery_fence_for_reset(
         .workers
         .lock()
         .get(session_id)
-        .map(|worker| worker.worker_epoch.clone())
-        .unwrap_or_default();
+        .map_or_default(|worker| worker.worker_epoch.clone());
     let mut fences = shared.recovery_fences.lock();
     if fences.contains_key(session_id) {
         let id = shared
@@ -990,8 +989,7 @@ pub(super) fn recover_execution_durable(
         .workers
         .lock()
         .get(&id)
-        .map(|worker| worker.worker_epoch.clone())
-        .unwrap_or_default();
+        .map_or_default(|worker| worker.worker_epoch.clone());
     let fence_id = shared
         .recovery_fence_counter
         .fetch_add(1, Ordering::Relaxed)

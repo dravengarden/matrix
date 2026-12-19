@@ -305,296 +305,6 @@ fn workspace_projections(columbus: &FsPath) -> Vec<WorkspaceProjection> {
     out
 }
 
-#[cfg(test)]
-mod discovery_tests {
-    use super::*;
-    use std::io::Write as _;
-    use std::process::Stdio;
-
-    const SPEC_VERSION: &str = r#"{"features":["spec"]}"#;
-
-    fn reply(path: &FsPath, json: &str, status: u8) {
-        std::fs::write(path.with_extension("json"), json).unwrap();
-        std::fs::write(path.with_extension("status"), status.to_string()).unwrap();
-    }
-
-    fn install_cli(path: &FsPath, version: &str) {
-        // The separate writer avoids ETXTBSY from another concurrently
-        // forked test inheriting an executable's write descriptor.
-        let mut writer = Command::new("sh")
-            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writer
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(
-                br#"#!/bin/sh
-if [ "$#" = 2 ] && [ "$1" = version ] && [ "$2" = --format=json ]; then
-    response="$0-version"
-elif [ "$#" = 5 ] && [ "$1" = --root ] && [ "$5" = --format=json ]; then
-    case "$3/$4" in
-        work-item/*)
-            echo "unexpected legacy work-item invocation" >&2
-            : > "$0.work-item-called"
-            exit 99 ;;
-        spec/index) response="$2/spec-index" ;;
-        *) exit 64 ;;
-    esac
-else
-    exit 64
-fi
-cat "$response.json" || exit 65
-exit "$(cat "$response.status")"
-"#,
-            )
-            .unwrap();
-        assert!(writer.wait().unwrap().success());
-        let version_reply = path.with_file_name(format!(
-            "{}-version",
-            path.file_name().unwrap().to_string_lossy()
-        ));
-        reply(&version_reply, version, 0);
-    }
-
-    struct Fixture {
-        _root: tempfile::TempDir,
-        columbus: PathBuf,
-        vasco: PathBuf,
-        harness: PathBuf,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let root = tempfile::tempdir().unwrap();
-            let columbus = root.path().join("columbus");
-            std::fs::create_dir(&columbus).unwrap();
-            Self {
-                vasco: root.path().join("vasco"),
-                harness: root.path().join("harness-cli"),
-                columbus,
-                _root: root,
-            }
-        }
-
-        fn project(&self, name: &str) -> PathBuf {
-            let path = self.columbus.join("projects").join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path
-        }
-
-        fn discover(&self) -> WorkspaceDiscovery {
-            WorkspaceDiscovery {
-                cli: VascoCli::detect(&self.vasco, &self.harness),
-            }
-        }
-
-        fn assert_no_work_item_calls(&self) {
-            for cli in [&self.vasco, &self.harness] {
-                assert!(
-                    !cli.with_extension("work-item-called").exists(),
-                    "{} invoked a legacy work-item command",
-                    cli.display()
-                );
-            }
-        }
-    }
-
-    fn active_spec(root: &FsPath, id: &str) {
-        std::fs::create_dir_all(root.join("specs/changes")).unwrap();
-        reply(
-            &root.join("spec-index"),
-            &serde_json::json!({
-                "index": {
-                    "config": {"version": 1},
-                    "livingSpecs": [],
-                    "changes": [{
-                        "dir": format!("specs/changes/{id}-reader"),
-                        "meta": {"id": id, "title": "Reader", "kind": "feature"},
-                        "state": "Draft",
-                        "text": "# Reader"
-                    }]
-                },
-                "diagnostics": []
-            })
-            .to_string(),
-            0,
-        );
-    }
-
-    #[test]
-    fn spec_feature_projects_active_specs() {
-        for version in [SPEC_VERSION, r#"{"features":["dsl","spec","doc-graph"]}"#] {
-            let fixture = Fixture::new();
-            install_cli(&fixture.vasco, version);
-            install_cli(&fixture.harness, "{}");
-            active_spec(&fixture.columbus, "chg-ab12cd");
-            let matrix = fixture.project("matrix");
-            active_spec(&matrix, "chg-ef34gh");
-            let other = fixture.project("other");
-            let discovery = fixture.discover();
-            let root = discovery.workspace(&fixture.columbus, None);
-            assert_eq!(root.workspace.active_work_items.len(), 1);
-            assert_eq!(root.workspace.active_work_items[0].id, "chg-ab12cd");
-            assert!(root.workspace.active_work_items[0].projects.is_empty());
-            assert!(root.work_item_diagnostic.is_none());
-            let project = discovery.workspace(&matrix, Some("matrix"));
-            // The serialized API keeps the existing workspace/work-item shape.
-            let json = serde_json::to_value(project).unwrap();
-            assert_eq!(json["project"], "matrix");
-            assert_eq!(
-                json["active_work_items"],
-                serde_json::json!([{
-                    "id": "chg-ef34gh", "title": "Reader", "projects": ["matrix"],
-                    "recipe": "feature", "blocked": false
-                }])
-            );
-            assert!(json.get("work_item_diagnostic").is_none());
-            let other = discovery.workspace(&other, Some("other"));
-            assert!(other.workspace.active_work_items.is_empty());
-            assert!(other.work_item_diagnostic.is_none());
-            fixture.assert_no_work_item_calls();
-        }
-    }
-
-    #[test]
-    fn harness_fallback_requires_the_advertised_spec_feature() {
-        for missing_feature in [r#"{"features":["dsl"]}"#, "{}"] {
-            let fixture = Fixture::new();
-            install_cli(&fixture.harness, missing_feature);
-            let matrix = fixture.project("matrix");
-            active_spec(&matrix, "chg-ef34gh");
-            let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
-            assert!(workspace.workspace.active_work_items.is_empty());
-            assert!(
-                workspace.work_item_diagnostic.unwrap().contains(
-                    "does not advertise the spec feature required for workspace discovery"
-                )
-            );
-            // A compatible executable under the old name is also accepted.
-            reply(
-                &fixture.harness.with_file_name("harness-cli-version"),
-                SPEC_VERSION,
-                0,
-            );
-            let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
-            assert_eq!(workspace.workspace.active_work_items.len(), 1);
-            assert_eq!(workspace.workspace.active_work_items[0].id, "chg-ef34gh");
-            assert!(workspace.work_item_diagnostic.is_none());
-            fixture.assert_no_work_item_calls();
-        }
-    }
-
-    #[test]
-    fn spec_config_failure_and_malformed_index_are_diagnosed_per_workspace() {
-        let fixture = Fixture::new();
-        install_cli(&fixture.vasco, SPEC_VERSION);
-        active_spec(&fixture.columbus, "chg-ab12cd");
-        let matrix = fixture.project("matrix");
-        std::fs::create_dir(matrix.join("specs")).unwrap();
-        reply(
-            &matrix.join("spec-index"),
-            r#"{"index":{"changes":[]},"diagnostics":[
-                {"code":"UNKNOWN_KEY","file":"specs/vasco-spec.ts","message":"Unknown config key"}
-            ]}"#,
-            1,
-        );
-        let discovery = fixture.discover();
-        let workspace = discovery.workspace(&matrix, Some("matrix"));
-        assert!(workspace.workspace.active_work_items.is_empty());
-        let json = serde_json::to_value(workspace).unwrap();
-        let diagnostic = json["work_item_diagnostic"].as_str().unwrap();
-        assert!(diagnostic.contains("spec index --format=json failed"));
-        assert!(diagnostic.contains("UNKNOWN_KEY (specs/vasco-spec.ts)"));
-        // Malformed successful JSON is diagnosed too, rather than an empty list.
-        reply(&matrix.join("spec-index"), "not JSON", 0);
-        let workspace = discovery.workspace(&matrix, Some("matrix"));
-        assert!(workspace.workspace.active_work_items.is_empty());
-        assert!(
-            workspace
-                .work_item_diagnostic
-                .unwrap()
-                .contains("invalid JSON response")
-        );
-        let root = discovery.workspace(&fixture.columbus, None);
-        assert_eq!(root.workspace.active_work_items.len(), 1);
-        assert_eq!(root.workspace.active_work_items[0].id, "chg-ab12cd");
-        assert!(root.work_item_diagnostic.is_none());
-        fixture.assert_no_work_item_calls();
-    }
-
-    #[test]
-    fn spec_index_warnings_do_not_hide_active_specs() {
-        let fixture = Fixture::new();
-        install_cli(&fixture.vasco, SPEC_VERSION);
-        let matrix = fixture.project("matrix");
-        std::fs::create_dir(matrix.join("specs")).unwrap();
-        reply(
-            &matrix.join("spec-index"),
-            r#"{"index":{"changes":[{"meta":{"id":"chg-ef34gh","title":"Reader","kind":"feature"}}]},
-                "diagnostics":[{"code":"SPEC_WARNING","file":"specs/ui.md","message":"Advisory warning"}]}"#,
-            0,
-        );
-        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
-        assert_eq!(workspace.workspace.active_work_items.len(), 1);
-        assert_eq!(workspace.workspace.active_work_items[0].id, "chg-ef34gh");
-        assert_eq!(
-            workspace.work_item_diagnostic.as_deref(),
-            Some("SPEC_WARNING (specs/ui.md): Advisory warning")
-        );
-        fixture.assert_no_work_item_calls();
-    }
-
-    #[test]
-    fn missing_or_invalid_cli_version_is_diagnosed() {
-        let fixture = Fixture::new();
-        let matrix = fixture.project("matrix");
-        active_spec(&matrix, "chg-ef34gh");
-        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
-        assert!(workspace.workspace.active_work_items.is_empty());
-        assert!(workspace.work_item_diagnostic.is_some());
-        install_cli(&fixture.vasco, "not JSON");
-        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
-        assert!(workspace.workspace.active_work_items.is_empty());
-        assert!(
-            workspace
-                .work_item_diagnostic
-                .unwrap()
-                .contains("version --format=json: invalid JSON")
-        );
-        fixture.assert_no_work_item_calls();
-    }
-
-    #[test]
-    fn incompatible_features_are_diagnosed_across_workspaces() {
-        for version in [r#"{"features":["spec-v1"]}"#, r#"{"features":["specify"]}"#] {
-            let fixture = Fixture::new();
-            install_cli(&fixture.vasco, version);
-            let matrix = fixture.project("matrix");
-            active_spec(&matrix, "chg-ef34gh");
-            let discovery = fixture.discover();
-            let workspace = discovery.workspace(&matrix, Some("matrix"));
-            assert!(workspace.workspace.active_work_items.is_empty());
-            let diagnostic = format!(
-                "{} does not advertise the spec feature required for workspace discovery",
-                fixture.vasco.display()
-            );
-            assert_eq!(
-                workspace.work_item_diagnostic.as_deref(),
-                Some(diagnostic.as_str())
-            );
-            // The failed CLI version probe is shared by every workspace.
-            let root = discovery.workspace(&fixture.columbus, None);
-            assert!(root.workspace.active_work_items.is_empty());
-            assert_eq!(root.work_item_diagnostic, workspace.work_item_diagnostic);
-            fixture.assert_no_work_item_calls();
-        }
-    }
-}
-
 /// Whether this Machine's Code reads may execute on the Controller's own
 /// filesystem. Both halves are required and neither is sufficient: a Machine
 /// must ask by declaring local mode, and an operator must have permitted it.
@@ -1146,3 +856,293 @@ pub async fn api_review_fetch(
 /// Controller only applies the portable relative-path boundary and leaves the
 /// authoritative canonical/trusted-root check to that Machine's Zed adapter.
 pub use cowboy_server_code_buffers::server::zed_language_target;
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    const SPEC_VERSION: &str = r#"{"features":["spec"]}"#;
+
+    fn reply(path: &FsPath, json: &str, status: u8) {
+        std::fs::write(path.with_extension("json"), json).unwrap();
+        std::fs::write(path.with_extension("status"), status.to_string()).unwrap();
+    }
+
+    fn install_cli(path: &FsPath, version: &str) {
+        // The separate writer avoids ETXTBSY from another concurrently
+        // forked test inheriting an executable's write descriptor.
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                br#"#!/bin/sh
+if [ "$#" = 2 ] && [ "$1" = version ] && [ "$2" = --format=json ]; then
+    response="$0-version"
+elif [ "$#" = 5 ] && [ "$1" = --root ] && [ "$5" = --format=json ]; then
+    case "$3/$4" in
+        work-item/*)
+            echo "unexpected legacy work-item invocation" >&2
+            : > "$0.work-item-called"
+            exit 99 ;;
+        spec/index) response="$2/spec-index" ;;
+        *) exit 64 ;;
+    esac
+else
+    exit 64
+fi
+cat "$response.json" || exit 65
+exit "$(cat "$response.status")"
+"#,
+            )
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
+        let version_reply = path.with_file_name(format!(
+            "{}-version",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        reply(&version_reply, version, 0);
+    }
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        columbus: PathBuf,
+        vasco: PathBuf,
+        harness: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let columbus = root.path().join("columbus");
+            std::fs::create_dir(&columbus).unwrap();
+            Self {
+                vasco: root.path().join("vasco"),
+                harness: root.path().join("harness-cli"),
+                columbus,
+                _root: root,
+            }
+        }
+
+        fn project(&self, name: &str) -> PathBuf {
+            let path = self.columbus.join("projects").join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        }
+
+        fn discover(&self) -> WorkspaceDiscovery {
+            WorkspaceDiscovery {
+                cli: VascoCli::detect(&self.vasco, &self.harness),
+            }
+        }
+
+        fn assert_no_work_item_calls(&self) {
+            for cli in [&self.vasco, &self.harness] {
+                assert!(
+                    !cli.with_extension("work-item-called").exists(),
+                    "{} invoked a legacy work-item command",
+                    cli.display()
+                );
+            }
+        }
+    }
+
+    fn active_spec(root: &FsPath, id: &str) {
+        std::fs::create_dir_all(root.join("specs/changes")).unwrap();
+        reply(
+            &root.join("spec-index"),
+            &serde_json::json!({
+                "index": {
+                    "config": {"version": 1},
+                    "livingSpecs": [],
+                    "changes": [{
+                        "dir": format!("specs/changes/{id}-reader"),
+                        "meta": {"id": id, "title": "Reader", "kind": "feature"},
+                        "state": "Draft",
+                        "text": "# Reader"
+                    }]
+                },
+                "diagnostics": []
+            })
+            .to_string(),
+            0,
+        );
+    }
+
+    #[test]
+    fn spec_feature_projects_active_specs() {
+        for version in [SPEC_VERSION, r#"{"features":["dsl","spec","doc-graph"]}"#] {
+            let fixture = Fixture::new();
+            install_cli(&fixture.vasco, version);
+            install_cli(&fixture.harness, "{}");
+            active_spec(&fixture.columbus, "chg-ab12cd");
+            let matrix = fixture.project("matrix");
+            active_spec(&matrix, "chg-ef34gh");
+            let other = fixture.project("other");
+            let discovery = fixture.discover();
+            let root = discovery.workspace(&fixture.columbus, None);
+            assert_eq!(root.workspace.active_work_items.len(), 1);
+            assert_eq!(root.workspace.active_work_items[0].id, "chg-ab12cd");
+            assert!(root.workspace.active_work_items[0].projects.is_empty());
+            assert!(root.work_item_diagnostic.is_none());
+            let project = discovery.workspace(&matrix, Some("matrix"));
+            // The serialized API keeps the existing workspace/work-item shape.
+            let json = serde_json::to_value(project).unwrap();
+            assert_eq!(json["project"], "matrix");
+            assert_eq!(
+                json["active_work_items"],
+                serde_json::json!([{
+                    "id": "chg-ef34gh", "title": "Reader", "projects": ["matrix"],
+                    "recipe": "feature", "blocked": false
+                }])
+            );
+            assert!(json.get("work_item_diagnostic").is_none());
+            let other = discovery.workspace(&other, Some("other"));
+            assert!(other.workspace.active_work_items.is_empty());
+            assert!(other.work_item_diagnostic.is_none());
+            fixture.assert_no_work_item_calls();
+        }
+    }
+
+    #[test]
+    fn harness_fallback_requires_the_advertised_spec_feature() {
+        for missing_feature in [r#"{"features":["dsl"]}"#, "{}"] {
+            let fixture = Fixture::new();
+            install_cli(&fixture.harness, missing_feature);
+            let matrix = fixture.project("matrix");
+            active_spec(&matrix, "chg-ef34gh");
+            let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
+            assert!(workspace.workspace.active_work_items.is_empty());
+            assert!(
+                workspace.work_item_diagnostic.unwrap().contains(
+                    "does not advertise the spec feature required for workspace discovery"
+                )
+            );
+            // A compatible executable under the old name is also accepted.
+            reply(
+                &fixture.harness.with_file_name("harness-cli-version"),
+                SPEC_VERSION,
+                0,
+            );
+            let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
+            assert_eq!(workspace.workspace.active_work_items.len(), 1);
+            assert_eq!(workspace.workspace.active_work_items[0].id, "chg-ef34gh");
+            assert!(workspace.work_item_diagnostic.is_none());
+            fixture.assert_no_work_item_calls();
+        }
+    }
+
+    #[test]
+    fn spec_config_failure_and_malformed_index_are_diagnosed_per_workspace() {
+        let fixture = Fixture::new();
+        install_cli(&fixture.vasco, SPEC_VERSION);
+        active_spec(&fixture.columbus, "chg-ab12cd");
+        let matrix = fixture.project("matrix");
+        std::fs::create_dir(matrix.join("specs")).unwrap();
+        reply(
+            &matrix.join("spec-index"),
+            r#"{"index":{"changes":[]},"diagnostics":[
+                {"code":"UNKNOWN_KEY","file":"specs/vasco-spec.ts","message":"Unknown config key"}
+            ]}"#,
+            1,
+        );
+        let discovery = fixture.discover();
+        let workspace = discovery.workspace(&matrix, Some("matrix"));
+        assert!(workspace.workspace.active_work_items.is_empty());
+        let json = serde_json::to_value(workspace).unwrap();
+        let diagnostic = json["work_item_diagnostic"].as_str().unwrap();
+        assert!(diagnostic.contains("spec index --format=json failed"));
+        assert!(diagnostic.contains("UNKNOWN_KEY (specs/vasco-spec.ts)"));
+        // Malformed successful JSON is diagnosed too, rather than an empty list.
+        reply(&matrix.join("spec-index"), "not JSON", 0);
+        let workspace = discovery.workspace(&matrix, Some("matrix"));
+        assert!(workspace.workspace.active_work_items.is_empty());
+        assert!(
+            workspace
+                .work_item_diagnostic
+                .unwrap()
+                .contains("invalid JSON response")
+        );
+        let root = discovery.workspace(&fixture.columbus, None);
+        assert_eq!(root.workspace.active_work_items.len(), 1);
+        assert_eq!(root.workspace.active_work_items[0].id, "chg-ab12cd");
+        assert!(root.work_item_diagnostic.is_none());
+        fixture.assert_no_work_item_calls();
+    }
+
+    #[test]
+    fn spec_index_warnings_do_not_hide_active_specs() {
+        let fixture = Fixture::new();
+        install_cli(&fixture.vasco, SPEC_VERSION);
+        let matrix = fixture.project("matrix");
+        std::fs::create_dir(matrix.join("specs")).unwrap();
+        reply(
+            &matrix.join("spec-index"),
+            r#"{"index":{"changes":[{"meta":{"id":"chg-ef34gh","title":"Reader","kind":"feature"}}]},
+                "diagnostics":[{"code":"SPEC_WARNING","file":"specs/ui.md","message":"Advisory warning"}]}"#,
+            0,
+        );
+        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
+        assert_eq!(workspace.workspace.active_work_items.len(), 1);
+        assert_eq!(workspace.workspace.active_work_items[0].id, "chg-ef34gh");
+        assert_eq!(
+            workspace.work_item_diagnostic.as_deref(),
+            Some("SPEC_WARNING (specs/ui.md): Advisory warning")
+        );
+        fixture.assert_no_work_item_calls();
+    }
+
+    #[test]
+    fn missing_or_invalid_cli_version_is_diagnosed() {
+        let fixture = Fixture::new();
+        let matrix = fixture.project("matrix");
+        active_spec(&matrix, "chg-ef34gh");
+        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
+        assert!(workspace.workspace.active_work_items.is_empty());
+        assert!(workspace.work_item_diagnostic.is_some());
+        install_cli(&fixture.vasco, "not JSON");
+        let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
+        assert!(workspace.workspace.active_work_items.is_empty());
+        assert!(
+            workspace
+                .work_item_diagnostic
+                .unwrap()
+                .contains("version --format=json: invalid JSON")
+        );
+        fixture.assert_no_work_item_calls();
+    }
+
+    #[test]
+    fn incompatible_features_are_diagnosed_across_workspaces() {
+        for version in [r#"{"features":["spec-v1"]}"#, r#"{"features":["specify"]}"#] {
+            let fixture = Fixture::new();
+            install_cli(&fixture.vasco, version);
+            let matrix = fixture.project("matrix");
+            active_spec(&matrix, "chg-ef34gh");
+            let discovery = fixture.discover();
+            let workspace = discovery.workspace(&matrix, Some("matrix"));
+            assert!(workspace.workspace.active_work_items.is_empty());
+            let diagnostic = format!(
+                "{} does not advertise the spec feature required for workspace discovery",
+                fixture.vasco.display()
+            );
+            assert_eq!(
+                workspace.work_item_diagnostic.as_deref(),
+                Some(diagnostic.as_str())
+            );
+            // The failed CLI version probe is shared by every workspace.
+            let root = discovery.workspace(&fixture.columbus, None);
+            assert!(root.workspace.active_work_items.is_empty());
+            assert_eq!(root.work_item_diagnostic, workspace.work_item_diagnostic);
+            fixture.assert_no_work_item_calls();
+        }
+    }
+}

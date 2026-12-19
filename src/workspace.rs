@@ -5,6 +5,7 @@
 //! to the registry's current stable checkout without touching Codex state.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

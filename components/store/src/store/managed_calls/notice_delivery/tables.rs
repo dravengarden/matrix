@@ -84,9 +84,7 @@ pub(super) fn notice_echo_table(completion_id: &str, is_pg: bool) -> &'static st
 /// `cmid`. Rebindable ledgers prefer `delivery_cmid` over `completion_id`.
 #[must_use]
 pub(in crate::store) fn kind_key(kind: NoticeKind, qualifier: Option<&str>) -> String {
-    let prefix = qualifier
-        .map(|table| format!("{table}."))
-        .unwrap_or_default();
+    let prefix = qualifier.map_or_default(|table| format!("{table}."));
     if kind.rebindable() {
         format!("COALESCE({prefix}delivery_cmid, {prefix}completion_id)")
     } else {

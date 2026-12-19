@@ -83,7 +83,7 @@ impl EvalRollupMeasure {
         let mut buckets = BTreeMap::new();
         if histogram {
             // Bucket 0 represents zero. Positive bucket b ends at 2^b - 1.
-            buckets.insert(u64::BITS - value.unsigned_abs().leading_zeros(), 1);
+            buckets.insert(value.unsigned_abs().bit_width(), 1);
         }
         Self {
             count: 1,

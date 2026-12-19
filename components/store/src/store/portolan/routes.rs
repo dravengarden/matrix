@@ -178,9 +178,7 @@ impl Store {
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             let operation = format!("route-{id}-{next}");
-            let digest = super::authorization::request()
-                .map(|req| req.digest.clone())
-                .unwrap_or_default();
+            let digest = super::authorization::request().map_or_default(|req| req.digest.clone());
             db.confirm_agent_edit(&mut tx, owner, &operation, &digest)
                 .await?;
             for key in ids {

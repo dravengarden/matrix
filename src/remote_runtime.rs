@@ -1,6 +1,7 @@
 //! Cowboy-side client for the stable Machine runtime broker.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -1208,13 +1209,12 @@ impl RemoteRuntime {
             .workers
             .lock()
             .get(session_id)
-            .map(|worker| {
+            .map_or_default(|worker| {
                 let mut controls = worker.delivery_controls.clone();
                 // Keep the version for idle hold release, even when drained.
                 controls.next_checkpoint &= worker.draining_current_turn_supported();
                 controls
             })
-            .unwrap_or_default()
     }
 
     pub fn delivery_target(
@@ -2398,8 +2398,8 @@ async fn apply_command_ack(
         shared.declarations.lock().remove(&session_id);
         shared.workers.lock().remove(&session_id);
     }
-    let is_current_reset = if reset_stop {
-        match reset_admission::complete_current_reset_ack(
+    let is_current_reset = reset_stop
+        && match reset_admission::complete_current_reset_ack(
             shared,
             &session_id,
             &command_id,
@@ -2411,10 +2411,7 @@ async fn apply_command_ack(
             reset_admission::ResetAckDisposition::Superseded => false,
             reset_admission::ResetAckDisposition::Handled => return,
             reset_admission::ResetAckDisposition::Completed => true,
-        }
-    } else {
-        false
-    };
+        };
     protocol_gate::record_admission_refusal(
         shared,
         &session_id,

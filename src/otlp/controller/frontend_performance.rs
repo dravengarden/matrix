@@ -535,7 +535,7 @@ pub(crate) mod evidence {
     impl CoverageCounts {
         pub(crate) fn ratio(&self) -> Option<f64> {
             (self.observed_begun != 0)
-                .then(|| self.delivered_ends as f64 / self.observed_begun as f64)
+                .then_some(self.delivered_ends as f64 / self.observed_begun as f64)
         }
     }
 

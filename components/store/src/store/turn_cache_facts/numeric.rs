@@ -23,7 +23,7 @@ pub(super) fn clamp_safe_json_tokens(value: u128, saturated: &mut bool) -> u64 {
 
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
-    (denominator > 0).then(|| numerator as f64 / denominator as f64)
+    (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
 pub(super) fn to_u64(value: i64) -> u64 {

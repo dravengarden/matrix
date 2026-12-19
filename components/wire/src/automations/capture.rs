@@ -6,6 +6,7 @@
 //! directly from each opened directory FD without reopening mutable pathnames.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::path::Path;
 

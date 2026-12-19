@@ -227,7 +227,7 @@ pub(super) async fn account_binding_matches_async(
                     || (!session_owned.provider_account_id.is_default()
                         && store.account_launch_carries(previous, &session_owned))
             };
-            let declaration_matches = prev_session_for_check.as_ref().is_none_or(&carries);
+            let declaration_matches = prev_session_for_check.as_ref().is_none_or(carries);
             let worker_matches = prev_worker_info.as_ref().is_none_or(|(state, launch)| {
                 let terminal = matches!(
                     state,

@@ -1,5 +1,6 @@
 //! Controller Agent API surface (`cowboy_read`, `cowboy_execute`, control
 //! dispatch, code reads, and interactive widgets).
+#![recursion_limit = "256"]
 
 #[cfg(unix)]
 pub use cowboy::local_operator;

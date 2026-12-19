@@ -6,6 +6,7 @@
 //! selected only through the data-only renderer map in `host.json`.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

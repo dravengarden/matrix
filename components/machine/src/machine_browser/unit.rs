@@ -169,7 +169,7 @@ pub async fn start(launch: &Launch<'_>) -> Result<()> {
         !launch.floor_confined,
         "browser floor incompatible with AppArmor transition"
     );
-    prepare_start(&RuntimeUnit(launch.unit)).await?;
+    prepare_start(&RuntimeUnit(launch.unit.to_owned())).await?;
     let output = run_bounded(
         Command::new("systemd-run").args(systemd_run_arguments(launch)),
         SYSTEMCTL_TIMEOUT,
@@ -186,19 +186,19 @@ pub async fn start(launch: &Launch<'_>) -> Result<()> {
 }
 
 trait Properties {
-    async fn status(&self) -> Result<UnitStatus>;
-    async fn revert(&self) -> Result<()>;
-    async fn set(&self, limits: Limits) -> Result<()>;
+    fn status(&self) -> impl std::future::Future<Output = Result<UnitStatus>> + Send;
+    fn revert(&self) -> impl std::future::Future<Output = Result<()>> + Send;
+    fn set(&self, limits: Limits) -> impl std::future::Future<Output = Result<()>> + Send;
 }
 
-struct RuntimeUnit<'a>(&'a str);
+struct RuntimeUnit(String);
 
-impl Properties for RuntimeUnit<'_> {
+impl Properties for RuntimeUnit {
     async fn status(&self) -> Result<UnitStatus> {
-        show(self.0).await
+        show(&self.0).await
     }
     async fn revert(&self) -> Result<()> {
-        let output = systemctl(&["--user", "revert", self.0]).await?;
+        let output = systemctl(&["--user", "revert", &self.0]).await?;
         ensure!(
             output.status.success(),
             "reverting {}: {}",
@@ -212,7 +212,7 @@ impl Properties for RuntimeUnit<'_> {
             "--user",
             "set-property",
             "--runtime",
-            self.0,
+            &self.0,
             &format!("MemoryMax={}", limits.memory_max),
             &format!("MemoryHigh={}", limits.memory_high),
         ])
@@ -249,7 +249,7 @@ pub(super) fn verify_budget(dir: Option<&Path>, expected: u64) -> Result<()> {
 }
 
 pub(super) async fn raise(unit: &str, invocation: &str, dir: &Path, limits: Limits) -> Result<()> {
-    raise_checked(&RuntimeUnit(unit), invocation, dir, limits).await
+    raise_checked(&RuntimeUnit(unit.to_owned()), invocation, dir, limits).await
 }
 
 async fn raise_checked(
@@ -714,41 +714,38 @@ mod tests {
 
     #[tokio::test]
     async fn raise_is_invocation_bound_and_stale_dropins_are_reverted_before_start() {
-        use std::cell::Cell;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU32, Ordering};
         #[derive(Default)]
         struct Fake {
-            id: Cell<&'static str>,
-            next: Cell<&'static str>,
-            sets: Cell<u32>,
-            reverts: Cell<u32>,
+            id: Mutex<&'static str>,
+            next: Mutex<&'static str>,
+            sets: AtomicU32,
+            reverts: AtomicU32,
         }
         impl Properties for Fake {
             async fn status(&self) -> Result<UnitStatus> {
+                let id = *self.id.lock().unwrap();
                 Ok(UnitStatus {
-                    load_state: if self.id.get().is_empty() {
-                        "not-found"
-                    } else {
-                        "loaded"
-                    }
-                    .into(),
+                    load_state: if id.is_empty() { "not-found" } else { "loaded" }.into(),
                     active_state: "active".into(),
-                    invocation_id: self.id.get().into(),
+                    invocation_id: id.into(),
                     ..UnitStatus::default()
                 })
             }
             async fn set(&self, _: Limits) -> Result<()> {
-                self.sets.set(self.sets.get() + 1);
-                self.id.set(self.next.get());
+                self.sets.fetch_add(1, Ordering::Relaxed);
+                *self.id.lock().unwrap() = *self.next.lock().unwrap();
                 Ok(())
             }
             async fn revert(&self) -> Result<()> {
-                self.reverts.set(self.reverts.get() + 1);
+                self.reverts.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
         }
         let fake = Fake::default();
         prepare_start(&fake).await.unwrap();
-        assert_eq!(fake.reverts.get(), 1);
+        assert_eq!(fake.reverts.load(Ordering::Relaxed), 1);
         let dir = tempfile::tempdir().unwrap();
         let limits = Limits {
             memory_max: 1 << 30,
@@ -758,22 +755,22 @@ mod tests {
             max_runtime: Duration::from_secs(600),
         };
         let raise = || raise_checked(&fake, "a", dir.path(), limits);
-        fake.id.set("b");
+        *fake.id.lock().unwrap() = "b";
         assert!(raise().await.is_err());
-        assert_eq!(fake.sets.get(), 0);
-        fake.id.set("a");
-        fake.next.set("a");
+        assert_eq!(fake.sets.load(Ordering::Relaxed), 0);
+        *fake.id.lock().unwrap() = "a";
+        *fake.next.lock().unwrap() = "a";
         assert!(raise().await.is_err());
         std::fs::write(dir.path().join("memory.max"), "1").unwrap();
         assert!(raise().await.is_err());
         std::fs::write(dir.path().join("memory.max"), limits.memory_max.to_string()).unwrap();
-        fake.next.set("b");
+        *fake.next.lock().unwrap() = "b";
         assert!(raise().await.is_err());
-        assert_eq!(fake.reverts.get(), 5);
-        fake.id.set("a");
-        fake.next.set("a");
+        assert_eq!(fake.reverts.load(Ordering::Relaxed), 5);
+        *fake.id.lock().unwrap() = "a";
+        *fake.next.lock().unwrap() = "a";
         raise().await.unwrap();
-        assert_eq!(fake.reverts.get(), 5);
+        assert_eq!(fake.reverts.load(Ordering::Relaxed), 5);
     }
 
     #[test]

@@ -118,10 +118,8 @@ fn write_signed_active_generation(
                             timeout_ms: 1_000,
                         },
                     }],
-                    PluginPayload::CodeIntelligence(contract) => contract
-                        .runtime
-                        .as_ref()
-                        .map(|runtime| {
+                    PluginPayload::CodeIntelligence(contract) => {
+                        contract.runtime.as_ref().map_or_default(|runtime| {
                             runtime
                                 .components
                                 .iter()
@@ -145,7 +143,7 @@ fn write_signed_active_generation(
                                 })
                                 .collect()
                         })
-                        .unwrap_or_default(),
+                    }
                     _ => Vec::new(),
                 };
                 PluginRuntimeArtifacts {

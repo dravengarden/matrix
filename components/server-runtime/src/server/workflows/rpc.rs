@@ -391,12 +391,8 @@ fn handle_trajectory_rpc(
                 return false;
             }
             let idx = step.get("index").and_then(Value::as_i64).unwrap_or(0);
-            if min_index.is_some_and(|min_i| idx < min_i)
-                || max_index.is_some_and(|max_i| idx > max_i)
-            {
-                return false;
-            }
-            true
+            !(min_index.is_some_and(|min_i| idx < min_i)
+                || max_index.is_some_and(|max_i| idx > max_i))
         })
         .collect();
     if let Some(n) = last {

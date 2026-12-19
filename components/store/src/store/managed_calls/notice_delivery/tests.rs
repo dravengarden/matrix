@@ -646,13 +646,13 @@ async fn conformance(url: &str) {
         .into_iter()
         .map(|record| record.call_id)
         .collect();
-    assert!(!visible.contains(&"call-1".to_string()));
-    assert!(!visible.contains(&"call-2".to_string()));
-    assert!(!visible.contains(&"call-quiet".to_string()));
-    assert!(visible.contains(&"call-active".to_string()));
-    assert!(visible.contains(&"call-3".to_string()));
-    assert!(visible.contains(&"call-4".to_string()));
-    assert!(visible.contains(&"call-5".to_string()));
+    assert!(!visible.iter().any(|id| id == "call-1"));
+    assert!(!visible.iter().any(|id| id == "call-2"));
+    assert!(!visible.iter().any(|id| id == "call-quiet"));
+    assert!(visible.iter().any(|id| id == "call-active"));
+    assert!(visible.iter().any(|id| id == "call-3"));
+    assert!(visible.iter().any(|id| id == "call-4"));
+    assert!(visible.iter().any(|id| id == "call-5"));
     assert_eq!(
         store
             .call_notice_delivery("parent-a", "call-4")

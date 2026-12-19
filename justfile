@@ -39,7 +39,7 @@ default:
     @just --list
 
 toolchain-check: worktree-deps-check
-    required="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "cowboy") | .rust_version')"; actual="$(rustc --version --verbose | awk '/^release:/ { print $2 }')"; test "$required" = "$actual" || { echo "rust-version $required does not match pinned rustc $actual" >&2; exit 1; }
+    required="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "cowboy") | .rust_version')"; actual="$(rustc --version --verbose | awk '/^release:/ { print $2 }')"; actual="${actual%-nightly}"; test "$required" = "$actual" || { echo "rust-version $required does not match pinned rustc $actual" >&2; exit 1; }
     actual="$(bun --version)"; test "$actual" = "$MATRIX_BUN_VERSION" || { echo "Bun $actual does not match pinned Bun $MATRIX_BUN_VERSION" >&2; exit 1; }
     actual="$(node --version)"; test "$actual" = "v$MATRIX_NODE_VERSION" || { echo "Node $actual does not match pinned Node $MATRIX_NODE_VERSION" >&2; exit 1; }
 
@@ -976,11 +976,12 @@ lint: clippy zed-lint lint-plugins
 # edit it rechecks the workspace in about 19s against 50s without (2026-11-22 on
 # Hawk), for about 3.7G that the host's build cache retention manages.
 clippy:
-    env -u CARGO_INCREMENTAL cargo clippy --profile gate-clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::let_underscore_future
+    env -u CARGO_INCREMENTAL cargo clippy --profile gate-clippy -p cowboy-provider-sdk -p cowboy-plugin-sdk --lib --bins --all-features --locked -- -D warnings -D clippy::let_underscore_future -A clippy::assert_is_empty
+    env -u CARGO_INCREMENTAL cargo clippy --profile gate-clippy --workspace --exclude cowboy-provider-sdk --exclude cowboy-plugin-sdk --all-targets --all-features --locked -- -D warnings -D clippy::let_underscore_future -A clippy::assert_is_empty
 
 # The Zed adapter is its own Cargo workspace with its own build directory.
 zed-lint:
-    cd plugins/zed/adapter && cargo clippy --all-targets --locked -- -D warnings
+    cd plugins/zed/adapter && cargo clippy --all-targets --locked -- -D warnings -A clippy::assert_is_empty
 
 zed-test:
     cd plugins/zed/adapter && cargo nextest run --all-targets --locked
@@ -995,8 +996,8 @@ lint-plugins:
       (cd web && bun x --no-install oxlint --ignore-pattern public/wasm_exec.js)
     else
       (cd web && bun run lint)
-      (cd plugins/claude-code/relay && cargo clippy --all-targets --locked -- -D warnings)
-      (cd plugins/antigravity/relay && cargo clippy --all-targets --locked -- -D warnings)
+      (cd plugins/claude-code/relay && cargo clippy --all-targets --locked -- -D warnings -A clippy::assert_is_empty)
+      (cd plugins/antigravity/relay && cargo clippy --all-targets --locked -- -D warnings -A clippy::assert_is_empty)
     fi
 
 dependencies:

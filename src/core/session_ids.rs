@@ -13,7 +13,7 @@ static LAST_CREATED_AT_MS: AtomicI64 = AtomicI64::new(0);
 pub(super) fn next_creation_time_ms() -> i64 {
     let now = super::now_ms();
     let previous = LAST_CREATED_AT_MS
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             Some(now.max(last.saturating_add(1)))
         })
         .expect("creation clock always advances");

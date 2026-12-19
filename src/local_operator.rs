@@ -1,5 +1,6 @@
 //! Explicit, host-owned delegation for the Controller's private Unix endpoint.
 //! Possessing a repository checkout or sending an HTTP header grants no authority.
+#![allow(clippy::large_unopt_stack_frames)]
 
 use crate::machine_protocol::{ComponentId, ComponentKind};
 use anyhow::{Context as _, Result, bail, ensure};

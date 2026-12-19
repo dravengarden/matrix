@@ -138,10 +138,10 @@ impl Aggregate {
             Statistic::Quantile => histogram_quantile(&self.histogram, quantile(metric)).estimate,
             Statistic::MeanPerUnit if tier == Tier::SessionDaily => {
                 let units = self.units(Statistic::MeanPerUnit).count();
-                (units > 0).then(|| self.numerator / units as f64)
+                (units > 0).then_some(self.numerator / units as f64)
             }
             Statistic::MeanPerUnit => None,
-            _ => (self.denominator > 0.0).then(|| self.numerator / self.denominator),
+            _ => (self.denominator > 0.0).then_some(self.numerator / self.denominator),
         }
     }
 }

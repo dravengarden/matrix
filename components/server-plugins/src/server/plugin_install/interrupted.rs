@@ -59,19 +59,20 @@ pub trait InterruptedStagingMachine: Sync {
     ) -> impl std::future::Future<Output = Option<InstallTarget>> + Send;
 }
 
-struct LiveMachine<'a> {
-    control: &'a MachineControl,
+struct LiveMachine {
+    state: Arc<AppState>,
     connection: ConnectionToken,
 }
 
-impl InterruptedStagingMachine for LiveMachine<'_> {
+impl InterruptedStagingMachine for LiveMachine {
     fn current(&self) -> bool {
-        self.control.is_current(&self.connection)
+        self.state.machine_control.is_current(&self.connection)
     }
 
     async fn receipt(&self, step: &InstallStep) -> Option<InstallReceipt> {
         match self
-            .control
+            .state
+            .machine_control
             .plugin_installation_step(&self.connection, step, None)
             .await
         {
@@ -85,7 +86,8 @@ impl InterruptedStagingMachine for LiveMachine<'_> {
 
     async fn target(&self, query: &InstallTargetQuery) -> Option<InstallTarget> {
         match self
-            .control
+            .state
+            .machine_control
             .plugin_installation_target(&self.connection, query)
             .await
         {
@@ -133,7 +135,7 @@ pub async fn recover_interrupted_staging(
             .collect();
         for plugin in plugins {
             let machine = LiveMachine {
-                control: &state.machine_control,
+                state: Arc::clone(&state),
                 connection: connection.clone(),
             };
             match recover_slot(

@@ -5,6 +5,7 @@
 //! an atomic first import before a typed store can be attached.
 
 #![warn(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,

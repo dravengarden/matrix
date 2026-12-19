@@ -731,6 +731,9 @@
         # _FORTIFY_SOURCE; keep C probes optimized so glibc does not reject
         # that valid combination during debug test builds.
         CFLAGS = "-O1";
+        # Enable the Rust nightly parallel compiler frontend to speed up
+        # single-crate builds while staying within Hawk concurrency budgets.
+        RUSTFLAGS = "-Z threads=8";
         # Cowboy is a low-throughput control plane with bursty JSON restore
         # allocations. Prefer promptly releasing memory over allocator
         # throughput: one arena, no thread cache, no dirty/muzzy decay, and no
@@ -817,7 +820,7 @@
       };
       cowboy-sandbox-runtime = pkgs.symlinkJoin {
         name = "cowboy-sandbox-runtime";
-        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap pkgs.typescript-go ];
+        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap pkgs.typescript ];
       };
       # Pinned at build time; the Agent API runs only in the contained
       # workerd runtime, with no Bun or unsandboxed fallback.
@@ -826,7 +829,7 @@
         MATRIX_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
         MATRIX_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
         MATRIX_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
-        MATRIX_TSGO = "${pkgs.typescript-go}/bin/tsgo";
+        MATRIX_TSGO = "${pkgs.typescript}/bin/tsc";
       };
       # This derived digest must never become a stale worker-generation pin.
       # Enforce it inside the immutable worker build as well as the root gate.
@@ -1043,6 +1046,7 @@
         src = code-adapter-src;
         strictDeps = true;
         CFLAGS = "-O1";
+        RUSTFLAGS = "-Z threads=8";
         nativeBuildInputs = [ pkgs.pkg-config ];
         buildInputs = [ pkgs.openssl ];
         cargoVendorDir = cowboy-crane-vendor;
@@ -1704,6 +1708,10 @@
         ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime vascoPkg ];
 
         shellHook = ''
+          case " ''${RUSTFLAGS:-} " in
+            *" -Z threads="*|*" -Zthreads="*) ;;
+            *) export RUSTFLAGS="''${RUSTFLAGS:+''$RUSTFLAGS }-Z threads=8" ;;
+          esac
           echo "matrix dev shell — rust + optional sccache + bun + sandbox runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
           echo "bun $(bun --version 2>/dev/null)"

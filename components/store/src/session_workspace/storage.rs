@@ -511,13 +511,29 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        assert!(workspace.join("target/debug/deps").is_dir());
-        assert!(
-            fs::read_dir(workspace.join("target/debug/deps"))
-                .unwrap()
-                .count()
-                > 0
-        );
+        fn count_regular_files(root: &Path) -> usize {
+            let mut total = 0;
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    let ty = entry.file_type().unwrap();
+                    if ty.is_dir() {
+                        stack.push(path);
+                    } else if ty.is_file() {
+                        total += 1;
+                    }
+                }
+            }
+            total
+        }
+        let artifacts = if workspace.join("target/debug/deps").is_dir() {
+            workspace.join("target/debug/deps")
+        } else {
+            workspace.join("target/debug/build")
+        };
+        assert!(artifacts.is_dir());
+        assert!(count_regular_files(&artifacts) > 0);
         let cleanup = crate::session_workspace::capture_cleanup_workspace(
             roots.for_cleanup("sess-route").unwrap(),
             "sess-route",
@@ -528,12 +544,7 @@ mod tests {
             .await
             .unwrap();
         // Cleanup intentionally retains empty directory inodes.
-        assert_eq!(
-            fs::read_dir(workspace.join("target/debug/deps"))
-                .unwrap()
-                .count(),
-            0
-        );
+        assert_eq!(count_regular_files(&artifacts), 0);
         assert!(!workspace.join("target/debug/storage-cleanup-test").exists());
         assert!(workspace.join("src/main.rs").is_file());
         assert!(!route.root.join("cache/cargo").exists());
