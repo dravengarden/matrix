@@ -174,13 +174,37 @@ function parseNetworkFailure(tail) {
   return NETWORK_ERRORS.find(([, pattern]) => pattern.test(request[1]))?.[0];
 }
 
-// Local `agy` model-catalog miss: a transient `fetchAvailableModels` snapshot
-// dropped the active model key from `agy`'s in-process cache (~5-6 min TTL).
-// Strictly anchored to `errorreport.go`'s `generating and executing:` line so
-// free-form model prose can never match.
+// Local `agy` model-catalog miss: either a transient `fetchAvailableModels`
+// snapshot dropped the active model key from `agy`'s in-process cache
+// (~5-6 min TTL), or startup `fetchAvailableModels` failed so `agy` booted
+// with an empty model catalog and no plan model (`MODEL_UNSPECIFIED`).
+// Strictly anchored to `errorreport.go`'s lines so free-form model prose can
+// never match.
 const UNKNOWN_MODEL_KEY_STEP = /^unknown model key ([A-Za-z0-9_.-]{1,128}): model not found$/;
+const MISSING_PLAN_MODEL_BODY =
+  /^(?:agent executor error:\s*)?(?:failed to construct executor:\s*)?plan model not specified; you must specify a valid model$/;
+const MISSING_PLAN_MODEL_STEP = new RegExp(
+  `${PREFIX}errorreport\\.go:\\d+\\] ((?:agent executor error: )?(?:failed to construct executor: )?)plan model not specified; you must specify a valid model$`,
+);
+
+function catalogMissKey(failure) {
+  if (failure?.missingPlanModel === true) return "\0missing-plan-model";
+  return typeof failure?.modelKey === "string" && failure.modelKey.length > 0
+    ? `key:${failure.modelKey}`
+    : "\0unknown-catalog-miss";
+}
 
 function parseStepFailureLine(line) {
+  const missingPlanModel = MISSING_PLAN_MODEL_STEP.exec(line);
+  if (missingPlanModel) {
+    return {
+      status: "MODEL_NOT_FOUND",
+      code: undefined,
+      localCatalogMiss: true,
+      missingPlanModel: true,
+      executor: Boolean(missingPlanModel[1]),
+    };
+  }
   const match = STEP_FAILURE.exec(line);
   if (!match) return undefined;
   const backend = parseBackendErrorHead(match[2]);
@@ -210,13 +234,22 @@ function parseStepFailureLine(line) {
 
 /**
  * Parse `agy`'s own terminal warning notice title (e.g.
- * `Antigravity: NOT_FOUND (code 404): …` or
- * `Antigravity: agent executor error: generating and executing: unknown model key …: model not found`)
+ * `Antigravity: NOT_FOUND (code 404): …`,
+ * `Antigravity: agent executor error: generating and executing: unknown model key …: model not found`,
+ * or `Antigravity: failed to construct executor: plan model not specified; you must specify a valid model`)
  * into a structured failure signature for session-scoped ownership checks.
  */
 export function parseNoticeStepFailure(title) {
   if (typeof title !== "string") return undefined;
   const body = title.replace(/^Antigravity:\s*/, "");
+  if (MISSING_PLAN_MODEL_BODY.test(body)) {
+    return {
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      localCatalogMiss: true,
+      missingPlanModel: true,
+    };
+  }
   const unwrapped = body.replace(
     /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/,
     "",
@@ -255,6 +288,8 @@ export function noticeMatchesStepFailure(title, failure) {
   if (!parsed) return false;
   if (Boolean(parsed.localCatalogMiss) !== Boolean(failure.localCatalogMiss)) return false;
   if (parsed.localCatalogMiss && failure.localCatalogMiss) {
+    if (Boolean(parsed.missingPlanModel) !== Boolean(failure.missingPlanModel)) return false;
+    if (parsed.missingPlanModel && failure.missingPlanModel) return true;
     return (
       typeof parsed.modelKey === "string" &&
       parsed.modelKey.length > 0 &&
@@ -438,7 +473,13 @@ export function parseRecords(text, sessionId, nonce) {
         executor: step.executor === true,
         status: step.status,
         code: step.code,
-        ...(step.localCatalogMiss ? { localCatalogMiss: true, modelKey: step.modelKey } : {}),
+        ...(step.localCatalogMiss
+          ? {
+              localCatalogMiss: true,
+              ...(step.modelKey !== undefined ? { modelKey: step.modelKey } : {}),
+              ...(step.missingPlanModel ? { missingPlanModel: true } : {}),
+            }
+          : {}),
         ...(step.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
         ...(step.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
         ...(step.network ? { network: step.network } : {}),
@@ -621,7 +662,13 @@ function classifyTerminalStepFailure(record) {
     status: record.status ?? null,
     code: record.code ?? null,
     recoverable,
-    ...(record.localCatalogMiss ? { localCatalogMiss: true, modelKey: record.modelKey } : {}),
+    ...(record.localCatalogMiss
+      ? {
+          localCatalogMiss: true,
+          ...(record.modelKey !== undefined ? { modelKey: record.modelKey } : {}),
+          ...(record.missingPlanModel ? { missingPlanModel: true } : {}),
+        }
+      : {}),
     ...(record.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
     ...(record.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
     ...(record.network ? { network: record.network } : {}),
@@ -766,7 +813,7 @@ export function classify(records, { prior = [] } = {}) {
       if (classifiedFailure !== undefined) {
         observedStepFailures.push(classifiedFailure);
         if (classifiedFailure.localCatalogMiss === true) {
-          observedCatalogMisses.set(classifiedFailure.modelKey, classifiedFailure);
+          observedCatalogMisses.set(catalogMissKey(classifiedFailure), classifiedFailure);
         }
       }
     } else if (record.kind === "success") {
@@ -882,10 +929,8 @@ export function observedCatalogMissFor(classified, modelKey = undefined) {
 export function markObservedCatalogMiss(classified, failure) {
   if (classified && typeof classified === "object" && failure && typeof failure === "object") {
     const existing = OBSERVED_CATALOG_MISSES.get(classified) ?? [];
-    const filtered =
-      typeof failure.modelKey === "string"
-        ? existing.filter((entry) => entry.modelKey !== failure.modelKey)
-        : existing;
+    const key = catalogMissKey(failure);
+    const filtered = existing.filter((entry) => catalogMissKey(entry) !== key);
     OBSERVED_CATALOG_MISSES.set(classified, [...filtered, failure]);
   }
   return classified;
@@ -1081,6 +1126,9 @@ export function incompleteTrailingRecordStart(windowText, { childExited = false 
  */
 export function stepFailureText(failure) {
   if (failure?.localCatalogMiss === true) {
+    if (failure.missingPlanModel === true) {
+      return "Antigravity started without a loaded model catalog (MODEL_NOT_FOUND).";
+    }
     return "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).";
   }
   const network = NETWORK_FAILURE_LABELS[failure?.network];

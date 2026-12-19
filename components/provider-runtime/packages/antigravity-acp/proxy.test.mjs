@@ -4935,6 +4935,81 @@ test("unknown model key catalog miss fails as non-recoverable provider_model_not
   assert.equal(rpcReply?.error?.data?.errorKind, "provider_model_not_found");
 });
 
+test("missing plan model (startup empty catalog) fails as non-recoverable provider_model_not_found and recycles the worker", async () => {
+  const logMissingPlan = [
+    "W1219 12:58:04.476000 1495577 user_prompt_submit.go:45] Not running UserPromptSubmit hooks: failed to resolve cascade config: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480100 1495577 errorreport.go:271] failed to construct executor: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480200 1495577 errorreport.go:271] plan model not specified; you must specify a valid model",
+  ].join("\n");
+  let recycled = 0;
+  const { proxy, agent, client } = harness({
+    stepRetryDelaysMs: [0, 0],
+    backend: classify(parseRecords(logMissingPlan)),
+    recycle: () => {
+      recycled += 1;
+    },
+  });
+  await proxy.fromClient(
+    request(9001, "initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        session: { compaction: {}, notices: {} },
+        _meta: { [CLEAN_RECYCLE_CAPABILITY_KEY]: { v: 1 } },
+      },
+    }),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 9001, result: { protocolVersion: 1 } });
+  await proxy.fromClient(request(9002, "session/new", { cwd: "/work/repo", mcpServers: [] }));
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 9002, result: { sessionId: "s" } });
+  await proxy.fromClient(
+    request(29, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "\n\u26a0 failed to construct executor: plan model not specified; you must specify a valid model\n",
+        },
+      },
+    },
+  });
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 29, result: { stopReason: "end_turn" } });
+
+  const prompts = agent.filter((message) => message.method === "session/prompt");
+  assert.equal(prompts.length, 1, "missing plan model must never auto-retry in the broken worker");
+  const reply = client.find((message) => message.id === 29);
+  assert.equal(reply?.error?.code, -32603);
+  assert.equal(reply?.error?.message, "antigravity_turn_error");
+  assert.equal(reply?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    reply?.error?.data?.message,
+    "Antigravity started without a loaded model catalog (MODEL_NOT_FOUND). Send a message to restart and continue.",
+  );
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_backend?.class, "ok");
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_step_failure, undefined);
+  assert.equal(reply?.error?.data?.cowboy?.recycle_worker, true);
+  assert.equal(recycled, 1, "missing plan model must recycle the poisoned agy worker");
+  assert.equal(proxy.staleModelCatalog, true);
+  assert.equal(proxy.staleCatalogGlobal, true);
+
+  // Any subsequent prompt racing in before process exit is refused with the same errorKind.
+  await proxy.fromClient(
+    request(30, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "again" }] }),
+  );
+  const blocked = client.find((message) => message.id === 30);
+  assert.equal(blocked?.error?.message, "antigravity_turn_error");
+  assert.equal(blocked?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    blocked?.error?.data?.message,
+    "Antigravity started without a loaded model catalog (MODEL_NOT_FOUND). Send a message to restart and continue.",
+  );
+});
+
 test("step auto-continue review hardening: truncated observation, backoff refusal, Stop after retry, shutdown during backoff, error usage, recycle, and echo precision", async () => {
   const log404 = [
     "I1202 05:17:44.000000 100 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",

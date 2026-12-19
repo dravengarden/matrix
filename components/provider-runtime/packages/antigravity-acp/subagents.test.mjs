@@ -2622,6 +2622,47 @@ test("subagents decline concurrent auto-retry on shared log, fail cleanly on cor
     /MODEL_NOT_FOUND/,
     "subsequent child start on stale catalog must be blocked",
   );
+
+  // 4. Startup empty-catalog failure (`plan model not specified`) also fails the child cleanly and latches the catalog fence.
+  const logMissingPlan = [
+    "E1219 12:58:04.480100 1495577 errorreport.go:271] failed to construct executor: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480200 1495577 errorreport.go:271] plan model not specified; you must specify a valid model",
+  ].join("\n");
+  const missingPlan = await parent({
+    stepRetryDelaysMs: [0, 0],
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(logMissingPlan)),
+  });
+  const childId5 = await startChild(missingPlan, {
+    prompt: "check startup catalog",
+    description: "Check startup catalog",
+  });
+  const p5 = sent(missingPlan.agent, "session/prompt").find((m) => m.params.sessionId === childId5);
+  await missingPlan.proxy.fromAgent(
+    childUpdate(childId5, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 failed to construct executor: plan model not specified; you must specify a valid model\n",
+      },
+    }),
+  );
+  await missingPlan.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p5.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  const missingPlanResult = await missingPlan.proxy.subagents.wait("s", childId5, 1);
+  assert.equal(missingPlanResult.state, "failed");
+  assert.equal(
+    missingPlanResult.error,
+    "Antigravity started without a loaded model catalog (MODEL_NOT_FOUND).",
+  );
+  assert.equal(missingPlan.proxy.staleModelCatalog, true);
+  assert.equal(missingPlan.proxy.isModelCatalogStale("gemini-4-neon"), true);
 });
 
 test("R2 subagent hardening: reserved reopen invalidated by Stop/Kill/eviction, late stale catalog closes unused child, and overlapping catalog keys keep corroboration", async () => {

@@ -1173,7 +1173,9 @@ export class Subagents {
     // retired child never discards process-wide catalog staleness (R4-#18).
     const observedCatalogMisses = observedCatalogMissesFor(settled);
     for (const miss of observedCatalogMisses) {
-      proxy.markModelCatalogStale?.(miss.modelKey);
+      proxy.markModelCatalogStale?.(miss.modelKey, undefined, {
+        missingPlanModel: miss.missingPlanModel === true,
+      });
     }
     const clearTurn = () => {
       if (proxy.turns.get(child.id) === turn) {

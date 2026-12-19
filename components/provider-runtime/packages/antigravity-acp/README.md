@@ -355,7 +355,9 @@ errors, non-Google hosts) stays an opaque executor error and fails the turn.
 
 Local `agy` model-catalog
 cache misses (`errorreport.go: generating and executing: unknown model key
-<key>: model not found`) are classified as non-recoverable `MODEL_NOT_FOUND`
+<key>: model not found`, or startup empty-catalog failures
+`errorreport.go: [failed to construct executor: ]plan model not specified; you
+must specify a valid model`) are classified as non-recoverable `MODEL_NOT_FOUND`
 step failures (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`,
 never auto-retried inside the stale worker and never parking the account) so
 the poisoned `agy` process is replaced cleanly on the next message. No barrier within 10 s, no log or an

@@ -805,6 +805,107 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
   }
 });
 
+test("missing plan model executor-construction failure parses strictly as non-recoverable MODEL_NOT_FOUND", async () => {
+  const missingPlanModel = [
+    "W1219 12:58:04.476000 1495577 user_prompt_submit.go:45] Not running UserPromptSubmit hooks: failed to resolve cascade config: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480100 1495577 errorreport.go:271] failed to construct executor: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480200 1495577 errorreport.go:271] plan model not specified; you must specify a valid model",
+  ].join("\n");
+  const r = classify(parseRecords(missingPlanModel));
+  assert.equal(r.class, "ok");
+  assert.deepEqual(r.refusals, []);
+  const failure = terminalStepFailureFor(r);
+  assert.deepEqual(failure, {
+    status: "MODEL_NOT_FOUND",
+    code: null,
+    recoverable: false,
+    localCatalogMiss: true,
+    missingPlanModel: true,
+  });
+  assert.deepEqual(observedCatalogMissesFor(r), [failure]);
+  assert.deepEqual(observedCatalogMissFor(r), failure);
+  assert.equal(isAutoContinuableStepFailure(failure), false);
+  assert.equal(stepFailureCode(failure), "model_not_found");
+  assert.equal(stepFailureLabel(failure), "MODEL_NOT_FOUND");
+  assert.equal(
+    stepFailureText(failure),
+    "Antigravity started without a loaded model catalog (MODEL_NOT_FOUND).",
+  );
+
+  // Notice parsing and strict matching: never cross-matches unknown-model-key or 404 failures.
+  const noticePrefixed =
+    "Antigravity: failed to construct executor: plan model not specified; you must specify a valid model";
+  const noticeRaw =
+    "failed to construct executor: plan model not specified; you must specify a valid model";
+  const noticeBare = "Antigravity: plan model not specified; you must specify a valid model";
+  const noticeKeyMiss =
+    "Antigravity: agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  for (const notice of [noticePrefixed, noticeRaw, noticeBare]) {
+    assert.deepEqual(parseNoticeStepFailure(notice), {
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      localCatalogMiss: true,
+      missingPlanModel: true,
+    });
+    assert.equal(noticeMatchesStepFailure(notice, failure), true, notice);
+    assert.equal(
+      noticeMatchesStepFailure(notice, {
+        status: "MODEL_NOT_FOUND",
+        code: null,
+        recoverable: false,
+        localCatalogMiss: true,
+        modelKey: "MODEL_PLACEHOLDER_M532",
+      }),
+      false,
+      "missingPlanModel notice must not match key-specific catalog miss",
+    );
+    assert.equal(
+      noticeMatchesStepFailure(notice, { status: "NOT_FOUND", code: 404, recoverable: true }),
+      false,
+    );
+  }
+  assert.equal(
+    noticeMatchesStepFailure(noticeKeyMiss, failure),
+    false,
+    "key-specific notice must not match missingPlanModel",
+  );
+
+  // Deduplicates paired lines while keeping distinct key-specific misses in the same window.
+  const combined = [
+    missingPlanModel,
+    "E1219 12:58:05.000000 1495577 errorreport.go:271] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ].join("\n");
+  const combinedResult = classify(parseRecords(combined));
+  assert.equal(observedCatalogMissesFor(combinedResult).length, 2);
+  assert.equal(
+    observedCatalogMissesFor(combinedResult).some((m) => m.missingPlanModel === true),
+    true,
+  );
+  assert.equal(
+    observedCatalogMissFor(combinedResult, "MODEL_PLACEHOLDER_M532")?.modelKey,
+    "MODEL_PLACEHOLDER_M532",
+  );
+
+  // Non-errorreport lines and malformed/trailing-text lines never match as missingPlanModel.
+  for (const rejected of [
+    "W1219 12:58:04.476000 1495577 user_prompt_submit.go:45] Not running UserPromptSubmit hooks: failed to resolve cascade config: plan model not specified; you must specify a valid model",
+    "I1219 12:58:04.480100 1495577 server.go:100] failed to construct executor: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480100 1495577 errorreport.go:271] conversation title generation: plan model not specified; you must specify a valid model",
+    "E1219 12:58:04.480100 1495577 errorreport.go:271] failed to construct executor: plan model not specified; you must specify a valid model extra",
+  ]) {
+    const parsed = classify(parseRecords(rejected));
+    assert.equal(parsed.class, "ok", rejected);
+    assert.equal(terminalStepFailureFor(parsed), undefined, rejected);
+    assert.equal(observedCatalogMissesFor(parsed).length, 0, rejected);
+  }
+  assert.equal(
+    parseNoticeStepFailure(
+      "Antigravity: generating and executing: plan model not specified; you must specify a valid model",
+    ),
+    undefined,
+  );
+});
+
 test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads mark incomplete, unknown status supersedes 404, and overlapping catalog misses keep every key", async () => {
   // 1. Unknown mixed-case statusTransport supersedes an earlier 404 as non-retryable, non-auth failure.
   const log404ThenUnknown = [

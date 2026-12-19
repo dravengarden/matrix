@@ -83,6 +83,15 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.268.0 records provider-runtime 1.3.124 with
+its owned Antigravity ACP package 1.0.87. Antigravity (0.2.138) classifies
+startup empty-catalog failures (`errorreport.go: [failed to construct
+executor: ]plan model not specified; you must specify a valid model`) as
+non-recoverable `MODEL_NOT_FOUND` (`provider_model_not_found`) failures and
+recycles the broken `agy` worker cleanly instead of silently finishing the turn
+with `end_turn`. The other 10 Plugins pinning provider-runtime advance one patch
+version.
+
 Component release 3.264.0 records provider-runtime 1.3.121 with upgraded
 upstream provider CLIs, ACP adapters, and Node 24.24.0 LTS across all 11 Agent
 Provider Plugins:

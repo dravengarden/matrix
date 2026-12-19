@@ -733,9 +733,10 @@ export class AcpProxy {
     this.activeSessionReopens = new Map();
     /** Non-prompt RPCs currently awaiting async preparation before entering `this.pending`. */
     this.inflightNonPromptRpcs = 0;
-    /** Set once `agy`'s in-process model catalog drops a selected model key (`MODEL_NOT_FOUND`). */
+    /** Set once `agy`'s in-process model catalog drops a selected model key or starts empty (`MODEL_NOT_FOUND`). */
     this.staleModelCatalog = false;
     this.staleCatalogGlobal = false;
+    this.staleCatalogMissingPlanModel = false;
     this.staleModelKeys = new Set();
     this.staleModels = new Set();
     /** Negotiated during ACP `initialize`: only recycle cleanly when the worker understands `recycle_worker`. */
@@ -2016,9 +2017,16 @@ export class AcpProxy {
     }
   }
 
-  /** Latch that `agy`'s in-process model catalog lost an active model key (`MODEL_NOT_FOUND`). */
-  markModelCatalogStale(modelKey = undefined, modelId = undefined) {
+  /** Latch that `agy`'s in-process model catalog lost a model key or started empty (`MODEL_NOT_FOUND`). */
+  markModelCatalogStale(
+    modelKey = undefined,
+    modelId = undefined,
+    { missingPlanModel = false } = {},
+  ) {
     this.staleModelCatalog = true;
+    if (missingPlanModel) {
+      this.staleCatalogMissingPlanModel = true;
+    }
     if (typeof modelKey === "string" && modelKey.length > 0) {
       this.staleModelKeys.add(modelKey);
     }
@@ -2043,6 +2051,14 @@ export class AcpProxy {
 
   /** Non-recoverable JSON-RPC error reply when refusing dispatch on a stale model catalog. */
   staleCatalogErrorReply(id, { recycleWorker = false } = {}) {
+    const failure = {
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      localCatalogMiss: true,
+      ...(this.staleCatalogMissingPlanModel && this.staleModelKeys.size === 0
+        ? { missingPlanModel: true }
+        : {}),
+    };
     return {
       jsonrpc: "2.0",
       id,
@@ -2050,7 +2066,7 @@ export class AcpProxy {
         code: TURN_ERROR_CODE,
         message: "antigravity_turn_error",
         data: {
-          message: `${stepFailureText({ status: "MODEL_NOT_FOUND", code: null, localCatalogMiss: true })} Send a message to restart and continue.`,
+          message: `${stepFailureText(failure)} Send a message to restart and continue.`,
           errorKind: "provider_model_not_found",
           cowboy: {
             antigravity_backend: {
@@ -4519,7 +4535,9 @@ export class AcpProxy {
     // before correction, auto-continue, turn removal, or any further await
     // (such as `settleMemory`) so no racing prompt can slip past the fence.
     for (const miss of observedCatalogMissesFor(settled)) {
-      this.markModelCatalogStale(miss.modelKey);
+      this.markModelCatalogStale(miss.modelKey, undefined, {
+        missingPlanModel: miss.missingPlanModel === true,
+      });
     }
     if (problem && (await this.correct(record, turn, problem, replyId, settled, message))) {
       return;
@@ -5061,7 +5079,9 @@ export class AcpProxy {
     if (!gap) return false;
     const gapCatalogMisses = observedCatalogMissesFor(gap);
     for (const miss of gapCatalogMisses) {
-      this.markModelCatalogStale(miss.modelKey);
+      this.markModelCatalogStale(miss.modelKey, undefined, {
+        missingPlanModel: miss.missingPlanModel === true,
+      });
     }
     const sharedLog =
       turn.subagents === true ||
