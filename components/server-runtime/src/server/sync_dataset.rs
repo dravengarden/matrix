@@ -1,7 +1,7 @@
-//! Thin `AppState` route binding over `cowboy_server_auth::server::sync_dataset`.
+//! Thin `AppState` route binding over `matrix_server_auth::server::sync_dataset`.
 
 use super::*;
-pub use cowboy_server_auth::server::sync_dataset::{
+pub use matrix_server_auth::server::sync_dataset::{
     SUBPROTOCOL, dataset_response, descriptor, matches, offers_protocol, socket_check,
 };
 

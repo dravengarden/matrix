@@ -723,7 +723,7 @@ async fn steer_and_durable_retired_submit_honor_recovery_reservation_and_retirem
 #[test]
 fn queued_wrap_up_route_requires_human_session_mutate_policy() {
     use axum::http::Method;
-    use cowboy_server_auth::server::http_policy::{automation_route_allowed, classify_route};
+    use matrix_server_auth::server::http_policy::{automation_route_allowed, classify_route};
     let path = "/api/sessions/sess-1/queue/q1/wrap-up";
     assert_eq!(
         classify_route(&Method::POST, path),

@@ -855,7 +855,7 @@ pub async fn api_review_fetch(
 /// projections. A remote Machine path does not exist on the Controller, so the
 /// Controller only applies the portable relative-path boundary and leaves the
 /// authoritative canonical/trusted-root check to that Machine's Zed adapter.
-pub use cowboy_server_code_buffers::server::zed_language_target;
+pub use matrix_server_code_buffers::server::zed_language_target;
 
 #[cfg(test)]
 mod discovery_tests {

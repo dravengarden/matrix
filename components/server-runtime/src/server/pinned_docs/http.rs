@@ -10,7 +10,7 @@ use axum::{
     http::request::Parts,
     routing::get,
 };
-use cowboy_server_auth::server::product_continuation::ProductContinuation;
+use matrix_server_auth::server::product_continuation::ProductContinuation;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()

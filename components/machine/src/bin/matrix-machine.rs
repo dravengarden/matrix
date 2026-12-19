@@ -13,19 +13,19 @@ fn main() -> anyhow::Result<()> {
         if matches!(sub, "__matrix-floor-plugin" | "__matrix-floor-exec") {
             return run_floor_helper(sub == "__matrix-floor-plugin");
         }
-        if sub == cowboy_machine::background_commands::init::BG_INIT_SUBCOMMAND {
-            let code = cowboy_machine::background_commands::init::run_from_args(&args[2..]);
+        if sub == matrix_machine::background_commands::init::BG_INIT_SUBCOMMAND {
+            let code = matrix_machine::background_commands::init::run_from_args(&args[2..]);
             std::process::exit(code);
         }
-        if sub == cowboy_machine::background_commands::runner::BG_RUNNER_SUBCOMMAND {
-            let code = cowboy_machine::background_commands::runner::run_from_args(&args[2..]);
+        if sub == matrix_machine::background_commands::runner::BG_RUNNER_SUBCOMMAND {
+            let code = matrix_machine::background_commands::runner::run_from_args(&args[2..]);
             std::process::exit(code);
         }
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(cowboy_machine::machine_cli::run("cowboy-machine"))
+    runtime.block_on(matrix_machine::machine_cli::run("cowboy-machine"))
 }
 
 fn check_floor() -> anyhow::Result<()> {
@@ -69,14 +69,14 @@ fn run_floor_helper(plugin: bool) -> anyhow::Result<()> {
     let output = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(cowboy_machine::plugin_process::run_floor_collector(
+        .block_on(matrix_machine::plugin_process::run_floor_collector(
             &program,
             &args.collect::<Vec<_>>(),
             &input,
             &env,
             expires_at_ms,
         ));
-    let output = cowboy_machine::plugin_process::floor_reply::encode(output)?;
+    let output = matrix_machine::plugin_process::floor_reply::encode(output)?;
     std::io::stdout().write_all(&output.stdout)?;
     std::io::stderr().write_all(&output.stderr)?;
     std::process::exit(output.status.code().unwrap_or(1))

@@ -19,7 +19,7 @@ use crate::provider_account::ProviderAccountId;
 use crate::store::turn_cache_facts::{
     AccountCacheMetrics, CacheMetricsTotals, DEFAULT_RETENTION_DAYS, SessionCacheMetrics,
 };
-use cowboy_server_auth::server::{AuthenticatedProductRequest, session_is_visible};
+use matrix_server_auth::server::{AuthenticatedProductRequest, session_is_visible};
 
 const MS_PER_HOUR: i64 = 3_600_000;
 const MS_PER_DAY: i64 = 86_400_000;
@@ -680,7 +680,7 @@ mod tests {
     use crate::core::SessionRegistration;
     use crate::store::ProductUser;
     use crate::store::provider_accounts::{Change, Mutation, MutationResult};
-    use cowboy_server_auth::server::{RouteAuth, classify_route};
+    use matrix_server_auth::server::{RouteAuth, classify_route};
 
     fn test_user(id: &str, username: &str) -> ProductUser {
         ProductUser {

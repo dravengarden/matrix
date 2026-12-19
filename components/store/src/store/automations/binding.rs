@@ -8,7 +8,7 @@ use crate::store::{
     PostgresStorage, SqliteStorage, observed_sql as sql, reader_floor::AgentRevision,
 };
 use anyhow::{Context as _, Result, ensure};
-use cowboy_wire::automations::{
+use matrix_wire::automations::{
     ResolvedPlacementV1, binding::AutomationBindingV1, capture::build_canonical_bundle,
     compute_placement_bound_definition_digest,
 };
@@ -77,7 +77,7 @@ fn verify(r: &AutomationRevisionRecord, row: &Evidence) -> Result<()> {
     );
     let captured = build_canonical_bundle(
         serde_json::from_str(&r.context_files_json)?,
-        cowboy_wire::automations::spec::ValidationPolicy::default(),
+        matrix_wire::automations::spec::ValidationPolicy::default(),
     )?;
     ensure!(
         // Stored quota size also includes metadata and the operation hash.
@@ -137,7 +137,7 @@ pub(super) fn snapshot(
     id: &str,
     number: i64,
 ) -> Result<PendingSnapshot> {
-    let spec: cowboy_wire::automations::spec::AutomationSpecV1 =
+    let spec: matrix_wire::automations::spec::AutomationSpecV1 =
         serde_json::from_str(&input.canonical_config_json)?;
     let backend = cowboy_provider_sdk::backend::legacy_backend(&input.provider_id)
         .context("unknown_backend")?;

@@ -20,7 +20,8 @@ pub use axum::{
     routing::{any, delete, get, post, put},
 };
 pub use base64::Engine as _;
-pub use cowboy_server_auth::server::{
+pub use futures::{SinkExt, StreamExt};
+pub use matrix_server_auth::server::{
     AuthenticatedProductRequest, PluginFenceState, PluginLifecycleFences,
     ProductAuthSessionSnapshot, ProductRequestAuth, WAIT_PREFIX, active_machine_plugin,
     authorize_ws_upgrade, current_machine_plugin_from_store, machine_diagnostic_event_visible,
@@ -28,7 +29,6 @@ pub use cowboy_server_auth::server::{
     product_auth_session_message_for, provider_auth_sync, random_machine_token, send_json,
     send_json_with_timeout, sync_dataset, ws_close_auth_required,
 };
-pub use futures::{SinkExt, StreamExt};
 pub use serde::{Deserialize, Serialize};
 pub use sha2::{Digest as _, Sha256};
 pub use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -114,7 +114,7 @@ pub async fn principal_still_valid(
     device_identity: Option<&crate::client_auth::DeviceAccessIdentity>,
     expected: &ProductPrincipal,
 ) -> bool {
-    cowboy_server_auth::server::principal_still_valid_for(
+    matrix_server_auth::server::principal_still_valid_for(
         ProductRequestAuth::from(state),
         via_cookie,
         cookie_token,

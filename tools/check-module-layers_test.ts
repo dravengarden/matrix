@@ -175,14 +175,14 @@ test("a new edge between two members of the same cycle fails", () => {
 test("module depth counts from the crate source directory, not a same-named directory above it", () => {
   const crates = new Map([
     [
-      "cowboy_store",
-      crate("cowboy_store", "pub mod store;\npub mod digest;", {
+      "matrix_store",
+      crate("matrix_store", "pub mod store;\npub mod digest;", {
         store: { "components/store/src/store.rs": "use super::digest::hex;" },
         digest: { "components/store/src/digest.rs": "pub fn hex() {}" },
       }),
     ],
   ]);
-  expect([...(buildGraph(crates).get("cowboy_store::store") ?? [])]).toEqual([
-    "cowboy_store::digest",
+  expect([...(buildGraph(crates).get("matrix_store::store") ?? [])]).toEqual([
+    "matrix_store::digest",
   ]);
 });

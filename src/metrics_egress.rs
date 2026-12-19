@@ -2,7 +2,7 @@
 //! attributes to series labels, so both use finite values. Native and client
 //! telemetry can keep richer attributes in local evidence.
 use anyhow::Result;
-use cowboy_wire::otlp::{Request, Signal};
+use matrix_wire::otlp::{Request, Signal};
 use opentelemetry_proto::tonic::{
     common::v1::{AnyValue, InstrumentationScope, KeyValue, any_value},
     metrics::v1::{HistogramDataPoint, Metric, metric},

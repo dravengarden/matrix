@@ -187,7 +187,7 @@ pub fn collect_turn(
     Ok(images)
 }
 
-pub use cowboy_wire::managed_calls::media::{
+pub use matrix_wire::managed_calls::media::{
     ARTIFACT_MARKER, Delivery, ImageArtifact, MAX_DECODED_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES,
 };
 

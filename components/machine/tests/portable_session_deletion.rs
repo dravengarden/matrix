@@ -28,7 +28,7 @@ fn generated_launcher_refuses_unsigned_active_and_committed_before_selection() {
         &bundle.join("cowboy-machine"),
         &format!(
             "#!/bin/sh\nif [ \"${{1-}}\" = --check-portable-session-deletion ]; then exec {} \"$@\"; fi\nprintf bootstrap > {}\n",
-            quote(Path::new(env!("CARGO_BIN_EXE_cowboy-machine"))),
+            quote(Path::new(env!("CARGO_BIN_EXE_matrix-machine"))),
             quote(&selected)
         ),
     );
@@ -36,7 +36,7 @@ fn generated_launcher_refuses_unsigned_active_and_committed_before_selection() {
         executable(&bundle.join(name), "#!/bin/sh\nexit 99\n");
     }
     let path = std::env::var_os("PATH").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_cowboy-machine-install"))
+    let output = Command::new(env!("CARGO_BIN_EXE_matrix-machine-install"))
         .env_clear()
         .env("HOME", home.path())
         .env("PATH", &path)

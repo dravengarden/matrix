@@ -2,7 +2,7 @@
 //! Machine observation, policy, display surface, target or Cardea credential.
 use super::*;
 use crate::oidc::cardea_v4::Approval;
-use cowboy_server_auth::server::cardea_grant::v4::Review;
+use matrix_server_auth::server::cardea_grant::v4::Review;
 use serde_json::json;
 
 #[derive(Deserialize)]

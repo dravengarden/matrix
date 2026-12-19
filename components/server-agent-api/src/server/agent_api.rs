@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use cowboy_codeact_runtime::{BoxFuture, CallBudget};
+use matrix_codeact_runtime::{BoxFuture, CallBudget};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
@@ -742,7 +742,7 @@ impl SessionHost<'_> {
     async fn stage_call_result(
         &self,
         args: &Value,
-        budget: &cowboy_codeact_runtime::CallBudget<'_>,
+        budget: &matrix_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
         only_keys(args, &["call_id", "offset", "chars", "compact"])?;
         self.observed_ops.lock().push("calls.result".to_owned());
@@ -766,7 +766,7 @@ impl SessionHost<'_> {
     async fn read_call_result(
         &self,
         args: &Value,
-        budget: Option<&cowboy_codeact_runtime::CallBudget<'_>>,
+        budget: Option<&matrix_codeact_runtime::CallBudget<'_>>,
     ) -> Result<Value, String> {
         only_keys(args, &["call_id", "offset", "chars", "compact"])?;
         self.observed_ops.lock().push("calls.result".to_owned());

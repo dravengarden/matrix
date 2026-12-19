@@ -102,7 +102,7 @@ pub(crate) async fn app_state(store: Store, data: &Path) -> Arc<AppState> {
         web_push: WebPushService::open(data).unwrap(),
         product_auth_enabled: true,
         product_authentication: Arc::new(crate::auth_plugins::ProductAuthentication::disabled()),
-        agent_api: Arc::new(cowboy_server_agent_api::server::agent_api::Bridge),
+        agent_api: Arc::new(matrix_server_agent_api::server::agent_api::Bridge),
     })
 }
 
@@ -519,7 +519,7 @@ mod promotion_tests {
             device_identity: None,
             permissions: None,
         };
-        let routes = cowboy_server_routes::provider_routes(state).with_state(state.clone());
+        let routes = matrix_server_routes::provider_routes(state).with_state(state.clone());
         crate::server::AccountTestClient::new(routes, auth)
             .await
             .send(
@@ -623,7 +623,7 @@ async fn mounted_provider_auth_alias_caller_matrix() {
     use crate::server::{AccountTestClient, capability_exposure::test_support::Fixture};
     for pins in [vec![], vec!["claude-code=ovh".into()]] {
         let fixture = Fixture::with_pins(
-            Arc::new(cowboy_server_agent_api::server::agent_api::Bridge),
+            Arc::new(matrix_server_agent_api::server::agent_api::Bridge),
             Hub::new(),
             "provider-test",
             None,
@@ -632,7 +632,7 @@ async fn mounted_provider_auth_alias_caller_matrix() {
         )
         .await;
         let state = &fixture.state;
-        let routes = cowboy_server_routes::provider_routes(state).with_state(state.clone());
+        let routes = matrix_server_routes::provider_routes(state).with_state(state.clone());
         let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
         let connection = state.machine_control.install(
             "hawk".into(),

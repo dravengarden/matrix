@@ -25,6 +25,6 @@ pub use cowboy::{
     workspace, workspace_extensions, wrap_up,
 };
 
-pub use cowboy_server_runtime::agent_api;
+pub use matrix_server_runtime::agent_api;
 pub mod server;
-pub use cowboy_server_runtime::widgets;
+pub use matrix_server_runtime::widgets;

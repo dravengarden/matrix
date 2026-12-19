@@ -4,14 +4,14 @@
 //! live in `cowboy-server-runtime` and are re-exported here so `routes.rs`,
 //! `serve()`, and `agent_api` compile in parallel via Cargo pipelining.
 
-pub use cowboy_server_runtime::server::*;
+pub use matrix_server_runtime::server::*;
 mod blueprints;
 use cowboy::portolan::mirror::Mirror;
 
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
-use cowboy_server_agent_api::server::agent_api;
+use matrix_server_agent_api::server::agent_api;
 use persistence_lifetime::{FatalPersistenceTeardown, PersistenceLifetime};
 
 fn start_frontend_performance_store(
@@ -469,16 +469,16 @@ async fn serve_axum(
 
     let app = Router::new()
         .merge(blueprints::routes(mirror))
-        .merge(cowboy_server_routes::platform_routes(&state))
-        .merge(cowboy_server_routes::preference_routes())
-        .merge(cowboy_server_routes::provider_routes(&state))
-        .merge(cowboy_server_routes::machine_routes(&state))
-        .merge(cowboy_server_routes::session_routes(&state))
-        .merge(cowboy_server_routes::code_routes(&state))
-        .merge(cowboy_server_agent_api::server::routes::product_routes(
+        .merge(matrix_server_routes::platform_routes(&state))
+        .merge(matrix_server_routes::preference_routes())
+        .merge(matrix_server_routes::provider_routes(&state))
+        .merge(matrix_server_routes::machine_routes(&state))
+        .merge(matrix_server_routes::session_routes(&state))
+        .merge(matrix_server_routes::code_routes(&state))
+        .merge(matrix_server_agent_api::server::routes::product_routes(
             &state,
         ))
-        .merge(cowboy_server_agent_api::server::routes::machine_post_edit_routes())
+        .merge(matrix_server_agent_api::server::routes::machine_post_edit_routes())
         // Everything else: the separately deployed SPA, with index.html
         // fallback for client-side routes.
         .fallback(static_handler)
@@ -572,7 +572,7 @@ fn spawn_background_tasks(
             adopt_shared_provider_authentication(&adoption_state).await;
         }),
         tokio::spawn(session_trash::run_retention(Arc::clone(state))),
-        tokio::spawn(cowboy_server_runtime::server::session_tasks::observe(
+        tokio::spawn(matrix_server_runtime::server::session_tasks::observe(
             Arc::clone(state),
         )),
         tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
@@ -588,25 +588,25 @@ fn spawn_background_tasks(
             state.shutdown.clone(),
         )),
         tokio::spawn(
-            cowboy_server_runtime::server::subagents::reconcile::run_reconciler(
+            matrix_server_runtime::server::subagents::reconcile::run_reconciler(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),
         ),
         tokio::spawn(
-            cowboy_server_runtime::server::swarms::reconcile::run_reconciler(
+            matrix_server_runtime::server::swarms::reconcile::run_reconciler(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),
         ),
         tokio::spawn(
-            cowboy_server_runtime::server::workflows::reconcile::run_reconciler(
+            matrix_server_runtime::server::workflows::reconcile::run_reconciler(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),
         ),
         tokio::spawn(
-            cowboy_server_runtime::server::experiments_api::run_guardrail_watcher(
+            matrix_server_runtime::server::experiments_api::run_guardrail_watcher(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),
@@ -686,7 +686,7 @@ async fn start_portolan(
                 args.config_remote.as_deref(),
                 args.config_defaults_owner.as_deref(),
                 args.config_reconcile,
-                cowboy_server_runtime::server::agent_tools::previous_group,
+                matrix_server_runtime::server::agent_tools::previous_group,
                 store
                     .clone()
                     .context("portolan requires persistent storage")?,

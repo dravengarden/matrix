@@ -10,8 +10,8 @@ use crate::store::experiments::{
     ExperimentMcpCallFact, normalize_error_code, normalize_inner_op, sha256_hex,
 };
 use crate::store::preferences::skills::catalog;
-use cowboy_wire::execution_environment::ExecutionBinding;
-use cowboy_wire::experiment_wire::ExperimentExtensionOverrides;
+use matrix_wire::execution_environment::ExecutionBinding;
+use matrix_wire::experiment_wire::ExperimentExtensionOverrides;
 
 /// Metadata already held by an emitter. The collector derives keyed identifiers
 /// and interns digests off the response path.

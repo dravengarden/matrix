@@ -1,6 +1,6 @@
 //! Core-security fixtures checked against Controller host preparation.
 
-use cowboy_store::core_security::tests::{Fixture, fresh_round_trip, write_config};
+use matrix_store::core_security::tests::{Fixture, fresh_round_trip, write_config};
 
 /// Omitting both the core-security config and the database must not start an
 /// in-memory Controller, and a database alone is not enough either.

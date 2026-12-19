@@ -130,9 +130,9 @@
       machine-stub-files = [
         ./components/machine/Cargo.toml
         ./components/machine/src/lib.rs
-        ./components/machine/src/bin/cowboy-machine.rs
-        ./components/machine/src/bin/cowboy-machine-install.rs
-        ./components/machine/src/bin/cowboy-execution-host.rs
+        ./components/machine/src/bin/matrix-machine.rs
+        ./components/machine/src/bin/matrix-machine-install.rs
+        ./components/machine/src/bin/matrix-execution-host.rs
       ];
       cli-files = [
         ./components/cli/Cargo.toml
@@ -404,7 +404,7 @@
           ./src/code_review/git_parse.rs
           ./src/files.rs
           ./src/workspace_roots.rs
-          ./src/bin/cowboy-code-adapter.rs
+          ./src/bin/matrix-code-adapter.rs
         ] ++ plugin-sdk-files ++ provider-sdk-files ++ [
           # Cargo loads every workspace member manifest, but this slice never
           # compiles the wire modules.
@@ -454,7 +454,7 @@
         ./components/store/src/artifacts/echo.rs
         ./src/agent_sink.rs
         ./src/native_configuration.rs
-        ./src/bin/cowboy-codex-app-server.rs
+        ./src/bin/matrix-codex-app-server.rs
         ./src/cgroup.rs
         # src/cgroup/containment is gated by machine-host and is not worker code.
         ./src/claude_shell.rs
@@ -702,7 +702,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-aBW+SJ9yXuFU9lqUUilyleNMKRfp8UvVwXt7W6I7rYs=";
+        hash = "sha256-4z53c6mmX8mifLwbF6cP6yLCg1iqycawFDHIzoeTk+c=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -750,7 +750,7 @@
       # Controller lives in the cowboy-server package; the release keeps
       # shipping it as bin/cowboy so ExecStart paths and the CLI do not move.
       cowboy-controller-cargo-args =
-        "--locked -p cowboy-server --bin cowboy-controller -p cowboy --bin cowboy-acp-worker --bin cowboy-codex-app-server";
+        "--locked -p matrix-server --bin cowboy-controller -p cowboy --bin matrix-acp-worker --bin matrix-codex-app-server";
       cowboy-controller-common = cowboy-release-cenv // {
         pname = "cowboy";
         version = "0.1.0";
@@ -803,17 +803,18 @@
         buildPhase = ''
           runHook preBuild
           cargo build --locked --offline --release --target x86_64-unknown-linux-musl \
-            -p cowboy-codeact-runtime --bin cowboy-sandbox-supervisor
+            -p matrix-codeact-runtime --bin matrix-sandbox-supervisor
           runHook postBuild
         '';
         installPhase = ''
           runHook preInstall
-          bin=target/x86_64-unknown-linux-musl/release/cowboy-sandbox-supervisor
+          bin=target/x86_64-unknown-linux-musl/release/matrix-sandbox-supervisor
           if readelf -l "$bin" | grep -q INTERP; then
             echo "Sandbox supervisor must be self-contained" >&2
             exit 1
           fi
-          install -Dm755 "$bin" "$out/bin/cowboy-sandbox-supervisor"
+          install -Dm755 "$bin" "$out/bin/matrix-sandbox-supervisor"
+          ln -s matrix-sandbox-supervisor "$out/bin/cowboy-sandbox-supervisor"
           runHook postInstall
         '';
         doCheck = false;
@@ -828,7 +829,7 @@
         MATRIX_AGENT_SANDBOX_BWRAP = "${cowboy-sandbox-runtime}/bin/bwrap";
         MATRIX_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
         MATRIX_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
-        MATRIX_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
+        MATRIX_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/matrix-sandbox-supervisor";
         MATRIX_TSGO = "${pkgs.typescript}/bin/tsc";
       };
       # This derived digest must never become a stale worker-generation pin.
@@ -876,7 +877,9 @@
       # Keep the same runnable links in the package and its hermetic check.
       matrix-controller-links = ''
         ln -s cowboy "$out/bin/matrix"
-        ln -s cowboy-acp-worker "$out/bin/matrix-machine-worker"
+        ln -s matrix-acp-worker "$out/bin/cowboy-acp-worker"
+        ln -s matrix-acp-worker "$out/bin/matrix-machine-worker"
+        ln -s matrix-codex-app-server "$out/bin/cowboy-codex-app-server"
         test -x "$out/bin/matrix"
         test -x "$out/bin/matrix-machine-worker"
       '';
@@ -905,7 +908,7 @@
         src = cowboy-src;
         cargoDeps = cowboy-cargo-deps;
         cargoBuildFlags = builtins.tail (pkgs.lib.splitString " " cowboy-controller-cargo-args);
-        cargoTestFlags = [ "-p" "sqlite-observe" "-p" "cowboy" "-p" "cowboy-cli" "-p" "cowboy-store" "-p" "cowboy-server-accounts" "-p" "cowboy-server-auth" "-p" "cowboy-server-code" "-p" "cowboy-server-code-buffers" "-p" "cowboy-server-plugins" "-p" "cowboy-server-runtime" "-p" "cowboy-server-agent-api" "-p" "cowboy-server-telemetry" "-p" "cowboy-server" "-p" "cowboy-wire" ];
+        cargoTestFlags = [ "-p" "sqlite-observe" "-p" "cowboy" "-p" "matrix-cli" "-p" "matrix-store" "-p" "matrix-server-accounts" "-p" "matrix-server-auth" "-p" "matrix-server-code" "-p" "matrix-server-code-buffers" "-p" "matrix-server-plugins" "-p" "matrix-server-runtime" "-p" "matrix-server-agent-api" "-p" "matrix-server-telemetry" "-p" "matrix-server" "-p" "matrix-wire" ];
         # cowboy-server dev-depends on cowboy-machine, which enables the
         # machine-host tests of the base crate in this build. This one runs a
         # real nested cargo build, which the sandbox (no writable toolchain
@@ -943,7 +946,7 @@
         buildInputs = [ pkgs.openssl ];
         cargoVendorDir = cowboy-crane-vendor;
         cargoExtraArgs =
-          "--locked --no-default-features --features machine-host -p cowboy-cli --bin cowboy -p cowboy-machine --bin cowboy-machine --bin cowboy-machine-install --bin cowboy-execution-host";
+          "--locked --no-default-features --features machine-host -p matrix-cli --bin matrix -p matrix-machine --bin matrix-machine --bin matrix-machine-install --bin matrix-execution-host";
         doCheck = false;
       };
       cowboy-machine-deps = craneLib.buildDepsOnly (cowboy-machine-common // {
@@ -955,14 +958,19 @@
           ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
           # User services have a closed PATH. Supply the connection tool while
           # retaining the OS user's existing gh login and configuration.
-          wrapProgram $out/bin/cowboy \
+          wrapProgram $out/bin/matrix \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
-          wrapProgram $out/bin/cowboy-machine \
+          wrapProgram $out/bin/matrix-machine \
             --prefix PATH : ${machine-runtime-path}
+          ln -s matrix "$out/bin/cowboy"
+          ln -s .matrix-wrapped "$out/bin/.cowboy-wrapped"
+          ln -s matrix-machine "$out/bin/cowboy-machine"
+          ln -s matrix-machine-install "$out/bin/cowboy-machine-install"
+          ln -s matrix-execution-host "$out/bin/cowboy-execution-host"
         '';
         meta = {
-          description = "Stable Cowboy Machine host for detached ACP workers";
-          mainProgram = "cowboy-machine";
+          description = "Stable Matrix Machine host for detached ACP workers";
+          mainProgram = "matrix-machine";
         };
       });
 
@@ -995,7 +1003,7 @@
         buildPhase = ''
           runHook preBuild
           if ! cargo test --offline --locked --release --no-default-features \
-            --features machine-host -p cowboy-machine --lib --no-run --message-format=json \
+            --features machine-host -p matrix-machine --lib --no-run --message-format=json \
             > conformance-build.json; then
             python3 - <<'PY'
           import json, pathlib, sys
@@ -1016,7 +1024,7 @@
           artifacts = [json.loads(line) for line in pathlib.Path("conformance-build.json").read_text().splitlines()]
           executables = [artifact["executable"] for artifact in artifacts
               if artifact.get("reason") == "compiler-artifact"
-              and artifact["target"]["name"] == "cowboy_machine"
+              and artifact["target"]["name"] == "matrix_machine"
               and artifact["target"]["kind"] == ["lib"]
               and artifact["profile"]["test"] and artifact.get("executable")]
           if len(executables) != 1:
@@ -1051,7 +1059,7 @@
         buildInputs = [ pkgs.openssl ];
         cargoVendorDir = cowboy-crane-vendor;
         cargoExtraArgs =
-          "--locked --no-default-features --features code-adapter --bin cowboy-code-adapter";
+          "--locked --no-default-features --features code-adapter --bin matrix-code-adapter";
         doCheck = false;
       };
       cowboy-code-adapter-deps = craneLib.buildDepsOnly (cowboy-code-adapter-common // {
@@ -1059,9 +1067,12 @@
       });
       cowboy-code-adapter = craneLib.buildPackage (cowboy-code-adapter-common // {
         cargoArtifacts = cowboy-code-adapter-deps;
+        postInstall = ''
+          ln -s matrix-code-adapter "$out/bin/cowboy-code-adapter"
+        '';
         meta = {
-          description = "Filesystem and Git adapter for Cowboy Machine";
-          mainProgram = "cowboy-code-adapter";
+          description = "Filesystem and Git adapter for Matrix Machine";
+          mainProgram = "matrix-code-adapter";
         };
       });
 
@@ -1230,7 +1241,7 @@
       retained-execution-runtime = cowboy-workers.packages.${system}.cowboy-execution-runtime;
       execution-configuration-for = runtime: pkgs.writeText "cowboy-execution.json" (builtins.toJSON {
         schema = 1;
-        host_command = "${cowboy-machine}/bin/cowboy-execution-host";
+        host_command = "${cowboy-machine}/bin/matrix-execution-host";
         executor = {
           command = "${runtime}/bin/codex";
           sha256 = runtime.executorDigest;

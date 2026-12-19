@@ -1,7 +1,7 @@
 //! Runtime tracing contracts live in `cowboy-wire`; Machine dispatch timing
 //! stays here because it reports through the Controller log pipeline.
 
-pub use cowboy_wire::runtime_trace::*;
+pub use matrix_wire::runtime_trace::*;
 
 #[cfg(feature = "machine-host")]
 #[derive(Default)]

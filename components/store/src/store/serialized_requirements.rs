@@ -4,7 +4,7 @@
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
-use cowboy_wire::machine_protocol::account_admission::SerializedAccount;
+use matrix_wire::machine_protocol::account_admission::SerializedAccount;
 
 impl Store {
     /// Add every positively advertised account and return the full durable
@@ -92,7 +92,7 @@ requirements!(SqliteStorage);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_wire::machine_protocol::{
+    use matrix_wire::machine_protocol::{
         SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION as VERSION, account_admission::Capabilities,
     };
 

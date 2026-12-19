@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-integration-tests"
+name = "matrix-integration-tests"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,21 +8,21 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_integration_tests"
+name = "matrix_integration_tests"
 path = "src/lib.rs"
 
 [features]
 default = ["full"]
 full = []
-machine-host = ["cowboy/machine-host", "cowboy-server/machine-host", "cowboy-machine/machine-host"]
+machine-host = ["cowboy/machine-host", "matrix-server/machine-host", "matrix-machine/machine-host"]
 
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["full", "machine-host", "test-support"] }
-cowboy-machine = { version = "0.1.0", path = "../machine", features = ["full", "machine-host", "test-support"] }
+matrix-machine = { version = "0.1.0", path = "../machine", features = ["full", "machine-host", "test-support"] }
 cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
-cowboy-server = { version = "0.1.0", path = "../server", features = ["full", "machine-host", "test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-server = { version = "0.1.0", path = "../server", features = ["full", "machine-host", "test-support"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -65,4 +65,4 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 
 [package.metadata.cargo-machete]
-ignored = ["cowboy-wire"]
+ignored = ["matrix-wire"]

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cowboy::analytical_query::{MIN_WINDOW_MS, TimeRangeLimits, filter_hash};
-use cowboy_evals_stats::{Log2Hist, laney_p_chart, xmr_chart};
 use cowboy_plugin_sdk::EvalMetricStatistic as Statistic;
+use matrix_evals_stats::{Log2Hist, laney_p_chart, xmr_chart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

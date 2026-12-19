@@ -1,4 +1,4 @@
-pub use cowboy_server::server::{
+pub use matrix_server::server::{
     AuthenticatedProductRequest, PluginFenceState, PluginLifecycleFences, ProductRequestAuth,
     http_policy::auth_now_ms, operator_approval,
 };
@@ -7,20 +7,20 @@ mod plugin_install_integration;
 mod provider_auth_sync_integration;
 
 pub mod plugin_install {
-    pub use cowboy_server::server::plugin_install::*;
+    pub use matrix_server::server::plugin_install::*;
 }
 
 pub mod provider_auth_sync {
-    pub use cowboy_server::server::provider_auth_sync::*;
+    pub use matrix_server::server::provider_auth_sync::*;
 }
 
 pub mod telemetry_binding {
-    pub use cowboy_server::server::telemetry_binding::{
+    pub use matrix_server::server::telemetry_binding::{
         Effects, advance, background, coordinate, export, recovery, surface, test_fixtures,
     };
 
     pub mod tests {
-        pub use cowboy_server::server::telemetry_binding::test_fixtures::FixtureEffects;
+        pub use matrix_server::server::telemetry_binding::test_fixtures::FixtureEffects;
     }
 
     pub mod live {
@@ -34,28 +34,28 @@ pub mod telemetry_binding {
         };
         pub use crate::telemetry_plugin::writer_admission::WriteScope;
         pub use anyhow::Result;
-        pub use cowboy_server::server::telemetry_binding::live::LiveEffects;
+        pub use matrix_server::server::telemetry_binding::live::LiveEffects;
         pub use std::sync::{Arc, atomic::Ordering};
 
         pub mod tests;
     }
 
     pub mod resolution {
-        pub use cowboy_server::server::telemetry_binding::resolution::{
+        pub use matrix_server::server::telemetry_binding::resolution::{
             Observation, resolve_fixture,
         };
         pub mod surface {
-            pub use cowboy_server::server::telemetry_binding::resolution::surface::view::OperationView;
+            pub use matrix_server::server::telemetry_binding::resolution::surface::view::OperationView;
             pub mod tests {
-                pub use cowboy_server::server::telemetry_binding::test_fixtures::HttpFixture as Fixture;
+                pub use matrix_server::server::telemetry_binding::test_fixtures::HttpFixture as Fixture;
             }
         }
         pub mod tests {
             use super::Observation;
             use crate::machine_protocol::telemetry_binding::{BindingObservation, BindingStep};
             use anyhow::Result;
-            pub use cowboy_server::server::telemetry_binding::resolution::coordinate;
-            pub use cowboy_server::server::telemetry_binding::test_fixtures::resolution_authority as authority;
+            pub use matrix_server::server::telemetry_binding::resolution::coordinate;
+            pub use matrix_server::server::telemetry_binding::test_fixtures::resolution_authority as authority;
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
             pub struct Observer {

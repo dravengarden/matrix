@@ -226,7 +226,7 @@ fn merge_bounds(mut ranges: Vec<Bounds>) -> Vec<Bounds> {
 
 pub(in crate::server::evals) struct Row {
     pub rollup: EvalRollupRow,
-    pub cluster: Option<cowboy_evals_stats::ClusterKey>,
+    pub cluster: Option<matrix_evals_stats::ClusterKey>,
 }
 
 struct Partition {
@@ -330,7 +330,7 @@ async fn load(
                 rows.into_iter()
                     .map(|row| Row {
                         rollup: row.rollup,
-                        cluster: Some(cowboy_evals_stats::ClusterKey {
+                        cluster: Some(matrix_evals_stats::ClusterKey {
                             session_id: row.session_id,
                             session_created_at_ms: row.session_created_at_ms,
                         }),

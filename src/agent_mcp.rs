@@ -15,7 +15,7 @@ use crate::managed_calls::cli::{exchange, wiring};
 use crate::managed_calls::protocol::{Action, MAX_WAIT_MS};
 
 // The resident tool surface. The on-demand SDK catalog behind it is served
-// by the Controller (`cowboy_server::agent_api`), so catalog edits do not
+// by the Controller (`matrix_server::agent_api`), so catalog edits do not
 // recompile this crate.
 pub const EXECUTE_DESCRIPTION: &str = "Perform one scoped Matrix action; discover arguments with matrix_read(help). action + arguments, and a stable operation ID for writes. Reuse identical input/ID after uncertainty; query matrix_receipt. Actions have individual receipts, never a cross-action transaction. Calls obey the session's Tools policy.";
 

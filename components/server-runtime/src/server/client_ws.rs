@@ -217,7 +217,7 @@ pub fn project_outbound(
                     meta.execution_binding
                         .as_ref()
                         .is_none_or(|b| b.automation_run().is_none())
-                        && cowboy_server_auth::server::principal_can_see_session_meta(
+                        && matrix_server_auth::server::principal_can_see_session_meta(
                             principal, meta,
                         )
                 })
@@ -231,7 +231,7 @@ pub fn project_outbound(
             {
                 return None;
             }
-            cowboy_server_auth::server::principal_can_see_session_meta(principal, session)
+            matrix_server_auth::server::principal_can_see_session_meta(principal, session)
                 .then_some(message)
         }
         // Without a FanoutFrame's detached owner metadata, fail closed for
@@ -353,7 +353,7 @@ async fn principal_still_valid(
     device_identity: Option<&crate::client_auth::DeviceAccessIdentity>,
     expected: &ProductPrincipal,
 ) -> anyhow::Result<bool> {
-    cowboy_server_auth::server::try_principal_still_valid_for(
+    matrix_server_auth::server::try_principal_still_valid_for(
         ProductRequestAuth::from(state),
         via_cookie,
         cookie_token,

@@ -15,7 +15,7 @@ pub use axum::{
     routing::{get, post},
 };
 pub use base64::Engine as _;
-pub use cowboy_server_auth::server::{
+pub use matrix_server_auth::server::{
     AuthenticatedProductRequest, PluginFenceState, PluginLifecycleFences, ProductRequestAuth,
     RouteAuth, active_machine_plugin, classify_route, current_machine_plugin_from_store,
     no_store_json, operator_approval, product_continuation, provider_auth_sync,

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-pub use cowboy_evals_stats::experiments::{
+pub use matrix_evals_stats::experiments::{
     ArmWindowStats, BOOTSTRAP_RESAMPLES, DECISION_RULE_INSITU_V1, DecisionPolicyParams,
     GuardrailEvaluation, HARD_MIN_COVERAGE, HARD_MIN_DAYS, HARD_MIN_EFFICIENCY_GAIN,
     HARD_MIN_SESSIONS_PER_ARM, HARD_MIN_SESSIONS_PER_CELL_ARM, HARD_NON_INFERIORITY_MARGIN,
@@ -20,7 +20,7 @@ pub use cowboy_evals_stats::experiments::{
     bootstrap_mean_diff, bootstrap_ratio_of_means, clopper_pearson_upper, erfc_approx,
     percentile_u64, srm_pvalue_two_arm,
 };
-use cowboy_evals_stats::experiments::{
+use matrix_evals_stats::experiments::{
     collect_diagnostic_reasons, evaluate_cell_json, evaluate_srm_cohorts, round8,
 };
 

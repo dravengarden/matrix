@@ -1,6 +1,6 @@
 //! Compatibility re-export of the shared wire identity and stop command contract.
-pub use cowboy_wire::provider_account::account_stop_command_id;
-pub use cowboy_wire::session_agent_key::SessionAgentKey;
+pub use matrix_wire::provider_account::account_stop_command_id;
+pub use matrix_wire::session_agent_key::SessionAgentKey;
 
 #[cfg(test)]
 #[test]

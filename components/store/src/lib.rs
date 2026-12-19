@@ -103,25 +103,25 @@ pub mod transcript_anchors;
 // Wire modules re-exported at the root, matching the base crate, so
 // `crate::machine_protocol` and its neighbours resolve the same way here.
 #[cfg(feature = "full")]
-pub use cowboy_wire::agent_api as agent_api_limits;
+pub use matrix_wire::agent_api as agent_api_limits;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::execution_environment;
+pub use matrix_wire::execution_environment;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::execution_protocol;
+pub use matrix_wire::execution_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::machine_auth;
+pub use matrix_wire::machine_auth;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::machine_protocol;
+pub use matrix_wire::machine_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::mcp_binding;
+pub use matrix_wire::mcp_binding;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::provider_account;
+pub use matrix_wire::provider_account;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::runtime_wire;
+pub use matrix_wire::runtime_wire;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::service_identity;
-pub use cowboy_wire::wrap_up;
-pub use cowboy_wire::{post_edit_inspect, project_environment};
+pub use matrix_wire::service_identity;
+pub use matrix_wire::wrap_up;
+pub use matrix_wire::{post_edit_inspect, project_environment};
 #[cfg(feature = "full")]
 #[doc(hidden)]
 pub use png;

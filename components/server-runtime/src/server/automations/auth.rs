@@ -6,7 +6,7 @@ use std::io::Read as _;
 
 use anyhow::{Context as _, Result};
 use axum::http::StatusCode;
-use cowboy_server_auth::server::product_session_has_recent_step_up;
+use matrix_server_auth::server::product_session_has_recent_step_up;
 
 use super::super::{AppState, AuthenticatedProductRequest};
 use crate::admin::AdminRole;

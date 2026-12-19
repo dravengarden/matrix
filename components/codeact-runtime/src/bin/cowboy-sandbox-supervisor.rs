@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use cowboy_codeact_runtime::supervisor::{
+use matrix_codeact_runtime::supervisor::{
     Delegated, Limits, MAX_HORIZON, MAX_OUTPUT, Stage, Verdict, launch_main, monotonic_ns,
     watchdog_main,
 };
@@ -200,7 +200,7 @@ fn handle(sup: &mut Delegated, req: &Value, cancelled: &AtomicU64) -> Value {
         return json!({"verdict": "invalid_request"});
     };
     let Some(stdin) =
-        cowboy_codeact_runtime::b64::decode_strict(req["stdin_b64"].as_str().unwrap_or(""))
+        matrix_codeact_runtime::b64::decode_strict(req["stdin_b64"].as_str().unwrap_or(""))
     else {
         return json!({"verdict": "invalid_request"});
     };
@@ -212,14 +212,14 @@ fn handle(sup: &mut Delegated, req: &Value, cancelled: &AtomicU64) -> Value {
     let is_cancelled = || req_id.is_some_and(|id| cancelled.load(Ordering::SeqCst) >= id);
     match sup.run_cancellable(&stage, &stdin, &limits, &is_cancelled) {
         Verdict::Completed { output } => {
-            json!({"verdict": "completed", "output_b64": cowboy_codeact_runtime::b64::encode(&output)})
+            json!({"verdict": "completed", "output_b64": matrix_codeact_runtime::b64::encode(&output)})
         }
         Verdict::Failed {
             exit,
             signal,
             diagnostic,
         } => {
-            json!({"verdict": "failed", "exit": exit, "signal": signal, "diagnostic_b64": cowboy_codeact_runtime::b64::encode(&diagnostic)})
+            json!({"verdict": "failed", "exit": exit, "signal": signal, "diagnostic_b64": matrix_codeact_runtime::b64::encode(&diagnostic)})
         }
         Verdict::Deadline => json!({"verdict": "deadline"}),
         Verdict::OutputTooLarge => json!({"verdict": "output_too_large"}),

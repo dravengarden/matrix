@@ -1,5 +1,5 @@
 use clap::Parser;
-use cowboy_cli::cli::Cli;
+use matrix_cli::cli::Cli;
 
 #[cfg(all(not(target_env = "msvc"), not(target_family = "wasm")))]
 #[global_allocator]

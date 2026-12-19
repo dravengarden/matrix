@@ -4,7 +4,7 @@ use crate::core_security::ControllerLock;
 #[tokio::test]
 async fn sqlite_persistence_post_open_startup_error_drains_before_unlock() {
     use clap::Parser as _;
-    use cowboy_cli::cli::{Cli, Command};
+    use matrix_cli::cli::{Cli, Command};
 
     let dir = tempfile::tempdir().unwrap();
     let plugins = crate::plugin_dir::PluginDir::open(dir.path()).unwrap();

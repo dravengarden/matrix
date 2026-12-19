@@ -1169,7 +1169,7 @@ impl Sampler {
         let dropped = self.links.dropped.load(Ordering::Relaxed);
         if dropped > self.reported_dropped {
             tracing::warn!(
-                target: "cowboy_machine::heartbeat_gap",
+                target: "matrix_machine::heartbeat_gap",
                 event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGapDropped.as_str(),
                 gap_instance = self.links.instance,
                 count = dropped - self.reported_dropped,
@@ -1203,7 +1203,7 @@ impl Sampler {
             _ => "",
         };
         tracing::warn!(
-            target: "cowboy_machine::heartbeat_gap",
+            target: "matrix_machine::heartbeat_gap",
             event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGap.as_str(),
             session = %observed.session,
             gap_worker_epoch = %observed.epoch,
@@ -1345,7 +1345,7 @@ fn log_scope(scope: &Scope<'_>, session: &str, ring: &History, gap: &GapNotice) 
     let (cgroup, truncated) = bounded(scope.path, MAX_TEXT);
     let opt = |value: Option<u64>| value.map_or(UNAVAILABLE, saturate);
     tracing::warn!(
-        target: "cowboy_machine::heartbeat_gap",
+        target: "matrix_machine::heartbeat_gap",
         event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGapScope.as_str(),
         session = %session,
         gap_instance = scope.instance,

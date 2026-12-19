@@ -1025,7 +1025,7 @@ pub fn arm_requires_machine_delivery(layer: ExperimentLayer, arm: &ArmSpec) -> b
             !matches!(cfg.profile.as_str(), "default" | "v1_current")
                 || !cfg.features.is_empty()
                 || cfg.min_shim_version.as_deref().is_some_and(
-                    cowboy_wire::experiment_wire::is_stricter_than_baseline_shim_version,
+                    matrix_wire::experiment_wire::is_stricter_than_baseline_shim_version,
                 )
         }
         ExperimentLayer::MatrixMcp => arm
@@ -1065,7 +1065,7 @@ impl SessionEnrollmentInput {
                 .and_then(|cfg| cfg.min_shim_version.as_deref())
         {
             let stricter_than_default =
-                cowboy_wire::experiment_wire::is_stricter_than_baseline_shim_version(min_ver);
+                matrix_wire::experiment_wire::is_stricter_than_baseline_shim_version(min_ver);
             let Some(serving) = self.serving_shim_version.as_deref() else {
                 if stricter_than_default {
                     return Err("shim_version_unverified");

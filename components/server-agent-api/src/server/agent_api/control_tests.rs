@@ -219,11 +219,11 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
         .map(|m| m[1].to_owned())
         .filter(|name| {
             !name.starts_with("routes::")
-                && !name.starts_with("cowboy_server_routes::")
-                && !name.starts_with("cowboy_server_accounts::")
-                && !name.starts_with("cowboy_server_code::")
-                && !name.starts_with("cowboy_server_plugins::")
-                && !name.starts_with("cowboy_server_agent_api::")
+                && !name.starts_with("matrix_server_routes::")
+                && !name.starts_with("matrix_server_accounts::")
+                && !name.starts_with("matrix_server_code::")
+                && !name.starts_with("matrix_server_plugins::")
+                && !name.starts_with("matrix_server_agent_api::")
         })
         .collect();
     for (surface, actual) in [

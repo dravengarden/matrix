@@ -1067,7 +1067,7 @@ pub async fn prepare_windowed_result<F>(
     meta: &crate::core::SessionMeta,
     ledger: &crate::managed_calls::service::Ledger,
     call_id: &str,
-    budget: &cowboy_codeact_runtime::CallBudget<'_>,
+    budget: &matrix_codeact_runtime::CallBudget<'_>,
     window: F,
 ) -> Result<serde_json::Value, String>
 where
@@ -1094,7 +1094,7 @@ pub async fn read_windowed_result<F>(
     meta: &crate::core::SessionMeta,
     ledger: &crate::managed_calls::service::Ledger,
     call_id: &str,
-    budget: Option<&cowboy_codeact_runtime::CallBudget<'_>>,
+    budget: Option<&matrix_codeact_runtime::CallBudget<'_>>,
     window: F,
 ) -> Result<serde_json::Value, String>
 where
@@ -1119,7 +1119,7 @@ pub async fn read_windowed_result_in<F>(
     store: Option<&Store>,
     ledger: &crate::managed_calls::service::Ledger,
     call_id: &str,
-    budget: Option<&cowboy_codeact_runtime::CallBudget<'_>>,
+    budget: Option<&matrix_codeact_runtime::CallBudget<'_>>,
     window: F,
 ) -> Result<serde_json::Value, String>
 where
@@ -1130,7 +1130,7 @@ where
     if value.get("state").and_then(serde_json::Value::as_str) == Some("error") {
         return Ok(value);
     }
-    if budget.is_some_and(cowboy_codeact_runtime::CallBudget::is_closed) {
+    if budget.is_some_and(matrix_codeact_runtime::CallBudget::is_closed) {
         return Err("budget_exceeded".to_owned());
     }
     let record = match ledger.inspect(call_id).await {
@@ -1158,12 +1158,12 @@ async fn prepare_windowed_result_in<'a, F>(
     store: Option<&Store>,
     ledger: &crate::managed_calls::service::Ledger,
     call_id: &str,
-    budget: Option<&'a cowboy_codeact_runtime::CallBudget<'a>>,
+    budget: Option<&'a matrix_codeact_runtime::CallBudget<'a>>,
     window: F,
 ) -> Result<
     (
         serde_json::Value,
-        Option<cowboy_codeact_runtime::ReplyReservation<'a>>,
+        Option<matrix_codeact_runtime::ReplyReservation<'a>>,
     ),
     String,
 >

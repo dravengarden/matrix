@@ -12,7 +12,7 @@ use super::{StorageBackend, Store, observed_sql as sql};
 use crate::model::settings_keys::{
     AGENT_TOOLS_PREFIX, AGENT_TURN_BUDGET_PREFIX, SESSION_TOOLS_PREFIX, SESSION_TURN_BUDGET_PREFIX,
 };
-use cowboy_wire::managed_calls::canonical_digest;
+use matrix_wire::managed_calls::canonical_digest;
 
 const SELECT: &str = "SELECT key, value FROM settings WHERE key LIKE 'agent_tools:%' \
     OR key LIKE 'session_tools:%' OR key LIKE 'agent_turn_budget:%' \

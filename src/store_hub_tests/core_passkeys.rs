@@ -2,12 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use cowboy_store::core_passkeys::STORAGE_CAPABILITY;
-use cowboy_store::core_passkeys::tests::{
+use matrix_store::core_passkeys::STORAGE_CAPABILITY;
+use matrix_store::core_passkeys::tests::{
     assert_passkey_plugin_round_trip_and_import, unlock_fixture_directories,
 };
-use cowboy_store::plugin_dir::PluginDir;
-use cowboy_store::store::Store;
+use matrix_store::plugin_dir::PluginDir;
+use matrix_store::store::Store;
 
 use crate::plugin_runtime::PluginRuntime;
 

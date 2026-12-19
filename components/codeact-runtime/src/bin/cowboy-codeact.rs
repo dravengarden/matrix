@@ -1,5 +1,5 @@
 //! Private NDJSON bridge for a trusted local host. Never expose this transport remotely.
-use cowboy_codeact_runtime::{BoxFuture, Host, Sandbox};
+use matrix_codeact_runtime::{BoxFuture, Host, Sandbox};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

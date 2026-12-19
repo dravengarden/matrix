@@ -24,7 +24,7 @@ setInterval(()=>{},1000);
 "#,
     )
     .unwrap();
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_cowboy-codeact"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_matrix-codeact"))
         .args([
             program,
             runner,

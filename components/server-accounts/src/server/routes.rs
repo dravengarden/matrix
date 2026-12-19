@@ -192,7 +192,7 @@ pub fn session_acknowledge_routes() -> Router<Arc<AccountsState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_server_auth::server::{AccountTestClient, account_caller_cases};
+    use matrix_server_auth::server::{AccountTestClient, account_caller_cases};
     use provider_accounts::browser::navigate_tests::{add_account, restricted_state};
     use serde_json::{Value, json};
 
@@ -418,7 +418,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_http_caller_matrix() {
-        use cowboy_server_auth::server::{RouteAuth, classify_route};
+        use matrix_server_auth::server::{RouteAuth, classify_route};
         assert_eq!(
             classify_route(&axum::http::Method::GET, "/api/browser-index"),
             RouteAuth::ProductOperator

@@ -1,10 +1,10 @@
 //! Native-session registration against a real Hub, run as the registration
 //! hook of the store crate's native-binding contract.
 
-use cowboy_store::store::provider_accounts::logins::tests::*;
-use cowboy_store::store::provider_accounts::logins::*;
-use cowboy_store::store::provider_accounts::{Change, Mutation, MutationResult};
-use cowboy_store::store::{Store, TestPool};
+use matrix_store::store::provider_accounts::logins::tests::*;
+use matrix_store::store::provider_accounts::logins::*;
+use matrix_store::store::provider_accounts::{Change, Mutation, MutationResult};
+use matrix_store::store::{Store, TestPool};
 
 /// The Hub projection the store crate cannot name: commit first, then publish
 /// under a fresh admission check. If revocation wins between the two

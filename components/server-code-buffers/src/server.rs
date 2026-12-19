@@ -12,10 +12,10 @@ pub use axum::http::{HeaderMap, StatusCode, header};
 pub use axum::middleware;
 pub use axum::response::{IntoResponse, Response};
 pub use axum::routing::{get, post, put};
-pub use cowboy_server_auth::server::http_policy::*;
-pub use cowboy_server_auth::server::product_auth_api::*;
-pub use cowboy_server_auth::server::types::*;
-pub use cowboy_server_auth::server::{
+pub use matrix_server_auth::server::http_policy::*;
+pub use matrix_server_auth::server::product_auth_api::*;
+pub use matrix_server_auth::server::types::*;
+pub use matrix_server_auth::server::{
     AuthenticatedProductRequest, ProductRequestAuth, RouteAuth, http_policy, operator_approval,
     product_auth_api, product_continuation, types,
 };

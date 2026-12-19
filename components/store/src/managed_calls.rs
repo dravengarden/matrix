@@ -16,15 +16,15 @@ pub mod snapshot;
 
 #[cfg(feature = "full")]
 pub mod authority;
-pub use cowboy_wire::managed_calls::lifecycle;
+pub use matrix_wire::managed_calls::lifecycle;
 pub mod media;
 pub mod notice;
-pub use cowboy_wire::managed_calls::protocol;
-pub use cowboy_wire::managed_calls::review;
+pub use matrix_wire::managed_calls::protocol;
+pub use matrix_wire::managed_calls::review;
 #[cfg(feature = "full")]
 pub mod service;
 
-pub use cowboy_wire::managed_calls::*;
+pub use matrix_wire::managed_calls::*;
 
 #[cfg(test)]
 mod tests {

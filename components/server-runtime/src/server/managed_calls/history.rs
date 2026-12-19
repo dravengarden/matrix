@@ -1,4 +1,4 @@
-//! Context asks (see `cowboy_wire::managed_calls::history`): export the named
+//! Context asks (see `matrix_wire::managed_calls::history`): export the named
 //! sessions' recorded history as plain-text documents for the child's round,
 //! and check the citations of its answer against the same rendering.
 //!

@@ -22,7 +22,7 @@ fn refresh_cli_preserves_a_legacy_install_and_rejects_wrong_service() {
         for name in ["cowboy-machine", "cowboy-code-adapter", "cowboy-acp-worker"] {
             std::fs::write(bundle.join(name), name).unwrap();
         }
-        let native = env!("CARGO_BIN_EXE_cowboy-machine").replace('\'', "'\\''");
+        let native = env!("CARGO_BIN_EXE_matrix-machine").replace('\'', "'\\''");
         std::fs::write(
             bundle.join("cowboy-machine"),
             format!("#!/bin/sh\nexec '{native}' \"$@\"\n"),
@@ -80,7 +80,7 @@ fn refresh_cli_preserves_a_legacy_install_and_rejects_wrong_service() {
             let body = format!("{{\"service_id\":\"{service}\"}}");
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         });
-        let output = Command::new(env!("CARGO_BIN_EXE_cowboy-machine-install"))
+        let output = Command::new(env!("CARGO_BIN_EXE_matrix-machine-install"))
             .env("HOME", home.path())
             .args([
                 "--refresh",

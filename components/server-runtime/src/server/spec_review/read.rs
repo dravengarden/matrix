@@ -15,7 +15,7 @@ use cowboy::{
         select_session_base_comparison,
     },
 };
-use cowboy_server_code::server::remote_code_request;
+use matrix_server_code::server::remote_code_request;
 use std::collections::BTreeSet;
 
 pub(in crate::server) const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;

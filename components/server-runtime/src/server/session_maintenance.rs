@@ -11,7 +11,7 @@ pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
 
-pub use cowboy_server_auth::server::WAIT_PREFIX;
+pub use matrix_server_auth::server::WAIT_PREFIX;
 pub const MACHINE_CONNECTION_WAIT: &str = "waiting for Machine connection";
 /// The runtime Machine is connected but must prove its egress again first.
 pub const EVIDENCE_WAIT: &str = "waiting for the Machine network check";

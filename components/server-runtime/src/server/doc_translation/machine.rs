@@ -16,7 +16,7 @@ use super::service::{
     BlockInput, CodexDispatch, TranslateError, UpstreamBatchResult, UpstreamBoxFuture,
 };
 use crate::machine_protocol::portable_usage::PortableTranslationBlock;
-use cowboy_server_accounts::server::AccountsState;
+use matrix_server_accounts::server::AccountsState;
 
 pub struct MachineDispatch {
     pub state: Arc<AccountsState>,

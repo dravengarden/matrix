@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-server-auth"
+name = "matrix-server-auth"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,7 +8,7 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_server_auth"
+name = "matrix_server_auth"
 path = "src/lib.rs"
 
 [features]
@@ -45,7 +45,7 @@ webauthn-rs = { version = "0.5", default-features = false, features = [
 
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 ed25519-dalek = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
@@ -60,4 +60,4 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 
 [package.metadata.cargo-machete]
-ignored = ["cowboy-wire"]
+ignored = ["matrix-wire"]

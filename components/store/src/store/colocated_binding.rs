@@ -1,11 +1,11 @@
 use crate::store::observed_sql as sql;
 use anyhow::Result;
-use cowboy_wire::execution_environment::{
+use matrix_wire::execution_environment::{
     ColocatedBindingV1, ColocatedPendingV1, ExecutionBinding,
 };
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
-use cowboy_wire::machine_protocol::colocated::FailureCode;
+use matrix_wire::machine_protocol::colocated::FailureCode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

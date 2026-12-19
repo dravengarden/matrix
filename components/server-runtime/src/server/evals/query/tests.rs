@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use cowboy_evals_stats::{ClusterKey, ClusterSums, difference, proportion_estimate};
 use cowboy_plugin_sdk::EvalMetricStatistic;
+use matrix_evals_stats::{ClusterKey, ClusterSums, difference, proportion_estimate};
 use serde_json::json;
 
 use super::*;

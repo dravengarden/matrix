@@ -1,7 +1,7 @@
 //! In-memory OpenSSH `PROTOCOL.sshsig` Ed25519 verification layered over
-//! `cowboy_wire::machine_auth`.
+//! `matrix_wire::machine_auth`.
 //!
-//! Signing and key generation stay on `cowboy_wire::machine_auth` so the
+//! Signing and key generation stay on `matrix_wire::machine_auth` so the
 //! retained-worker wire interface remains unchanged; verification runs purely
 //! in memory via `ring::signature::ED25519` without temp files or subprocesses.
 
@@ -18,7 +18,7 @@ use base64::Engine as _;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::Digest as _;
 
-pub use cowboy_wire::machine_auth::{
+pub use matrix_wire::machine_auth::{
     LEGACY_PROVIDER_RELEASE_SIGNATURE_NAMESPACE, MACHINE_SIGNATURE_NAMESPACE, MachineIdentity,
     PROVIDER_AUTH_SIGNATURE_NAMESPACE, fingerprint, validate_public_key,
 };

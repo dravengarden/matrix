@@ -338,7 +338,7 @@ async fn pin(
     // Pins may be changed while the Machine is offline. This is a session
     // metadata mutation, not a Code read, so use the original product
     // credential and the normal session-mutation policy.
-    use cowboy_server_auth::server::product_continuation::ProductContinuation;
+    use matrix_server_auth::server::product_continuation::ProductContinuation;
     let auth = super::ProductRequestAuth::from(state.as_ref());
     let Ok(credential) = ProductContinuation::capture(
         auth,

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, ensure_private_run_root};
-use cowboy_codeact_runtime::{BoxFuture, CallBudget, Host};
+use matrix_codeact_runtime::blitz::{BlitzConfig, BlitzPool, ensure_private_run_root};
+use matrix_codeact_runtime::{BoxFuture, CallBudget, Host};
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
 

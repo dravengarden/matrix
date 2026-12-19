@@ -13,7 +13,7 @@ use crate::store::experiments::{
     ExperimentActorKind, ExperimentDecisionSnapshotRecord, ExperimentLayer, ExperimentPolicyFloors,
     ExperimentSpec, ExperimentState, ProposalAction, ProposalState, salted_owner_hash,
 };
-use cowboy_server_auth::server::{AuthenticatedProductRequest, session_is_visible};
+use matrix_server_auth::server::{AuthenticatedProductRequest, session_is_visible};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 

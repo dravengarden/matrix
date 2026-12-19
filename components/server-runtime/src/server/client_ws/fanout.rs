@@ -111,7 +111,7 @@ impl LegacySessionTracker {
                 meta.execution_binding
                     .as_ref()
                     .is_none_or(|b| b.automation_run().is_none())
-                    && cowboy_server_auth::server::principal_can_see_session_meta(principal, meta)
+                    && matrix_server_auth::server::principal_can_see_session_meta(principal, meta)
             })
             .cloned()
             .collect();
@@ -175,7 +175,7 @@ pub(super) async fn auth_snapshot(
     state: &AppState,
     token: &str,
 ) -> anyhow::Result<Option<ProductAuthSessionSnapshot>> {
-    cowboy_server_auth::server::try_product_auth_session_message_for(
+    matrix_server_auth::server::try_product_auth_session_message_for(
         state.store.as_ref(),
         &state.hub,
         &state.product_authentication,
@@ -502,7 +502,7 @@ pub(crate) fn resolve_fanout_delivery<'a>(
                 .execution_binding
                 .as_ref()
                 .is_some_and(|b| b.automation_run().is_some())
-                || !cowboy_server_auth::server::principal_can_see_session_meta(principal, session)
+                || !matrix_server_auth::server::principal_can_see_session_meta(principal, session)
             {
                 return FanoutDelivery::Skip;
             }

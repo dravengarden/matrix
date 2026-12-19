@@ -208,7 +208,7 @@ async fn health_evidence(
 struct LaneCounts {
     emitted: u64,
     dropped: u64,
-    lag: cowboy_evals_stats::Log2Hist,
+    lag: matrix_evals_stats::Log2Hist,
 }
 
 async fn lane_health(
@@ -279,7 +279,7 @@ async fn lane_health(
         json!({
             "lane": lane, "family": family,
             "emitted": totals.emitted, "dropped": totals.dropped,
-            "lag_ms_p95": cowboy_evals_stats::histogram_quantile(&totals.lag, 0.95).estimate,
+            "lag_ms_p95": matrix_evals_stats::histogram_quantile(&totals.lag, 0.95).estimate,
         })
     }).collect(), false))
 }

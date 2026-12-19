@@ -19,12 +19,12 @@ pub use axum::{
     routing::{get, post, put},
 };
 pub use base64::Engine as _;
-pub use cowboy_server_auth::server::{
+pub use matrix_server_auth::server::{
     AuthenticatedProductRequest, ProductRequestAuth, no_store_json, operator_approval,
     product_continuation, web_security,
 };
-pub use cowboy_server_code_buffers::server::code_buffers;
-pub use cowboy_server_code_buffers::server::zed_language_target;
+pub use matrix_server_code_buffers::server::code_buffers;
+pub use matrix_server_code_buffers::server::zed_language_target;
 pub use serde::{Deserialize, Serialize};
 pub use sha2::{Digest as _, Sha256};
 pub use std::collections::{BTreeSet, HashMap};

@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-store"
+name = "matrix-store"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,7 +8,7 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_store"
+name = "matrix_store"
 path = "src/lib.rs"
 
 [features]
@@ -19,8 +19,8 @@ full = [
   "dep:axum",
   "dep:cardea-core",
   "dep:chacha20poly1305",
-  "dep:cowboy-evals-stats",
-  "dep:cowboy-wire",
+  "dep:matrix-evals-stats",
+  "dep:matrix-wire",
   "dep:ed25519-dalek",
   "dep:password-hash",
   "dep:png",
@@ -30,13 +30,13 @@ full = [
   "dep:uuid",
   "dep:webauthn-rs",
   "dep:x25519-dalek",
-  "cowboy-wire/full",
+  "matrix-wire/full",
 ]
-machine-host = ["dep:cowboy-wire", "dep:png", "cowboy-wire/machine-host"]
-test-support = ["cowboy-wire/test-fixtures"]
+machine-host = ["dep:matrix-wire", "dep:png", "matrix-wire/machine-host"]
+test-support = ["matrix-wire/test-fixtures"]
 
 [dependencies]
-cowboy-evals-stats = { workspace = true, optional = true }
+matrix-evals-stats = { workspace = true, optional = true }
 signal-codes = { version = "0.1.0", path = "../signal-codes" }
 sqlite-observe = { version = "0.1.0", path = "../sqlite-observe", optional = true }
 cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0", optional = true }
@@ -76,7 +76,7 @@ serde_json = "1"
 semver = "1"
 rand = "0.8"
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
-cowboy-wire = { version = "0.1.0", path = "../wire", optional = true }
+matrix-wire = { version = "0.1.0", path = "../wire", optional = true }
 tempfile = "3"
 cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
 chacha20poly1305 = { version = "0.10", optional = true }
@@ -88,7 +88,7 @@ rustix = { version = "1", features = ["process", "fs", "net"] }
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
 
 [dev-dependencies]
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]

@@ -1,6 +1,6 @@
 use clap::Parser;
-use cowboy_cli::cli::Cli;
-use cowboy_server_runtime::server::persistence_lifetime::FatalPersistenceTeardown;
+use matrix_cli::cli::Cli;
+use matrix_server_runtime::server::persistence_lifetime::FatalPersistenceTeardown;
 
 #[cfg(all(not(target_env = "msvc"), not(target_family = "wasm")))]
 #[global_allocator]
@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(async move {
-        cowboy_server::install_controller_hooks();
+        matrix_server::install_controller_hooks();
         Cli::parse().run().await
     });
     finish_invocation(result)

@@ -15,7 +15,7 @@ members = ["components/cli", "components/codeact-runtime", "components/integrati
 exclude = ["plugins/zed/adapter"]
 
 [workspace.dependencies]
-cowboy-evals-stats = { version = "0.1.0", path = "components/evals-stats" }
+matrix-evals-stats = { version = "0.1.0", path = "components/evals-stats" }
 blitz-protocol = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
 blitz-discovery = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
 blitz-skills = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
@@ -38,8 +38,8 @@ full = [
   "dep:cardea-core",
   "dep:cowboy-plugin-sdk",
   "dep:cowboy-provider-sdk",
-  "dep:cowboy-store",
-  "dep:cowboy-wire",
+  "dep:matrix-store",
+  "dep:matrix-wire",
   "dep:ed25519-dalek",
   "dep:flate2",
   "dep:futures",
@@ -67,8 +67,8 @@ full = [
   "dep:url",
   "dep:web-push-native",
   "dep:x25519-dalek",
-  "cowboy-wire/full",
-  "cowboy-store/full",
+  "matrix-wire/full",
+  "matrix-store/full",
 ]
 machine-host = [
   "dep:blitz-protocol",
@@ -79,8 +79,8 @@ machine-host = [
   "dep:axum",
   "dep:cowboy-plugin-sdk",
   "dep:cowboy-provider-sdk",
-  "dep:cowboy-store",
-  "dep:cowboy-wire",
+  "dep:matrix-store",
+  "dep:matrix-wire",
   "dep:flate2",
   "dep:futures",
   "dep:notify",
@@ -91,11 +91,11 @@ machine-host = [
   "dep:shell-words",
   "dep:toml",
   "dep:url",
-  "cowboy-wire/machine-host",
-  "cowboy-store/machine-host",
+  "matrix-wire/machine-host",
+  "matrix-store/machine-host",
 ]
-# Test helpers that downstream crates (cowboy-server) also need.
-test-support = ["cowboy-wire?/test-fixtures", "cowboy-store?/test-support"]
+# Test helpers that downstream crates (matrix-server) also need.
+test-support = ["matrix-wire?/test-fixtures", "matrix-store?/test-support"]
 code-adapter = [
   "dep:ignore",
   "dep:nucleo-matcher",
@@ -109,13 +109,13 @@ code-adapter = [
 ]
 
 [[bin]]
-name = "cowboy-acp-worker"
+name = "matrix-acp-worker"
 path = "src/bin/cowboy-acp-worker.rs"
 test = false
 
 [[bin]]
-name = "cowboy-code-adapter"
-path = "src/bin/cowboy-code-adapter.rs"
+name = "matrix-code-adapter"
+path = "src/bin/matrix-code-adapter.rs"
 required-features = ["code-adapter"]
 test = false
 
@@ -181,8 +181,8 @@ p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"], optional = true
 ring = { version = "0.17", optional = true }
 rand = "0.8"
 cowboy-provider-sdk = { version = "=3.11.0", path = "components/provider-sdk", optional = true }
-cowboy-wire = { version = "0.1.0", path = "components/wire", optional = true }
-cowboy-store = { version = "0.1.0", path = "components/store", default-features = false, optional = true }
+matrix-wire = { version = "0.1.0", path = "components/wire", optional = true }
+matrix-store = { version = "0.1.0", path = "components/store", default-features = false, optional = true }
 tempfile = "3"
 cowboy-plugin-sdk = { version = "=1.30.0", path = "components/plugin-sdk", optional = true }
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
@@ -214,8 +214,8 @@ toml = { version = "1", default-features = false, features = ["parse", "display"
 tikv-jemallocator = "0.7"
 
 [dev-dependencies]
-cowboy-wire = { version = "0.1.0", path = "components/wire", features = ["test-fixtures"] }
-cowboy-store = { version = "0.1.0", path = "components/store", default-features = false, features = ["test-support"] }
+matrix-wire = { version = "0.1.0", path = "components/wire", features = ["test-fixtures"] }
+matrix-store = { version = "0.1.0", path = "components/store", default-features = false, features = ["test-support"] }
 syn = { version = "2", features = ["full"] }
 tokio = { version = "1", features = ["test-util"] }
 

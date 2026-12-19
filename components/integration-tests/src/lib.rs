@@ -12,7 +12,7 @@ pub use cowboy::{
     store, telemetry_binding, telemetry_file, telemetry_plugin,
 };
 #[cfg(all(test, feature = "machine-host"))]
-pub use cowboy_machine::{machine_cli, machine_plugins};
+pub use matrix_machine::{machine_cli, machine_plugins};
 
 #[cfg(all(test, feature = "machine-host"))]
 mod server;

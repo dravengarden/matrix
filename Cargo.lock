@@ -933,14 +933,14 @@ dependencies = [
  "clap",
  "cowboy-plugin-sdk",
  "cowboy-provider-sdk",
- "cowboy-store",
- "cowboy-wire",
  "ed25519-dalek",
  "flate2",
  "fs2",
  "futures",
  "ignore",
  "libc",
+ "matrix-store",
+ "matrix-wire",
  "notify",
  "nucleo-matcher",
  "opentelemetry-proto",
@@ -986,147 +986,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cowboy-cli"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cardea-core",
- "chrono",
- "clap",
- "cowboy",
- "cowboy-wire",
- "ed25519-dalek",
- "flate2",
- "fs2",
- "futures",
- "libc",
- "parking_lot",
- "rand 0.8.8",
- "reqwest",
- "rpassword",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "shell-words",
- "tar",
- "tempfile",
- "tikv-jemallocator",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "cowboy-codeact-runtime"
-version = "0.1.0"
-dependencies = [
- "futures",
- "libc",
- "rand 0.8.8",
- "rustix",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "cowboy-evals-stats"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "cowboy-integration-tests"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "cowboy",
- "cowboy-machine",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-server",
- "cowboy-wire",
- "futures",
- "libc",
- "opentelemetry-proto",
- "p256",
- "parking_lot",
- "prost",
- "rand 0.8.8",
- "reqwest",
- "rusqlite",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
-name = "cowboy-machine"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chacha20poly1305",
- "chrono",
- "clap",
- "cowboy",
- "cowboy-cli",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "flate2",
- "fs2",
- "futures",
- "globset",
- "libc",
- "notify",
- "opentelemetry-proto",
- "parking_lot",
- "png",
- "rand 0.8.8",
- "reqwest",
- "rusqlite",
- "rustix",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "shell-words",
- "signal-codes",
- "tar",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "toml",
- "tracing",
- "url",
- "uuid",
- "x25519-dalek",
-]
-
-[[package]]
 name = "cowboy-plugin-sdk"
 version = "1.30.0"
 dependencies = [
@@ -1151,347 +1010,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "cowboy-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "cowboy",
- "cowboy-cli",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-server-agent-api",
- "cowboy-server-routes",
- "cowboy-server-runtime",
- "cowboy-wire",
- "futures",
- "p256",
- "parking_lot",
- "rand 0.8.8",
- "reqwest",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tempfile",
- "tikv-jemallocator",
- "tokio",
- "tokio-tungstenite",
- "tower-http",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "cowboy-server-accounts"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cowboy",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-server-auth",
- "cowboy-wire",
- "futures",
- "parking_lot",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "signal-codes",
- "sqlx",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
- "x25519-dalek",
-]
-
-[[package]]
-name = "cowboy-server-agent-api"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "blitz-discovery",
- "blitz-protocol",
- "blitz-resources",
- "blitz-security",
- "chrono",
- "cowboy",
- "cowboy-codeact-runtime",
- "cowboy-provider-sdk",
- "cowboy-server-runtime",
- "cowboy-wire",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "signal-codes",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "cowboy-server-auth"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cardea-authorization",
- "cardea-core",
- "chrono",
- "cowboy",
- "cowboy-wire",
- "ed25519-dalek",
- "futures",
- "p256",
- "parking_lot",
- "percent-encoding",
- "rand 0.8.8",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "webauthn-rs",
-]
-
-[[package]]
-name = "cowboy-server-code"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "cowboy",
- "cowboy-server-auth",
- "cowboy-server-code-buffers",
- "cowboy-wire",
- "futures",
- "parking_lot",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "x25519-dalek",
-]
-
-[[package]]
-name = "cowboy-server-code-buffers"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "cowboy",
- "cowboy-server-auth",
- "cowboy-wire",
- "futures",
- "parking_lot",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "cowboy-server-plugins"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cowboy",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-server-auth",
- "cowboy-wire",
- "parking_lot",
- "rand 0.8.8",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "cowboy-server-routes"
-version = "0.1.0"
-dependencies = [
- "axum",
- "cowboy",
- "cowboy-server-accounts",
- "cowboy-server-code",
- "cowboy-server-plugins",
- "cowboy-server-runtime",
-]
-
-[[package]]
-name = "cowboy-server-runtime"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cardea-authorization",
- "cardea-core",
- "chrono",
- "cowboy",
- "cowboy-cli",
- "cowboy-codeact-runtime",
- "cowboy-evals-stats",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-server-accounts",
- "cowboy-server-auth",
- "cowboy-server-code",
- "cowboy-server-code-buffers",
- "cowboy-server-plugins",
- "cowboy-server-telemetry",
- "cowboy-wire",
- "fs2",
- "futures",
- "globset",
- "mime_guess",
- "parking_lot",
- "rand 0.8.8",
- "reqwest",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "signal-codes",
- "tempfile",
- "tokio",
- "tokio-util",
- "tower",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "cowboy-server-telemetry"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "chrono",
- "cowboy",
- "cowboy-server-auth",
- "cowboy-wire",
- "futures",
- "parking_lot",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "cowboy-store"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "argon2",
- "axum",
- "base64 0.22.1",
- "cardea-core",
- "chacha20poly1305",
- "chrono",
- "clap",
- "cowboy-evals-stats",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "cowboy-wire",
- "ed25519-dalek",
- "fs2",
- "futures",
- "libc",
- "parking_lot",
- "password-hash",
- "png",
- "rand 0.8.8",
- "rusqlite",
- "rustix",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "signal-codes",
- "sqlite-observe",
- "sqlx",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "url",
- "uuid",
- "webauthn-rs",
- "x25519-dalek",
-]
-
-[[package]]
-name = "cowboy-wire"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "cowboy-plugin-sdk",
- "cowboy-provider-sdk",
- "jiff 0.2.38",
- "libc",
- "opentelemetry-proto",
- "prost",
- "rand 0.8.8",
- "rustix",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -3155,6 +2673,488 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "matrix-cli"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cardea-core",
+ "chrono",
+ "clap",
+ "cowboy",
+ "ed25519-dalek",
+ "flate2",
+ "fs2",
+ "futures",
+ "libc",
+ "matrix-wire",
+ "parking_lot",
+ "rand 0.8.8",
+ "reqwest",
+ "rpassword",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shell-words",
+ "tar",
+ "tempfile",
+ "tikv-jemallocator",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "matrix-codeact-runtime"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "libc",
+ "rand 0.8.8",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "matrix-evals-stats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "matrix-integration-tests"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "futures",
+ "libc",
+ "matrix-machine",
+ "matrix-server",
+ "matrix-wire",
+ "opentelemetry-proto",
+ "p256",
+ "parking_lot",
+ "prost",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "matrix-machine"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "chrono",
+ "clap",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "flate2",
+ "fs2",
+ "futures",
+ "globset",
+ "libc",
+ "matrix-cli",
+ "notify",
+ "opentelemetry-proto",
+ "parking_lot",
+ "png",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shell-words",
+ "signal-codes",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "matrix-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "futures",
+ "matrix-cli",
+ "matrix-server-agent-api",
+ "matrix-server-routes",
+ "matrix-server-runtime",
+ "matrix-wire",
+ "p256",
+ "parking_lot",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tikv-jemallocator",
+ "tokio",
+ "tokio-tungstenite",
+ "tower-http",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "matrix-server-accounts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "futures",
+ "matrix-server-auth",
+ "matrix-wire",
+ "parking_lot",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-codes",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "matrix-server-agent-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blitz-discovery",
+ "blitz-protocol",
+ "blitz-resources",
+ "blitz-security",
+ "chrono",
+ "cowboy",
+ "cowboy-provider-sdk",
+ "matrix-codeact-runtime",
+ "matrix-server-runtime",
+ "matrix-wire",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-codes",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "matrix-server-auth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cardea-authorization",
+ "cardea-core",
+ "chrono",
+ "cowboy",
+ "ed25519-dalek",
+ "futures",
+ "matrix-wire",
+ "p256",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "webauthn-rs",
+]
+
+[[package]]
+name = "matrix-server-code"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "cowboy",
+ "futures",
+ "matrix-server-auth",
+ "matrix-server-code-buffers",
+ "matrix-wire",
+ "parking_lot",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "matrix-server-code-buffers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "cowboy",
+ "futures",
+ "matrix-server-auth",
+ "matrix-wire",
+ "parking_lot",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "matrix-server-plugins"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "matrix-server-auth",
+ "matrix-wire",
+ "parking_lot",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "matrix-server-routes"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "cowboy",
+ "matrix-server-accounts",
+ "matrix-server-code",
+ "matrix-server-plugins",
+ "matrix-server-runtime",
+]
+
+[[package]]
+name = "matrix-server-runtime"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cardea-authorization",
+ "cardea-core",
+ "chrono",
+ "cowboy",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "fs2",
+ "futures",
+ "globset",
+ "matrix-cli",
+ "matrix-codeact-runtime",
+ "matrix-evals-stats",
+ "matrix-server-accounts",
+ "matrix-server-auth",
+ "matrix-server-code",
+ "matrix-server-code-buffers",
+ "matrix-server-plugins",
+ "matrix-server-telemetry",
+ "matrix-wire",
+ "mime_guess",
+ "parking_lot",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-codes",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "matrix-server-telemetry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "cowboy",
+ "futures",
+ "matrix-server-auth",
+ "matrix-wire",
+ "parking_lot",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "matrix-store"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "cardea-core",
+ "chacha20poly1305",
+ "chrono",
+ "clap",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "ed25519-dalek",
+ "fs2",
+ "futures",
+ "libc",
+ "matrix-evals-stats",
+ "matrix-wire",
+ "parking_lot",
+ "password-hash",
+ "png",
+ "rand 0.8.8",
+ "rusqlite",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-codes",
+ "sqlite-observe",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+ "webauthn-rs",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "matrix-wire"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "cowboy-plugin-sdk",
+ "cowboy-provider-sdk",
+ "jiff 0.2.38",
+ "libc",
+ "opentelemetry-proto",
+ "prost",
+ "rand 0.8.8",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "maybe-owned"

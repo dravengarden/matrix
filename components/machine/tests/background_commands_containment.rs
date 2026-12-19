@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cowboy_machine::{
+use matrix_machine::{
     background_commands::{
         runner::{BG_RUNNER_SUBCOMMAND, RUNNER_PROTOCOL_VERSION},
         storage::{ExtraRoMount, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, write_atomic_json},
@@ -28,7 +28,7 @@ fn unix_ms() -> i64 {
 }
 
 fn cowboy_machine_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_cowboy-machine"))
+    PathBuf::from(env!("CARGO_BIN_EXE_matrix-machine"))
 }
 
 fn run_bg_spec(spec: &RunnerSpecV1, spec_path: &PathBuf) -> RunnerResultV1 {
@@ -330,7 +330,7 @@ fn standalone_runner_result_failure_reaches_machine_log_store() {
     let state_dir = root.join("state");
     fs::create_dir(&state_dir).unwrap();
     let logs = state_dir.join("logs");
-    let store = cowboy_machine::logs::storage::SqliteStore::open(logs.clone(), true).unwrap();
+    let store = matrix_machine::logs::storage::SqliteStore::open(logs.clone(), true).unwrap();
     let gate = root.join("not-a-directory");
     fs::write(&gate, b"fixture").unwrap();
     let spec = RunnerSpecV1 {

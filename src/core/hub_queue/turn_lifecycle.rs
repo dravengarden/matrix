@@ -265,7 +265,7 @@ impl Hub {
                 None => !self
                     .latest_crash_detail(session_id)
                     .as_deref()
-                    .is_some_and(cowboy_store::account_controls::is_step_failure),
+                    .is_some_and(matrix_store::account_controls::is_step_failure),
                 Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
             }
         {

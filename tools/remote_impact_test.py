@@ -99,7 +99,7 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(set(suites(["tools/zion_native_conformance.py"])), {"zion-native"})
 
     def test_the_keeper_binary_runs_every_keeper_suite(self):
-        self.assertEqual(set(suites(["components/machine/src/bin/cowboy-execution-host.rs"])), {
+        self.assertEqual(set(suites(["components/machine/src/bin/matrix-execution-host.rs"])), {
             "execution-rust-tests", "claude-worker", "codex-worker", "session", "keeper", "claude-task-stop"})
 
     def test_the_codex_acp_launcher_runs_its_handshake_probe(self):

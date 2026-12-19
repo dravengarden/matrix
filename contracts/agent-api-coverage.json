@@ -338,7 +338,7 @@
     "product_auth_router": "exception:identity \u2014 login, credentials, passkeys, grants and account administration remain with the identity owner.",
     "provider_browser_routes": "accounts.browser",
     "standalone_browser_routes": "browsers.list",
-    "cowboy_server_runtime::server::session_tasks::routes": "exception:browser \u2014 unified task projection and observed-target Stop for product task surfaces.",
+    "matrix_server_runtime::server::session_tasks::routes": "exception:browser \u2014 unified task projection and observed-target Stop for product task surfaces.",
     "session_tool_routes": "tools.session",
     "spec_review::routes": "exception:browser \u2014 read-only Desktop spec pane inspection, blob diffing and session UI pinning serve the browser Artifact/DocReview surface; agents inspect and manage specs directly via vasco spec CLI in their worktree.",
     "supply_api::routes": "exception:identity \u2014 Tier 3 Custom Endpoint credentials/origins, OpenRouter Serving Host/ZDR pins, and Relace capped specialized tool grants are person-only owner controls (req-v2p901, req-v2p902, req-v2p906); agents cannot submit API keys or self-grant spend.",

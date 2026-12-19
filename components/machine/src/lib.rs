@@ -34,9 +34,9 @@ pub use cowboy::{
     workspace_roots, wrap_up,
 };
 #[cfg(feature = "machine-host")]
-pub use cowboy_cli::machine_components;
+pub use matrix_cli::machine_components;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_cli::machine_install;
+pub use matrix_cli::machine_install;
 #[cfg(feature = "machine-host")]
 pub mod provider_usage_spool;
 

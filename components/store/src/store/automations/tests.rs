@@ -1499,7 +1499,7 @@ async fn revision_binding_enforcement_matrix() {
 }
 
 async fn run_binding_contract(store: &Store) {
-    use cowboy_wire::automations::{
+    use matrix_wire::automations::{
         binding::AutomationBindingV1, capture::build_canonical_bundle,
         compute_placement_bound_definition_digest,
     };
@@ -1515,7 +1515,7 @@ async fn run_binding_contract(store: &Store) {
     ]);
     let capture = build_canonical_bundle(
         files,
-        cowboy_wire::automations::spec::ValidationPolicy::default(),
+        matrix_wire::automations::spec::ValidationPolicy::default(),
     )
     .unwrap();
     let mut input = sample_stage_input("binding-owner", "bound", "binding-op", "bound");

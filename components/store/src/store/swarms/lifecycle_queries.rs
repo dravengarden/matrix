@@ -1239,7 +1239,7 @@ macro_rules! swarm_lifecycle_impl {
             /// Hub session identities fail-closed against DB truth.
             pub(super) async fn all_swarm_member_policies(
                 &self,
-            ) -> Result<Vec<(String, cowboy_wire::runtime_wire::SwarmLaunchPolicy)>> {
+            ) -> Result<Vec<(String, matrix_wire::runtime_wire::SwarmLaunchPolicy)>> {
                 #[derive(sqlx::FromRow)]
                 struct PolicyRow {
                     session_id: String,
@@ -1264,7 +1264,7 @@ macro_rules! swarm_lifecycle_impl {
                     let depth = u8::try_from(r.depth).unwrap_or(2);
                     out.push((
                         r.session_id,
-                        cowboy_wire::runtime_wire::SwarmLaunchPolicy {
+                        matrix_wire::runtime_wire::SwarmLaunchPolicy {
                             swarm_id: r.swarm_id,
                             coordinator_session_id: r.coordinator_session_id,
                             member_id: r.member_id,

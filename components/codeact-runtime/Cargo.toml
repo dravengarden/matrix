@@ -1,9 +1,18 @@
 [package]
-name = "cowboy-codeact-runtime"
+name = "matrix-codeact-runtime"
 version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT AND Apache-2.0"
+autobins = false
+
+[[bin]]
+name = "matrix-codeact"
+path = "src/bin/cowboy-codeact.rs"
+
+[[bin]]
+name = "matrix-sandbox-supervisor"
+path = "src/bin/cowboy-sandbox-supervisor.rs"
 [dependencies]
 libc = "0.2"
 rustix = { version = "1.1", features = ["fs", "process", "time", "stdio", "thread"] }

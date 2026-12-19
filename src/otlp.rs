@@ -8,7 +8,7 @@ use opentelemetry_proto::tonic::{
     metrics::v1::metric,
 };
 
-pub use cowboy_wire::otlp::*;
+pub use matrix_wire::otlp::*;
 
 #[cfg(feature = "full")]
 mod controller {

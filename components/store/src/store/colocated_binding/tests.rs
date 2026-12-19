@@ -1,5 +1,5 @@
 use super::*;
-use cowboy_wire::execution_environment::{
+use matrix_wire::execution_environment::{
     COLOCATED_PENDING_PHASE, ColocatedWorkspaceMode, EXECUTION_BINDING_SCHEMA, WorkspaceLocation,
 };
 use serde_json::{Value, json};

@@ -263,7 +263,7 @@ pub async fn current_machine_plugin(
     machine_id: &str,
     provider_id: &str,
 ) -> Result<crate::machine_protocol::PluginInventory, String> {
-    cowboy_server_auth::server::current_machine_plugin_from_store(
+    matrix_server_auth::server::current_machine_plugin_from_store(
         state.store.as_ref(),
         machine_id,
         provider_id,

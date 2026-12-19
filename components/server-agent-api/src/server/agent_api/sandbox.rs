@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use cowboy_codeact_runtime::{
+use matrix_codeact_runtime::{
     BoxFuture, CallBudget,
     blitz::{BlitzConfig, BlitzPool, default_run_root},
 };
@@ -317,7 +317,7 @@ impl Sandbox {
 }
 
 struct RuntimeHost<'a, H>(&'a H);
-impl<H: Host> cowboy_codeact_runtime::Host for RuntimeHost<'_, H> {
+impl<H: Host> matrix_codeact_runtime::Host for RuntimeHost<'_, H> {
     fn call<'a>(
         &'a self,
         op: &'a str,

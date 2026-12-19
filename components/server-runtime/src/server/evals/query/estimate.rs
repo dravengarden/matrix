@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use cowboy_evals_stats::{
+use cowboy_plugin_sdk::{EvalMetricStatistic as Statistic, EvalMetricTerm};
+use matrix_evals_stats::{
     ClusterHist, ClusterKey, ClusterSums, DiffEstimate, Estimate, Log2Hist, RatioEstimate,
     UnavailableReason, difference, histogram_quantile, mean_per_unit, proportion_estimate,
     quantile_difference_while, quantile_estimate_while, ratio_estimate,
 };
-use cowboy_plugin_sdk::{EvalMetricStatistic as Statistic, EvalMetricTerm};
 use serde::Serialize;
 use serde_json::Value;
 

@@ -294,7 +294,7 @@ impl Store {
         key: &SessionAgentKey,
         op: &str,
         phase: &str,
-        receipt: &cowboy_wire::session_agent_advance::AdvanceReceipt,
+        receipt: &matrix_wire::session_agent_advance::AdvanceReceipt,
     ) -> Result<()> {
         let row = self
             .load_agent_advance(key.session_id(), op)

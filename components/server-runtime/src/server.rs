@@ -36,7 +36,7 @@ pub use state::AppState;
 pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
-pub use cowboy_server_auth::server::secure_transport;
+pub use matrix_server_auth::server::secure_transport;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_configuration;
@@ -108,7 +108,7 @@ mod background_tasks_tests;
 mod c_auth_tests;
 pub mod cardea_authorization;
 pub mod session_tasks;
-pub use cowboy_server_code_buffers::server::code_buffers;
+pub use matrix_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
@@ -119,14 +119,14 @@ pub mod machine_post_edit;
 pub mod managed_calls;
 pub mod native_configuration;
 pub mod notifications;
-pub use cowboy_server_auth::server::operator_approval;
+pub use matrix_server_auth::server::operator_approval;
 pub mod peer_notices;
 #[cfg(test)]
 mod persistence_tests;
-pub use cowboy_server_plugins::server::plugin_install;
+pub use matrix_server_plugins::server::plugin_install;
 pub mod cowboy_skills;
 pub mod preferences;
-pub use cowboy_server_accounts::server::{
+pub use matrix_server_accounts::server::{
     AccountsState, NamedReleaseMove, ProviderAuthExecutor, ProviderAuthStartRequest,
     ProviderDistributionOutcome, ResetRequest, ResolvedProviderGeneration,
     SchedulingAuthentication, catalogued_installations, distribute_and_mark_scope,
@@ -136,7 +136,7 @@ pub use cowboy_server_accounts::server::{
     standalone_browsers, sync_provider_account_auth_to_machine,
 };
 #[cfg(test)]
-pub use cowboy_server_accounts::server::{
+pub use matrix_server_accounts::server::{
     provider_inventory_contract_matches, resolve_scheduling_auth_generation,
 };
 pub mod superagent;
@@ -144,18 +144,18 @@ pub mod swarms;
 pub mod workflows;
 pub use plugin_install::api_machine_plugin_install;
 pub mod plugin_history;
-pub use cowboy_server_plugins::server::plugin_uninstall;
+pub use matrix_server_plugins::server::plugin_uninstall;
 #[cfg(test)]
-pub use cowboy_server_plugins::server::provider_auth_sync_required_before_install;
-pub use cowboy_server_plugins::server::{
+pub use matrix_server_plugins::server::provider_auth_sync_required_before_install;
+pub use matrix_server_plugins::server::{
     PluginInstallRequest, PluginUninstallRequest, PluginsState, agent_plugin_install_compatibility,
     plugin_install_compatibility, preview_machine_plugin_uninstall, service_managed_refusal,
 };
 pub mod projects;
-pub use cowboy_server_auth::server::provider_auth_sync;
+pub use matrix_server_auth::server::provider_auth_sync;
 pub mod sync_dataset;
-pub use cowboy_server_auth::server::web_security;
-pub use cowboy_server_telemetry::server::telemetry_binding;
+pub use matrix_server_auth::server::web_security;
+pub use matrix_server_telemetry::server::telemetry_binding;
 pub use plugin_uninstall::{
     api_machine_plugin_operation_receipt, api_machine_plugin_operations,
     api_machine_plugin_recovery_assessment, api_machine_plugin_uninstall,
@@ -624,7 +624,7 @@ pub async fn prepare_admin_setup(
     state: &Arc<AppState>,
     data_dir: PathBuf,
 ) -> anyhow::Result<Arc<crate::admin::AdminSetupState>> {
-    cowboy_server_auth::server::admin_api::prepare_admin_setup_for(
+    matrix_server_auth::server::admin_api::prepare_admin_setup_for(
         state.store.as_ref(),
         &state.hub,
         data_dir,
@@ -650,8 +650,8 @@ pub async fn enforce_product_api(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    cowboy_server_auth::server::product_auth_api::enforce_product_api_with_state(
-        cowboy_server_auth::server::types::ProductApiEnforcement {
+    matrix_server_auth::server::product_auth_api::enforce_product_api_with_state(
+        matrix_server_auth::server::types::ProductApiEnforcement {
             product_auth_enabled: state.product_auth_enabled,
             store: state.store.as_ref(),
             hub: &state.hub,
@@ -670,7 +670,7 @@ pub async fn product_auth_session_message(
     state: &AppState,
     cookie_token: &str,
 ) -> Option<ProductAuthSessionSnapshot> {
-    cowboy_server_auth::server::product_auth_api::product_auth_session_message_for(
+    matrix_server_auth::server::product_auth_api::product_auth_session_message_for(
         state.store.as_ref(),
         &state.hub,
         &state.product_authentication,
@@ -1397,14 +1397,14 @@ mod provider_auth_resume_tests;
 #[cfg(test)]
 mod auth_capacity_boundary_tests;
 
-pub use cowboy_server_auth::server::product_auth_api;
+pub use matrix_server_auth::server::product_auth_api;
 pub use product_auth_api::*;
 
 pub mod usage_api;
 pub use usage_api::*;
 
 pub use code_api::*;
-pub use cowboy_server_code::server::{
+pub use matrix_server_code::server::{
     CodeState, code_api, code_context, code_reads, types::*, workspace_extensions, zed_session,
 };
 
@@ -1428,9 +1428,9 @@ pub use client_ws::*;
 pub mod background_jobs;
 pub use background_jobs::*;
 
-pub use cowboy_server_auth::server::http_policy;
-pub use cowboy_server_auth::server::types::*;
 pub use http_policy::*;
+pub use matrix_server_auth::server::http_policy;
+pub use matrix_server_auth::server::types::*;
 
 pub mod static_web;
 pub use static_web::*;

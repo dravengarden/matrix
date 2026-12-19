@@ -28,12 +28,12 @@ pub use cowboy::{
     web_push, workspace, workspace_extensions,
 };
 
-pub use cowboy_server_runtime::agent_api;
+pub use matrix_server_runtime::agent_api;
 #[cfg(feature = "test-support")]
 pub mod server;
 #[cfg(not(feature = "test-support"))]
 mod server;
-pub use cowboy_server_runtime::widgets;
+pub use matrix_server_runtime::widgets;
 
 #[cfg(test)]
 mod cli_tests;

@@ -11,7 +11,7 @@
 # Directories are Cargo flags, never CARGO_* variables: sccache hashes those
 # into every crate's key, so a checkout path there makes every key unique to
 # the checkout and no other worktree ever hits.
-rust_test_args := "-p cowboy -p cowboy-cli -p cowboy-store -p cowboy-evals-stats -p sqlite-observe -p cowboy-wire -p cowboy-server-auth -p cowboy-server-accounts -p cowboy-server-code -p cowboy-server-code-buffers -p cowboy-server-plugins -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server-telemetry -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
+rust_test_args := "-p cowboy -p matrix-cli -p matrix-store -p matrix-evals-stats -p sqlite-observe -p matrix-wire -p matrix-server-auth -p matrix-server-accounts -p matrix-server-code -p matrix-server-code-buffers -p matrix-server-plugins -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server-telemetry -p matrix-server -p matrix-machine -p matrix-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
 # How every recipe runs that graph. The invoking Codex Plugin exports its own
 # signed package path; Cowboy's unit tests exercise embedded fixtures and must
 # not inherit that runtime. The graph always keeps rustc incremental state,
@@ -32,7 +32,7 @@ rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE
 # CARGO_MANIFEST_DIR).
 rust_slice_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
 rust_slice_profile := "gate-slices"
-rust_machine_args := "--locked --no-default-features --features machine-host -p cowboy -p cowboy-cli -p cowboy-store -p cowboy-machine --lib"
+rust_machine_args := "--locked --no-default-features --features machine-host -p cowboy -p matrix-cli -p matrix-store -p matrix-machine --lib"
 rust_code_adapter_args := "--locked --no-default-features --features code-adapter --lib"
 
 default:
@@ -64,7 +64,7 @@ dev *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     export MATRIX_DATABASE_URL="${MATRIX_DATABASE_URL-${COWBOY_DATABASE_URL-sqlite:///${PWD}/.cowboy-dev.sqlite}}"
-    cargo run --locked -p cowboy-server --bin cowboy-controller -- serve {{ARGS}}
+    cargo run --locked -p matrix-server --bin cowboy-controller -- serve {{ARGS}}
 
 # Frontend dev server (Vite), proxying /ws + /healthz to a running daemon.
 dev-web:
@@ -165,8 +165,8 @@ settings-recovery-browser-conformance BROWSER:
 
 # Disposable authenticated HTTP + WebSocket handshakes against exact releases.
 product-sync-controller-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_PRODUCT_SYNC_MATRIX="$1" MATRIX_TEST_PRODUCT_SYNC_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::probe::product_sync::immutable_product_sync -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_PRODUCT_SYNC_MATRIX="$1" MATRIX_TEST_PRODUCT_SYNC_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::probe::product_sync::immutable_product_sync -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Same isolated browser runner, real React development StrictMode + MUI.
 provider-ui-browser-conformance BROWSER:
@@ -262,14 +262,14 @@ shellfmt-wasm:
 # Build both release artifacts for local use.
 build: build-web
     cargo build --release --locked
-    cargo build --release --locked -p cowboy-server
+    cargo build --release --locked -p matrix-server
     cd plugins/zed/adapter && cargo build --release --locked
 
 # Build the user-scoped Machine bootstrap commands on macOS or Linux.
 build-machine-bootstrap:
-    cargo build --release --locked --no-default-features --features machine-host -p cowboy-cli --bin cowboy -p cowboy-machine --bin cowboy-machine --bin cowboy-machine-install
-    cargo build --release --locked --no-default-features --features code-adapter --bin cowboy-code-adapter
-    cargo build --release --locked --bin cowboy-acp-worker
+    cargo build --release --locked --no-default-features --features machine-host -p matrix-cli --bin matrix -p matrix-machine --bin matrix-machine --bin matrix-machine-install
+    cargo build --release --locked --no-default-features --features code-adapter --bin matrix-code-adapter
+    cargo build --release --locked --bin matrix-acp-worker
 
 # Native macOS SwiftUI installer manager. Run these on macOS with Xcode's Swift
 # toolchain; build-app packages the existing Machine bootstrap commands.
@@ -540,8 +540,8 @@ zed-plugin-runtime-build ARTIFACT_BASE:
 
 zed-plugin-conformance ADAPTER SERVER:
     cargo build --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --example navigation_lsp
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_ZED_ADAPTER="$1" MATRIX_TEST_ZED_SERVER="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib machine_plugins::tests::released_zed_runtime_installs_and_drains -- --ignored --exact --nocapture' conformance "{{ADAPTER}}" "{{SERVER}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_ZED_ADAPTER="$1" MATRIX_TEST_ZED_SERVER="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib machine_plugins::tests::released_zed_runtime_installs_and_drains -- --ignored --exact --nocapture' conformance "{{ADAPTER}}" "{{SERVER}}"
 
 # Actual private native conditional effect, isolated from ordinary Zed and the
 # live Machine. No network, host PID visibility or writable cgroup hierarchy.
@@ -557,8 +557,8 @@ zed-native-navigation-conformance ADAPTER SERVER:
 # Real authenticated Controller/Machine/Code chain. No production state or egress.
 code-buffer-connected-conformance INPUT RECEIPT:
     cargo build --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --example navigation_lsp
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_CODE_CONNECTED_INPUT="$1" MATRIX_TEST_CODE_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_connected_code_buffers -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_CODE_CONNECTED_INPUT="$1" MATRIX_TEST_CODE_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib immutable_connected_code_buffers -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # Agent artifact probes run on the actual target OS; Code uses the gate above.
 # Worker acceptance additionally
@@ -642,29 +642,29 @@ zion-fixture-build SOURCE:
 
 [private]
 execution-keeper-build:
-    cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
+    cargo build --locked --no-default-features --features machine-host -p matrix-machine --bin matrix-execution-host
 
 # Actual native Provider launcher -> worker WS -> Machine manager -> keeper.
 # The PID namespace owns all detached fixture processes; no production auth.
 execution-worker-conformance INPUT RECEIPT: execution-keeper-build
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
     source="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("zion_source") or "")' "{{INPUT}}")"; \
       if [ -n "$source" ]; then ZION_FIXTURE_BINARY="$(just --quiet zion-fixture-build "$source")" && export ZION_FIXTURE_BINARY || exit 1; fi; \
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_worker_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib native_worker_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # A packaged managed Claude turn through a real read-only keeper (see
 # docs/managed-agent-calls.md). Same isolation as the worker gate.
 execution-managed-conformance INPUT RECEIPT: execution-keeper-build
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_claude_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib native_managed_claude_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 execution-image-conformance INPUT RECEIPT: execution-keeper-build
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_image_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib native_managed_image_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # Actual public login, signed fixture installation and two enrolled Machines.
 # All state is disposable; the fixture Agent makes no model requests.
@@ -689,7 +689,7 @@ execution-isolation-conformance CONFIGURATION: execution-keeper-build
     export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
     MATRIX_TEST_ISOLATION="$input" TMPDIR="$root/tmp" HOME="$root/host/home" \
       XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
-      cargo test --offline --locked -p cowboy-machine --all-features --lib isolated_sessions -- --ignored --nocapture
+      cargo test --offline --locked -p matrix-machine --all-features --lib isolated_sessions -- --ignored --nocapture
 
 # Diagnostic only: does not satisfy release coexistence or authorize migration.
 agent-generation-failure-isolation RELEASE ARTIFACTS WORKER *ARGS:
@@ -704,20 +704,20 @@ catalog-reader-conformance BRIDGE BASELINE CANDIDATE SDK LEGACY_PACKAGE RECEIPT 
 # Machine attempt codecs against immutable active/recovery/cold readers.
 # Clean source, no external network, installation admission or live state.
 plugin-machine-install-reader-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_MACHINE_INSTALL_READER_MATRIX="$1" MATRIX_TEST_MACHINE_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::machine_installation::immutable_machine_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_MACHINE_INSTALL_READER_MATRIX="$1" MATRIX_TEST_MACHINE_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::machine_installation::immutable_machine_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Service-only installation journal floor; Machine attempts have their own gate.
 plugin-install-reader-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_READER_MATRIX="$1" MATRIX_TEST_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation::immutable_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_READER_MATRIX="$1" MATRIX_TEST_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation::immutable_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Real active writer pair; nine reader pairs independently reopen each stopped
 # result twice. Recovery readers are NOT asked to admit fresh installation.
 # No production credentials, Plugin installation, policy, export or sessions.
 plugin-install-connected-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_CONNECTED_MATRIX="$1" MATRIX_TEST_INSTALL_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation_connected::immutable_connected_installation -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_CONNECTED_MATRIX="$1" MATRIX_TEST_INSTALL_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation_connected::immutable_connected_installation -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Separate telemetry evidence and policy floors remain mandatory.
 telemetry-reader-conformance MATRIX RECEIPT:
@@ -743,28 +743,28 @@ telemetry-reader-test-bin:
     #!/usr/bin/env bash
     set -euo pipefail
     executable="$({{rust_test_env}} cargo test {{rust_test_args}} --no-run --message-format=json-render-diagnostics |
-      jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy_integration_tests" and .profile.test) | .executable // empty')"
+      jq -r 'select(.reason == "compiler-artifact" and .target.name == "matrix_integration_tests" and .profile.test) | .executable // empty')"
     test -x "$executable"
     printf '%s\n' "$executable"
 
 # Separate from journal-reader acceptance: explicit managed startup policy,
 # stopped optional export, local recording and no legacy fallback on restart.
 telemetry-background-startup-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_STARTUP_MATRIX="$1" MATRIX_TEST_TELEMETRY_STARTUP_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::startup::immutable_background_startup -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_STARTUP_MATRIX="$1" MATRIX_TEST_TELEMETRY_STARTUP_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::startup::immutable_background_startup -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Actual private writer-policy startup, independent finite purposes and durable
 # reopen. Synthetic Operator/peer only; never admits production writers.
 telemetry-writer-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_WRITER_MATRIX="$1" MATRIX_TEST_TELEMETRY_WRITER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::admission::immutable_writer_admission -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_WRITER_MATRIX="$1" MATRIX_TEST_TELEMETRY_WRITER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::admission::immutable_writer_admission -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Connected immutable release pairs, real fixture authentication and bounded
 # packet-loss/disconnect faults plus managed OTLP delivery to an isolated HTTP
 # receiver. No production credentials, policy, external destination or sessions.
 telemetry-connected-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_CONNECTED_MATRIX="$1" MATRIX_TEST_TELEMETRY_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::connected::immutable_connected_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_CONNECTED_MATRIX="$1" MATRIX_TEST_TELEMETRY_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::connected::immutable_connected_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Deployment preflight: every embedded Agent Provider version must have an
 # exact signed publication receipt and immutable artifact set in the target
@@ -783,8 +783,8 @@ claude-remote-check: claude-remote-prepare claude-remote-relay claude-remote-scr
 claude-remote-prepare: claude-source-deps
     #!/usr/bin/env bash
     set -euo pipefail
-    {{rust_slice_env}} cargo build --profile {{rust_slice_profile}} --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
-    host=target/gate-slices/cowboy-execution-host
+    {{rust_slice_env}} cargo build --profile {{rust_slice_profile}} --locked --no-default-features --features machine-host -p matrix-machine --bin matrix-execution-host
+    host=target/gate-slices/matrix-execution-host
     link=target/debug/cowboy-execution-host
     mkdir -p target/debug
     if ! test "$link" -ef "$host"; then
@@ -950,7 +950,7 @@ composition-check:
     bun tools/generate-composition-contract.ts
     bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
-    cowboy="$(just test-graph-bin cowboy)" && bun tools/composition-link-conformance.ts "$cowboy"
+    cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
 fmt:
     cargo fmt --check
@@ -1028,8 +1028,8 @@ typecheck:
 # Keep independently packaged feature slices honest. An all-features build can
 # hide accidental dependencies on modules that are absent from these releases.
 feature-check:
-    cargo check --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-machine --bin cowboy-machine-install
-    cargo check --locked --no-default-features --features code-adapter --bin cowboy-code-adapter
+    cargo check --locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine --bin matrix-machine-install
+    cargo check --locked --no-default-features --features code-adapter --bin matrix-code-adapter
 
 # Rust-serialized wire fixtures (contracts/protocol, owned by
 # src/protocol_contract.rs) must be current in their generated TypeScript
@@ -1136,14 +1136,14 @@ release-sources-check:
       (cd "$tree" && cargo check --target-dir "$target" --config "build.build-dir=\"$target\"" --locked "$@")
     }
     check cowboy-machine-src "${built_sources[0]}" --no-default-features --features machine-host \
-      -p cowboy-cli --bin cowboy -p cowboy-machine \
-      --bin cowboy-machine --bin cowboy-machine-install --bin cowboy-execution-host
+      -p matrix-cli --bin matrix -p matrix-machine \
+      --bin matrix-machine --bin matrix-machine-install --bin matrix-execution-host
     check cowboy-code-adapter-src "${built_sources[1]}" --no-default-features --features code-adapter \
-      --bin cowboy-code-adapter
+      --bin matrix-code-adapter
     check cowboy-plugin-pack-src "${built_sources[2]}" --tests -p cowboy-plugin-sdk
     # The production Controller uses default features without test support.
     cargo check --target-dir "$target" --config "build.build-dir=\"$target\"" --locked \
-      -p cowboy-server --bin cowboy-controller
+      -p matrix-server --bin cowboy-controller
 
 # The oracle's standalone Cargo graph builds only the leaf crate and does
 # not disturb the shared test graph's unified dependency features.
@@ -1153,7 +1153,7 @@ evals-stats-oracle:
     vectors="$(mktemp "${TMPDIR:-/tmp}/cowboy-evals-oracle.XXXXXX")"
     trap 'rm -f "$vectors"' EXIT
     python3 -B tools/evals-oracle/reference.py "$vectors" --check components/evals-stats/oracle/vectors.json
-    {{rust_test_env}} cargo nextest run --locked --target-dir target/evals-stats-oracle -p cowboy-evals-stats oracle
+    {{rust_test_env}} cargo nextest run --locked --target-dir target/evals-stats-oracle -p matrix-evals-stats oracle
 
 test: test-rust zed-test test-web
 
@@ -1399,7 +1399,7 @@ logs-conformance:
       artifacts="$({{rust_test_env}} cargo test {{rust_test_args}} --no-run --message-format=json-render-diagnostics)"
     fi
     fixture="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy" and .profile.test and (.target.kind | index("lib"))) | .executable // empty' <<<"$artifacts")"
-    cowboy="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy" and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' <<<"$artifacts")"
+    cowboy="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "matrix" and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' <<<"$artifacts")"
     test -x "$fixture"
     test -x "$cowboy"
     bun x --no-install biome format tools/frontend-performance-report.ts tools/frontend-performance-report_test.ts
@@ -1583,8 +1583,8 @@ compact-run RECIPE:
 # Exercise the actual private Operator CLI/Controller and enrolled Machine.
 # Only active entries write; other matrix entries are resolved, not reader-tested.
 plugin-local-operator-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_LOCAL_OPERATOR_MATRIX="$1" MATRIX_TEST_LOCAL_OPERATOR_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_local_operator_installation -- --ignored --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    cargo test --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib --no-run
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_LOCAL_OPERATOR_MATRIX="$1" MATRIX_TEST_LOCAL_OPERATOR_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p matrix-server -p matrix-machine -p matrix-integration-tests -p matrix-wire --all-features --lib immutable_local_operator_installation -- --ignored --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Iterate on part of the shared test graph: `just test-rust-filter <nextest
 # filters or options>`, for example `just test-rust-filter admin_api` or
@@ -1615,7 +1615,7 @@ do-memory-mock-extreme:
 # Opt into the shared compiler cache for clean or batch builds. Interactive
 # Cargo commands intentionally keep rustc incremental state for the edit loop.
 build-cached:
-    RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 cargo build -p cowboy -p cowboy-server -p cowboy-machine --all-targets --all-features --locked
+    RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 cargo build -p cowboy -p matrix-server -p matrix-machine --all-targets --all-features --locked
     cd plugins/zed/adapter && RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 cargo build --all-targets --locked
 
 # Show sccache cache stats.

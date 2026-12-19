@@ -1145,15 +1145,15 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         panic!("COWBOY_BLITZ_TESTS=1 requires MATRIX_AGENT_SANDBOX_WORKERD/ESBUILD/SUPERVISOR");
     };
     let run_root_dir = tempfile::tempdir().expect("tempdir for blitz run_root");
-    let cfg = cowboy_codeact_runtime::blitz::BlitzConfig {
+    let cfg = matrix_codeact_runtime::blitz::BlitzConfig {
         workerd: tools.workerd,
         esbuild: tools.esbuild,
         bwrap: tools.bwrap,
         supervisor: tools.supervisor,
         run_root: run_root_dir.path().join("blitz"),
-        memory_bytes: cowboy_codeact_runtime::blitz::BlitzConfig::default_memory_bytes(),
+        memory_bytes: matrix_codeact_runtime::blitz::BlitzConfig::default_memory_bytes(),
     };
-    let pool = cowboy_codeact_runtime::blitz::BlitzPool::start(cfg, 2)
+    let pool = matrix_codeact_runtime::blitz::BlitzPool::start(cfg, 2)
         .expect("Production BlitzPool starts");
     let sandbox = Sandbox::from_pool(std::sync::Arc::new(pool));
     let host = FakeHost;

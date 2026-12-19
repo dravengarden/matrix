@@ -6,7 +6,7 @@
 //! routes once (`test = false`) in parallel with `cowboy-server-agent-api`.
 
 use cowboy::{machine_lanes as root_machine_lanes, otlp, plugin_process, ui_logs};
-use cowboy_server_runtime::server::*;
+use matrix_server_runtime::server::*;
 
 /// Both forms share the same single-use browser challenge registry.
 pub fn preference_routes() -> Router<Arc<AppState>> {
@@ -211,7 +211,7 @@ fn automation_routes() -> Router<Arc<AppState>> {
 pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
     Router::new()
         .merge(
-            cowboy_server_accounts::server::routes::accounts_routes()
+            matrix_server_accounts::server::routes::accounts_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
         .route(
@@ -302,7 +302,7 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
 pub fn machine_routes(state: &AppState) -> Router<Arc<AppState>> {
     Router::new()
         .merge(
-            cowboy_server_plugins::server::routes::routes().with_state(Arc::clone(&state.plugins)),
+            matrix_server_plugins::server::routes::routes().with_state(Arc::clone(&state.plugins)),
         )
         .route("/api/project-policies", get(projects::policies))
         .route("/api/project-placements", get(projects::placements))
@@ -360,7 +360,7 @@ pub fn machine_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route("/api/machine/connect", any(machine_ws_upgrade))
         .route(root_machine_lanes::LANE_PATH, any(machine_lanes::upgrade))
         .merge(
-            cowboy_server_accounts::server::routes::machine_stream_routes()
+            matrix_server_accounts::server::routes::machine_stream_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
         .route(
@@ -490,7 +490,7 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             post(managed_calls::decide_approval),
         )
         .merge(session_tool_routes(state))
-        .merge(cowboy_server_runtime::server::session_tasks::routes())
+        .merge(matrix_server_runtime::server::session_tasks::routes())
         .route("/api/agent-tools", get(agent_tools::list))
         .route(
             "/api/folders",
@@ -620,7 +620,7 @@ pub fn code_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             product_authentication: Arc::clone(&state.product_authentication),
         }))
         .merge(
-            cowboy_server_code::server::routes::routes()
+            matrix_server_code::server::routes::routes()
                 .merge(spec_review::routes(Arc::clone(&state.plugin_catalog)))
                 .route(
                     "/api/sessions/{id}/artifacts/tree",
@@ -649,7 +649,7 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
             get(sol_delegation::session).put(sol_delegation::configure_session),
         )
         .merge(
-            cowboy_server_accounts::server::routes::session_acknowledge_routes()
+            matrix_server_accounts::server::routes::session_acknowledge_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
         .merge(pinned_docs::routes())

@@ -4,7 +4,7 @@ use super::Preferences;
 #[cfg(test)]
 use crate::store::observed_sql as sql;
 use cowboy_provider_sdk::CodexDelegationConfig;
-use cowboy_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET;
+use matrix_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;

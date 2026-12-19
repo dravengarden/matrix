@@ -26,9 +26,9 @@
     "src/worker.rs",
     "components/cli/src/acp_bridge.rs",
     "src/acp.rs",
-    "components/machine/src/bin/cowboy-execution-host.rs",
-    "components/machine/src/bin/cowboy-machine.rs",
-    "components/machine/src/bin/cowboy-machine-install.rs",
+    "components/machine/src/bin/matrix-execution-host.rs",
+    "components/machine/src/bin/matrix-machine.rs",
+    "components/machine/src/bin/matrix-machine-install.rs",
     "components/memory-client/",
     "third_party/",
     "tools/third-party.ts",
@@ -277,9 +277,9 @@
         "src/worker.rs",
         "components/cli/src/acp_bridge.rs",
         "src/acp.rs",
-        "components/machine/src/bin/cowboy-execution-host.rs",
-        "components/machine/src/bin/cowboy-machine.rs",
-        "components/machine/src/bin/cowboy-machine-install.rs"
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/machine/src/bin/matrix-machine.rs",
+        "components/machine/src/bin/matrix-machine-install.rs"
       ]
     },
     "claude-worker": {
@@ -333,7 +333,7 @@
         "src/worker.rs",
         "components/cli/src/acp_bridge.rs",
         "src/acp.rs",
-        "components/machine/src/bin/cowboy-execution-host.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
         "components/memory-client/",
         "components/provider-runtime/execution-connection.mjs",
         "components/provider-runtime/execution-probe.mjs",
@@ -535,7 +535,7 @@
         "src/worker.rs",
         "components/cli/src/acp_bridge.rs",
         "src/acp.rs",
-        "components/machine/src/bin/cowboy-execution-host.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
         "components/memory-client/",
         "components/provider-runtime/execution-connection.mjs",
         "components/provider-runtime/execution-probe.mjs",
@@ -597,9 +597,9 @@
         "src/worker.rs",
         "components/cli/src/acp_bridge.rs",
         "src/acp.rs",
-        "components/machine/src/bin/cowboy-execution-host.rs",
-        "components/machine/src/bin/cowboy-machine.rs",
-        "components/machine/src/bin/cowboy-machine-install.rs"
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/machine/src/bin/matrix-machine.rs",
+        "components/machine/src/bin/matrix-machine-install.rs"
       ],
       "native": [
         "exec-server"
@@ -621,7 +621,7 @@
         "Cargo.toml",
         "components/store/Cargo.toml",
         "Cargo.lock",
-        "components/machine/src/bin/cowboy-execution-host.rs"
+        "components/machine/src/bin/matrix-execution-host.rs"
       ],
       "native": [
         "exec-server"
@@ -634,7 +634,7 @@
       "paths": [
         "components/machine/src/execution_host",
         "components/wire/src/execution_protocol.rs",
-        "components/machine/src/bin/cowboy-execution-host.rs"
+        "components/machine/src/bin/matrix-execution-host.rs"
       ],
       "native": [
         "claude",

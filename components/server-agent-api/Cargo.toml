@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-server-agent-api"
+name = "matrix-server-agent-api"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,14 +8,14 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_server_agent_api"
+name = "matrix_server_agent_api"
 path = "src/lib.rs"
 
 [features]
 default = ["full"]
 full = []
-machine-host = ["cowboy/machine-host", "cowboy-server-runtime/machine-host"]
-test-support = ["cowboy/test-support", "cowboy-server-runtime/test-support"]
+machine-host = ["cowboy/machine-host", "matrix-server-runtime/machine-host"]
+test-support = ["cowboy/test-support", "matrix-server-runtime/test-support"]
 
 [dependencies]
 signal-codes = { version = "0.1.0", path = "../signal-codes" }
@@ -24,9 +24,9 @@ blitz-discovery.workspace = true
 blitz-resources.workspace = true
 blitz-security.workspace = true
 cowboy = { version = "0.1.0", path = "../.." }
-cowboy-codeact-runtime = { path = "../codeact-runtime" }
+matrix-codeact-runtime = { path = "../codeact-runtime" }
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
-cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime" }
+matrix-server-runtime = { version = "0.1.0", path = "../server-runtime" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -45,8 +45,8 @@ uuid = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
-cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime", features = ["test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-server-runtime = { version = "0.1.0", path = "../server-runtime", features = ["test-support"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
@@ -58,5 +58,5 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 
 [package.metadata.cargo-machete]
-# cowboy-wire enables test fixtures.
-ignored = ["cowboy-wire"]
+# matrix-wire enables test fixtures.
+ignored = ["matrix-wire"]

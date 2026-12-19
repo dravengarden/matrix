@@ -11,7 +11,7 @@ use axum::http::header::CONTENT_TYPE;
 use cardea_core::authorization::{self as wire, Catalog, Command, Plan, Receipt, Status};
 use tokio::runtime::Handle;
 
-pub use cowboy_server_auth::server::cardea_grant::{
+pub use matrix_server_auth::server::cardea_grant::{
     ACTION, AuthResult, Grant, Input, decode_input, revision, unavailable, version,
 };
 fn transport_error(error: anyhow::Error) -> Error {

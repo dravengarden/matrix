@@ -147,7 +147,7 @@ impl ResolvedQuery<'_> {
             "filters": self.filters,
             "detail": self.detail,
             "registry_digest": self.registry.digest,
-            "engine_version": cowboy_evals_stats::ENGINE_VERSION,
+            "engine_version": matrix_evals_stats::ENGINE_VERSION,
             "packs": self.packs,
             "as_of_ms": as_of_ms,
             "complete_through_ms": self.complete_through_ms,

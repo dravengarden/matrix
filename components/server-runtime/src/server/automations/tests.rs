@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use axum::http::{Method, StatusCode};
 use cowboy_provider_sdk::AutomationRuntimeProfile;
-use cowboy_server_auth::server::{RouteAuth, classify_route, principal_can_see_session_meta};
+use matrix_server_auth::server::{RouteAuth, classify_route, principal_can_see_session_meta};
 use serde_json::json;
 
 use super::super::{AuthenticatedProductRequest, client_ws, principal_owned_sync_state};

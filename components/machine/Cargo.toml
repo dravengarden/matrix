@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-machine"
+name = "matrix-machine"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,29 +8,29 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [features]
-full = ["cowboy/full", "cowboy-cli/full"]
-machine-host = ["cowboy/machine-host", "cowboy-cli/machine-host"]
-test-support = ["cowboy/test-support", "cowboy-cli/test-support"]
+full = ["cowboy/full", "matrix-cli/full"]
+machine-host = ["cowboy/machine-host", "matrix-cli/machine-host"]
+test-support = ["cowboy/test-support", "matrix-cli/test-support"]
 
 [lib]
-name = "cowboy_machine"
+name = "matrix_machine"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cowboy-machine"
-path = "src/bin/cowboy-machine.rs"
+name = "matrix-machine"
+path = "src/bin/matrix-machine.rs"
 required-features = ["machine-host"]
 test = false
 
 [[bin]]
-name = "cowboy-machine-install"
-path = "src/bin/cowboy-machine-install.rs"
+name = "matrix-machine-install"
+path = "src/bin/matrix-machine-install.rs"
 required-features = ["machine-host"]
 test = false
 
 [[bin]]
-name = "cowboy-execution-host"
-path = "src/bin/cowboy-execution-host.rs"
+name = "matrix-execution-host"
+path = "src/bin/matrix-execution-host.rs"
 required-features = ["machine-host"]
 test = false
 
@@ -39,7 +39,7 @@ signal-codes = { version = "0.1.0", path = "../signal-codes" }
 globset = "0.4"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 cowboy = { version = "0.1.0", path = "../..", default-features = false }
-cowboy-cli = { version = "0.1.0", path = "../cli", default-features = false }
+matrix-cli = { version = "0.1.0", path = "../cli", default-features = false }
 agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_usage"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"

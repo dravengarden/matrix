@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use cowboy::analytical_query::{CURSOR_ERROR, decode_cursor, encode_cursor, filter_hash};
-use cowboy_evals_stats::{binomial_design_effect, eb_beta_binomial, eb_normal};
 use cowboy_plugin_sdk::{EvalMetricDirection as Direction, EvalMetricStatistic as Statistic};
+use matrix_evals_stats::{binomial_design_effect, eb_beta_binomial, eb_normal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

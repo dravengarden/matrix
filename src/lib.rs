@@ -19,7 +19,7 @@ pub use tikv_jemallocator::Jemalloc;
 mod anthropic_never_leaves_floor;
 
 #[cfg(feature = "full")]
-pub use cowboy_store::account_controls;
+pub use matrix_store::account_controls;
 #[cfg(feature = "full")]
 pub mod acp;
 #[cfg(feature = "full")]
@@ -29,17 +29,17 @@ pub mod acp_wrap_up;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod execution_relay;
 #[cfg(feature = "full")]
-pub use cowboy_store::admin;
+pub use matrix_store::admin;
 #[cfg(all(unix, any(feature = "full", feature = "machine-host")))]
 pub mod agent_mcp;
 #[cfg(feature = "full")]
-pub use cowboy_store::agent_model;
+pub use matrix_store::agent_model;
 #[cfg(feature = "full")]
 pub mod agent_sink;
 #[cfg(feature = "full")]
 pub mod analytical_query;
 #[cfg(feature = "full")]
-pub use cowboy_store::artifacts;
+pub use matrix_store::artifacts;
 #[cfg(feature = "full")]
 pub mod auth_plugins;
 #[cfg(feature = "full")]
@@ -49,7 +49,7 @@ pub mod cgroup;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod claude_shell;
 #[cfg(feature = "full")]
-pub use cowboy_store::client_auth;
+pub use matrix_store::client_auth;
 #[cfg(feature = "full")]
 pub mod admission;
 #[cfg(any(feature = "full", feature = "code-adapter"))]
@@ -72,7 +72,7 @@ pub mod matrix_policy_floor;
 #[cfg(feature = "full")]
 pub mod portolan;
 #[cfg(feature = "full")]
-pub use cowboy_store::context_rollover;
+pub use matrix_store::context_rollover;
 #[cfg(feature = "full")]
 pub mod controller_hooks;
 #[cfg(feature = "full")]
@@ -80,13 +80,13 @@ pub mod core;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod cowboy_skills_catalog;
 #[cfg(feature = "full")]
-pub use cowboy_store::core_passkeys;
+pub use matrix_store::core_passkeys;
 #[cfg(feature = "full")]
-pub use cowboy_store::core_passkeys_contract;
+pub use matrix_store::core_passkeys_contract;
 #[cfg(feature = "full")]
-pub use cowboy_store::core_security;
+pub use matrix_store::core_security;
 #[cfg(feature = "full")]
-pub use cowboy_store::credentials;
+pub use matrix_store::credentials;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 #[path = "provider/deepseek_cache.rs"]
 pub mod deepseek_cache;
@@ -96,7 +96,7 @@ pub mod deepseek_context;
 #[cfg(feature = "full")]
 pub mod diff_snapshot;
 #[cfg(feature = "full")]
-pub use cowboy_store::digest;
+pub use matrix_store::digest;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod durable_state;
 // Re-exports for code that moved to cowboy-server without a manifest edit:
@@ -104,22 +104,22 @@ pub mod durable_state;
 // dependency waits for a planned worker maintenance. Delete these and add
 // `png`/`cowboy-wire` to the server manifest in that maintenance.
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::execution_target_environment;
+pub use matrix_store::execution_target_environment;
 #[cfg(feature = "full")]
-pub use cowboy_wire::agent_api as agent_api_limits;
+pub use matrix_wire::agent_api as agent_api_limits;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::automations;
+pub use matrix_wire::automations;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::execution_environment;
+pub use matrix_wire::execution_environment;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::execution_protocol;
+pub use matrix_wire::execution_protocol;
 #[cfg(feature = "full")]
 #[doc(hidden)]
 pub use png;
 #[cfg(any(feature = "full", feature = "code-adapter"))]
 pub mod files;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::first_party_sources;
+pub use matrix_store::first_party_sources;
 // Machine-only builds have no vault. Compile the same closed descriptor
 // policy with the Machine's signature verifier.
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -143,9 +143,9 @@ pub mod supply;
 #[path = "../components/store/src/supply_descriptor/mod.rs"]
 pub mod supply_descriptor;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::machine_protocol;
+pub use matrix_wire::machine_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::mcp_binding;
+pub use matrix_wire::mcp_binding;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod machine_transport;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -153,7 +153,7 @@ pub mod mcp_source_policy;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod native_mcp_launch;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::managed_calls;
+pub use matrix_store::managed_calls;
 #[cfg(feature = "full")]
 #[path = "provider/managed_config.rs"]
 pub mod managed_config;
@@ -162,9 +162,9 @@ pub mod memory_observability;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 mod metrics_egress;
 #[cfg(feature = "full")]
-pub use cowboy_store::model;
+pub use matrix_store::model;
 #[cfg(feature = "full")]
-pub use cowboy_store::session_agent_key;
+pub use matrix_store::session_agent_key;
 #[cfg(feature = "full")]
 pub mod native_configuration;
 #[cfg(feature = "full")]
@@ -176,65 +176,65 @@ pub mod oidc;
 #[cfg(feature = "full")]
 pub mod performance_query;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::operation_budget;
+pub use matrix_store::operation_budget;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod otlp;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod owned_json;
 #[cfg(feature = "full")]
-pub use cowboy_store::passkey;
+pub use matrix_store::passkey;
 #[cfg(feature = "full")]
-pub use cowboy_store::persistence;
+pub use matrix_store::persistence;
 #[cfg(feature = "full")]
 pub mod plugin;
 #[cfg(feature = "full")]
 pub mod plugin_activation;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::plugin_auth_probe;
+pub use matrix_store::plugin_auth_probe;
 #[cfg(feature = "full")]
 pub mod plugin_catalog;
 #[cfg(feature = "full")]
-pub use cowboy_store::plugin_dir;
+pub use matrix_store::plugin_dir;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::plugin_host;
+pub use matrix_store::plugin_host;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::plugin_host_bundle;
+pub use matrix_store::plugin_host_bundle;
 #[cfg(feature = "full")]
-pub use cowboy_store::plugin_operation;
+pub use matrix_store::plugin_operation;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod plugin_process;
 #[cfg(feature = "full")]
 pub mod plugin_runtime;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::plugin_runtime_args;
+pub use matrix_store::plugin_runtime_args;
 #[cfg(feature = "full")]
-pub use cowboy_store::plugin_storage;
+pub use matrix_store::plugin_storage;
 #[cfg(feature = "full")]
-pub use cowboy_store::product_auth;
+pub use matrix_store::product_auth;
 #[cfg(feature = "full")]
 pub mod project_placement;
 #[cfg(feature = "full")]
-pub use cowboy_store::prompt_origin;
+pub use matrix_store::prompt_origin;
 #[cfg(feature = "full")]
 pub mod provider;
 #[cfg(feature = "full")]
 pub mod subagent_transcripts;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_store::provider_behavior;
+pub use matrix_store::provider_behavior;
 #[cfg(feature = "full")]
-pub use cowboy_store::transcript_anchors;
+pub use matrix_store::transcript_anchors;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::provider_account;
+pub use matrix_wire::provider_account;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod provider_catalog;
 #[cfg(feature = "full")]
 pub mod provider_info;
 #[cfg(feature = "full")]
-pub use cowboy_store::{provider_service, supply_descriptor};
+pub use matrix_store::{provider_service, supply_descriptor};
 #[cfg(feature = "full")]
 pub mod remote_runtime;
 #[cfg(feature = "full")]
-pub use cowboy_store::review_directory;
+pub use matrix_store::review_directory;
 #[cfg(feature = "full")]
 pub mod runtime;
 #[cfg(feature = "full")]
@@ -246,7 +246,7 @@ pub mod runtime_trace;
 #[cfg(feature = "full")]
 pub mod trace_evidence;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::runtime_wire;
+pub use matrix_wire::runtime_wire;
 #[cfg(feature = "full")]
 pub mod scheduler;
 #[cfg(feature = "full")]
@@ -254,11 +254,11 @@ pub mod send_delivery;
 #[cfg(feature = "full")]
 pub mod serve_args;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::service_identity;
+pub use matrix_wire::service_identity;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::wrap_up;
+pub use matrix_wire::wrap_up;
 #[cfg(any(feature = "full", feature = "machine-host"))]
-pub use cowboy_wire::{post_edit_inspect, project_environment};
+pub use matrix_wire::{post_edit_inspect, project_environment};
 #[cfg(feature = "full")]
 pub mod session_context;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -266,15 +266,15 @@ pub mod session_deletion_admission;
 #[cfg(feature = "full")]
 pub mod sol_delegation_delivery;
 #[cfg(feature = "full")]
-pub use cowboy_store::session_folders;
+pub use matrix_store::session_folders;
 #[cfg(feature = "machine-host")]
-pub use cowboy_store::session_workspace;
+pub use matrix_store::session_workspace;
 #[cfg(feature = "full")]
-pub use cowboy_store::store;
+pub use matrix_store::store;
 #[cfg(feature = "full")]
 pub mod supervisor;
 #[cfg(feature = "full")]
-pub use cowboy_store::telemetry_binding;
+pub use matrix_store::telemetry_binding;
 #[cfg(feature = "full")]
 pub mod telemetry_file;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -295,7 +295,7 @@ pub mod workspace;
 pub mod workspace_roots;
 
 #[cfg(feature = "full")]
-pub use cowboy_store::migration_compat;
+pub use matrix_store::migration_compat;
 #[cfg(all(test, feature = "full"))]
 pub mod migration_policy;
 #[cfg(all(test, feature = "full"))]
@@ -304,9 +304,9 @@ pub mod protocol_contract;
 // flake.nix do not carry these files, so an unconditional declaration breaks
 // their release builds while the full checkout still compiles.
 #[cfg(feature = "full")]
-pub use cowboy_store::superagent;
+pub use matrix_store::superagent;
 #[cfg(feature = "full")]
-pub use cowboy_store::task_notifications;
+pub use matrix_store::task_notifications;
 #[cfg(feature = "full")]
 pub mod ui_logs;
 #[cfg(feature = "full")]
@@ -321,7 +321,7 @@ pub mod workspace_extensions;
     any(test, feature = "test-support"),
     any(feature = "full", feature = "machine-host")
 ))]
-pub use cowboy_store::test_fifo;
+pub use matrix_store::test_fifo;
 
 #[cfg(all(test, feature = "full"))]
 mod store_hub_tests;

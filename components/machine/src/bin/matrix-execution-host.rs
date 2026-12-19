@@ -1,5 +1,5 @@
 use clap::Parser;
-use cowboy_machine::execution_host::{self, placement, view};
+use matrix_machine::execution_host::{self, placement, view};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -79,7 +79,7 @@ async fn serve(args: Args) -> anyhow::Result<()> {
         .state_dir
         .ok_or_else(|| anyhow::anyhow!("state directory required"))?;
     let context = execution_host::log_context(&contract)?;
-    let logs = cowboy_machine::logs::init(
+    let logs = matrix_machine::logs::init(
         args.logs_dir.unwrap_or_else(|| state_dir.join("logs")),
         context,
     )?

@@ -205,7 +205,7 @@ async fn contract(capture: bool) -> anyhow::Result<()> {
         reject_unresolved_blueprint(state).await?;
     }
     let state = fixture;
-    let router = cowboy_server_routes::preference_routes()
+    let router = matrix_server_routes::preference_routes()
         .layer(middleware::from_fn_with_state(
             state.clone(),
             enforce_product_api,

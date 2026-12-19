@@ -1,9 +1,9 @@
 //! A queued telemetry-binding resolution against the real host writer policy,
 //! which lives in this crate's `telemetry_plugin`.
 
-use cowboy_store::store::{Store, TestPool};
-use cowboy_store::telemetry_binding::resolution::tests::{intent as resolution_intent, permit};
-use cowboy_store::telemetry_binding::{fixture, writer::Change};
+use matrix_store::store::{Store, TestPool};
+use matrix_store::telemetry_binding::resolution::tests::{intent as resolution_intent, permit};
+use matrix_store::telemetry_binding::{fixture, writer::Change};
 
 use crate::telemetry_plugin::writer_admission::{ServiceResolution, tests::policy};
 

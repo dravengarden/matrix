@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-server"
+name = "matrix-server"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,7 +8,7 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_server"
+name = "matrix_server"
 path = "src/lib.rs"
 
 [[bin]]
@@ -19,15 +19,15 @@ test = false
 [features]
 default = ["full"]
 full = []
-machine-host = ["cowboy/machine-host", "cowboy-server-runtime/machine-host", "cowboy-server-routes/machine-host", "cowboy-server-agent-api/machine-host"]
-test-support = ["cowboy/test-support", "cowboy-server-runtime/test-support", "cowboy-server-routes/test-support", "cowboy-server-agent-api/test-support", "dep:tempfile"]
+machine-host = ["cowboy/machine-host", "matrix-server-runtime/machine-host", "matrix-server-routes/machine-host", "matrix-server-agent-api/machine-host"]
+test-support = ["cowboy/test-support", "matrix-server-runtime/test-support", "matrix-server-routes/test-support", "matrix-server-agent-api/test-support", "dep:tempfile"]
 
 [dependencies]
-cowboy-server-agent-api = { version = "0.1.0", path = "../server-agent-api" }
-cowboy-server-routes = { version = "0.1.0", path = "../server-routes" }
-cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime" }
+matrix-server-agent-api = { version = "0.1.0", path = "../server-agent-api" }
+matrix-server-routes = { version = "0.1.0", path = "../server-routes" }
+matrix-server-runtime = { version = "0.1.0", path = "../server-runtime" }
 cowboy = { version = "0.1.0", path = "../.." }
-cowboy-cli = { version = "0.1.0", path = "../cli" }
+matrix-cli = { version = "0.1.0", path = "../cli" }
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 tokio = { version = "1", features = ["full"] }
@@ -78,8 +78,8 @@ tikv-jemallocator = "0.7"
 
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
-cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime", features = ["test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-server-runtime = { version = "0.1.0", path = "../server-runtime", features = ["test-support"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
@@ -93,5 +93,5 @@ pedantic = { level = "allow", priority = -1 }
 
 
 [package.metadata.cargo-machete]
-# cowboy-wire enables test fixtures.
-ignored = ["cowboy-wire"]
+# matrix-wire enables test fixtures.
+ignored = ["matrix-wire"]

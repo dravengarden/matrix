@@ -3,8 +3,8 @@
 use super::colocated_binding::{ColocatedFailure, FailureUpdate};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
-use cowboy_wire::execution_environment::ColocatedPendingV1;
-use cowboy_wire::machine_protocol::colocated::FailureCode;
+use matrix_wire::execution_environment::ColocatedPendingV1;
+use matrix_wire::machine_protocol::colocated::FailureCode;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 

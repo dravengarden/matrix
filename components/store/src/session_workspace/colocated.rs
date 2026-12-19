@@ -179,10 +179,10 @@ async fn create_worktree_from_branch(
     })
 }
 
-use cowboy_wire::execution_environment::{
+use matrix_wire::execution_environment::{
     ColocatedBindingV1, ColocatedPendingV1, ColocatedWorkspaceMode, WorkspaceLocation,
 };
-use cowboy_wire::machine_protocol::{
+use matrix_wire::machine_protocol::{
     MachineWorkspace,
     colocated::{Outcome, Refusal},
 };

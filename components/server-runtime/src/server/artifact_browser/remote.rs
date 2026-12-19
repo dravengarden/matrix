@@ -7,7 +7,7 @@ use super::{
 };
 use cowboy::code_adapter::{CodeAdapterResponse, CodeOperation};
 use cowboy::code_review::{FILE_PAGE_BYTES, FileDocument, preview_media_type};
-use cowboy_server_code::server::remote_code_request;
+use matrix_server_code::server::remote_code_request;
 
 // Text is transferred by the existing bounded Code pages. A page can end
 // early at a newline, so allow two windows per full page of preview bytes.

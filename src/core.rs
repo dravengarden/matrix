@@ -703,7 +703,7 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
         }
         if let Some(detail) = detail.as_deref() {
             return (!seen_detail_less_crash
-                || !cowboy_store::account_controls::is_step_failure(detail))
+                || !matrix_store::account_controls::is_step_failure(detail))
             .then_some(detail);
         }
         seen_detail_less_crash = true;

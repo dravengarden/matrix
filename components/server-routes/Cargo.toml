@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-server-routes"
+name = "matrix-server-routes"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,7 +8,7 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_server_routes"
+name = "matrix_server_routes"
 path = "src/lib.rs"
 test = false
 doctest = false
@@ -16,15 +16,15 @@ doctest = false
 [features]
 default = ["full"]
 full = []
-machine-host = ["cowboy/machine-host", "cowboy-server-runtime/machine-host"]
-test-support = ["cowboy/test-support", "cowboy-server-runtime/test-support"]
+machine-host = ["cowboy/machine-host", "matrix-server-runtime/machine-host"]
+test-support = ["cowboy/test-support", "matrix-server-runtime/test-support"]
 
 [dependencies]
 cowboy = { version = "0.1.0", path = "../.." }
-cowboy-server-accounts = { version = "0.1.0", path = "../server-accounts" }
-cowboy-server-code = { version = "0.1.0", path = "../server-code" }
-cowboy-server-plugins = { version = "0.1.0", path = "../server-plugins" }
-cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime" }
+matrix-server-accounts = { version = "0.1.0", path = "../server-accounts" }
+matrix-server-code = { version = "0.1.0", path = "../server-code" }
+matrix-server-plugins = { version = "0.1.0", path = "../server-plugins" }
+matrix-server-runtime = { version = "0.1.0", path = "../server-runtime" }
 axum = { version = "0.8", features = ["ws"] }
 
 [lints.rust]

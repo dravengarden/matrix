@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-server-code-buffers"
+name = "matrix-server-code-buffers"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,18 +8,18 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_server_code_buffers"
+name = "matrix_server_code_buffers"
 path = "src/lib.rs"
 
 [features]
 default = ["full"]
 full = []
-machine-host = ["cowboy/machine-host", "cowboy-server-auth/machine-host"]
-test-support = ["cowboy/test-support", "cowboy-server-auth/test-support"]
+machine-host = ["cowboy/machine-host", "matrix-server-auth/machine-host"]
+test-support = ["cowboy/test-support", "matrix-server-auth/test-support"]
 
 [dependencies]
 cowboy = { version = "0.1.0", path = "../.." }
-cowboy-server-auth = { version = "0.1.0", path = "../server-auth" }
+matrix-server-auth = { version = "0.1.0", path = "../server-auth" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 parking_lot = "0.12"
@@ -30,8 +30,8 @@ uuid = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
-cowboy-server-auth = { version = "0.1.0", path = "../server-auth", features = ["test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-server-auth = { version = "0.1.0", path = "../server-auth", features = ["test-support"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 futures = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls-no-provider", "stream"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring"] }
@@ -47,4 +47,4 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 
 [package.metadata.cargo-machete]
-ignored = ["cowboy-wire"]
+ignored = ["matrix-wire"]

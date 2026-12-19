@@ -616,7 +616,7 @@ fn rolling_operational_guardrails_respect_minima_and_abs_latency_floor() {
 fn canonical_v1_current_catalog_digest_matches_wire_constant() {
     assert_eq!(
         cowboy_mcp_catalog_digest("v1_current", &BTreeMap::new()),
-        cowboy_wire::experiment_wire::CANONICAL_V1_CURRENT_CATALOG_DIGEST
+        matrix_wire::experiment_wire::CANONICAL_V1_CURRENT_CATALOG_DIGEST
     );
 }
 

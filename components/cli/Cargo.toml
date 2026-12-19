@@ -1,5 +1,5 @@
 [package]
-name = "cowboy-cli"
+name = "matrix-cli"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,11 +8,11 @@ license = "MIT"
 rust-version = "1.102.0"
 
 [lib]
-name = "cowboy_cli"
+name = "matrix_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cowboy"
+name = "matrix"
 path = "src/main.rs"
 test = false
 
@@ -66,7 +66,7 @@ tikv-jemallocator = "0.7"
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
 cowboy = { version = "0.1.0", path = "../..", default-features = false, features = ["test-support"] }
-cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
+matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
@@ -79,5 +79,5 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 
 [package.metadata.cargo-machete]
-# cowboy-wire enables test fixtures.
-ignored = ["cowboy-wire"]
+# matrix-wire enables test fixtures.
+ignored = ["matrix-wire"]

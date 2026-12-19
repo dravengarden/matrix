@@ -878,8 +878,8 @@ async fn round2_oversized_result_rejected_before_consume_and_legacy_read_upserts
 
     // Remaining aggregate broker budget exhaustion fails with budget_exceeded BEFORE
     // consuming the notice (R3 #10).
-    let tight_budget = cowboy_codeact_runtime::ReplyBudget::new(64);
-    let call_budget = cowboy_codeact_runtime::CallBudget::new(&tight_budget);
+    let tight_budget = matrix_codeact_runtime::ReplyBudget::new(64);
+    let call_budget = matrix_codeact_runtime::CallBudget::new(&tight_budget);
     let exhausted = read_windowed_result_in(
         &ctrl.hub,
         Some(&store),
@@ -1172,9 +1172,9 @@ async fn round4_atomic_withdrawal_drain_undelivered_reject_and_budget_headroom()
     let ledger =
         crate::managed_calls::service::Ledger::for_parent(store.clone(), "svc-1", &parent_meta)
             .unwrap();
-    let closed_budget = cowboy_codeact_runtime::ReplyBudget::new(1024 * 1024);
+    let closed_budget = matrix_codeact_runtime::ReplyBudget::new(1024 * 1024);
     closed_budget.close();
-    let closed_call_budget = cowboy_codeact_runtime::CallBudget::new(&closed_budget);
+    let closed_call_budget = matrix_codeact_runtime::CallBudget::new(&closed_budget);
     assert_eq!(
         read_windowed_result_in(
             &ctrl.hub,
@@ -1205,8 +1205,8 @@ async fn round4_atomic_withdrawal_drain_undelivered_reject_and_budget_headroom()
         .unwrap();
     let exact_len = serde_json::to_vec(&probe).unwrap().len();
     // A CallBudget matching the post-consume rendered size succeeds without exceeding budget.
-    let fit_budget = cowboy_codeact_runtime::ReplyBudget::new(exact_len + 128);
-    let call_budget = cowboy_codeact_runtime::CallBudget::new(&fit_budget);
+    let fit_budget = matrix_codeact_runtime::ReplyBudget::new(exact_len + 128);
+    let call_budget = matrix_codeact_runtime::CallBudget::new(&fit_budget);
     let val = read_windowed_result_in(
         &ctrl.hub,
         Some(&store),
@@ -1317,8 +1317,8 @@ async fn round5_redesign_invariants_atomic_clear_staged_consume_legacy_adopt_and
     let ledger =
         crate::managed_calls::service::Ledger::for_parent(store.clone(), "svc-1", &parent_meta)
             .unwrap();
-    let budget = cowboy_codeact_runtime::ReplyBudget::new(1024 * 1024);
-    let call_budget = cowboy_codeact_runtime::CallBudget::new(&budget);
+    let budget = matrix_codeact_runtime::ReplyBudget::new(1024 * 1024);
+    let call_budget = matrix_codeact_runtime::CallBudget::new(&budget);
     let (staged, reservation) = prepare_windowed_result_in(
         Some(&store),
         &ledger,

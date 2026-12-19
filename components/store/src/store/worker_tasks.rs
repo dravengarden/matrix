@@ -1,6 +1,6 @@
 use crate::store::observed_sql as sql;
 use anyhow::Result;
-use cowboy_wire::worker_task::{Report, Source};
+use matrix_wire::worker_task::{Report, Source};
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
@@ -253,7 +253,7 @@ queries!(SqliteStorage, "deleted_at_ms", "BEGIN IMMEDIATE", "");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_wire::worker_task::{EntityType, Status, Task, TaskKind};
+    use matrix_wire::worker_task::{EntityType, Status, Task, TaskKind};
     use serde_json::json;
 
     #[test]

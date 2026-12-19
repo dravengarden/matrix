@@ -135,7 +135,7 @@ fn legacy_launcher_refresh_preserves_or_upgrades_exact_bundles() {
     let installer = if std::env::var_os("COWBOY_TEST_INSTALLER_RELEASE").is_some() {
         supplied("COWBOY_TEST_INSTALLER_RELEASE").join("bin/cowboy-machine-install")
     } else {
-        PathBuf::from(env!("CARGO_BIN_EXE_cowboy-machine-install"))
+        PathBuf::from(env!("CARGO_BIN_EXE_matrix-machine-install"))
     };
     println!(
         "tested_installer={} sha256={}",

@@ -33,7 +33,7 @@ scratch="$(bash tools/gate-tmpdir.sh)"
 # `just test-postgres` passes the `just test` selection: the same package and
 # feature graph reuses those test executables instead of recompiling the
 # workspace under a different dependency feature unification.
-read -r -a fixture_cargo_args <<< "${MATRIX_RUST_TEST_ARGS:---all-features --locked -p cowboy -p cowboy-store -p cowboy-server-auth -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server --lib}"
+read -r -a fixture_cargo_args <<< "${MATRIX_RUST_TEST_ARGS:---all-features --locked -p cowboy -p matrix-store -p matrix-server-auth -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server --lib}"
 if [[ -n "${MATRIX_TEST_GRAPH_ARTIFACTS:-}" && -r "$MATRIX_TEST_GRAPH_ARTIFACTS" ]]; then
   fixture_artifacts="$(cat "$MATRIX_TEST_GRAPH_ARTIFACTS")"
 else
@@ -47,7 +47,7 @@ fixture_binary_for() {
 }
 fixture_binaries=()
 fixture_tests=()
-for fixture_crate in cowboy:cowboy cowboy-store:cowboy_store cowboy-server-auth:cowboy_server_auth cowboy-server-runtime:cowboy_server_runtime cowboy-server-agent-api:cowboy_server_agent_api cowboy-server:cowboy_server; do
+for fixture_crate in cowboy:cowboy matrix-store:matrix_store matrix-server-auth:matrix_server_auth matrix-server-runtime:matrix_server_runtime matrix-server-agent-api:matrix_server_agent_api matrix-server:matrix_server; do
   fixture_binary="$(fixture_binary_for "${fixture_crate#*:}")"
   if [[ ! -f "$fixture_binary" || ! -x "$fixture_binary" ]]; then
     echo "Cargo did not produce exactly one ${fixture_crate%%:*} library test executable" >&2

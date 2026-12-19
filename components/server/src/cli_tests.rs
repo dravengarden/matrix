@@ -1,6 +1,6 @@
 use clap::Parser as _;
 
-use cowboy_cli::cli::{Cli, Command, mask_secret};
+use matrix_cli::cli::{Cli, Command, mask_secret};
 
 #[test]
 #[cfg(unix)]

@@ -713,7 +713,7 @@ impl Store {
 
     pub async fn all_swarm_member_policies(
         &self,
-    ) -> Result<Vec<(String, cowboy_wire::runtime_wire::SwarmLaunchPolicy)>> {
+    ) -> Result<Vec<(String, matrix_wire::runtime_wire::SwarmLaunchPolicy)>> {
         dispatch!(self, all_swarm_member_policies())
     }
 
