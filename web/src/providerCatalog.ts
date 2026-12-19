@@ -54,7 +54,9 @@ export function useProviderCatalogSnapshot(): ProviderCatalogResponse | null {
   );
   useEffect(() => {
     if (catalog === null) {
-      void loadProviderCatalog().catch(() => undefined);
+      void loadProviderCatalog().catch((cause: unknown) => {
+        globalThis.reportError(cause);
+      });
     }
   }, [catalog]);
   return catalog;
