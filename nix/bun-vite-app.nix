@@ -57,6 +57,11 @@ let
     '';
     dontInstall = true;
     dontFixup = true;
+    # Allow nix-daemon to supply a verifying loopback registry mirror (such as
+    # /npm-locked/) and standard proxy variables without altering outputHash.
+    impureEnvVars = lib.fetchers.proxyImpureEnvVars ++ [
+      "NPM_CONFIG_REGISTRY"
+    ];
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
     outputHash = depsHash;
