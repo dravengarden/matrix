@@ -730,6 +730,9 @@ fn candidate_matches(
     let family = candidate.family.as_str();
     let matches = match family {
         "sol" | "astra" => model.starts_with("gpt-") && model.ends_with(&format!("-{family}")),
+        "gemini-helium" => {
+            model == "gemini-helium" || (model.starts_with("gemini-") && model.ends_with("-helium"))
+        }
         "gemini-neon" | "gemini-hydrogen" => {
             model.starts_with("gemini-") && model.ends_with(family.trim_start_matches("gemini"))
         }

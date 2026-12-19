@@ -257,8 +257,8 @@
             ]
           },
           {
-            "family": "gemini-hydrogen",
-            "model": "gemini-4-hydrogen",
+            "family": "gemini-helium",
+            "model": "gemini-helium",
             "efforts": [
               "xhigh",
               "high"
@@ -279,7 +279,7 @@
             ]
           },
           {
-            "family": "gemini-hydrogen"
+            "family": "gemini-helium"
           },
           {
             "family": "opus"
@@ -289,8 +289,8 @@
       "economy": {
         "auto": [
           {
-            "family": "gemini-hydrogen",
-            "model": "gemini-4-hydrogen",
+            "family": "gemini-helium",
+            "model": "gemini-helium",
             "efforts": [
               "high"
             ]
@@ -307,8 +307,8 @@
       "analysis": {
         "auto": [
           {
-            "family": "gemini-hydrogen",
-            "model": "gemini-4-hydrogen",
+            "family": "gemini-helium",
+            "model": "gemini-helium",
             "efforts": [
               "high",
               "xhigh"
@@ -324,8 +324,8 @@
         ],
         "context_ask": [
           {
-            "family": "gemini-hydrogen",
-            "model": "gemini-4-hydrogen",
+            "family": "gemini-helium",
+            "model": "gemini-helium",
             "efforts": [
               "high"
             ]

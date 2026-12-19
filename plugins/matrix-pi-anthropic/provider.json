@@ -1,11 +1,11 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-anthropic",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
-    "name": "Matrix Pi \u00b7 Anthropic",
+    "name": "Matrix Pi · Anthropic",
     "vendor": "Pi",
     "summary": "Matrix Pi on the Anthropic API with remote execution and prompt caching",
     "accent": "#0F766E",
@@ -33,8 +33,8 @@
   "configuration_presets": [
     {
       "id": "opus-medium",
-      "name": "Opus \u00b7 Medium",
-      "detail": "Claude Opus 5.5 \u00b7 Medium reasoning",
+      "name": "Opus · Medium",
+      "detail": "Claude Opus 5.5 · Medium reasoning",
       "is_default": true,
       "values": {
         "model": "anthropic/claude-opus-5-5",
@@ -43,8 +43,8 @@
     },
     {
       "id": "opus-high",
-      "name": "Opus \u00b7 High",
-      "detail": "Claude Opus 5.5 \u00b7 High reasoning",
+      "name": "Opus · High",
+      "detail": "Claude Opus 5.5 · High reasoning",
       "is_default": false,
       "values": {
         "model": "anthropic/claude-opus-5-5",
@@ -53,8 +53,8 @@
     },
     {
       "id": "sonnet-medium",
-      "name": "Sonnet \u00b7 Medium",
-      "detail": "Claude Sonnet 5.5 \u00b7 Medium reasoning",
+      "name": "Sonnet · Medium",
+      "detail": "Claude Sonnet 5.5 · Medium reasoning",
       "is_default": false,
       "values": {
         "model": "anthropic/claude-sonnet-5-5",
@@ -63,8 +63,8 @@
     },
     {
       "id": "haiku-low",
-      "name": "Haiku \u00b7 Low",
-      "detail": "Claude Haiku 5.5 \u00b7 Low reasoning",
+      "name": "Haiku · Low",
+      "detail": "Claude Haiku 5.5 · Low reasoning",
       "is_default": false,
       "values": {
         "model": "anthropic/claude-haiku-5-5",
@@ -91,7 +91,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "\u2026",
+      "suffix": "…",
       "effect": "shimmer"
     },
     "accessible_label": "Matrix Pi is working"
@@ -220,9 +220,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.6.5",
+        "version": "0.6.6",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:ca76e77fc8502997036e6fe3d73cd5095c36422b1a2c0e2ecf8a9aab65664393",
+        "integrity": "sha256:d7382e9d1636b2dc2af426323d486be6a4c76da4d9884c732ab1a8e0ebc1646c",
         "private": true
       },
       {

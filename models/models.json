@@ -261,6 +261,37 @@
       "verified_at": "2026-12-10",
       "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Gemini 4 Neon \u00b7 High thinking; plugins/antigravity/provider.json Gemini 4 Neon \u00b7 Extra thinking"
     },
+    "gemini-helium": {
+      "vendor": "google",
+      "family": "gemini-helium",
+      "generation": 4.0,
+      "released": "2026-12-18",
+      "context_window": null,
+      "efforts": [
+        "xhigh",
+        "high"
+      ],
+      "default_effort": "high",
+      "omission_semantics": "unverified",
+      "adaptive_thinking": null,
+      "effort_change_keeps_prefix_cache": {
+        "value": null,
+        "evidence": []
+      },
+      "behaviours": [],
+      "offered_by": {
+        "antigravity": {
+          "billing": "subscription_quota",
+          "relative_quota": null
+        },
+        "matrix-pi-gemini": {
+          "billing": "subscription_quota",
+          "relative_quota": null
+        }
+      },
+      "verified_at": "2026-12-19",
+      "source": "models/targets.toml; antigravity.google/docs/models.md; plugins/antigravity/provider.json; plugins/matrix-pi-gemini/provider.json"
+    },
     "gemini-4-hydrogen": {
       "vendor": "google",
       "family": "gemini-hydrogen",
@@ -592,7 +623,8 @@
     "matrix-pi-deepseek/deepseek-flash-high": "deepseek-v4.1-flash",
     "matrix-pi-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
     "matrix-pi-gemini/gemini-carbon-high": "gemini-4-carbon",
-    "matrix-pi-gemini/gemini-hydrogen-high": "gemini-4-hydrogen",
+    "matrix-pi-gemini/gemini-helium-high": "gemini-helium",
+    "matrix-pi-gemini/gemini-helium-xhigh": "gemini-helium",
     "matrix-pi-gemini/gemini-neon-high": "gemini-4-neon",
     "matrix-pi-gemini/gemini-neon-xhigh": "gemini-4-neon",
     "matrix-pi-openai/gpt-6-2-sol-high": "gpt-6.2-sol",

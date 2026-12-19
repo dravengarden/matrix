@@ -46,7 +46,7 @@ pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
 pub(super) fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bool {
     let families: &[&str] = match provider {
         "codex" => &["astra", "sol"],
-        "antigravity" => &["gemini-neon", "gemini-hydrogen", "opus"],
+        "antigravity" => &["gemini-neon", "gemini-helium", "gemini-hydrogen", "opus"],
         _ => &["opus", "fable"],
     };
     managed_call_model_allowed(provider, model)
@@ -68,6 +68,10 @@ pub fn family(model: &str) -> Option<&'static str> {
         Some("sol")
     } else if model.starts_with("gemini-") && model.ends_with("-neon") {
         Some("gemini-neon")
+    } else if model == "gemini-helium"
+        || (model.starts_with("gemini-") && model.ends_with("-helium"))
+    {
+        Some("gemini-helium")
     } else if model.starts_with("gemini-") && model.ends_with("-hydrogen") {
         Some("gemini-hydrogen")
     } else {
@@ -915,7 +919,11 @@ pub fn reviewer_families(
             }
         }
         "antigravity" => {
-            let mut families = vec!["gemini-neon".to_owned(), "gemini-hydrogen".to_owned()];
+            let mut families = vec![
+                "gemini-neon".to_owned(),
+                "gemini-helium".to_owned(),
+                "gemini-hydrogen".to_owned(),
+            ];
             if preference.claude.iter().any(|family| family == "opus") {
                 families.push("opus".to_owned());
             }
@@ -1550,8 +1558,8 @@ mod tests {
             {"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}},
             {"id":"gemini-neon-high","values":{"model":"gemini-4-neon","thought_level":"high"}},
             {"id":"gemini-neon-xhigh","values":{"model":"gemini-4-neon","thought_level":"xhigh"}},
-            {"id":"gemini-hydrogen-xhigh","values":{"model":"gemini-4-hydrogen","thought_level":"xhigh"}},
-            {"id":"gemini-hydrogen-high","values":{"model":"gemini-4-hydrogen","thought_level":"high"}},
+            {"id":"gemini-helium-xhigh","values":{"model":"gemini-helium","thought_level":"xhigh"}},
+            {"id":"gemini-helium-high","values":{"model":"gemini-helium","thought_level":"high"}},
             {"id":"claude-opus-high","values":{"model":"claude-opus-5-5","thought_level":"high"}},
             {"id":"claude-sonnet-high","values":{"model":"claude-sonnet-5-5","thought_level":"high"}},
             {"id":"claude-fable-high","values":{"model":"claude-fable-5-2","thought_level":"high"}},
@@ -1562,7 +1570,7 @@ mod tests {
         };
         assert_eq!(
             reviewer_families("antigravity", &preference),
-            ["gemini-neon", "gemini-hydrogen", "opus"]
+            ["gemini-neon", "gemini-helium", "gemini-hydrogen", "opus"]
         );
         let high = candidates(&presets, "antigravity", &preference, true);
         let high_ids: Vec<_> = high.iter().filter_map(|c| c["id"].as_str()).collect();
@@ -1571,8 +1579,8 @@ mod tests {
             [
                 "gemini-neon-high",
                 "gemini-neon-xhigh",
-                "gemini-hydrogen-xhigh",
-                "gemini-hydrogen-high",
+                "gemini-helium-xhigh",
+                "gemini-helium-high",
                 "claude-opus-high",
             ]
         );
@@ -1582,8 +1590,8 @@ mod tests {
             routine_ids,
             [
                 "gemini-neon-high",
-                "gemini-hydrogen-xhigh",
-                "gemini-hydrogen-high",
+                "gemini-helium-xhigh",
+                "gemini-helium-high",
                 "claude-opus-high",
             ]
         );
@@ -1651,7 +1659,7 @@ mod tests {
                 None
             )
             .unwrap(),
-            "gemini-hydrogen-xhigh"
+            "gemini-helium-xhigh"
         );
         assert_eq!(
             admit(
@@ -1699,27 +1707,28 @@ mod tests {
         let agy = json!([
             {"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}},
             {"id":"gemini-neon-high","values":{"model":"gemini-4-neon","thought_level":"high"}},
-            {"id":"gemini-hydrogen-xhigh","values":{"model":"gemini-4-hydrogen","thought_level":"xhigh"}},
-            {"id":"gemini-hydrogen-high","values":{"model":"gemini-4-hydrogen","thought_level":"high"}},
+            {"id":"gemini-helium-xhigh","values":{"model":"gemini-helium","thought_level":"xhigh"}},
+            {"id":"gemini-helium-high","values":{"model":"gemini-helium","thought_level":"high"}},
             {"id":"claude-opus-high","values":{"model":"claude-opus-5-5","thought_level":"high"}}
         ]);
         assert_eq!(
             analysis_preset(&agy, "antigravity", false).as_deref(),
-            Some("gemini-hydrogen-high")
+            Some("gemini-helium-high")
         );
         assert_eq!(
             analysis_preset(&agy, "antigravity", true).as_deref(),
-            Some("gemini-hydrogen-high")
+            Some("gemini-helium-high")
         );
         let view = analysis_routing_view(&agy, "antigravity");
-        assert_eq!(view["automatic"]["preset"], "gemini-hydrogen-high");
-        assert_eq!(view["context_ask"]["preset"], "gemini-hydrogen-high");
+        assert_eq!(view["automatic"]["preset"], "gemini-helium-high");
+        assert_eq!(view["context_ask"]["preset"], "gemini-helium-high");
         let orch_only =
             json!([{"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}}]);
         assert_eq!(analysis_preset(&orch_only, "antigravity", false), None);
         assert_eq!(analysis_preset(&orch_only, "antigravity", true), None);
         // Non-reviewer analysis families remain excluded from reviewer families.
         assert_eq!(family("gemini-4-neon"), Some("gemini-neon"));
+        assert_eq!(family("gemini-helium"), Some("gemini-helium"));
         assert_eq!(family("gemini-4-hydrogen"), Some("gemini-hydrogen"));
         assert_eq!(family("gpt-6-luna"), None);
         assert_eq!(family("sonnet"), None);

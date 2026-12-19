@@ -251,7 +251,7 @@ if (process.argv[2] === "custody-worker") {
       return session;
     });
     assert.equal(manifest.runtime.network, "ipv4_only_v1");
-    assert.equal(JSON.parse(readFileSync(new URL("./package.json", import.meta.url))).version, "0.6.5");
+    assert.equal(JSON.parse(readFileSync(new URL("./package.json", import.meta.url))).version, "0.6.6");
     // Upstream f5920ca retains the previous self-reported version in both bundles.
     assert.equal(app.initialize().agentInfo.version, "0.6.3");
     assert.equal((await import("./matrix-pi-extension.mjs")).EXTENSION_VERSION, "0.6.3");

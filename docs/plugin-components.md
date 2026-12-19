@@ -1803,3 +1803,9 @@ stable resume prefixes in `cowboy.provider-runtime` 1.3.77,
 Antigravity 0.2.86 declares the split-execution executor arguments while
 retaining the colocated direct-native selection. All seven Agent Provider
 Plugins advance by one patch and pin the new runtime component.
+
+Release 3.266.0 records `cowboy.provider-runtime` 1.3.122 and `matrix-pi` 0.6.6
+(from `dravengarden/matrix-pi` `d4280c4`), replacing the default Gemini 4
+Hydrogen presets and routing rows on Antigravity (`0.2.136`) and Matrix Pi ·
+Gemini (`0.1.24`) with Gemini Helium (`gemini-helium`). All eleven Agent
+Provider Plugins advance by one patch and pin the new runtime component.

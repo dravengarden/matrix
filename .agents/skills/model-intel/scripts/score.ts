@@ -655,6 +655,11 @@ function reviewerFamily(model: string): string | null {
   if (base === "fable" || base.startsWith("claude-fable-")) return "fable";
   if (base.startsWith("gpt-") && base.endsWith("-astra")) return "astra";
   if (base.startsWith("gpt-") && base.endsWith("-sol")) return "sol";
+  if (base.startsWith("gemini-") && base.endsWith("-neon")) return "gemini-neon";
+  if (base === "gemini-helium" || (base.startsWith("gemini-") && base.endsWith("-helium"))) {
+    return "gemini-helium";
+  }
+  if (base.startsWith("gemini-") && base.endsWith("-hydrogen")) return "gemini-hydrogen";
   return null;
 }
 
@@ -670,8 +675,6 @@ function analysisFamily(model: string): string | null {
   const base = model.includes("[") ? model.slice(0, model.indexOf("[")) : model;
   if (base === "sonnet" || base.startsWith("claude-sonnet-")) return "sonnet";
   if (base.startsWith("gpt-") && base.endsWith("-luna")) return "luna";
-  if (base.startsWith("gemini-") && base.endsWith("-hydrogen")) return "gemini-hydrogen";
-  if (base.startsWith("gemini-") && base.endsWith("-neon")) return "gemini-neon";
   if (base.startsWith("deepseek-")) return "deepseek";
   if (base.startsWith("grok-")) return "grok";
   return null;

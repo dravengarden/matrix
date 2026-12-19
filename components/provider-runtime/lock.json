@@ -269,7 +269,7 @@
     },
     "matrix-pi": {
       "kind": "node_npm",
-      "version": "0.6.5",
+      "version": "0.6.6",
       "package_dir": "packages/matrix-pi",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/matrix-pi/launch.mjs",
@@ -279,7 +279,7 @@
       "probe": [
         "--version"
       ],
-      "integrity": "sha256:ca76e77fc8502997036e6fe3d73cd5095c36422b1a2c0e2ecf8a9aab65664393",
+      "integrity": "sha256:d7382e9d1636b2dc2af426323d486be6a4c76da4d9884c732ab1a8e0ebc1646c",
       "bundle_node": false
     }
   }

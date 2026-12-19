@@ -193,22 +193,24 @@ preset = "gemini-neon-xhigh"
 values = { model = "gemini-4-neon", thought_level = "xhigh" }
 
 [[targets]]
-id = "gemini-4-hydrogen:xhigh@antigravity"
+id = "gemini-helium:xhigh@antigravity"
 vendor = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-helium"
 effort = "xhigh"
+released = "2026-12-18"
 provider = "antigravity"
-preset = "gemini-hydrogen-xhigh"
-values = { model = "gemini-4-hydrogen", thought_level = "xhigh" }
+preset = "gemini-helium-xhigh"
+values = { model = "gemini-helium", thought_level = "xhigh" }
 
 [[targets]]
-id = "gemini-4-hydrogen:high@antigravity"
+id = "gemini-helium:high@antigravity"
 vendor = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-helium"
 effort = "high"
+released = "2026-12-18"
 provider = "antigravity"
-preset = "gemini-hydrogen-high"
-values = { model = "gemini-4-hydrogen", thought_level = "high" }
+preset = "gemini-helium-high"
+values = { model = "gemini-helium", thought_level = "high" }
 
 [[targets]]
 id = "claude-opus-5-5:high@antigravity"
@@ -370,6 +372,20 @@ model = "gemini-4-argon"
 effort = "default"
 
 [[targets]]
+id = "gemini-helium:high"
+vendor = "google"
+model = "gemini-helium"
+effort = "high"
+released = "2026-12-18"
+
+[[targets]]
+id = "gemini-helium:xhigh"
+vendor = "google"
+model = "gemini-helium"
+effort = "xhigh"
+released = "2026-12-18"
+
+[[targets]]
 id = "gemini-4-hydrogen:high"
 vendor = "google"
 model = "gemini-4-hydrogen"
@@ -437,13 +453,24 @@ preset = "gemini-neon-xhigh"
 values = { model = "google-ai-ultra/gemini-4-neon", reasoning_effort = "xhigh" }
 
 [[targets]]
-id = "gemini-4-hydrogen:high@matrix-pi-gemini"
+id = "gemini-helium:high@matrix-pi-gemini"
 vendor = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-helium"
 effort = "high"
+released = "2026-12-18"
 provider = "matrix-pi-gemini"
-preset = "gemini-hydrogen-high"
-values = { model = "google-ai-ultra/gemini-4-hydrogen", reasoning_effort = "high" }
+preset = "gemini-helium-high"
+values = { model = "google-ai-ultra/gemini-helium", reasoning_effort = "high" }
+
+[[targets]]
+id = "gemini-helium:xhigh@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-helium"
+effort = "xhigh"
+released = "2026-12-18"
+provider = "matrix-pi-gemini"
+preset = "gemini-helium-xhigh"
+values = { model = "google-ai-ultra/gemini-helium", reasoning_effort = "xhigh" }
 
 [[targets]]
 id = "gemini-4-carbon:high@matrix-pi-gemini"
