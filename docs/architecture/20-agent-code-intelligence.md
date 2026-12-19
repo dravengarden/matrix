@@ -79,8 +79,8 @@ consumers of the [Code Review Engine](19-code-review-engine.md) capabilities.
 - **Synchronization authority** remains the Service confirmation contract
   (`docs/plugin-service-buffer-sync.md`); automatic refresh never borrows it.
 - **Scope.** Agents read only their own session's worktree root through a
-  **non-projecting resolver**: the Review resolver projects
-  `projects/<name>/...` onto registered checkouts outside the worktree
+  **non-projecting resolver**: the Review resolver projects `<name>/...` (and
+  legacy `projects/<name>/...`) onto registered checkouts outside the worktree
   (`src/code_review.rs`, `language_buffer_key`). The actual root is verified
   before acquisition and before every source read; the same output-scope check
   applies to summaries, symbols and diagnostic related locations. External

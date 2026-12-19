@@ -178,13 +178,21 @@ The v1 data plane is exposed under `/api/code/sessions/{id}`:
   blob, and one whose filter is `required` answers `404`.
 
 Every response carries `apiVersion: 1`. Paths are resolved from the session and
-validated. For a Columbus aggregate worktree, the read-only tree additionally
-projects registered `projects/<name>` checkouts from the repository's primary
-checkout when that ignored child is absent from the isolated session worktree.
-Only names with both `project-defs/<name>/project.toml` and a matching project
-directory are eligible; canonical containment is checked again for every page
-and file read. Session execution, Git changes, history, and diffs remain scoped
-to the isolated worktree. History is a newest-first page of 128 commits;
+validated. For a Columbus aggregate worktree, the read-only root listing
+additionally projects registered checkouts from the repository's primary
+checkout at `<name>` when that ignored child is absent from the isolated session
+worktree. The registry is the bounded (64 KiB) `# vasco:managed-clones:start` /
+`# vasco:managed-clones:end` block of the primary checkout's tracked
+`.gitignore`, accepting only single normal `/<name>` entries without globs,
+slashes, backslashes, or leading dots (a missing start or end marker fails
+closed). Each registered name resolves from `<checkout>/<name>` or falls back
+to `<checkout>/projects/<name>` (symlinked project directories are allowed),
+and the legacy `projects/<name>/...` virtual form continues to resolve for older
+transcript links while preserving the requested virtual prefix on nested
+listings. Session-local files and directories win over projections, and
+canonical containment is checked again for every page and file read. Session
+execution, Git changes, history, and diffs remain scoped to the isolated
+worktree. History is a newest-first page of 128 commits;
 `GET /repository?after=<oid>` appends the next older page. The Code History
 tab loads that page when the list approaches the bottom, with commit-shaped
 skeletons instead of a hard cap banner. Git porcelain and Zed RPC values never cross this

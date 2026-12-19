@@ -37,6 +37,8 @@ pub const CANONICAL_REVIEW_REF_PREFIX: &str = "refs/matrix/review/";
 pub const LEGACY_REVIEW_REF_PREFIX: &str = "refs/cowboy/review/";
 
 #[cfg(test)]
+mod aggregate_tests;
+#[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
 mod file_page_tests;
@@ -322,109 +324,80 @@ impl LocalCodeProvider {
     }
 
     fn projected_projects(&self) -> Vec<(String, PathBuf)> {
-        let Some(aggregate_root) = self.aggregate_root.as_deref() else {
+        let Some(root) = self.aggregate_root.as_deref() else {
             return Vec::new();
         };
-        let definitions = aggregate_root.join("project-defs");
-        let projects = aggregate_root.join("projects");
-        let Ok(children) = std::fs::read_dir(&definitions) else {
-            return Vec::new();
-        };
-        let mut projected = children
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                if name.starts_with('.')
-                    || !entry.path().join("project.toml").is_file()
-                    || !projects.join(&name).is_dir()
-                {
-                    return None;
-                }
-                Some((name.clone(), projects.join(name)))
+        read_managed_clone_names(root)
+            .into_iter()
+            .filter_map(|name| {
+                let source = [root.join(&name), root.join("projects").join(&name)]
+                    .into_iter()
+                    .find(|p| p.is_dir())?;
+                Some((name, source))
             })
-            .collect::<Vec<_>>();
-        projected.sort_by(|left, right| left.0.cmp(&right.0));
-        projected
+            .collect()
     }
 
     /// Map a Code-tree path onto the Zed worktree that can actually open it.
-    /// Session-local files stay on this checkout. Aggregate
-    /// `projects/<name>/...` files are registered checkouts outside the
+    /// Session-local files stay on this checkout. Aggregate `<name>/...` and
+    /// legacy `projects/<name>/...` files are registered checkouts outside the
     /// session worktree and must be leased there, or hover/outline always
     /// fail with "buffer is not open".
     #[must_use]
     pub fn language_buffer_key(&self, relative: &str) -> Option<(PathBuf, PathBuf)> {
-        let relative = Path::new(relative);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return None;
+        let relative = safe_relative(relative).ok()?;
+        if let Some((canonical_root, _)) = resolve_contained_file(&self.root, &relative) {
+            return Some((canonical_root, relative));
         }
-        let local = self.root.join(relative);
-        if let Ok(canonical) = local.canonicalize() {
-            let Ok(canonical_root) = self.root.canonicalize() else {
-                return None;
-            };
-            if canonical.starts_with(&canonical_root) && canonical.is_file() {
-                return Some((canonical_root, relative.to_path_buf()));
-            }
-        }
-        let (project_root, inner) = self.projected_path(relative)?;
-        let canonical_root = project_root.canonicalize().ok()?;
-        let canonical = project_root.join(&inner).canonicalize().ok()?;
-        if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
-            return None;
-        }
+        let (source, inner, _) = self.projected_path(&relative)?;
+        let (canonical_root, _) = resolve_contained_file(&source, &inner)?;
         Some((canonical_root, inner))
     }
 
-    fn projected_path(&self, relative: &Path) -> Option<(PathBuf, PathBuf)> {
+    fn projected_path(&self, relative: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let aggregate_root = self.aggregate_root.as_deref()?;
+        let is_agg = self.root.canonicalize().ok().as_deref() == Some(aggregate_root);
+        let projects = self.projected_projects();
+        let find = |prefix: PathBuf, project: &std::ffi::OsStr, rest: std::path::Components<'_>| {
+            let name = project.to_str()?;
+            let (_, source) = projects.iter().find(|(n, _)| n == name)?;
+            if !is_agg && self.root.join(&prefix).symlink_metadata().is_ok() {
+                return None;
+            }
+            Some((source.clone(), rest.collect::<PathBuf>(), prefix))
+        };
         let mut components = relative.components();
-        if !matches!(
-            components.next()?,
-            Component::Normal(component) if component == std::ffi::OsStr::new("projects")
-        ) {
-            return None;
+        let first = match components.next()? {
+            Component::Normal(c) => c,
+            _ => return None,
+        };
+        if first == std::ffi::OsStr::new("projects")
+            && let Some(Component::Normal(project)) = components.next()
+            && let Some(found) = find(PathBuf::from("projects").join(project), project, components)
+        {
+            return Some(found);
         }
+        let mut components = relative.components();
         let Component::Normal(project) = components.next()? else {
             return None;
         };
-        let project = project.to_str()?;
-        let (_, source) = self
-            .projected_projects()
-            .into_iter()
-            .find(|(name, _)| name == project)?;
-        let inner = components.collect::<PathBuf>();
-        Some((source, inner))
+        find(PathBuf::from(project), project, components)
     }
 
     fn resolved_file(&self, relative: &Path) -> Result<PathBuf, String> {
-        let local = self.root.join(relative);
-        if let Ok(canonical) = local.canonicalize() {
-            let canonical_root = self
+        if let Ok(canonical) = self.root.join(relative).canonicalize() {
+            let root = self
                 .root
                 .canonicalize()
                 .map_err(|error| format!("workspace unavailable: {error}"))?;
-            if canonical.starts_with(canonical_root) && canonical.is_file() {
+            if canonical.starts_with(root) && canonical.is_file() {
                 return Ok(canonical);
             }
         }
-        let (project_root, inner) = self
-            .projected_path(relative)
-            .ok_or_else(|| "file not found".to_owned())?;
-        let canonical_root = project_root
-            .canonicalize()
-            .map_err(|_| "file not found".to_owned())?;
-        let canonical = project_root
-            .join(inner)
-            .canonicalize()
-            .map_err(|_| "file not found".to_owned())?;
-        if !canonical.starts_with(canonical_root) || !canonical.is_file() {
-            return Err("file not found".to_owned());
-        }
-        Ok(canonical)
+        let (source, inner, _) = self.projected_path(relative).ok_or("file not found")?;
+        resolve_contained_file(&source, &inner)
+            .map(|(_, file)| file)
+            .ok_or_else(|| "file not found".to_owned())
     }
 
     fn head(&self) -> Option<String> {
@@ -834,25 +807,21 @@ impl CodeProvider for LocalCodeProvider {
         let local = crate::files::directory(&self.root, relative, limit);
         let (mut entries, mut truncated) = if let Ok(page) = local {
             page
-        } else if let Some((project_root, inner)) = self.projected_path(&relative_path) {
+        } else if let Some((source, inner, prefix)) = self.projected_path(&relative_path) {
             let inner = inner.to_string_lossy();
             let (entries, truncated) =
-                crate::files::directory(&project_root, &inner, limit).map_err(str::to_owned)?;
+                crate::files::directory(&source, &inner, limit).map_err(str::to_owned)?;
             // `files::directory` returns paths relative to the project root,
             // including `inner` (for example, `docs/architecture` when the
-            // requested virtual path is `projects/cowboy/docs`). Prefix with
-            // the virtual project root, not the requested directory, or every
-            // nested projected page repeats its current directory segment.
-            let project_prefix = relative_path
-                .components()
-                .take(2)
-                .map(|component| component.as_os_str())
-                .collect::<PathBuf>();
+            // requested virtual path is `matrix/docs` or `projects/matrix/docs`).
+            // Prefix with the requested virtual project root (1 component for
+            // `<name>`, 2 for `projects/<name>`), not the requested directory,
+            // or every nested projected page repeats its current directory segment.
             (
                 entries
                     .into_iter()
                     .map(|mut entry| {
-                        entry.path = project_prefix
+                        entry.path = prefix
                             .join(&entry.path)
                             .to_string_lossy()
                             .replace('\\', "/");
@@ -864,21 +833,26 @@ impl CodeProvider for LocalCodeProvider {
         } else {
             return Err("directory not found".to_owned());
         };
-        if relative == "projects" {
-            for (name, _) in self.projected_projects() {
-                if entries.iter().any(|entry| entry.name == name) {
-                    continue;
+        if relative.is_empty() {
+            let projected = self.projected_projects();
+            if !projected.is_empty() {
+                for (name, _) in projected {
+                    if entries.iter().any(|entry| entry.name == name)
+                        || self.root.join(&name).symlink_metadata().is_ok()
+                    {
+                        continue;
+                    }
+                    entries.push(crate::files::DirectoryEntry {
+                        name: name.clone(),
+                        path: name,
+                        is_directory: true,
+                        ignored: false,
+                    });
                 }
-                entries.push(crate::files::DirectoryEntry {
-                    name: name.clone(),
-                    path: format!("projects/{name}"),
-                    is_directory: true,
-                    ignored: false,
-                });
+                entries.sort_by(|left, right| left.name.cmp(&right.name));
+                truncated |= entries.len() > limit;
+                entries.truncate(limit);
             }
-            entries.sort_by(|left, right| left.name.cmp(&right.name));
-            truncated |= entries.len() > limit;
-            entries.truncate(limit);
         }
         Ok(CodeTreePage {
             entries: entries
@@ -1455,21 +1429,76 @@ fn safe_relative(relative: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+fn resolve_contained_file(root: &Path, relative: &Path) -> Option<(PathBuf, PathBuf)> {
+    let canonical_root = root.canonicalize().ok()?;
+    let canonical = root.join(relative).canonicalize().ok()?;
+    (canonical.starts_with(&canonical_root) && canonical.is_file())
+        .then_some((canonical_root, canonical))
+}
+
 fn aggregate_checkout_root(root: &Path) -> Option<PathBuf> {
-    let common_dir = git_output(
+    let common = git_output(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         4096,
     )
     .ok()
     .and_then(|bytes| String::from_utf8(bytes).ok())?;
-    let common_dir = PathBuf::from(common_dir.trim()).canonicalize().ok()?;
-    if common_dir.file_name()? != std::ffi::OsStr::new(".git") {
+    let common = PathBuf::from(common.trim()).canonicalize().ok()?;
+    if common.file_name()? != std::ffi::OsStr::new(".git") {
         return None;
     }
-    let checkout = common_dir.parent()?.canonicalize().ok()?;
-    (checkout.join("project-defs").is_dir() && checkout.join("projects").is_dir())
-        .then_some(checkout)
+    let checkout = common.parent()?.canonicalize().ok()?;
+    (!read_managed_clone_names(&checkout).is_empty()).then_some(checkout)
+}
+
+fn read_managed_clone_names(checkout: &Path) -> Vec<String> {
+    const START: &str = "# vasco:managed-clones:start";
+    const END: &str = "# vasco:managed-clones:end";
+    const MAX_BYTES: usize = 64 * 1024;
+    if !git_path_is_tracked(checkout, ".gitignore") {
+        return Vec::new();
+    }
+    let Some((_, path)) = resolve_contained_file(checkout, Path::new(".gitignore")) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if File::open(path)
+        .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .is_err()
+        || bytes.len() > MAX_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(contents) = String::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let (mut in_block, mut saw_end) = (false, false);
+    let mut names = std::collections::BTreeSet::new();
+    for line in contents.lines().map(str::trim) {
+        if !in_block {
+            in_block = line == START;
+        } else if line == END {
+            saw_end = true;
+            break;
+        } else if let Some(name) = line.strip_prefix('/')
+            && !name.is_empty()
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\', '*', '?', '[', ']', '!', '\0'])
+            && matches!(
+                Path::new(name).components().next(),
+                Some(Component::Normal(_))
+            )
+            && Path::new(name).components().nth(1).is_none()
+        {
+            names.insert(name.to_owned());
+        }
+    }
+    if in_block && saw_end {
+        names.into_iter().collect()
+    } else {
+        Vec::new()
+    }
 }
 
 fn ensure_git_worktree(root: &Path) -> Result<(), String> {
@@ -2247,107 +2276,6 @@ mod tests {
         assert!(root.entries.iter().any(|entry| entry.name == "tracked.rs"));
         assert!(provider.directory(".", 100).is_err());
         assert!(provider.directory("../", 100).is_err());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn aggregate_worktrees_project_registered_checkouts_into_code_tree() {
-        let dir = scratch("aggregate-projects");
-        fs::create_dir_all(dir.join("project-defs/external")).unwrap();
-        fs::create_dir_all(dir.join("projects/tracked")).unwrap();
-        fs::write(
-            dir.join("project-defs/external/project.toml"),
-            "name = \"external\"\n",
-        )
-        .unwrap();
-        fs::write(dir.join("projects/tracked/README.md"), "tracked\n").unwrap();
-        fs::write(dir.join(".gitignore"), "/projects/*\n").unwrap();
-        Command::new("git")
-            .args([
-                "add",
-                "-f",
-                ".gitignore",
-                "project-defs/external/project.toml",
-                "projects/tracked/README.md",
-            ])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-        Command::new("git")
-            .args(["commit", "-qm", "add aggregate layout"])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-        fs::create_dir_all(dir.join("projects/external/src")).unwrap();
-        fs::write(
-            dir.join("projects/external/src/lib.rs"),
-            "pub fn projected() {}\n",
-        )
-        .unwrap();
-        fs::create_dir_all(dir.join("projects/external/src/nested")).unwrap();
-        fs::write(
-            dir.join("projects/external/src/nested/lib.rs"),
-            "pub fn nested() {}\n",
-        )
-        .unwrap();
-        let linked = dir.with_extension("aggregate-linked");
-        let _ = fs::remove_dir_all(&linked);
-        Command::new("git")
-            .args([
-                "worktree",
-                "add",
-                "--detach",
-                linked.to_str().unwrap(),
-                "HEAD",
-            ])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-
-        let provider = LocalCodeProvider::new(&linked);
-        let projects = provider.directory("projects", 100).unwrap();
-        assert!(projects.entries.iter().any(|entry| entry.name == "tracked"));
-        assert!(
-            projects
-                .entries
-                .iter()
-                .any(|entry| entry.name == "external")
-        );
-        let external = provider.directory("projects/external", 100).unwrap();
-        assert_eq!(external.entries[0].path, "projects/external/src");
-        let external_src = provider.directory("projects/external/src", 100).unwrap();
-        assert_eq!(external_src.entries[0].path, "projects/external/src/nested");
-        let external_nested = provider
-            .directory("projects/external/src/nested", 100)
-            .unwrap();
-        assert_eq!(
-            external_nested.entries[0].path,
-            "projects/external/src/nested/lib.rs"
-        );
-        assert_eq!(
-            provider.file("projects/external/src/lib.rs").unwrap().text,
-            "pub fn projected() {}\n"
-        );
-        assert!(provider.file("projects/unregistered/secret").is_err());
-        let (worktree, inner) = provider
-            .language_buffer_key("projects/external/src/lib.rs")
-            .expect("projected files should lease against the registered checkout");
-        assert_eq!(
-            worktree,
-            dir.join("projects/external").canonicalize().unwrap()
-        );
-        assert_eq!(inner, PathBuf::from("src/lib.rs"));
-        assert!(
-            provider
-                .language_buffer_key("projects/unregistered/secret")
-                .is_none()
-        );
-
-        Command::new("git")
-            .args(["worktree", "remove", "--force", linked.to_str().unwrap()])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -14,13 +14,13 @@ else
     mkdir -m 0700 -- "$VM_DIR" || { echo "VM_DIR $VM_DIR must not exist" >&2; exit 1; }
 fi
 if [ -z "${FLAKE:-}" ]; then
-    FLAKE=$(realpath /home/draven/columbus/machines)
+    FLAKE=$(realpath /home/draven/columbus/infra/machines)
 fi
 [ -d "$FLAKE" ] || { echo "invalid FLAKE $FLAKE" >&2; exit 1; }
 export VM_DIR FLAKE
 export VM_PORT=${VM_PORT:-2241}
 export VM_KEY=$VM_DIR/key
-VM=${VM:-/home/draven/columbus/machines/hawk/nixos/.agents/skills/nixos-test-vm/helpers/vm.sh}
+VM=${VM:-/home/draven/columbus/infra/machines/hawk/nixos/.agents/skills/nixos-test-vm/helpers/vm.sh}
 # A throwaway key for this guest only; its public half is the only part that
 # reaches the Nix store.
 ssh-keygen -q -t ed25519 -N '' -C hbrepro -f "$VM_KEY"
