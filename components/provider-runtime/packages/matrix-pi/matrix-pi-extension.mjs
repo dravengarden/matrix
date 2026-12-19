@@ -274,6 +274,53 @@ function isRateLimit(snapshot, provider) {
   const { status, observed_at, headers } = snapshot;
   return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 && typeof observed_at === "string" && Number.isFinite(Date.parse(observed_at)) && new Date(observed_at).toISOString() === observed_at && isRecord2(headers) && Object.keys(headers).length > 0 && Object.entries(headers).every(([name, value]) => isRateLimitHeader(provider, name, value));
 }
+var CONTINUATION_MODES = /* @__PURE__ */ new Set(["root", "continued", "native", "bypass"]);
+var CONTINUATION_REASONS = /* @__PURE__ */ new Set([
+  "cold_start",
+  "continued",
+  "expired",
+  "prefix_mismatch",
+  "model_mismatch",
+  "invalidated",
+  "forced_recovery",
+  "overlapping_request",
+  "unsupported_shape",
+  "native_store",
+  "native_continuation"
+]);
+function isNonNegativeInt(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function isContinuationReport(value, provider) {
+  if (provider !== "google-ai-ultra" || !isRecord2(value) || !onlyKeys(value, [
+    "mode",
+    "reason",
+    "fullInputSteps",
+    "matchedSteps",
+    "wireInputSteps",
+    "wireRequestBytes",
+    "ageMs",
+    "httpAttempts",
+    "httpStatus",
+    "committed",
+    "rejected"
+  ]))
+    return false;
+  const {
+    mode,
+    reason,
+    fullInputSteps,
+    matchedSteps,
+    wireInputSteps,
+    wireRequestBytes,
+    ageMs,
+    httpAttempts,
+    httpStatus,
+    committed,
+    rejected
+  } = value;
+  return typeof mode === "string" && CONTINUATION_MODES.has(mode) && typeof reason === "string" && CONTINUATION_REASONS.has(reason) && isNonNegativeInt(fullInputSteps) && isNonNegativeInt(matchedSteps) && isNonNegativeInt(wireInputSteps) && isNonNegativeInt(wireRequestBytes) && matchedSteps <= fullInputSteps && wireInputSteps <= fullInputSteps && (ageMs === void 0 || isNonNegativeInt(ageMs)) && isNonNegativeInt(httpAttempts) && (httpStatus === void 0 || typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599) && typeof committed === "boolean" && typeof rejected === "boolean";
+}
 function parseFrame(line) {
   if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
     throw new ProtocolError("frame exceeds size limit");
@@ -314,6 +361,9 @@ function parseFrame(line) {
     const snapshot = body.rate_limit;
     if (snapshot !== void 0 && !isRateLimit(snapshot, body.provider))
       throw new ProtocolError("invalid rate limit snapshot");
+    const continuation = body.continuation;
+    if (continuation !== void 0 && !isContinuationReport(continuation, body.provider))
+      throw new ProtocolError("invalid continuation report");
   }
   validateToolBody(body);
   return value;
@@ -789,6 +839,359 @@ function decideWrite(rawPath, cwd, writeRoots, protectedRoots) {
     return { allow: false, reason: "matrix-pi: cannot resolve write path" };
   }
 }
+
+// packages/extension/src/google-interactions.ts
+import { createHash } from "node:crypto";
+var DEFAULT_CONTINUATION_TTL_MS = 30 * 60 * 1e3;
+var SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+var REJECTION_STATUSES = /* @__PURE__ */ new Set([400, 404, 410]);
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function sanitizeSurrogates(text) {
+  return text.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    ""
+  );
+}
+function hashInteractionStep(step) {
+  const serialized = JSON.stringify(step);
+  if (typeof serialized !== "string") return void 0;
+  return createHash("sha256").update(serialized).digest("hex");
+}
+function hashSteps(steps) {
+  const hashes = [];
+  for (const step of steps) {
+    const hash = hashInteractionStep(step);
+    if (hash === void 0) return void 0;
+    hashes.push(hash);
+  }
+  return hashes;
+}
+function projectAssistantSteps(content) {
+  if (!Array.isArray(content)) return void 0;
+  const steps = [];
+  let signed = false;
+  for (const block of content) {
+    if (!isRecord3(block) || typeof block.type !== "string") return void 0;
+    if (block.type === "thinking") {
+      if (typeof block.thinking !== "string") return void 0;
+      const signature = typeof block.thinkingSignature === "string" ? block.thinkingSignature : "";
+      const redacted = block.redacted === true;
+      if (!redacted && !signature && block.thinking.trim() === "") continue;
+      signed ||= Boolean(signature);
+      steps.push({
+        type: "thought",
+        ...signature ? { signature } : {},
+        ...block.thinking.trim() ? { summary: [{ type: "text", text: sanitizeSurrogates(block.thinking) }] } : {}
+      });
+    } else if (block.type === "text") {
+      if (typeof block.text !== "string") return void 0;
+      if (!block.text) continue;
+      const previous = steps.at(-1);
+      const part = { type: "text", text: sanitizeSurrogates(block.text) };
+      if (previous?.type === "model_output" && Array.isArray(previous.content)) {
+        previous.content = [...previous.content, part];
+      } else {
+        steps.push({ type: "model_output", content: [part] });
+      }
+    } else if (block.type === "toolCall") {
+      if (typeof block.id !== "string" || typeof block.name !== "string" || !isRecord3(block.arguments)) {
+        return void 0;
+      }
+      if (!signed) {
+        steps.push({ type: "thought", signature: SKIP_THOUGHT_SIGNATURE });
+        signed = true;
+      }
+      steps.push({
+        type: "function_call",
+        id: block.id,
+        name: block.name,
+        arguments: block.arguments
+      });
+    } else {
+      return void 0;
+    }
+  }
+  return steps;
+}
+function prefixHashesMatch(prefix, candidate) {
+  if (candidate.length <= prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] !== candidate[i]) return false;
+  }
+  return true;
+}
+function byteLengthOfJson(value) {
+  const serialized = JSON.stringify(value);
+  return typeof serialized === "string" ? Buffer.byteLength(serialized) : 0;
+}
+var GoogleInteractionsContinuation = class {
+  #ttlMs;
+  #now;
+  #generation = 0;
+  #requestSeq = 0;
+  #invalidationPending = false;
+  #forceFreshRoot = false;
+  #head;
+  #pending;
+  constructor(options = {}) {
+    this.#ttlMs = options.ttlMs ?? DEFAULT_CONTINUATION_TTL_MS;
+    this.#now = options.now ?? (() => Date.now());
+  }
+  /** Clears continuation state on declared invalidation (`resync`, shutdown, fork, compaction). */
+  invalidate() {
+    this.#generation++;
+    if (this.#head !== void 0 || this.#pending !== void 0) {
+      this.#invalidationPending = true;
+    }
+    this.#head = void 0;
+    this.#pending = void 0;
+    this.#forceFreshRoot = false;
+  }
+  /** Handles `before_provider_request`; returns rewritten payload when continuation applies. */
+  onRequest(payload, model) {
+    if (model?.provider !== "google-ai-ultra" || model?.api !== "google-interactions") {
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    const wireBytes = byteLengthOfJson(payload);
+    if (!isRecord3(payload) || typeof payload.model !== "string" || payload.model !== model.id || !Array.isArray(payload.input)) {
+      this.#recordBypass(model.id ?? "", "unsupported_shape", 0, wireBytes);
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    const inputSteps = payload.input;
+    if (payload.previous_interaction_id !== void 0) {
+      this.#head = void 0;
+      this.#forceFreshRoot = false;
+      this.#invalidationPending = false;
+      this.#recordNative(payload.model, "native_continuation", inputSteps.length, wireBytes);
+      return { payload: void 0, observePrefix: false, resetPrefixTracker: true };
+    }
+    if (payload.store === true) {
+      this.#head = void 0;
+      this.#forceFreshRoot = false;
+      this.#invalidationPending = false;
+      this.#recordNative(payload.model, "native_store", inputSteps.length, wireBytes);
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    if (payload.store !== false) {
+      this.#recordBypass(payload.model, "unsupported_shape", inputSteps.length, wireBytes);
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    if (this.#pending !== void 0) {
+      this.#pending.ambiguous = true;
+      this.#head = void 0;
+      this.#forceFreshRoot = true;
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    const fullInputHashes = hashSteps(inputSteps);
+    if (fullInputHashes === void 0) {
+      this.#recordBypass(payload.model, "unsupported_shape", inputSteps.length, wireBytes);
+      return { payload: void 0, observePrefix: true, resetPrefixTracker: false };
+    }
+    const nowMs = this.#now();
+    let mode = "root";
+    let reason = "cold_start";
+    let matchedSteps = 0;
+    let ageMs;
+    let continuedInteractionId;
+    let rewritten;
+    if (this.#forceFreshRoot) {
+      this.#head = void 0;
+      reason = "forced_recovery";
+      rewritten = { ...payload, store: true };
+    } else if (this.#head === void 0) {
+      reason = this.#invalidationPending ? "invalidated" : "cold_start";
+      rewritten = { ...payload, store: true };
+    } else if (this.#head.generation !== this.#generation) {
+      this.#head = void 0;
+      reason = "invalidated";
+      rewritten = { ...payload, store: true };
+    } else if (this.#head.model !== payload.model) {
+      this.#head = void 0;
+      reason = "model_mismatch";
+      rewritten = { ...payload, store: true };
+    } else if (nowMs - this.#head.updatedAtMs > this.#ttlMs) {
+      this.#head = void 0;
+      reason = "expired";
+      rewritten = { ...payload, store: true };
+    } else {
+      const candidateDeltaFirst = inputSteps[this.#head.stepHashes.length];
+      const deltaStartsValid = isRecord3(candidateDeltaFirst) && (candidateDeltaFirst.type === "user_input" || candidateDeltaFirst.type === "function_result");
+      if (prefixHashesMatch(this.#head.stepHashes, fullInputHashes) && deltaStartsValid) {
+        mode = "continued";
+        reason = "continued";
+        matchedSteps = this.#head.stepHashes.length;
+        ageMs = Math.max(0, nowMs - this.#head.updatedAtMs);
+        continuedInteractionId = this.#head.interactionId;
+        rewritten = {
+          ...payload,
+          store: true,
+          previous_interaction_id: this.#head.interactionId,
+          input: inputSteps.slice(matchedSteps)
+        };
+      } else {
+        this.#head = void 0;
+        reason = "prefix_mismatch";
+        rewritten = { ...payload, store: true };
+      }
+    }
+    const wireInput = rewritten.input;
+    const rewrittenBytes = byteLengthOfJson(rewritten);
+    this.#pending = {
+      generation: this.#generation,
+      requestSeq: ++this.#requestSeq,
+      model: payload.model,
+      mode,
+      reason,
+      fullInputHashes,
+      matchedSteps,
+      wireInputSteps: wireInput.length,
+      wireRequestBytes: rewrittenBytes,
+      ...ageMs === void 0 ? {} : { ageMs },
+      ...continuedInteractionId === void 0 ? {} : { continuedInteractionId },
+      httpAttempts: 0,
+      rejected: false,
+      streamError: false,
+      ambiguous: false
+    };
+    return { payload: rewritten, observePrefix: true, resetPrefixTracker: false };
+  }
+  /** Observes `after_provider_response`; keeps pending alive across retries. */
+  onResponse(status, provider) {
+    if (provider !== "google-ai-ultra" || this.#pending === void 0) return;
+    this.#pending.httpAttempts++;
+    this.#pending.httpStatus = status;
+    if (this.#pending.mode === "continued" && REJECTION_STATUSES.has(status)) {
+      this.#rejectActiveContinuation(this.#pending);
+    }
+  }
+  /** Observes `provider_stream_event` to catch HTTP 200 SSE `error` rejections. */
+  onStreamEvent(data, provider) {
+    if (provider !== "google-ai-ultra" || this.#pending === void 0) return;
+    if (!isRecord3(data) || data.event_type !== "error") return;
+    this.#pending.streamError = true;
+    if (this.#pending.mode === "continued") {
+      this.#rejectActiveContinuation(this.#pending);
+    }
+  }
+  /** Consumes the pending request on assistant `message_end` and returns bounded telemetry. */
+  onMessageEnd(message) {
+    if (message.role !== "assistant" || message.provider !== "google-ai-ultra" || message.api !== "google-interactions") {
+      return void 0;
+    }
+    const pending = this.#pending;
+    if (pending === void 0) return void 0;
+    this.#pending = void 0;
+    let committed = false;
+    const sameBinding = !pending.ambiguous && pending.generation === this.#generation && pending.model === message.model;
+    if (sameBinding && (pending.mode === "root" || pending.mode === "continued")) {
+      const cleanStop = message.stopReason === "stop" || message.stopReason === "toolUse";
+      const responseId = typeof message.responseId === "string" && message.responseId.length > 0 ? message.responseId : void 0;
+      if (cleanStop && !pending.rejected && !pending.streamError && responseId !== void 0) {
+        const replySteps = projectAssistantSteps(message.content);
+        const replyHashes = replySteps === void 0 ? void 0 : hashSteps(replySteps);
+        if (replyHashes !== void 0) {
+          this.#head = {
+            generation: this.#generation,
+            model: pending.model,
+            interactionId: responseId,
+            stepHashes: [...pending.fullInputHashes, ...replyHashes],
+            updatedAtMs: this.#now()
+          };
+          this.#forceFreshRoot = false;
+          this.#invalidationPending = false;
+          committed = true;
+        }
+      }
+      if (!committed && pending.mode === "continued") {
+        if (message.stopReason === "error" || message.stopReason === "aborted") {
+          pending.rejected = true;
+        }
+        this.#clearHeadMatching(pending.continuedInteractionId);
+        this.#forceFreshRoot = true;
+      }
+    } else if (!sameBinding && pending.mode === "continued") {
+      this.#clearHeadMatching(pending.continuedInteractionId);
+      this.#forceFreshRoot = true;
+    }
+    return {
+      mode: pending.mode,
+      reason: pending.reason,
+      fullInputSteps: pending.fullInputHashes.length,
+      matchedSteps: pending.matchedSteps,
+      wireInputSteps: pending.wireInputSteps,
+      wireRequestBytes: pending.wireRequestBytes,
+      ...pending.ageMs === void 0 ? {} : { ageMs: pending.ageMs },
+      httpAttempts: pending.httpAttempts,
+      ...pending.httpStatus === void 0 ? {} : { httpStatus: pending.httpStatus },
+      committed,
+      rejected: pending.rejected
+    };
+  }
+  /** Clears any unconsumed pending request on `agent_settled` so stale state cannot leak. */
+  onTurnSettled() {
+    const pending = this.#pending;
+    if (pending === void 0) return;
+    this.#pending = void 0;
+    if (pending.mode === "continued") {
+      this.#clearHeadMatching(pending.continuedInteractionId);
+      this.#forceFreshRoot = true;
+    }
+  }
+  #rejectActiveContinuation(pending) {
+    pending.rejected = true;
+    this.#clearHeadMatching(pending.continuedInteractionId);
+    this.#forceFreshRoot = true;
+  }
+  #clearHeadMatching(interactionId) {
+    if (interactionId === void 0 || this.#head?.interactionId === interactionId) {
+      this.#head = void 0;
+    }
+  }
+  #recordNative(model, reason, stepCount, wireRequestBytes) {
+    if (this.#pending !== void 0) {
+      this.#pending.ambiguous = true;
+      return;
+    }
+    this.#pending = {
+      generation: this.#generation,
+      requestSeq: ++this.#requestSeq,
+      model,
+      mode: "native",
+      reason,
+      fullInputHashes: Array.from({ length: stepCount }, () => ""),
+      matchedSteps: 0,
+      wireInputSteps: stepCount,
+      wireRequestBytes,
+      httpAttempts: 0,
+      rejected: false,
+      streamError: false,
+      ambiguous: false
+    };
+  }
+  #recordBypass(model, reason, stepCount, wireRequestBytes) {
+    if (this.#pending !== void 0) {
+      this.#pending.ambiguous = true;
+      return;
+    }
+    this.#pending = {
+      generation: this.#generation,
+      requestSeq: ++this.#requestSeq,
+      model,
+      mode: "bypass",
+      reason,
+      fullInputHashes: Array.from({ length: stepCount }, () => ""),
+      matchedSteps: 0,
+      wireInputSteps: stepCount,
+      wireRequestBytes,
+      httpAttempts: 0,
+      rejected: false,
+      streamError: false,
+      ambiguous: false
+    };
+  }
+};
 
 // packages/extension/src/prompt.ts
 import { execFileSync } from "node:child_process";
@@ -1427,9 +1830,9 @@ Command exited with code ${result.exitCode}`;
 }
 
 // packages/extension/src/prefix.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 var HISTORY_KEYS = ["input", "messages", "contents"];
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function stableJson(value) {
@@ -1439,10 +1842,10 @@ function stableJson(value) {
   );
 }
 function isSystemEntry(entry) {
-  return isRecord3(entry) && (entry.role === "system" || entry.role === "developer");
+  return isRecord4(entry) && (entry.role === "system" || entry.role === "developer");
 }
 function splitPayload(payload) {
-  if (!isRecord3(payload)) {
+  if (!isRecord4(payload)) {
     return { historyKey: void 0, staticJson: stableJson(payload) ?? "null", history: [] };
   }
   const historyKey = HISTORY_KEYS.find((key) => Array.isArray(payload[key]));
@@ -1463,7 +1866,7 @@ function splitPayload(payload) {
   };
 }
 function sha256(text) {
-  return createHash("sha256").update(text).digest("hex");
+  return createHash2("sha256").update(text).digest("hex");
 }
 var PrefixTracker = class {
   #staticFingerprint;
@@ -1499,23 +1902,23 @@ var PrefixTracker = class {
   }
 };
 function requestTools(payload) {
-  if (!isRecord3(payload)) return [];
-  const config = isRecord3(payload.config) ? payload.config : void 0;
-  const request = isRecord3(payload.request) ? payload.request : void 0;
+  if (!isRecord4(payload)) return [];
+  const config = isRecord4(payload.config) ? payload.config : void 0;
+  const request = isRecord4(payload.request) ? payload.request : void 0;
   const rawTools = payload.tools ?? config?.tools ?? request?.tools;
   const tools = Array.isArray(rawTools) ? rawTools.flatMap(
-    (tool) => isRecord3(tool) && Array.isArray(tool.functionDeclarations) ? tool.functionDeclarations : [tool]
+    (tool) => isRecord4(tool) && Array.isArray(tool.functionDeclarations) ? tool.functionDeclarations : [tool]
   ) : [];
   const initial = Array.isArray(payload.input) ? payload.input[0] : void 0;
   return [
     ...tools,
-    ...isRecord3(initial) && initial.type === "additional_tools" && Array.isArray(initial.tools) ? initial.tools : []
+    ...isRecord4(initial) && initial.type === "additional_tools" && Array.isArray(initial.tools) ? initial.tools : []
   ];
 }
 function breakpointCount(value) {
   if (Array.isArray(value))
     return value.reduce((sum, item) => sum + breakpointCount(item), 0);
-  if (!isRecord3(value)) return 0;
+  if (!isRecord4(value)) return 0;
   return Object.entries(value).reduce(
     (sum, [key, item]) => sum + (key === "prompt_cache_breakpoint" || key === "cache_control" ? 1 : breakpointCount(item)),
     0
@@ -1598,6 +2001,7 @@ async function matrixPi(pi) {
   }
   const tracker = new PrefixTracker();
   const ledger = new ContextLedger();
+  const googleContinuation = new GoogleInteractionsContinuation();
   let frozen;
   let request;
   let snapshot;
@@ -1611,6 +2015,7 @@ async function matrixPi(pi) {
   };
   const resync = (ctx) => {
     tracker.reset();
+    googleContinuation.invalidate();
     resetRequest();
     ledger.rebuild(retainedUserTexts(ctx));
   };
@@ -1659,6 +2064,7 @@ async function matrixPi(pi) {
     channel.invalidation("fork");
   });
   pi.on("session_shutdown", () => {
+    googleContinuation.invalidate();
     channel.close();
   });
   const refusal = (ctx) => {
@@ -1714,32 +2120,47 @@ async function matrixPi(pi) {
       channel.refusal(reason);
       return void 0;
     }
-    const payload = ctx.model?.api === "openai-responses" && frozen !== void 0 ? explicitCache(event.payload, frozen, config.promptCacheKey) : ctx.model?.provider === "anthropic" && frozen !== void 0 ? anthropicCache(event.payload, frozen, config.anthropicCacheTtl) : event.payload;
+    const continuation = googleContinuation.onRequest(event.payload, ctx.model);
+    const payload = continuation.payload !== void 0 ? continuation.payload : ctx.model?.api === "openai-responses" && frozen !== void 0 ? explicitCache(event.payload, frozen, config.promptCacheKey) : ctx.model?.provider === "anthropic" && frozen !== void 0 ? anthropicCache(event.payload, frozen, config.anthropicCacheTtl) : event.payload;
     requestsSeen = true;
-    const observation = tracker.observe(payload, frozen?.stable);
-    request = {
-      staticFingerprint: observation.staticFingerprint,
-      historyPrefixOk: observation.historyPrefixOk && !observation.staticChanged,
-      historyBoundaryBytes: observation.historyBoundaryBytes,
-      requestFingerprint: sha256(stableJson(payload)),
-      requestBytes: Buffer.byteLength(JSON.stringify(payload)),
-      toolCount: requestTools(payload).length,
-      breakpointCount: breakpointCount(payload)
-    };
-    channel.prefix(request);
+    if (continuation.resetPrefixTracker) {
+      tracker.reset();
+      request = void 0;
+    } else if (continuation.observePrefix) {
+      const observedPayload = continuation.payload !== void 0 ? event.payload : payload;
+      const observation = tracker.observe(observedPayload, frozen?.stable);
+      request = {
+        staticFingerprint: observation.staticFingerprint,
+        historyPrefixOk: observation.historyPrefixOk && !observation.staticChanged,
+        historyBoundaryBytes: observation.historyBoundaryBytes,
+        requestFingerprint: sha256(stableJson(observedPayload)),
+        requestBytes: Buffer.byteLength(JSON.stringify(observedPayload)),
+        toolCount: requestTools(observedPayload).length,
+        breakpointCount: breakpointCount(observedPayload)
+      };
+      channel.prefix(request);
+    }
     return payload === event.payload ? void 0 : payload;
   });
   pi.on("after_provider_response", (event, ctx) => {
     if (ctx.model?.provider === "openai") {
       snapshot = rateLimit("openai", event.status, Object.entries(event.headers)) ?? snapshot;
+    } else if (ctx.model?.provider === "google-ai-ultra") {
+      googleContinuation.onResponse(event.status, ctx.model.provider);
     }
   });
   pi.on("provider_stream_event", (event) => {
     if (event.provider === "anthropic") creation.observe(event.data);
+    else if (event.provider === "google-ai-ultra") {
+      googleContinuation.onStreamEvent(event.data, event.provider);
+    }
   });
   pi.on("message_end", (event) => {
     const message = event.message;
     if (message.role !== "assistant") return;
+    const continuation = googleContinuation.onMessageEnd(
+      message
+    );
     channel.modelRequest({
       kind: "model_request",
       provider: message.provider,
@@ -1758,11 +2179,13 @@ async function matrixPi(pi) {
       ...message.provider === "openai" && snapshot ? { rate_limit: snapshot } : {},
       output: message.usage.output,
       ...message.usage.reasoning === void 0 ? {} : { reasoning: message.usage.reasoning },
-      ...request === void 0 ? {} : { prefix: request }
+      ...request === void 0 ? {} : { prefix: request },
+      ...continuation === void 0 ? {} : { continuation }
     });
     resetRequest();
   });
   pi.on("agent_settled", () => {
+    googleContinuation.onTurnSettled();
     resetRequest();
     channel.turnSettled();
   });

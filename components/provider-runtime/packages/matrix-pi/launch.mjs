@@ -11972,6 +11972,53 @@ function isRateLimit(snapshot2, provider) {
   const { status, observed_at, headers } = snapshot2;
   return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 && typeof observed_at === "string" && Number.isFinite(Date.parse(observed_at)) && new Date(observed_at).toISOString() === observed_at && isRecord(headers) && Object.keys(headers).length > 0 && Object.entries(headers).every(([name, value]) => isRateLimitHeader(provider, name, value));
 }
+var CONTINUATION_MODES = /* @__PURE__ */ new Set(["root", "continued", "native", "bypass"]);
+var CONTINUATION_REASONS = /* @__PURE__ */ new Set([
+  "cold_start",
+  "continued",
+  "expired",
+  "prefix_mismatch",
+  "model_mismatch",
+  "invalidated",
+  "forced_recovery",
+  "overlapping_request",
+  "unsupported_shape",
+  "native_store",
+  "native_continuation"
+]);
+function isNonNegativeInt(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function isContinuationReport(value, provider) {
+  if (provider !== "google-ai-ultra" || !isRecord(value) || !onlyKeys(value, [
+    "mode",
+    "reason",
+    "fullInputSteps",
+    "matchedSteps",
+    "wireInputSteps",
+    "wireRequestBytes",
+    "ageMs",
+    "httpAttempts",
+    "httpStatus",
+    "committed",
+    "rejected"
+  ]))
+    return false;
+  const {
+    mode,
+    reason,
+    fullInputSteps,
+    matchedSteps,
+    wireInputSteps,
+    wireRequestBytes,
+    ageMs,
+    httpAttempts,
+    httpStatus,
+    committed,
+    rejected
+  } = value;
+  return typeof mode === "string" && CONTINUATION_MODES.has(mode) && typeof reason === "string" && CONTINUATION_REASONS.has(reason) && isNonNegativeInt(fullInputSteps) && isNonNegativeInt(matchedSteps) && isNonNegativeInt(wireInputSteps) && isNonNegativeInt(wireRequestBytes) && matchedSteps <= fullInputSteps && wireInputSteps <= fullInputSteps && (ageMs === void 0 || isNonNegativeInt(ageMs)) && isNonNegativeInt(httpAttempts) && (httpStatus === void 0 || typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599) && typeof committed === "boolean" && typeof rejected === "boolean";
+}
 function parseFrame(line) {
   if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
     throw new ProtocolError("frame exceeds size limit");
@@ -12012,6 +12059,9 @@ function parseFrame(line) {
     const snapshot2 = body.rate_limit;
     if (snapshot2 !== void 0 && !isRateLimit(snapshot2, body.provider))
       throw new ProtocolError("invalid rate limit snapshot");
+    const continuation = body.continuation;
+    if (continuation !== void 0 && !isContinuationReport(continuation, body.provider))
+      throw new ProtocolError("invalid continuation report");
   }
   validateToolBody(body);
   return value;
@@ -12579,8 +12629,12 @@ function mapEvent(event, cwd, targetPath2) {
 }
 var TurnUsage = class {
   #rows = /* @__PURE__ */ new Map();
+  #modelReasoning = /* @__PURE__ */ new Map();
   #cacheWrite = 0;
   #observed = false;
+  #reasoning = 0;
+  #reasoningObserved = false;
+  #reasoningInvalid = false;
   rateLimit;
   // RPC usage and the extension socket may arrive in either order. Join by model at settlement.
   #writes = /* @__PURE__ */ new Map();
@@ -12618,6 +12672,24 @@ var TurnUsage = class {
     row.cachedInputTokens += cached2;
     row.totalTokens += input + output;
     this.#rows.set(model, row);
+    const reasoning = u["reasoning"];
+    if (reasoning !== void 0 && reasoning !== null) {
+      const state = this.#modelReasoning.get(model) ?? {
+        tokens: 0,
+        observed: false,
+        invalid: false
+      };
+      if (typeof reasoning === "number" && Number.isSafeInteger(reasoning) && reasoning >= 0 && reasoning <= output) {
+        state.tokens += reasoning;
+        state.observed = true;
+        this.#reasoning += reasoning;
+        this.#reasoningObserved = true;
+      } else {
+        state.invalid = true;
+        this.#reasoningInvalid = true;
+      }
+      this.#modelReasoning.set(model, state);
+    }
   }
   /**
    * Inclusive input (fresh + cache read + cache write), so Matrix can reconcile the counts. `undefined`
@@ -12633,22 +12705,32 @@ var TurnUsage = class {
       output += row.outputTokens;
       cached2 += row.cachedInputTokens;
     }
+    const includeThought = this.#reasoningObserved && !this.#reasoningInvalid && Number.isSafeInteger(this.#reasoning) && this.#reasoning <= output;
     return {
       totalTokens: input + output,
       inputTokens: input,
       outputTokens: output,
       cachedReadTokens: cached2,
-      cachedWriteTokens: this.#cacheWrite
+      cachedWriteTokens: this.#cacheWrite,
+      ...includeThought ? { thoughtTokens: this.#reasoning } : {}
     };
   }
   meta() {
     return {
       quota: {
         ...this.rateLimit ? { rate_limit: this.rateLimit } : {},
-        model_usage: [...this.#rows].map(([model, count]) => ({
-          model,
-          token_count: { ...count, ...this.#writes.get(model) }
-        }))
+        model_usage: [...this.#rows].map(([model, count]) => {
+          const reasoning = this.#modelReasoning.get(model);
+          const includeReasoning = reasoning !== void 0 && reasoning.observed && !reasoning.invalid && Number.isSafeInteger(reasoning.tokens) && reasoning.tokens <= count.outputTokens;
+          return {
+            model,
+            token_count: {
+              ...count,
+              ...includeReasoning ? { reasoningTokens: reasoning.tokens } : {},
+              ...this.#writes.get(model)
+            }
+          };
+        })
       }
     };
   }
@@ -26975,6 +27057,7 @@ ${contract.instruction}`,
       const body = frame.body;
       this.#turn?.usage.observe(body);
       const request = body.prefix;
+      const continuation = body.continuation;
       if (request !== void 0) this.#staticFingerprint = request.staticFingerprint;
       this.#log?.write("model_request", {
         ...this.#executionLogFields(),
@@ -26992,12 +27075,25 @@ ${contract.instruction}`,
         output: body.output,
         reasoning: body.reasoning,
         request_bytes: request?.requestBytes,
+        wire_request_bytes: continuation?.wireRequestBytes,
         tool_count: request?.toolCount,
         static_prefix_fingerprint: request?.staticFingerprint,
         request_prefix_fingerprint: request?.requestFingerprint,
         breakpoint_count: request?.breakpointCount,
         history_prefix_ok: request?.historyPrefixOk,
-        history_boundary_bytes: request?.historyBoundaryBytes
+        history_boundary_bytes: request?.historyBoundaryBytes,
+        ...continuation === void 0 ? {} : {
+          continuation_mode: continuation.mode,
+          continuation_reason: continuation.reason,
+          full_input_steps: continuation.fullInputSteps,
+          matched_steps: continuation.matchedSteps,
+          wire_input_steps: continuation.wireInputSteps,
+          continuation_age_ms: continuation.ageMs,
+          http_attempts: continuation.httpAttempts,
+          http_status: continuation.httpStatus,
+          continuation_committed: continuation.committed,
+          continuation_rejected: continuation.rejected
+        }
       });
       return;
     }

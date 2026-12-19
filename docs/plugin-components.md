@@ -1809,3 +1809,10 @@ Release 3.266.0 records `cowboy.provider-runtime` 1.3.122 and `matrix-pi` 0.6.6
 Hydrogen presets and routing rows on Antigravity (`0.2.136`) and Matrix Pi ·
 Gemini (`0.1.24`) with Gemini Helium (`gemini-helium`). All eleven Agent
 Provider Plugins advance by one patch and pin the new runtime component.
+
+Release 3.267.0 records `cowboy.provider-runtime` 1.3.123 and `matrix-pi` 0.6.7
+(from `dravengarden/matrix-pi` `ddbf5dc`), projecting Pi `usage.reasoning` to ACP
+`thoughtTokens` and `model_usage[].token_count.reasoningTokens` with `<= output`
+guardrails, and adding process-local Google Interactions (`previous_interaction_id`)
+session continuation with bounded telemetry and forced full-history recovery. All eleven Agent Provider Plugins advance by one patch and pin the
+new runtime component.
