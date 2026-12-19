@@ -5,9 +5,9 @@
 # through nixpkgs' own packaging. Delete this override once nixpkgs supplies
 # the exact supported Bun release.
 pkgs.bun.overrideAttrs (_: rec {
-  version = "1.4.3";
+  version = "1.5.0";
   src = pkgs.fetchurl {
     url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64-baseline.zip";
-    hash = "sha256-H8LtrIQxApCeOhvh2NmALMYHHPB05n6IIx9P/g+LOXs=";
+    hash = "sha256-leV+7L4V1FcLA1O60Onu4zZWyKTlM67oZ3ga2+LacB0=";
   };
 })

@@ -31,13 +31,13 @@
 
   # Pinned Vasco SDD & workspace CLI (discover capabilities by feature name).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/60b7aad5d684be59136ae4ba6cda934ddaea1745";
+    url = "github:dravengarden/vasco/129eac87a1706a0c7189388fd18c7e76581b6dfa";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
   # Public Zion source for offline native conformance; no transitive flake inputs.
   inputs.zion = {
-    url = "github:dravengarden/zion/5d7210fb773b8ad2b3897c320611d7daadbbf4c6";
+    url = "github:dravengarden/zion/cc9c961e2e96202ff3adacff73a22e2d2e39fd92";
     flake = false;
   };
 
@@ -761,10 +761,10 @@
       # pinned; never fall back to host binaries at runtime.
       cowboy-workerd = pkgs.stdenv.mkDerivation rec {
         pname = "workerd";
-        version = "1.20261129.1";
+        version = "1.20261217.1";
         src = pkgs.fetchurl {
           url = "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-${version}.tgz";
-          hash = "sha256-5HSiPR40BaaEW4LnXtNAtMwSmJRv4sE313jzeYsfa0E=";
+          hash = "sha256-3BQeGwVIF41+T90Bg517URRlADPcYGRsq7FFk7ZEUh8=";
         };
         nativeBuildInputs = [ pkgs.autoPatchelfHook ];
         buildInputs = [ pkgs.stdenv.cc.cc.lib ];
