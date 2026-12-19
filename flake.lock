@@ -54,27 +54,27 @@
         "zion": "zion"
       },
       "locked": {
-        "lastModified": 1797504771,
-        "narHash": "sha256-xtbmVbGo8A2lzNH/l1tfIpMPsHGgxCfspWYhg8iqvJ0=",
+        "lastModified": 1797660405,
+        "narHash": "sha256-zVID4zt2OXfck0tydsjJ6COOMUV6SpYsxXrmVZz4CaY=",
         "ref": "refs/heads/main",
-        "rev": "cb08354f16f1a381a161086517d7d20dff80f40a",
-        "revCount": 9777,
+        "rev": "9f64fa790bd789b75944d4622d2cc5b7f7af7969",
+        "revCount": 9807,
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       },
       "original": {
-        "rev": "cb08354f16f1a381a161086517d7d20dff80f40a",
+        "rev": "9f64fa790bd789b75944d4622d2cc5b7f7af7969",
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       }
     },
     "crane": {
       "locked": {
-        "lastModified": 1784248371,
-        "narHash": "sha256-0l0Y4D4wbZhp1Oi6h8OpbLtIm/4FN88oCf54MK2ZgiM=",
+        "lastModified": 1797626930,
+        "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
         "owner": "ipetkov",
         "repo": "crane",
-        "rev": "f7d151ec0bf52cf9662e2f59d7bea28588c2f070",
+        "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
         "type": "github"
       },
       "original": {
@@ -136,11 +136,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1779560665,
-        "narHash": "sha256-tpyBcxPpcQb8ukyNF7DoCwfSY3VPsxHoYwj00Cayv5o=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "64c08a7ca051951c8eae34e3e3cb1e202fe36786",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {
@@ -185,11 +185,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1790756160,
-        "narHash": "sha256-NPs4nNLxCpho3Ctj8O7t/bzmX0zR8r0zndKghAFEz5U=",
+        "lastModified": 1797580610,
+        "narHash": "sha256-yTvztENzFoHl44aZNdsOdNxVQ5RQfOhcO7C7+hGAviA=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "ed3a19fd0439ed618ec5fe1e12f0ba69a8be38b5",
+        "rev": "7fa794cf6ea35b7d64455be9972fdd967d5748d5",
         "type": "github"
       },
       "original": {
@@ -257,17 +257,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797087193,
-        "narHash": "sha256-+1I2P9q6xMGloQ0DuH56tYLa1Ok5sEZUpq3RQrOH6Dk=",
+        "lastModified": 1797575572,
+        "narHash": "sha256-qNGrxYYPK0qx9/mIWCNYtm0Qm6u+YAaWyUWberT3BT8=",
         "owner": "dravengarden",
         "repo": "vasco",
-        "rev": "60b7aad5d684be59136ae4ba6cda934ddaea1745",
+        "rev": "129eac87a1706a0c7189388fd18c7e76581b6dfa",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "vasco",
-        "rev": "60b7aad5d684be59136ae4ba6cda934ddaea1745",
+        "rev": "129eac87a1706a0c7189388fd18c7e76581b6dfa",
         "type": "github"
       }
     },
@@ -296,17 +296,17 @@
     "zion": {
       "flake": false,
       "locked": {
-        "lastModified": 1796886813,
-        "narHash": "sha256-HDXcJ7NZrQqSopIBVJ2Iq/ubFm4hcaFNCKRN3cUOYXg=",
+        "lastModified": 1797471000,
+        "narHash": "sha256-PjncP8F3X/yOnnItrtd7dfFSihZxOk2lurqq5oyfg7s=",
         "owner": "dravengarden",
         "repo": "zion",
-        "rev": "5d7210fb773b8ad2b3897c320611d7daadbbf4c6",
+        "rev": "cc9c961e2e96202ff3adacff73a22e2d2e39fd92",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "zion",
-        "rev": "5d7210fb773b8ad2b3897c320611d7daadbbf4c6",
+        "rev": "cc9c961e2e96202ff3adacff73a22e2d2e39fd92",
         "type": "github"
       }
     },
