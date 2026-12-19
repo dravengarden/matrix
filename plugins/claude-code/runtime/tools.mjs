@@ -1046,6 +1046,27 @@ function missing(error) {
   return error.remote && /No such file|not found|NotFound/i.test(JSON.stringify(error.remote));
 }
 
+// Whether an executor RPC error is a filesystem permission or read-only refusal
+// (never an uncertain transport/ledger outcome, managed read-only refusal, or
+// unrelated error). Raw remote details stay private; this only gates whether to
+// ask the keeper about `path_closed_by_isolation`.
+function remotePathRefusal(error, name) {
+  const remote = error?.remote;
+  if (!remote || typeof remote !== "object" || remote.data?.outcome === "unknown") {
+    return false;
+  }
+  const detail = [remote.message, remote.data?.code]
+    .filter((part) => typeof part === "string")
+    .join(" ");
+  if (!detail) return false;
+  if (
+    /\b(?:Permission denied|PermissionDenied|EACCES|Operation not permitted|EPERM)\b/i.test(detail)
+  ) {
+    return true;
+  }
+  return name !== "read" && /\b(?:Read-only file system|ReadOnlyFilesystem|EROFS)\b/i.test(detail);
+}
+
 // One bounded, exact hunk for native diff presentation. Large originals are
 // omitted using the native schema's explicit null/empty-patch convention.
 function patch(before, after) {
@@ -1084,7 +1105,7 @@ function patch(before, after) {
   ];
 }
 
-// What the keeper found out about a failed command, as one line of text.
+// What the keeper found out about a failed operation, as one line of text.
 function eventText(event, code) {
   if (event?.code !== code) return "";
   return [event.what, event.why, event.fix, event.needs_approval]
@@ -3452,10 +3473,12 @@ export class WorkspaceTools {
   // reads, searches and commands remain concurrent. This session-local queue
   // is not an atomic lock against Bash or unrelated target processes.
   call(name, args, call) {
+    const fileTool = ["read", "write", "edit", "notebookedit"].includes(name);
+    let filePath;
     const operation = Promise.resolve().then(() => {
-      if (["read", "write", "edit", "notebookedit"].includes(name)) {
-        const path = this.path(args.file_path ?? args.notebook_path);
-        return this.ordered(`file:${path}`, () =>
+      if (fileTool) {
+        filePath = this.path(args.file_path ?? args.notebook_path);
+        return this.ordered(`file:${filePath}`, () =>
           name === "read"
             ? this.invoke(name, args, call)
             : this.ordered("file-mutations", () => {
@@ -3467,19 +3490,23 @@ export class WorkspaceTools {
       }
       return this.invoke(name, args, call);
     });
-    return operation.catch((error) => ({
-      content: [
-        {
-          type: "text",
-          text: error.remote
-            ? "Target operation failed or its result is unknown. Do not repeat a mutation; inspect its state first."
-            : error.code
-              ? "Execution state could not be saved. The target operation may have completed; inspect it before repeating a mutation."
-              : error.message,
-        },
-      ],
-      isError: true,
-    }));
+    return operation.catch(async (error) => {
+      let message;
+      if (error.remote) {
+        message =
+          (fileTool ? await this.closedFilePath(name, filePath, error) : "") ||
+          "Target operation failed or its result is unknown. Do not repeat a mutation; inspect its state first.";
+      } else if (error.code) {
+        message =
+          "Execution state could not be saved. The target operation may have completed; inspect it before repeating a mutation.";
+      } else {
+        message = error.message;
+      }
+      return {
+        content: [{ type: "text", text: message }],
+        isError: true,
+      };
+    });
   }
 
   async invoke(name, args, call) {
@@ -4220,6 +4247,23 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     return eventText(reply?.event, "workload_out_of_memory");
   }
 
+  async queryClosedPaths(asked) {
+    if (!this.connection.isolated) return "";
+    if (!asked.denied.length && !asked.read_only.length) return "";
+    const reply = await this.connection
+      .call("matrix/closedPaths", asked, { timeoutMs: 3000 })
+      .catch(() => undefined);
+    return eventText(reply?.event, "path_closed_by_isolation");
+  }
+
+  // Whether an isolated session's own view refused a file tool's target path.
+  async closedFilePath(name, path, error) {
+    if (!this.connection.isolated || !path || !remotePathRefusal(error, name)) return "";
+    const asked =
+      name === "read" ? { denied: [path], read_only: [] } : { denied: [path], read_only: [path] };
+    return await this.queryClosedPaths(asked);
+  }
+
   // Whether an isolated session's own view refused a path that a failed
   // command names. The output only says which paths to ask the keeper about.
   async closedPath(output) {
@@ -4235,15 +4279,10 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
             .filter(Boolean),
         ),
       ].slice(0, 16);
-    const asked = {
+    return await this.queryClosedPaths({
       denied: named("Permission denied"),
       read_only: named("Read-only file system"),
-    };
-    if (!asked.denied.length && !asked.read_only.length) return "";
-    const reply = await this.connection
-      .call("matrix/closedPaths", asked, { timeoutMs: 3000 })
-      .catch(() => undefined);
-    return eventText(reply?.event, "path_closed_by_isolation");
+    });
   }
 
   // The directory a successful command ended in persists for later commands
