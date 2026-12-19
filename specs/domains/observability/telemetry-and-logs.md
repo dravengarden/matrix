@@ -153,11 +153,11 @@ incomplete scans must not issue a continuation cursor.
 Source: `src/ui_logs.rs`,
 `components/server-runtime/src/server/observability_api.rs`.
 
-- Verified-by: `test:src/ui_logs.rs::writes_clio_record_v1_and_sanitizes_fields`
-- Verified-by: `test:src/ui_logs.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
-- Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
-- Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
-- Verified-by: test:src/ui_logs.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
+- Verified-by: `test:src/ui_logs/tests.rs::writes_clio_record_v1_and_sanitizes_fields`
+- Verified-by: `test:src/ui_logs/tests.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
+- Verified-by: `test:src/ui_logs/tests.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
+- Verified-by: `test:src/ui_logs/tests.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
+- Verified-by: test:src/ui_logs/tests.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
 
 ### req-v10009: Analytical budgets and completeness
 
@@ -170,12 +170,12 @@ coverage, samples and population.
 
 Source: `src/observability_overview.rs`.
 
-- Verified-by: `test:src/observability_overview.rs::sqlite_hour_cache_reads_live_edges_and_reuses_closed_hours`
-- Verified-by: `test:src/observability_overview.rs::overview_cache_unfiltered_single_flight_refresh_scope_and_error_retry`
-- Verified-by: `test:src/observability_overview.rs::analytical_admission_burst_refill_scope_and_bounded_permit_wait`
-- Verified-by: `test:src/observability_overview.rs::analytical_population_counts_and_coverage_are_invariant_before_cohort_filters_and_caps`
-- Verified-by: `test:src/observability_overview.rs::conflicting_retry_and_incomplete_window_suppress_percentiles`
-- Verified-by: `test:src/observability_overview.rs::production_verdicts_are_coverage_sample_and_population_gated`
+- Verified-by: `test:src/observability_overview/tests.rs::sqlite_hour_cache_reads_live_edges_and_reuses_closed_hours`
+- Verified-by: `test:src/observability_overview/tests.rs::overview_cache_unfiltered_single_flight_refresh_scope_and_error_retry`
+- Verified-by: `test:src/observability_overview/tests.rs::analytical_admission_burst_refill_scope_and_bounded_permit_wait`
+- Verified-by: `test:src/observability_overview/tests.rs::analytical_population_counts_and_coverage_are_invariant_before_cohort_filters_and_caps`
+- Verified-by: `test:src/observability_overview/tests.rs::conflicting_retry_and_incomplete_window_suppress_percentiles`
+- Verified-by: `test:src/observability_overview/tests.rs::production_verdicts_are_coverage_sample_and_population_gated`
 
 ### req-v10010: Dashboard unknown is not a pass
 

@@ -111,7 +111,7 @@ coverage incomplete.
 Keep production receipts and changing measurements outside specs.
 
 - Verified-by: `test:tools/frontend-performance-report_test.ts::suppresses percentiles for losses, conflicts, incomplete, tiny or overflow-only data`
-- Verified-by: `test:src/observability_overview.rs::frontend_performance_coalesced_context_batches_keep_distinct_histograms`
+- Verified-by: `test:src/observability_overview/tests.rs::frontend_performance_coalesced_context_batches_keep_distinct_histograms`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::the performance pilot requires a matching live authenticated status`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::closed WebKit cohorts recognize native-shell UA without a version token`
