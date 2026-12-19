@@ -106,7 +106,7 @@ export function MachinesPlacement({
         icon={<ComputerOutlined />}
         initiallyOpen
       >
-        <MachinesContent onInspectUpgrades={onInspectUpgrades} />
+        <MachinesContent showHeading={false} onInspectUpgrades={onInspectUpgrades} />
       </SettingsCard>
     </SettingsGroup>
   );

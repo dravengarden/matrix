@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { ProviderMarkStack } from "./ProviderSurface";
 
+import { UI_RADIUS } from "./ui/tokens/designTokens";
+
 export const providerAccountCardSx = {
-  p: 1.5, minWidth: 0, borderRadius: 1.25, borderColor: "divider",
+  p: 1.25, minWidth: 0, borderRadius: `${UI_RADIUS.control}px`, borderColor: "divider",
   bgcolor: "transparent", boxShadow: "none",
 };
 

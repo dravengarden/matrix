@@ -103,28 +103,34 @@ function DashboardTabs({
         },
       }}
     >
-      {OBSERVABILITY_TABS.map(({ value, label, shortcut }) => (
-        <Tab
-          key={value}
-          value={value}
-          id={`${id}-tab-${value}`}
-          aria-controls={`${id}-panel`}
-          aria-label={label}
-          data-settings-row={!compact || undefined}
-          data-settings-shortcut={
-            !compact && (searchShortcuts === undefined || searchShortcuts.includes(shortcut))
-              ? shortcut
-              : undefined
-          }
-          label={
-            <Stack direction="row" align="center" gap="xs" justify="center" wrap>
-              <span>{label}</span>
-              {!compact && <Keycap keys={shortcut.toUpperCase()} size="xs" />}
-            </Stack>
-          }
-          wrapped
-        />
-      ))}
+      {OBSERVABILITY_TABS.map(({ value, label, shortcut }) => {
+        const shortcutAvailable =
+          !compact && (searchShortcuts === undefined || searchShortcuts.includes(shortcut));
+        return (
+          <Tab
+            key={value}
+            value={value}
+            id={`${id}-tab-${value}`}
+            aria-controls={`${id}-panel`}
+            aria-label={label}
+            data-settings-row={!compact || undefined}
+            data-settings-shortcut={shortcutAvailable ? shortcut : undefined}
+            label={
+              <Stack direction="row" align="center" gap="xs" justify="center" wrap>
+                <span>{label}</span>
+                {!compact && (
+                  <Keycap
+                    keys={shortcut.toUpperCase()}
+                    size="xs"
+                    state={shortcutAvailable ? "available" : "inactive"}
+                  />
+                )}
+              </Stack>
+            }
+            wrapped
+          />
+        );
+      })}
     </Tabs>
   );
 }

@@ -123,3 +123,12 @@ test("Card selectors share the search index without shadowing disclosures or mot
   assert.ok(matchingSettingsRows(10, "policy profile", false, [], true).includes("z"));
   assert.ok(matchingSettingsRows(4, "identity", false, [], true).includes("y"));
 });
+
+test("Accounts Model supply & endpoints and Usage Status Bar are indexed and searchable", () => {
+  assert.ok(matchingSettingsRows(SETTINGS_V4_INDEX.providers, "").includes("s"));
+  assert.deepEqual(matchingSettingsRows(SETTINGS_V4_INDEX.providers, "openrouter"), ["s"]);
+  assert.deepEqual(matchingSettingsRows(SETTINGS_V4_INDEX.providers, "custom endpoints"), ["s"]);
+  assert.ok(matchingSettingsRows(SETTINGS_V4_INDEX.usage, "", false, []).includes("s"));
+  assert.deepEqual(matchingSettingsRows(SETTINGS_V4_INDEX.usage, "status bar", false, []), ["s"]);
+  assert.deepEqual(matchingSettingsRows(SETTINGS_V4_INDEX.usage, "window order", false, []), ["s"]);
+});

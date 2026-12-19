@@ -233,7 +233,8 @@ test("usage row search follows registry identity and allocates unique non-motion
   );
   assert.deepEqual(rows, usageSettingsAccountRows([...registry].reverse()));
   const keys = matchingSettingsRows(6, "", false, registry);
-  assert.equal(keys.length, 5);
+  assert.equal(keys.length, 6);
+  assert.ok(keys.includes("s"));
   assert.equal(new Set(keys).size, keys.length);
   assert.ok(keys.every((key) => !"ghjklnu".includes(key)));
   assert.deepEqual(matchingSettingsRows(6, "Pika", false, registry), ["p"]);

@@ -1,11 +1,13 @@
-import { MenuItem, Select } from "@mui/material";
+import { Box } from "@mui/material";
 import { useEffect, useState } from "react";
 import { readControllerJson } from "../../networkRecovery";
 import { productSyncPrincipal } from "../../productSyncIdentity";
 import type { SubscriptionSnapshot } from "../../subscriptionAccounts";
 import { type UsageAccountCard } from "../../usageAccounts";
 import { usageLimits } from "../../usageLimits";
-import { Text } from "../../ui/primitives";
+import { SettingsSelect } from "../SettingsSelect";
+import { LoadingMark, Notice, Text, useUiTokens } from "../../ui/primitives";
+import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 
 type Totals = {
   turns: number;
@@ -70,6 +72,145 @@ export function agentWindows(report: Pick<Report, "all" | "agents">, agent: stri
   return { today: { turns: 0 }, days_7: { turns: 0 }, days_30: { turns: 0 } };
 }
 
+const WINDOW_ROWS = [
+  ["today", "Today (UTC)"],
+  ["days_7", "Trailing 7 days"],
+  ["days_30", "Trailing 30 days"],
+] as const;
+
+function UsageWindowTable({ selected }: { selected: Windows }) {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      sx={{
+        border: `1px solid ${tokens.border.subtle}`,
+        borderRadius: `${UI_RADIUS.inset}px`,
+        bgcolor: tokens.surface.subtle,
+        overflow: "hidden",
+      }}
+    >
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "minmax(0, 1.3fr) repeat(4, minmax(0, 1fr))",
+          gap: uiSize(8),
+          px: uiSize(8),
+          py: uiSize(4),
+          borderBottom: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <Text role="overline" tone="muted">
+          Window
+        </Text>
+        <Text role="overline" tone="muted" sx={{ textAlign: "right" }}>
+          Turns
+        </Text>
+        <Text role="overline" tone="muted" sx={{ textAlign: "right" }}>
+          Tokens
+        </Text>
+        <Text role="overline" tone="muted" sx={{ textAlign: "right" }}>
+          Cached
+        </Text>
+        <Text role="overline" tone="muted" sx={{ textAlign: "right" }}>
+          Est. USD
+        </Text>
+      </Box>
+      {WINDOW_ROWS.map(([key, label], index) => {
+        const t = selected[key];
+        return (
+          <Box
+            key={key}
+            sx={{
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1.3fr) repeat(4, minmax(0, 1fr))",
+              gap: uiSize(8),
+              px: uiSize(8),
+              py: uiSize(5),
+              borderTop: index === 0 ? 0 : `1px solid ${tokens.border.subtle}`,
+              bgcolor: tokens.surface.panel,
+            }}
+          >
+            <Text role="caption" weight={UI_WEIGHT.medium} truncate>
+              {label}
+            </Text>
+            <Text role="mono" tabular sx={{ fontSize: UI_TYPE.sm, textAlign: "right" }}>
+              {t.turns.toLocaleString()}
+            </Text>
+            <Text role="mono" tabular sx={{ fontSize: UI_TYPE.sm, textAlign: "right" }}>
+              {t.input !== undefined && t.output !== undefined
+                ? (t.input + t.output).toLocaleString()
+                : "—"}
+            </Text>
+            <Text role="mono" tabular sx={{ fontSize: UI_TYPE.sm, textAlign: "right" }}>
+              {t.cache_share_pct !== undefined ? `${t.cache_share_pct.toFixed(1)}%` : "—"}
+            </Text>
+            <Text role="mono" tabular sx={{ fontSize: UI_TYPE.sm, textAlign: "right" }}>
+              {t.estimated_usd !== undefined ? `$${t.estimated_usd.toFixed(4)}` : "—"}
+            </Text>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+}
+
+function CredentialEvidence({
+  members,
+  credentials,
+}: {
+  members: UsageAccountCard[];
+  credentials: Record<string, Evidence>;
+}) {
+  const windows = observedWindows(members);
+  return (
+    <>
+      {windows.length > 0 && (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(3) }}>
+          {windows.map((w, i) => (
+            <Box
+              key={i}
+              sx={{
+                display: "flex",
+                alignItems: "baseline",
+                justifyContent: "space-between",
+                gap: uiSize(8),
+              }}
+            >
+              <Text role="micro" tone="secondary" truncate>
+                {w.credentials.length > 1 ? "Shared · " : ""}
+                {w.credentials.join(", ")} · {w.label}
+              </Text>
+              <Text role="mono" tabular sx={{ fontSize: UI_TYPE.xs, flexShrink: 0 }}>
+                {w.remaining}% left
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      )}
+      {members.map((c) => {
+        const evidence = credentials[c.id]!;
+        const headerEntries = Object.entries(evidence.rate_limit?.headers ?? {});
+        if (headerEntries.length === 0 && !evidence.last_429) return null;
+        return (
+          <Box key={c.id} sx={{ display: "flex", flexDirection: "column", gap: uiSize(2) }}>
+            {headerEntries.map(([name, value]) => (
+              <Text role="micro" tone="muted" key={name}>
+                {c.title} · {c.id} · {name} · {value} · {evidence.rate_limit?.observed_at}
+              </Text>
+            ))}
+            {evidence.last_429 && (
+              <Text role="micro" tone="warning">
+                {c.title} · {c.id} · Last 429 · {evidence.last_429.observed_at}{" "}
+                {evidence.last_429.retry_after}
+              </Text>
+            )}
+          </Box>
+        );
+      })}
+    </>
+  );
+}
+
 export function IdentityUsage({
   account,
   snapshot,
@@ -81,6 +222,7 @@ export function IdentityUsage({
   snapshot: SubscriptionSnapshot;
   cards: UsageAccountCard[];
 }) {
+  const tokens = useUiTokens();
   const [report, setReport] = useState<Report>();
   const [failed, fail] = useState(false);
   const [agent, setAgent] = useState("");
@@ -103,88 +245,74 @@ export function IdentityUsage({
       active = false;
     };
   }, [account.id, owner, inputs]);
-  if (!report)
+  if (!report) {
     return (
-      <Text role="micro">{failed ? "Account totals unavailable" : "Loading observed turns…"}</Text>
+      <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), pb: uiSize(6) }}>
+        {!failed && <LoadingMark size="xs" decorative />}
+        <Text role="micro" tone={failed ? "warning" : "muted"}>
+          {failed ? "Account totals unavailable" : "Loading observed turns…"}
+        </Text>
+      </Box>
     );
+  }
   const selected = agentWindows(report, agent);
   const members = cards.filter((c) => Object.hasOwn(report.credentials, c.id));
+  const agentValues = [
+    "",
+    ...(agent && !Object.hasOwn(report.agents, agent) ? [agent] : []),
+    ...Object.keys(report.agents).sort(),
+  ];
+  const agentLabel = (id: string) =>
+    id === ""
+      ? "All Agents"
+      : !Object.hasOwn(report.agents, id)
+        ? `${id} · No turns in 30 days`
+        : id;
+
   return (
-    <>
-      {failed && <Text role="micro">Refresh failed · Showing previous totals</Text>}
-      <div>
-        Account usage · {account.identity?.name ?? account.title}{" "}
-        <Select
-          size="small"
-          displayEmpty
-          inputProps={{ "aria-label": "Filter by Agent" }}
-          value={agent}
-          onChange={(e) => setAgent(e.target.value)}
-        >
-          <MenuItem value="">All Agents</MenuItem>
-          {agent && !Object.hasOwn(report.agents, agent) && (
-            <MenuItem value={agent}>{agent} · No turns in 30 days</MenuItem>
-          )}
-          {Object.keys(report.agents)
-            .sort()
-            .map((id) => (
-              <MenuItem key={id} value={id}>
-                {id}
-              </MenuItem>
-            ))}
-        </Select>
-      </div>
-      <Text role="micro">
-        Changing Identity membership regroups history. Account totals include{" "}
-        {report.unattributed.days_30.turns} unattributed turns over 30 days.
-      </Text>
-      {(
-        [
-          ["today", "Today (UTC)"],
-          ["days_7", "Trailing 7 days"],
-          ["days_30", "Trailing 30 days"],
-        ] as const
-      ).map(([key, label]) => {
-        const t = selected[key];
-        return (
-          <Text role="micro" key={key}>
-            {label} · {t.turns} turns ·{" "}
-            {t.input !== undefined && t.output !== undefined
-              ? (t.input + t.output).toLocaleString()
-              : "—"}{" "}
-            tokens · {t.cache_share_pct !== undefined ? t.cache_share_pct.toFixed(1) + "%" : "—"}{" "}
-            cached ·{" "}
-            {t.estimated_usd !== undefined
-              ? "est. $" + t.estimated_usd.toFixed(4)
-              : "Estimate unavailable"}
-          </Text>
-        );
-      })}
-      <Text role="micro">Credential limits apply across Agents</Text>
-      {observedWindows(members).map((w, i) => (
-        <Text role="micro" key={i}>
-          {w.credentials.length > 1 ? "Shared · " : ""}
-          {w.credentials.join(", ")} · {w.label} · {w.remaining}% left
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        gap: uiSize(8),
+        pb: uiSize(10),
+        mb: uiSize(8),
+        borderBottom: `1px solid ${tokens.border.subtle}`,
+      }}
+    >
+      {failed && (
+        <Notice tone="warning" compact>
+          Refresh failed · Showing previous totals
+        </Notice>
+      )}
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: uiSize(8),
+        }}
+      >
+        <Text role="overline" tone="muted">
+          Observed usage · {account.identity?.name ?? account.title}
         </Text>
-      ))}
-      {members.map((c) => {
-        const evidence = report.credentials[c.id]!;
-        return (
-          <div key={c.id}>
-            {Object.entries(evidence.rate_limit?.headers ?? {}).map(([name, value]) => (
-              <Text role="micro" key={name}>
-                {c.title} · {c.id} · {name} · {value} · {evidence.rate_limit?.observed_at}
-              </Text>
-            ))}
-            {evidence.last_429 && (
-              <Text role="micro">
-                {c.title} · {c.id} · Last 429 · {evidence.last_429.observed_at}{" "}
-                {evidence.last_429.retry_after}
-              </Text>
-            )}
-          </div>
-        );
-      })}
-    </>
+        <SettingsSelect
+          name="Filter by Agent"
+          values={agentValues}
+          value={agent}
+          minWidth={uiSize(136)}
+          label={agentLabel}
+          change={setAgent}
+        />
+      </Box>
+      <UsageWindowTable selected={selected} />
+      <Text role="micro" tone="muted">
+        Changing Identity membership regroups history. Account totals include{" "}
+        {report.unattributed.days_30.turns} unattributed turns over 30 days. Credential limits apply
+        across Agents.
+      </Text>
+      <CredentialEvidence members={members} credentials={report.credentials} />
+    </Box>
   );
 }

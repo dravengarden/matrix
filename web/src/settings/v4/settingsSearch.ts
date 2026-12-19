@@ -52,6 +52,7 @@ const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> =
   },
   [SETTINGS_V4_INDEX.providers]: {
     a: "Accounts sign-in OAuth device-code API key subscriptions authentication shared browser groups admission revocation provider",
+    s: "Model supply endpoints provider presets OpenRouter Serving Hosts Relace grants custom endpoints",
     c: "Provider catalog signed releases versions update",
     m: "Machine plugin installations signed Provider versions status upgrades rollouts",
   },
@@ -60,6 +61,7 @@ const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> =
   },
   [SETTINGS_V4_INDEX.usage]: {
     r: "Refresh usage all accounts quota updated collection",
+    s: "Status Bar meter window order 5h weekly visible hidden top bar",
   },
   [SETTINGS_V4_INDEX.observability]: {
     p: "Performance SLOs latency p50 p95 p99 frontend performance pilot delivery coverage main-thread stall trends",
@@ -98,7 +100,7 @@ type UsageSearchAccount = Pick<SubscriptionAccount, "id" | "label" | "provider_i
  * stay stable. Extra accounts remain ordinary j/k + Enter motion stops after
  * the alphabet is exhausted. */
 export function usageSettingsAccountRows(accounts: readonly UsageSearchAccount[], ready = false) {
-  const used = new Set(ready ? "ghjklnuroxyz" : "ghjklnuro");
+  const used = new Set(ready ? "ghjklnurosxyz" : "ghjklnuros");
   return accounts
     .filter((account) => !account.revoking)
     .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))

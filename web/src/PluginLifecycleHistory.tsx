@@ -1,4 +1,7 @@
-import { Alert, Button, Stack, Typography } from "@mui/material";
+import { ChevronRightRounded } from "@mui/icons-material";
+import { Alert, Button, ButtonBase, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Text, useUiTokens } from "./ui/primitives";
+import { UI_ICON, UI_RADIUS, UI_TOUCH_TARGET, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 import { useEffect, useId, useState } from "react";
 import {
   type LifecycleEntry,
@@ -142,17 +145,38 @@ export function PluginLifecycleHistory(
       globalThis.removeEventListener(PRODUCT_SESSION_END_EVENT, end);
     };
   }, [machine, plugin, target, open, revision]);
+  const tokens = useUiTokens();
+  const coarse = useMediaQuery("(pointer: coarse)");
   return (
-    <Stack spacing={1}>
-      <Button
-        size="small"
-        color="inherit"
+    <Stack spacing={0.75}>
+      <ButtonBase
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((value) => !value)}
+        sx={{
+          alignSelf: "flex-start",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          minHeight: coarse ? `${UI_TOUCH_TARGET.frequent}px` : uiSize(24),
+          px: uiSize(4),
+          borderRadius: `${UI_RADIUS.inset}px`,
+          color: tokens.text.secondary,
+          "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+          "&.Mui-focusVisible": { boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}` },
+        }}
       >
-        {open ? "Hide Plugin operation history" : "Plugin operation history"}
-      </Button>
+        <ChevronRightRounded
+          sx={{
+            fontSize: UI_ICON.sm,
+            color: tokens.text.muted,
+            transform: open ? "rotate(90deg)" : "none",
+          }}
+        />
+        <Text role="caption" weight={UI_WEIGHT.medium} sx={{ color: "inherit" }}>
+          {open ? "Hide Plugin operation history" : "Plugin operation history"}
+        </Text>
+      </ButtonBase>
       {open && (
         <Stack id={id} spacing={1} aria-live="polite">
           <Typography variant="caption" color="text.secondary">

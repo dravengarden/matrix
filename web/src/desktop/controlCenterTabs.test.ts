@@ -19,10 +19,12 @@ import {
 import { readAppSource } from "../appSource.test.ts";
 
 const appSource = await readAppSource();
-const settingsCenterSource = await readFile(
-  new URL("../settings/v4/DesktopSettingsCenter.tsx", import.meta.url),
-  "utf8",
-);
+const settingsCenterSource = (
+  await Promise.all([
+    readFile(new URL("../settings/v4/DesktopSettingsCenter.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../settings/v4/SettingsCenterChrome.tsx", import.meta.url), "utf8"),
+  ])
+).join("\n");
 const settingsCardSource = await readFile(
   new URL("../settings/v4/SettingsCard.tsx", import.meta.url),
   "utf8",

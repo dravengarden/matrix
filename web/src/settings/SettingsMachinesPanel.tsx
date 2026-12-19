@@ -1,4 +1,4 @@
-import { DeleteOutline, ExpandLess, ExpandMore, Refresh as RefreshIcon } from "@mui/icons-material";
+import { ChevronRightRounded, DeleteOutline, Refresh as RefreshIcon } from "@mui/icons-material";
 import {
   Alert,
   Box,
@@ -9,6 +9,7 @@ import {
   Stack,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
 import { HintTooltip } from "../HintTooltip";
 import { machinePresencePresentation } from "../machinePresence";
@@ -24,7 +25,8 @@ import { MachineProviderManagement, ProviderAuthenticationManagement } from "../
 import { StatusDot } from "../SessionStatusDot";
 import { ConfirmSheet } from "../Sheet";
 import { openUpgradesSettings } from "../appSettings";
-import { Action } from "../ui/primitives";
+import { Action, StatusBadge, Text, useUiTokens } from "../ui/primitives";
+import { UI_ICON, UI_RADIUS, UI_TOUCH_TARGET, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { CopyUpgradeButton, upgradeActionSx } from "../upgrades/UpgradesPrimitives";
 import { useUpgradeHandoff, type UpgradeHandoff } from "../upgrades/useUpgradeHandoff";
 import { useSettingsMachinesController } from "./useSettingsMachinesController";
@@ -58,11 +60,14 @@ export function ProvidersContent({
 
 export function MachinesContent({
   embedded = false,
+  showHeading,
   onInspectUpgrades = openUpgradesSettings,
 }: {
   embedded?: boolean;
+  showHeading?: boolean | undefined;
   onInspectUpgrades?: (() => void) | undefined;
 } = {}): React.JSX.Element {
+  const coarse = useMediaQuery("(pointer: coarse)");
   const c = useSettingsMachinesController();
   const handoff = useUpgradeHandoff();
   const {
@@ -74,9 +79,11 @@ export function MachinesContent({
     deletingLastMachine,
     deleteMachine,
   } = c;
+  const compact = embedded || coarse;
+  const displayHeading = showHeading ?? !embedded;
   return (
-    <Stack spacing={2}>
-      {!embedded && (
+    <Stack spacing={1.5}>
+      {displayHeading && (
         <Box>
           <Typography fontWeight={760}>Machines</Typography>
           <Typography variant="caption" color="text.secondary">
@@ -91,7 +98,7 @@ export function MachinesContent({
           machines={machines}
           c={c}
           handoff={handoff}
-          compact={embedded}
+          compact={compact}
           onInspectUpgrades={onInspectUpgrades}
         />
       ))}
@@ -193,6 +200,7 @@ function MachineCardItem({
     setDeleteError,
     refreshMachine,
   } = c;
+  const tokens = useUiTokens();
   const open = Boolean(expanded[machine.id]);
   const pending = machine.pending_updates ?? [];
   const projectWorkspaces = machine.workspaces.filter(
@@ -207,63 +215,64 @@ function MachineCardItem({
       key={machine.id}
       variant="outlined"
       sx={{
-        borderRadius: 1.5,
+        borderRadius: `${UI_RADIUS.control}px`,
         overflow: "hidden",
-        borderColor: open ? "primary.main" : "divider",
-        transition: "border-color .2s",
+        bgcolor: tokens.surface.panel,
+        borderColor: open ? tokens.accent.softBorder : tokens.border.subtle,
+        transition: "border-color .15s",
         "& [data-provider-management-card]": {
           contentVisibility: "auto",
-          containIntrinsicSize: "auto 220px",
+          containIntrinsicSize: "auto 180px",
         },
       }}
     >
-      <Stack spacing={1.25} sx={{ p: 1.5 }}>
+      <Stack spacing={1} sx={{ p: uiSize(12) }}>
         <MachineCardHeader
           machine={machine}
           presence={presence}
           projectWorkspaces={projectWorkspaces}
           zedComponent={zedComponent}
+          handoff={handoff}
+          compact={compact}
+          onInspectUpgrades={onInspectUpgrades}
           onDelete={() => {
             setDeleteError("");
             setDeleteTarget(machine);
           }}
         />
-        <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1} alignItems="flex-start">
-          <Action
-            density={compact ? "touch" : "comfortable"}
-            onClick={onInspectUpgrades}
-            sx={{
-              ...upgradeActionSx(compact),
-              height: "auto",
-              whiteSpace: "normal",
-              maxWidth: "100%",
-            }}
-          >
-            Inspect in Upgrades &amp; Rollouts
-          </Action>
-          <CopyUpgradeButton
-            target={{ kind: "machine", machineId: machine.id }}
-            handoff={handoff}
-            compact={compact}
-          />
-        </Stack>
         <MachineProviderManagement machine={machine} />
-        <Stack direction="row" alignItems="center" spacing={0.5}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          spacing={0.5}
+          sx={{
+            pt: uiSize(4),
+            borderTop: `1px solid ${tokens.border.subtle}`,
+          }}
+        >
           <ButtonBase
             onClick={() => setExpanded((current) => ({ ...current, [machine.id]: !open }))}
             sx={{
               flex: 1,
-              justifyContent: "space-between",
-              minHeight: 40,
-              px: 0.5,
-              borderRadius: 1.5,
-              color: "text.secondary",
+              justifyContent: "flex-start",
+              gap: uiSize(6),
+              minHeight: compact ? `${UI_TOUCH_TARGET.frequent}px` : uiSize(28),
+              px: uiSize(4),
+              borderRadius: `${UI_RADIUS.inset}px`,
+              color: tokens.text.secondary,
+              "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
             }}
           >
-            <Typography variant="body2" fontWeight={650}>
+            <ChevronRightRounded
+              sx={{
+                fontSize: UI_ICON.sm,
+                transform: open ? "rotate(90deg)" : "none",
+                color: tokens.text.muted,
+              }}
+            />
+            <Text role="caption" weight={UI_WEIGHT.strong} sx={{ color: "inherit" }}>
               {open ? "Hide details" : "Details & versions"}
-            </Typography>
-            {open ? <ExpandLess fontSize="small" /> : <ExpandMore fontSize="small" />}
+            </Text>
           </ButtonBase>
           <Tooltip title="Recheck projects and versions">
             <NetworkIconButton
@@ -444,99 +453,125 @@ function MachineCardHeader({
   presence,
   projectWorkspaces,
   zedComponent,
+  handoff,
+  compact,
+  onInspectUpgrades,
   onDelete,
 }: {
   machine: MachineItem;
   presence: ReturnType<typeof machinePresencePresentation>;
   projectWorkspaces: MachineItem["workspaces"];
   zedComponent: MachineComponentItem | undefined;
+  handoff: UpgradeHandoff;
+  compact: boolean;
+  onInspectUpgrades: () => void;
   onDelete: () => void;
 }): React.JSX.Element {
+  const tokens = useUiTokens();
+  const zedTone =
+    zedComponent?.state === "active"
+      ? "success"
+      : zedComponent?.state === "failed"
+        ? "error"
+        : "neutral";
+  const zedLabel =
+    zedComponent?.state === "active"
+      ? "ready"
+      : zedComponent?.state === "failed"
+        ? "error"
+        : "unavailable";
   return (
-    <>
-      <Stack direction="row" alignItems="center" spacing={1.25}>
-        <StatusDot status={presence.indicator} />
-        <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Stack direction="row" spacing={0.75} alignItems="baseline" flexWrap="wrap" useFlexGap>
-            <Typography fontWeight={740}>{machine.display_name}</Typography>
-            <Typography variant="caption" color="text.secondary">
-              {machine.platform} · {machine.architecture}
-              {machine.local ? " · Local server" : ""}
-            </Typography>
-          </Stack>
-          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.1 }}>
-            {machine.workspaces.length} workspace
-            {machine.workspaces.length === 1 ? "" : "s"} · {machine.active_sessions} active session
-            {machine.active_sessions === 1 ? "" : "s"}
-            {` · ${machine.capacity.max_sessions} max`}
-          </Typography>
+    <Stack
+      spacing={0.75}
+      sx={{ pb: uiSize(8), borderBottom: `1px solid ${tokens.border.subtle}` }}
+    >
+      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), flex: 1, minWidth: 0 }}>
+          <StatusDot status={presence.indicator} />
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Stack direction="row" spacing={0.75} alignItems="baseline" flexWrap="wrap" useFlexGap>
+              <Text role="section" truncate>
+                {machine.display_name}
+              </Text>
+              <Text role="mono" tone="muted">
+                {machine.platform} · {machine.architecture}
+                {machine.local ? " · Local server" : ""}
+              </Text>
+              <Text role="micro" tone="muted" tabular>
+                {machine.workspaces.length} workspace{machine.workspaces.length === 1 ? "" : "s"} ·{" "}
+                {machine.active_sessions}/{machine.capacity.max_sessions} sessions
+              </Text>
+            </Stack>
+          </Box>
         </Box>
-        <Tooltip title="Delete from this Matrix Service">
-          <IconButton size="small" aria-label={`Delete ${machine.display_name}`} onClick={onDelete}>
-            <DeleteOutline fontSize="small" />
-          </IconButton>
-        </Tooltip>
-        <Chip
-          size="small"
-          label={
-            machine.schedulable ? "Ready" : machine.capacity.draining ? "Draining" : presence.label
-          }
-          color={machine.schedulable ? "success" : "default"}
-          sx={{ fontWeight: 650 }}
-        />
-      </Stack>
-      <Stack spacing={0.75}>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography variant="overline" color="text.secondary" sx={{ width: 72, flexShrink: 0 }}>
-            Projects
-          </Typography>
-          <HintTooltip
-            title={
-              projectWorkspaces.length > 0 && (
-                <Stack
-                  component="span"
-                  spacing={0.5}
-                  sx={{ maxHeight: "50dvh", overflowY: "auto", overflowWrap: "anywhere" }}
-                >
-                  {projectWorkspaces.map((workspace) => (
-                    <Box component="span" key={workspace.id}>
-                      {workspace.display_name}
-                      {machine.picker_hidden_workspaces?.includes(workspace.id) && (
-                        <Typography variant="caption" component="span" display="block">
-                          Hidden from pickers
-                        </Typography>
-                      )}
-                    </Box>
-                  ))}
-                </Stack>
-              )
+        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+          <StatusBadge
+            tone={machine.schedulable ? "success" : machine.capacity.draining ? "warning" : "neutral"}
+            label={
+              machine.schedulable ? "Ready" : machine.capacity.draining ? "Draining" : presence.label
             }
-          >
-            <Chip
+          />
+          <Tooltip title="Delete from this Matrix Service">
+            <IconButton
               size="small"
-              variant="outlined"
+              aria-label={`Delete ${machine.display_name}`}
+              onClick={onDelete}
+            >
+              <DeleteOutline fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        </Stack>
+      </Stack>
+      <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+        <HintTooltip
+          title={
+            projectWorkspaces.length > 0 && (
+              <Stack
+                component="span"
+                spacing={0.5}
+                sx={{ maxHeight: "50dvh", overflowY: "auto", overflowWrap: "anywhere" }}
+              >
+                {projectWorkspaces.map((workspace) => (
+                  <Box component="span" key={workspace.id}>
+                    {workspace.display_name}
+                    {machine.picker_hidden_workspaces?.includes(workspace.id) && (
+                      <Typography variant="caption" component="span" display="block">
+                        Hidden from pickers
+                      </Typography>
+                    )}
+                  </Box>
+                ))}
+              </Stack>
+            )
+          }
+        >
+          <span>
+            <StatusBadge
+              tone="neutral"
               label={`${projectWorkspaces.length} project${projectWorkspaces.length === 1 ? "" : "s"}`}
             />
-          </HintTooltip>
-        </Stack>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography variant="overline" color="text.secondary" sx={{ width: 72, flexShrink: 0 }}>
-            Integrations
-          </Typography>
-          <Chip
-            size="small"
-            variant="outlined"
-            color={
-              zedComponent?.state === "active"
-                ? "success"
-                : zedComponent?.state === "failed"
-                  ? "error"
-                  : "default"
-            }
-            label={`Code intelligence · ${zedComponent?.state === "active" ? "ready" : zedComponent?.state === "failed" ? "error" : "unavailable"}`}
-          />
-        </Stack>
+          </span>
+        </HintTooltip>
+        <StatusBadge tone={zedTone} label={`Code intelligence · ${zedLabel}`} />
+        <Box sx={{ flex: 1, minWidth: uiSize(8) }} />
+        <Action
+          variant="subtle"
+          density={compact ? "touch" : "compact"}
+          onClick={onInspectUpgrades}
+          sx={{
+            ...upgradeActionSx(compact),
+            whiteSpace: "nowrap",
+            maxWidth: "100%",
+          }}
+        >
+          Inspect in Upgrades &amp; Rollouts
+        </Action>
+        <CopyUpgradeButton
+          target={{ kind: "machine", machineId: machine.id }}
+          handoff={handoff}
+          compact={compact}
+        />
       </Stack>
-    </>
+    </Stack>
   );
 }

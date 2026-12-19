@@ -42,6 +42,8 @@ import { ProviderAuthenticationDialog } from "./providerManagement/ProviderAuthe
 import { providerCredentialTitle } from "./providerManagement/ProviderManagementCards";
 import { assertUnhandled, authenticationCopy } from "./providerManagement/providerManagementCopy";
 import { ProviderRowCard } from "./providerManagement/ProviderRowCard";
+import { Notice } from "./ui/primitives";
+import { uiSize } from "./ui/tokens/designTokens";
 import { AI_MANAGED_UPGRADES } from "./upgrades/upgradesModel";
 import type { ProviderUiObservation } from "./providerUiOwner";
 import { useServiceSignInBrowser } from "./ServiceSignInPage";
@@ -490,15 +492,17 @@ function ProviderManagement({
       )}
       {catalogError ? <Alert severity="error">{catalogError}</Alert> : null}
       {scope === "machine" && machine.plugin_lifecycle === "managed" ? (
-        <Alert severity="info" data-service-managed-plugins>
-          This Machine follows its Service declaration. {AI_MANAGED_UPGRADES}.
-        </Alert>
+        <Box data-service-managed-plugins>
+          <Notice tone="neutral" compact>
+            This Machine follows its Service declaration. {AI_MANAGED_UPGRADES}.
+          </Notice>
+        </Box>
       ) : null}
       {!flow && authenticationError ? <Alert severity="error">{authenticationError}</Alert> : null}
       {scope === "machine" && machine.plugin_lifecycle !== "managed" && (
-        <Alert severity="info">
+        <Notice tone="neutral" compact>
           {AI_MANAGED_UPGRADES}. Use the handoff to inspect or plan changes.
-        </Alert>
+        </Notice>
       )}
       {scope === "service" && unavailableAuthenticationEntries.length > 0 ? (
         <Alert severity="warning" data-provider-release-warning>
@@ -517,7 +521,9 @@ function ProviderManagement({
           display: "grid",
           gridTemplateColumns: embedded
             ? "1fr"
-            : "repeat(auto-fit, minmax(min(100%, max(320px, 24rem)), 1fr))",
+            : scope === "machine"
+              ? `repeat(auto-fit, minmax(min(100%, ${uiSize(260)}), 1fr))`
+              : "repeat(auto-fit, minmax(min(100%, max(320px, 24rem)), 1fr))",
           alignItems: "start",
           gap: 1,
         }}

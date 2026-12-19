@@ -137,7 +137,7 @@ function DesktopSettingsLayer({ onClose, ...props }: Omit<ComponentProps<typeof 
                             sx={{
                                 display: "flex",
                                 flexDirection: "column",
-                                width: "min(calc(100vw - 48px), 1180px)",
+                                width: "min(calc(100vw - 48px), 1480px)",
                                 height: "calc(100vh - 48px)",
                                 maxWidth: "100%",
                                 maxHeight: "100%",

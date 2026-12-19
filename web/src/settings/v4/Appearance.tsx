@@ -9,8 +9,8 @@ import {
   SystemUpdateAltOutlined,
   TimerOutlined,
 } from "@mui/icons-material";
-import { Box, ButtonBase, Menu, MenuItem, Stack } from "@mui/material";
-import { useEffect, useId, useRef, useState } from "react";
+import { Box, ButtonBase, Stack } from "@mui/material";
+import { useEffect, useState } from "react";
 import {
   setClientUpdateDelay,
   setClientUpdateMode,
@@ -34,15 +34,11 @@ import { defaultThemeId, themeForAppearance } from "../../ui/themes/registry";
 import type { ThemeAppearance } from "../../ui/themes/types";
 import type { Mode } from "../../theme";
 import {
-  DropdownCaret,
-  Keycap,
-  KeyScope,
   OpensChevron,
   Text,
   useUiTokens,
 } from "../../ui/primitives";
 import {
-  UI_CHIP_LABEL,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
@@ -53,8 +49,8 @@ import {
   DesktopSettingsRow,
   useSettingsRowVisible,
 } from "../DesktopSettingsPrimitives";
-import { choiceMenuIntent } from "../../ui/workbench/ChoiceMenu";
-import { desktopImeOwnsKey } from "../../desktop/commands/imeShortcut";
+import { SettingsSelect } from "../SettingsSelect";
+export { SettingsSelect };
 import { SettingsGroup } from "./SettingsCard";
 import {
   LEADER_PANEL_PLACEMENTS,
@@ -104,170 +100,6 @@ export function Choices<T extends string | number>({
         </DesktopSettingsChoice>
       ))}
     </Box>
-  );
-}
-
-/** Reuse the workbench ChoiceMenu grammar on the native MenuList. Native
- * options remain ordinary buttons/ARIA menu items and keep their callbacks. */
-function useSettingsSelectKeys(open: boolean, close: () => void) {
-  const pendingG = useRef(0);
-  useEffect(() => {
-    pendingG.current = 0;
-  }, [open]);
-  return (event: React.KeyboardEvent<HTMLElement>): void => {
-    if (event.defaultPrevented || desktopImeOwnsKey(event.nativeEvent) || event.metaKey || event.ctrlKey || event.altKey)
-      return;
-    if (event.key === "Escape" && (event.shiftKey || event.repeat)) {
-      // Modified/held Escape must not pop another layer.
-      event.stopPropagation();
-      return;
-    }
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-settings-choice]")];
-    const cursor = Math.max(0, items.indexOf(document.activeElement as HTMLElement));
-    const wasG = pendingG.current;
-    pendingG.current = 0;
-    const intent = choiceMenuIntent(event.key, {
-      optionKeys: items.map(() => undefined),
-      actionKeys: [],
-      cursor,
-      gArmed: wasG > 0 && event.timeStamp - wasG < 1000,
-    });
-    if (intent.kind === "none") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (intent.kind === "close" && !event.repeat) close();
-    else if (intent.kind === "choose" && !event.repeat) items[intent.index]?.click();
-    else if (intent.kind === "pending-g" && !event.repeat) pendingG.current = event.timeStamp;
-    else if (intent.kind === "move") {
-      const index =
-        intent.to === "first"
-          ? 0
-          : intent.to === "last"
-            ? items.length - 1
-            : Math.max(0, Math.min(items.length - 1, cursor + (intent.to === "next" ? 1 : -1)));
-      items[index]?.focus();
-    }
-  };
-}
-
-/** A value takes one compact chip, regardless of the number of choices.
- * The options stay mounted in the Settings workbench: pointer, keyboard
- * stepping and native menu activation all use the same callbacks. */
-export function SettingsSelect<T extends string | number>({
-  name,
-  values,
-  value,
-  change,
-  label = String,
-}: {
-  name: string;
-  values: readonly T[];
-  value: T;
-  change: (v: T) => void;
-  label?: (v: T) => string;
-}) {
-  const tokens = useUiTokens();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menuId = useId();
-  const [open, setOpen] = useState(false);
-  const menuKeys = useSettingsSelectKeys(open, () => setOpen(false));
-  return (
-    <>
-      <ButtonBase
-        ref={trigger}
-        data-settings-select-trigger
-        aria-label={`${name}: ${label(value)}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={menuId}
-        onClick={() => setOpen(!open)}
-        sx={{
-          height: uiSize(24),
-          px: uiSize(7),
-          gap: uiSize(6),
-          maxWidth: "100%",
-          borderRadius: `${UI_RADIUS.control}px`,
-          border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
-          bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
-          color: tokens.text.primary,
-          fontFamily: UI_FONT_FAMILY.ui,
-          ...UI_CHIP_LABEL,
-          "&:hover": { borderColor: tokens.border.strong },
-          "&.Mui-focusVisible": { boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}` },
-        }}
-      >
-        <Text role="chip" truncate>
-          {label(value)}
-        </Text>
-        <DropdownCaret open={open} />
-      </ButtonBase>
-      <Menu
-        open={open}
-        anchorEl={() => trigger.current}
-        onClose={() => setOpen(false)}
-        container={() =>
-          trigger.current?.closest<HTMLElement>("[data-desktop-settings-workbench]") ??
-          document.body
-        }
-        keepMounted
-        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
-        transformOrigin={{ vertical: "top", horizontal: "right" }}
-        slotProps={{
-          list: {
-            id: menuId,
-            "aria-label": name,
-            disableListWrap: true,
-            onKeyDownCapture: menuKeys,
-            sx: { p: uiSize(4) },
-          },
-          paper: {
-            sx: {
-              maxHeight: uiSize(360),
-              minWidth: uiSize(124),
-              mt: uiSize(3),
-              borderRadius: `${UI_RADIUS.panel}px`,
-              bgcolor: tokens.surface.elevated,
-              border: `1px solid ${tokens.border.strong}`,
-              boxShadow: tokens.shadow.overlay,
-            },
-          },
-        }}
-      >
-        {values.map((option, index) => (
-          <MenuItem
-            key={option}
-            role="menuitemradio"
-            aria-label={label(option)}
-            aria-checked={option === value}
-            aria-pressed={option === value}
-            data-settings-choice
-            selected={option === value}
-            onClick={() => {
-              change(option);
-              setOpen(false);
-            }}
-            sx={{
-              minHeight: uiSize(26),
-              px: uiSize(9),
-              py: uiSize(3),
-              borderRadius: `${UI_RADIUS.inset}px`,
-              fontFamily: UI_FONT_FAMILY.ui,
-              fontSize: UI_TYPE.md,
-              justifyContent: "space-between",
-              gap: uiSize(12),
-              "&.Mui-selected": { bgcolor: tokens.accent.softBg, color: tokens.accent.fg },
-            }}
-          >
-            {label(option)}
-            {index < 9 && (
-              <KeyScope focused>
-                <Keycap keys={String(index + 1)} size="xs" />
-              </KeyScope>
-            )}
-          </MenuItem>
-        ))}
-      </Menu>
-    </>
   );
 }
 

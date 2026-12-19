@@ -108,7 +108,17 @@ function stepValue(row: HTMLElement, direction: -1 | 1): boolean {
     }
     return true;
   }
-  const trigger = row.querySelector<HTMLElement>("[data-settings-select-trigger]");
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const activeTrigger =
+    activeEl &&
+    activeEl.matches("[data-settings-select-trigger]") &&
+    (row === activeEl || row.contains(activeEl))
+      ? activeEl
+      : row.matches("[data-settings-select-trigger]")
+        ? row
+        : row.querySelector<HTMLElement>("[data-settings-select-trigger]");
+  if (activeTrigger?.matches(":disabled, [aria-disabled='true']")) return false;
+  const trigger = activeTrigger;
   const menu = trigger && document.getElementById(trigger.getAttribute("aria-controls") ?? "");
   const options = (
     menu ? [...menu.querySelectorAll<HTMLElement>("[data-settings-choice]")] : rowControls(row)

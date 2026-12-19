@@ -8,7 +8,7 @@ import {
   useSettingsRowVisible,
 } from "../DesktopSettingsPrimitives";
 import { Keycap, Text, useUiTokens } from "../../ui/primitives";
-import { UI_ICON, UI_RADIUS, uiSize } from "../../ui/tokens/designTokens";
+import { UI_ICON, uiSize } from "../../ui/tokens/designTokens";
 import { matchingSettingsRows } from "./settingsSearch";
 
 /** A quiet group divider, not another boxed card or interaction level. */
@@ -144,16 +144,15 @@ export function SettingsCard({
       {open && (
         <Stack
           data-settings-card-body
-          spacing={1}
+          spacing={1.25}
           sx={{
-            bgcolor: tokens.surface.subtle,
-            ml: uiSize(24),
-            mr: uiSize(10),
-            mb: uiSize(6),
-            px: uiSize(12),
-            py: uiSize(10),
+            mx: uiSize(10),
+            mb: uiSize(8),
+            pt: uiSize(8),
+            pb: uiSize(10),
             minWidth: 0,
-            borderRadius: `${UI_RADIUS.control}px`,
+            borderTop: `1px solid ${tokens.border.subtle}`,
+            borderBottom: `1px solid ${tokens.border.subtle}`,
           }}
         >
           {children}

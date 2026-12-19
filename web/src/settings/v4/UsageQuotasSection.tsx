@@ -599,11 +599,35 @@ export function UsageQuotasSection() {
       usage.observedAccounts,
     ).map((card) => [card.id, card]),
   );
+  const tokens = useUiTokens();
+  const accountEntries = usageSettingsAccountRows(registry, scope?.ready).filter((entry) =>
+    visible.has(entry.key),
+  );
+  const showRefresh = visible.has("r");
+  const showAccountsGroup =
+    accountEntries.length > 0 || showRefresh || !accounts.data || cards.size === 0;
   return (
     <Box
       data-desktop-usage-quotas
       sx={{ display: "flex", flexDirection: "column", gap: uiSize(2), minWidth: 0 }}
     >
+      {showAccountsGroup && (
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: uiSize(8),
+            px: uiSize(10),
+            pt: uiSize(6),
+            pb: uiSize(4),
+          }}
+        >
+          <Text role="overline" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+            Accounts &amp; Quotas
+          </Text>
+          <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+        </Box>
+      )}
       {issues.map(({ key, failure }) => (
         <Notice
           key={key}
