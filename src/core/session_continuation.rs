@@ -8,8 +8,9 @@ use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
     append_dedup, draft_is_reserved, durable_queue_with, has_row_or_cmid, mark_dirty_if_diverged,
-    plan_movable_drafts, plan_movable_queue, prepare_moved_draft, queue_row_is_non_movable,
-    sessions_accept_pending_transfer, take_live_drafts_by_ids, take_live_queue_by_ids,
+    plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
+    queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
+    take_live_queue_by_ids,
 };
 
 impl Hub {
@@ -821,6 +822,50 @@ impl Hub {
         needs_flush
     }
 
+    /// Copy non-reserved, non-recovery server drafts from `source` to a newly
+    /// forked `destination` without transferring scheduled timers or live queue
+    /// items. Deterministic per-source `cmid` keys make setup retries idempotent.
+    pub fn copy_drafts_for_fork(
+        &self,
+        source: &str,
+        destination: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> usize {
+        if source == destination || self.is_managed_child(destination) {
+            return 0;
+        }
+        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let added = {
+            let mut sessions = self.inner.sessions.lock();
+            if !sessions_accept_pending_transfer(&sessions, source, destination, false) {
+                return 0;
+            }
+            let claims = self.inner.notice_claims.lock();
+            let Some(src) = sessions.get(source) else {
+                return 0;
+            };
+            let copies = plan_fork_draft_copies(src, &claims, source, &mover, || self.next_qid());
+            if copies.is_empty() {
+                return 0;
+            }
+            let Some(dst) = sessions.get_mut(destination) else {
+                return 0;
+            };
+            let mut count = 0usize;
+            for copy in copies {
+                if !has_row_or_cmid(&dst.drafts, &copy) {
+                    dst.drafts.push(copy);
+                    count += 1;
+                }
+            }
+            count
+        };
+        if added > 0 {
+            self.emit_pending(destination);
+        }
+        added
+    }
+
     /// Place an admitted fork beside its source, like a continuation, under
     /// the source title marked as a fork.
     pub fn place_fork(
@@ -830,7 +875,12 @@ impl Hub {
         actor: &FolderActor,
     ) -> Result<(), String> {
         let title = self.place_beside(source, destination, true, actor, Beside::Source)?;
-        self.rename_session(destination, format!("{title} (fork)"));
+        let title = if title.ends_with(" (fork)") {
+            title
+        } else {
+            format!("{title} (fork)")
+        };
+        self.rename_session(destination, title);
         Ok(())
     }
 
@@ -1007,25 +1057,7 @@ impl Hub {
             &json!({"order":mixed}),
         )?;
         if inherit_settings {
-            let review = self.sync_value(&format!("mobile-review:{source}"));
-            // "This session's worktree" means the destination's own worktree;
-            // copying the source reference would browse the old files.
-            let own = serde_json::json!(format!("session::{source}"));
-            if let Some(directory) = review.get("directory").map(|directory| {
-                if *directory == own {
-                    serde_json::json!(format!("session::{destination}"))
-                } else {
-                    directory.clone()
-                }
-            }) {
-                self.sync_apply_as_locked(
-                    actor,
-                    &format!("mobile-review:{destination}"),
-                    format!("continuation-review:{destination}"),
-                    "setDirectory",
-                    &json!({"directory":directory}),
-                )?;
-            }
+            self.inherit_review_state_locked(source, destination, actor)?;
         }
         if mode == Beside::Spawn {
             // Inside the gate, so a concurrent spawn sees this one in its run.
@@ -1038,6 +1070,64 @@ impl Hub {
             );
         }
         Ok(source_meta.title)
+    }
+
+    /// Copy review directory, comparison target, and extra bound code contexts
+    /// from `source` to `destination`, remapping self-worktree references so the
+    /// new session browses its own files rather than the source's.
+    fn inherit_review_state_locked(
+        &self,
+        source: &str,
+        destination: &str,
+        actor: &FolderActor,
+    ) -> Result<(), String> {
+        let review = self.sync_value(&format!("mobile-review:{source}"));
+        let own = format!("session::{source}");
+        let dest_own = format!("session::{destination}");
+        let state_key = format!("mobile-review:{destination}");
+        let mut ops: Vec<(String, &'static str, serde_json::Value, bool)> = Vec::new();
+        if let Some(directory) = review.get("directory").map(|directory| {
+            if directory.as_str() == Some(own.as_str()) {
+                serde_json::json!(dest_own)
+            } else {
+                directory.clone()
+            }
+        }) {
+            ops.push((
+                format!("continuation-review:{destination}"),
+                "setDirectory",
+                json!({"directory": directory}),
+                true,
+            ));
+        }
+        if let Some(comparison) = review.get("comparison").and_then(serde_json::Value::as_str) {
+            ops.push((
+                format!("continuation-review-comparison:{destination}"),
+                "setComparison",
+                json!({"comparison": comparison}),
+                false,
+            ));
+        }
+        if let Some(bindings) = review.get("bindings").and_then(serde_json::Value::as_array) {
+            for (idx, binding) in bindings.iter().enumerate() {
+                if let Some(raw) = binding.as_str() {
+                    let remapped = if raw == own { dest_own.as_str() } else { raw };
+                    ops.push((
+                        format!("continuation-review-bind:{destination}:{idx}"),
+                        "bind",
+                        json!({"context": remapped}),
+                        false,
+                    ));
+                }
+            }
+        }
+        for (op_id, action, args, required) in ops {
+            let res = self.sync_apply_as_locked(actor, &state_key, op_id, action, &args);
+            if required {
+                res?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether filing `spawned` in the creator's folder would lift a
@@ -2732,6 +2822,132 @@ mod cancel_restore_tests {
                 .map(|r| r.text.as_str())
                 .collect::<Vec<_>>(),
             vec!["new-src-draft", "dst-draft-edited"]
+        );
+    }
+
+    #[test]
+    fn copy_drafts_for_fork_is_idempotent_strips_schedules_and_skips_recovery_and_queue() {
+        let hub = Hub::new();
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        for id in ["src", "dst"] {
+            hub.create_local_session(
+                id.into(),
+                "codex".into(),
+                "/worktree".into(),
+                "perf optimized".into(),
+                crate::core::SessionOrigin::Web,
+                false,
+            );
+        }
+        hub.add_draft("src", "draft-a".into(), vec![], Some("da".into()), &caller);
+        hub.schedule_draft(
+            "src",
+            None,
+            Some("ds".into()),
+            "scheduled-draft".into(),
+            vec![],
+            chrono::Utc::now().timestamp_millis() + 60_000,
+            crate::core::Delivery::Back,
+            &caller,
+        );
+        hub.add_draft(
+            "src",
+            "recovery-note".into(),
+            vec![],
+            Some("recovery-op-1".into()),
+            &caller,
+        );
+        hub.submit(
+            "src",
+            "live-queued".into(),
+            vec![],
+            Some("lq-1".into()),
+            &caller,
+        );
+
+        let first = hub.copy_drafts_for_fork("src", "dst", &caller);
+        assert_eq!(first, 2);
+        let second = hub.copy_drafts_for_fork("src", "dst", &caller);
+        assert_eq!(second, 0, "retry must not duplicate copied drafts");
+
+        let (src_q, src_d) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert_eq!(src_q.len(), 1);
+        assert_eq!(
+            src_d.len(),
+            3,
+            "source drafts must remain untouched on fork"
+        );
+
+        let (dst_q, dst_d) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        assert!(
+            dst_q.is_empty(),
+            "live queue must not auto-dispatch on fork"
+        );
+        assert_eq!(
+            dst_d.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(),
+            vec!["draft-a", "scheduled-draft"]
+        );
+        assert!(
+            dst_d.iter().all(|d| d.schedule.is_none()),
+            "scheduled draft timers must be stripped on fork"
+        );
+    }
+
+    #[test]
+    fn place_fork_dedups_fork_suffix_and_inherits_review_comparison_and_bindings() {
+        let hub = Hub::new();
+        let actor = FolderActor {
+            user_id: None,
+            sees_all: true,
+        };
+        for (id, title) in [("src", "perf optimized (fork)"), ("dst", "New")] {
+            hub.create_local_session(
+                id.into(),
+                "codex".into(),
+                "/worktree".into(),
+                title.into(),
+                crate::core::SessionOrigin::Web,
+                false,
+            );
+        }
+        hub.sync_apply(
+            "mobile-review:src",
+            "r1".into(),
+            "setDirectory",
+            &json!({"directory": "session::src"}),
+        )
+        .unwrap();
+        hub.sync_apply(
+            "mobile-review:src",
+            "r2".into(),
+            "setComparison",
+            &json!({"comparison": ""}),
+        )
+        .unwrap();
+        hub.sync_apply(
+            "mobile-review:src",
+            "r3".into(),
+            "bind",
+            &json!({"context": "workspace::hawk::matrix"}),
+        )
+        .unwrap();
+        hub.sync_apply(
+            "mobile-review:src",
+            "r4".into(),
+            "bind",
+            &json!({"context": "session::src"}),
+        )
+        .unwrap();
+
+        hub.place_fork("src", "dst", &actor).unwrap();
+        let dst = hub.session_info("dst").unwrap().meta;
+        assert_eq!(dst.title, "perf optimized (fork)");
+        let review = hub.sync_value("mobile-review:dst");
+        assert_eq!(review["directory"], json!("session::dst"));
+        assert_eq!(review["comparison"], json!(""));
+        assert_eq!(
+            review["bindings"],
+            json!(["workspace::hawk::matrix", "session::dst"])
         );
     }
 }

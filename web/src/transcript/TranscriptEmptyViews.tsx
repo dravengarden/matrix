@@ -1,6 +1,7 @@
-import { cssTint, tokenVar } from "../ui/themes/variables";
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Stack, Typography, keyframes } from "@mui/material";
+import type { Theme } from "@mui/material/styles";
 
 import { useEffect, useState } from "react";
 import { SessionContinuedFrom } from "../SessionContextCue";
@@ -300,46 +301,40 @@ function ConversationEmptyHero({
   detail: string;
 }): React.JSX.Element {
   return (
-    <>
-      <Stack
-        direction="row"
-        alignItems="center"
-        justifyContent="center"
-        spacing={1}
-        sx={{ width: "100%", maxWidth: 360 }}
+    <Stack spacing={1.1} alignItems="center" sx={{ width: "100%", maxWidth: 360 }}>
+      <Box
+        sx={(theme) => ({
+          width: glyphSize(40),
+          height: glyphSize(40),
+          borderRadius: "12px",
+          flexShrink: 0,
+          display: "grid",
+          placeItems: "center",
+          color: "primary.main",
+          bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.1),
+        })}
       >
-        <Box
-          sx={{
-            width: glyphSize(32),
-            height: glyphSize(32),
-            flexShrink: 0,
-            display: "grid",
-            placeItems: "center",
-            color: "primary.main",
-          }}
-        >
-          {kind === "preparing" ? (
-            <Terminal sx={{ fontSize: glyphSize(22) }} />
-          ) : kind === "cleared" ? (
-            <CleaningServices sx={{ fontSize: glyphSize(22) }} />
-          ) : (
-            <ChatBubbleOutline sx={{ fontSize: glyphSize(22) }} />
-          )}
-        </Box>
-        <Typography
-          variant="body1"
-          sx={{ fontWeight: 600, fontSize: glyphSize(18), color: "text.primary" }}
-        >
-          {title}
-        </Typography>
-      </Stack>
+        {kind === "preparing" ? (
+          <Terminal sx={{ fontSize: glyphSize(20) }} />
+        ) : kind === "cleared" ? (
+          <CleaningServices sx={{ fontSize: glyphSize(20) }} />
+        ) : (
+          <ChatBubbleOutline sx={{ fontSize: glyphSize(20) }} />
+        )}
+      </Box>
+      <Typography
+        variant="body1"
+        sx={{ fontWeight: 600, fontSize: glyphSize(17), color: "text.primary", lineHeight: 1.3 }}
+      >
+        {title}
+      </Typography>
       {preparing && (
-        <Typography variant="body2" sx={{ width: "100%", maxWidth: 360, lineHeight: 1.55 }}>
+        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 320, lineHeight: 1.5 }}>
           {detail}
         </Typography>
       )}
-      {preparing && <LoadingSweepBar sx={{ width: "min(360px, 100%)", mt: 0.5 }} />}
-    </>
+      {preparing && <LoadingSweepBar sx={{ width: "min(260px, 100%)", mt: 0.5 }} />}
+    </Stack>
   );
 }
 
@@ -371,22 +366,26 @@ function ConversationEmptySettingsButton({
         event.stopPropagation();
         settingsTap.onClick(event);
       }}
-      sx={{
-        width: "100%",
-        maxWidth: 360,
-        minHeight: desktopSize(44),
+      sx={(theme) => ({
+        maxWidth: "100%",
+        minHeight: desktopSize(34),
         justifyContent: "center",
-        px: 0,
-        py: 0.75,
+        px: 1.5,
+        py: 0.5,
         borderRadius: `${UI_RADIUS.control}px`,
+        bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.065 : 0.045),
         cursor: "pointer",
+        transition: "background-color 150ms ease",
+        "&:hover": {
+          bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.11 : 0.075),
+        },
         "&:active": { bgcolor: "action.selected" },
         "&:focus-visible": {
           outline: "2px solid",
           outlineColor: "primary.main",
           outlineOffset: 2,
         },
-      }}
+      })}
     >
       <Stack
         direction="row"
@@ -448,6 +447,24 @@ function buildEmptyStateCopy(
               ? `${agent} is starting — you can write your first message now.`
               : `${agent} is ready for your first message.`;
   return { title, detail };
+}
+
+function emptyCardSx(theme: Theme, kind: ConversationEmptyKind): Record<string, unknown> {
+  if (kind !== "preparing") return { width: "100%", maxWidth: 380 };
+  const dark = theme.palette.mode === "dark";
+  return {
+    width: "100%",
+    maxWidth: 380,
+    px: 2.5,
+    py: 2.5,
+    borderRadius: "16px",
+    border: "1px solid",
+    borderColor: cssTint(tokenVar("text.primary"), dark ? 0.1 : 0.08),
+    bgcolor: theme.palette.background.paper,
+    boxShadow: dark
+      ? `0 8px 28px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+      : `0 6px 24px ${cssTint(tokenVar("text.primary"), 0.05)}, 0 1px 3px ${cssTint(tokenVar("text.primary"), 0.04)}`,
+  };
 }
 
 export function ConversationEmptyView({
@@ -544,11 +561,11 @@ export function ConversationEmptyView({
         focusPrimaryComposer();
       }}
       sx={{
-        // The reversed transcript anchors an intrinsic touch card above the
-        // composer. Filling and centering it leaves a large gap when the
-        // keyboard closes, and creates a second scroll owner on short screens.
-        flex: desktop ? "1 1 0 !important" : "0 0 auto !important",
-        minHeight: desktop ? 220 : 0,
+        // Preparing states center cleanly in the viewport so they never leave a
+        // huge blank void above a cramped footer. Ready/cleared mobile views
+        // keep start settings anchored beside the composer.
+        flex: desktop || kind === "preparing" ? "1 1 0 !important" : "0 0 auto !important",
+        minHeight: desktop ? 220 : kind === "preparing" ? 180 : 0,
         width: "100%",
         px: { xs: 2.5, sm: 3 },
         py: { xs: 2, sm: 3 },
@@ -558,7 +575,7 @@ export function ConversationEmptyView({
         overscrollBehavior: "contain",
         "& > *": { flexShrink: 0 },
         textAlign: "center",
-        gap: 1.1,
+        gap: 1.25,
         color: "text.secondary",
         cursor: "text",
         userSelect: "none",
@@ -571,10 +588,12 @@ export function ConversationEmptyView({
         },
       }}
     >
-      {kind !== "cleared" && <SessionContinuedFrom sessionId={sessionId} />}
-      <ConversationEmptyHero kind={kind} title={title} preparing={preparing} detail={detail} />
-      {!committed && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
-      {!committed && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
+      <Stack spacing={1.5} alignItems="center" sx={(theme) => emptyCardSx(theme, kind)}>
+        {kind !== "cleared" && <SessionContinuedFrom sessionId={sessionId} />}
+        <ConversationEmptyHero kind={kind} title={title} preparing={preparing} detail={detail} />
+        {!committed && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
+        {!committed && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
+      </Stack>
     </Stack>
   );
 }

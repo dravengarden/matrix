@@ -771,6 +771,7 @@ async fn finish_native_fork(
     apply_overrides(state, destination, overrides, caller.is_person())?;
     super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
+    state.hub.copy_drafts_for_fork(id, destination, caller);
     lineage::flush_store_barrier(state).await.map_err(|error| {
         format!(
             "The new session {destination} was created but durable persistence did not finish ({error}); retry with the same operation"
@@ -1409,6 +1410,11 @@ fn finish_duplicate_session(
         overrides,
         matches!(auth.caller, crate::prompt_origin::RequestCaller::Person),
     )?;
+    if selection.inherit_settings {
+        state
+            .hub
+            .copy_drafts_for_fork(id, destination, &auth.caller);
+    }
     state.hub.place_copy(id, destination, actor)
 }
 

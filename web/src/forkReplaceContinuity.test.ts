@@ -10,6 +10,10 @@ import { cachedAncestorSegment, cachedSessionLineage, clearLineageCache, formatL
 import { executeForkAttempt, type PendingForkAttempt } from "./sessionFork";
 import { DESKTOP_WORKSPACE_KEYS } from "./desktop/commands/workspaceShortcuts";
 import type { Envelope } from "./protocol";
+import { seedCreatedSession } from "./store";
+import { handle as handleStoreMessage } from "./store/inbound";
+import { rt, seededCreatedLineage, unlistedCreatedSessions } from "./store/state";
+import { selectConversationEmptyMode } from "./useTranscriptAuxStore";
 
 test("native fork marker alone does not suppress empty/preparing presentation", () => {
   const onlyForkMarker = [{ kind: "forked" }];
@@ -320,4 +324,74 @@ test("Composer integrates Branches and Background tasks into one unpinned Mobile
   expect(activitySrc).toContain("GitForkIcon");
   expect(activitySrc).not.toContain("AccountTreeOutlined");
   expect(activitySrc).not.toContain("borderLeft");
+});
+
+test("seedCreatedSession exposes lineage on frame 1 so Replace/Fork never falls back to plain empty view", () => {
+  const prevRaw = rt.rawSessions;
+  const prevState = rt.state;
+  const id = "sess-seed-lineage-test";
+  try {
+    seedCreatedSession({
+      id,
+      provider: "antigravity",
+      machine_id: "ovh",
+      workspace_id: "matrix",
+      workspace_name: "matrix",
+      cwd: "/srv/storage/fast0/agent/sessions/sess-seed-lineage-test",
+      title: "perf optimized",
+      status: "starting",
+      origin: "web",
+      continued_from: "sess-parent-1",
+    });
+    expect(rt.state.sessionsById.get(id)?.continued_from).toBe("sess-parent-1");
+    expect(selectConversationEmptyMode(rt.state, id, "preparing")).toBe("lineage");
+
+    // An out-of-order pre-placement session_updated without continued_from must not clobber lineage.
+    handleStoreMessage({
+      type: "session_updated",
+      session: {
+        id,
+        provider: "antigravity",
+        machine_id: "ovh",
+        cwd: "/srv/storage/fast0/agent/sessions/sess-seed-lineage-test",
+        title: "antigravity",
+        status: "starting",
+        origin: "web",
+      },
+    });
+    expect(rt.state.sessionsById.get(id)?.continued_from).toBe("sess-parent-1");
+    expect(selectConversationEmptyMode(rt.state, id, "preparing")).toBe("lineage");
+
+    // Once the live stream confirms the lineage, the temporary guard clears cleanly.
+    handleStoreMessage({
+      type: "session_updated",
+      session: {
+        id,
+        provider: "antigravity",
+        machine_id: "ovh",
+        cwd: "/srv/storage/fast0/agent/sessions/sess-seed-lineage-test",
+        title: "perf optimized",
+        status: "starting",
+        origin: "web",
+        continued_from: "sess-parent-1",
+      },
+    });
+    expect(seededCreatedLineage.has(id)).toBe(false);
+    expect(rt.state.sessionsById.get(id)?.continued_from).toBe("sess-parent-1");
+  } finally {
+    seededCreatedLineage.delete(id);
+    unlistedCreatedSessions.delete(id);
+    rt.rawSessions = prevRaw;
+    rt.state = prevState;
+    rt.presentedState = prevState;
+  }
+});
+
+test("InlineAncestorTranscript shows conversation skeleton while first ancestor history page loads", async () => {
+  const fs = await import("node:fs/promises");
+  const ancestorSrc = await fs.readFile(new URL("./InlineAncestorTranscript.tsx", import.meta.url), "utf8");
+  const hookSrc = await fs.readFile(new URL("./useSessionLineage.ts", import.meta.url), "utf8");
+  expect(ancestorSrc).toContain("data-ancestor-loading-skeleton");
+  expect(ancestorSrc).toContain("segment.loading && visibleItems.length === 0");
+  expect(hookSrc).toContain("loading: canLoad");
 });

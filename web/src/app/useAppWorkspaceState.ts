@@ -37,7 +37,7 @@ import type { SessionMeta } from "../protocol";
 import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
 import { PICK_SESSION_EVENT, pickSessionDetail } from "../sessionPickRequest";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
-import { openSession, releaseInactiveHistory, trashItems, useStoreSelector, currentSessions, currentSessionFolders } from "../store";
+import { openSession, releaseInactiveHistory, seedCreatedSession, trashItems, useStoreSelector, currentSessions, currentSessionFolders } from "../store";
 import { sidebarDescendantCount } from "../sessions/sessionChildGroups";
 export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
@@ -351,7 +351,10 @@ export function useAppSessionEffects(args: {
     const onPickRequest = (event: Event): void => {
       const id = pickSessionDetail(event);
       const created = (event as CustomEvent<{ session?: SessionMeta }>).detail?.session;
-      if (created?.id === id) setPendingCreatedSession(created);
+      if (created?.id === id) {
+        seedCreatedSession(created);
+        setPendingCreatedSession(created);
+      }
       if (id !== null) pick(id);
     };
     globalThis.addEventListener(PICK_SESSION_EVENT, onPickRequest);

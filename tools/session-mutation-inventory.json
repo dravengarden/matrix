@@ -2292,7 +2292,7 @@
   "src/core/session_continuation.rs": {
     "call:arm_draft_timer": 2,
     "call:cancel_draft_timer": 2,
-    "call:emit_pending": 1,
+    "call:emit_pending": 2,
     "call:finish_in_flight_pending_commit": 8,
     "call:project_handoff_resumed": 2,
     "call:remove_auth_parent": 2,
@@ -2302,7 +2302,7 @@
     "call:sync_apply_as_locked": 4,
     "call:sync_value": 1,
     "ordering:folders": 3,
-    "ordering:sessions": 18,
+    "ordering:sessions": 19,
     "ordering:settings": 2,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
     "setting:SESSION_HANDOFF_RESUMED_PREFIX": 1,

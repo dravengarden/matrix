@@ -63,7 +63,7 @@ function seedSegment(childSessionId: string, hop: LineageHop): LoadedAncestorSeg
     nextBeforeSeq: canLoad ? hop.before_seq : null,
     reachedStart: !canLoad,
     isSealed: !canLoad,
-    loading: false,
+    loading: canLoad,
     error: "",
   };
 }

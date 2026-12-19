@@ -3,11 +3,13 @@ import { actionErrorMessage } from "../actionErrorMessage";
 import { type ConfigOptionChange, configOptionsMatchChanges } from "../configOptionMutation";
 import { SessionActionCancelled, type SessionActionOwner } from "../sessionActionWait";
 import type { SessionMeta } from "../protocol";
+import { upsertSession } from "../sessionDelta";
 import { send, sendWithAck } from "./connection";
 import { hydrateSession } from "./history";
 import { prefetch, restoreReplicaTail, schedulePrefetch } from "./replica";
 import {
   closingDeletes,
+  seededCreatedLineage,
   sessionHydrationRetryTimers,
   setInteractiveState,
   touchTranscriptSession,
@@ -164,4 +166,26 @@ export function markSessionHydrated(id: string): void {
   }
   if (rt.state.hydrated.has(id)) return;
   setState({ ...rt.state, hydrated: new Set(rt.state.hydrated).add(id) });
+}
+
+/** Seed a newly created/replaced/forked session from its HTTP receipt directly
+ *  into the store before the WebSocket catches up, so Transcript, Ancestor
+ *  Lineage, Empty-State mode, and Outgoing Queue selectors observe full
+ *  metadata (`continued_from`, `forked_from`, `title`, `workspace_id`,
+ *  `machine_id`) on the very first frame. */
+export function seedCreatedSession(session: SessionMeta): void {
+  const now = Date.now();
+  if (!rt.rawSessions.some((entry) => entry.id === session.id)) {
+    unlistedCreatedSessions.set(session.id, now);
+  }
+  if (session.continued_from !== undefined || session.forked_from !== undefined) {
+    seededCreatedLineage.set(session.id, {
+      continued_from: session.continued_from,
+      forked_from: session.forked_from,
+      seededAt: now,
+    });
+  }
+  const { sessions } = upsertSession(rt.rawSessions, session);
+  rt.rawSessions = sessions;
+  rt.ops.commitSessions();
 }

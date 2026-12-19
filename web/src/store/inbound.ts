@@ -31,7 +31,7 @@ import { fireAlert, vibrateAlertOn } from "../turnNotify";
 import { type UsageSnapshot } from "../usageLimits";
 import { isTurnActivityUpdate } from "../turnWaiting.ts";
 import { type ErrorNotice, INACTIVE_HISTORY_HIGH_WATER, INACTIVE_HISTORY_TAIL, type QueuedMessage } from "./types";
-import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configOptionsRevisions, dropTranscriptSession, echoedOptimisticCmids, ensurePeeked, markSessionTurnActivity, peekedSessions, qClients, qFailure, qStatus, replica, replicaTails, retainTranscriptSessions, rt, sessionHydrationRetryTimers, sessionHydrations, setState, suppressedInFlight, syncClients, telemetryOperations, touchTranscriptSession, transcriptEpoch, transcriptIsCached, unlistedCreatedSessions } from "./state";
+import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configOptionsRevisions, dropTranscriptSession, echoedOptimisticCmids, ensurePeeked, markSessionTurnActivity, peekedSessions, qClients, qFailure, qStatus, replica, replicaTails, retainTranscriptSessions, rt, SEEDED_LINEAGE_TTL_MS, seededCreatedLineage, sessionHydrationRetryTimers, sessionHydrations, setState, suppressedInFlight, syncClients, telemetryOperations, touchTranscriptSession, transcriptEpoch, transcriptIsCached, unlistedCreatedSessions } from "./state";
 import { discardReplicaTimeline, dropReplicaSession, markTranscriptLive, persistHeld, prefetch, retainReplicaSessions, schedulePrefetch, schedulePrefetchAfterActive, scheduleReplicaTail, withoutReplicaSyncedAt } from "./replica";
 import { commitSessions, mobileReviewClient } from "./workspace";
 import { dropClearedPrefix, fillSnapshotJoinGap, hydrateSession, releaseHistoryTail } from "./history";
@@ -52,10 +52,28 @@ function syncSessionDelta(next: SessionMeta[], removed: boolean): void {
 
 function applySessionUpdated(session: SessionMeta): void {
   clearSessionRemoved(session.id);
-  const { sessions, previous } = upsertSession(rt.rawSessions, session);
+  let normalized = session;
+  const seeded = seededCreatedLineage.get(session.id);
+  if (seeded !== undefined) {
+    const expired = Date.now() - seeded.seededAt > SEEDED_LINEAGE_TTL_MS;
+    const trashed = session.trashed_at_ms !== undefined && session.trashed_at_ms !== null;
+    const confirmed =
+      (seeded.continued_from === undefined || session.continued_from === seeded.continued_from) &&
+      (seeded.forked_from === undefined || session.forked_from === seeded.forked_from);
+    if (expired || trashed || confirmed) {
+      seededCreatedLineage.delete(session.id);
+    } else if (session.continued_from === undefined && session.forked_from === undefined) {
+      normalized = {
+        ...session,
+        ...(seeded.continued_from !== undefined ? { continued_from: seeded.continued_from } : {}),
+        ...(seeded.forked_from !== undefined ? { forked_from: seeded.forked_from } : {}),
+      };
+    }
+  }
+  const { sessions, previous } = upsertSession(rt.rawSessions, normalized);
   unlistedCreatedSessions.delete(session.id);
   syncSessionDelta(sessions, false);
-  if (previous === undefined || previous.status !== session.status) schedulePrefetch();
+  if (previous === undefined || previous.status !== normalized.status) schedulePrefetch();
   if (
     rt.openedSessionId === session.id && !rt.state.hydrated.has(rt.openedSessionId) &&
     !sessionHydrations.has(rt.openedSessionId) && !sessionHydrationRetryTimers.has(rt.openedSessionId) &&
@@ -69,6 +87,7 @@ function applySessionUpdated(session: SessionMeta): void {
 
 function applySessionRemoved(sessionId: string): void {
   unlistedCreatedSessions.delete(sessionId);
+  seededCreatedLineage.delete(sessionId);
   clearBoundaries.delete(sessionId);
   prefetch.drop(sessionId);
   syncSessionDelta(removeSessionById(rt.rawSessions, sessionId).sessions, true);
@@ -283,6 +302,7 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       // `sessions` broadcast (status flip, new/deleted session). The overlays are
       // the client's source of truth for title + order.
       const prev = rt.rawSessions;
+      seededCreatedLineage.clear();
       rt.rawSessions = msg.sessions;
       if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live") {
         setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live" });

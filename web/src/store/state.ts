@@ -136,6 +136,16 @@ const canonicalAckListeners = new Set<() => void>();
 // creation time). See `listedOrJustCreatedSessions`.
 export const unlistedCreatedSessions = new Map<string, number>();
 
+// Authoritative lineage/title observed from a Replace/Fork HTTP response before
+// the ordered WebSocket catches up past the earlier pre-placement `api_new_session`
+// broadcast. Cleared as soon as the live stream confirms the lineage or a full
+// `sessions` snapshot arrives.
+export const SEEDED_LINEAGE_TTL_MS = 5_000;
+export const seededCreatedLineage = new Map<
+  string,
+  { continued_from?: string | undefined; forked_from?: string | undefined; seededAt: number }
+>();
+
 export const recentHydrations = new Map<string, HydrationStamp>();
 
 export const sessionHydrations = new Map<string, SessionHydration>();

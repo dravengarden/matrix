@@ -601,7 +601,29 @@ function ContextDelivery({
             ? "The message was not submitted. Update these choices or clear them to keep using this agent."
             : "The previous send is being checked. Inspect the destination before doing anything again.")}
         {receipt.session_id !== session.id && (
-          compact ? <Action variant="ghost" onClick={() => openContextDestination(receipt)}>Open destination</Action> : <Button size="small" onClick={() => openContextDestination(receipt)}>Open destination</Button>
+          compact ? (
+            <Action
+              variant="ghost"
+              onClick={() =>
+                openContextDestination(receipt, session.id, {
+                  sourceHandoffResumed: Boolean(context.handoff_resumed || session.handoff_resumed),
+                })
+              }
+            >
+              Open destination
+            </Action>
+          ) : (
+            <Button
+              size="small"
+              onClick={() =>
+                openContextDestination(receipt, session.id, {
+                  sourceHandoffResumed: Boolean(context.handoff_resumed || session.handoff_resumed),
+                })
+              }
+            >
+              Open destination
+            </Button>
+          )
         )}
         {unresolved && (
           compact ? <Action variant="ghost" onClick={() => setResolving(true)}>Resolve interrupted send…</Action> : <Button size="small" onClick={() => setResolving(true)}>Resolve interrupted send…</Button>

@@ -282,6 +282,34 @@ fn pending_lists_equal(a: &[QueuedMessage], b: &[QueuedMessage]) -> bool {
     a.len() == b.len() && serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
+pub(super) fn plan_fork_draft_copies(
+    src: &Session,
+    claims: &NoticeClaims,
+    source_id: &str,
+    mover: &DeliveryOrigin,
+    mut mint_id: impl FnMut() -> String,
+) -> Vec<QueuedMessage> {
+    src.drafts
+        .iter()
+        .filter(|draft| {
+            !draft_is_reserved(src, claims, source_id, &draft.id)
+                && !draft.id.starts_with("recovery-")
+                && !draft
+                    .cmid
+                    .as_deref()
+                    .is_some_and(|cid| cid.starts_with("recovery-"))
+        })
+        .map(|draft| {
+            let orig_id = draft.id.clone();
+            let mut copied = prepare_moved_draft(draft.clone(), mover);
+            copied.id = mint_id();
+            copied.schedule = None;
+            copied.cmid = Some(format!("fork-draft:{source_id}:{orig_id}"));
+            copied
+        })
+        .collect()
+}
+
 pub(super) fn mark_dirty_if_diverged(
     claims: &mut NoticeClaims,
     session_id: &str,

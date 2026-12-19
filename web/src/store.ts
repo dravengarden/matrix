@@ -203,4 +203,4 @@ export { loadOlder, loadPreviousQuestionPage, loadQuestionPage, isQuestionPageLo
 export { retryQueued, discardQueued, returnFailedQueued, returnFailedMessage, retryMessage, discardMessage } from "./store/queueRecovery";
 export { currentTurnPrompt, submitPrompt, wrapUpPrompt, wrapUpQueued, frontPrompt, confirmedPending, reconcileStagedQueue, requestSendQueued, editQueued, removeQueued, clearQueue, resetSession, setPaused, pauseQueueConfirmed, retryTurn, setQueueEditing, addDraft, copyDocumentToSession, removeCopiedDraft, removeDraftIfUnchanged, editDraft, removeDraft, clearDrafts, activateDraft, activateAllDrafts, scheduleDraft, unscheduleDraft, waitForPendingEdit, queuedToDraft, moveDraft } from "./store/queueActions";
 export { retrySyncNow, sendWithAck, send } from "./store/connection";
-export { cancelSubagent, cancelTurn, deleteSession, markSessionHydrated, openSession, retrySessionHydration, setSessionConfigOptions } from "./store/sessionActions";
+export { cancelSubagent, cancelTurn, deleteSession, markSessionHydrated, openSession, retrySessionHydration, seedCreatedSession, setSessionConfigOptions } from "./store/sessionActions";

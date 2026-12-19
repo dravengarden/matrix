@@ -284,12 +284,12 @@ export function SessionStartSettings(
       <Box
         sx={{
           display: "flex",
-          justifyContent: "space-between",
+          justifyContent: advanced.length > 0 ? "space-between" : "center",
           flexWrap: "wrap",
           gap: 0.5,
-          mt: 1,
-          pt: 0.5,
-          borderTop: "1px solid",
+          mt: core.length || presets.length ? 1 : 0.25,
+          pt: core.length || presets.length ? 0.5 : 0,
+          borderTop: core.length || presets.length ? "1px solid" : "none",
           borderColor: "divider",
         }}
       >

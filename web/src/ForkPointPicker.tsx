@@ -3,6 +3,7 @@ import { CockpitTextField } from "./desktop/modalCockpitViews";
 import { MenuItem, Stack, Typography } from "@mui/material";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { notifyLineageChanged } from "./ancestorHistory";
+import { announceDraft, composerDraftIsEmpty, getDraft, setDraft } from "./draftStore";
 import { derive } from "./derive";
 import type { ForkConfig } from "./ForkConfiguration";
 import type { MachineSummary, SessionMeta } from "./protocol";
@@ -301,6 +302,19 @@ export function useSettingsForkPlan(input: {
     }
     const receipt = await submitSettingsFork(session.id, pendingForkRef.current.attempt);
     pendingForkRef.current = null;
+    if (
+      selectedTurn === null &&
+      receipt.session_id !== session.id &&
+      !composerDraftIsEmpty(session.id) &&
+      composerDraftIsEmpty(receipt.session_id)
+    ) {
+      const sourceDraft = getDraft(session.id);
+      setDraft(receipt.session_id, {
+        text: sourceDraft.text,
+        attachments: [...sourceDraft.attachments],
+      });
+      announceDraft(receipt.session_id);
+    }
     notifyLineageChanged(session.id);
     notifyLineageChanged(receipt.session_id);
     input.onForked();

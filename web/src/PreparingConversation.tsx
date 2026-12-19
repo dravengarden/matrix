@@ -7,6 +7,7 @@ import { SessionContinuedFrom } from "./SessionContextCue";
 import { prettifyCrashDetail } from "./crashDetail";
 import { reloadSession } from "./sessionReload";
 import { SessionHandoffCancel } from "./SessionHandoffCancel";
+import { bottomEdgeLoadingSx } from "./thoughtSurface";
 import { usePreparingHandoffOperation } from "./useTranscriptAuxStore";
 
 /** Startup status for a session whose first message is already on its way.
@@ -40,30 +41,60 @@ export function PreparingConversation({ sessionId, location, blocked }: {
       <Paper
         elevation={0}
         sx={(theme) => ({
+          position: "relative",
+          overflow: "hidden",
           width: "100%",
           maxWidth: blocked ? "28rem" : "24rem",
           px: 2.5,
           py: 2.5,
-          borderRadius: 3.5,
+          borderRadius: "16px",
           border: 1,
           borderColor: blocked
-            ? cssTint(tokenVar("status.error.solid"), theme.palette.mode === "dark" ? 0.4 : 0.25)
-            : "divider",
-          bgcolor: cssTint(tokenVar("surface.panel"), theme.palette.mode === "dark" ? 0.72 : 0.85),
-          boxShadow: `0 8px 28px ${cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.22 : 0.05)}`,
+            ? cssTint(tokenVar("status.error.solid"), theme.palette.mode === "dark" ? 0.36 : 0.24)
+            : cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.1 : 0.08),
+          bgcolor: theme.palette.background.paper,
+          boxShadow: theme.palette.mode === "dark"
+            ? `0 8px 28px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+            : `0 6px 24px ${cssTint(tokenVar("text.primary"), 0.05)}, 0 1px 3px ${cssTint(tokenVar("text.primary"), 0.04)}`,
+          ...(!blocked && {
+            "&::after": bottomEdgeLoadingSx(
+              tokenVar("accent.solid"),
+              tokenVar("accent.solidHover"),
+              theme.palette.mode === "dark",
+            ),
+          }),
         })}
       >
-        <Stack spacing={1.75} alignItems="center" sx={{ width: "100%", textAlign: "center" }}>
+        <Stack spacing={1.75} alignItems="center" sx={{ width: "100%", textAlign: "center", position: "relative", zIndex: 1 }}>
           {blocked ? (
             <BlockedStartup sessionId={sessionId} location={location} detail={blocked.detail} />
           ) : (
-            <Stack role="status" spacing={0.75} alignItems="center">
-              <Stack direction="row" spacing={1} alignItems="center">
-                <CircularProgress size="1rem" thickness={3.5} sx={{ color: "primary.main" }} />
-                <Typography sx={{ fontSize: "1rem", fontWeight: 600 }}>Preparing session</Typography>
-              </Stack>
+            <Stack role="status" spacing={1} alignItems="center">
+              <Box
+                aria-hidden
+                sx={(theme) => ({
+                  width: 38,
+                  height: 38,
+                  borderRadius: "11px",
+                  display: "grid",
+                  placeItems: "center",
+                  bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.1),
+                })}
+              >
+                <CircularProgress size="1.1rem" thickness={3.8} sx={{ color: "primary.main" }} />
+              </Box>
+              <Typography sx={{ fontSize: "1rem", fontWeight: 600 }}>Preparing session</Typography>
               {location && (
-                <Typography variant="caption" color="text.secondary">
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={(theme) => ({
+                    px: 1.1,
+                    py: 0.3,
+                    borderRadius: 999,
+                    bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.075 : 0.05),
+                  })}
+                >
                   {location}
                 </Typography>
               )}

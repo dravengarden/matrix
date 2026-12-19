@@ -1,4 +1,4 @@
-import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
 import { useMemo, useState } from "react";
 import { ContinuityDivider } from "./ContinuityDivider";
@@ -11,13 +11,45 @@ import { setSticky } from "./stickyStore";
 import { useSessionFromList } from "./useTranscriptAuxStore";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
 import { toolRuns } from "./tools/runs";
-import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
+import {
+  CONVERSATION_SKELETON_TURNS,
+  shouldPaintTranscriptLifecycle,
+} from "./transcriptLoadingPresentation";
 import { type LoadedAncestorSegment, useSessionLineage } from "./useSessionLineage";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { UI_RADIUS } from "./ui/tokens/designTokens";
+import { LoadingLine, SkeletonConversation, UI_RADIUS } from "./ui";
 
 const INITIAL_SEGMENT_ITEMS = 40;
 const SEGMENT_ITEMS_STEP = 60;
+const ANCESTOR_SKELETON_TURNS = CONVERSATION_SKELETON_TURNS.slice(0, 3);
+
+function AncestorHistorySkeleton({ desktop }: { desktop: boolean }): React.JSX.Element {
+  return (
+    <Box
+      data-ancestor-loading-skeleton
+      role="status"
+      aria-live="polite"
+      aria-label="Loading previous conversation"
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        gap: desktop ? 1.5 : 1.25,
+        pt: desktop ? 1.5 : 1,
+        pb: 0.75,
+        width: "100%",
+        minWidth: 0,
+        opacity: 0.85,
+      }}
+    >
+      <LoadingLine label="Loading previous conversation…" tone="neutral" size="xs" />
+      <SkeletonConversation
+        turns={ANCESTOR_SKELETON_TURNS}
+        compact={!desktop}
+        fadeEdge="top"
+      />
+    </Box>
+  );
+}
 
 function AncestorSegmentBlock({
   childSessionId,
@@ -64,6 +96,9 @@ function AncestorSegmentBlock({
             Show {Math.min(SEGMENT_ITEMS_STEP, hiddenCount)} earlier items ({hiddenCount} hidden)
           </Button>
         </Box>
+      )}
+      {segment.loading && visibleItems.length === 0 && !segment.error && (
+        <AncestorHistorySkeleton desktop={desktop} />
       )}
       {segment.error && (
         <Typography variant="caption" color="error" sx={{ textAlign: "center", py: 0.75 }}>
@@ -160,10 +195,7 @@ export function InlineAncestorTranscript({
         </Box>
       )}
       {loadingLineage && segments.length === 0 && (
-        <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ py: 1.5, color: "text.secondary" }}>
-          <CircularProgress size={desktopSize(14)} color="inherit" />
-          <Typography variant="caption">Loading previous conversation…</Typography>
-        </Stack>
+        <AncestorHistorySkeleton desktop={desktop} />
       )}
       {segments.map((segment, index) => (
         <AncestorSegmentBlock
