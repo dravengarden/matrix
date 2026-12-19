@@ -42,34 +42,20 @@ export function ScrollEdges({ top = true, bottom = true }: { top?: boolean; bott
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     const resize = new ResizeObserver(schedule);
-    const observed = new Set<Element>();
-    resize.observe(owner);
-    const syncChildren = () => {
-      const current = new Set<Element>();
-      for (const child of owner.children) {
-        if (child === marker.current) continue;
-        current.add(child);
-        if (!observed.has(child)) {
-          observed.add(child);
-          resize.observe(child);
-        }
-      }
-      for (const child of observed) {
-        if (!current.has(child)) {
-          observed.delete(child);
-          resize.unobserve(child);
-        }
-      }
+    const observe = () => {
+      resize.disconnect();
+      resize.observe(owner);
+      for (const child of owner.children) if (child !== marker.current) resize.observe(child);
       schedule();
     };
-    const mutation = new MutationObserver(() => syncChildren());
+    const mutation = new MutationObserver(() => observe());
     // ResizeObserver on every direct child already reports descendant height
     // changes; watching direct childList only avoids subtree text/DOM storms.
     mutation.observe(owner, { childList: true });
     owner.addEventListener("scroll", schedule, { passive: true });
     owner.addEventListener("focusin", schedule);
     owner.addEventListener("focusout", schedule);
-    syncChildren();
+    observe();
     return () => {
       cancelAnimationFrame(frame);
       mutation.disconnect(); resize.disconnect();
