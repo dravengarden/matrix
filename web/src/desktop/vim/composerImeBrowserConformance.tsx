@@ -36,7 +36,9 @@ function check(value: unknown, message: string): asserts value {
 // separate task. Let CM6 finish synchronizing the editable DOM and selection
 // before mutating that DOM as the native input driver.
 function settleInsert(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  return new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 }
 
 async function until(predicate: () => boolean, message: string): Promise<void> {
@@ -239,6 +241,62 @@ async function checkEscapeAndTrueExit(
   );
 }
 
+async function checkEmptyComposition(view: EditorView, sink: HTMLElement): Promise<void> {
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: "\n" },
+    selection: { anchor: 1 },
+  });
+  view.dispatch({
+    changes: { from: 0, to: 1 },
+    selection: { anchor: 0 },
+    userEvent: "delete.backward",
+  });
+  await settleInsert();
+  composition(view, "compositionstart");
+  composition(view, "compositionupdate", "ni");
+  composition(view, "compositionupdate", "");
+  composition(view, "compositionend");
+  // CM6 on Safari consumes the first key within 100 ms of compositionend.
+  await pause(Math.max(100, IME_COMPOSITION_END_HOLD_MS) + 20);
+  await settleInsert();
+  const visibleBlock = () => {
+    const line = view.contentDOM.querySelector<HTMLElement>(".cm-line")!;
+    const style = getComputedStyle(line, "::before");
+    return style.content === '""'
+      ? parseFloat(style.width) > 0 &&
+          parseFloat(style.height) > 0 &&
+          style.backgroundColor !== "rgba(0, 0, 0, 0)"
+      : false;
+  };
+  check(!visibleBlock(), "Insert retains its native caret");
+  // A missing position during the mode change makes codemirror-vim return
+  // no cursor piece. There may be no further selection or layout update.
+  const coords = view.coordsAtPos;
+  view.coordsAtPos = () => null;
+  try {
+    key(view.contentDOM, "Escape", false);
+    await settleInsert();
+    check(
+      document.activeElement === sink &&
+        sink.dataset.vimMode === "normal" &&
+        !view.dom.querySelector(".cm-fat-cursor") &&
+        visibleBlock(),
+      "empty Normal needs a block even when the Vim layer has no measured piece",
+    );
+  } finally {
+    view.coordsAtPos = coords;
+  }
+  check(!key(sink, "KeyI"), "Normal i returns to Insert");
+  check(!visibleBlock(), "Insert immediately removes the empty block");
+  view.dispatch({ changes: { from: 0, insert: "x" } });
+  key(view.contentDOM, "Escape", false);
+  await until(
+    () => !!view.dom.querySelector(".cm-fat-cursor")?.getBoundingClientRect().width,
+    "nonempty Normal returns to the measured glyph",
+  );
+  check(!visibleBlock(), "nonempty Normal has no second block");
+}
+
 export async function runComposerImeBrowserConformance(): Promise<string[]> {
   const container = document.createElement("div");
   document.body.append(container);
@@ -338,10 +396,11 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
     await checkCandidateWindow(view, sink, false);
     await checkCandidateWindow(view, sink, true);
     await checkEscapeAndTrueExit(view, sink, outside);
+    await checkEmptyComposition(view, sink);
     return [
       "Desktop Vim Composer: Pinyin ji and physical KeyI/229 commit exactly once beside an image",
       "Desktop Vim Composer: BODY candidate blur before or after compositionend keeps Insert and admits late native commits, no stray i",
-      "Desktop Vim Composer: real outside focus still normalizes after commit; IME jj and literal i retain their distinct owners",
+      "Desktop Vim Composer: real outside focus still normalizes after commit; IME jj and literal i retain their distinct owners; empty Normal survives a missing Vim measurement",
     ];
   } finally {
     root.unmount();

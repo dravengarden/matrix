@@ -28,12 +28,16 @@ export async function checkComposerCursor({ page, key, prefix, results }: Driver
       const sink = root.querySelector("[data-vim-command-sink]");
       const layer = root.querySelector(".cm-vimCursorLayer");
       const selection = getSelection();
+      const line = content.querySelector(".cm-line");
+      const block = line && getComputedStyle(line, "::before");
+      const anchored = block && block.content === '""' && block.visibility === "visible" &&
+        parseFloat(block.width) > 0 && parseFloat(block.height) > 0;
       return {
         owner: document.activeElement === sink ? "sink" : document.activeElement === content ? "content" : "other",
         mode: sink.dataset.vimMode,
         nativeClass: root.classList.contains("cm-vim-native-caret"),
         focusedClass: root.classList.contains("cm-focused"),
-        block: getComputedStyle(layer).display !== "none" && [...layer.children].some(p => {
+        block: anchored || getComputedStyle(layer).display !== "none" && [...layer.children].some(p => {
           const r = p.getBoundingClientRect();
           return r.width > 0 && r.height > 0 && getComputedStyle(p).visibility === "visible" && +getComputedStyle(p).opacity > 0;
         }),

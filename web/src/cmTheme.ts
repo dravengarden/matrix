@@ -38,8 +38,22 @@ function vimBlockCursorStyles(coarse: boolean) {
       },
     };
   }
+  // Empty Normal has exactly one position. Anchor the block to the real
+  // line even when coordsAtPos returned null during the Insert handoff.
+  const empty = "[data-vim-empty=true]:not(.cm-vim-native-caret) > .cm-scroller.cm-vimMode";
+  const block = `${empty} > .cm-content > .cm-line:first-child::before`;
+  const focused =
+    "html:not([data-desktop-overlay-active]:not([data-desktop-overlay-active=''])) &:focus-within";
   return {
-    ".cm-fat-cursor": {
+    [`&${empty} > .cm-vimCursorLayer`]: { display: "none !important" },
+    [`&${block}`]: {
+      content: '""',
+      position: "absolute",
+      pointerEvents: "none",
+      width: "1ch",
+      height: "1lh",
+    },
+    [`.cm-fat-cursor, &${block}`]: {
       background: `color-mix(in oklch, ${colors.text.muted} 22%, transparent) !important`,
       outline: `1px solid color-mix(in oklch, ${colors.text.muted} 52%, transparent) !important`,
       // Make only the duplicate glyph transparent, not the document glyph
@@ -51,13 +65,12 @@ function vimBlockCursorStyles(coarse: boolean) {
     // Unlike .cm-focused it cannot leave a solid block on an unfocused
     // editor; the document layer marker also covers overlays that never
     // move native focus off the editor.
-    "html:not([data-desktop-overlay-active]:not([data-desktop-overlay-active=''])) &:focus-within .cm-fat-cursor":
-      {
-        background: `${colors.accent.solid} !important`,
-        color: `${colors.accent.onSolid} !important`,
-        outline: "none !important",
-        opacity: "1 !important",
-      },
+    [`${focused} .cm-fat-cursor, ${focused}${block}`]: {
+      background: `${colors.accent.solid} !important`,
+      color: `${colors.accent.onSolid} !important`,
+      outline: "none !important",
+      opacity: "1 !important",
+    },
   };
 }
 

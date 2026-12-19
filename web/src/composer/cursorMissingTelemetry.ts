@@ -112,6 +112,19 @@ function nativeGeometry(view: EditorView): { nativeCaret: boolean; nativeSelecti
 }
 
 function visibleVimPiece(root: HTMLElement): boolean {
+  if (root.dataset?.vimEmpty === "true") {
+    const line = root.querySelector(".cm-content > .cm-line");
+    if (line) {
+      const block = getComputedStyle(line, "::before");
+      if (
+        block.content === '""' &&
+        block.visibility === "visible" &&
+        Number.parseFloat(block.width) > 0 &&
+        Number.parseFloat(block.height) > 0
+      )
+        return true;
+    }
+  }
   const layer = root.querySelector<HTMLElement>(".cm-vimCursorLayer");
   if (!layer || getComputedStyle(layer).display === "none") return false;
   return Array.from(layer.children).some((piece) => {
@@ -155,7 +168,9 @@ export class CursorMonitor {
     });
     this.doc.addEventListener("focusin", this.onFocus);
     this.doc.addEventListener("visibilitychange", this.onVisibility);
-    view.contentDOM.addEventListener("compositionstart", this.onCompositionStart, { passive: true });
+    view.contentDOM.addEventListener("compositionstart", this.onCompositionStart, {
+      passive: true,
+    });
     view.contentDOM.addEventListener("beforeinput", this.onBeforeInput, { passive: true });
     view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
     this.doc.defaultView?.addEventListener("focus", this.onWindowFocus);
@@ -224,11 +239,7 @@ export class CursorMonitor {
     if (!this.doc.hidden) this.schedule("window_focus");
   };
 
-  schedule(
-    kind: CursorTransition,
-    delayMs = TRANSITION_SETTLE_MS,
-    fromComposition = false,
-  ): void {
+  schedule(kind: CursorTransition, delayMs = TRANSITION_SETTLE_MS, fromComposition = false): void {
     if (!this.owner(this.doc.activeElement)) return;
     this.transition = kind;
     this.transitionAt = performance.now();

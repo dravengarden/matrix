@@ -74,6 +74,9 @@ Source: `web/src/desktop/desktopNativeEscapeGuard.ts`, `web/src/desktop/commands
 ### req-wb8b05: Vim sink belongs only to focused region
 
 A stale Prompt sink cannot consume workspace keys after Conversation gains focus; Normal/Visual focus targets the mounted command sink, not contentDOM. Insert composition ownership must survive imperative focus.
+In an empty Desktop Prompt, Normal shows one block at the start of the
+line even if the layout measurement is unavailable. Insert keeps its
+native caret.
 A candidate-window blur to BODY during native composition or its commit hold is
 not a confirmed focus exit. Preserve Insert and the native caret through the
 late commit; wait for a real focus destination before implicit Vim
@@ -87,6 +90,7 @@ Source: `web/src/desktop/desktopComposerOwnership.ts`, `web/src/desktop/DesktopW
 - Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::workspace capture blocks a stale Prompt sink after Conversation is highlighted`
 - Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::workspace focuses the active buffer's Normal/Visual sink without touching contentDOM`
 - Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::imperative focus does not refocus an Insert editor with native composition ownership`
+- Verified-by: `test:web/src/desktop/vim/vimCursorOwnership.test.ts::clear to empty and focus restoration preserve the sole cursor owner in both modes`
 - Verified-by: `test:web/src/desktop/vim/vimCursorOwnership.test.ts::a candidate BODY blur does not normalize Vim or rewrite the native caret before a late commit`
 - Verified-by: `test:web/src/desktop/vim/vimCursorOwnership.test.ts::a confirmed focus destination settles only after the per-editor IME commit hold`
 - Verified-by: `test:web/src/desktop/vim/vimCursorOwnership.test.ts::a later concrete focus destination resolves the candidate BODY exit without another editor blur`

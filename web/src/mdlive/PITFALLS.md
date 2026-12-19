@@ -3545,3 +3545,20 @@ identified two composer-adjacent synchronous costs:
    1200ms typing-quiet period (reset by `beforeinput`/`compositionstart`) and
    short-circuited geometry reads when the anomaly rate limiter cannot admit.
    No selection, focus, caret ownership, or iOS #69 behavior changed.
+
+### Desktop Vim Normal block on an empty Prompt (2026-12-19)
+
+After deleting the last newline and ending composition, Vela's empty
+Prompt had no visible Normal block. The trace did not record coordinates.
+In the browser fixture, forcing coordsAtPos to return null during Escape
+leaves the Vim layer without a piece. A stationary empty editor may have
+no subsequent selection or geometry change to request a fresh measurement.
+
+For Desktop Vim only, mark an empty document via editorAttributes. Normal
+paints its single cell directly at the first line's inline origin using
+an absolutely positioned pseudo-element. Suppress the measured layer in
+that state, sharing solid and resting colors with ordinary Vim blocks.
+Insert drops the cell synchronously. A nonempty document uses measured
+glyphs as before. Keep telemetry and keyboard probes aware of both shapes.
+No native Selection writes, extra focus calls or Mobile changes. Physical
+macOS WebKit still needs confirmation.

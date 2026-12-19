@@ -684,6 +684,7 @@ const commandSink = ViewPlugin.fromClass(VimCommandSink);
 // CM6 owns the root class attribute and rewrites it on focus/layout updates.
 // Keep the synchronous cursor-owner classes in that attribute computation.
 const cursorAttributes = EditorView.editorAttributes.of((view) => ({
+  "data-vim-empty": view.state.doc.length === 0 ? "true" : "false",
   class:
     getCM(view)?.state.vim?.insertMode || view.compositionStarted
       ? VIM_NATIVE_CARET_CLASS
