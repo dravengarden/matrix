@@ -128,7 +128,7 @@ pub(in crate::store) async fn migrate_evals_sqlite(
     let mut migrator = sqlx::migrate!("../../migrations/evals_sqlite");
     migrator.set_ignore_missing(true);
     sqlite_observe::ErrorScope::for_store(std::panic::Location::caller())
-        .run_chain(migrator.run_direct(connection))
+        .run_chain(migrator.run_direct(None, connection, false))
         .await
         .context("running evals.sqlite migrations")
 }

@@ -40,7 +40,7 @@ uuid = { version = "1", features = ["v4"] }
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
 matrix-server-auth = { version = "0.1.0", path = "../server-auth", features = ["test-support"] }
 matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }

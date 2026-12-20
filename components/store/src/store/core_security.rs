@@ -315,6 +315,7 @@ impl Store {
                     .synchronous(SqliteSynchronous::Full)
                     .busy_timeout(Duration::from_secs(5));
                 let pool = SqlitePoolOptions::new()
+                    .after_connect(|conn, _| Box::pin(super::sqlite::durability::verify(conn)))
                     .max_connections(4)
                     .acquire_timeout(Duration::from_secs(5))
                     .connect_with(options)

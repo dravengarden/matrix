@@ -5,7 +5,7 @@ use sqlx::{
 };
 use std::time::Duration;
 
-async fn execute(conn: &mut sqlx::SqliteConnection, sql: &str) {
+async fn execute(conn: &mut sqlx::SqliteConnection, sql: &'static str) {
     sqlx::query(sql).execute(conn).await.unwrap();
 }
 async fn memory(observer: &Arc<Observer>) -> sqlx::SqliteConnection {

@@ -81,7 +81,7 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn execute_core_fixture_sql(&self, sql: &str) {
+    async fn execute_core_fixture_sql(&self, sql: &'static str) {
         if let Some(pool) = self.store.postgres_pool() {
             sqlx::raw_sql(sql).execute(pool).await.unwrap();
         } else {

@@ -1,5 +1,6 @@
 //! `SQLite` implementation of the stable [`super::Store`] API.
 
+pub(super) mod durability;
 mod machine_status;
 mod session_metadata;
 mod startup;
@@ -1608,10 +1609,14 @@ impl SqliteStorage {
         let observer =
             sqlite_observe::Observer::new_main(namespace.clone(), database_path.is_some());
         let installer = observer.clone();
+        let durable = database_path.is_some();
         let pool = SqlitePoolOptions::new()
             .after_connect(move |conn, _| {
                 let observer = installer.clone();
                 Box::pin(async move {
+                    if durable {
+                        durability::verify(conn).await?;
+                    }
                     observer.install(conn).await;
                     Ok(())
                 })

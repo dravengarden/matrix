@@ -176,14 +176,14 @@ impl PluginNamespace {
             NamespaceBackend::Postgres { pool, schema } => {
                 let mut transaction = pool.begin().await.context("begin plugin SQL")?;
                 set_postgres_search_path(&mut transaction, schema).await?;
-                sqlx::query(&statements[0])
+                sqlx::query(sqlx::AssertSqlSafe(statements[0].as_str()))
                     .execute(&mut *transaction)
                     .await
                     .context("execute plugin PostgreSQL")?;
                 transaction.commit().await.context("commit plugin SQL")?;
             }
             NamespaceBackend::Sqlite(pool) => {
-                sqlx::query(&statements[0])
+                sqlx::query(sqlx::AssertSqlSafe(statements[0].as_str()))
                     .execute(pool)
                     .await
                     .context("execute plugin SQLite")?;
@@ -206,14 +206,14 @@ impl PluginNamespace {
             NamespaceBackend::Postgres { pool, schema } => {
                 let mut transaction = pool.begin().await.context("begin plugin fetch")?;
                 set_postgres_search_path(&mut transaction, schema).await?;
-                let value: i64 = sqlx::query_scalar(sql)
+                let value: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                     .fetch_one(&mut *transaction)
                     .await
                     .context("fetch plugin PostgreSQL")?;
                 transaction.commit().await.context("commit plugin fetch")?;
                 Ok(value)
             }
-            NamespaceBackend::Sqlite(pool) => sqlx::query_scalar(sql)
+            NamespaceBackend::Sqlite(pool) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .fetch_one(pool)
                 .await
                 .context("fetch plugin SQLite"),
@@ -228,25 +228,27 @@ async fn migrate_postgres(
 ) -> Result<PluginNamespace> {
     migrations.validate("postgres")?;
     let schema = postgres_schema_name(plugin_id)?;
-    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
-        .execute(pool)
-        .await
-        .with_context(|| format!("creating plugin schema {schema}"))?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS {schema}"
+    )))
+    .execute(pool)
+    .await
+    .with_context(|| format!("creating plugin schema {schema}"))?;
     let mut transaction = pool.begin().await.context("begin plugin migrations")?;
     set_postgres_search_path(&mut transaction, &schema).await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE IF NOT EXISTS {MIGRATION_TABLE} (
             version TEXT PRIMARY KEY,
             checksum TEXT NOT NULL,
             applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )"
-    ))
+    )))
     .execute(&mut *transaction)
     .await
     .context("creating plugin migration ledger")?;
-    let applied = sqlx::query(&format!(
+    let applied = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT version, checksum FROM {MIGRATION_TABLE} ORDER BY version"
-    ))
+    )))
     .fetch_all(&mut *transaction)
     .await
     .context("reading plugin migration ledger")?;
@@ -261,7 +263,7 @@ async fn migrate_postgres(
         let checksum = sql_checksum(&migration.sql);
         if !applied_map.contains_key(&migration.version) {
             for statement in split_sql_statements(&migration.sql)? {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(statement))
                     .execute(&mut *transaction)
                     .await
                     .with_context(|| {
@@ -271,9 +273,9 @@ async fn migrate_postgres(
                         )
                     })?;
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {MIGRATION_TABLE} (version, checksum) VALUES ($1, $2)"
-            ))
+            )))
             .bind(&migration.version)
             .bind(&checksum)
             .execute(&mut *transaction)
@@ -315,19 +317,19 @@ async fn migrate_sqlite(
         .connect_with(options)
         .await
         .with_context(|| format!("opening plugin SQLite {}", path.display()))?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE IF NOT EXISTS {MIGRATION_TABLE} (
             version TEXT PRIMARY KEY,
             checksum TEXT NOT NULL,
             applied_at_ms INTEGER NOT NULL
         )"
-    ))
+    )))
     .execute(&pool)
     .await
     .context("creating plugin SQLite migration ledger")?;
-    let applied = sqlx::query(&format!(
+    let applied = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT version, checksum FROM {MIGRATION_TABLE} ORDER BY version"
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .context("reading plugin SQLite migration ledger")?;
@@ -346,7 +348,7 @@ async fn migrate_sqlite(
                 .await
                 .context("begin plugin SQLite migration")?;
             for statement in split_sql_statements(&migration.sql)? {
-                sqlx::query(&statement)
+                sqlx::query(sqlx::AssertSqlSafe(statement))
                     .execute(&mut *transaction)
                     .await
                     .with_context(|| {
@@ -356,9 +358,9 @@ async fn migrate_sqlite(
                         )
                     })?;
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {MIGRATION_TABLE} (version, checksum, applied_at_ms) VALUES (?1, ?2, ?3)"
-            ))
+            )))
             .bind(&migration.version)
             .bind(&checksum)
             .bind(chrono::Utc::now().timestamp_millis())
@@ -417,7 +419,9 @@ pub async fn set_postgres_search_path(
         "refusing to set search_path to {schema}"
     );
     transaction
-        .execute(format!("SET LOCAL search_path TO {schema}, pg_temp").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL search_path TO {schema}, pg_temp"
+        )))
         .await
         .context("setting plugin search_path")?;
     Ok(())

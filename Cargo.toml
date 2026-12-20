@@ -140,7 +140,7 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls-no-provider", "stream"], optional = true }
 # GHSA-2mjx-qc3c-rqvc: older 0.23 handshakes can cross encryption boundaries.
 rustls = { version = "0.23.45", default-features = false, features = ["ring"], optional = true }
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
   "postgres",
   "sqlite",
@@ -170,7 +170,7 @@ flate2 = { version = "1", optional = true }
 # converts "no cascade as long as no critical section ever panics" (a hand-held
 # invariant) into "no cascade, structurally".
 parking_lot = "0.12"
-rusqlite = { version = "0.32.1", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = { version = "1", optional = true }
