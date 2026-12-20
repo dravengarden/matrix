@@ -72,6 +72,7 @@ mod machine_state;
 pub mod memory_relay;
 pub mod passthrough_policy;
 pub mod peer_router;
+pub mod peer_runtime;
 
 #[cfg(all(test, target_os = "linux", feature = "machine-host"))]
 mod cgroup_containment_tests;
