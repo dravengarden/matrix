@@ -91,6 +91,24 @@ pub struct WorkerdCommandSpec {
 pub struct WorkerdCommandBuilder<'a>(pub &'a dyn MultithreadProbe);
 
 impl WorkerdCommandBuilder<'_> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn loopback(
+        &self,
+        generation: &PoolGenerationSpec,
+        supplied: &WorkerdCommandSpec,
+    ) -> Result<WorkerdCommandSpec, PoolError> {
+        // Only the backend owns the socket and its port announcement.
+        let mut command = self.build(&WorkerdLaunchConfig {
+            generation,
+            max_memory_mb: generation.memory_mb,
+        })?;
+        if &command != supplied || generation.extra_args.iter().any(|arg| arg != "--verbose") {
+            return Err(PoolError::ForbiddenArgument);
+        }
+        command.args.push("--control-fd=1".into());
+        Ok(command)
+    }
+
     pub fn build(&self, config: &WorkerdLaunchConfig<'_>) -> Result<WorkerdCommandSpec, PoolError> {
         let generation = config.generation;
         generation.validate(config.max_memory_mb)?;

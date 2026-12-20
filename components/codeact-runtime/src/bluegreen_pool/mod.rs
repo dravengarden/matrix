@@ -5,6 +5,10 @@
 //! entire turn, including streaming, and shut down before dropping the pool.
 
 mod command;
+#[cfg(target_os = "linux")]
+mod live;
+#[cfg(target_os = "linux")]
+pub use live::*;
 #[cfg(test)]
 mod tests;
 
@@ -191,7 +195,9 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     }
 
     fn route(&self) -> MutexGuard<'_, Routing> {
-        self.routing.lock().expect("pool routing poisoned")
+        self.routing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn acquire(&self) -> Result<InFlightLease, PoolError> {

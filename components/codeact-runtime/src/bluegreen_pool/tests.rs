@@ -3,7 +3,7 @@ use futures::poll;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc;
 
-fn spec(digit: &str) -> PoolGenerationSpec {
+pub(super) fn spec(digit: &str) -> PoolGenerationSpec {
     PoolGenerationSpec {
         generation_id: digit.repeat(64),
         bundle_cas_digest: format!("{}1", digit.repeat(63)),
