@@ -300,6 +300,45 @@ async fn sigkill_at_each_write_boundary_reopens_without_replaying_staging() {
     }
 }
 
+/// Past the 4096 records earlier builds stopped at, an interrupted commit still
+/// leaves either the whole previous record or the whole next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigkill_past_4096_records_never_loses_an_earlier_deletion() {
+    let mut earlier: Vec<String> = (0..5000).map(|n| format!("sess-old-{n:08}")).collect();
+    let record = |ids: &[String]| {
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1, "owner": deletion_fixture_owner(), "deleted": ids,
+        }))
+        .unwrap()
+    };
+    let before = record(&earlier);
+    earlier.insert(0, "sess-1".into());
+    let after = record(&earlier);
+    for (checkpoint, published) in [("FileSynced", false), ("Renamed", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let journal = root.path().join("deletions");
+        std::fs::create_dir(&journal).unwrap();
+        std::fs::write(journal.join("deletions.json"), &before).unwrap();
+        let mut process = Process::spawn(root.path(), "writer", checkpoint);
+        process.marker(READY);
+        let (_reader, mut writer, _) = connect_peer(
+            &root.path().join("runtime.sock"),
+            PeerRole::Core,
+            None,
+            None,
+        )
+        .await;
+        stop(&mut writer).await;
+        process.marker(CHECKPOINT);
+        process.kill();
+        let survivor = std::fs::read(journal.join("deletions.json")).unwrap();
+        let value = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+        let expected = if published { &after } else { &before };
+        assert_eq!(value(&survivor), value(expected), "{checkpoint}");
+        cold_fence(root.path(), published).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn acknowledged_delete_survives_sigkill_and_a_second_reader_death() {
     let root = tempfile::tempdir().unwrap();

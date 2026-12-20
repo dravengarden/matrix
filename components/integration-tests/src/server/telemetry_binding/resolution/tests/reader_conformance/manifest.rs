@@ -121,7 +121,8 @@ fn executable_chain(lane: Lane, release: &Path, entry: &Path) -> Result<Vec<Exec
     let mut paths = vec![entry.to_owned()];
     if lane == Lane::Machine {
         let launcher = release.join("libexec/cowboy-machine").canonicalize()?;
-        let payload = launcher.with_file_name(".cowboy-machine-wrapped");
+        let name = launcher.file_name().unwrap().to_string_lossy();
+        let payload = launcher.with_file_name(format!(".{name}-wrapped"));
         paths.extend([launcher, payload.canonicalize()?]);
     }
     let payload = std::fs::read(paths.last().unwrap())?;
@@ -285,7 +286,7 @@ fn resolve_roles(lanes: impl IntoIterator<Item = (Lane, Role, PathBuf)>) -> Resu
 }
 
 // These declarations describe release capabilities, not admission to write
-// the disposable fixtures. Only the dedicated writer-host release can carry
+// the disposable fixtures. Only the dedicated writer releases can carry
 // schema-one writers in active/rollback roles; cold and supplied readers must
 // remain reader-only. Older releases may lack either declaration.
 fn validate_session_journals(
@@ -297,7 +298,10 @@ fn validate_session_journals(
     let writer_host = matches!(role, Role::Active | Role::Rollback)
         && source["bootstrap"].is_null()
         && release.file_name().is_some_and(|name| {
-            name.to_string_lossy().get(33..) == Some("cowboy-machine-writer-host-release")
+            matches!(
+                name.to_string_lossy().get(33..),
+                Some("cowboy-machine-writer-host-release" | "matrix-machine-writer-release")
+            )
         });
     let schema_one_writer = serde_json::json!(1);
     let reader_only = serde_json::json!(0);
@@ -430,6 +434,8 @@ mod journal_provenance_tests {
 
     const WRITER: &str =
         "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-cowboy-machine-writer-host-release";
+    const WORKER_WRITER: &str =
+        "/nix/store/dddddddddddddddddddddddddddddddd-matrix-machine-writer-release";
     const READER: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-cowboy-machine-release";
     const BOOTSTRAP: &str =
         "/nix/store/cccccccccccccccccccccccccccccccc-cowboy-machine-bootstrap-release";
@@ -449,6 +455,7 @@ mod journal_provenance_tests {
     fn active_and_rollback_writer_hosts_can_pair_with_cold_reader() {
         for role in [Role::Active, Role::Rollback] {
             validate(role, WRITER, &journals(1)).unwrap();
+            validate(role, WORKER_WRITER, &journals(1)).unwrap();
             validate(role, READER, &journals(0)).unwrap();
             // Older writer hosts preceded the incarnation writer.
             let mut historical = journals(1);

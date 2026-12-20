@@ -42,10 +42,8 @@ impl Release {
         assert_eq!(revision.len(), 40);
         assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let packaged_launcher = root.join("libexec/cowboy-machine").canonicalize().unwrap();
-        let native = packaged_launcher
-            .parent()
-            .unwrap()
-            .join(".cowboy-machine-wrapped");
+        let name = packaged_launcher.file_name().unwrap().to_string_lossy();
+        let native = packaged_launcher.with_file_name(format!(".{name}-wrapped"));
         let native_bytes = read(&native).unwrap();
         assert!(native_bytes.starts_with(b"\x7fELF"));
         let digest = format!("{:x}", Sha256::digest(native_bytes));
