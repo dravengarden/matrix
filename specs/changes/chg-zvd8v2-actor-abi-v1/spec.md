@@ -215,7 +215,7 @@ and boot use the reader floor in req-ab5307. Reader-only startup never
 confers writer authority or acknowledges a durable deletion.
 
 - Writer admission requires all of the following in release `source.json`.
-  - component `cowboy`, lane `machine`, the exact repository and 40-hex
+  - the declared Matrix Machine component, lane `machine`, the exact repository and 40-hex
     revision;
   - a clean, non-bootstrap build,
   - a reader-1/writer-1 journal declaration.
@@ -262,8 +262,8 @@ Source: `components/store/src/account_controls.rs`.
 Full-DOM Widgets stay deferred through P5–P8. Actor Packs, Skills and
 MCP cannot grant executable rendering authority.
 
-Admit bounded nested `cowboy.widget/1` and flat
-`cowboy.widget/json-render/1` publish/replace input through the same
+Admit bounded nested and flat versioned widget document schemas (the
+existing `/1` and `/json-render/1` widget formats) through the same
 canonical validator, raw and canonical 24KiB bounds. Read and patch the
 canonical representation. Render host-owned component keys and validated
 data props. Reject executable control, style and state-binding channels.
@@ -344,7 +344,7 @@ Source: `components/server-agent-api/src/server/agent_api/control/apply.rs`.
 
 ### MODIFIED req-4p2k7g @ sha256:e9bdccdb586a: Retain worker and writer boundaries
 
-Host-only releases bind the `cowboy-workers` input's exact worker generation
+Host-only releases bind the retained worker flake input's exact worker generation
 and native execution runtime. They retain its source receipt in
 `retained-worker-source.json`. Recovery preserves existing executor digests.
 

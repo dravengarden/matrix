@@ -205,7 +205,7 @@ Source: `src/machine_auth.rs`.
   never the URL, binding boot epoch, origin, method, path+query, time and a
   one-time nonce. Primary-login endpoints without one get 401
   `device_proof_required`.
-- Issued `cowboy_user`/`cowboy_admin` cookies are bound (by SHA-256) to the
+- Issued user/admin session cookies are bound (by SHA-256) to the
   proving key until Max-Age. A cookie without its key is stripped.
 - Only `cow_access_`/`cow_automation_` bearers (and `cow_refresh_` on
   refresh) are accepted. `POST /api/auth/tokens` is 410.
