@@ -314,7 +314,7 @@ macro_rules! import_snapshot {
                          passkey_json, created_at_ms, last_used_at_ms) \
                          VALUES ($1, $2, $3, $4, $5, $6, $7)"
                     );
-                    sqlx::query(&sql)
+                    sqlx::query(sqlx::AssertSqlSafe(sql))
                         .bind(&passkey.id)
                         .bind(&passkey.user_id)
                         .bind(&passkey.credential_id)
@@ -399,7 +399,7 @@ async fn list_passkeys(
                  created_at_ms, last_used_at_ms FROM {table} WHERE {owner_column} = $1 \
                  ORDER BY created_at_ms"
             );
-            let rows = sqlx::query_as::<_, PasskeyRow>(&sql)
+            let rows = sqlx::query_as::<_, PasskeyRow>(sqlx::AssertSqlSafe(sql))
                 .bind(owner)
                 .fetch_all(&mut *tx)
                 .await?;
@@ -412,7 +412,7 @@ async fn list_passkeys(
                  created_at_ms, last_used_at_ms FROM {table} WHERE {owner_column} = ?1 \
                  ORDER BY created_at_ms"
             );
-            let rows = sqlx::query_as::<_, PasskeyRow>(&sql)
+            let rows = sqlx::query_as::<_, PasskeyRow>(sqlx::AssertSqlSafe(sql))
                 .bind(owner)
                 .fetch_all(pool)
                 .await?;
@@ -434,7 +434,7 @@ async fn count_passkeys(
             let mut tx = pool.begin().await?;
             set_postgres_search_path(&mut tx, schema).await?;
             let sql = format!("SELECT COUNT(*) FROM {table} WHERE {owner_column} = $1");
-            let count = sqlx::query_scalar(&sql)
+            let count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .bind(owner)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -443,7 +443,10 @@ async fn count_passkeys(
         }
         NamespaceBackend::Sqlite(pool) => {
             let sql = format!("SELECT COUNT(*) FROM {table} WHERE {owner_column} = ?1");
-            sqlx::query_scalar(&sql).bind(owner).fetch_one(pool).await?
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(owner)
+                .fetch_one(pool)
+                .await?
         }
     };
     Ok(u32::try_from(count.max(0)).unwrap_or(0))
@@ -465,7 +468,7 @@ async fn insert_passkey(
                 "INSERT INTO {table} (id, {owner_column}, credential_id, nickname, passkey_json, \
                  created_at_ms, last_used_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7)"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&passkey.id)
                 .bind(&passkey.user_id)
                 .bind(&passkey.credential_id)
@@ -482,7 +485,7 @@ async fn insert_passkey(
                 "INSERT INTO {table} (id, {owner_column}, credential_id, nickname, passkey_json, \
                  created_at_ms, last_used_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&passkey.id)
                 .bind(&passkey.user_id)
                 .bind(&passkey.credential_id)
@@ -511,7 +514,7 @@ async fn delete_passkey(
             let mut tx = pool.begin().await?;
             set_postgres_search_path(&mut tx, schema).await?;
             let sql = format!("DELETE FROM {table} WHERE id = $1 AND {owner_column} = $2");
-            let result = sqlx::query(&sql)
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(passkey_id)
                 .bind(owner)
                 .execute(&mut *tx)
@@ -521,7 +524,7 @@ async fn delete_passkey(
         }
         NamespaceBackend::Sqlite(pool) => {
             let sql = format!("DELETE FROM {table} WHERE id = ?1 AND {owner_column} = ?2");
-            let result = sqlx::query(&sql)
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(passkey_id)
                 .bind(owner)
                 .execute(pool)
@@ -550,7 +553,7 @@ async fn update_passkey(
                 "UPDATE {table} SET passkey_json = $3, last_used_at_ms = $4 \
                  WHERE id = $1 AND {owner_column} = $2"
             );
-            let result = sqlx::query(&sql)
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(passkey_id)
                 .bind(owner)
                 .bind(passkey_json)
@@ -565,7 +568,7 @@ async fn update_passkey(
                 "UPDATE {table} SET passkey_json = ?3, last_used_at_ms = ?4 \
                  WHERE id = ?1 AND {owner_column} = ?2"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(passkey_id)
                 .bind(owner)
                 .bind(passkey_json)

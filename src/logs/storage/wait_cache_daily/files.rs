@@ -328,7 +328,7 @@ pub(in crate::logs::storage) fn attach(
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("rollup path is not UTF-8"))?;
     db.execute("ATTACH DATABASE ?1 AS wait_cache", [path])?;
-    let attached = Some(rusqlite::DatabaseName::Attached("wait_cache"));
+    let attached = Some("wait_cache");
     db.pragma_update(attached, "synchronous", "FULL")?;
     db.pragma_update(attached, "max_page_count", pages)?;
     Ok(())
@@ -341,7 +341,7 @@ pub(super) fn recover_for_maintenance(
     let Some(mut db) = open(directory, false)? else {
         return Ok(None);
     };
-    super::query_deadline(&db, started);
+    super::query_deadline(&mut db, started)?;
     let schema = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
     upgrade(&mut db, schema)?;
     Ok(Some(db))

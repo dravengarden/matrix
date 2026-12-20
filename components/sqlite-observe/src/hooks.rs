@@ -523,7 +523,7 @@ unsafe extern "C" fn trace(mask: u32, ctx: *mut c_void, p: *mut c_void, _: *mut 
 }
 unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
     let state = unsafe { &*ctx.cast::<ConnState>() };
-    if mask == ffi::SQLITE_TRACE_CLOSE as u32 {
+    if mask == ffi::SQLITE_TRACE_CLOSE {
         crate::OBSERVED_WORKER.with(|v| v.set(false));
         if !state.closed.load(Acquire) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -564,7 +564,7 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
         && catch_unwind(AssertUnwindSafe(|| {
             let local = unsafe { &mut *state.local.get() };
             let stmt = p.cast::<ffi::sqlite3_stmt>();
-            if mask == ffi::SQLITE_TRACE_STMT as u32 {
+            if mask == ffi::SQLITE_TRACE_STMT {
                 crate::OBSERVED_WORKER.with(|v| v.set(true));
                 // Trigger subprograms also emit STMT; preserve the enclosing
                 // statement rather than resetting its wait/timer.
@@ -616,7 +616,7 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
                         ..Default::default()
                     };
                 }
-            } else if mask == ffi::SQLITE_TRACE_PROFILE as u32 {
+            } else if mask == ffi::SQLITE_TRACE_PROFILE {
                 state.profile(local, stmt);
             }
         }))
@@ -696,7 +696,7 @@ pub(crate) async fn install(
         }
         let rc = ffi::sqlite3_trace_v2(
             db,
-            (ffi::SQLITE_TRACE_STMT | ffi::SQLITE_TRACE_PROFILE | ffi::SQLITE_TRACE_CLOSE) as u32,
+            ffi::SQLITE_TRACE_STMT | ffi::SQLITE_TRACE_PROFILE | ffi::SQLITE_TRACE_CLOSE,
             Some(trace),
             ctx,
         );

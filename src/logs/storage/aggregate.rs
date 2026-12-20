@@ -96,8 +96,8 @@ impl SqliteStore {
                 histograms.finish(groups, &mut coverage);
                 return Ok(coverage);
             }
-            let db = Self::connection(&segment.path, false)?;
-            query_deadline(&db, start);
+            let mut db = Self::connection(&segment.path, false)?;
+            query_deadline(&mut db, start)?;
             let Some(rows) = segment_totals(&db, &totals, query, &mut coverage)? else {
                 histograms.finish(groups, &mut coverage);
                 return Ok(coverage);

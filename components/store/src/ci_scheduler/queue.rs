@@ -109,7 +109,8 @@ async fn cancel(db: &mut SqliteConnection, id: &str) -> Result<u64> {
 impl CiSchedulerStore {
     /// Acquire the SQLite writer before reading capacity or checking a lease.
     async fn writer(&self) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
-        sqlx::Transaction::begin(self.0.acquire().await?, Some("BEGIN IMMEDIATE".into())).await
+        let begin = sqlx::SqlStr::from_static("BEGIN IMMEDIATE");
+        sqlx::Transaction::begin(self.0.acquire().await?, Some(begin)).await
     }
 
     pub async fn enqueue_job(&self, j: &CiJob) -> Result<()> {

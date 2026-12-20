@@ -34,7 +34,7 @@ impl SqliteExecutionScope {
     }
 }
 
-type Args<'q, D> = <D as Database>::Arguments<'q>;
+type Args<D> = <D as Database>::Arguments;
 type Site = &'static Location<'static>;
 pub struct Observed<Q>(Q, Site);
 #[track_caller]
@@ -42,22 +42,33 @@ pub fn wrap<Q>(query: Q) -> Observed<Q> {
     Observed(query, Location::caller())
 }
 
+// This private boundary accepts Store-authored SQL, including dialect-specific
+// fragments. Keep runtime values in binds. SQLx owns dynamic statement text.
 #[track_caller]
-pub fn query<D: Database>(sql: &str) -> Observed<Query<'_, D, Args<'_, D>>> {
-    Observed(::sqlx::query(sql), Location::caller())
+pub fn query<D: Database>(sql: &str) -> Observed<Query<'_, D, Args<D>>> {
+    Observed(
+        ::sqlx::query(::sqlx::AssertSqlSafe(sql)),
+        Location::caller(),
+    )
 }
 #[track_caller]
 pub fn query_as<D: Database, O: for<'r> FromRow<'r, D::Row>>(
     sql: &str,
-) -> Observed<QueryAs<'_, D, O, Args<'_, D>>> {
-    Observed(::sqlx::query_as(sql), Location::caller())
+) -> Observed<QueryAs<'_, D, O, Args<D>>> {
+    Observed(
+        ::sqlx::query_as(::sqlx::AssertSqlSafe(sql)),
+        Location::caller(),
+    )
 }
 #[track_caller]
-pub fn query_scalar<D: Database, O>(sql: &str) -> Observed<QueryScalar<'_, D, O, Args<'_, D>>>
+pub fn query_scalar<D: Database, O>(sql: &str) -> Observed<QueryScalar<'_, D, O, Args<D>>>
 where
     (O,): for<'r> FromRow<'r, D::Row>,
 {
-    Observed(::sqlx::query_scalar(sql), Location::caller())
+    Observed(
+        ::sqlx::query_scalar(::sqlx::AssertSqlSafe(sql)),
+        Location::caller(),
+    )
 }
 
 // A single pinned driver future per execution: avoid duplicating large
@@ -160,9 +171,9 @@ macro_rules! fetch {
         }
     };
 }
-impl<'q, D: Database> Observed<Query<'q, D, Args<'q, D>>>
+impl<'q, D: Database> Observed<Query<'q, D, Args<D>>>
 where
-    Args<'q, D>: IntoArguments<'q, D>,
+    Args<D>: IntoArguments<D>,
 {
     bind!();
     fetch!(D::Row);
@@ -177,17 +188,17 @@ where
     }
 }
 impl<'q, D: Database, O: Send + Unpin + for<'r> FromRow<'r, D::Row>>
-    Observed<QueryAs<'q, D, O, Args<'q, D>>>
+    Observed<QueryAs<'q, D, O, Args<D>>>
 where
-    Args<'q, D>: IntoArguments<'q, D>,
+    Args<D>: IntoArguments<D>,
 {
     bind!();
     fetch!(O);
 }
-impl<'q, D: Database, O: Send + Unpin> Observed<QueryScalar<'q, D, O, Args<'q, D>>>
+impl<'q, D: Database, O: Send + Unpin> Observed<QueryScalar<'q, D, O, Args<D>>>
 where
     (O,): for<'r> FromRow<'r, D::Row>,
-    Args<'q, D>: IntoArguments<'q, D>,
+    Args<D>: IntoArguments<D>,
 {
     bind!();
     fetch!(O);
@@ -207,7 +218,7 @@ pub fn begin<D: Database>(
 #[track_caller]
 pub fn begin_with<D: Database>(
     pool: &::sqlx::Pool<D>,
-    statement: impl Into<std::borrow::Cow<'static, str>>,
+    statement: &'static str,
 ) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> {
     let site = Location::caller();
     async move { result::<D, _>(pool.begin_with(statement), site).await }
@@ -216,7 +227,7 @@ pub fn begin_with<D: Database>(
 #[track_caller]
 pub fn labeled_begin<D: Database>(
     pool: &::sqlx::Pool<D>,
-    statement: impl Into<std::borrow::Cow<'static, str>>,
+    statement: &'static str,
     label: &'static str,
 ) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> {
     let begin = begin_with(pool, statement);
@@ -249,18 +260,14 @@ pub async fn immediate_conn<'a>(
     conn: &'a mut ::sqlx::SqliteConnection,
     label: &'static str,
 ) -> Result<::sqlx::Transaction<'a, ::sqlx::Sqlite>, Error> {
-    sqlite_observe::query_origin(label, begin_with_conn(conn, "BEGIN IMMEDIATE")).await
+    use ::sqlx::Connection as _;
+    let begin = result::<::sqlx::Sqlite, _>(conn.begin_with("BEGIN IMMEDIATE"), Location::caller());
+    sqlite_observe::query_origin(label, begin).await
 }
 pub async fn begin_conn<'a, A: ::sqlx::Acquire<'a>>(
     conn: A,
 ) -> Result<::sqlx::Transaction<'a, A::Database>, Error> {
     result::<A::Database, _>(conn.begin(), Location::caller()).await
-}
-pub async fn begin_with_conn<C: ::sqlx::Connection>(
-    conn: &mut C,
-    statement: impl Into<std::borrow::Cow<'static, str>>,
-) -> Result<::sqlx::Transaction<'_, C::Database>, Error> {
-    result::<C::Database, _>(conn.begin_with(statement), Location::caller()).await
 }
 #[track_caller]
 pub fn commit<D: Database>(

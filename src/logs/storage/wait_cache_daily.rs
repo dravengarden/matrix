@@ -542,8 +542,8 @@ fn segment_degraded_days(store: &SqliteStore, from: i64, to: i64) -> Result<BTre
     let started = Instant::now();
     let mut days = BTreeSet::new();
     for segment in store.segments()? {
-        let db = SqliteStore::connection(&segment.path, false)?;
-        query_deadline(&db, started);
+        let mut db = SqliteStore::connection(&segment.path, false)?;
+        query_deadline(&mut db, started)?;
         days.extend(read_segment_incomplete_days(&db, Some(from), Some(to))?);
     }
     Ok(days)
@@ -623,11 +623,11 @@ struct Report {
 
 fn read_report(directory: &Path, from: i64, to: i64) -> Result<Report> {
     let mut report = Report::default();
-    let Some(db) = files::open(directory, true)? else {
+    let Some(mut db) = files::open(directory, true)? else {
         return Ok(report);
     };
     report.rollup_present = true;
-    query_deadline(&db, Instant::now());
+    query_deadline(&mut db, Instant::now())?;
     report.capacity_floor = db
         .query_row(
             "SELECT first_day FROM capacity_floor WHERE slot=1",

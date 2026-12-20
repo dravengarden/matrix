@@ -785,7 +785,7 @@ mod tests {
             sqlite::{SqliteConnectOptions, SqliteJournalMode},
         };
         use tracing_subscriber::prelude::*;
-        async fn execute(conn: &mut SqliteConnection, query: &str) {
+        async fn execute(conn: &mut SqliteConnection, query: &'static str) {
             sqlx::query(query).execute(conn).await.unwrap();
         }
         let _subscriber =

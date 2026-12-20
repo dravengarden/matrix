@@ -212,7 +212,7 @@ pub(super) fn finalize(
         );
         let mut detail = SqliteStore::connection(&segment.path, true)?;
         detail.pragma_update(None, "max_page_count", max_pages)?;
-        query_deadline(&detail, started);
+        query_deadline(&mut detail, started)?;
         detail.execute("ATTACH DATABASE ?1 AS wait_cache", [path])?;
         finalize_segment(&mut detail, day_before, clock_before)?;
     }
@@ -288,10 +288,10 @@ pub(in crate::logs::storage) fn enrich(directory: &Path, items: &mut [Entry]) ->
     if parents.peek().is_none() {
         return Ok(());
     }
-    let Some(db) = files::open(directory, true)? else {
+    let Some(mut db) = files::open(directory, true)? else {
         return Ok(());
     };
-    query_deadline(&db, Instant::now());
+    query_deadline(&mut db, Instant::now())?;
     let mut stmt = db.prepare("SELECT gap_ms FROM parent_requests WHERE id=?1")?;
     for entry in parents {
         let gap: Option<Option<i64>> = stmt.query_row([&entry.id], |row| row.get(0)).optional()?;

@@ -3,12 +3,6 @@ targets = ["x86_64-unknown-linux-gnu"]
 all-features = true
 
 [advisories]
-# 0.26.11 contains no certificates: its entire implementation re-exports
-# parent::TLS_SERVER_ROOTS from webpki-roots 1.x. The lock now resolves 1.0.10,
-# which removes the distrusted root (rustls/webpki-roots#133). The advisory's
-# broad <1.0.10 range also matches this harmless compatibility crate. The bans
-# below keep this exception bounded to that exact shim plus patched 1.x.
-# Delete the exception and bans when SQLx stops depending on 0.26.11.
 # RUSTSEC-2026-0387 is a retained timing-side-channel risk, not a false positive.
 # web-push-native's latest maintained release (0.5.0) requires p256 ^0.13.2,
 # whose elliptic-curve 0.13 dependency requires crypto-bigint 0.5. There is no
@@ -18,18 +12,9 @@ all-features = true
 # Keep this exception limited to the existing locked 0.5.5 via the bans below.
 # Remove it and those bans when Web Push supports a stack using >=0.7.6, or
 # when the affected Web Push/signing stack is replaced with a patched backend.
-# RUSTSEC-2026-0459 (bundled SQLite < 3.54 can return stale page-cache memory
-# when a database is opened with a crafted `-wal` of another page size) is a
-# retained, time-boxed risk. SQLx 0.8.6 and 0.9.0 both cap libsqlite3-sys
-# below 0.38, while only 0.39 bundles SQLite 3.54, and rusqlite must share
-# that crate (one `links = "sqlite3"`); the pinned nixpkgs SQLite is 3.51.2.
-# Exposure needs an attacker who can already write Cowboy's own data
-# directory. Remove this entry by moving to the first SQLx that accepts
-# libsqlite3-sys >= 0.39 (with rusqlite >= 0.41); review by 2026-12-09.
-# https://rustsec.org/advisories/RUSTSEC-2026-0459.html
 # RUSTSEC-2026-0543 is an "unmaintained" notice for chrono (no vulnerability);
-# SQLx 0.8 and cowboy-wire depend on it. Move to jiff or time with the next
-# SQLx upgrade; review by 2027-01-31.
+# Matrix uses chrono with SQLx and matrix-wire. Move to jiff or time;
+# review by 2027-01-31.
 # RUSTSEC-2026-0620 (curve25519-dalek 1.1.0-5.0.0 AVX-512 backend) affects
 # 4.0.0-4.1.3 when compiled with nightly, which Cowboy does. flake.nix builds
 # every release and the dev shell with curve25519_dalek_backend="serial", which
@@ -50,10 +35,8 @@ all-features = true
 # https://rustsec.org/advisories/RUSTSEC-2026-0650
 # https://rustsec.org/advisories/RUSTSEC-2026-0659
 ignore = [
-  { id = "RUSTSEC-2026-0381", reason = "Exact 0.26.11 re-export shim uses patched webpki-roots >=1.0.10; all other affected versions are denied below" },
   { id = "RUSTSEC-2026-0387", reason = "Upstream web-push-native 0.5.0 requires p256 0.13 / crypto-bigint 0.5; no compatible fixed release. Retain only locked 0.5.5 until Web Push supports >=0.7.6 or its backend is replaced; timing risk remains." },
-  { id = "RUSTSEC-2026-0459", reason = "No SQLx release accepts libsqlite3-sys >=0.39 (SQLite 3.54); crafted -wal files require write access to Cowboy's data directory. Move to the first SQLx that does; review by 2026-12-09." },
-  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (notice, no vulnerability); SQLx 0.8 requires it. Replace with jiff/time at the next SQLx upgrade; review by 2027-01-31." },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (notice, no vulnerability); Matrix uses it with SQLx and matrix-wire. Replace with jiff/time; review by 2027-01-31." },
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via ed25519-dalek 2 / x25519-dalek 2) contains the affected AVX-512 backend on nightly; flake.nix compiles the serial backend instead, and 5.0.0 is banned below. Remove when ed25519-dalek/x25519-dalek adopt >=5.1.0; review by 2027-01-31." },
   { id = "RUSTSEC-2026-0649", reason = "RawValue-from-Map validation bug (fixed >=1.0.157); Cowboy and relays do not use RawValue, cardea-core 0.1.0 pins serde_json =1.0.151, and bans below restrict to existing 1.0.151/1.0.154 pins until cardea-core and relays upgrade; review by 2026-12-21." },
   { id = "RUSTSEC-2026-0650", reason = "serde_json Value parsing stack overflow via RawValue sentinel (fixed >=1.0.157); cardea-core 0.1.0 pins serde_json =1.0.151 and Cowboy serves authenticated single-owner traffic. Bans below restrict to existing 1.0.151/1.0.154 pins until cardea-core and relays upgrade; review by 2026-12-21." },
@@ -95,8 +78,6 @@ deny = [
   { name = "serde_json", version = "<1.0.151" },
   { name = "serde_json", version = ">1.0.151, <1.0.154" },
   { name = "serde_json", version = ">1.0.154, <1.0.157" },
-  { name = "webpki-roots", version = "<0.26.11" },
-  { name = "webpki-roots", version = ">0.26.11, <1.0.10" },
 ]
 # WebAuthn 0.5 still requires base64 0.21; the current HTTP stack uses 0.23.
 # Permit only this exact legacy codec, keeping its advisory/license checks.
@@ -104,6 +85,11 @@ deny = [
 # Remove this exact compatibility entry when PNG adopts 0.9. Both keep their
 # advisory/license/source checks; do not downgrade the existing HTTP codec.
 skip = [
+  # SQLx 0.9 no longer pulls Matrix's rand 0.8 into its skipped subtree.
+  # WebAuthn, tungstenite and OpenTelemetry still need the 0.9 family.
+  { name = "rand", version = "=0.8.8" },
+  { name = "rand_chacha", version = "=0.3.1" },
+  { name = "rand_core", version = "=0.6.4" },
   { name = "base64", version = "=0.21.7" },
   { name = "miniz_oxide", version = "=0.8.9" },
   # Blitz v2's cap-std still uses fs-set-times with io-lifetimes 2.

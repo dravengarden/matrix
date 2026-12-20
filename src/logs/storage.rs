@@ -212,14 +212,14 @@ struct Segment {
     bytes: u64,
 }
 
-fn query_deadline(db: &Connection, started: Instant) {
-    query_deadline_until(db, started + Duration::from_secs(5));
+fn query_deadline(db: &mut Connection, started: Instant) -> rusqlite::Result<()> {
+    query_deadline_until(db, started + Duration::from_secs(5))
 }
 
-fn query_deadline_until(db: &Connection, until: Instant) {
+fn query_deadline_until(db: &mut Connection, until: Instant) -> rusqlite::Result<()> {
     // Enforce the budget inside SQLite too: a filter with no matches may do
     // substantial work without ever yielding a row to the outer scan loop.
-    db.progress_handler(1000, Some(move || Instant::now() >= until));
+    db.progress_handler(1000, Some(move || Instant::now() >= until))
 }
 
 fn query_step<T>(result: rusqlite::Result<T>, coverage: &mut Coverage) -> Result<Option<T>> {
@@ -431,13 +431,13 @@ impl SqliteStore {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             path,
             flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         connection.busy_timeout(deadline.map_or(Duration::from_millis(250), |_| Duration::ZERO))?;
         if let Some(deadline) = deadline {
-            query_deadline_until(&connection, deadline);
+            query_deadline_until(&mut connection, deadline)?;
         }
         connection.pragma_update(None, "trusted_schema", false)?;
         ensure!(
@@ -604,8 +604,8 @@ impl SqliteStore {
         let mut oldest_record_ms: Option<i64> = None;
         for segment in &segments {
             ensure!(Instant::now() < until, "log summary deadline exhausted");
-            let db = Self::connection(&segment.path, false)?;
-            query_deadline_until(&db, until);
+            let mut db = Self::connection(&segment.path, false)?;
+            query_deadline_until(&mut db, until)?;
             let oldest: Option<i64> =
                 db.query_row("SELECT min(observed_ms) FROM entries", [], |r| r.get(0))?;
             if let Some(at) = oldest {
@@ -750,8 +750,8 @@ impl SqliteStore {
                 coverage.issues.push("query_budget_exhausted".into());
                 return Ok(coverage);
             }
-            let db = Self::connection(&segment.path, false)?;
-            query_deadline_until(&db, until);
+            let mut db = Self::connection(&segment.path, false)?;
+            query_deadline_until(&mut db, until)?;
             let limits: rusqlite::Result<(Option<i64>, Option<i64>)> = db.query_row(
                 "SELECT min(observed_ms),max(observed_ms) FROM entries",
                 [],
@@ -855,8 +855,8 @@ impl SqliteStore {
 
 #[test]
 fn sqlite_deadline_interrupts_work_that_never_yields_a_matching_record() {
-    let db = Connection::open_in_memory().unwrap();
-    query_deadline(&db, Instant::now() - Duration::from_secs(6));
+    let mut db = Connection::open_in_memory().unwrap();
+    query_deadline(&mut db, Instant::now() - Duration::from_secs(6)).unwrap();
     let result: rusqlite::Result<i64> = db.query_row(
         "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT count(*) FROM n WHERE x<0",
         [], |row| row.get(0),

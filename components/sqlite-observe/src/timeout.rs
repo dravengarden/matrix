@@ -38,7 +38,7 @@ impl<'a> BusyTimeoutGuard<'a> {
             observed: None,
             fallback: Some(prior),
         };
-        sqlx::query(&format!("PRAGMA busy_timeout = {ms}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {ms}")))
             .execute(&mut **guard.conn)
             .await?;
         Ok(guard)
@@ -48,10 +48,12 @@ impl<'a> BusyTimeoutGuard<'a> {
     }
     pub async fn restore(mut self) {
         if let Some(prior) = self.fallback
-            && sqlx::query(&format!("PRAGMA busy_timeout = {prior}"))
-                .execute(&mut **self.conn)
-                .await
-                .is_ok()
+            && sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA busy_timeout = {prior}"
+            )))
+            .execute(&mut **self.conn)
+            .await
+            .is_ok()
         {
             self.fallback = None;
         }
