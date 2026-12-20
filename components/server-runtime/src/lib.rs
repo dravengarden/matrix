@@ -28,6 +28,7 @@ pub use cowboy::{
     transcript_anchors, ui_logs, usage, web_push, workspace, workspace_extensions, wrap_up,
 };
 
+pub mod actor_runtime;
 pub mod agent_api;
 pub mod home_admission;
 pub mod server;
