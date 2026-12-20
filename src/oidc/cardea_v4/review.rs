@@ -107,15 +107,10 @@ impl Profile {
             idempotency_id: id.to_owned(),
         };
         let raw_action = serde_json::to_vec(&action)?;
-        let (_, canonical) = ActionV2::parse(&raw_action).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let (_, canonical) = ActionV2::parse(&raw_action).map_err(invalid)?;
         let action_digest = digest_v4(&canonical);
-        let approved_digest = B64.encode(
-            action
-                .as_approved()
-                .digest()
-                .map_err(|_| anyhow::anyhow!(INVALID))?,
-        );
-        let body = build_action_create_body(&action, None).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let approved_digest = B64.encode(action.as_approved().digest().map_err(invalid)?);
+        let body = build_action_create_body(&action, None).map_err(invalid)?;
         Ok(Action {
             action,
             body,
@@ -216,8 +211,7 @@ impl Profile {
         let raw_reply = self
             .post_raw(store, "/v4/actions", action.body.clone())
             .await?;
-        let created =
-            parse_action_create_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let created = parse_action_create_response(&raw_reply).map_err(invalid)?;
         ensure!(
             matches!(created.phase, ActionPhase::Pending | ActionPhase::Approved),
             INVALID
@@ -243,7 +237,7 @@ impl Profile {
             request_id,
             now,
         )
-        .map_err(|_| anyhow::anyhow!(INVALID))?;
+        .map_err(invalid)?;
         let r = &verified.receipt;
         ensure!(
             r.sub == c.subject
@@ -274,9 +268,9 @@ impl Profile {
     }
 
     async fn poll_status(&self, store: &Store, request_id: &str) -> Result<ActionStatusResponse> {
-        let path = action_status_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let path = action_status_path(request_id).map_err(invalid)?;
         let raw_reply = self.post_raw(store, &path, b"{}".to_vec()).await?;
-        parse_action_status_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+        parse_action_status_response(&raw_reply).map_err(invalid)
     }
 
     async fn send_consume(
@@ -286,13 +280,13 @@ impl Profile {
         verified: &VerifiedActionReceipt,
         intent_bytes: [u8; 16],
     ) -> Result<ActionConsumeResponse> {
-        let path = action_consume_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let path = action_consume_path(request_id).map_err(invalid)?;
         let body = verified
             .consume_request(intent_bytes)
             .to_canonical_bytes()
-            .map_err(|_| anyhow::anyhow!(INVALID))?;
+            .map_err(invalid)?;
         let raw_reply = self.post_raw(store, &path, body).await?;
-        parse_action_consume_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+        parse_action_consume_response(&raw_reply).map_err(invalid)
     }
 
     async fn send_reconcile(
@@ -302,16 +296,14 @@ impl Profile {
         intent_id: &str,
         receipt_jti: &str,
     ) -> Result<ActionReconcileResponse> {
-        let path = action_reconcile_path(request_id).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let path = action_reconcile_path(request_id).map_err(invalid)?;
         let req = ActionReconcileRequest {
             intent_id: intent_id.to_owned(),
             receipt_jti: receipt_jti.to_owned(),
         };
-        let body = req
-            .to_canonical_bytes()
-            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let body = req.to_canonical_bytes().map_err(invalid)?;
         let raw_reply = self.post_raw(store, &path, body).await?;
-        parse_action_reconcile_response(&raw_reply).map_err(|_| anyhow::anyhow!(INVALID))
+        parse_action_reconcile_response(&raw_reply).map_err(invalid)
     }
 
     async fn obtain_verified_receipt(
@@ -511,7 +503,7 @@ impl Profile {
         if let (Some(saved_jti), Some(saved_rev)) =
             (&pending.receipt_jti, pending.expected_revision)
         {
-            let expected_rev = u64::try_from(saved_rev).map_err(|_| anyhow::anyhow!(INVALID))?;
+            let expected_rev = u64::try_from(saved_rev).map_err(invalid)?;
             return self
                 .reconcile_prepared(
                     store,

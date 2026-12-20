@@ -149,8 +149,8 @@ impl Profile {
             &tx.nonce,
             now_i64,
         )
-        .map_err(|_| anyhow::anyhow!(INVALID))?;
-        let auth_time = u64::try_from(id.auth_time).map_err(|_| anyhow::anyhow!(INVALID))?;
+        .map_err(invalid)?;
+        let auth_time = u64::try_from(id.auth_time).map_err(invalid)?;
         ensure!(
             id.sub == c.subject
                 && tx.v4_request.as_ref() == Some(&id.request_id)
@@ -168,7 +168,7 @@ impl Profile {
             "openid",
             now_i64,
         )
-        .map_err(|_| anyhow::anyhow!(INVALID))?;
+        .map_err(invalid)?;
         ensure!(
             at.sub == c.client_id
                 && at.iat >= id.iat

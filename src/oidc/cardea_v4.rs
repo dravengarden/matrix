@@ -28,6 +28,11 @@ const ORIGIN: &str = "https://cardea.stormbird.xyz";
 pub const ISSUER: &str = "https://cardea.stormbird.xyz/oauth2/v4";
 const PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 const INVALID: &str = "invalid Cardea v4 evidence";
+
+/// The protocol crates return plain codes, so keep the code as the cause.
+fn invalid(cause: impl std::fmt::Debug) -> anyhow::Error {
+    anyhow::anyhow!("{cause:?}").context(INVALID)
+}
 pub const HYBRID_ALG: &str = JOSE_ALG;
 
 #[derive(Deserialize)]
@@ -74,7 +79,7 @@ struct Pin {
 
 impl Pin {
     fn parse(&self, set: SigningSet) -> Result<HybridJwksSet> {
-        validate_v4_jwks_url(&self.uri, ORIGIN, set).map_err(|_| anyhow::anyhow!(INVALID))?;
+        validate_v4_jwks_url(&self.uri, ORIGIN, set).map_err(invalid)?;
         ensure!(
             self.alg == JOSE_ALG
                 && self.kty.as_deref().unwrap_or("AKP") == "AKP"
@@ -91,9 +96,9 @@ impl Pin {
         // Avoid passing expanded ML-DSA keys through nested iterator adapters.
         let mut keys = Vec::with_capacity(2);
         for pinned in std::iter::once(&jwk).chain(self.retiring.iter()) {
-            keys.push(pinned.key().map_err(|_| anyhow::anyhow!(INVALID))?);
+            keys.push(pinned.key().map_err(invalid)?);
         }
-        HybridJwksSet::from_keys(set, keys).map_err(|_| anyhow::anyhow!(INVALID))
+        HybridJwksSet::from_keys(set, keys).map_err(invalid)
     }
 }
 
@@ -165,15 +170,16 @@ fn load_hybrid_seed(path: &Path) -> Result<HybridSigningKey> {
     if raw_bytes.len() == SEED_LEN {
         seed.copy_from_slice(&raw_bytes);
     } else {
-        let text = std::str::from_utf8(&raw_bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
+        let text = std::str::from_utf8(&raw_bytes).map_err(invalid)?;
         let trimmed = text.trim();
         if trimmed.len() == SEED_LEN * 2 {
             for (dst, chunk) in seed.iter_mut().zip(trimmed.as_bytes().as_chunks::<2>().0) {
                 *dst = (decode_hex_nibble(chunk[0])? << 4) | decode_hex_nibble(chunk[1])?;
             }
         } else if trimmed.len() == (SEED_LEN * 8).div_ceil(6) {
+            // The decoder's error quotes a character of the key; keep only its kind.
             B64.decode_slice(trimmed, &mut seed[..])
-                .map_err(|_| anyhow::anyhow!(INVALID))?;
+                .map_err(|cause| invalid(std::mem::discriminant(&cause)))?;
         } else {
             anyhow::bail!(INVALID);
         }
@@ -332,8 +338,8 @@ impl Profile {
             (&c.receipt_jwks, &self.receipt_jwks, SigningSet::Receipt),
         ] {
             let bytes = self.send_raw(self.http.get(&pin.uri)).await?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
-            let parsed = HybridJwksSet::parse(text, set).map_err(|_| anyhow::anyhow!(INVALID))?;
+            let text = std::str::from_utf8(&bytes).map_err(invalid)?;
+            let parsed = HybridJwksSet::parse(text, set).map_err(invalid)?;
             ensure!(
                 pinned.keys().iter().all(|expected| parsed
                     .keys()
@@ -397,7 +403,7 @@ impl Profile {
             iat,
             &rnd,
         )
-        .map_err(|_| anyhow::anyhow!(INVALID))
+        .map_err(invalid)
     }
 
     async fn post_raw(&self, store: &Store, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
