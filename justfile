@@ -11,7 +11,7 @@
 # Directories are Cargo flags, never CARGO_* variables: sccache hashes those
 # into every crate's key, so a checkout path there makes every key unique to
 # the checkout and no other worktree ever hits.
-rust_test_args := "-p cowboy -p matrix-cli -p matrix-store -p matrix-evals-stats -p sqlite-observe -p matrix-wire -p matrix-server-auth -p matrix-server-accounts -p matrix-server-code -p matrix-server-code-buffers -p matrix-server-plugins -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server-telemetry -p matrix-server -p matrix-machine -p matrix-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
+rust_test_args := "-p cowboy -p matrix-cli -p matrix-codeact-runtime -p matrix-store -p matrix-evals-stats -p sqlite-observe -p matrix-wire -p matrix-server-auth -p matrix-server-accounts -p matrix-server-code -p matrix-server-code-buffers -p matrix-server-plugins -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server-telemetry -p matrix-server -p matrix-machine -p matrix-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
 # How every recipe runs that graph. The invoking Codex Plugin exports its own
 # signed package path; Cowboy's unit tests exercise embedded fixtures and must
 # not inherit that runtime. The graph always keeps rustc incremental state,
@@ -944,11 +944,12 @@ composition-generate:
     bun tools/generate-composition-contract.ts --write
 
 composition-check:
-    bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts
+    bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts apps/matrix-edge-worker
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 

@@ -64,7 +64,12 @@ via `matrix_status`, scoped `matrix_read`, explicit `matrix_execute` and
 `matrix_receipt` recovery under req-g10001 through req-g10003. Preserve
 legacy aliases. P1–P8 add zero primitives or resident tools.
 
-- Verified-by: manual:Map each P1–P8 flow to the six primitives and exercise discovery, execution and receipt recovery with the same four tools.
+- Verified-by: `test:src/agent_mcp/discovery.rs::resident_tools_and_compatibility_aliases_pass_static_audit_and_budget`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::discovery_and_receipts_do_not_dump_the_whole_catalog_or_result`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::K1 detaches proposals and records a single log entry per revision`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::clock fires due wakes once in stable deadline order`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests/runtime.rs::runtime_adopts_committed_grant_and_accepts_sdk_swarm_proposals`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::evidence_is_bounded_discovered_and_pinned_before_k1`
 
 ### ADDED req-ab5302: K1 commits one atomic Actor transition
 
@@ -86,7 +91,13 @@ transition cannot spend the last allocation twice. External dispatch
 happens outside K1. An uncertain effect retains its reservation until
 reconciled.
 
-- Verified-by: manual:Race two actors for the final daily allocation. Kill the writer around commit and verify exactly one complete transition or no change, including refcounts and outgoing work.
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::concurrent_actors_cannot_overspend_or_leak_partial_rows`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::intent_dispatch_and_receipt_survive_process_loss`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::racing_requests_share_one_scoped_receipt`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::stale_epoch_revision_and_late_completion_cannot_mutate_anything`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::budget_failure_rolls_back_the_whole_transition_even_with_a_new_day_label`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::swarm_messages_pins_and_holds_commit_atomically`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::failed multi-effect admission leaves no mutation or seen operation`
 
 ### ADDED req-ab5303: K2 fences durable effects independently of outcomes
 
@@ -105,7 +116,12 @@ receipts from settlement or further state changes.
 | Old backup with unverifiable Class 3 history, even if it shows only intent | Enter `Unknown` and prohibit automatic replay |
 | Durable terminal receipt | Return the recorded outcome after authorization, without dispatch |
 
-- Verified-by: manual:Delay an old completion past a generation change and restore an intent-only snapshot after a Class 3 send. Observe no stale commit, second charge or automatic replay.
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::intent_dispatch_and_receipt_survive_process_loss`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::stale_epoch_and_delayed_attempts_cannot_change_state_or_budget`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::possible_send_requires_reconciliation_before_continuation`
+- Verified-by: `test:components/store/src/actor_ledger/tests/regressions.rs::abandoned_class_three_needs_conclusive_evidence_and_never_restarts`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::restore_pre_delete_snapshot_never_resurrects_or_proves_non_dispatch`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::reconciliation keeps the send flag and fences delayed attempts and receipts`
 
 ### ADDED req-ab5304: K3 binds resources to scoped lifetimes
 
@@ -117,7 +133,11 @@ cleanup must leave any replacement intact. Apply this to tabs, GPUs,
 realtime streams, worktrees, remote threads, batch jobs, blobs and MCP
 connections. Keep realtime stream data off SQLite.
 
-- Verified-by: manual:Expire and rebind a resource, deliver the old cleanup twice and verify the new generation survives while stale and cross-owner use fails.
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::binding_expiry_rebind_and_late_cleanup_are_generation_scoped`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::resource_changes_follow_k1_and_fence_late_cleanup`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::stream_bytes_never_reach_sqlite_and_finalize_seals`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::expired_foreign_revoked_and_superseded_streams_are_fenced`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::K3 resource generations fence stale cleanup across scope changes and release`
 
 ### ADDED req-ab5305: Home storage publishes durable bytes before references
 
@@ -148,7 +168,15 @@ snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
 invalid evidence. A snapshot cannot revive deleted work, rewind device
 revocation floors or prove a Class 3 effect unsent.
 
-- Verified-by: manual:Verify startup rejection for each wrong setting. Hold a backup across the WAL cap, race GC with staging and restore an older snapshot after deletion. Require a complete manifest, readable references and no resurrection.
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::admission_verifies_each_connection_setting_and_single_writer`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::passive_checkpoint_exempts_vacuum_and_drains_after_backup`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::cas_crash_ordering_and_grace`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::gc_excludes_staging_and_backup_through_handoff`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::missing_publication_fences_commit_and_incomplete_restore`
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::restore_replays_terminal_journal_revocation_and_unverifiable_intents`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::cas_digest_before_database_and_pins_across_collection`
+- Verified-by: manual:Start an isolated Home with SQLite older than 3.54.1 and verify that startup refuses write admission.
+- Verified-by: manual:Hold a live-density Home backup across the WAL cap. Restore the snapshot with the current Machine journal and verify readable references and no resurrection.
 
 ### ADDED req-ab5306: Blue/Green is the only Pack deployment path
 
@@ -162,7 +190,14 @@ its deadline. Recover unfinished work through K1 and K2. Retain referenced
 blobs while work depends on them. Config updates use validation, atomic
 rename, reload and last-known-good fallback.
 
-- Verified-by: manual:Reject a silent threading fallback and zero memory limit. Switch under sustained traffic, force drain timeout and verify zero dropped turns and stable Skill and MCP bytes.
+- Verified-by: `test:components/codeact-runtime/src/bluegreen_pool/tests.rs::rejects_invalid_memory_digests_and_unsafe_args`
+- Verified-by: `test:components/codeact-runtime/src/bluegreen_pool/tests.rs::invalid_or_unsupported_launch_never_spawns`
+- Verified-by: `test:components/codeact-runtime/src/bluegreen_pool/tests.rs::routes_during_preflight_and_drains_only_after_last_old_turn`
+- Verified-by: `test:components/codeact-runtime/src/bluegreen_pool/tests.rs::failed_candidates_are_reaped_without_changing_active_or_fallback`
+- Verified-by: `test:components/codeact-runtime/src/bluegreen_pool/tests.rs::forced_drain_fences_the_old_launch_even_after_rollback`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::blue_green_drains_active_turns_and_consumes_lkg_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/regressions.rs::forced_drain_reexecutes_once_on_the_new_launch_for_swap_and_rollback`
+- Verified-by: manual:Run workerd under the target cgroup and verify effective threading and memory limits. Switch under sustained traffic, force drain timeout and verify zero dropped turns and stable Skill and MCP bytes.
 
 ### ADDED req-ab5307: Host activation distinguishes upgrades from recovery
 
@@ -180,6 +215,9 @@ accepted release requires no new approval. A compatible reader-only
 recovery can start but cannot acknowledge new durable deletions. Preserve
 the installed writer requirement for the next forward release.
 
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::failed_trial_preserves_only_last_accepted_digest`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::approved_components_can_recover_offline_without_cross_component_authority`
+- Verified-by: `test:src/session_deletion_admission/reader_floor.rs::first_floor_is_retained_and_absent_reads_create_nothing`
 - Verified-by: manual:Try the same reader-only artifact as a forward downgrade and as compatible recovery. Require refusal then successful read-only startup. Reject a below-floor reader and verify a failed trial leaves the floor unchanged.
 
 ### ADDED req-ab5308: Execution and custody are provider-independent
@@ -202,7 +240,12 @@ observed egress, initial instructions and MCP tool schema against the
 accepted launch. Any difference blocks rollout. Bind policy through
 configuration beginning in Phase 1a.
 
-- Verified-by: manual:Vary each field independently in a launch fixture, require rejection and verify identical launch passes with no credential transfer.
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::exact_launch_passes_and_each_single_field_change_fails`
+- Verified-by: `test:components/machine/src/peer_runtime/tests.rs::placement_can_only_narrow_directional_floor`
+- Verified-by: `test:components/machine/src/peer_runtime/tests.rs::matching_files_cannot_relax_runtime_ceiling_or_duplicate_peers`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::runtime_rpc_ceiling_cannot_be_relaxed_by_configuration`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::peer_rules_require_matching_direction_and_kind`
+- Verified-by: manual:Compare the running host with its accepted launch, including observed egress, and verify that no NativeOwned credentials transfer.
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 
@@ -231,6 +274,7 @@ confers writer authority or acknowledges a durable deletion.
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::floor_is_closed_and_binds_machine_and_exact_dataset`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::incarnation_declaration_selects_each_writer_and_stays_closed`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::authority_read_rejects_links_special_files_size_and_mutable_permissions`
+- Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::acknowledged_delete_survives_sigkill_and_a_second_reader_death`
 - Verified-by: manual:Start compatible recovery on a populated journal and verify existing fences hold and durable writes are refused.
 
 ### MODIFIED req-a8k4mg @ sha256:5131c6abe375: Rate and usage limits
@@ -255,7 +299,11 @@ Source: `components/store/src/account_controls.rs`.
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
-- Verified-by: manual:With Phase 3 Provider Packs hold two groups with different resets. Verify the third runs immediately, each held group resumes independently and unknown models wait for both.
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::req-a8k4mg separate deadlines admit C immediately, A at T1 and unknown models at T2`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an explicit account hold takes precedence, then group deadlines still apply`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::stale and unsafe reset reports still park refused dispatches for one hour`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an exhausted probe extends its group and recovery clears only that group`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an earlier wake cannot clear a renewed hold, and exhausted usage can omit its reset`
 
 ### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
 
@@ -287,7 +335,10 @@ Source: `components/server-runtime/src/widgets.rs`,
 - Verified-by: `test:web/src/widgets/widgetDocument.test.ts::retired executable widgets parse as their inert fallback`
 - Verified-by: `test:web/src/widgets/WidgetView.test.ts::choices render their question and option labels, never option values`
 - Verified-by: `test:web/src/widgets/WidgetView.test.ts::images in the inline carrier show their alt text, never a remote fetch`
-- Verified-by: manual:Send executable content through a Rich Pack and verify inert history and rejection of new input.
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::both_formats_share_canonical_revisions_and_guarded_patches`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::raw_and_canonical_bounds_are_independent`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::retired_kinds_and_nested_channels_are_denied_before_publication`
+- Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::reports_preserve_inert_text_but_reject_hidden_fields`
 
 ### MODIFIED req-ev1a05 @ sha256:1ece453b9ef1: Environments never change what Claude or its runtime sees
 
@@ -317,6 +368,9 @@ now that the Controller carries an environment.
 
 - Verified-by: test:plugins/claude-code/runtime/startup.test.mjs::startup context ignores the project environment
 - Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
+- Verified-by: `test:components/machine/src/peer_runtime/tests.rs::gate_checks_each_canonical_field_and_rejects_malformed_descriptors`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::pin_allows_only_the_pinned_host_or_an_explicit_fallback`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::duplicate_login_requires_opt_in_and_never_overrides_a_vendor_denial`
 - Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
 - Verified-by: manual:Compare the OVH baseline with the candidate, including hooks and Skills. Refuse fallback placement and duplicate login.
 
@@ -340,7 +394,11 @@ Source: `components/server-agent-api/src/server/agent_api/control/apply.rs`.
 - Verified-by: `test:components/store/src/store/agent_api_operations.rs::concurrent_submission_crash_and_receipt_are_owner_and_parent_scoped`
 - Verified-by: `test:components/store/src/store/agent_api_operations.rs::reopened_store_keeps_pending_uncertain_and_completed_non_replayable`
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::peer_wait_replay_keeps_legacy_operation_identity`
-- Verified-by: manual:Replay inside the window with changed input and after expiry with identical input. Require refusal in both cases.
+- Verified-by: `test:components/store/src/actor_ledger/tests.rs::scoped_replay_conflict_and_admission_retention_survive_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::duplicate_operations_race_replay_conflict_and_expire_by_scope`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::replay_survives_restart_and_binds_every_request_parameter`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::ledger_revocation_and_deletion_still_fence_replays`
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::op replay ignores object order, rejects conflicts and never requeues delivered work`
 
 ### MODIFIED req-4p2k7g @ sha256:e9bdccdb586a: Retain worker and writer boundaries
 
@@ -365,6 +423,8 @@ Source: `flake.nix` (retained-worker-interface-compatible and
 machine-release-matrix).
 
 - Verified-by: `check:retained-worker-interface-check`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::source_requires_exact_clean_machine_writer_revision`
+- Verified-by: `test:src/session_deletion_admission/reader_floor.rs::first_floor_is_retained_and_absent_reads_create_nothing`
 - Verified-by: manual:Exercise both worker variants and check that recovery never lowers the next forward writer requirement.
 
 ## Verification
