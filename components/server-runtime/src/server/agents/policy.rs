@@ -630,6 +630,23 @@ async fn parent_floor(
     Ok(floor(Input::Parent, id, revision, policy))
 }
 
+/// The execution Machine a session's binding names in every phase. A pending
+/// recovery keeps the Machine of the binding it replaces, so its policy target
+/// does not change while the recovery waits or resumes.
+fn execution_machine(binding: &crate::execution_environment::ExecutionBinding) -> Option<String> {
+    binding
+        .decode()
+        .ok()
+        .map(|b| b.environment.machine_id)
+        .or_else(|| binding.preparation().map(|p| p.machine_id))
+        .or_else(|| {
+            binding
+                .recovery()
+                .map(|r| r.previous.environment.machine_id)
+        })
+        .or_else(|| binding.automation_run().map(|r| r.execution_machine_id))
+}
+
 async fn current_at(
     state: &AppState,
     session: &str,
@@ -651,13 +668,11 @@ async fn current_at(
             && i32::try_from(info.meta.active_agent_no)? == scope.agent_no,
         "session_policy_mismatch"
     );
-    let execution = info.meta.execution_binding.as_ref().and_then(|v| {
-        v.decode()
-            .ok()
-            .map(|b| b.environment.machine_id)
-            .or_else(|| v.preparation().map(|v| v.machine_id))
-            .or_else(|| v.automation_run().map(|r| r.execution_machine_id))
-    });
+    let execution = info
+        .meta
+        .execution_binding
+        .as_ref()
+        .and_then(execution_machine);
     ensure!(
         snapshot.input_id(Input::Caller) == Some(info.meta.provider_account_id.as_str())
             && snapshot.input_id(Input::WorkspaceMachine)
@@ -732,13 +747,7 @@ pub(in crate::server) async fn resolve_live_floors_for_p10(
     let execution = meta
         .execution_binding
         .as_ref()
-        .and_then(|v| {
-            v.decode()
-                .ok()
-                .map(|b| b.environment.machine_id)
-                .or_else(|| v.preparation().map(|v| v.machine_id))
-                .or_else(|| v.automation_run().map(|r| r.execution_machine_id))
-        })
+        .and_then(execution_machine)
         .unwrap_or_else(|| meta.machine_id.clone());
 
     if let Some(snapshot) = db.frozen_policy(&meta.id).await? {

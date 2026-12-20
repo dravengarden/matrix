@@ -285,3 +285,31 @@ exactly_one_machine = false
     );
     Ok(())
 }
+
+#[test]
+fn pending_recovery_keeps_the_execution_machine_of_its_binding() {
+    use crate::execution_environment::{BindingV1, ExecutionBinding, RecoveryV1};
+    let previous: BindingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "id": "binding", "revision": 1,
+        "runtime": {"machine_id": "runtime", "cwd": "/runtime"},
+        "environment": {"machine_id": "target", "id": "environment", "incarnation": "incarnation",
+            "executor_digest": format!("sha256:{}", "a".repeat(64)), "protocol": 1},
+        "workspace": {"id": "project", "worktree_id": "session", "source_path": "/source", "cwd": "/target"},
+        "access": "project",
+    }))
+    .unwrap();
+    let bound = ExecutionBinding::from_record(serde_json::to_value(&previous).unwrap());
+    let recovery = RecoveryV1 {
+        schema: 1,
+        phase: "recovering".into(),
+        operation_id: "operation".into(),
+        previous,
+    };
+    let recovering = ExecutionBinding::from_record(serde_json::to_value(&recovery).unwrap());
+    assert!(recovering.decode().is_err());
+    for binding in [bound, recovering] {
+        assert_eq!(execution_machine(&binding).as_deref(), Some("target"));
+    }
+    let unknown = ExecutionBinding::from_record(serde_json::json!({"schema": 99}));
+    assert_eq!(execution_machine(&unknown), None);
+}
