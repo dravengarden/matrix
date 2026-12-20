@@ -1,0 +1,145 @@
+use std::collections::BTreeMap;
+
+use matrix_server_auth::netmap::{
+    CacheFreshness, Netmap, NetmapFloorState, OwnerKeyPins, apply_netmap, evaluate_cache_freshness,
+};
+
+use super::{AdmissionError, AdmissionOrigin};
+
+const LOOPBACK: &str = "matrix.local-loopback";
+
+struct Peer {
+    generation: u64,
+    role: String,
+    reachable: bool,
+}
+
+type PersistFloors = Box<dyn FnMut(&NetmapFloorState) -> anyhow::Result<()> + Send>;
+
+/// Local verified membership and rollback floors. The host loads and durably
+/// stores the floors outside the Home backup, including on clock advances.
+pub struct NetmapVerifier {
+    pins: OwnerKeyPins,
+    floors: NetmapFloorState,
+    persist: PersistFloors,
+    map: Option<Netmap>,
+    peers: BTreeMap<String, Peer>,
+}
+
+impl NetmapVerifier {
+    pub fn new(
+        pins: OwnerKeyPins,
+        floors: NetmapFloorState,
+        persist: impl FnMut(&NetmapFloorState) -> anyhow::Result<()> + Send + 'static,
+    ) -> Self {
+        Self {
+            pins,
+            floors,
+            persist: Box::new(persist),
+            map: None,
+            peers: BTreeMap::new(),
+        }
+    }
+
+    /// Only accept an authenticated envelope. Close newly revoked connections
+    /// before serving traffic again. A floor write failure fences the cache.
+    pub fn apply_authenticated(&mut self, map: Netmap, now_ms: i64) -> anyhow::Result<Vec<String>> {
+        let applied = apply_netmap(&mut self.floors, &self.pins, &map, now_ms)?;
+        self.map = None;
+        self.peers.clear();
+        (self.persist)(&self.floors)?;
+        for entry in applied.verified_entries {
+            let id = entry.identity;
+            if id.node_id == LOOPBACK || id.generation == 0 || i64::try_from(id.generation).is_err()
+            {
+                continue;
+            }
+            self.peers.insert(
+                id.node_id.clone(),
+                Peer {
+                    generation: id.generation,
+                    role: id.role.clone(),
+                    reachable: entry.hints.is_some_and(|hints| {
+                        !hints.lan_ips.is_empty()
+                            || hints.tailnet_ip.is_some()
+                            || hints
+                                .edge_hostname
+                                .as_ref()
+                                .is_some_and(|s| !s.trim().is_empty())
+                    }),
+                },
+            );
+        }
+        let newly_revoked = applied.newly_revoked;
+        self.map = Some(map);
+        Ok(newly_revoked)
+    }
+
+    pub(super) fn observe(&mut self, now_ms: i64) -> CacheFreshness {
+        let previous = self.floors.highest_observed_ms;
+        let mut fresh = if let Some(map) = &self.map {
+            evaluate_cache_freshness(&mut self.floors, map, now_ms)
+        } else {
+            self.floors.highest_observed_ms = previous.max(now_ms);
+            CacheFreshness {
+                local_session_allowed: true,
+                remote_auth_allowed: false,
+            }
+        };
+        if now_ms > previous
+            && let Err(error) = (self.persist)(&self.floors)
+        {
+            tracing::error!(%error, "failed to persist netmap clock floor");
+            self.map = None;
+            self.peers.clear();
+            fresh.remote_auth_allowed = false;
+        }
+        fresh
+    }
+
+    pub(super) fn reachable_home(&self, node_id: &str) -> bool {
+        self.peers
+            .get(node_id)
+            .is_some_and(|peer| peer.role == "home" && peer.reachable)
+    }
+
+    pub(super) fn authenticate<'a>(
+        &mut self,
+        origin: AdmissionOrigin<'a>,
+        now_ms: i64,
+    ) -> Result<(&'a str, i64), AdmissionError> {
+        let fresh = self.observe(now_ms);
+        let AdmissionOrigin::RemotePeer {
+            peer_node_id,
+            presentation_generation,
+        } = origin
+        else {
+            return fresh
+                .local_session_allowed
+                .then_some((LOOPBACK, 1))
+                .ok_or(AdmissionError::RemoteAuthStale);
+        };
+        if !fresh.remote_auth_allowed {
+            return Err(AdmissionError::RemoteAuthStale);
+        }
+        if self
+            .floors
+            .revoked_generations
+            .get(peer_node_id)
+            .is_some_and(|&floor| presentation_generation <= floor)
+        {
+            return Err(AdmissionError::PeerRevoked);
+        }
+        let peer = self
+            .peers
+            .get(peer_node_id)
+            .ok_or(AdmissionError::PeerUnknown)?;
+        if presentation_generation != peer.generation {
+            return Err(AdmissionError::PeerRevoked);
+        }
+        if !matches!(peer.role.as_str(), "home" | "client" | "browser") {
+            return Err(AdmissionError::PeerRoleDenied);
+        }
+        Ok((peer_node_id, presentation_generation as i64))
+    }
+}
