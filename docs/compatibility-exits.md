@@ -97,7 +97,7 @@ Controller release, **W** ordinary Web release.
 
 | Path | Site | Keeps working | Exit condition | Proof | Boundary |
 |---|---|---|---|---|---|
-| Schema-one writer outputs | `flake.nix` `cowboy-machine-writer`, `writerSchema`, `writer-host-release` | Session deletion writer behind a root floor | A separately accepted migration (slice 7.2) | Every Machine has the writer or the reader floor is admitted; recovery conformance | M |
+| Schema-one writer outputs | `flake.nix` `cowboy-machine-writer`, `writerSchema`, `writer-host-release`, `writer-release` | Session deletion writer behind a root floor | A separately accepted migration (slice 7.2) | Every Machine has the writer or the reader floor is admitted; recovery conformance | M |
 | Bootstrap outputs | `flake.nix` bootstrap and host variants | First install without a desired generation | No host needs a signed bootstrap | Recovery and startup-admission conformance | M |
 | `pedantic = allow` | `Cargo.toml` workspace lints | Clippy debt that predates the machine baseline | Stated: "reduced separately" | Zero pedantic warnings | M (Cargo.toml) |
 | Lint allowance groups | `too_many_lines` 71, `dead_code` 44, `too_many_arguments` 28, `unused_imports` 10, others ≤ 3 | — | Target ≤ 60 (plan §7); the two `dead_code` allows in `components/plugin-sdk` wait for a component release | `tools/structure-baseline.json`; `just feature-check` | C (M for plugin-sdk and wire) |
