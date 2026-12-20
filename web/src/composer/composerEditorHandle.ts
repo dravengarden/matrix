@@ -73,7 +73,7 @@ function buildCmImageAndClearMethods(
   ComposerEditorHandle,
   "insertImage" | "insertImages" | "getInlineAttachment" | "refreshImages" | "deleteImage" | "clear"
 > {
-  const { cmRef, selectedSlashCommandRef, afterTouchComposition } = deps;
+  const { cmRef, selectedSlashCommandRef, afterTouchComposition, touchInput } = deps;
   return {
     insertImage: (a: Attachment): void => {
       const view = cmRef.current?.view;
@@ -127,6 +127,11 @@ function buildCmImageAndClearMethods(
           changes: { from: 0, to: view.state.doc.length, insert: "" },
         });
         noteCursorTransition(view, "send");
+        // iOS keeps the sent text on screen without a repaint nudge. Desktop
+        // must not have one: the layer it adds and drops within a frame holds
+        // the placeholder and the empty Normal block, and WebKit can leave
+        // both unpainted until the next edit (PITFALLS, 2026-12-20).
+        if (!touchInput) return;
         const content = view.contentDOM;
         content.style.opacity = "0.999";
         requestAnimationFrame(() => {
