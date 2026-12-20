@@ -319,7 +319,7 @@ export function useSettingsForkPlan(input: {
     notifyLineageChanged(receipt.session_id);
     input.onForked();
     closeSessionSettings(session.id);
-    requestPickSession(receipt.session_id, receipt.session ?? undefined);
+    requestPickSession(receipt.session_id, receipt.session ?? undefined, { beforeSeq: selectedTurn?.beforeSeq });
   };
 
   return {

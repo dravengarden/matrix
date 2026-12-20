@@ -52,6 +52,7 @@ import {
   useTranscriptLocateAndReveal,
   useTranscriptViewportRestore,
 } from "./transcript/useTranscriptAnchorEffects";
+import { hasInheritedHistory } from "./successorHandoff";
 import { useTranscriptHistoryPaging } from "./transcript/useTranscriptHistoryPaging";
 import { useTranscriptPresentation } from "./transcript/useTranscriptPresentation";
 import { useTranscriptSharedRefs } from "./transcript/useTranscriptSharedRefs";
@@ -372,7 +373,8 @@ export function Transcript({
   });
   const initialSkeleton = useInitialTranscriptSkeleton(
     sessionId,
-    blockingTranscriptRestore && emptyPresentation?.kind !== "preparing" && emptyPresentation?.kind !== "blocked",
+    blockingTranscriptRestore && emptyPresentation?.kind !== "preparing" && emptyPresentation?.kind !== "blocked" &&
+      !hasInheritedHistory(sessionId),
   );
   return (
     <TranscriptFrame

@@ -381,7 +381,8 @@ export function OptimisticUserBubble({
         data-optimistic-user-bubble={outgoing ? "outgoing" : inFlight ? "in-flight" : failed ? "failed" : "settled"}
         sx={(theme) => ({
           position: "relative",
-          py: { xs: 1, sm: 1.25 },
+          // The echoed bubble's own padding: confirmation must not move rows.
+          py: { xs: 1, sm: 0.875 },
           ...transcriptUserBubbleInlineSx(theme),
           opacity: inFlight ? 0.72 : 1,
           transition: "opacity 0.2s ease",

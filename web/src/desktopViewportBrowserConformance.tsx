@@ -32,6 +32,19 @@ import { getTranscriptViewport, saveTranscriptViewport } from "./transcriptViewp
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const olderPrompt = "Older fixture prompt";
 
+// Product storage and wire names shared by the fixtures that mount the App.
+export const fixtureSocketProtocol = "cowboy-sync-v1";
+export const openAtSession = (id: string): void => localStorage.setItem("cowboy:active", id);
+export const fixtureThemeMode = (): "dark" | "light" =>
+  localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light";
+export const fixtureDataset = (userId: string) => ({
+  schema: "dravengarden.cowboy.product-sync-dataset/v1",
+  dataset_id: `dataset-${"a".repeat(64)}`,
+  user_id: userId,
+  database_version: 2,
+  outbox_contract: "atomic-delta-v1",
+});
+
 async function waitFor<T>(read: () => T | null | false, label: string): Promise<T> {
   for (let i = 0; i < 200; i++) {
     const value = read();
@@ -487,7 +500,7 @@ export async function runDesktopViewportBrowserConformance(
     static OPEN = 1;
     static CONNECTING = 0;
     readyState = 1;
-    protocol = "cowboy-sync-v1";
+    protocol = fixtureSocketProtocol;
     onopen: (() => void) | null = null;
     onmessage: ((event: { data: string }) => void) | null = null;
     onclose = null;
@@ -510,7 +523,7 @@ export async function runDesktopViewportBrowserConformance(
   }
   globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket;
   bindProductSyncPrincipal("viewport-fixture");
-  localStorage.setItem("cowboy:active", session.id);
+  openAtSession(session.id);
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (!path.startsWith("/api/")) return originalFetch(input, init);
@@ -526,13 +539,7 @@ export async function runDesktopViewportBrowserConformance(
       });
     }
     if (path === "/api/sync/dataset") {
-      return Response.json({
-        schema: "dravengarden.cowboy.product-sync-dataset/v1",
-        dataset_id: `dataset-${"a".repeat(64)}`,
-        user_id: "viewport-fixture",
-        database_version: 2,
-        outbox_contract: "atomic-delta-v1",
-      });
+      return Response.json(fixtureDataset("viewport-fixture"));
     }
     if (path === "/api/plugins") {
       return Response.json({
@@ -617,7 +624,7 @@ export async function runDesktopViewportBrowserConformance(
                 <DesktopWorkspaceProvider>
                   <DesktopCommandProvider>
                     <App
-                      themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+                      themeMode={fixtureThemeMode()}
                       onSetThemeMode={() => {}}
                       surface={mobile ? "touch" : "desktop"}
                     />
@@ -790,3 +797,4 @@ export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
 
 export { runContinuityFollowupsBrowserConformance } from "./continuityFollowupsBrowserConformance";
 export { runTranscriptRestoreDeadlineBrowserConformance, runTranscriptLongTouchBrowserConformance, runTranscriptExpansionHandoffBrowserConformance } from "./transcript/transcriptAnomalyBrowserConformance";
+export { runMobileSuccessorSwitchBrowserConformance, runSuccessorSwitchBrowserConformance } from "./successorSwitchBrowserConformance";

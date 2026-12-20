@@ -66,7 +66,7 @@ test("new session navigation precedes Machine preparation completion", () => {
   const settle = appSource.indexOf("settleMobileDrawerRef.current(false, 0);", created);
   assertEquals(created >= 0 && active > created && settle > active, true);
   assertEquals(
-    /emptyPresentation\?\.kind === "preparing" \|\| emptyPresentation\?\.kind === "blocked"\s+\? \(\s+<ConversationEmptyState\s+sessionId=\{sessionId\}\s+kind=\{emptyPresentation\.kind\}/u.test(
+    /const restoring = blockingTranscriptRestore && kind !== "preparing" && kind !== "blocked";/u.test(
       transcriptSource,
     ),
     true,

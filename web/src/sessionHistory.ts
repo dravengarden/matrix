@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { SessionMeta } from "./protocol";
+import { isHandingOff } from "./sessionContext";
 import { newestContinuation } from "./sessionSelection";
 import { useStoreSelector } from "./store";
 
@@ -46,11 +47,14 @@ export function useHistorySessionIds(): ReadonlySet<string> {
 }
 
 /** A handed-off session is history: its Composer gives way to the dock unless
- *  its agent is still working, which must stay stoppable and observable. */
+ *  its agent is still working, which must stay stoppable and observable, or
+ *  this device is sending the handoff and about to open its successor. */
 export function useHandedOff(sessionId: string): boolean {
   const history = useHistorySession(sessionId);
   const status = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId)?.status
+    isHandingOff(sessionId)
+      ? "busy"
+      : state.sessions.find((entry) => entry.id === sessionId)?.status
   );
   return history && status !== "busy" && status !== "starting";
 }

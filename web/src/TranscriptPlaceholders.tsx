@@ -1,6 +1,7 @@
 import { Box } from "@mui/material";
-import { LineageEmptyContinuation } from "./InlineAncestorTranscript";
+import { InlineHandoffStatusStrip } from "./InlineHandoffStatusStrip";
 import { PreparingConversation } from "./PreparingConversation";
+import { providerPresentation } from "./providerPresentation";
 import { useConversationEmptyMode } from "./useTranscriptAuxStore";
 import {
   type ConversationEmptyContext,
@@ -33,22 +34,27 @@ export function ConversationEmptyState(props: {
   context: ConversationEmptyContext;
   desktop: boolean;
 }): React.JSX.Element {
-  const { sessionId, kind, sleeping = false, crashDetail = null, context, desktop } = props;
+  const { sessionId, kind, sleeping = false, crashDetail = null, context } = props;
   const location = [context.project, context.machine].filter(Boolean).join(" on ");
   const emptyMode = useConversationEmptyMode(sessionId, kind);
   if (emptyMode === "lineage" && kind !== "cleared") {
+    // `TranscriptContent` keeps the inherited conversation mounted above this
+    // strip, so it stays put when the first message replaces the strip.
     return (
-      <LineageEmptyContinuation
-        sessionId={sessionId}
-        kind={kind}
-        location={location}
-        provider={context.provider}
-        providerVersion={context.providerVersion}
-        providerDigest={context.providerDigest}
-        sleeping={sleeping}
-        crashDetail={crashDetail}
-        desktop={desktop}
-      />
+      <Box
+        data-lineage-empty-continuation={kind}
+        data-conversation-empty-state={kind}
+        sx={{ display: "flex", flexDirection: "column", width: "100%", minWidth: 0, pb: 1.5 }}
+      >
+        <InlineHandoffStatusStrip
+          sessionId={sessionId}
+          kind={kind}
+          location={location}
+          agent={providerPresentation(context.provider, context.providerVersion, context.providerDigest).agent}
+          sleeping={sleeping}
+          crashDetail={crashDetail}
+        />
+      </Box>
     );
   }
   if (kind === "blocked") {

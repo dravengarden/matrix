@@ -15,6 +15,8 @@ import {
 import { CONTEXT_CHANGED } from "./sessionContext";
 import type { Envelope } from "./protocol";
 import { conn } from "./store";
+import { absorbedSeqs, mergeEvents } from "./storeTimeline";
+import { inheritedLineage } from "./successorHandoff";
 
 const MAX_UNSEALED_RETRIES = 5;
 
@@ -26,6 +28,9 @@ export interface LoadedAncestorSegment {
   isSealed: boolean;
   loading: boolean;
   error: string;
+  /** Set while the events are this device's own copy of the source: where that
+   * copy starts. The first sealed page confirms it in place. */
+  inherited: { nextBeforeSeq: number | null } | null;
 }
 
 export interface SessionLineageView {
@@ -36,6 +41,12 @@ export interface SessionLineageView {
   loadingEarlier: boolean;
   loadEarlier: () => void;
   refresh: () => void;
+}
+
+/** The same array when nothing is cut, so derived rows keep their identity. */
+function eventsBelow(events: Envelope[], before: number | null): Envelope[] {
+  if (before === null || !events.some((event) => event.seq >= before)) return events;
+  return events.filter((event) => event.seq < before);
 }
 
 function seedSegment(childSessionId: string, hop: LineageHop): LoadedAncestorSegment {
@@ -55,6 +66,20 @@ function seedSegment(childSessionId: string, hop: LineageHop): LoadedAncestorSeg
       isSealed: cached.isSealed,
       loading: false,
       error: "",
+      inherited: null,
+    };
+  }
+  const own = canLoad ? inheritedLineage(childSessionId) : undefined;
+  if (own?.lineage.hops[0]?.session_id === hop.session_id) {
+    return {
+      hop,
+      events: eventsBelow(own.segment.events, hop.before_seq),
+      nextBeforeSeq: hop.before_seq,
+      reachedStart: own.segment.reachedStart,
+      isSealed: false,
+      loading: false,
+      error: "",
+      inherited: { nextBeforeSeq: own.segment.nextBeforeSeq },
     };
   }
   return {
@@ -65,6 +90,78 @@ function seedSegment(childSessionId: string, hop: LineageHop): LoadedAncestorSeg
     isSealed: !canLoad,
     loading: canLoad,
     error: "",
+    inherited: null,
+  };
+}
+
+/** Carry segments already on screen over to a new lineage response. A hop
+ * whose frozen prefix is unchanged keeps its events, rows and position. */
+export function reconcileSegments(
+  childSessionId: string,
+  current: readonly LoadedAncestorSegment[],
+  hops: readonly LineageHop[],
+): LoadedAncestorSegment[] {
+  const next: LoadedAncestorSegment[] = [];
+  for (let index = 0; index < Math.max(1, current.length); index += 1) {
+    const hop = hops[index];
+    if (!hop) break;
+    const shown = current[current.length - 1 - index];
+    const same =
+      shown !== undefined &&
+      shown.events.length > 0 &&
+      shown.hop.session_id === hop.session_id &&
+      shown.hop.edge_version === hop.edge_version &&
+      (shown.inherited !== null || shown.hop.before_seq === hop.before_seq);
+    if (!same) {
+      next.unshift(seedSegment(childSessionId, hop));
+      break;
+    }
+    next.unshift({
+      ...shown,
+      hop,
+      events: eventsBelow(shown.events, hop.before_seq),
+      nextBeforeSeq: shown.inherited ? hop.before_seq : shown.nextBeforeSeq,
+      loading: false,
+      error: "",
+    });
+  }
+  return next;
+}
+
+function inheritedJoins(events: readonly Envelope[], page: readonly Envelope[]): boolean {
+  const last = events.at(-1);
+  const first = page[0];
+  if (!last || !first || last.seq + 1 >= first.seq) return true;
+  return [...(absorbedSeqs.get(last) ?? [])].some((seq) => seq + 1 >= first.seq);
+}
+
+/** Confirm this device's copy against the Controller's newest page. The copy
+ * usually reaches further back, so its start stays the paging cursor. */
+function confirmInherited(
+  seg: LoadedAncestorSegment,
+  hop: LineageHop,
+  page: LineageHistoryPageResponse,
+): Pick<LoadedAncestorSegment, "events" | "nextBeforeSeq" | "reachedStart"> {
+  const pageStart = page.reached_start ? null : page.next_before_seq;
+  if (pageStart !== null && !inheritedJoins(seg.events, page.events)) {
+    return {
+      events: mergeAncestorEvents([], page.events, hop.before_seq ?? undefined),
+      nextBeforeSeq: pageStart,
+      reachedStart: false,
+    };
+  }
+  // The live merge also knows which raw events a streamed row already absorbed.
+  const merged =
+    mergeEvents(new Map([[hop.session_id, seg.events]]), hop.session_id, page.events).get(
+      hop.session_id,
+    ) ?? seg.events;
+  const ownStart = seg.reachedStart ? null : (seg.inherited?.nextBeforeSeq ?? null);
+  const nextBeforeSeq =
+    pageStart === null || ownStart === null ? null : Math.min(pageStart, ownStart);
+  return {
+    events: eventsBelow(merged, hop.before_seq),
+    nextBeforeSeq,
+    reachedStart: nextBeforeSeq === null,
   };
 }
 
@@ -86,15 +183,18 @@ function applyFetchedHopPage(
   keepCached: boolean,
 ): LoadedAncestorSegment {
   const sealed = page.is_sealed !== false;
-  const events = mergeAncestorEvents(replace ? [] : seg.events, page.events, hop.before_seq ?? undefined);
-  const nextBeforeSeq = sealed ? page.next_before_seq : cursor;
-  const reachedStart = sealed && (page.reached_start || page.next_before_seq === null);
+  // An unsealed page can still miss the newest rows this device already has.
+  if (seg.inherited && !sealed) return { ...seg, loading: false, error: "" };
+  const confirmed = seg.inherited ? confirmInherited(seg, hop, page) : null;
+  const events = confirmed?.events ?? mergeAncestorEvents(replace ? [] : seg.events, page.events, hop.before_seq ?? undefined);
+  const nextBeforeSeq = confirmed ? confirmed.nextBeforeSeq : sealed ? page.next_before_seq : cursor;
+  const reachedStart = confirmed?.reachedStart ?? (sealed && (page.reached_start || page.next_before_seq === null));
   if (keepCached) {
     setCachedAncestorSegment(sessionId, hop.session_id, hop.edge_version, {
       events, nextBeforeSeq, reachedStart, isSealed: sealed,
     });
   }
-  return { ...seg, events, nextBeforeSeq, reachedStart, isSealed: sealed, loading: false, error: "" };
+  return { ...seg, events, nextBeforeSeq, reachedStart, isSealed: sealed, loading: false, error: "", inherited: null };
 }
 
 function scheduleRetry(delayMs: number, signal: AbortSignal, fn: () => void): void {
@@ -108,24 +208,43 @@ function scheduleRetry(delayMs: number, signal: AbortSignal, fn: () => void): vo
 }
 
 function segmentNeedsFetch(seg: LoadedAncestorSegment): boolean {
-  return (!seg.reachedStart || !seg.isSealed) && seg.nextBeforeSeq !== null && seg.nextBeforeSeq > 0;
+  // Older pages wait for the reader; only missing or unconfirmed rows load now.
+  const incomplete = seg.events.length === 0 ? !seg.reachedStart || !seg.isSealed : !seg.isSealed;
+  return incomplete && seg.nextBeforeSeq !== null && seg.nextBeforeSeq > 0;
+}
+
+interface LineageState {
+  lineage: SessionLineageResponse | null;
+  segments: LoadedAncestorSegment[];
+}
+
+/** What this device can already show, decided before the first paint. */
+function knownLineage(sessionId: string, enabled: boolean): LineageState {
+  const lineage = enabled
+    ? (cachedSessionLineage(sessionId) ?? inheritedLineage(sessionId)?.lineage ?? null)
+    : null;
+  const first = lineage?.hops[0];
+  return { lineage, segments: first ? [seedSegment(sessionId, first)] : [] };
 }
 
 /** Loads child-scoped lineage metadata and independent read-only ancestor
- *  history segments. Never seeds from live `canonicalTimeline(parentId)` so
- *  ancestor segments stay strictly bounded by `(childId, hopId, edgeVersion)`
- *  and `< before_seq`, and unsealed tails retry until flushed. */
+ *  history segments. A successor created moments ago starts from the source
+ *  this device was showing (`successorHandoff.ts`); the Controller's frozen
+ *  prefix then confirms it in place. Every other segment comes only from pages
+ *  bounded by `(childId, hopId, edgeVersion)` and `< before_seq`, and unsealed
+ *  tails retry until flushed. */
 export function useSessionLineage(
   sessionId: string,
   enabled: boolean,
 ): SessionLineageView {
-  const [lineage, setLineage] = useState<SessionLineageResponse | null>(() =>
-    enabled ? (cachedSessionLineage(sessionId) ?? null) : null,
-  );
-  const [segments, setSegments] = useState<LoadedAncestorSegment[]>([]);
-  const [loadingLineage, setLoadingLineage] = useState(false);
+  const [initial] = useState(() => knownLineage(sessionId, enabled));
+  const [lineage, setLineage] = useState(initial.lineage);
+  const [segments, setSegments] = useState(initial.segments);
+  const [loadingLineage, setLoadingLineage] = useState(enabled && cachedSessionLineage(sessionId) === undefined);
   const [refreshTick, setRefreshTick] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
 
   const refresh = useCallback(() => setRefreshTick((tick) => tick + 1), []);
 
@@ -133,7 +252,8 @@ export function useSessionLineage(
     async (hop: LineageHop, cursor: number, replace: boolean, signal: AbortSignal, attempt = 0): Promise<void> => {
       if (hop.before_seq === null || hop.before_seq === 0) return;
       if (attempt === 0) {
-        setSegments((cur) => updateSegment(cur, hop.session_id, (seg) => ({ ...seg, loading: true, error: "" })));
+        // Confirming rows already on screen is not something to wait for.
+        setSegments((cur) => updateSegment(cur, hop.session_id, (seg) => ({ ...seg, loading: !seg.inherited, error: "" })));
       }
       const revision = lineageCacheRevision();
       const result = await fetchLineageHistoryPage(
@@ -151,7 +271,7 @@ export function useSessionLineage(
       }
       if (result.kind === "error") {
         setSegments((cur) =>
-          updateSegment(cur, hop.session_id, (seg) => ({ ...seg, loading: false, error: "Could not load earlier messages." })),
+          updateSegment(cur, hop.session_id, (seg) => ({ ...seg, loading: false, error: seg.inherited ? "" : "Could not load earlier messages." })),
         );
         return;
       }
@@ -194,26 +314,24 @@ export function useSessionLineage(
     const controller = new AbortController();
     abortRef.current = controller;
     let active = true;
-    const cached = cachedSessionLineage(sessionId);
-    const cachedFirst = cached?.hops[0];
-    if (cached && cachedFirst) {
-      setLineage(cached);
-      setSegments((prev) => (prev.length > 0 ? prev : [seedSegment(sessionId, cachedFirst)]));
+    const known = knownLineage(sessionId, true);
+    if (known.segments.length > 0) {
+      setLineage(known.lineage);
+      setSegments((prev) => (prev.length > 0 ? prev : known.segments));
     }
-    setLoadingLineage(!cached);
+    setLoadingLineage(cachedSessionLineage(sessionId) === undefined);
     void fetchSessionLineage(sessionId, controller.signal).then((data) => {
       if (!active || controller.signal.aborted) return;
       setLoadingLineage(false);
+      // A failed refresh says nothing new about the history on screen.
+      if (!data && segmentsRef.current.length > 0) return;
       setLineage(data);
-      const first = data?.hops[0];
-      if (!data || !first) {
-        setSegments([]);
-        return;
-      }
-      const seeded = seedSegment(sessionId, first);
-      setSegments([seeded]);
-      if (segmentNeedsFetch(seeded)) {
-        void fetchHopPage(first, seeded.nextBeforeSeq!, seeded.events.length === 0, controller.signal);
+      const next = reconcileSegments(sessionId, segmentsRef.current, data?.hops ?? []);
+      setSegments(next);
+      for (const segment of next) {
+        if (segmentNeedsFetch(segment)) {
+          void fetchHopPage(segment.hop, segment.nextBeforeSeq!, segment.events.length === 0, controller.signal);
+        }
       }
     });
     return () => {
