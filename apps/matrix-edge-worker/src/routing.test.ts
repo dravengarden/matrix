@@ -6,6 +6,16 @@ import { DEFAULT_HOME_ORIGINS, type Send } from "./routing";
 const base = "https://matrix.example";
 const request = (path: string, init?: RequestInit) => new Request(base + path, init);
 
+function assertBaseline(response: Response) {
+  assertEquals(response.headers.get("x-frame-options"), "DENY");
+  assertEquals(response.headers.get("x-content-type-options"), "nosniff");
+  assertEquals(response.headers.get("referrer-policy"), "no-referrer");
+  assertEquals(
+    response.headers.get("strict-transport-security"),
+    "max-age=31536000; includeSubDomains",
+  );
+}
+
 async function rejected(input: Request, status: number, binding?: unknown) {
   let calls = 0;
   const send = async () => {
@@ -19,7 +29,9 @@ async function rejected(input: Request, status: number, binding?: unknown) {
   );
   assertEquals(calls, 0, input.url);
   assertEquals(response.status, status, input.url);
+  assertBaseline(response);
   assertEquals(response.headers.get("cache-control"), "no-store");
+  return response;
 }
 
 async function capture(input: Request, reply = new Response("ok")) {
@@ -30,6 +42,7 @@ async function capture(input: Request, reply = new Response("ok")) {
   });
   assertEquals(sent.length, 1);
   assertEquals(response.headers.get("cache-control"), "no-store");
+  if (response.status !== 101) assertBaseline(response);
   return { response, outbound: sent[0] };
 }
 
@@ -196,9 +209,21 @@ test("unknown, recursive and internal paths never reach assets or a tunnel", asy
   }
 });
 
+test("rejects plaintext and unsupported schemes before dispatch", async () => {
+  for (const path of ["/homes/hawk/api", "/edge/healthz", "/"]) {
+    await rejected(
+      new Request("http://matrix.example" + path, { headers: { "X-Forwarded-Proto": "https" } }),
+      426,
+    );
+  }
+  await rejected(new Request("ftp://matrix.example/homes/hawk/ws"), 400);
+});
+
 test("tunnel hostnames cannot recursively route to either Home", async () => {
   for (const origin of Object.values(DEFAULT_HOME_ORIGINS)) {
     await rejected(new Request(origin + "/homes/hawk/ws"), 404);
+    await rejected(new Request(origin + "./homes/hawk/ws"), 404);
+    await rejected(new Request(origin + "../homes/falcon/ws"), 404);
     await rejected(new Request(origin + "/homes/falcon/ws"), 404);
   }
 });
@@ -208,7 +233,23 @@ test("method allowlists apply before dispatch", async () => {
     const { outbound } = await capture(request("/homes/hawk/api", { method }));
     assertEquals(outbound.method, method);
   }
-  await rejected(request("/homes/hawk/api", { method: "PATCH" }), 405);
+  const { outbound } = await capture(
+    request("/homes/hawk/api/agents/123", {
+      method: "PATCH",
+      body: '{"name":"updated"}',
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  assertEquals(outbound.url, "https://hawk-edge.stormbird.xyz/api/agents/123");
+  assertEquals(outbound.method, "PATCH");
+  assertEquals(await outbound.json(), { name: "updated" });
+  for (const method of ["TRACE", "CONNECT"]) {
+    // Fetch constructors may reject these methods before the Worker sees them.
+    const input = request("/homes/hawk/api");
+    Object.defineProperty(input, "method", { value: method });
+    const response = await rejected(input, 405);
+    assertEquals(response.headers.get("allow"), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+  }
   await rejected(request("/edge/healthz", { method: "POST" }), 405);
   await rejected(request("/", { method: "DELETE" }), 405);
 });
@@ -220,6 +261,7 @@ test("redirects and upstream errors fail closed without reflecting details", asy
   for (const send of [failure, async () => Response.redirect("https://example.org")]) {
     const response = await handleRequest(request("/homes/hawk/api"), {}, send);
     assertEquals(response.status, 502);
+    assertBaseline(response);
     assertEquals(response.headers.get("location"), null);
     assertEquals(await response.text(), "");
   }
@@ -229,10 +271,49 @@ test("health reports only sorted Home names and statelessness", async () => {
   const response = await worker.fetch(request("/edge/healthz"), {});
   assertEquals(response.status, 200);
   assertEquals(response.headers.get("cache-control"), "no-store");
+  assertBaseline(response);
   assertEquals(await response.json(), { ok: true, stateless: true, homes: ["falcon", "hawk"] });
 });
 
-test("asset and offline shells enforce the same headers for GET and HEAD", async () => {
+test("built SPA documents match Controller CSP for GET and HEAD", async () => {
+  const html =
+    '<script>boot()</script><script src="/app.js"></script><script type="application/json">{"ready":true}</script>';
+  const fetch: Send = async (input) => {
+    assertEquals(input.method, "GET");
+    assert(!input.headers.has("authorization"));
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  };
+  for (const method of ["GET", "HEAD"]) {
+    const response = await worker.fetch(
+      new Request("https://app.example:8443/session", {
+        method,
+        headers: { Authorization: "private" },
+      }),
+      { ASSETS: { fetch } },
+    );
+    assertBaseline(response);
+    assertEquals(
+      response.headers.get("content-security-policy"),
+      [
+        "default-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval' 'sha256-MeZS89WlF0u+o0hCvHTBt4q1WHU+U+sJKgbdRUc36mY=' 'sha256-s0L8KG0CFswhLg17ojSJTi5yg93xT5Wa3w/n/VkkMIo='",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "media-src 'self' data: blob:",
+        "connect-src 'self' wss://app.example:8443 ipc: http://ipc.localhost",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join("; "),
+    );
+    assertEquals(await response.text(), method === "HEAD" ? "" : html);
+  }
+});
+
+test("non-HTML assets and offline shells retain strict CSP for GET and HEAD", async () => {
   const fetch: Send = async (input) => {
     assertEquals(input.url, base + "/session");
     assert(!input.headers.has("authorization"));
@@ -249,13 +330,7 @@ test("asset and offline shells enforce the same headers for GET and HEAD", async
         response.headers.get("content-security-policy"),
         "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       );
-      assertEquals(response.headers.get("x-frame-options"), "DENY");
-      assertEquals(response.headers.get("x-content-type-options"), "nosniff");
-      assertEquals(response.headers.get("referrer-policy"), "no-referrer");
-      assertEquals(
-        response.headers.get("strict-transport-security"),
-        "max-age=31536000; includeSubDomains",
-      );
+      assertBaseline(response);
       const body = await response.text();
       if (method === "HEAD") assertEquals(body, "");
       else if (ASSETS) assertEquals(body, "asset");

@@ -16,7 +16,7 @@ export function homeOrigins(binding: unknown = DEFAULT_HOME_ORIGINS) {
 
 // Validate before WHATWG URL parsing can collapse dot segments or translate backslashes.
 export function requestTarget(url: string) {
-  const match = /^https?:\/\/[^/?#\\]+(\/[^?#]*)(\?[^#]*)?$/.exec(url);
+  const match = /^https:\/\/[^/?#\\]+(\/[^?#]*)(\?[^#]*)?$/.exec(url);
   if (!match) return null;
   const [, path, query = ""] = match;
   try {
@@ -80,10 +80,18 @@ function tunnelHeaders(request: Request) {
 
 export type Send = (request: Request) => Promise<Response>;
 
+export function secureResponse(response: Response) {
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Referrer-Policy", "no-referrer");
+  response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  return response;
+}
+
 export function errorResponse(status: number, allow?: string) {
   const headers = new Headers({ "cache-control": "no-store" });
   if (allow) headers.set("allow", allow);
-  return new Response(null, { status, headers });
+  return secureResponse(new Response(null, { status, headers }));
 }
 
 export async function forwardHome(
@@ -99,7 +107,7 @@ export async function forwardHome(
   if (!origin) return errorResponse(404);
 
   // Keep recursive, absolute-form and local-only routes outside the connector.
-  const incoming = new URL(request.url).hostname;
+  const incoming = new URL(request.url).hostname.replace(/\.+$/, "");
   if (Object.values(DEFAULT_HOME_ORIGINS).some((pin) => new URL(pin).hostname === incoming)) {
     return errorResponse(404);
   }
@@ -129,7 +137,7 @@ export async function forwardHome(
     // or inspect the inner peer stream here.
     const response = new Response(upstream.body, upstream);
     response.headers.set("cache-control", "no-store");
-    return response;
+    return response.status === 101 ? response : secureResponse(response);
   } catch {
     return errorResponse(502);
   }
