@@ -38,9 +38,23 @@ impl HomeWriter {
         owner: &str,
         expires_at_ms: i64,
     ) -> Result<ResourceBinding> {
+        self.bind_at(epoch, object, scope, owner, expires_at_ms, now_ms())
+    }
+
+    /// Install a grant validated by the Home at the supplied admission time.
+    /// Only the trusted writer may supply this timestamp. Use and renewal
+    /// always check current expiry, even if K1 took longer than the lease.
+    pub fn bind_at(
+        &mut self,
+        epoch: i64,
+        object: &str,
+        scope: &str,
+        owner: &str,
+        expires_at_ms: i64,
+        now: i64,
+    ) -> Result<ResourceBinding> {
         let tx = self.immediate()?;
         check_epoch(&tx, epoch)?;
-        let now = now_ms();
         ensure!(
             !object.is_empty() && !scope.is_empty() && expires_at_ms > now,
             "invalid resource"
