@@ -1,12 +1,44 @@
-//! One bounded, ephemeral buffer per K3 grant. The writer is shared by
-//! reference so a matching tuple from a different Home cannot validate it.
+//! One bounded, ephemeral buffer per K3 grant, tied to the issuing Home.
 use anyhow::{Result, ensure};
 use parking_lot::Mutex;
 
 use crate::actor_ledger::{HomeWriter, LocalCas, ObjectRef, ResourceBinding};
+use crate::actor_runtime::ActorRuntimeHost;
+
+/// Trusted adapter to the sole Home writer. Cleanup is generation-fenced
+/// even when the lease has expired. Live use must pass validation first.
+pub trait ResourceAuthority: Send + Sync {
+    fn validate_binding(&self, binding: &ResourceBinding) -> Result<()>;
+    fn renew(&self, binding: &ResourceBinding, expiry: i64) -> Result<ResourceBinding>;
+    fn revoke(&self, binding: &ResourceBinding) -> Result<bool>;
+}
+
+impl ResourceAuthority for Mutex<HomeWriter> {
+    fn validate_binding(&self, binding: &ResourceBinding) -> Result<()> {
+        self.lock().validate_binding(binding)
+    }
+    fn renew(&self, binding: &ResourceBinding, expiry: i64) -> Result<ResourceBinding> {
+        self.lock().renew(binding, expiry)
+    }
+    fn revoke(&self, binding: &ResourceBinding) -> Result<bool> {
+        self.lock().revoke(binding)
+    }
+}
+
+impl<B: Send + Sync, E: Send + Sync> ResourceAuthority for ActorRuntimeHost<B, E> {
+    fn validate_binding(&self, binding: &ResourceBinding) -> Result<()> {
+        ActorRuntimeHost::validate_binding(self, binding)
+    }
+    fn renew(&self, binding: &ResourceBinding, expiry: i64) -> Result<ResourceBinding> {
+        ActorRuntimeHost::renew(self, binding, expiry)
+    }
+    fn revoke(&self, binding: &ResourceBinding) -> Result<bool> {
+        ActorRuntimeHost::revoke(self, binding)
+    }
+}
 
 pub struct StreamBroker<'a> {
-    home: &'a Mutex<HomeWriter>,
+    home: &'a dyn ResourceAuthority,
     grant: ResourceBinding,
     max_bytes: usize,
     bytes: Vec<u8>,
@@ -35,19 +67,32 @@ impl<'a> StreamBroker<'a> {
             expires_at_ms,
             chrono::Utc::now().timestamp_millis(),
         )?;
-        Ok(Self {
+        Self::adopt(home, grant, max_bytes)
+    }
+
+    /// Adopt the grant returned by host.resource after the Pack's K1 turn.
+    /// Never mint a replacement binding on a retry or failed adoption.
+    pub fn adopt(
+        home: &'a dyn ResourceAuthority,
+        grant: ResourceBinding,
+        max_bytes: usize,
+    ) -> Result<Self> {
+        ensure!(max_bytes > 0, "invalid stream capacity");
+        let broker = Self {
             home,
             grant,
             max_bytes,
             bytes: Vec::new(),
-        })
+        };
+        broker.validate(&broker.grant)?;
+        Ok(broker)
     }
 
     pub fn binding(&self) -> ResourceBinding {
         self.grant.clone()
     }
 
-    fn validate(&self, writer: &HomeWriter, binding: &ResourceBinding) -> Result<()> {
+    fn validate(&self, binding: &ResourceBinding) -> Result<()> {
         let grant = &self.grant;
         ensure!(
             binding.object_ref == grant.object_ref
@@ -59,19 +104,17 @@ impl<'a> StreamBroker<'a> {
                 && binding.expires_at_ms > chrono::Utc::now().timestamp_millis(),
             "foreign or stale stream lease"
         );
-        writer.validate_binding(binding)
+        self.home.validate_binding(binding)
     }
 
     pub fn renew(&mut self, binding: &ResourceBinding, expiry: i64) -> Result<ResourceBinding> {
-        let mut writer = self.home.lock();
-        self.validate(&writer, binding)?;
-        self.grant = writer.renew(binding, expiry)?;
+        self.validate(binding)?;
+        self.grant = self.home.renew(binding, expiry)?;
         Ok(self.binding())
     }
 
     pub fn append(&mut self, binding: &ResourceBinding, chunk: &[u8]) -> Result<()> {
-        let writer = self.home.lock();
-        self.validate(&writer, binding)?;
+        self.validate(binding)?;
         ensure!(
             chunk.len() <= self.max_bytes - self.bytes.len(),
             "stream full"
@@ -91,20 +134,19 @@ impl<'a> StreamBroker<'a> {
     }
 
     pub fn read(&self, binding: &ResourceBinding) -> Result<&[u8]> {
-        self.validate(&self.home.lock(), binding)?;
+        self.validate(binding)?;
         Ok(&self.bytes)
     }
 
     pub fn close(&self, binding: &ResourceBinding) -> Result<()> {
-        let mut writer = self.home.lock();
-        self.validate(&writer, binding)?;
-        ensure!(writer.revoke(binding)?, "stream already closed");
+        self.validate(binding)?;
+        ensure!(self.home.revoke(binding)?, "stream already closed");
         Ok(())
     }
 
     /// Trusted teardown can outlive expiry. Never substitute a fresh lookup.
     pub fn cleanup(&self) -> Result<bool> {
-        self.home.lock().revoke(&self.grant)
+        self.home.revoke(&self.grant)
     }
 
     /// Do not hold the writer over fsync. Recheck and seal before handing

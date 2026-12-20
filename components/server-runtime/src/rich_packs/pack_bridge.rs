@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::actor_ledger::{EffectClass, EffectIntent, LocalCas, Message, ObjectRef};
+use crate::{actor_runtime::ActorSnapshot, agent_api};
 
 pub struct Spawn<'a> {
     pub member: &'a str,
@@ -31,6 +32,7 @@ struct Delivery<'a> {
 pub struct PackOutput<'a> {
     deliveries: Vec<Delivery<'a>>,
     objects: Vec<ObjectRef>,
+    sizes: Vec<usize>,
 }
 
 impl<'a> PackOutput<'a> {
@@ -41,6 +43,7 @@ impl<'a> PackOutput<'a> {
         let mut output = Self {
             deliveries: vec![],
             objects: vec![],
+            sizes: vec![],
         };
         for m in members {
             ensure!(
@@ -60,6 +63,7 @@ impl<'a> PackOutput<'a> {
                 effect: Some((m.effect_id, m.class, m.reserved_minor)),
             });
             output.objects.push(pin);
+            output.sizes.push(m.payload.len());
         }
         Ok(output)
     }
@@ -95,7 +99,40 @@ impl<'a> PackOutput<'a> {
                 effect: None,
             }],
             objects,
+            sizes: results.iter().map(|r| r.payload.len()).collect(),
         })
+    }
+
+    /// SDK envelope for ProposalExecutor. Absent state preserves the actor
+    /// snapshot. Hold this output through turn completion to retain the pins.
+    pub fn proposal(&self, snapshot: &ActorSnapshot, op_id: &str) -> Result<Value> {
+        let mut messages = vec![];
+        let mut effects = vec![];
+        let mut reservations = vec![];
+        for delivery in &self.deliveries {
+            let payload: Value = serde_json::from_slice(&delivery.payload)?;
+            messages.push(json!({"recipient":delivery.recipient, "payload":payload}));
+            if let Some((id, class, cost)) = delivery.effect {
+                let class = match class {
+                    EffectClass::Idempotent => "idempotent",
+                    EffectClass::Authoritative => "authoritative",
+                    EffectClass::Unverifiable => "unverifiable",
+                };
+                effects.push(json!({"effectId":id, "class":class, "payload":payload}));
+                reservations.push(json!({"effectId":id, "reservedMinor":cost}));
+            }
+        }
+        let objects: Vec<_> = self
+            .objects
+            .iter()
+            .zip(&self.sizes)
+            .map(|(pin, size)| json!({"sha256":pin.digest(),"sizeBytes":size}))
+            .collect();
+        Ok(json!({
+            "actorId":snapshot.actor_id, "opId":op_id, "expectedVersion":snapshot.version,
+            "messages":messages, "effects":effects, "reservations":reservations, "objects":objects,
+            "wakes":[], "events":[], "resources":[]
+        }))
     }
 
     pub fn messages(&self) -> Vec<Message<'_>> {
@@ -142,12 +179,15 @@ enum EvidenceIntent<'a> {
     #[serde(rename = "matrix_status")]
     Status {},
     #[serde(rename = "matrix_read")]
-    Discover { help: &'static str },
+    Read {
+        language: &'static str,
+        code: String,
+    },
     #[serde(rename = "matrix_execute")]
     Execute {
         action: &'static str,
         operation: &'a str,
-        arguments: EvidenceQuery<'a>,
+        arguments: Value,
     },
     #[serde(rename = "matrix_receipt")]
     Receipt {
@@ -156,8 +196,7 @@ enum EvidenceIntent<'a> {
     },
 }
 
-/// A proposed provider read only. Ingress must discover support for the
-/// exact action before execution. Never fall back to arbitrary tool input.
+/// Scope is the Eval domain, Vela build, or Zion session ID.
 #[derive(Clone, Copy, Serialize)]
 pub struct EvidenceQuery<'a> {
     source: EvidenceSource,
@@ -167,8 +206,20 @@ pub struct EvidenceQuery<'a> {
 
 impl<'a> EvidenceQuery<'a> {
     pub fn new(source: EvidenceSource, scope: &'a str, limit: u16) -> Result<Self> {
+        // Admit a single catalog filter token, never an unscoped CSV.
+        let max_len = match source {
+            EvidenceSource::Evals => 24,
+            EvidenceSource::Vela => 64,
+            EvidenceSource::Zion => 128,
+        };
+        let valid = scope.bytes().all(|b| match source {
+            EvidenceSource::Evals => {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+            }
+            _ => b.is_ascii_alphanumeric() || b"._-:".contains(&b),
+        });
         ensure!(
-            !scope.trim().is_empty() && scope.len() <= 256 && (1..=100).contains(&limit),
+            valid && !scope.is_empty() && scope.len() <= max_len && (1..=100).contains(&limit),
             "invalid evidence selection"
         );
         Ok(Self {
@@ -178,21 +229,67 @@ impl<'a> EvidenceQuery<'a> {
         })
     }
 
-    pub fn intents(self, operation: &'a str) -> Result<[impl Serialize + 'a; 4]> {
+    /// Read-only discovery and selection. Only JSON literals from the
+    /// typed selection enter the program, never caller-supplied source.
+    pub fn intents(self) -> Result<[impl Serialize; 3]> {
+        let (name, query, path) = match self.source {
+            EvidenceSource::Evals => ("evals.overview", json!({"domain":self.scope}), "/domains"),
+            EvidenceSource::Vela => (
+                "diagnostics.observability_overview",
+                json!({"build":self.scope}),
+                "/slo_rows",
+            ),
+            EvidenceSource::Zion => (
+                "diagnostics.logs",
+                json!({"session":self.scope,"limit":self.limit}),
+                "/items",
+            ),
+        };
         ensure!(
-            !operation.trim().is_empty() && operation.len() <= 128,
-            "invalid operation"
+            agent_api::control::find(name).is_some_and(|op| !op.write),
+            "unavailable evidence read"
         );
+        let input = json!({"query":query});
+        let selection = json!({"path":path,"limit":self.limit,"describe":false});
         Ok([
             EvidenceIntent::Status {},
-            EvidenceIntent::Discover { help: "actions" },
+            EvidenceIntent::Read {
+                language: "js",
+                code: format!("return matrix.control.describe({name:?});"),
+            },
+            EvidenceIntent::Read {
+                language: "js",
+                code: format!(
+                    "const result = await matrix.control.read({name:?},{input},{selection}); return result.page.data;"
+                ),
+            },
+        ])
+    }
+
+    /// Optional, explicit follow-up for an authorized existing draft. This
+    /// proposes writing the committed snapshot reference, never the rows.
+    pub fn draft_intents(
+        pin: &ObjectRef,
+        document_id: &'a str,
+        body_revision: i64,
+        operation: &'a str,
+    ) -> Result<[impl Serialize + 'a; 2]> {
+        ensure!(
+            crate::managed_calls::valid_id(operation)
+                && !operation.starts_with("sa-")
+                && crate::managed_calls::valid_id(document_id)
+                && body_revision > 0,
+            "invalid draft operation"
+        );
+        Ok([
             EvidenceIntent::Execute {
-                action: "evidence.read",
+                action: "documents.mutate",
                 operation,
-                arguments: self,
+                arguments: json!({"document_id":document_id,"expected_revision":body_revision,
+                    "change":{"type":"write_text","body":format!("sha256:{}",pin.digest())}}),
             },
             EvidenceIntent::Receipt {
-                domain: "evidence",
+                domain: "documents",
                 operation,
             },
         ])
@@ -200,7 +297,7 @@ impl<'a> EvidenceQuery<'a> {
 
     /// Pin a bounded provider response with the selection that produced it.
     pub fn snapshot(self, cas: &LocalCas, rows: &[u8]) -> Result<ObjectRef> {
-        const MAX_BYTES: usize = 16 * 1024;
+        const MAX_BYTES: usize = agent_api::MAX_RESULT_BYTES;
         ensure!(rows.len() <= MAX_BYTES, "oversized evidence response");
         let rows: Vec<serde_json::Value> = serde_json::from_slice(rows)?;
         ensure!(

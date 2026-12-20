@@ -1,5 +1,7 @@
 //! MutableDoc revisions are immutable canonical widget objects. The owning
 //! actor's K1 expected revision serializes competing publications.
+mod shape;
+
 use std::fmt;
 
 use crate::actor_ledger::{LocalCas, ObjectRef};
@@ -66,113 +68,11 @@ fn retired(value: &Value) -> bool {
     }
 }
 
-// The shared widget validator permits ignored extension properties. Pack
-// output has a closed data vocabulary, applied after resolving flat IDs so
-// an arbitrary element name cannot introduce a property or handler.
-fn data_only(value: &Value) -> bool {
-    match value {
-        Value::Array(items) => items.iter().all(data_only),
-        Value::Object(map) => map.iter().all(|(key, v)| {
-            const FIELDS: &[&str] = &[
-                "schema",
-                "title",
-                "summary",
-                "icon",
-                "root",
-                "presentation",
-                "inline",
-                "height",
-                "type",
-                "id",
-                "fallback",
-                "direction",
-                "gap",
-                "wrap",
-                "keep_row",
-                "align",
-                "children",
-                "subtitle",
-                "status",
-                "label",
-                "tone",
-                "actions",
-                "collapsed",
-                "text",
-                "variant",
-                "items",
-                "ordered",
-                "dense",
-                "columns",
-                "rows",
-                "caption",
-                "sort",
-                "mobile",
-                "to",
-                "path",
-                "line",
-                "format",
-                "width",
-                "v",
-                "k",
-                "detail",
-                "value",
-                "steps",
-                "severity",
-                "src",
-                "alt",
-                "fit",
-                "images",
-                "action",
-                "disabled",
-                "confirm",
-                "group",
-                "options",
-                "multiple",
-                "max_selected",
-                "submit",
-                "kind",
-                "url",
-                "session_id",
-                "seq",
-                "document_id",
-                "doc_id",
-                "call_id",
-                "index",
-                "mime",
-                "base64",
-            ];
-            // A prompt is the visible human choice. It cannot carry
-            // separate instructions, even under otherwise valid data keys.
-            if map.get("kind").and_then(Value::as_str) == Some("prompt") && map.len() != 1 {
-                return false;
-            }
-            let field = FIELDS.contains(&key.as_str())
-                || (key == "state"
-                    && matches!(
-                        v.as_str(),
-                        Some("pending" | "active" | "done" | "failed" | "skipped")
-                    ));
-            field && data_only(v)
-        }),
-        Value::String(text) => {
-            let normalized: String = text
-                .chars()
-                .filter(|c| !c.is_whitespace() && !c.is_control())
-                .collect();
-            let lower = normalized.to_ascii_lowercase();
-            ![
-                "javascript:",
-                "vbscript:",
-                "data:text/html",
-                "data:image/svg+xml",
-                "<script",
-                "<style",
-                "<iframe",
-            ]
-            .iter()
-            .any(|channel| lower.contains(channel))
-        }
-        _ => true,
+fn validation_error(error: widgets::Invalid) -> MutableDocError {
+    match error.message.as_str() {
+        "executable widgets are retired" => MutableDocError::AppRetired,
+        "larger than 24 KiB" | "json-render input larger than 24 KiB" => MutableDocError::TooLarge,
+        _ => MutableDocError::Invalid,
     }
 }
 
@@ -187,14 +87,8 @@ fn canonical(mut document: Value) -> Result<Value> {
         }
         _ => {}
     }
-    let mut tree = widgets::prepare_input(&document).map_err(|e| {
-        if e.message.contains("larger than 24 KiB") {
-            MutableDocError::TooLarge
-        } else {
-            MutableDocError::Invalid
-        }
-    })?;
-    if !data_only(&tree) {
+    let mut tree = widgets::prepare_input(&document).map_err(validation_error)?;
+    if !shape::document(&tree) {
         return Err(MutableDocError::Invalid);
     }
     tree.sort_all_objects();
@@ -261,13 +155,7 @@ impl MutableDoc {
             &self.read(cas)?,
             ops.as_array().ok_or(MutableDocError::Invalid)?,
         )
-        .map_err(|e| {
-            if e.message == "executable widgets are retired" {
-                MutableDocError::AppRetired
-            } else {
-                MutableDocError::Invalid
-            }
-        })?;
+        .map_err(validation_error)?;
         Self::stage(cas, self.revision, canonical(next)?)
     }
 }

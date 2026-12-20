@@ -120,7 +120,7 @@ fn expired_foreign_revoked_and_superseded_streams_are_fenced() -> Result<()> {
     commit(&mut writer, 0, &[], &[], &[])?;
     let cas = writer.cas().clone();
     let home = Mutex::new(writer);
-    let mut old = StreamBroker::bind(&home, 1, "audio", "turn", "leader", now() + 40, 8)?;
+    let mut old = StreamBroker::bind(&home, 1, "audio", "turn", "leader", now() + 1_000, 8)?;
     let first = old.binding();
     while now() < first.expires_at_ms {
         std::thread::sleep(Duration::from_millis(2));
@@ -252,29 +252,56 @@ fn evidence_is_bounded_discovered_and_pinned_before_k1() -> Result<()> {
     let (_dir, mut writer) = home()?;
     assert!(EvidenceQuery::new(Evals, "", 1).is_err());
     assert!(EvidenceQuery::new(Vela, "scope", 101).is_err());
+    assert!(EvidenceQuery::new(Evals, "one,two", 1).is_err());
+    assert!(EvidenceQuery::new(Zion, "x();", 1).is_err());
     for (base, source) in [Evals, Vela, Zion].into_iter().enumerate() {
         let query = EvidenceQuery::new(source, "scope", 1)?;
-        assert!(query.intents("").is_err());
-        let plan = serde_json::to_value(query.intents("read-1")?)?;
-        for (i, tool) in [
-            "matrix_status",
-            "matrix_read",
-            "matrix_execute",
-            "matrix_receipt",
-        ]
-        .iter()
-        .enumerate()
-        {
-            assert_eq!(plan[i]["tool"], *tool);
-        }
+        let (name, filter, path) = match source {
+            Evals => ("evals.overview", "domain", "/domains"),
+            Vela => ("diagnostics.observability_overview", "build", "/slo_rows"),
+            Zion => ("diagnostics.logs", "session", "/items"),
+        };
+        let plan = serde_json::to_value(query.intents()?)?;
+        assert_eq!(plan[0]["tool"], "matrix_status");
+        assert_eq!(plan[1]["tool"], "matrix_read");
+        assert_eq!(plan[2]["tool"], "matrix_read");
+        assert!(crate::agent_api::control::find(name).is_some_and(|op| !op.write));
         assert_eq!(
-            plan[2]["arguments"]["operation"],
-            plan[3]["arguments"]["operation"]
+            plan[1]["arguments"]["code"],
+            format!("return matrix.control.describe({name:?});")
         );
-        assert_eq!(plan[2]["arguments"]["action"], "evidence.read");
+        let code = plan[2]["arguments"]["code"].as_str().unwrap();
+        assert!(code.starts_with(&format!(
+            "const result = await matrix.control.read({name:?},"
+        )));
+        assert!(code.contains(r#""limit":1"#));
+        assert!(code.contains(&format!(r#""{filter}":"scope""#)));
+        assert!(code.contains(&format!(r#""path":"{path}""#)));
         assert!(query.snapshot(writer.cas(), b"[1,2]").is_err());
         assert!(query.snapshot(writer.cas(), &vec![b' '; 16385]).is_err());
         let pin = query.snapshot(writer.cas(), br#"[{"score":1}]"#)?;
+        let follow =
+            serde_json::to_value(EvidenceQuery::draft_intents(&pin, "draft-one", 1, "pin-1")?)?;
+        assert_eq!(follow[0]["tool"], "matrix_execute");
+        assert_eq!(follow[1]["tool"], "matrix_receipt");
+        let action = follow[0]["arguments"]["action"].as_str().unwrap();
+        let domain = follow[1]["arguments"]["domain"].as_str().unwrap();
+        assert!(crate::agent_api::INVOKE_OPERATIONS.contains(&action));
+        assert_eq!((action, domain), ("documents.mutate", "documents"));
+        assert!(
+            crate::agent_api::ACTION_SDK
+                .lines()
+                .any(|line| line.contains("matrix_receipt({domain:")
+                    && line.contains(&format!("{domain:?}")))
+        );
+        assert_eq!(
+            follow[0]["arguments"]["operation"],
+            follow[1]["arguments"]["operation"]
+        );
+        assert_eq!(
+            follow[0]["arguments"]["arguments"]["change"]["body"],
+            format!("sha256:{}", pin.digest())
+        );
         let data: Value = serde_json::from_slice(&writer.cas().read(pin.digest())?)?;
         assert_eq!(data["query"]["source"], json!(source));
         assert_eq!(data["rows"][0]["score"], 1);
@@ -348,7 +375,7 @@ fn both_formats_share_canonical_revisions_and_guarded_patches() -> Result<()> {
         first
             .patch(
                 &cas,
-                br#"[{"op":"set","path":"/root/text","value":"javascript:run()"}]"#
+                br#"[{"op":"set","path":"/root","value":{"type":"link","label":"bad","to":{"kind":"url","url":"javascript:run()"}}}]"#
             )
             .is_err()
     );
@@ -413,16 +440,20 @@ fn retired_kinds_and_nested_channels_are_denied_before_publication() -> Result<(
         "dangerouslySetInnerHTML",
     ] {
         let mut doc = document(SCHEMA);
-        doc["root"]["items"] = json!([{key:"bad"}]);
+        doc["root"] = json!({"type":"list","items":[{"text":"item",(key):"bad"}]});
         assert!(publish(doc).is_err(), "{key}");
     }
     for url in [
         "javascript:alert(1)",
         "  JaVa\nScript:boom",
-        "<script>bad</script>",
+        "data:text/html,bad",
+        "vbscript:run",
+        "https://example.org/\tbad",
+        "https://",
+        "http://example.org",
     ] {
         let mut doc = document(SCHEMA);
-        doc["root"]["text"] = json!(url);
+        doc["root"] = json!({"type":"link","label":"Report","to":{"kind":"url","url":url}});
         assert!(publish(doc).is_err());
     }
     let mut prompt = document(SCHEMA);
@@ -438,3 +469,87 @@ fn retired_kinds_and_nested_channels_are_denied_before_publication() -> Result<(
     assert_eq!(std::fs::read_dir(dir.path().join("objects"))?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn reports_preserve_inert_text_but_reject_hidden_fields() -> Result<()> {
+    let (_dir, writer) = home()?;
+    let publish = |root: Value| {
+        let mut doc = document(SCHEMA);
+        doc["root"] = root;
+        MutableDoc::publish_revision(writer.cas(), 0, doc.to_string().as_bytes())
+    };
+    let report = json!({"type":"card","title":"Bundle","children":[
+        {"type":"text","text":"JavaScript: 40% of the bundle"},
+        {"type":"table","columns":["Diagnostic"],"rows":[[{"v":"Missing <script> tag in index.html","to":{"kind":"url","url":"https://example.org/report"}}]]},
+        {"type":"choice","label":"Include","id":"pick","options":[{"value":"css","label":"a <style> block"}]}
+    ]});
+    assert_eq!(publish(report.clone())?.read(writer.cas())?["root"], report);
+    for node in [
+        json!({"type":"button","id":"yes","label":"Yes","detail":"hidden","action":{"kind":"prompt"}}),
+        json!({"type":"choice","id":"pick","label":"Pick","text":"hidden","options":[{"value":"yes","label":"Yes"}]}),
+        json!({"type":"choice","id":"pick","label":"Pick","options":[{"value":"yes","label":"Yes","text":"hidden"}]}),
+        json!({"type":"table","columns":["a"],"rows":[[{"v":"ok","detail":"hidden"}]]}),
+        json!({"type":"link","label":"go","to":{"kind":"url","url":"https://example.org","text":"hidden"}}),
+        json!({"type":"text","text":"ok","tone":{"script":"bad"}}),
+    ] {
+        assert!(publish(node.clone()).is_err(), "{node}");
+    }
+    Ok(())
+}
+
+#[test]
+fn immutable_images_require_resolved_sources_on_publish_and_patch() -> Result<()> {
+    let (_dir, writer) = home()?;
+    let cas = writer.cas();
+    let artifact = json!({"kind":"artifact","url":format!("/api/artifacts/{}.png","a".repeat(64))});
+    for root in [
+        json!({"type":"image","alt":"chart","src":artifact}),
+        json!({"type":"gallery","images":[{"alt":"chart","src":artifact}]}),
+    ] {
+        let mut doc = document(SCHEMA);
+        let path = if root["type"] == "image" {
+            "/root/src"
+        } else {
+            "/root/images/0/src"
+        };
+        doc["root"] = root;
+        let original = MutableDoc::publish_revision(cas, 0, &serde_json::to_vec(&doc)?)?;
+        let patch = |src: &Value| {
+            original.patch(
+                cas,
+                json!([{"op":"set","path":path,"value":src}])
+                    .to_string()
+                    .as_bytes(),
+            )
+        };
+        assert_eq!(patch(&artifact)?.read(cas)?, doc);
+        for src in [
+            json!({"kind":"file","path":"local.png"}),
+            json!({"kind":"event","seq":2}),
+            json!({"kind":"artifact","url":"javascript:bad"}),
+            json!({"kind":"artifact","url":artifact["url"],"path":"hidden"}),
+        ] {
+            *doc.pointer_mut(path).unwrap() = src.clone();
+            assert!(MutableDoc::publish_revision(cas, 0, &serde_json::to_vec(&doc)?).is_err());
+            assert!(patch(&src).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_patch_reports_the_same_size_error_as_publication() -> Result<()> {
+    let (_dir, writer) = home()?;
+    let mut doc = document(SCHEMA);
+    doc["root"] = json!({"type":"stack","children":[{"type":"text","text":"界".repeat(8100)}]});
+    let original = MutableDoc::publish_revision(writer.cas(), 0, &serde_json::to_vec(&doc)?)?;
+    let patch = json!([{"op":"append","path":"/root/children","value":{"type":"text","text":"x".repeat(500)}}]);
+    assert!(matches!(
+        original.patch(writer.cas(), &serde_json::to_vec(&patch)?),
+        Err(MutableDocError::TooLarge)
+    ));
+    assert_eq!(original.read(writer.cas())?, doc);
+    Ok(())
+}
+
+mod runtime;
