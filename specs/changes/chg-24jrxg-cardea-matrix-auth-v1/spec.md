@@ -90,11 +90,13 @@ current verified authority.
 | Level | Permitted scope |
 | --- | --- |
 | `normal` | Everyday turns, workspace read/edit, development builds and hot deployment of strictly unprivileged first-party TypeScript Actor Packs |
-| `cardea-approved` | Device enrollment or replacement, Cloudflare Worker deployment, host/NixOS, Kernel, Watchdog or Domain A changes and every Pack holding any of `secret`, `custody`, `deploy`, `netmap` or `host-admin` after deployment |
+| `cardea-approved` | Device enrollment or replacement, Cloudflare Worker deployment, forward changes to host/NixOS, Kernel, Watchdog or Domain A and every Pack holding any of `secret`, `custody`, `deploy`, `netmap` or `host-admin` after deployment |
 
 Evaluate the complete resulting capability set on the exact artifact
 digest, including retained privileges. Require matching consumed approval
 before the privileged effect. A cached map cannot approve a deployment.
+Under req-ab5307 the host activator may roll back to the last accepted
+release without new online approval after checking the reader floor.
 Existing owner, scope and local policy checks still apply.
 
 Node and browser identity stays P-256. Hybrid-PQC scope is TLS key exchange
@@ -102,6 +104,7 @@ Node and browser identity stays P-256. Hybrid-PQC scope is TLS key exchange
 `cardea-mldsa65-ed25519-v1`, and R2 transit envelopes `X-Wing 0x647A`.
 
 - Verified-by: manual:Deploy an unprivileged Pack, then test each retained privilege with an empty capability diff. Reject missing approval, changed digest and reused receipt.
+- Verified-by: manual:With Cardea offline allow compatible rollback to the last accepted release and refuse an unapproved forward host change.
 
 ### ADDED req-ca5303: MatrixDialer chooses an authenticated path by logical node
 
@@ -135,10 +138,14 @@ resolver. Bind Leg 1 and 3 sockets to the physical uplink without elevated
 privileges and cache the last good edge IP without relaxing hostname or
 peer verification.
 
-Root-owned local configuration admits one ingress rule to a dedicated
-Matrix loopback listener and a 404 catch-all. Never target Caddy, whose
-overlay guard trusts loopback. Reject caller URLs, redirects and recursive
-edge forwarding. Keep loopback-only internal routes outside this ingress.
+Each Home's root-owned local `cloudflared` configuration pins exactly two
+ingress hostnames. Match only that Home's public-DNS-only peer edge
+hostname above for WSS with inner mTLS and its split-DNS browser origin
+hostname for Web and Native Shell traffic. Route both exact matches to
+dedicated Matrix loopback listeners, then return 404 for every other
+hostname. Never target Caddy, whose overlay guard trusts loopback.
+Reject caller URLs, redirects and recursive edge forwarding. Keep
+loopback-only internal routes outside this ingress.
 
 Web and Native Shell clients use one stable, valid HTTPS origin per Home.
 Split DNS selects the Tailnet IP with Stormbird on and Cloudflare Edge
@@ -147,6 +154,7 @@ On loader timeout with a wedged overlay the native shell prompts to turn
 Stormbird off and retry the same origin.
 
 - Verified-by: manual:Wedge the TUN and force DNS SERVFAIL. Verify uplink fallback, hostname checks and refusal of arbitrary loopback, redirected and recursive destinations.
+- Verified-by: manual:Test each connector with both local hostnames, both other-Home hostnames and an arbitrary subdomain. Only the local pair reaches Matrix. All others receive 404.
 
 ### MODIFIED req-a8k3sa @ sha256:5ab296a1c349: HTTPS-only transport (CR-12)
 
@@ -238,6 +246,102 @@ Source: `components/server/src/server.rs`,
 - Verified-by: `test:components/server-runtime/src/server/static_asset_tests.rs::successful_shell_reads_retain_lazy_chunks_after_the_next_web_release`
 - Verified-by: `test:components/server-runtime/src/server/static_asset_tests.rs::missing_admin_html_is_not_the_session_spa`
 - Verified-by: manual:Stop Hawk. Verify Falcon-native sessions continue, Hawk-bound Claude reports `HomeUnavailable` and OVH rejects out-of-session forwarding and forbidden RPCs.
+
+### MODIFIED req-kymd02 @ sha256:56df7458d55a: Cardea Principal and OIDC admission
+
+In product authentication, sign fresh `cardea-assertion+jwt` proofs
+binding X, kid, generations, epoch, method, exact URL, byte digest, bounded
+times and unique jti. Disable redirects. For PAR and code exchange sign the
+sorted RFC 3986 form including assertion type before appending the assertion
+last. Require pushed openid code flow, S256, one-use state, nonce and
+request URI. Send only client ID and request URI to authorization.
+
+Pin each closed JWS profile to `EdDSA` (Ed25519) or
+`cardea-mldsa65-ed25519-v1` according to its registered keys and version.
+Require both signatures for the composite profile. Reject algorithm
+substitution and fallback to EdDSA after composite verification fails.
+Require a unique kid from the correct key set, exact issuer,
+type, audience and validity for each closed profile. Reject duplicate or
+unknown fields, key confusion and remote key references. Bind `id+jwt`
+to X.id, allowed subject, nonce, auth_time, request ID and receipt jti.
+Verify the paired PoP `cardea-at+jwt` against the identity audience, scope,
+X subject, cnf thumbprint and kid, epoch and both generations. Require live
+signed `/v4/introspect` for every access use. Never issue Matrix authority
+from bearer presentation. Require fresh endpoint-bound holder proof and
+durable replay admission for any resource request. Fail closed on uncertainty.
+
+- Verified-by: manual:Exercise signed PAR through callback and exchange under each profile with independent ID and access keys. Reject stale grants, replay, legacy proofs in both directions, incomplete composite signatures and algorithm substitution.
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_signed_login_introspection_and_replay`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api/oidc.rs::cardea_v4_accepts_only_registered_tls_route_and_unambiguous_callback`
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_independent_identity_and_access_mutations`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::oidc_callback_validates_rfc9207_iss_and_rejects_duplicates_and_mismatches`
+
+### MODIFIED req-kymd03 @ sha256:956a6f366764: Cardea one-use action approval
+
+Keep the v4 Plugin installation contract at `POST /v4/actions`. For
+each `cardea-approved` action in req-ca5302 require a registered, closed,
+versioned `action.execute` schema and a Cardea-Assertion over the actual
+body. Bind Principal, audience, environment, resource, idempotency ID,
+action kind, target revision and local policy to the typed parameters.
+
+| Action | Required binding |
+| --- | --- |
+| Plugin installation | Exact Plugin, version, artifact, envelope and Machine |
+| Device enrollment or replacement | Stable identity tuple from req-ca5301 and the prior generation on replacement |
+| Cloudflare Worker deployment | Worker identity and exact artifact digest |
+| Forward host/NixOS, Kernel, Watchdog or Domain A change | Machine, component and exact release or configuration digest |
+| Privileged Pack deployment | Target, Pack identity, exact digest and complete post-deploy capability set |
+
+Reject unknown schemas, extra fields and changed retries. Hash RFC 8785
+action bytes and canonical null UI independently with SHA-256 and unpadded
+base64url. Obtain the signed receipt from the review response via an
+authenticated operator submission bound to the pending request.
+
+Recompute both digests locally. Accept Receipt v4/v5 only under the
+explicitly supported version bound to the pending action. Verify
+`cardea-receipt+jwt` with receipt keys only and the pinned `EdDSA` or
+`cardea-mldsa65-ed25519-v1` profile under req-kymd02. Require exact
+issuer, subject, audience, Principal, generations, epoch,
+kind, request, mode, approve decision, UV and issue times, expiry and jti.
+Never treat submission, denial or an offline signature as effect admission.
+Require online consumption for the bound version with the durable replay
+and single-start guarantees of req-kymd04. Require local authority
+restricted to the reviewed intent. Preserve freeze, current membership,
+release trust, device restrictions where applicable and Machine CAS
+through dispatch.
+
+- Verified-by: manual: Exercise a reviewed install and refuse wrong keys, altered facts, denial, expiry, revoke, changed preconditions and duplicate dispatch.
+- Verified-by: manual:Consume v4 and v5 fixtures under their registered profiles. Reject version swaps, cross-action reuse, altered parameters and an incomplete composite signature before dispatch.
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_review_consume_status_and_single_start`
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_receipt_claims_are_closed`
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests/installation.rs::cardea_v4_install_requires_consumption_current_membership_and_exact_target`
+
+### MODIFIED req-a8k3sn @ sha256:d9f2f5a63428: Provider credential vault (CR-8, CR-12)
+
+- The vault lives in files under the Service data directory behind an
+  exclusive lock. Keep its 32-byte `vault.key` (0600) outside the database.
+- Bundles use XChaCha20-Poly1305 with AAD binding provider, generation,
+  contract fingerprint, account and recipient. Commits CAS on
+  `auth_generation`. Logout bumps it and Machines receive a `Wipe`.
+- Before cutover seal portable bundles to the Machine's legacy X25519
+  enrollment key. After cutover the Machine publishes a separate X25519
+  sealing public key in `netmap`. Its P-256 Node Key signs the sealing
+  purpose, algorithm, public key, `node_id` and enrollment generation.
+  No legacy SSHSIG enrollment is required.
+- Before delivery verify the current authorized recipient under req-ca5301
+  and the Node signature over that exact binding. Seal each portable copy
+  to the verified recipient key. Withhold delivery on missing, mismatched,
+  expired or revoked evidence. Never fall back to a legacy key or transmit
+  plaintext. Credentials under `NativeOwned` stay outside portable delivery.
+- In-progress login state is Service-wide and never sealed or replicated.
+
+Source: `components/store/src/provider_service.rs`,
+`components/server-auth/src/server/provider_auth_sync.rs`.
+
+- Verified-by: `test:components/store/src/provider_service.rs::service_generation_is_durable_cas_and_sealed_per_machine`
+- Verified-by: `test:components/store/src/provider_service.rs::transient_login_state_is_service_wide_but_not_replicated`
+- Verified-by: `test:components/server-auth/src/server/provider_auth_sync/tests.rs::conflicting_generation_metadata_is_not_joined`
+- Verified-by: manual:Deliver to a netmap-only Machine and verify only its sealing key opens the bundle. Substitute another key, replay an old generation and revoke the Node. Each failure must withhold delivery.
 
 ## Verification
 

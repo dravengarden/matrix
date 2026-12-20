@@ -238,19 +238,24 @@ confers writer authority or acknowledges a durable deletion.
 - `rate_limited` holds until the usage-reported reset. Without one it holds
   `DEFAULT_RATE_LIMIT_MS` (1 h). Resets beyond `MAX_QUOTA_RESET_MS` (8 days)
   are ignored.
-- Phase 3 Provider Packs store an independent `QuotaHold` per account
-  and quota group. Park the affected group's sessions and unknown-model
-  sessions while applicable holds remain. A second group refusal adds a
-  separate hold. Unaffected known groups remain eligible. Explicit
-  account-wide limits still govern every group.
+- Until Phase 3 Provider Packs take over, `account_controls.rs` parks
+  the limited group's sessions and unknown-model sessions. A second
+  group's refusal widens the limit to the entire account until the
+  latest reset across the affected groups.
+- Phase 3 Provider Packs replace that widening rule with an independent
+  `QuotaHold` per account and quota group. Park the affected group's
+  sessions and unknown-model sessions while applicable holds remain.
+  A second group refusal adds a separate hold. Unaffected known groups
+  remain eligible. Explicit account-wide limits still govern every group.
 - The first dispatch after expiry clears the limit unless usage shows the
   quota still exhausted, which extends it.
 
 Source: `components/store/src/account_controls.rs`.
 
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
-- Verified-by: manual:Hold two groups with different resets. Verify the third runs immediately, each held group resumes independently and unknown models wait for both.
+- Verified-by: manual:With Phase 3 Provider Packs hold two groups with different resets. Verify the third runs immediately, each held group resumes independently and unknown models wait for both.
 
 ### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
 
