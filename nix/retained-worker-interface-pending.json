@@ -1,9 +1,1 @@
-{
-  "pin": "9f64fa790bd789b75944d4622d2cc5b7f7af7969",
-  "files": {
-    "Cargo.lock": "27f960db875dead7f62523231801fdb9a910b8701b15f154095a1ff20ed14616",
-    "Cargo.toml": "d3a7e842716e6d43bec8cb3f9ce817dcd6d3f3bf4a3c45bad95fc92ae26584c3",
-    "components/store/Cargo.toml": "fdb1d5d6c67ff9aa2dce3ba5b0a9b26cf584d67328fd64e9d7a6eb71a292ae08"
-  },
-  "change": "Upgrade bundled SQLite to 3.54.1 with SQLx 0.9.1 and rusqlite 0.42 to resolve RUSTSEC-2026-0459, and add the Cardea v4 client crates to the Controller (dependencies only, no wire or SDK change)"
-}
+null
