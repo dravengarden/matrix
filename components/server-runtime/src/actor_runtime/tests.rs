@@ -15,10 +15,10 @@ use std::{
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-mod fixtures {
+pub(crate) mod fixtures {
     include!("../home_admission/tests/fixtures.rs");
 
-    pub(super) fn owner_key() -> Vec<u8> {
+    pub(crate) fn owner_key() -> Vec<u8> {
         let _ = pins();
         decode(OWNER)
     }
@@ -39,7 +39,7 @@ const BILL: DispatchReceipt = DispatchReceipt {
     actual_minor: 7,
 };
 
-struct Backend(Arc<Notify>);
+pub(crate) struct Backend(Arc<Notify>);
 impl MultithreadProbe for Backend {
     fn supports_multithreaded(&self) -> bool {
         true
@@ -63,7 +63,7 @@ impl PoolBackend for Backend {
 }
 
 #[derive(Default)]
-struct Executor {
+pub(crate) struct Executor {
     paused: Notify,
     terminated: Arc<Notify>,
     fail_launch: std::sync::atomic::AtomicU64,
@@ -98,7 +98,7 @@ impl ActorPackExecutor for Executor {
             .await
     }
 }
-type Host = ActorRuntimeHost<Backend, Executor>;
+pub(crate) type Host = ActorRuntimeHost<Backend, Executor>;
 
 fn generation(host: &Host, name: &str) -> Result<PoolGenerationSpec> {
     let publish = |part: &str| -> Result<String> {
@@ -138,6 +138,10 @@ async fn start(
             Ok(())
         },
     )?;
+    start_admitted(writer, admission).await
+}
+
+pub(crate) async fn start_admitted(writer: HomeWriter, admission: TurnAdmission) -> Result<Host> {
     let executor = Executor::default();
     let backend = Backend(executor.terminated.clone());
     let host = Host::new(writer, admission, backend, 128, executor);
@@ -149,7 +153,7 @@ async fn open(path: &Path) -> Result<Host> {
     start(path, Startup::Live, EMPTY, Arc::default()).await
 }
 
-fn request<'a>(epoch: i64, actor: &'a str, op: &'a str, version: i64) -> Turn<'a> {
+pub(crate) fn request<'a>(epoch: i64, actor: &'a str, op: &'a str, version: i64) -> Turn<'a> {
     Turn {
         actor,
         owner_scope: AUTH.owner_scope,
@@ -176,7 +180,11 @@ fn reference(turn: &mut Turn<'_>) {
 }
 
 impl Host {
-    fn scalar(&self, sql: &str) -> i64 {
+    pub(crate) fn writer_locked(&self) -> bool {
+        self.home.is_locked()
+    }
+
+    pub(crate) fn scalar(&self, sql: &str) -> i64 {
         self.home
             .lock()
             .writer
@@ -401,12 +409,32 @@ async fn duplicate_operations_race_replay_conflict_and_expire_by_scope() -> Resu
     let mut original = intent(1, "idempotent");
     let mut changed = intent(1, "idempotent");
     changed.input["effects"][0]["payload"] = json!("different");
-    let (one, two, other) =
-        tokio::join!(biased;host.turn(&original),host.turn(&original),host.turn(&changed));
-    let (one, two) = (one?, two?);
-    assert_eq!(one.id, two.id);
-    assert_ne!(one.replay, two.replay);
-    assert_eq!(other.unwrap_err().to_string(), "operation conflict");
+    let (one, two, other) = tokio::join!(
+        host.turn(&original),
+        host.turn(&original),
+        host.turn(&changed)
+    );
+    // Blocking workers can commit in either order. Exactly one payload
+    // wins, and every request for the other payload must conflict.
+    let one = match other {
+        Ok(winner) => {
+            assert_eq!(one.unwrap_err().to_string(), "operation conflict");
+            assert_eq!(two.unwrap_err().to_string(), "operation conflict");
+            std::mem::swap(&mut original, &mut changed);
+            assert!(!winner.replay);
+            let replay = host.turn(&original).await?;
+            assert!(replay.replay);
+            assert_eq!(winner.id, replay.id);
+            winner
+        }
+        Err(error) => {
+            assert_eq!(error.to_string(), "operation conflict");
+            let (one, two) = (one?, two?);
+            assert_eq!(one.id, two.id);
+            assert_ne!(one.replay, two.replay);
+            one
+        }
+    };
     drop(host);
     let host = open(root.path()).await?;
     original.home_epoch = 2;
@@ -525,7 +553,7 @@ async fn cas_digest_before_database_and_pins_across_collection() -> Result<()> {
     Ok(())
 }
 
-fn remote(turn: &mut Turn<'_>) {
+pub(crate) fn remote(turn: &mut Turn<'_>) {
     turn.origin = AdmissionOrigin::RemotePeer {
         peer_node_id: "phone",
         presentation_generation: 3,

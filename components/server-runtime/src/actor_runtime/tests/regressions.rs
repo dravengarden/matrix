@@ -17,11 +17,12 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
     }}]);
     let receipt = {
         let mut home = host.home.lock();
-        let snapshot = envelope::snapshot(&home.writer, &turn, AUTH)?;
+        let context = turn::TurnContext::from(&turn);
+        let snapshot = envelope::snapshot(&home.writer, &context, AUTH)?;
         envelope::commit(
             &mut home,
             AUTH,
-            &turn,
+            &context,
             snapshot,
             turn.input.clone(),
             envelope::digest(&turn)?,
@@ -248,5 +249,93 @@ async fn live_revocation_fences_k2_and_survives_a_cold_netmap() -> Result<()> {
         .execution,
         ExecutionState::Prepared
     );
+    Ok(())
+}
+
+// Hold the writer on a blocking worker. The current-thread runtime must
+// remain able to poll the operation and release the writer without a timer.
+async fn while_writer_held(host: &Host, work: impl Future<Output = ()>) -> Result<()> {
+    let home = host.home.clone();
+    let (held, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _lock = home.lock();
+        held.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    ready.await?;
+    work.await;
+    release.send(())?;
+    holder.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn contended_turn_and_dispatch_do_not_park_the_runtime() -> Result<()> {
+    let root = tempdir()?;
+    let host = open(root.path()).await?;
+    let turn = intent(1, "idempotent");
+    let mut update = std::pin::pin!(host.turn(&turn));
+    while_writer_held(&host, async {
+        assert!(futures::poll!(&mut update).is_pending());
+    })
+    .await?;
+    update.await?;
+    let attempt = host.send().attempt;
+    let worker = std::thread::current().id();
+    let (sent, response) = tokio::sync::oneshot::channel();
+    let (started, sending) = tokio::sync::oneshot::channel();
+    let mut dispatch = std::pin::pin!(host.dispatch(AUTH, &attempt, |_| async {
+        started.send(()).unwrap();
+        response.await?;
+        assert_eq!(std::thread::current().id(), worker);
+        Ok(BILL)
+    }));
+    while_writer_held(&host, async {
+        assert!(futures::poll!(&mut dispatch).is_pending());
+    })
+    .await?;
+    tokio::select! {
+        result = &mut dispatch => panic!("dispatch finished before send: {result:?}"),
+        ready = sending => ready?,
+    }
+    while_writer_held(&host, async {
+        sent.send(()).unwrap();
+        assert!(futures::poll!(&mut dispatch).is_pending());
+    })
+    .await?;
+    assert_eq!(dispatch.await?.charged, Some(7));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_dispatch_fences_claim_without_blocking_on_the_writer() -> Result<()> {
+    let root = tempdir()?;
+    let host = Arc::new(open(root.path()).await?);
+    host.turn(&intent(1, "idempotent")).await?;
+    let attempt = host.send().attempt;
+    let (started, sending) = tokio::sync::oneshot::channel();
+    let task = host.clone();
+    let dispatch = tokio::spawn(async move {
+        task.dispatch(AUTH, &attempt, |_| async {
+            started.send(()).unwrap();
+            std::future::pending().await
+        })
+        .await
+    });
+    sending.await?;
+    while_writer_held(&host, async {
+        dispatch.abort();
+        assert!(dispatch.await.unwrap_err().is_cancelled());
+    })
+    .await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.send().execution != ExecutionState::WorkerLost {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(host.send().may_have_sent);
+    assert_eq!(host.budget(), (10, 0));
     Ok(())
 }

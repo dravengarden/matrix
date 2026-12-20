@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{CrashPoint, Turn, now_ms};
+use super::{CrashPoint, Turn, now_ms, turn::TurnContext};
 use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, LocalCas, Message, ObjectRef, Receipt,
     Transition, Wake,
@@ -102,7 +102,7 @@ pub(super) fn pin(cas: &LocalCas, digest: &str) -> Result<ObjectRef> {
 
 pub(super) fn snapshot(
     writer: &HomeWriter,
-    turn: &Turn<'_>,
+    turn: &TurnContext,
     auth: Authority<'_>,
 ) -> Result<ActorSnapshot> {
     let now = now_ms();
@@ -121,7 +121,7 @@ pub(super) fn snapshot(
                 AND NOT EXISTS(SELECT 1 FROM revoked WHERE device=?2 AND generation>=?3)
                 AND (a.owner_scope IS NULL OR a.owner_scope=?4),coalesce(a.revision,0),a.state
              FROM home LEFT JOIN actors a ON a.actor=?1",
-            (turn.actor, auth.device, auth.generation, auth.owner_scope),
+            (&turn.actor, auth.device, auth.generation, auth.owner_scope),
             |row| {
                 Ok((
                     row.get::<_, bool>(0)?,
@@ -134,7 +134,7 @@ pub(super) fn snapshot(
         let state = match bytes {
             None => Value::Null,
             Some(bytes) if version == 1 && bytes.first() == Some(&b'[') => {
-                super::session::initial_state(&bytes, auth.owner_scope, turn.actor)?
+                super::session::initial_state(&bytes, auth.owner_scope, &turn.actor)?
             }
             Some(bytes) => serde_json::from_slice::<Value>(&bytes)?
                 .get("state")
@@ -152,7 +152,7 @@ pub(super) fn snapshot(
 pub(super) fn commit(
     home: &mut super::Home,
     auth: Authority<'_>,
-    turn: &Turn<'_>,
+    turn: &TurnContext,
     snapshot: ActorSnapshot,
     output: Value,
     request_digest: [u8; 32],
@@ -167,7 +167,7 @@ pub(super) fn commit(
     );
     amount(t.expected_version)?;
     ensure!(t.expected_version == snapshot.version, "stale revision");
-    super::resources::validate(writer, turn.actor, &t.resources, admitted_now)?;
+    super::resources::validate(writer, &turn.actor, &t.resources, admitted_now)?;
     let state = serde_json::to_vec(&json!({
         "state": t.state.unwrap_or(snapshot.state),
         "resources": t.resources,"events": t.events, "atMs": admitted_now, "opId": t.op_id
@@ -252,10 +252,10 @@ pub(super) fn commit(
     let receipt = writer.commit(&Transition {
         priority: turn.priority,
         authority: auth,
-        actor: turn.actor,
+        actor: &turn.actor,
         home_epoch: turn.home_epoch,
         expected_revision: t.expected_version,
-        op_id: turn.op_id,
+        op_id: &turn.op_id,
         request_digest,
         created_at_ms: turn.created_at_ms,
         state: &state,
@@ -266,7 +266,7 @@ pub(super) fn commit(
     })?;
     CrashPoint::AfterCommit.hit();
     if !receipt.replay {
-        home.activate(turn.actor, turn.home_epoch, &t.resources, admitted_now)?;
+        home.activate(&turn.actor, turn.home_epoch, &t.resources, admitted_now)?;
     }
     Ok(receipt)
 }
@@ -275,14 +275,14 @@ pub(super) fn commit(
 // change. HomeWriter repeats the comparison transactionally for racing turns.
 pub(super) fn replay(
     writer: &HomeWriter,
-    turn: &Turn<'_>,
+    turn: &TurnContext,
     digest: [u8; 32],
 ) -> Result<Option<Receipt>> {
     writer.checkpoints().with_reader(|db| {
         let mut query = db.prepare("SELECT receipt,revision,actor,request_digest FROM seen_ops
             JOIN log USING(receipt) WHERE owner_scope=?1 AND op_id=?2 AND
             (created_at_ms>=?3 OR EXISTS(SELECT 1 FROM effects e WHERE e.receipt=seen_ops.receipt AND charged IS NULL))")?;
-        let mut rows = query.query((turn.owner_scope,turn.op_id,now_ms()-30*86_400_000))?;
+        let mut rows = query.query((&turn.owner_scope,&turn.op_id,now_ms()-30*86_400_000))?;
         let Some(row) = rows.next()? else {return Ok(None)};
         ensure!(row.get::<_,String>(2)? == turn.actor && row.get::<_,Vec<u8>>(3)? == digest, "operation conflict");
         Ok(Some(Receipt {id:row.get(0)?,revision:row.get(1)?,replay:true}))

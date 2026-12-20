@@ -9,7 +9,8 @@ mod maintenance;
 mod resources;
 mod session;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+mod turn;
 
 pub use admission::TurnAdmission;
 pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
@@ -28,10 +29,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::actor_ledger::{
-    HomeWriter, LocalCas, ObjectRef, Receipt, RecoveryEvidence, TransitionPriority,
-};
-use crate::home_admission::AdmissionOrigin;
+use crate::actor_ledger::{HomeWriter, LocalCas, ObjectRef, RecoveryEvidence, TransitionPriority};
+use crate::home_admission::{AdmissionOrigin, NetmapApplyError};
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -110,8 +109,8 @@ struct Home {
     admission: TurnAdmission,
 }
 
-struct InFlight<'a>(&'a AtomicUsize);
-impl Drop for InFlight<'_> {
+struct InFlight(Arc<AtomicUsize>);
+impl Drop for InFlight {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
@@ -124,12 +123,12 @@ struct GenerationPins {
 }
 
 pub struct ActorRuntimeHost<B, E> {
-    home: Mutex<Home>,
-    cas: LocalCas,
+    home: Arc<Mutex<Home>>,
+    cas: Arc<LocalCas>,
     executor: E,
     pool: Arc<PoolSupervisor<B>>,
     pins: Arc<tokio::sync::Mutex<GenerationPins>>,
-    turns: AtomicUsize,
+    turns: Arc<AtomicUsize>,
 }
 
 impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
@@ -142,16 +141,16 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         executor: E,
     ) -> Self {
         Self {
-            cas: writer.cas().clone(),
-            home: Mutex::new(Home {
+            cas: Arc::new(writer.cas().clone()),
+            home: Arc::new(Mutex::new(Home {
                 writer,
                 admission,
                 resources_fenced: false,
-            }),
+            })),
             executor,
             pool: PoolSupervisor::new(backend, max_memory_mb),
             pins: Arc::default(),
-            turns: AtomicUsize::new(0),
+            turns: Arc::default(),
         }
     }
 
@@ -184,11 +183,12 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     /// Apply a Cardea-authenticated map. Close the returned connections before
     /// serving more traffic. In-flight proposals must pass the new floor too.
     pub fn apply_authenticated(&self, map: Netmap) -> Result<Vec<String>> {
-        let mut home = self.home.lock();
-        let Home {
-            writer, admission, ..
-        } = &mut *home;
-        admission.apply(writer, map, now_ms())
+        self.apply_netmap_revocations(map, &now_ms)
+            .map_err(|error| match error {
+                NetmapApplyError::Conflict(source) | NetmapApplyError::Persistence(source) => {
+                    source
+                }
+            })
     }
 
     pub fn replay_journal(&self, evidence: RecoveryEvidence<'_>) -> Result<()> {
@@ -241,71 +241,5 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         let outcome = self.pool.shutdown().await?;
         *pins = GenerationPins::default();
         Ok(outcome)
-    }
-
-    pub async fn turn(&self, turn: &Turn<'_>) -> Result<Receipt> {
-        let digest = envelope::digest(turn)?;
-        const MAX_HANDOFFS: usize = 3;
-        let mut handoffs = 0;
-        loop {
-            let snapshot = {
-                let mut home = self.home.lock();
-                let auth = home
-                    .admission
-                    .authorize(turn.owner_scope, &turn.origin, now_ms())?;
-                anyhow::ensure!(!home.resources_fenced, "reopen Home after K3 failure");
-                let snapshot = envelope::snapshot(&home.writer, turn, auth)?;
-                if let Some(receipt) = envelope::replay(&home.writer, turn, digest)? {
-                    return Ok(receipt);
-                }
-                snapshot
-            };
-            let lease = self.pool.acquire()?;
-            self.turns.fetch_add(1, Ordering::SeqCst);
-            let _count = InFlight(&self.turns);
-            let output = match self
-                .executor
-                .execute(lease.instance(), &snapshot, turn.op_id, &turn.input)
-                .await
-            {
-                Ok(output) => output,
-                Err(error) => {
-                    // Only pure evaluation is repeatable. A rollback can reuse
-                    // a digest and color, so compare exact launches.
-                    let failed = lease.instance().launch_id;
-                    drop(lease);
-                    if handoffs == MAX_HANDOFFS
-                        || !self
-                            .pool
-                            .acquire()
-                            .is_ok_and(|active| active.instance().launch_id != failed)
-                    {
-                        return Err(error);
-                    }
-                    handoffs += 1;
-                    continue;
-                }
-            };
-            let mut home = self.home.lock();
-            let admitted_now = now_ms();
-            let auth = home
-                .admission
-                .authorize(turn.owner_scope, &turn.origin, admitted_now)?;
-            // Another turn may have won while this Pack ran. Recheck before
-            // validating its proposal against the now-current resource leases.
-            if let Some(receipt) = envelope::replay(&home.writer, turn, digest)? {
-                envelope::snapshot(&home.writer, turn, auth)?;
-                return Ok(receipt);
-            }
-            return envelope::commit(
-                &mut home,
-                auth,
-                turn,
-                snapshot,
-                output,
-                digest,
-                admitted_now,
-            );
-        }
     }
 }
