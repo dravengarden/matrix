@@ -79,7 +79,7 @@ export interface EffectRecord extends EffectIntent, BudgetReservation {
   readonly settlement: BudgetSettlement | null;
 }
 
-/** bindingKey scopes a resource to a lifetime. A replacement advances generation. */
+/** resourceId identifies the resource across scopes. Each rebind advances its generation. */
 export interface ResourceRequest {
   readonly bindingKey: string;
   readonly kind: string;
@@ -94,7 +94,12 @@ export interface ResourceBinding extends ResourceRequest {
 }
 export type ResourceChange =
   | { readonly type: "bind"; readonly binding: ResourceRequest }
-  | { readonly type: "release"; readonly bindingKey: string; readonly generation: number };
+  | {
+      readonly type: "release";
+      readonly resourceId: string;
+      readonly bindingKey: string;
+      readonly generation: number;
+    };
 
 /** K1 proposal. The Home supplies authenticated authority, epoch and canonical request digest. */
 export interface TransitionEnvelope<TState> {

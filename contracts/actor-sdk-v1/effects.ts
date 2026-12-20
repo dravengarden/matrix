@@ -11,16 +11,16 @@ export function isEffectTerminal(effect: EffectRecord): boolean {
   return effect.settlement !== null;
 }
 
-/** A new attempt needs an available worker slot and evidence for every possible prior send. */
-export function canAutoRetryEffect(effect: EffectRecord, idempotencyProven = false): boolean {
-  if (
-    isEffectTerminal(effect) ||
-    (effect.execution !== "prepared" && effect.execution !== "worker_lost")
-  )
-    return false;
+/** A lost worker can restart directly only if its generation never claimed dispatch.
+ * After a possible send, reconciliation records the proof by returning to prepared. */
+export function canAutoRetryEffect(effect: EffectRecord): boolean {
+  if (isEffectTerminal(effect)) return false;
+  if (effect.execution === "worker_lost") return effect.sentGeneration !== effect.attemptGeneration;
+  if (effect.execution !== "prepared") return false;
   if (!effect.mayHaveSent) return effect.outcome === "not_sent";
   return (
-    effect.class === "idempotent" && idempotencyProven === true && effect.outcome === "unknown"
+    (effect.class === "idempotent" && effect.outcome === "unknown") ||
+    (effect.class === "authoritative" && effect.outcome === "not_applied")
   );
 }
 

@@ -84,7 +84,11 @@ export function canonicalJson(
           (key) =>
             JSON.stringify(key) +
             ":" +
-            canonicalJson((value as Record<string, unknown>)[key], field + "." + key, parents),
+            canonicalJson(
+              (value as Record<string, unknown>)[key],
+              field ? field + "." + key : key,
+              parents,
+            ),
         )
         .join(",") +
       "}";
@@ -115,7 +119,13 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
   ] as const) {
     if (!Array.isArray(t[key])) throw new ActorSdkValidationError(key, "be an array", t[key]);
   }
-  t.objects.forEach((object, i) => validateObjectRef(object, `objects[${i}]`));
+  if (t.state !== undefined) canonicalJson(t.state, "state");
+  t.events.forEach((event, i) => canonicalJson(event, `events[${i}]`));
+  const objects = t.objects.map((object, i) => {
+    validateObjectRef(object, `objects[${i}]`);
+    const { contentType, ...rest } = object;
+    return contentType === undefined ? rest : object;
+  });
   t.messages.forEach((message, i) => {
     validateIdentifier(`messages[${i}].recipient`, message?.recipient);
     canonicalJson(message.payload, `messages[${i}].payload`);
@@ -148,17 +158,19 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
     validateNonnegativeInteger(field + ".reservedMinor", hold.reservedMinor);
   });
   const bindings = new Set<string>();
+  const resourceIds = new Set<string>();
   t.resources.forEach((change, i) => {
     const field = `resources[${i}]`;
     if (change?.type === "bind") {
       const b = change.binding;
       unique(bindings, field + ".binding.bindingKey", b?.bindingKey);
-      validateIdentifier(field + ".binding.resourceId", b.resourceId);
+      unique(resourceIds, field + ".binding.resourceId", b.resourceId);
       validateIdentifier(field + ".binding.kind", b.kind);
       validateNonnegativeInteger(field + ".binding.expiresAtMs", b.expiresAtMs);
       canonicalJson(b.metadata, field + ".binding.metadata");
     } else if (change?.type === "release") {
       unique(bindings, field + ".bindingKey", change.bindingKey);
+      unique(resourceIds, field + ".resourceId", change.resourceId);
       if (!Number.isSafeInteger(change.generation) || change.generation < 1)
         throw new ActorSdkValidationError(
           field + ".generation",
@@ -172,7 +184,9 @@ export function validateTransition(t: TransitionEnvelope<unknown>): string {
         (change as { type?: unknown } | null)?.type,
       );
   });
-  return canonicalJson(t);
+  // Only declared optional fields can be omitted. Undefined payloads remain invalid.
+  const { state, ...rest } = t;
+  return canonicalJson({ ...(state === undefined ? rest : t), objects }, "");
 }
 
 /** Collect one atomic proposal. build() validates and detaches all caller-owned data. */
@@ -214,8 +228,8 @@ export class TransitionBuilder<TState = Json> {
     this.resources.push({ type: "bind", binding });
     return this;
   }
-  releaseResource(bindingKey: string, generation: number) {
-    this.resources.push({ type: "release", bindingKey, generation });
+  releaseResource(resourceId: string, bindingKey: string, generation: number) {
+    this.resources.push({ type: "release", resourceId, bindingKey, generation });
     return this;
   }
   reserveBudget(hold: BudgetReservation) {

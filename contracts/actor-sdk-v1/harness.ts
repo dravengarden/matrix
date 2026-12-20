@@ -18,7 +18,7 @@ import {
   validateNonnegativeInteger,
   validateTransition,
 } from "./transition.ts";
-import { computeBudgetSettlement } from "./effects.ts";
+import { canAutoRetryEffect, computeBudgetSettlement } from "./effects.ts";
 
 export interface HarnessOptions<TState> extends ActorSpec<TState> {
   readonly dailyCapMinor: number;
@@ -88,31 +88,39 @@ export class ActorTestHarness<TState> {
     const staged = new Map(this.bindings);
     for (const change of changes) {
       if (change.type === "release") {
-        const old = staged.get(change.bindingKey);
-        if (!old || old.generation !== change.generation)
+        const old = staged.get(change.resourceId);
+        if (!old || old.released)
+          throw new ActorSdkValidationError(
+            "resourceId",
+            "identify an unreleased binding",
+            change.resourceId,
+          );
+        if (old.generation !== change.generation)
           throw new ActorSdkValidationError(
             "generation",
             "match the current binding generation",
             change.generation,
           );
-        staged.set(change.bindingKey, { ...old, released: true });
+        if (old.bindingKey !== change.bindingKey)
+          throw new ActorSdkValidationError(
+            "bindingKey",
+            "match the current resource scope",
+            change.bindingKey,
+          );
+        staged.set(change.resourceId, { ...old, released: true });
         continue;
       }
       const b = change.binding;
-      const old = staged.get(b.bindingKey);
+      const old = staged.get(b.resourceId);
       if (old && !old.released && old.expiresAtMs > this.now)
         throw new ActorSdkValidationError(
-          "bindingKey",
+          "resourceId",
           "be released or expired before replacement",
-          b.bindingKey,
+          b.resourceId,
         );
       if (b.expiresAtMs <= this.now)
         throw new ActorSdkValidationError("expiresAtMs", "be in the future", b.expiresAtMs);
-      for (const live of staged.values()) {
-        if (!live.released && live.expiresAtMs > this.now && live.resourceId === b.resourceId)
-          throw new ActorSdkValidationError("resourceId", "have no live binding", b.resourceId);
-      }
-      staged.set(b.bindingKey, {
+      staged.set(b.resourceId, {
         ...b,
         ownerActorId: this.current.actorId,
         generation: (old?.generation ?? 0) + 1,
@@ -217,8 +225,8 @@ export class ActorTestHarness<TState> {
   /** Simulate the host starting a worker and claiming its one send before dispatch. */
   dispatchEffect(effectId: string, previousGeneration: number): number {
     const effect = this.active(effectId, previousGeneration);
-    if (effect.execution !== "prepared")
-      throw new ActorSdkValidationError("execution", "be prepared", effect.execution);
+    if (!canAutoRetryEffect(effect))
+      throw new ActorSdkValidationError("execution", "allow a new attempt", effect.execution);
     const generation = previousGeneration + 1;
     this.records.set(effectId, {
       ...effect,
@@ -245,6 +253,7 @@ export class ActorTestHarness<TState> {
     const effect = this.active(effectId, generation);
     if (
       effect.execution !== "worker_lost" ||
+      effect.sentGeneration !== generation ||
       !(
         (effect.class === "idempotent" && proof === "idempotent") ||
         (effect.class === "authoritative" && proof === "not_applied")

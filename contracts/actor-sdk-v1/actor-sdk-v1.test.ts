@@ -81,7 +81,7 @@ test("validation points to the offending input and its constraint", () => {
   invalid(() => propose(-1).build(), "expectedVersion", -1);
   invalid(() => propose(0, "").build(), "opId", "");
   invalid(
-    () => propose().bindResource(binding).releaseResource("session", 1).build(),
+    () => propose().bindResource(binding).releaseResource("tab2", "session", 1).build(),
     "resources[1].bindingKey",
     "session",
   );
@@ -90,6 +90,11 @@ test("validation points to the offending input and its constraint", () => {
     "reservations[0].effectId",
     "x",
   );
+  invalid(
+    () => propose().bindResource(binding).releaseResource("tab1", "other", 1).build(),
+    "resources[1].resourceId",
+    "tab1",
+  );
   for (const n of [-1, 0.1, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
     invalid(() => hold(0, "x", n).build(), "reservations[0].reservedMinor", n);
     invalid(() => computeBudgetSettlement(n, 1), "reservedMinor", n);
@@ -97,34 +102,84 @@ test("validation points to the offending input and its constraint", () => {
   }
 });
 
-test("K2 execution alone never implies a receipt or permission to send", () => {
+test("optional undefined fields replay as omitted while JSON payloads stay strict", () => {
+  const h = harness();
+  const object = { sha256: digest, sizeBytes: 12 };
+  const t = propose()
+    .referenceObject({ ...object, contentType: undefined })
+    .build();
+  h.commit({ ...t, state: undefined });
+  assert(h.commit(propose().referenceObject(object).build()).replay);
+  assertEquals(h.snapshot.state, 0);
+  invalid(() => propose().appendLog(NaN).build(), "events[0]", NaN);
+  invalid(() => propose().setState(Infinity).build(), "state", Infinity);
+  invalid(
+    () => transition<{ nested: undefined }>("a", 0, "x").setState({ nested: undefined }).build(),
+    "state.nested",
+    undefined,
+  );
+  invalid(
+    () =>
+      propose()
+        .appendLog(undefined as unknown as null)
+        .build(),
+    "events[0]",
+    undefined,
+  );
+});
+
+test("K2 retry admission distinguishes reconciliation from a lost unsent attempt", () => {
   const h = harness();
   h.commit(hold(0, "send", 10).build());
   const base = h.effects[0];
-  for (const execution of ["prepared", "running", "worker_lost", "stopped", "abandoned"] as const) {
-    for (const outcome of [
-      "not_sent",
-      "applied",
-      "not_applied",
-      "partially_applied",
-      "unknown",
+  const reconciled = {
+    idempotent: "unknown",
+    authoritative: "not_applied",
+    unverifiable: null,
+  } as const;
+  for (const kind of ["idempotent", "authoritative", "unverifiable"] as const) {
+    for (const execution of [
+      "prepared",
+      "running",
+      "worker_lost",
+      "stopped",
+      "abandoned",
     ] as const) {
-      const mayHaveSent = outcome !== "not_sent";
-      const effect: EffectRecord = { ...base, execution, outcome, mayHaveSent };
-      const available = execution === "prepared" || execution === "worker_lost";
-      assertEquals(isEffectAmbiguous(effect), outcome === "unknown");
-      assertEquals(isEffectTerminal(effect), false);
-      assertEquals(canAutoRetryEffect(effect), available && !mayHaveSent);
-      assertEquals(
-        canAutoRetryEffect(effect, true),
-        available && (!mayHaveSent || outcome === "unknown"),
-      );
-      assertEquals(
-        canAutoRetryEffect({ ...effect, class: "unverifiable" }, true),
-        available && !mayHaveSent,
-      );
+      for (const outcome of [
+        "not_sent",
+        "applied",
+        "not_applied",
+        "partially_applied",
+        "unknown",
+      ] as const) {
+        for (const sentGeneration of [1, 2]) {
+          const mayHaveSent = outcome !== "not_sent";
+          const effect: EffectRecord = {
+            ...base,
+            class: kind,
+            execution,
+            outcome,
+            mayHaveSent,
+            attemptGeneration: 2,
+            sentGeneration,
+          };
+          const prepared =
+            execution === "prepared" && (!mayHaveSent || outcome === reconciled[kind]);
+          const lostBeforeDispatch = execution === "worker_lost" && sentGeneration === 1;
+          assertEquals(isEffectAmbiguous(effect), outcome === "unknown");
+          assertEquals(isEffectTerminal(effect), false);
+          assertEquals(canAutoRetryEffect(effect), prepared || lostBeforeDispatch);
+          assertEquals(
+            canAutoRetryEffect({ ...effect, settlement: computeBudgetSettlement(10, 0) }),
+            false,
+          );
+        }
+      }
     }
   }
+  assert(canAutoRetryEffect({ ...base, execution: "worker_lost", attemptGeneration: 1 }));
+  assert(!canAutoRetryEffect({ ...base, mayHaveSent: true }));
+  assert(!canAutoRetryEffect({ ...base, outcome: "unknown" }));
 });
 
 test("reconciliation keeps the send flag and fences delayed attempts and receipts", () => {
@@ -134,7 +189,9 @@ test("reconciliation keeps the send flag and fences delayed attempts and receipt
     const first = h.dispatchEffect("send", 0);
     h.workerLost("send", first);
     assert(!canAutoRetryEffect(h.effects[0]));
+    invalid(() => h.dispatchEffect("send", first), "execution", "worker_lost");
     h.reconcileRetry("send", first, kind === "authoritative" ? "not_applied" : "idempotent");
+    assert(canAutoRetryEffect(h.effects[0]));
     assert(h.effects[0].mayHaveSent);
     assertEquals(h.budget.reservedMinor, 10);
     const second = h.dispatchEffect("send", first);
@@ -154,9 +211,7 @@ test("Class 3 abandonment holds funds across midnight until evidence arrives", (
   h.workerLost("send", 1);
   const effect = h.effects[0];
   assertEquals(effect.execution, "abandoned");
-  assert(
-    isEffectAmbiguous(effect) && !isEffectTerminal(effect) && !canAutoRetryEffect(effect, true),
-  );
+  assert(isEffectAmbiguous(effect) && !isEffectTerminal(effect) && !canAutoRetryEffect(effect));
   invalid(() => h.reconcileRetry("send", 1, "idempotent"), "proof", "idempotent");
   invalid(() => h.settleEffect("send", 1, "applied", 4), "evidenceRef", "");
   h.advanceClockAndFireWakes(86_400_000);
@@ -272,22 +327,55 @@ test("clock fires due wakes once in stable deadline order", () => {
   invalid(() => h.advanceClockAndFireWakes(1), "nowMs", 1);
 });
 
-test("K3 expiry and replacement fence delayed cleanup", () => {
+test("K3 a different resource in the same scope preserves expired cleanup work", () => {
   const h = harness();
   h.commit(propose().bindResource(binding).build());
-  const replace = propose(1, "replace")
-    .bindResource({ ...binding, expiresAtMs: 200 })
-    .build();
-  invalid(() => h.commit(replace), "bindingKey", "session");
+  h.advanceClockAndFireWakes(100);
+  h.commit(
+    propose(1, "next")
+      .bindResource({ ...binding, resourceId: "tab2", expiresAtMs: 200 })
+      .build(),
+  );
+  assertEquals(
+    h.listUnreleasedResources().map((b) => [b.resourceId, b.generation]),
+    [
+      ["tab1", 1],
+      ["tab2", 1],
+    ],
+  );
+  h.commit(propose(2, "cleanup").releaseResource("tab1", "session", 1).build());
+  assertEquals(
+    h.listUnreleasedResources().map((b) => b.resourceId),
+    ["tab2"],
+  );
+});
+
+test("K3 resource generations fence stale cleanup across scope changes and release", () => {
+  const h = harness();
+  h.commit(propose().bindResource(binding).build());
+  const replacement = { ...binding, bindingKey: "next", expiresAtMs: 200 };
+  const replace = propose(1, "replace").bindResource(replacement).build();
+  invalid(() => h.commit(replace), "resourceId", "tab1");
   h.advanceClockAndFireWakes(100);
   h.commit(replace);
   invalid(
-    () => h.commit(propose(2, "late").releaseResource("session", 1).build()),
+    () => h.commit(propose(2, "late").releaseResource("tab1", "session", 1).build()),
     "generation",
     1,
   );
-  assertEquals(h.listUnreleasedResources()[0].generation, 2);
-  h.commit(propose(2, "release").releaseResource("session", 2).build());
+  invalid(
+    () => h.commit(propose(2, "wrong").releaseResource("tab1", "session", 2).build()),
+    "bindingKey",
+    "session",
+  );
+  assertEquals(h.listUnreleasedResources(), [
+    { ...replacement, generation: 2, released: false, ownerActorId: "a" },
+  ]);
+  const release = propose(2, "release").releaseResource("tab1", "next", 2).build();
+  h.commit(release);
+  assert(h.commit(release).replay);
   assertEquals(h.listUnreleasedResources(), []);
   assert(h.resources[0].released);
+  h.commit(propose(3, "rebind").bindResource(replacement).build());
+  assertEquals(h.listUnreleasedResources()[0].generation, 3);
 });
