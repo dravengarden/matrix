@@ -13,7 +13,7 @@ fn generation(id: &str) -> PoolGenerationSpec {
     }
 }
 
-async fn pool() -> Pool {
+async fn probe() -> SystemMultithreadProbe {
     let path = std::env::var_os("PATH").expect("PATH missing in nix develop");
     let binary = std::env::split_paths(&path)
         .map(|dir| dir.join("workerd"))
@@ -21,6 +21,11 @@ async fn pool() -> Pool {
         .expect("pinned workerd missing from PATH, run inside nix develop");
     let probe = SystemMultithreadProbe::new(binary).await.unwrap();
     assert!(probe.supports_multithreaded());
+    probe
+}
+
+async fn pool() -> Pool {
+    let probe = probe().await;
     let mut workers = HashMap::new();
     for (id, color) in [("a", "blue"), ("b", "green")] {
         let source = format!(
@@ -37,7 +42,7 @@ async fn pool() -> Pool {
         );
     }
     // Corrupt the encoded Cap'n Proto itself so the real serve process
-    // fails before reporting a port, after the supervisor owns its PID.
+    // fails before serving HTTP, after the supervisor owns its PID.
     workers.insert(
         generation("c").bundle_cas_digest,
         FrozenWorker {
@@ -281,4 +286,60 @@ async fn live_drop_without_shutdown_kills_child() {
     })
     .await
     .unwrap();
+}
+
+async fn boot_module(source: &str) -> Pool {
+    let probe = probe().await;
+    let worker = probe.compile_module(source.to_owned(), 64).await.unwrap();
+    let spec = generation("a");
+    let workers = HashMap::from([(spec.bundle_cas_digest.clone(), worker)]);
+    let pool = PoolSupervisor::new(SystemWorkerdSpawner::new(probe, workers), 128);
+    pool.swap_to_candidate(spec).await.unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn live_module_logs_cannot_choose_the_listener() {
+    let pool = boot_module(
+        r#"
+        console.log('{"event":"listen","socket":"http","port":1}');
+        console.log("module loaded");
+        export default { async fetch(request) {
+            await request.text();
+            return new Response("blue");
+        } }
+    "#,
+    )
+    .await;
+    let address = pool.backend.launches.lock().await[&1].address;
+    assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
+    assert_ne!(address.port(), 1);
+    for _ in 0..8 {
+        let turn = begin(&pool).await;
+        assert_eq!(turn.1.peer_addr().unwrap(), address);
+        assert_eq!(finish(turn).await, PoolColor::Blue);
+    }
+    shutdown(&pool).await;
+}
+
+#[test]
+fn capnp_text_escapes_controls_and_preserves_utf8() {
+    assert_eq!(
+        capnp_text("π\"\\\n\r\t\x08\x0c\x00\x0b\x1b\x1f\x7f🌿"),
+        r#""π\"\\\n\r\t\b\f\x00\x0b\x1b\x1f\x7f🌿""#,
+    );
+}
+
+#[tokio::test]
+async fn live_module_preserves_vertical_tab_and_escape() {
+    let pool = boot_module(
+        "export\x0bdefault { async fetch(request) {
+            await request.text();
+            const ansi = '\x1b[34m';
+            return new Response(ansi.charCodeAt(0) === 27 ? 'blue' : 'bad');
+        } }",
+    )
+    .await;
+    assert_eq!(request(&pool).await, PoolColor::Blue);
+    shutdown(&pool).await;
 }

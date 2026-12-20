@@ -6,12 +6,14 @@ use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::process::{Pid, Signal, kill_process};
 use std::collections::HashMap;
 use std::io::{self, Seek, Write};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -48,7 +50,7 @@ impl SystemMultithreadProbe {
             return Err(io::Error::other(PoolError::InvalidMemory));
         }
         let config = tokio::task::spawn_blocking(move || {
-            let module = serde_json::to_string(&source)?;
+            let module = capnp_text(&source);
             let config = format!(
                 r#"using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -93,6 +95,33 @@ const config :Workerd.Config = (
     }
 }
 
+// Cap'n Proto accepts two-digit hex escapes for control bytes, unlike
+// JSON's Unicode escapes. Preserve non-ASCII source text verbatim.
+fn capnp_text(source: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(source.len() + 2);
+    text.push('"');
+    for ch in source.chars() {
+        match ch {
+            '"' => text.push_str("\\\""),
+            '\\' => text.push_str("\\\\"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            '\t' => text.push_str("\\t"),
+            '\x08' => text.push_str("\\b"),
+            '\x0c' => text.push_str("\\f"),
+            c if c.is_ascii_control() => {
+                text.push_str("\\x");
+                text.push(HEX[c as usize >> 4] as char);
+                text.push(HEX[c as usize & 15] as char);
+            }
+            c => text.push(c),
+        }
+    }
+    text.push('"');
+    text
+}
+
 fn input_file(name: &str, data: &[u8]) -> io::Result<Stdio> {
     let mut file = std::fs::File::from(memfd_create(name, MemfdFlags::CLOEXEC)?);
     file.write_all(data)?;
@@ -114,7 +143,8 @@ pub struct FrozenWorker {
 struct Launch {
     child: Child,
     generation: Arc<PoolGenerationSpec>,
-    address: Option<SocketAddrV4>,
+    address: SocketAddr,
+    config: Option<crate::PrivateDirectory>,
 }
 
 pub struct SystemWorkerdSpawner {
@@ -132,7 +162,7 @@ impl SystemWorkerdSpawner {
         }
     }
 
-    async fn address(&self, instance: &PoolInstance) -> io::Result<SocketAddrV4> {
+    async fn address(&self, instance: &PoolInstance) -> io::Result<SocketAddr> {
         let mut launches = self.launches.lock().await;
         let launch = launches
             .get_mut(&instance.launch_id)
@@ -141,9 +171,7 @@ impl SystemWorkerdSpawner {
         if launch.child.try_wait()?.is_some() {
             return Err(io::Error::other("workerd exited"));
         }
-        launch
-            .address
-            .ok_or_else(|| io::Error::other("workerd not ready"))
+        Ok(launch.address)
     }
 }
 
@@ -171,21 +199,38 @@ impl PoolBackend for SystemWorkerdSpawner {
         command: &WorkerdCommandSpec,
     ) -> Result<(), String> {
         let generation = &instance.generation;
-        let spec = WorkerdCommandBuilder(self)
-            .loopback(generation, command)
-            .map_err(|e| e.to_string())?;
         let worker = self
             .workers
             .get(&generation.bundle_cas_digest)
             .ok_or("missing frozen worker")?;
-        if worker.memory_mb != spec.memory_mb {
+        if worker.memory_mb != generation.memory_mb {
             return Err(PoolError::InvalidMemory.to_string());
         }
         let binary = worker.binary.clone();
-        let stdin = tokio::task::spawn_blocking(move || input_file("pack.bin", &binary))
+        let config = tokio::task::spawn_blocking(move || {
+            let dir = crate::private_directory()?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.0.join("pack.bin"))?
+                .write_all(&binary)?;
+            io::Result::Ok(dir)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        let spec = WorkerdCommandBuilder(self)
+            .loopback(generation, command, &config.0.join("pack.bin"))
+            .map_err(|e| e.to_string())?;
+        // Keep the port reserved through exec. Module logs are never a
+        // control channel, even when emitted before the first request.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| e.to_string())?
+            .into_std()
             .map_err(|e| e.to_string())?;
+        let address = listener.local_addr().map_err(|e| e.to_string())?;
         let mut launches = self.launches.lock().await;
         let std::collections::hash_map::Entry::Vacant(slot) = launches.entry(instance.launch_id)
         else {
@@ -195,43 +240,36 @@ impl PoolBackend for SystemWorkerdSpawner {
             .env_clear()
             .envs(spec.env)
             .args(spec.args)
-            .stdin(stdin)
-            .stdout(Stdio::piped())
+            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| e.to_string())?;
         slot.insert(Launch {
             child,
             generation: generation.clone(),
-            address: None,
+            address,
+            config: Some(config),
         });
         Ok(())
     }
 
     async fn preflight_health(&self, instance: &PoolInstance) -> Result<(), String> {
-        let (pid, control) = {
-            let mut launches = self.launches.lock().await;
-            let launch = launches
-                .get_mut(&instance.launch_id)
-                .ok_or("missing candidate")?;
-            (
-                launch.child.id().ok_or("workerd exited")?,
-                launch.child.stdout.take().ok_or("missing control pipe")?,
-            )
-        };
-        // PoolSupervisor bounds this whole future, including the listen event.
-        let address = check_candidate(pid, control)
+        // Keep the private file until workerd has read it or this
+        // preflight is cancelled. Never hold the map lock across HTTP.
+        let config = self
+            .launches
+            .lock()
+            .await
+            .get_mut(&instance.launch_id)
+            .and_then(|launch| launch.config.take())
+            .ok_or("missing candidate config")?;
+        let result = self.check_candidate(instance).await;
+        tokio::task::spawn_blocking(move || drop(config))
             .await
             .map_err(|e| e.to_string())?;
-        let mut launches = self.launches.lock().await;
-        let launch = launches
-            .get_mut(&instance.launch_id)
-            .ok_or("missing candidate")?;
-        if let Some(status) = launch.child.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!("workerd exited during preflight: {status}"));
-        }
-        launch.address = Some(address);
-        Ok(())
+        result.map_err(|e| e.to_string())
     }
 
     async fn terminate_instance(&self, instance: &PoolInstance) {
@@ -250,18 +288,34 @@ impl PoolBackend for SystemWorkerdSpawner {
     }
 }
 
-async fn check_candidate(pid: u32, control: ChildStdout) -> io::Result<SocketAddrV4> {
-    let mut event = String::new();
-    BufReader::new(control.take(1024))
-        .read_line(&mut event)
-        .await?;
-    let listen: serde_json::Value = serde_json::from_str(&event)?;
-    let port = listen["port"]
-        .as_u64()
-        .and_then(|v| u16::try_from(v).ok())
-        .filter(|&port| port != 0 && listen["event"] == "listen" && listen["socket"] == "http")
-        .ok_or_else(|| io::Error::other("invalid workerd listen event"))?;
-    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+impl SystemWorkerdSpawner {
+    async fn check_candidate(&self, instance: &PoolInstance) -> io::Result<()> {
+        // The listener already queues connections during startup. Only
+        // retry a refused connection while the exact child is still alive.
+        // PoolSupervisor bounds the entire exchange by preflight_timeout.
+        loop {
+            let address = self.address(instance).await?;
+            match health(address).await {
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                result => break result?,
+            }
+        }
+        let pid = self
+            .launches
+            .lock()
+            .await
+            .get(&instance.launch_id)
+            .and_then(|launch| launch.child.id())
+            .ok_or_else(|| io::Error::other("workerd exited"))?;
+        check_threads(pid).await?;
+        self.address(instance).await?;
+        Ok(())
+    }
+}
+
+async fn health(address: SocketAddr) -> io::Result<()> {
     let mut stream = TcpStream::connect(address).await?;
     stream
         .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -273,6 +327,10 @@ async fn check_candidate(pid: u32, control: ChildStdout) -> io::Result<SocketAdd
     if !status.starts_with("HTTP/1.1 200 ") || !status.ends_with("\r\n") {
         return Err(io::Error::other("workerd /healthz did not return HTTP 200"));
     }
+    Ok(())
+}
+
+async fn check_threads(pid: u32) -> io::Result<()> {
     // Pinned workerd can accept the flag and still serve single-threaded
     // under CPU/memory constraints. V8 helper threads do not count.
     let mut tasks = tokio::fs::read_dir(format!("/proc/{pid}/task")).await?;
@@ -283,7 +341,7 @@ async fn check_candidate(pid: u32, control: ChildStdout) -> io::Result<SocketAdd
         {
             workers += 1;
             if workers >= 2 {
-                return Ok(address);
+                return Ok(());
             }
         }
     }

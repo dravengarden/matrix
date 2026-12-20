@@ -95,7 +95,7 @@ pub struct PoolInstance {
 
 /// One backend per supervisor. No operation may block the async executor.
 pub trait PoolBackend: MultithreadProbe + Send + Sync + 'static {
-    /// Supply the verified frozen binary config on stdin. Enforce memory_mb
+    /// Supply the verified frozen binary config. Enforce memory_mb
     /// even for workers with explicit limits that override workerd's default.
     fn spawn_candidate(
         &self,
