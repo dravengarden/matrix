@@ -133,6 +133,9 @@ pub(super) fn snapshot(
         ensure!(allowed, "actor unavailable");
         let state = match bytes {
             None => Value::Null,
+            Some(bytes) if version == 1 && bytes.first() == Some(&b'[') => {
+                super::session::initial_state(&bytes, auth.owner_scope, turn.actor)?
+            }
             Some(bytes) => serde_json::from_slice::<Value>(&bytes)?
                 .get("state")
                 .cloned()
@@ -153,6 +156,7 @@ pub(super) fn commit(
     snapshot: ActorSnapshot,
     output: Value,
     request_digest: [u8; 32],
+    admitted_now: i64,
 ) -> Result<Receipt> {
     ensure!(!home.resources_fenced, "reopen Home after K3 failure");
     let writer = &mut home.writer;
@@ -163,10 +167,10 @@ pub(super) fn commit(
     );
     amount(t.expected_version)?;
     ensure!(t.expected_version == snapshot.version, "stale revision");
-    super::resources::validate(writer, turn.actor, &t.resources)?;
+    super::resources::validate(writer, turn.actor, &t.resources, admitted_now)?;
     let state = serde_json::to_vec(&json!({
         "state": t.state.unwrap_or(snapshot.state),
-        "resources": t.resources,"events": t.events, "atMs": now_ms(), "opId": t.op_id
+        "resources": t.resources,"events": t.events, "atMs": admitted_now, "opId": t.op_id
     }))?;
     let mut holds = BTreeMap::new();
     for hold in &t.reservations {
@@ -262,7 +266,7 @@ pub(super) fn commit(
     })?;
     CrashPoint::AfterCommit.hit();
     if !receipt.replay {
-        home.activate(turn.actor, turn.home_epoch, &t.resources)?;
+        home.activate(turn.actor, turn.home_epoch, &t.resources, admitted_now)?;
     }
     Ok(receipt)
 }

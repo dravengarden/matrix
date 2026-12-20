@@ -1,4 +1,5 @@
 use super::*;
+mod regressions;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,
@@ -38,7 +39,7 @@ const BILL: DispatchReceipt = DispatchReceipt {
     actual_minor: 7,
 };
 
-struct Backend;
+struct Backend(Arc<Notify>);
 impl MultithreadProbe for Backend {
     fn supports_multithreaded(&self) -> bool {
         true
@@ -56,12 +57,17 @@ impl PoolBackend for Backend {
     async fn preflight_health(&self, _: &PoolInstance) -> Result<(), String> {
         Ok(())
     }
-    async fn terminate_instance(&self, _: &PoolInstance) {}
+    async fn terminate_instance(&self, _: &PoolInstance) {
+        self.0.notify_waiters();
+    }
 }
 
 #[derive(Default)]
 struct Executor {
     paused: Notify,
+    terminated: Arc<Notify>,
+    fail_launch: std::sync::atomic::AtomicU64,
+    snapshots: Mutex<Vec<Value>>,
     resume: Notify,
     routes: Mutex<Vec<(String, PoolColor, u64)>>,
 }
@@ -76,6 +82,12 @@ impl ActorPackExecutor for Executor {
         self.routes
             .lock()
             .push((op.into(), instance.color, instance.launch_id));
+        self.snapshots.lock().push(snapshot.state.clone());
+        if instance.launch_id == self.fail_launch.load(Ordering::SeqCst) {
+            self.paused.notify_one();
+            self.terminated.notified().await;
+            anyhow::bail!("workerd terminated");
+        }
         if op.starts_with("pause") {
             self.paused.notify_one();
             self.resume.notified().await;
@@ -126,7 +138,9 @@ async fn start(
             Ok(())
         },
     )?;
-    let host = Host::new(writer, admission, Backend, 128, Executor::default());
+    let executor = Executor::default();
+    let backend = Backend(executor.terminated.clone());
+    let host = Host::new(writer, admission, backend, 128, executor);
     host.swap_generation(generation(&host, "blue")?).await?;
     Ok(host)
 }
@@ -192,14 +206,6 @@ impl Host {
     }
     fn send(&self) -> Effect {
         self.effect(AUTH, "send").unwrap()
-    }
-    fn backup(&self, path: &Path) -> Result<()> {
-        self.home
-            .lock()
-            .writer
-            .checkpoints()
-            .backup()?
-            .vacuum_into(&path.join("home.sqlite3"))
     }
 }
 
@@ -333,7 +339,8 @@ async fn restore_pre_delete_snapshot_never_resurrects_or_proves_non_dispatch() -
     let home = open(live.path()).await?;
     let mut first = intent(1, "unverifiable");
     home.turn(&first).await?;
-    home.backup(backup.path())?;
+    home.backup()?
+        .vacuum_into(&backup.path().join("home.sqlite3"))?;
     home.dispatch(AUTH, &home.send().attempt, |_| async { Ok(BILL) })
         .await?;
     const DELETED: RecoveryEvidence<'static> = RecoveryEvidence {
@@ -499,20 +506,20 @@ async fn cas_digest_before_database_and_pins_across_collection() -> Result<()> {
         fs::File::open(&path)?.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))
     };
     age(6)?;
-    assert_eq!(host.home.lock().writer.collect_orphans()?, 0);
+    assert_eq!(host.maintain()?.orphans_collected, 0);
     age(8)?;
     let cas = host.cas().clone();
     let racing = std::thread::spawn(move || cas.stage(BLOB));
-    host.home.lock().writer.collect_orphans()?;
+    host.maintain()?;
     let pin = racing.join().unwrap()?;
     age(8)?;
-    assert_eq!(host.home.lock().writer.collect_orphans()?, 0);
+    assert_eq!(host.maintain()?.orphans_collected, 0);
     host.turn(&turn).await?;
     drop(pin);
     drop(host);
     let host = open(dir.path()).await?;
     age(8)?;
-    assert_eq!(host.home.lock().writer.collect_orphans()?, 0);
+    assert_eq!(host.maintain()?.orphans_collected, 0);
     assert_eq!(host.cas().read(&digest)?, BLOB);
     assert_eq!(host.scalar("SELECT refcount FROM objects"), 1);
     Ok(())
@@ -536,7 +543,8 @@ async fn revoked_peer_fenced_before_commit_and_after_restore() -> Result<()> {
     let mut accepted = request(1, "peer", "allowed", 0);
     remote(&mut accepted);
     host.turn(&accepted).await?;
-    host.backup(backup.path())?;
+    host.backup()?
+        .vacuum_into(&backup.path().join("home.sqlite3"))?;
     let mut pending = request(1, "peer", "pause-revoked", 1);
     remote(&mut pending);
     let (result, ()) = tokio::join!(host.turn(&pending), async {

@@ -41,16 +41,23 @@ impl<B, E> Drop for Running<'_, B, E> {
     }
 }
 
+impl super::Home {
+    fn effect(&self, auth: Authority<'_>, id: &str) -> Result<Effect> {
+        self.admission.check_device(auth)?;
+        self.writer.effect(auth, id)
+    }
+}
+
 impl<B, E> ActorRuntimeHost<B, E> {
     pub fn effect(&self, auth: Authority<'_>, id: &str) -> Result<Effect> {
-        self.home.lock().writer.effect(auth, id)
+        self.home.lock().effect(auth, id)
     }
 
     /// Project the SDK settlement from durable accounting, including after
     /// reopening. An unsettled hold has no settlement, even at zero cost.
     pub fn settlement(&self, auth: Authority<'_>, id: &str) -> Result<Option<BudgetSettlement>> {
         let home = self.home.lock();
-        let Some(actual_minor) = home.writer.effect(auth, id)?.charged else {
+        let Some(actual_minor) = home.effect(auth, id)?.charged else {
             return Ok(None);
         };
         let reserved_minor: i64 = home.writer.checkpoints().with_reader(|db| {
@@ -80,7 +87,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         let attempt = {
             let mut home = self.home.lock();
             ensure!(!home.resources_fenced, "reopen Home after K3 failure");
-            let effect = home.writer.effect(auth, &previous.effect_id)?;
+            let effect = home.effect(auth, &previous.effect_id)?;
             if effect.charged.is_some() {
                 return Ok(effect);
             }
@@ -93,8 +100,9 @@ impl<B, E> ActorRuntimeHost<B, E> {
         };
         let claimed = {
             let mut home = self.home.lock();
+            home.effect(auth, &previous.effect_id)?;
             home.writer.mark_may_have_sent(&running.attempt)?;
-            home.writer.effect(auth, &previous.effect_id)?
+            home.effect(auth, &previous.effect_id)?
         };
         CrashPoint::BeforeSend.hit();
         let response = send(claimed).await;
@@ -112,6 +120,11 @@ impl<B, E> ActorRuntimeHost<B, E> {
         self.effect(auth, &previous.effect_id)
     }
 
+    /// Cancel only an observed, provably unsent attempt. The writer fences a racing dispatch.
+    pub fn cancel_never_sent(&self, attempt: &Attempt) -> Result<()> {
+        self.home.lock().writer.cancel_never_sent(attempt)
+    }
+
     pub fn worker_lost(&self, attempt: &Attempt) -> Result<()> {
         self.home.lock().writer.worker_lost(attempt)
     }
@@ -123,7 +136,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         proof: RetryProof,
     ) -> Result<()> {
         let mut home = self.home.lock();
-        let effect = home.writer.effect(auth, &attempt.effect_id)?;
+        let effect = home.effect(auth, &attempt.effect_id)?;
         ensure!(
             matches!(
                 (effect.class, proof),

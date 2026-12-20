@@ -1,12 +1,15 @@
 //! The transport supplies the verified peer identity, never a Pack field.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Result, ensure};
 use matrix_server_auth::netmap::{
     Netmap, NetmapFloorState, OwnerKeyPins, apply_netmap, evaluate_cache_freshness,
 };
 
-use crate::actor_ledger::Authority;
+use crate::actor_ledger::{Authority, HomeWriter, RecoveryEvidence};
 use crate::home_admission::{AdmissionError, AdmissionOrigin, NetmapVerifier};
 
 type Persist = Arc<dyn Fn(&NetmapFloorState) -> Result<()> + Send + Sync>;
@@ -18,6 +21,7 @@ pub struct TurnAdmission {
     persist: Persist,
     map: Option<Netmap>,
     peers: BTreeMap<String, u64>,
+    pending_disconnects: BTreeSet<String>,
 }
 
 impl TurnAdmission {
@@ -44,10 +48,16 @@ impl TurnAdmission {
             persist,
             map: None,
             peers: BTreeMap::new(),
+            pending_disconnects: BTreeSet::new(),
         })
     }
 
-    pub(super) fn apply(&mut self, map: Netmap, now: i64) -> Result<Vec<String>> {
+    pub(super) fn apply(
+        &mut self,
+        writer: &mut HomeWriter,
+        map: Netmap,
+        now: i64,
+    ) -> Result<Vec<String>> {
         // NetmapVerifier owns durable acceptance and pending disconnects. Its
         // session-only authenticate method is private. Project the same signed
         // entries through server-auth for turns, never trust raw map entries.
@@ -55,6 +65,22 @@ impl TurnAdmission {
         let applied = apply_netmap(&mut self.floors, &self.pins, &map, clock)?;
         self.map = None;
         let revoked = self.verifier.apply_authenticated(map.clone(), clock)?;
+        // Persist the complete floor, including removals absent from a
+        // newer map after restore. Retain disconnects across a failed write.
+        self.pending_disconnects.extend(revoked);
+        let floors: Vec<_> = self
+            .floors
+            .revoked_generations
+            .iter()
+            .filter(|(id, generation)| !id.is_empty() && **generation > 0)
+            .map(|(id, generation)| (id.as_str(), i64::try_from(*generation).unwrap_or(i64::MAX)))
+            .collect();
+        if !floors.is_empty() {
+            writer.replay_journal(RecoveryEvidence {
+                deleted: &[],
+                revoked: &floors,
+            })?;
+        }
         self.peers = applied
             .verified_entries
             .into_iter()
@@ -66,7 +92,22 @@ impl TurnAdmission {
             })
             .collect();
         self.map = Some(map);
-        Ok(revoked)
+        Ok(std::mem::take(&mut self.pending_disconnects)
+            .into_iter()
+            .collect())
+    }
+
+    // Also enforce the external floor before the first map after restore
+    // and if persisting a map or its SQLite projection failed.
+    pub(super) fn check_device(&self, auth: Authority<'_>) -> Result<()> {
+        ensure!(
+            self.floors
+                .revoked_generations
+                .get(auth.device)
+                .is_none_or(|&floor| auth.generation > i64::try_from(floor).unwrap_or(i64::MAX)),
+            AdmissionError::PeerRevoked
+        );
+        Ok(())
     }
 
     pub(super) fn authorize<'a>(

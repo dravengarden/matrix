@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ActorRuntimeHost, Home, envelope::amount, now_ms};
+use super::{ActorRuntimeHost, Home, envelope::amount};
 use crate::actor_ledger::{HomeWriter, ResourceBinding};
 
 #[derive(Deserialize, Serialize)]
@@ -52,7 +52,12 @@ fn lookup(writer: &HomeWriter, id: &str) -> Result<Option<ResourceBinding>> {
     })
 }
 
-pub(super) fn validate(writer: &HomeWriter, actor: &str, changes: &[ResourceChange]) -> Result<()> {
+pub(super) fn validate(
+    writer: &HomeWriter,
+    actor: &str,
+    changes: &[ResourceChange],
+    admitted_now: i64,
+) -> Result<()> {
     let mut objects = BTreeSet::new();
     let mut scopes = BTreeSet::new();
     for change in changes {
@@ -60,11 +65,12 @@ pub(super) fn validate(writer: &HomeWriter, actor: &str, changes: &[ResourceChan
             ResourceChange::Bind { binding: b } => {
                 amount(b.expires_at_ms)?;
                 ensure!(
-                    !b.kind.trim().is_empty() && b.expires_at_ms > now_ms(),
+                    !b.kind.trim().is_empty() && b.expires_at_ms > admitted_now,
                     "invalid resource request"
                 );
                 ensure!(
-                    lookup(writer, &b.resource_id)?.is_none_or(|old| old.expires_at_ms <= now_ms()),
+                    lookup(writer, &b.resource_id)?
+                        .is_none_or(|old| old.expires_at_ms <= admitted_now),
                     "resource in use"
                 );
                 (&b.resource_id, &b.binding_key)
@@ -101,6 +107,7 @@ impl Home {
         actor: &str,
         epoch: i64,
         changes: &[ResourceChange],
+        admitted_now: i64,
     ) -> Result<()> {
         // A storage error after K1 must not expose a partially installed
         // lease set. Fence use until reopening the Home invalidates it.
@@ -108,12 +115,13 @@ impl Home {
         for change in changes {
             match change {
                 ResourceChange::Bind { binding: b } => {
-                    self.writer.bind(
+                    self.writer.bind_at(
                         epoch,
                         &b.resource_id,
                         &b.binding_key,
                         actor,
                         b.expires_at_ms,
+                        admitted_now,
                     )?;
                 }
                 ResourceChange::Release {
