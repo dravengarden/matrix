@@ -190,9 +190,11 @@ impl<P: DialConnector> MatrixDialer<P> {
             Err(_) => FallbackReason::LivenessTimeout,
         };
         self.disconnect();
-        self.dial(network).await?;
-        self.health.fallback_reason = Some(reason);
-        Ok(true)
+        let redial = self.dial(network).await.map(|_| true);
+        if redial.is_err() || self.health.active_leg == Some(Leg::CloudflareEdge) {
+            self.health.fallback_reason = Some(reason);
+        }
+        redial
     }
 
     /// One background maintenance tick. Signal a planned reconnect without

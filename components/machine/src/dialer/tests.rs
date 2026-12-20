@@ -202,6 +202,37 @@ async fn half_open_session_times_out_in_ten_seconds_and_recovers_inside_retentio
 }
 
 #[tokio::test(start_paused = true)]
+async fn direct_recovery_does_not_report_an_edge_fallback() {
+    for (network, expected) in [(WIFI, Leg::Lan), (CELL, Leg::Tailnet)] {
+        let mut d = fixture(Healthy(0), Failed);
+        assert_eq!(*d.dial(CELL).await.unwrap(), Leg::CloudflareEdge);
+        d.connector.silent_session = Some(Leg::CloudflareEdge);
+        d.connector.tailnet = Healthy(0);
+        assert!(d.check_liveness(network).await.unwrap());
+        assert_eq!(d.snapshot().active_leg, Some(expected));
+        assert_eq!(d.snapshot().fallback_reason, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_redial_preserves_the_liveness_reason_until_reconnected() {
+    let mut d = fixture(Failed, Healthy(0));
+    d.dial(CELL).await.unwrap();
+    d.connector.silent_session = Some(Leg::Tailnet);
+    d.connector.tailnet = Failed;
+    d.connector.edge = Failed;
+    assert!(d.check_liveness(CELL).await.is_err());
+    assert_eq!(d.snapshot().active_leg, None);
+    assert_eq!(
+        d.snapshot().fallback_reason,
+        Some(FallbackReason::LivenessTimeout)
+    );
+    d.connector.tailnet = Healthy(0);
+    d.dial(CELL).await.unwrap();
+    assert_eq!(d.snapshot().fallback_reason, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn custom_heartbeat_budget_leaves_room_for_redial() {
     let mut d = fixture(Silent, Healthy(0));
     assert!(d.set_probe_timeout(Duration::ZERO).is_err());
