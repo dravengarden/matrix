@@ -39,7 +39,7 @@ export async function confirmEdit<T extends object, C extends StepUpChallenge = 
   const plan = await send({ action: "begin" });
   if (isReview(plan)) return confirmByReview(send, plan as C);
   if (!("publicKey" in plan)) return plan as T;
-  const challenge = plan as C & PasskeyChallenge;
+  const challenge = plan as unknown as C & PasskeyChallenge;
   if (needsBrowserForCardeaPasskey())
     throw new Error("This app cannot use your Cardea passkey. Open Matrix in a browser to confirm.");
   const credential = await navigator.credentials.get({

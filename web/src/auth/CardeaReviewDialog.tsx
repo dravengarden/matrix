@@ -40,7 +40,7 @@ export function CardeaReviewView({
       open
       onClose={onCancel}
       title="Approve in Cardea"
-      confirm={{ label: opened ? "Open Cardea again" : "Open Cardea", onConfirm: onOpen }}
+      confirm={{ label: "Open Cardea", onConfirm: onOpen }}
     >
       <Typography variant="body2" role="status">
         {opened
