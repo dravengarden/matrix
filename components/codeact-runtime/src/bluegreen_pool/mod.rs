@@ -5,6 +5,10 @@
 //! entire turn, including streaming, and shut down before dropping the pool.
 
 mod command;
+#[cfg(target_os = "linux")]
+mod live;
+#[cfg(target_os = "linux")]
+pub use live::*;
 #[cfg(test)]
 mod tests;
 
@@ -91,7 +95,7 @@ pub struct PoolInstance {
 
 /// One backend per supervisor. No operation may block the async executor.
 pub trait PoolBackend: MultithreadProbe + Send + Sync + 'static {
-    /// Supply the verified frozen binary config on stdin. Enforce memory_mb
+    /// Supply the verified frozen binary config. Enforce memory_mb
     /// even for workers with explicit limits that override workerd's default.
     fn spawn_candidate(
         &self,
@@ -191,7 +195,9 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     }
 
     fn route(&self) -> MutexGuard<'_, Routing> {
-        self.routing.lock().expect("pool routing poisoned")
+        self.routing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn acquire(&self) -> Result<InFlightLease, PoolError> {

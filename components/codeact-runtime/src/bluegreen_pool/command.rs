@@ -91,29 +91,52 @@ pub struct WorkerdCommandSpec {
 pub struct WorkerdCommandBuilder<'a>(pub &'a dyn MultithreadProbe);
 
 impl WorkerdCommandBuilder<'_> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn loopback(
+        &self,
+        generation: &PoolGenerationSpec,
+        supplied: &WorkerdCommandSpec,
+        config_path: &std::path::Path,
+    ) -> Result<WorkerdCommandSpec, PoolError> {
+        // Only the backend may supply the socket and frozen config path.
+        let mut command = self.build(&WorkerdLaunchConfig {
+            generation,
+            max_memory_mb: generation.memory_mb,
+        })?;
+        if &command != supplied || generation.extra_args.iter().any(|arg| arg != "--verbose") {
+            return Err(PoolError::ForbiddenArgument);
+        }
+        let path = config_path.to_str().ok_or(PoolError::ForbiddenArgument)?;
+        command.args = Self::serve_args(generation, path);
+        command.args.push("--socket-fd=http=0".into());
+        Ok(command)
+    }
+
     pub fn build(&self, config: &WorkerdLaunchConfig<'_>) -> Result<WorkerdCommandSpec, PoolError> {
         let generation = config.generation;
         generation.validate(config.max_memory_mb)?;
         if !self.0.supports_multithreaded() {
             return Err(PoolError::MultithreadedUnavailable);
         }
-        // The frozen binary config is supplied on stdin. workerd takes its
-        // isolate default via the environment, not a serve memory flag.
-        let mut args = vec![
-            "serve".into(),
-            "--multithreaded".into(),
-            "--binary".into(),
-            "-".into(),
-        ];
-        args.extend_from_slice(&generation.extra_args);
         Ok(WorkerdCommandSpec {
             program: "workerd",
-            args,
+            args: Self::serve_args(generation, "-"),
             env: [(
                 "WORKERD_ISOLATE_MEMORY_MB",
                 generation.memory_mb.to_string(),
             )],
             memory_mb: generation.memory_mb,
         })
+    }
+
+    fn serve_args(generation: &PoolGenerationSpec, config: &str) -> Vec<String> {
+        let mut args = vec![
+            "serve".into(),
+            "--multithreaded".into(),
+            "--binary".into(),
+            config.into(),
+        ];
+        args.extend_from_slice(&generation.extra_args);
+        args
     }
 }
