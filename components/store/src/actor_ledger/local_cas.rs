@@ -95,6 +95,7 @@ impl LocalCas {
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
                 self.read(&digest)?;
                 let file = self.object(&digest)?;
+                file.set_modified(SystemTime::now())?;
                 file.sync_all()?;
                 file
             }

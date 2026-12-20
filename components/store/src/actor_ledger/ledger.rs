@@ -47,7 +47,14 @@ pub struct Wake<'a> {
     pub payload: &'a [u8],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionPriority {
+    Foreground,
+    Background,
+}
+
 pub struct Transition<'a> {
+    pub priority: TransitionPriority,
     pub authority: Authority<'a>,
     pub actor: &'a str,
     pub home_epoch: i64,
@@ -70,11 +77,22 @@ pub struct Receipt {
     pub replay: bool,
 }
 
+// A concurrent fork can briefly inherit the open file description until
+// exec. Release the lease explicitly, including on failed startup, so that
+// a Home can be reopened as soon as its own writer has closed.
+struct WriterLease(File);
+
+impl Drop for WriterLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct HomeWriter {
     pub(super) db: Connection,
     cas: LocalCas,
     checkpoints: CheckpointController,
-    _lease: File,
+    _lease: WriterLease,
 }
 
 pub(super) fn configure(db: &Connection, writer: bool) -> Result<()> {
@@ -127,6 +145,17 @@ pub(super) fn check_epoch(db: &Connection, epoch: i64) -> Result<()> {
     Ok(())
 }
 
+// Live databases and VACUUM snapshots may predate per-attempt dispatch
+// tracking. Preserve uncertain sends when upgrading the original schema.
+fn upgrade_schema(tx: &Transaction<'_>) -> Result<()> {
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(version <= 1, "unsupported Home schema");
+    if version == 0 {
+        tx.execute_batch(include_str!("upgrade_v1.sql"))?;
+    }
+    Ok(())
+}
+
 fn apply_evidence(tx: &Transaction<'_>, evidence: RecoveryEvidence<'_>) -> Result<()> {
     for &(device, generation) in evidence.revoked {
         ensure!(!device.is_empty() && generation > 0, "invalid revocation");
@@ -139,9 +168,10 @@ fn apply_evidence(tx: &Transaction<'_>, evidence: RecoveryEvidence<'_>) -> Resul
     for &actor in evidence.deleted {
         ensure!(!actor.is_empty(), "invalid tombstone");
         tx.execute("INSERT OR IGNORE INTO deleted VALUES(?)", [actor])?;
+        super::effects::cancel_deleted(tx, actor)?;
         tx.execute(
-            "UPDATE bindings SET expires_at_ms=0 WHERE owner_actor=?",
-            [actor],
+            "UPDATE bindings SET expires_at_ms=min(expires_at_ms,?) WHERE owner_actor=?",
+            params![now_ms(), actor],
         )?;
         tx.execute(
             "DELETE FROM messages WHERE recipient=?1 OR receipt IN
@@ -172,6 +202,7 @@ impl HomeWriter {
         let home = home.canonicalize()?;
         let lease = File::open(&home)?;
         lease.try_lock()?;
+        let lease = WriterLease(lease);
         let path = home.join("home.sqlite3");
         let restore = matches!(startup, Startup::Restore { .. });
         if restore {
@@ -180,6 +211,8 @@ impl HomeWriter {
         let cas = LocalCas::open(&home)?;
         let mut db = Connection::open(&path)?;
         configure(&db, true)?;
+        let checkpoints = CheckpointController::new(path, wal_cap_frames, cas.clone());
+        checkpoints.observe_commits(&mut db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if restore {
             let ok: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -206,15 +239,17 @@ impl HomeWriter {
             )? == 1,
             "static Home limit mismatch"
         );
+        upgrade_schema(&tx)?;
+        // A restored intent is not proof of non-dispatch. Mark uncertainty
+        // before any tombstone can release its reservation.
+        super::effects::recover(&tx, restore)?;
         apply_evidence(&tx, evidence)?;
         tx.execute(
-            "UPDATE bindings SET expires_at_ms=0 WHERE expires_at_ms>0",
-            [],
+            "UPDATE bindings SET expires_at_ms=?1 WHERE expires_at_ms>?1",
+            [now_ms()],
         )?;
-        super::effects::recover(&tx, restore)?;
         tx.commit()?;
-        lease.sync_all()?;
-        let checkpoints = CheckpointController::new(path, wal_cap_frames, cas.clone());
+        lease.0.sync_all()?;
         Ok(Self {
             db,
             cas,
@@ -256,6 +291,11 @@ impl HomeWriter {
     }
 
     pub fn commit(&mut self, t: &Transition<'_>) -> Result<Receipt> {
+        if t.priority == TransitionPriority::Background
+            && self.checkpoints.status().background_writes_paused
+        {
+            return Err(super::BackgroundWritesPaused.into());
+        }
         for object in t.objects {
             self.cas.check_home(object)?;
         }

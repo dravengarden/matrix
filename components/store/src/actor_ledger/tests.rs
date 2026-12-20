@@ -18,6 +18,8 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod regressions;
+
 const AUTH: Authority<'static> = Authority {
     owner_scope: "owner/session",
     device: "device",
@@ -40,6 +42,7 @@ fn open(path: &Path) -> Result<HomeWriter> {
 
 fn request(epoch: i64) -> Transition<'static> {
     Transition {
+        priority: TransitionPriority::Foreground,
         authority: AUTH,
         actor: "user",
         home_epoch: epoch,
@@ -437,7 +440,7 @@ fn gc_excludes_staging_and_backup_through_handoff() -> Result<()> {
 #[test]
 fn passive_checkpoint_exempts_vacuum_and_drains_after_backup() -> Result<()> {
     let dir = tempdir()?;
-    let mut home = open(dir.path())?;
+    let mut home = HomeWriter::open(dir.path(), 10, 128, Startup::Live, EMPTY)?;
     home.commit(&request(1))?;
     let output = dir.path().join("backup.sqlite3");
     let mut backup = home.checkpoints().backup()?;
@@ -458,21 +461,45 @@ fn passive_checkpoint_exempts_vacuum_and_drains_after_backup() -> Result<()> {
     let dest = output.clone();
     let handle = thread::spawn(move || backup.vacuum_into(&dest));
     wait.recv_timeout(Duration::from_secs(10))?;
+    assert!(!home.checkpoints().status().background_writes_paused);
     home.commit(&Transition {
         op_id: "more",
+        state: &vec![1; 1024 * 1024],
         expected_revision: 1,
         effects: &[],
         ..request(1)
     })?;
+    let background = Transition {
+        priority: TransitionPriority::Background,
+        op_id: "deferred",
+        expected_revision: 2,
+        effects: &[],
+        ..request(1)
+    };
+    // No maintenance tick between the foreground write and this attempt.
+    assert!(home.checkpoints().status().background_writes_paused);
+    let before = counts(&home);
+    assert!(
+        home.commit(&background)
+            .unwrap_err()
+            .is::<BackgroundWritesPaused>()
+    );
+    assert_eq!(counts(&home), before);
     let stats = home.checkpoint()?;
     assert_eq!(
         stats.uncheckpointed_frames,
         stats.total_frames - stats.checkpointed_frames
     );
     assert!(stats.background_writes_paused, "{stats:?}");
+    assert!(
+        home.commit(&background)
+            .unwrap_err()
+            .is::<BackgroundWritesPaused>()
+    );
     resume.send(())?;
     handle.join().unwrap()?;
     assert!(!home.checkpoints().status().background_writes_paused);
+    assert_eq!(home.commit(&background)?.revision, 3);
     assert_eq!(home.checkpoint()?.uncheckpointed_frames, 0);
     let db = Connection::open(output)?;
     assert_eq!(
@@ -571,7 +598,7 @@ fn binding_expiry_rebind_and_late_cleanup_are_generation_scoped() -> Result<()> 
         assert!(!home.revoke(&wrong)?);
     }
     let mut renewed = home.renew(&binding, expiry + 1)?;
-    assert!(!home.revoke(&binding)?);
+    home.validate_binding(&renewed)?;
     renewed.expires_at_ms = now_ms();
     home.db.execute(
         "UPDATE bindings SET expires_at_ms=?",

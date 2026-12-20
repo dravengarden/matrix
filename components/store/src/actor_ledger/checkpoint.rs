@@ -15,6 +15,18 @@ pub struct Checkpoint {
     pub background_writes_paused: bool,
 }
 
+/// Retry this background transition after the last backup guard drops.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BackgroundWritesPaused;
+
+impl std::fmt::Display for BackgroundWritesPaused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WAL cap reached during backup; retry after backup")
+    }
+}
+
+impl std::error::Error for BackgroundWritesPaused {}
+
 #[derive(Default)]
 struct State {
     backups: usize,
@@ -71,6 +83,32 @@ impl CheckpointController {
         }
     }
 
+    /// Install after disabling SQLite auto-checkpoints. The WAL hook runs
+    /// synchronously at commit, including writes outside K1. A backup can
+    /// pin the WAL even when PASSIVE has already copied an earlier prefix.
+    pub(super) fn observe_commits(&self, db: &mut Connection) -> Result<()> {
+        let state = self.state.clone();
+        let cap = self.cap;
+        db.wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, frames: i32| {
+            let mut state = state.lock();
+            let total = frames as u64;
+            let last = state.last;
+            let done = if total < last.total_frames || last.uncheckpointed_frames == 0 {
+                0
+            } else {
+                last.checkpointed_frames
+            };
+            state.last = Checkpoint {
+                total_frames: total,
+                checkpointed_frames: done,
+                uncheckpointed_frames: total - done,
+                background_writes_paused: state.backups > 0 && total >= cap,
+            };
+            Ok(())
+        }))?;
+        Ok(())
+    }
+
     fn open_reader(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         super::ledger::configure(&db, false)?;
@@ -94,7 +132,9 @@ impl CheckpointController {
     pub fn backup(&self) -> Result<BackupReader> {
         let db = self.open_reader()?;
         let pin = self.cas.snapshot_pin()?;
-        self.state.lock().backups += 1;
+        let mut state = self.state.lock();
+        state.backups += 1;
+        state.last.background_writes_paused = state.last.total_frames >= self.cap;
         Ok(BackupReader {
             controller: self.clone(),
             db,
@@ -120,7 +160,7 @@ impl CheckpointController {
             total_frames: total,
             checkpointed_frames: done,
             uncheckpointed_frames: total - done,
-            background_writes_paused: state.backups > 0 && total - done >= self.cap,
+            background_writes_paused: state.backups > 0 && total >= self.cap,
         };
         Ok(state.last)
     }
