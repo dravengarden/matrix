@@ -25,6 +25,11 @@ import urllib.parse
 import uuid
 
 
+# Agents address a Provider through the fixed backend table, so the fixture takes
+# the id of a real one. Its package, publisher and Agent stay the fixture's own.
+PROVIDER = "deepseek-harness"
+
+
 def require(value, message):
     if not value:
         raise RuntimeError(message)
@@ -173,6 +178,43 @@ def wait(check, label, seconds=70):
     raise RuntimeError(f"{label} timed out ({last})")
 
 
+def keeper_pid(contract, error):
+    owners = []
+    for process in Path("/proc").iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            arguments = (process / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if str(contract).encode() in arguments and b"--contract" in arguments:
+            owners.append(int(process.name))
+    require(len(owners) == 1, error)
+    return owners[0]
+
+
+def create_fixture_agent(call):
+    status, registry = call("GET", "/api/provider-accounts")
+    require(status == 200, "fixture account registry unavailable")
+    status, account = call("PUT", "/api/provider-accounts", {
+        "operation": "fixture-account", "dataset": registry["dataset"]["dataset_id"],
+        "expected_revision": registry["registry"]["revision"],
+        "change": {"type": "create", "provider_id": PROVIDER, "label": "Execution fixture"}})
+    require(status == 200 and account["status"] == "committed", f"account creation failed: {status} {account}")
+    account_id = account["account_id"]
+    status, result = call("POST", f"/api/provider-accounts/{account_id}/credentials",
+        {"method": "api-key", "secret": "sk-execution-fixture"})
+    require(status in (200, 201) and result["status"] == "committed", f"fixture credential refused: {status}")
+
+    def generated_agent():
+        status, result = call("GET", "/api/agents")
+        require(status == 200, f"Agent list unavailable: {status}")
+        return next((entry for entry in result["agents"] if entry["account_id"] == account_id
+                     and entry["preset"] == f"{PROVIDER}/standard" and entry["usable"]), None)
+
+    return wait(generated_agent, "default fixture Agent")
+
+
 def main():
     from plugin_runtime_conformance import closed_environment
     parser = argparse.ArgumentParser(description=__doc__)
@@ -231,7 +273,10 @@ def main():
         native_digest = "sha256:" + hashlib.sha256(Path(inputs["native_cli"]).read_bytes()).hexdigest()
         require(native_digest == "sha256:" + inputs["sha256"], "executor input changed")
         source = json.loads(Path("plugins/codex/provider.json").read_text())
-        source.update(id="execution-fixture", version="1.0.0", publisher="execution-fixture", host={"schema_version": 1}, configuration_presets=[])
+        source.update(id=PROVIDER, version="1.0.0", publisher="execution-fixture", host={"schema_version": 1},
+            # A new account's Agent comes from the Provider's default preset.
+            configuration_presets=[{"id": "standard", "name": "Standard", "detail": "Small model",
+                                    "is_default": True, "values": {"model": "small"}}])
         source["runtime"].update(entrypoint="fixture-agent", arguments=["--agent"], environment={}, remove_environment=[], remove_environment_prefixes=[],
             dependencies=[{"id": "fixture-agent", "version": "1.0.0", "source": "https://example.invalid/fixture", "integrity": "sha512-" + base64.b64encode(hashlib.sha512(adapter.read_bytes()).digest()).decode(), "private": True}],
             platforms=[{"os": "linux", "architecture": "x86_64", "payload_digest": "", "launch_command": "fixture-agent",
@@ -239,19 +284,17 @@ def main():
         source["runtime"]["behavior"].update(permission="portable_v1", configuration="portable_v1", default_preferences={})
         if inputs.get("session_maintenance"):
             source["runtime"]["behavior"]["default_preferences"] = {"model": "small"}
-            source["configuration_presets"] = [
-                {"id": "standard", "name": "Standard", "detail": "Small model", "is_default": True, "values": {"model": "small"}},
-                {"id": "large", "name": "Large", "detail": "Large model", "is_default": False, "values": {"model": "large"}},
-            ]
+            source["configuration_presets"].append(
+                {"id": "large", "name": "Large", "detail": "Large model", "is_default": False, "values": {"model": "large"}})
         source["runtime"]["behavior"]["execution"]["executor_digests"] = [native_digest]
-        source["authentication"].update(required=False, methods=[], credential_files=[], environment_projection={})
+        source["authentication"] = json.loads(Path(f"plugins/{PROVIDER}/provider.json").read_text())["authentication"]
         manifest = json.loads(Path("plugins/codex/plugin.json").read_text())
-        manifest.update(id="execution-fixture", version="1.0.0", publisher="execution-fixture")
+        manifest.update(id=PROVIDER, version="1.0.0", publisher="execution-fixture")
         write(root / "plugin/provider.json", source)
         write(root / "plugin/plugin.json", manifest)
         catalog = root / "catalog"
         catalog.mkdir()
-        package = catalog / "execution-fixture.cowboy-plugin"
+        package = catalog / f"{PROVIDER}.cowboy-plugin"
         release = package.with_suffix(".release.json")
         run(inputs["pack"], "build", root / "plugin", package, "https://example.invalid/fixture.cowboy-plugin")
         write(root / "runtime.json", [{"os": "linux", "architecture": "x86_64", "components": [{"kind": "agent_adapter", "slot": "fixture", "dependency": "fixture-agent", "version": "1.0.0", "command": "fixture-agent",
@@ -323,6 +366,11 @@ def main():
             status, value = call("GET", f"/api/machines/{machine}/deployment-health")
             return status == 200 and isinstance(value, dict) and value.get("connected")
 
+        # This Service switch gates named sessions across all Providers.
+        config = root / "controller/config/matrix-service.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("schema = 1\n[accounts]\nnative_claude_sessions = true\n")
+        run(inputs["controller"], "config", "check", "--scope", "service", "--file", config)
         controller_command = [inputs["controller"], "serve", "--bind", f"127.0.0.1:{port}", "--data-dir", root / "controller", "--database-url", f"sqlite://{root}/controller/store.sqlite3",
             "--workspace-root", root, "--web-root", root / "no-web", "--plugin-catalog-dir", catalog, "--core-security-config", root / "security.json", "--product-auth-enabled", "true", "--execution-runtime-machine", "runtime"]
         try:
@@ -358,12 +406,14 @@ def main():
                 wait(lambda: connected(machine), f"{machine} enrollment")
             checks.append("real_product_setup_login_and_two_signed_machine_handshakes")
             install = {"operation_id": "execution-fixture-install", "version": "1.0.0", "digest": signed["artifact_digest"]}
-            endpoint = "/api/machines/runtime/plugins/execution-fixture"
+            endpoint = f"/api/machines/runtime/plugins/{PROVIDER}"
             require(call("POST", endpoint, install, anonymous=True)[0] == 401, "anonymous install admitted")
             status, result = call("POST", endpoint, install)
             require(status in (200, 201, 202, 204), f"fixture installation failed: {status} {result}")
-            wait(lambda: "execution-fixture" in call("GET", "/api/execution-environments?runtime_machine_id=runtime&machine_id=target")[1].get("providers", []), "installed Provider readiness")
+            wait(lambda: PROVIDER in call("GET", "/api/execution-environments?runtime_machine_id=runtime&machine_id=target")[1].get("providers", []), "installed Provider readiness")
             checks.append("signed_fixture_installed_through_public_operator_lifecycle")
+            fixture_agent = create_fixture_agent(call)
+            account_id = fixture_agent["account_id"]
             if inputs.get("native_projects"):
                 require(call("GET", "/api/project-policies", anonymous=True)[0] == 401, "anonymous policy read admitted")
                 status, policies = call("GET", "/api/project-policies")
@@ -374,7 +424,7 @@ def main():
                 require(call("PUT", endpoint, update, anonymous=True)[0] == 401, "anonymous policy mutation admitted")
                 require(call("PUT", endpoint, update)[0] == 200, "remote-only policy refused")
                 require(call("PUT", endpoint, update)[0] == 409, "stale policy overwrote current policy")
-                require(call("POST", "/api/sessions", {"provider": "execution-fixture", "machine_id": "runtime", "cwd": "fixture", "origin": "web"})[0] == 409, "remote-only policy bypassed through local API")
+                require(call("POST", "/api/sessions", {"provider": PROVIDER, "provider_account_id": account_id, "machine_id": "runtime", "cwd": "fixture", "origin": "web"})[0] == 409, "remote-only policy bypassed through local API")
                 for machine in ("runtime", "target"):
                     endpoint = f"/api/machines/{machine}/projects"
                     status, registry = call("GET", endpoint)
@@ -389,13 +439,13 @@ def main():
                     require(call("POST", endpoint, edit)[0] == 409, "stale project mutation accepted")
                     require(call("GET", f"/api/machines/{machine}/deployment-health")[1].get("workspace_owner") == "cowboy", "host health lost the native project owner")
                 status, placement = call("GET", "/api/project-placements?machine_id=target")
-                require(status == 200 and {"runtime_machine_id": "runtime", "provider": "execution-fixture", "mode": "remote"} in placement["placements"], "native AI placement missing without runtime mirror roots")
+                require(status == 200 and {"runtime_machine_id": "runtime", "provider": PROVIDER, "mode": "remote"} in placement["placements"], "native AI placement missing without runtime mirror roots")
                 status, inventory = call("GET", "/api/machines")
                 runtime = next(m for m in inventory if m["id"] == "runtime")
                 require(status == 200 and runtime["connected"] and runtime["workspaces"] == [] and runtime["schedulable"], "AI Machine without projects was filtered out of browser scheduling")
                 checks.append("runtime_without_projects_is_schedulable_in_browser_machine_inventory")
                 checks.extend(["native_project_registry_cas_and_operator_authorization", "remote_only_policy_enforced_by_legacy_and_native_creation", "placement_needs_no_runtime_project_or_directory_mapping"])
-            request = {"provider": "execution-fixture", "runtime_machine_id": "runtime", "machine_id": "target", "cwd": "fixture", "initial_prompt": "Run one fixture command"}
+            request = {"provider": PROVIDER, "provider_account_id": account_id, "runtime_machine_id": "runtime", "machine_id": "target", "cwd": "fixture", "initial_prompt": "Run one fixture command"}
             require(call("POST", "/api/execution-sessions", request, anonymous=True)[0] == 401, "anonymous session admitted")
             require(call("POST", "/api/execution-sessions", dict(request, machine_id="runtime"))[0] == 409, "local fallback admitted")
             status, created = call("POST", "/api/execution-sessions", request)
@@ -417,6 +467,11 @@ def main():
                 return call("POST", f"/api/sessions/{session}/prompt", body)[0]
 
             meta = wait(lambda: (value if (value := info()).get("execution_binding", {}).get("workspace") else None), "target preparation")
+            # The legacy create response echoes only an explicit Agent. The
+            # persisted session reports the Agent resolved from the account.
+            require(meta.get("agent_id") == fixture_agent["id"] and created["provider_account_id"] == account_id,
+                    f"unexpected fixture binding: {meta.get('agent_id')} {created['provider_account_id']}")
+            checks.append("named_fixture_account_resolves_generated_default_agent")
             binding = meta["execution_binding"]
             cwd = Path(binding["workspace"]["cwd"])
             effects = cwd / "effects"
@@ -630,20 +685,22 @@ def main():
                 saved_request = root / "recovery-request.json"
                 write(saved_request, planned["request"])
                 native_id = info().get("agent_session_id")
-                # Lose the Controller after it durably fences the old binding,
-                # before the paused target can acknowledge replacement. Only
-                # this disposable fixture's enrolled process is suspended.
-                target_process = machines["target"][0]
-                target_process.send_signal(signal.SIGSTOP)
-                interrupted = start("interrupted-recovery", [*operator, "recover-execution",
-                                    "--session", session, "--request", saved_request])
+                # The target Machine must answer environment selection before
+                # the Controller can fence the old binding. Pause only its keeper
+                # so replacement cannot finish before we lose the Controller.
+                contracts = list((root / "target/execution").glob(f"*/{session}/contract.json"))
+                require(len(contracts) == 1, "recovery keeper contract ambiguous")
+                keeper = keeper_pid(contracts[0], "recovery keeper owner ambiguous")
+                os.kill(keeper, signal.SIGSTOP)
                 try:
+                    interrupted = start("interrupted-recovery", [*operator, "recover-execution",
+                                        "--session", session, "--request", saved_request])
                     pending = planned["request"]["intent"]
                     wait(lambda: info()["execution_binding"] == pending, "durable recovery fence")
                     controller.kill()
                     controller.wait(timeout=20)
                 finally:
-                    target_process.send_signal(signal.SIGCONT)
+                    os.kill(keeper, signal.SIGCONT)
                 interrupted.wait(timeout=20)
                 if inputs.get("recovery_controller"):
                     for index in range(2):
@@ -669,18 +726,7 @@ def main():
                     wait(lambda: json.loads(contracts[0].read_text())["binding"]["revision"] == binding["revision"] + 1
                          and (directory / "started.json").exists(), "uncommitted attempted keeper")
                     attempted = json.loads(contracts[0].read_text())["binding"]
-                    owners = []
-                    for process in Path("/proc").iterdir():
-                        if not process.name.isdigit():
-                            continue
-                        try:
-                            arguments = (process / "cmdline").read_bytes().split(b"\0")
-                        except OSError:
-                            continue
-                        if str(contracts[0]).encode() in arguments and b"--contract" in arguments:
-                            owners.append(int(process.name))
-                    require(len(owners) == 1, "uncommitted keeper owner ambiguous")
-                    os.killpg(owners[0], signal.SIGKILL)
+                    os.killpg(keeper_pid(contracts[0], "uncommitted keeper owner ambiguous"), signal.SIGKILL)
                     (directory / "host-boot-id").write_text("00000000-0000-0000-0000-000000000000")
                 first = json.loads(run(*operator, "recover-execution", "--session", session,
                                        "--request", saved_request))["data"]
@@ -696,7 +742,10 @@ def main():
                 wait(lambda: info()["status"] == "running", "native resume after recovery")
                 require(info().get("agent_session_id") == native_id and effects.read_bytes() == first_effect * 3,
                         "recovery replaced native history or replayed an effect")
-                target_process.send_signal(signal.SIGSTOP)
+                # Keep the Machine available for dispatch preflight while the
+                # recovered keeper delays the saved operation’s Describe reply.
+                keeper = keeper_pid(contracts[0], "recovered keeper owner ambiguous")
+                os.kill(keeper, signal.SIGSTOP)
                 try:
                     repeated_process = start("observing-recovery", [*operator, "recover-execution",
                                              "--session", session, "--request", saved_request])
@@ -711,7 +760,7 @@ def main():
                     time.sleep(0.5)
                     require(info()["status"] == "busy", "receipt observation fenced healthy tool calls")
                 finally:
-                    target_process.send_signal(signal.SIGCONT)
+                    os.kill(keeper, signal.SIGCONT)
                 require(repeated_process.wait(timeout=30) == 0, "saved recovery observation failed")
                 repeated = json.loads(repeated_log.read_text())["data"]
                 require(repeated["execution_binding"] == recovered, "same recovery operation replaced twice")
@@ -738,18 +787,7 @@ def main():
                     marker.write_text("00000000-0000-0000-0000-000000000000")
                     # Only the disposable keeper with this exact contract is lost.
                     # The PID namespace contains no production process or credential.
-                    owners = []
-                    for process in Path("/proc").iterdir():
-                        if not process.name.isdigit():
-                            continue
-                        try:
-                            arguments = (process / "cmdline").read_bytes().split(b"\0")
-                        except OSError:
-                            continue
-                        if str(contracts[0]).encode() in arguments and b"--contract" in arguments:
-                            owners.append(int(process.name))
-                    require(len(owners) == 1, "disposable keeper owner ambiguous")
-                    os.killpg(owners[0], signal.SIGKILL)
+                    os.killpg(keeper_pid(contracts[0], "disposable keeper owner ambiguous"), signal.SIGKILL)
                     if cold and inputs.get("execution_attempt_recovery"):
                         # This operation is committed now. Repeating it must be
                         # read-only even though the keeper has subsequently died.
@@ -885,18 +923,7 @@ def main():
                 contracts = list((root / "target/execution").glob(f"*/{session}/contract.json"))
                 require(len(contracts) == 1, "Clear fixture keeper contract ambiguous")
                 (contracts[0].parent / "host-boot-id").write_text("00000000-0000-0000-0000-000000000000")
-                owners = []
-                for process in Path("/proc").iterdir():
-                    if not process.name.isdigit():
-                        continue
-                    try:
-                        arguments = (process / "cmdline").read_bytes().split(b"\0")
-                    except OSError:
-                        continue
-                    if str(contracts[0]).encode() in arguments and b"--contract" in arguments:
-                        owners.append(int(process.name))
-                require(len(owners) == 1, "Clear fixture keeper owner ambiguous")
-                os.killpg(owners[0], signal.SIGKILL)
+                os.killpg(keeper_pid(contracts[0], "Clear fixture keeper owner ambiguous"), signal.SIGKILL)
                 target_machine, target_command = machines["target"]
                 target_machine.terminate()
                 target_machine.wait(timeout=20)
