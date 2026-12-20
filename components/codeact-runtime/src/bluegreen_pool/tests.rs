@@ -155,6 +155,94 @@ fn rejects_invalid_memory_digests_and_unsafe_args() {
     }
 }
 
+#[test]
+fn command_accepts_only_operational_flags_with_explicit_values() {
+    let (pool, _events) = setup();
+    let builder = WorkerdCommandBuilder(&pool.backend);
+    let build = |args: &[&str]| {
+        let generation = PoolGenerationSpec {
+            extra_args: args.iter().map(|s| (*s).to_owned()).collect(),
+            ..spec("a")
+        };
+        builder.build(&WorkerdLaunchConfig {
+            generation: &generation,
+            max_memory_mb: 256,
+        })
+    };
+    for args in [
+        &[][..],
+        &[
+            "--verbose",
+            "-s",
+            "http=127.0.0.1:0",
+            "-S",
+            "admin=3",
+            "--control-fd",
+            "4",
+        ],
+        &[
+            "--socket-addr",
+            "http=127.0.0.1:0",
+            "--socket-fd",
+            "admin=3",
+        ],
+        &[
+            "--socket-addr=http=127.0.0.1:0",
+            "--socket-fd=admin=3",
+            "--control-fd=4",
+        ],
+    ] {
+        assert_eq!(&build(args).unwrap().args[4..], args);
+    }
+    for arg in [
+        "-wb",
+        "-bw",
+        "-ww",
+        "-wshttp=127.0.0.1:0",
+        "worker-loader",
+        "prod",
+        "--debug-port=9229",
+        "--inspector-addr=127.0.0.1:9229",
+        "--cluster-addr=...",
+        "--cluster-advertise=...",
+        "--env-file=.env",
+        "--data-dir=.",
+        "-i",
+        "-d",
+        "-e",
+        "-I",
+        "--",
+        "-s",
+        "-S",
+        "--socket-addr",
+        "--socket-fd",
+        "--control-fd",
+        "--socket-addr=",
+        "--socket-fd=",
+        "--control-fd=",
+        "--verbose=true",
+        "-s=http=127.0.0.1:0",
+        "-Sadmin=3",
+        "--socket-fd=worker-loader=3",
+    ] {
+        assert_eq!(build(&[arg]), Err(PoolError::ForbiddenArgument), "{arg}");
+    }
+    for args in [
+        ["--verbose", "prod"],
+        ["-s", "--verbose"],
+        ["-S", "-wb"],
+        ["--control-fd", ""],
+        ["--socket-addr", "http=\0"],
+        ["--socket-fd", "WorkerLoader=3"],
+        ["-s", "WORKER_LOADER=addr"],
+        ["--socket-addr", "http=--experimental"],
+    ] {
+        assert_eq!(build(&args), Err(PoolError::ForbiddenArgument), "{args:?}");
+    }
+    pool.backend.unavailable.store(true, Ordering::Relaxed);
+    assert_eq!(build(&[]), Err(PoolError::MultithreadedUnavailable));
+}
+
 #[tokio::test]
 async fn invalid_or_unsupported_launch_never_spawns() {
     let (pool, mut events) = setup();
@@ -326,14 +414,18 @@ async fn rollback_rechecks_previous_frozen_generation_and_preserves_it_on_failur
     assert_eq!(result.active_color, PoolColor::Blue);
     assert_eq!(result.drain, Some(DrainOutcome::Clean));
     assert_eq!(*pool.acquire().unwrap().instance().generation, spec("a"));
-    assert_eq!(
-        pool.diagnostics().lkg_generation_id,
-        Some(spec("b").generation_id)
-    );
+    assert_eq!(pool.diagnostics().lkg_generation_id, None);
     assert_eq!(
         pool.diagnostics().last_outcome,
         Some(PromotionOutcome::Rollback(Ok(result)))
     );
+    assert_eq!(
+        pool.rollback_to_lkg().await,
+        Err(PoolError::NoRollbackTarget)
+    );
+    assert_eq!(*pool.acquire().unwrap().instance().generation, spec("a"));
+    pool.swap_to_candidate(spec("b")).await.unwrap();
+    assert_eq!(*pool.acquire().unwrap().instance().generation, spec("b"));
 }
 
 #[tokio::test]

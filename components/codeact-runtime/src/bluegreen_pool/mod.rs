@@ -118,16 +118,21 @@ struct SlotState {
 
 impl SlotState {
     fn count(&self) -> usize {
-        self.leases.load(Ordering::Acquire)
+        self.leases.load(Ordering::SeqCst)
     }
 
     async fn drain(&self, deadline: Duration) -> DrainOutcome {
-        // Retirement excludes new increments. notify_one stores a permit
-        // between the count check and wait. Recheck after stale permits
-        // left by turns that completed before retirement.
+        // Register before checking the count. A stale idle permit from
+        // before retirement can wake us early, so always check again.
         let wait = async {
-            while self.count() != 0 {
-                self.idle.notified().await;
+            loop {
+                let idle = self.idle.notified();
+                tokio::pin!(idle);
+                idle.as_mut().enable();
+                if self.count() == 0 {
+                    return;
+                }
+                idle.await;
             }
         };
         if timeout(deadline, wait).await.is_err() {
@@ -151,7 +156,7 @@ impl InFlightLease {
 
 impl Drop for InFlightLease {
     fn drop(&mut self) {
-        if self.0.leases.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if self.0.leases.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.0.idle.notify_one();
         }
     }
@@ -262,6 +267,7 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         launch_id: u64,
         candidate: Option<Arc<PoolGenerationSpec>>,
     ) -> Result<SwapOutcome, PoolError> {
+        let is_rollback = candidate.is_none();
         let (generation, active) = {
             let routing = self.route();
             if routing.shutdown {
@@ -275,7 +281,6 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         let command = WorkerdCommandBuilder(&self.backend).build(&WorkerdLaunchConfig {
             generation: &generation,
             max_memory_mb: self.max_memory_mb,
-            require_multithreaded: true,
         })?;
         let color = match active.as_deref().map(|slot| &slot.instance) {
             Some(old) if old.generation.generation_id == generation.generation_id => {
@@ -302,9 +307,13 @@ impl<B: PoolBackend> PoolSupervisor<B> {
             let mut routing = self.route();
             let retired = routing.active.replace(next);
             let previous_fallback = routing.lkg_fallback_spec.take();
-            routing.lkg_fallback_spec = retired
-                .as_ref()
-                .map(|slot| slot.instance.generation.clone());
+            // Consume the fallback on rollback. Retrying must never
+            // promote the generation we just rolled back.
+            if !is_rollback {
+                routing.lkg_fallback_spec = retired
+                    .as_ref()
+                    .map(|slot| slot.instance.generation.clone());
+            }
             routing.draining = retired.is_some();
             (retired, previous_fallback)
         };

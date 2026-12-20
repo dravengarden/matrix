@@ -36,30 +36,42 @@ impl PoolGenerationSpec {
                 return Err(PoolError::InvalidDigest(field));
             }
         }
-        for arg in &self.extra_args {
-            let lower = arg.to_ascii_lowercase();
-            // Keep config selection and threading under supervisor control.
-            if lower.contains("--experimental")
-                || lower.contains("workerloader")
-                || lower.contains("worker_loader")
-                || lower.contains('\0')
-                || lower == "--"
-                || lower == "-w"
-                || lower == "-b"
-                || ["--loops", "--multithreaded", "--watch", "--binary"]
-                    .contains(&lower.split('=').next().unwrap_or_default())
-            {
-                return Err(PoolError::ForbiddenArgument);
-            }
-        }
-        Ok(())
+        validate_extra_args(&self.extra_args)
     }
+}
+
+fn validate_extra_args(args: &[String]) -> Result<(), PoolError> {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let value = match arg {
+            "--verbose" => continue,
+            "-s" | "-S" | "--socket-addr" | "--socket-fd" | "--control-fd" => {
+                args.next().ok_or(PoolError::ForbiddenArgument)?
+            }
+            _ => match arg.split_once('=') {
+                Some(("--socket-addr" | "--socket-fd" | "--control-fd", value)) => value,
+                _ => return Err(PoolError::ForbiddenArgument),
+            },
+        };
+        // A value cannot introduce another option or a forbidden loader binding.
+        let lower = value.to_ascii_lowercase();
+        if value.trim().is_empty()
+            || value.trim_start().starts_with('-')
+            || value.contains('\0')
+            || lower.contains("--experimental")
+            || lower.contains("workerloader")
+            || lower.contains("worker_loader")
+            || lower.contains("worker-loader")
+        {
+            return Err(PoolError::ForbiddenArgument);
+        }
+    }
+    Ok(())
 }
 
 pub struct WorkerdLaunchConfig<'a> {
     pub generation: &'a PoolGenerationSpec,
     pub max_memory_mb: u32,
-    pub require_multithreaded: bool,
 }
 
 /// Probe the backend's exact workerd build for effective multithreading.
@@ -82,7 +94,7 @@ impl WorkerdCommandBuilder<'_> {
     pub fn build(&self, config: &WorkerdLaunchConfig<'_>) -> Result<WorkerdCommandSpec, PoolError> {
         let generation = config.generation;
         generation.validate(config.max_memory_mb)?;
-        if config.require_multithreaded && !self.0.supports_multithreaded() {
+        if !self.0.supports_multithreaded() {
             return Err(PoolError::MultithreadedUnavailable);
         }
         // The frozen binary config is supplied on stdin. workerd takes its
