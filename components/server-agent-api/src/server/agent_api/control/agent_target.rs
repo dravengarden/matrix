@@ -99,7 +99,7 @@ pub(super) async fn select(
             return Ok(None);
         };
         let account = fields.get("provider_account_id").and_then(Value::as_str);
-        web::agents::legacy(state, owner, provider, account, preset).await?
+        web::agents::named_preset(state, owner, provider, account, preset).await?
     };
     gate(state, owner, &binding).await?;
     if delegate {
@@ -162,7 +162,7 @@ pub(super) async fn legacy_delegation(
     let provider = body["provider"]
         .as_str()
         .ok_or_else(|| refused("invalid_preset"))?;
-    let binding = web::agents::legacy(
+    let binding = web::agents::named_preset(
         state,
         owner,
         provider,
@@ -221,6 +221,25 @@ mod tests {
             );
             assert!(receipt["deprecation"].is_string());
         }
+    }
+
+    #[tokio::test]
+    async fn delegation_and_calls_accept_a_signed_preset_no_agent_used_yet() {
+        let fixture = Fixture::new(Arc::new(super::super::super::Bridge)).await;
+        let state = &fixture.state;
+        let (account, _, _) = web::agents::tests_support::legacy_variant(state)
+            .await
+            .unwrap();
+        let mut body = json!({"body":{"provider":"codex","provider_account_id":account,
+            "preset":"codex/astra-6-3-max"}});
+        let made = legacy_delegation(state, OWNER_ID, &mut body).await.unwrap();
+        assert_eq!(body["body"]["preset"], "codex/astra-6-3-max");
+        assert_eq!(body["body"]["agent_id"], made.id);
+        // Session creation re-resolves the Agent by ID, also after a restart.
+        let again = web::agents::resolve(state, OWNER_ID, &made.id, &Value::Null, false)
+            .await
+            .unwrap();
+        assert_eq!(again.preset, made.preset);
     }
 
     #[tokio::test]

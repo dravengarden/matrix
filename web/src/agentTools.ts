@@ -193,7 +193,7 @@ export interface AgentToolsList {
 }
 
 export const AUTO = "auto";
-export const CONCURRENCY_CHOICES = [1, 2, 4, 8] as const;
+export const CONCURRENCY_CHOICES = [1, 2, 3, 4, 8] as const;
 export const TURN_LIMIT_CHOICES = [4, 8, 16, 32, 64, 128] as const;
 
 export function agentLabel(agent: string): string {

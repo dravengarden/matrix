@@ -320,3 +320,22 @@ interactive Web and CLI admission and person-only write enforcement for
 
 - Verified-by: test:matrix_pi_gemini_subscription_defaults_to_allow_and_honors_live_owner_toggles
 - Verified-by: test:matrix_pi_api_key_accounts_default_to_deny_and_honor_owner_allow_toggle
+
+### req-k7m3qv: Named presets and concurrent calls need no Agent setup
+
+When `calls.start` or `sessions.delegate` names a Provider and a signed preset
+no Agent covers, register that preset's generated Agent and use it, so an owner
+can ask for any effort the Provider ships (for example `astra-6-3-max`) without
+creating an Agent first. Refuse instead when the owner archived that Agent,
+customized the Provider's default Agent, denied agent-initiated use of the
+Account, or when the preset is unsigned or retired.
+
+The Tools setting `calls.max_concurrent` (default 3, 1–16, per agent kind and
+per session) bounds the managed calls, reviews included, that a session runs at
+once. The concurrency of one on generated Agent revisions is a placeholder:
+never apply it as a limit on managed calls.
+
+- Verified-by: test:a_signed_preset_named_first_time_gets_one_generated_agent
+- Verified-by: test:an_archived_preset_or_customized_default_is_not_bypassed
+- Verified-by: test:delegation_and_calls_accept_a_signed_preset_no_agent_used_yet
+- Verified-by: test:generated_agents_leave_call_concurrency_to_tools

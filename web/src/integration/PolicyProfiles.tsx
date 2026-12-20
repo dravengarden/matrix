@@ -17,16 +17,19 @@ function Profile({ profile, disabled, onNarrow, onAdopt }: Actions & { profile: 
   const valid =
     Number.isSafeInteger(next) && next > 0 && concurrency !== null && next < concurrency;
   const shared = profile.shared !== false;
+  // One is the placeholder every generated Agent carries; Tools owns the limit.
+  const bound = concurrency !== null && concurrency > 1;
   return (
     <Box sx={{ my: 1 }}>
       <Typography variant="caption" component="div">
         {shared ? "Shared" : "Private"} profile {profile.id} · revision {revision}
-        {concurrency !== null && ` · concurrency ${concurrency}`}
+        {bound && ` · concurrency ${concurrency}`}
         {profile.tool_count !== null && ` · ${profile.tool_count} selected tools`}
       </Typography>
       {agents.map((a) => (
         <Typography key={a.id} variant="caption" component="div">
-          {a.name} · effective concurrency {a.effective_concurrency ?? concurrency}
+          {a.name}
+          {bound && ` · effective concurrency ${a.effective_concurrency ?? concurrency}`}
         </Typography>
       ))}
       {!head && <Typography variant="caption">This profile is unavailable for editing.</Typography>}

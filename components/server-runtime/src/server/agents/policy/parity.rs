@@ -244,6 +244,53 @@ async fn policy_profiles_managed_child_has_its_own_runtime() -> Result<()> {
 }
 
 #[tokio::test]
+async fn generated_agents_leave_call_concurrency_to_tools() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (account, _, preset) = tests_support::legacy_variant(state).await?;
+    db.execute_for_test("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES ('hawk','hawk','outbound_wss','linux','x86_64','offline') ON CONFLICT(id) DO NOTHING").await?;
+    let (tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .machine_control
+        .install("hawk".into(), "hawk".into(), true, 70, tx);
+    let caller = registration("caller", &account, "hawk");
+    reserve(
+        state,
+        &caller,
+        None,
+        Some(&preset.id),
+        None,
+        CallerKind::PersonInteractive,
+        None,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let meta = crate::core::Hub::prepare_session(caller);
+    db.insert_session(&meta).await?;
+    assert!(state.hub.project_persisted_session(meta.clone()));
+    // The frozen policy carries the Agent's placeholder, which is no limit.
+    assert_eq!(
+        current(state, "caller").await?.unwrap().concurrency,
+        Some(1)
+    );
+    let calls = agent_tools::admitted_calls(state, &meta).await;
+    assert!(calls.enabled);
+    assert_eq!(calls.max_concurrent, 3);
+    // The Tools setting still binds, also when it is one.
+    let mut tools = agent_tools::agent_defaults(state, "codex").0;
+    for limit in [1, 2] {
+        tools.calls.max_concurrent = limit;
+        state
+            .hub
+            .set_setting("agent_tools:codex".into(), json!(tools));
+        let calls = agent_tools::admitted_calls(state, &meta).await;
+        assert_eq!(calls.max_concurrent, limit);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn policy_profiles_persistent_local_registration_pins_the_requested_preset() -> Result<()> {
     use crate::server::capability_exposure::test_support::OWNER_ID;
     let fixture = peer_notices::tests::fixture().await;
