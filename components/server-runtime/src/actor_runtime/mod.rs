@@ -9,7 +9,7 @@ mod maintenance;
 mod resources;
 mod session;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use admission::TurnAdmission;
 pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
@@ -31,7 +31,7 @@ use std::sync::{
 use crate::actor_ledger::{
     HomeWriter, LocalCas, ObjectRef, Receipt, RecoveryEvidence, TransitionPriority,
 };
-use crate::home_admission::AdmissionOrigin;
+use crate::home_admission::{AdmissionOrigin, NetmapApplyError};
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -184,11 +184,12 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     /// Apply a Cardea-authenticated map. Close the returned connections before
     /// serving more traffic. In-flight proposals must pass the new floor too.
     pub fn apply_authenticated(&self, map: Netmap) -> Result<Vec<String>> {
-        let mut home = self.home.lock();
-        let Home {
-            writer, admission, ..
-        } = &mut *home;
-        admission.apply(writer, map, now_ms())
+        self.apply_netmap_revocations(map, now_ms())
+            .map_err(|error| match error {
+                NetmapApplyError::Conflict(source) | NetmapApplyError::Persistence(source) => {
+                    source
+                }
+            })
     }
 
     pub fn replay_journal(&self, evidence: RecoveryEvidence<'_>) -> Result<()> {

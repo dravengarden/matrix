@@ -11,12 +11,20 @@ use crate::home_admission::{
     AdmissionError, AdmissionOrigin, SessionAdmissionReceipt, SessionCreateRequest,
 };
 
-fn canonical(home_id: &str, request: &SessionCreateRequest<'_>) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&(
-        "matrix.session-create.v1",
-        home_id,
-        request,
-    ))?)
+// Mirror HomeAdmissionService's private K1 translation at the commit boundary.
+fn commit_error(error: anyhow::Error) -> AdmissionError {
+    match error.to_string().as_str() {
+        "operation conflict" => AdmissionError::IdempotencyConflict,
+        "daily budget exhausted" => AdmissionError::DailyBudgetExceeded,
+        "revoked device" => AdmissionError::PeerRevoked,
+        "expired or future envelope" => AdmissionError::InvalidRequest,
+        _ => AdmissionError::Ledger(error),
+    }
+}
+
+fn canonical(home_id: &str, request: &SessionCreateRequest<'_>) -> Result<Vec<u8>, AdmissionError> {
+    serde_json::to_vec(&("matrix.session-create.v1", home_id, request))
+        .map_err(AdmissionError::Encoding)
 }
 
 impl<B, E> ActorRuntimeHost<B, E> {
@@ -28,51 +36,67 @@ impl<B, E> ActorRuntimeHost<B, E> {
         request: &SessionCreateRequest<'_>,
         origin: AdmissionOrigin<'_>,
     ) -> Result<SessionAdmissionReceipt> {
+        Ok(self.admit_session_at(home_id, request, origin, now_ms())?)
+    }
+
+    pub(crate) fn admit_session_at(
+        &self,
+        home_id: &str,
+        request: &SessionCreateRequest<'_>,
+        origin: AdmissionOrigin<'_>,
+        now: i64,
+    ) -> Result<SessionAdmissionReceipt, AdmissionError> {
         let mut home = self.home.lock();
-        ensure!(!home.resources_fenced, "reopen Home after K3 failure");
-        let now = now_ms();
+        if home.resources_fenced {
+            return Err(AdmissionError::HomeUnavailable {
+                home_id: home_id.into(),
+            });
+        }
         let authority = home.admission.authorize(home_id, &origin, now)?;
-        ensure!(
-            [
-                request.create_request_id,
-                request.actor_id,
-                request.workspace,
-                request.day_key
-            ]
-            .iter()
-            .all(|s| !s.trim().is_empty())
-                && request.budget_minor >= 0,
-            AdmissionError::InvalidRequest
-        );
-        ensure!(
-            request.created_at_ms <= now.saturating_add(5 * 60 * 1000),
-            AdmissionError::ClockSkewExceeded
-        );
+        if [
+            request.create_request_id,
+            request.actor_id,
+            request.workspace,
+            request.day_key,
+        ]
+        .iter()
+        .any(|s| s.trim().is_empty())
+            || request.budget_minor < 0
+        {
+            return Err(AdmissionError::InvalidRequest);
+        }
+        if request.created_at_ms > now.saturating_add(5 * 60 * 1000) {
+            return Err(AdmissionError::ClockSkewExceeded);
+        }
 
         let payload = canonical(home_id, request)?;
         let request_digest: [u8; 32] = Sha256::digest(&payload).into();
         let op_id = format!("session-create:{}", request.create_request_id);
-        let epoch = home.writer.epoch()?;
-        let receipt = home.writer.commit(&Transition {
-            priority: TransitionPriority::Foreground,
-            authority,
-            actor: request.actor_id,
-            home_epoch: epoch,
-            expected_revision: 0,
-            op_id: &op_id,
-            request_digest,
-            created_at_ms: request.created_at_ms.min(now),
-            state: &serde_json::to_vec(&(request_digest, request))?,
-            messages: &[],
-            wakes: &[],
-            objects: &[],
-            effects: &[EffectIntent {
-                effect_id: &op_id,
-                class: EffectClass::Unverifiable,
-                payload: &payload,
-                reservation: request.budget_minor,
-            }],
-        })?;
+        let epoch = home.writer.epoch().map_err(AdmissionError::Ledger)?;
+        let receipt = home
+            .writer
+            .commit(&Transition {
+                priority: TransitionPriority::Foreground,
+                authority,
+                actor: request.actor_id,
+                home_epoch: epoch,
+                expected_revision: 0,
+                op_id: &op_id,
+                request_digest,
+                created_at_ms: request.created_at_ms.min(now),
+                state: &serde_json::to_vec(&(request_digest, request))
+                    .map_err(AdmissionError::Encoding)?,
+                messages: &[],
+                wakes: &[],
+                objects: &[],
+                effects: &[EffectIntent {
+                    effect_id: &op_id,
+                    class: EffectClass::Unverifiable,
+                    payload: &payload,
+                    reservation: request.budget_minor,
+                }],
+            })
+            .map_err(commit_error)?;
         Ok(SessionAdmissionReceipt {
             home_id: home_id.into(),
             actor_id: request.actor_id.into(),

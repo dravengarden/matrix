@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+#[path = "vertical_tests.rs"]
+mod vertical_tests;
+
 const STATUS: &str = "status";
 const SESSIONS: &str = "sessions";
 const REVOKE: &str = "netmap/revocations";
@@ -116,9 +119,16 @@ async fn send(
     let mut request = Request::builder()
         .method(if path == STATUS { "GET" } else { "POST" })
         .uri(format!("/api/home-admission/v1/{path}"))
-        .header("X-Forwarded-For", "127.0.0.1")
+        .extension(axum::extract::ConnectInfo(
+            "127.0.0.1:3333".parse::<std::net::SocketAddr>().unwrap(),
+        ))
         .header("X-Peer-Node-Id", "phone")
         .header(header::CONTENT_TYPE, mime);
+    if !matches!(origin, Some(LocalLoopback)) {
+        request = request
+            .header("X-Forwarded-For", "127.0.0.1")
+            .header("X-Forwarded-Proto", "https");
+    }
     if let Some(origin) = origin {
         request = request.extension(origin);
     }
