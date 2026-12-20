@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs::OpenOptions;
+use std::fs::File;
 use std::io::Read;
 use std::net::IpAddr;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
+use rustix::fs::{Mode, OFlags, fstat, open, openat};
 use serde::Deserialize;
 
 use crate::dialer::{NodeEndpoints, NodeId};
 use crate::passthrough_policy::{
-    HostPlacementPolicy, PlacementDenial, PlacementRequest, evaluate_placement,
+    HostPlacementPolicy, NodeRole, PeerRpcKind, PlacementDenial, PlacementRequest,
+    evaluate_placement,
 };
 
 const LIMIT: u64 = 64 * 1024;
@@ -82,43 +85,79 @@ impl PolicyLoader {
         Self { expected_owner_uid }
     }
 
-    /// The caller supplies a trusted administrator-owned configuration directory.
+    /// Pin both reads to the same verified directory, even across renames.
     pub fn load(&self, directory: &Path) -> Result<PeerRuntimeConfig> {
-        let floor: Floor = toml::from_str(&self.read_floor(&directory.join("machine-floor.toml"))?)
+        let dir = self.open_directory(directory)?;
+        let floor: Floor = toml::from_str(&read_policy(
+            &dir,
+            "machine-floor.toml",
+            self.expected_owner_uid,
+        )?)
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "invalid machine-floor.toml at byte range {:?}",
+                error.span()
+            )
+        })?;
+        let placement: Placement = toml::from_str(&read_policy(&dir, "placement.toml", None)?)
             .map_err(|error| {
-                anyhow::anyhow!(
-                    "invalid machine-floor.toml at byte range {:?}",
-                    error.span()
-                )
+                anyhow::anyhow!("invalid placement.toml at byte range {:?}", error.span())
             })?;
-        let placement: Placement =
-            toml::from_str(&std::fs::read_to_string(directory.join("placement.toml"))?).map_err(
-                |error| anyhow::anyhow!("invalid placement.toml at byte range {:?}", error.span()),
-            )?;
         resolve(floor, placement)
     }
 
-    fn read_floor(&self, path: &Path) -> Result<String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        let meta = file.metadata()?;
+    fn open_directory(&self, directory: &Path) -> Result<OwnedFd> {
+        if self.expected_owner_uid == Some(0) {
+            ensure!(
+                directory.is_absolute()
+                    && !directory.components().any(|c| c == Component::ParentDir),
+                "policy directory must be absolute without parent traversal"
+            );
+            // Check from the root down so each lookup starts in a trusted parent.
+            let mut path = std::path::PathBuf::new();
+            for component in directory.components() {
+                path.push(component);
+                let meta = std::fs::symlink_metadata(&path)?;
+                ensure!(
+                    meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
+                    "untrusted policy directory ancestor"
+                );
+            }
+        }
+        let dir = open(
+            directory,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let stat = fstat(&dir)?;
         ensure!(
-            meta.is_file()
-                && meta.len() <= LIMIT
-                && self.expected_owner_uid.is_none_or(|uid| uid == meta.uid())
-                && meta.mode() & 0o022 == 0,
-            "untrusted machine floor"
+            self.expected_owner_uid.is_none_or(|uid| uid == stat.st_uid)
+                && stat.st_mode & 0o022 == 0,
+            "untrusted policy directory"
         );
-        let mut data = String::new();
-        file.take(LIMIT + 1).read_to_string(&mut data)?;
-        ensure!(
-            data.len() as u64 <= LIMIT,
-            "machine floor exceeds size limit"
-        );
-        Ok(data)
+        Ok(dir)
     }
+}
+
+fn read_policy(dir: &OwnedFd, name: &str, expected_owner_uid: Option<u32>) -> Result<String> {
+    let file = File::from(openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.len() <= LIMIT
+            && expected_owner_uid.is_none_or(|uid| uid == meta.uid())
+            && meta.mode() & 0o022 == 0,
+        "untrusted {name}"
+    );
+    let mut data = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut data)?;
+    ensure!(data.len() as u64 <= LIMIT, "{name} exceeds size limit");
+    Ok(data)
 }
 
 fn resolve(floor: Floor, mut placement: Placement) -> Result<PeerRuntimeConfig> {
@@ -207,10 +246,10 @@ fn validate(policy: &HostPlacementPolicy) -> Result<()> {
                 },
             );
             ensure!(
-                matches!(
-                    result,
-                    Ok(()) | Err(PlacementDenial::MissingOrMismatchedGrant)
-                ),
+                result.is_ok()
+                    || (kind == PeerRpcKind::HostedSessionMcpForward
+                        && policy.role == NodeRole::Home
+                        && result == Err(PlacementDenial::MissingOrMismatchedGrant)),
                 "peer rule exceeds role ceiling"
             );
         }

@@ -32,6 +32,7 @@ allowed_peer_rpcs = [{from="home", to="home", kinds=["brain_stream"]}]
 
 fn fixture() -> (tempfile::TempDir, PolicyLoader) {
     let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let uid = dir.path().metadata().unwrap().uid();
     let path = dir.path().join("machine-floor.toml");
     fs::write(
@@ -53,7 +54,13 @@ edge_hostname = "hawk-edge.stormbird.xyz"
         ),
     )
     .unwrap();
-    (dir, PolicyLoader::for_test(Some(uid)))
+    fs::set_permissions(
+        dir.path().join("placement.toml"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    // Even root-run tests can have a world-writable temporary ancestor.
+    (dir, PolicyLoader::for_test((uid != 0).then_some(uid)))
 }
 
 #[test]
@@ -69,7 +76,9 @@ fn authority_requires_bounded_regular_owned_file() {
             .load(root)
             .is_err()
     );
-    assert_eq!(PolicyLoader::default().load(root).is_ok(), uid == 0);
+    if uid != 0 {
+        assert!(PolicyLoader::default().load(root).is_err());
+    }
     for mode in [0o664, 0o646] {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         assert!(loader.load(root).is_err());
@@ -88,6 +97,84 @@ fn authority_requires_bounded_regular_owned_file() {
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(loader.load(root).is_err());
+}
+
+#[test]
+fn policy_directory_rejects_links_and_untrusted_modes() {
+    let (dir, loader) = fixture();
+    let root = dir.path();
+    loader.load(root).unwrap();
+    let link = root.join("link");
+    symlink(root, &link).unwrap();
+    assert!(loader.load(&link).is_err());
+    for mode in [0o775, 0o757] {
+        fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(loader.load(root).is_err());
+    }
+}
+
+#[test]
+fn production_rejects_relative_paths_traversal_and_writable_ancestors() {
+    let loader = PolicyLoader::default();
+    for path in ["relative", "/etc/../etc"] {
+        let error = loader.load(std::path::Path::new(path)).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("absolute without parent traversal")
+        );
+    }
+    let (dir, _) = fixture();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+    let child = dir.path().join("child");
+    fs::create_dir(&child).unwrap();
+    let error = loader.load(&child).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("untrusted policy directory ancestor")
+    );
+}
+
+#[test]
+fn placement_requires_a_bounded_regular_file_without_write_sharing() {
+    let (dir, loader) = fixture();
+    let root = dir.path();
+    let path = root.join("placement.toml");
+    let valid = fs::read_to_string(&path).unwrap();
+    loader.load(root).unwrap();
+    for mode in [0o664, 0o646] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(loader.load(root).is_err());
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&path, valid.clone() + &" ".repeat(65537 - valid.len())).unwrap();
+    assert!(loader.load(root).is_err());
+    fs::write(&path, valid).unwrap();
+    fs::rename(&path, root.join("real")).unwrap();
+    symlink("real", &path).unwrap();
+    assert!(loader.load(root).is_err());
+    fs::remove_file(&path).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
+    assert!(loader.load(root).is_err());
+}
+
+#[test]
+fn hosted_session_forwarding_requires_a_home_destination() {
+    let (dir, loader) = fixture();
+    for role in ["home", "client", "runtime_only"] {
+        let policy = LOCAL
+            .replace("role = \"home\"", &format!("role = \"{role}\""))
+            .replace("to=\"home\"", &format!("to=\"{role}\""))
+            .replace(
+                "\"brain_stream\", \"brain_blob\"",
+                "\"hosted_session_mcp_forward\"",
+            );
+        for name in ["machine-floor.toml", "placement.toml"] {
+            fs::write(dir.path().join(name), &policy).unwrap();
+        }
+        assert_eq!(loader.load(dir.path()).is_ok(), role == "home", "{role}");
+    }
 }
 
 #[test]
