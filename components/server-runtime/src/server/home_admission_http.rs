@@ -9,18 +9,15 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use matrix_server_auth::netmap::{
-    Netmap, NetmapFloorState, OwnerKeyPins, evaluate_cache_freshness,
-};
-use parking_lot::Mutex;
+use matrix_server_auth::netmap::{Netmap, NetmapFloorState, OwnerKeyPins};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     actor_ledger::{RecoveryEvidence, Startup},
     home_admission::{
-        AdmissionError, AdmissionOrigin, HomeAdmissionConfig, HomeAdmissionService, NetmapVerifier,
-        SessionCreateRequest,
+        AdmissionError, AdmissionOrigin, HomeAdmissionConfig, HomeAdmissionService,
+        NetmapApplyError, NetmapVerifier, SessionCreateRequest,
     },
 };
 
@@ -64,16 +61,11 @@ pub trait HomeAdmissionHost: Send + Sync + 'static {
     fn disconnect(&self, revoked: &[String]);
 }
 
-struct Snapshot {
-    floors: NetmapFloorState,
-    map: Option<Netmap>,
-}
-
 struct Home {
     service: HomeAdmissionService,
     home_id: String,
     daily_budget_cap_minor: i64,
-    snapshot: Arc<Mutex<Snapshot>>,
+    clock: Box<dyn Fn() -> i64 + Send>,
     host: Arc<dyn HomeAdmissionHost>,
 }
 
@@ -93,24 +85,8 @@ impl HomeAdmissionHttpService {
         floors: NetmapFloorState,
         host: Arc<dyn HomeAdmissionHost>,
     ) -> Result<Self, AdmissionError> {
-        let snapshot = Arc::new(Mutex::new(Snapshot {
-            floors: floors.clone(),
-            map: None,
-        }));
-        // Observe the verifier's actual floor writes, including clock advances
-        // during admission. A failed write invalidates its cache and ours.
-        let view = snapshot.clone();
         let storage = host.clone();
-        let verifier = NetmapVerifier::new(pins, floors, move |next| {
-            let result = storage.persist_floors(next);
-            let mut view = view.lock();
-            if result.is_ok() {
-                view.floors.clone_from(next);
-            } else {
-                view.map = None;
-            }
-            result
-        });
+        let verifier = NetmapVerifier::new(pins, floors, move |next| storage.persist_floors(next));
         let home_id = config.home_id.clone();
         let daily_budget_cap_minor = config.daily_budget_cap_minor;
         let service = HomeAdmissionService::open(config, directory, startup, evidence, verifier)?;
@@ -119,7 +95,7 @@ impl HomeAdmissionHttpService {
                 service,
                 home_id,
                 daily_budget_cap_minor,
-                snapshot,
+                clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
                 host,
             })),
         })
@@ -170,11 +146,8 @@ impl Ingress {
         let guard = self.0.home.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let mut home = guard;
-            work(
-                &mut home,
-                self.1.borrowed(),
-                chrono::Utc::now().timestamp_millis(),
-            )
+            let now = (home.clock)();
+            work(&mut home, self.1.borrowed(), now)
         })
         .await
         .map_err(|error| {
@@ -226,35 +199,15 @@ fn reply(status: StatusCode, value: Value) -> Response {
 async fn status(ingress: Ingress) -> Reply {
     ingress
         .run(|home, origin, now| {
-            let view = home.snapshot.lock();
-            let fresh = view.map.as_ref().is_some_and(|map| {
-                evaluate_cache_freshness(&mut view.floors.clone(), map, now).remote_auth_allowed
-            });
-            if let AdmissionOrigin::RemotePeer {
-                peer_node_id,
-                presentation_generation,
-            } = origin
-            {
-                if !fresh {
-                    return Err(AdmissionError::RemoteAuthStale.into());
-                }
-                if view
-                    .floors
-                    .revoked_generations
-                    .get(peer_node_id)
-                    .is_some_and(|floor| presentation_generation <= *floor)
-                {
-                    return Err(AdmissionError::PeerRevoked.into());
-                }
-            }
+            let (floors, fresh) = home.service.netmap().authenticated_status(origin, now)?;
             Ok(reply(
                 StatusCode::OK,
                 json!({
                     "home_id": home.home_id,
                     "role": "home",
-                    "netmap_generation": view.floors.highest_seq,
+                    "netmap_generation": floors.highest_seq,
                     "netmap_fresh": fresh,
-                    "revoked_floors": view.floors.revoked_generations,
+                    "revoked_floors": floors.revoked_generations,
                     "daily_budget_cap_minor": home.daily_budget_cap_minor,
                 }),
             ))
@@ -333,13 +286,18 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
             let revoked = home
                 .service
                 .netmap()
-                .apply_authenticated(update.netmap.clone(), now)
-                .map_err(|error| {
-                    tracing::warn!(%error, "Home netmap update failed");
-                    ApiError::UNAVAILABLE
+                .apply_authenticated_typed(update.netmap, now)
+                .map_err(|error| match error {
+                    NetmapApplyError::Conflict(source) => {
+                        tracing::debug!(%source, "Conflicting Home netmap");
+                        ApiError(StatusCode::CONFLICT, "netmap_conflict")
+                    }
+                    NetmapApplyError::Persistence(source) => {
+                        tracing::warn!(%source, "Home netmap persistence failed");
+                        ApiError::UNAVAILABLE
+                    }
                 })?;
             home.host.disconnect(&revoked);
-            home.snapshot.lock().map = Some(update.netmap);
             Ok(reply(StatusCode::OK, json!({"disconnected": revoked})))
         })
         .await

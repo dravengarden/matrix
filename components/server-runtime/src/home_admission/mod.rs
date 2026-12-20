@@ -11,6 +11,7 @@ use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, RecoveryEvidence, Startup, Transition,
     TransitionPriority,
 };
+pub(crate) use netmap::NetmapApplyError;
 pub use netmap::NetmapVerifier;
 use serde::Serialize;
 use sha2::{Digest, Sha256};

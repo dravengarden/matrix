@@ -488,6 +488,7 @@ async fn serve_axum(
             enforce_product_api,
         ))
         .merge(product_auth_router(auth_state))
+        .merge(home_admission_http::routes())
         .merge(external_intake::routes(external_intake::Service::new(
             Arc::clone(&state),
             intake_config,

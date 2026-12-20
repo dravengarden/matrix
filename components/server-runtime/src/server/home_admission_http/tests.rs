@@ -12,6 +12,8 @@ use axum::{
     http::Request,
 };
 use matrix_server_auth::netmap::NodeRevocation;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -25,6 +27,8 @@ struct Host {
     signed: Mutex<Vec<Vec<u8>>>,
     disconnected: Mutex<Vec<String>>,
     fail_write: std::sync::atomic::AtomicBool,
+    now: AtomicI64,
+    persisted: Mutex<NetmapFloorState>,
 }
 
 impl Host {
@@ -40,11 +44,12 @@ impl HomeAdmissionHost for Host {
         matches!(signature, [i] if self.signed.lock().get(*i as usize) == Some(&serde_json::to_vec(map).unwrap()))
     }
 
-    fn persist_floors(&self, _: &NetmapFloorState) -> anyhow::Result<()> {
+    fn persist_floors(&self, floors: &NetmapFloorState) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.fail_write.load(std::sync::atomic::Ordering::Relaxed),
+            !self.fail_write.load(Ordering::Relaxed),
             "private storage details"
         );
+        self.persisted.lock().clone_from(floors);
         Ok(())
     }
 
@@ -80,6 +85,9 @@ async fn setup() -> (Router, Arc<Host>, TempDir) {
     })
     .await
     .unwrap();
+    let clock = host.clone();
+    host.now.store(fixtures::home_now(), Ordering::Relaxed);
+    service.home.lock().await.clock = Box::new(move || clock.now.load(Ordering::Relaxed));
     (routes().layer(Extension(Arc::new(service))), host, dir)
 }
 
@@ -326,8 +334,7 @@ async fn failed_floor_write_is_redacted_fences_access_and_preserves_disconnect()
     )
     .await;
     let update = host.signed(revocation());
-    host.fail_write
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    host.fail_write.store(true, Ordering::Relaxed);
     assert_eq!(
         call(
             &app,
@@ -339,8 +346,7 @@ async fn failed_floor_write_is_redacted_fences_access_and_preserves_disconnect()
         .await,
         json!({"error":"home_unavailable"})
     );
-    host.fail_write
-        .store(false, std::sync::atomic::Ordering::Relaxed);
+    host.fail_write.store(false, Ordering::Relaxed);
     call(
         &app,
         SESSIONS,
@@ -353,4 +359,154 @@ async fn failed_floor_write_is_redacted_fences_access_and_preserves_disconnect()
         call(&app, REVOKE, LocalLoopback, update, Code::OK).await,
         json!({"disconnected":["phone"]})
     );
+}
+
+#[tokio::test]
+async fn remote_status_checks_membership_role_generation_and_persisted_expiry() {
+    let (app, host, _dir) = setup().await;
+    let map = fixtures::map(1);
+    let expiry = map.not_after_ms;
+    call(&app, REVOKE, LocalLoopback, host.signed(map), Code::OK).await;
+    for origin in [
+        peer("missing", 1),
+        peer("worker", 1),
+        peer("phone", 2),
+        peer("phone", 4),
+    ] {
+        call(&app, STATUS, origin, Value::Null, Code::FORBIDDEN).await;
+    }
+    host.now.store(expiry, Ordering::Relaxed);
+    call(&app, STATUS, peer("phone", 3), Value::Null, Code::OK).await;
+    host.now.store(expiry + 1, Ordering::Relaxed);
+    call(
+        &app,
+        STATUS,
+        peer("phone", 3),
+        Value::Null,
+        Code::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(host.persisted.lock().highest_observed_ms, expiry + 1);
+    host.now.store(expiry - 1, Ordering::Relaxed);
+    call(
+        &app,
+        STATUS,
+        peer("phone", 3),
+        Value::Null,
+        Code::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(
+        call(&app, STATUS, LocalLoopback, Value::Null, Code::OK).await["netmap_fresh"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn remote_status_fences_cache_after_clock_floor_write_failure() {
+    let (app, host, _dir) = setup().await;
+    call(
+        &app,
+        REVOKE,
+        LocalLoopback,
+        host.signed(fixtures::map(1)),
+        Code::OK,
+    )
+    .await;
+    host.now.fetch_add(1, Ordering::Relaxed);
+    host.fail_write.store(true, Ordering::Relaxed);
+    call(
+        &app,
+        STATUS,
+        peer("phone", 3),
+        Value::Null,
+        Code::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    host.fail_write.store(false, Ordering::Relaxed);
+    call(
+        &app,
+        STATUS,
+        peer("phone", 3),
+        Value::Null,
+        Code::SERVICE_UNAVAILABLE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rollback_and_equivocation_are_conflicts_and_leave_the_live_map_intact() {
+    let (app, host, _dir) = setup().await;
+    let accepted = host.signed(fixtures::map(2));
+    call(&app, REVOKE, LocalLoopback, accepted.clone(), Code::OK).await;
+    for conflicting in [fixtures::map(1), revocation()] {
+        assert_eq!(
+            call(
+                &app,
+                REVOKE,
+                LocalLoopback,
+                host.signed(conflicting),
+                Code::CONFLICT
+            )
+            .await,
+            json!({"error":"netmap_conflict"})
+        );
+    }
+    assert!(host.disconnected.lock().is_empty());
+    call(&app, STATUS, peer("phone", 3), Value::Null, Code::OK).await;
+    call(&app, REVOKE, LocalLoopback, accepted, Code::OK).await;
+}
+
+#[tokio::test]
+async fn secure_transport_only_exempts_direct_loopback_from_https() {
+    use crate::{server::secure_transport, store::Store};
+    use axum::{extract::ConnectInfo, middleware};
+    use std::net::SocketAddr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    let transport =
+        secure_transport::SecureTransport::new(store, vec!["https://example.com".into()]).unwrap();
+    let app: Router = routes().layer(middleware::from_fn_with_state(
+        Arc::new(transport),
+        secure_transport::enforce,
+    ));
+    for (peer, forwarded, expected) in [
+        ("127.0.0.1:3333", None, Code::SERVICE_UNAVAILABLE),
+        ("[::1]:3333", None, Code::SERVICE_UNAVAILABLE),
+        ("192.0.2.1:3333", None, Code::UPGRADE_REQUIRED),
+        (
+            "127.0.0.1:3333",
+            Some("x-forwarded-for"),
+            Code::UPGRADE_REQUIRED,
+        ),
+        ("127.0.0.1:3333", Some("forwarded"), Code::UPGRADE_REQUIRED),
+    ] {
+        let mut request = Request::builder()
+            .uri("/api/home-admission/v1/status")
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        if let Some(name) = forwarded {
+            request = request.header(name, "192.0.2.1");
+            if name == "forwarded" {
+                // Even a device bearer must not make a forwarded request internal.
+                let prefix = crate::client_auth::ACCESS_TOKEN_PREFIX;
+                request = request.header(header::AUTHORIZATION, format!("Bearer {prefix}fixture"));
+            }
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{peer} {forwarded:?}");
+        if expected == Code::SERVICE_UNAVAILABLE {
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error":"home_admission_disabled"})
+            );
+        }
+    }
 }
