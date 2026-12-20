@@ -1992,7 +1992,12 @@ focused pane, never a split.
 (`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`
 move a section cursor (neutral fill, `c` slot), `c`/`Enter` comments on it
 (`⌘↵` save, `Esc` cancel), `n/N` walk notes, `r` resolves and `x` removes
-the focused note, `D` toggles the diff. A live key legend sits in the header.
+the focused note, `D` toggles the diff. The header holds the title, one
+muted line of facts, the reading language and the document actions (their
+text goes before their keys as the pane narrows); the footer holds the motion
+legend and the review actions, with one solid action: Stage notes while notes
+are pending, otherwise Approve & send. The page is a centred reading column in
+the user's reading font and line height, never the pane's full width.
 The set of annotations is always sendable text: `⌘↵` compiles it — a header
 naming the document and revision, then one numbered section per note quoting
 its passage — and stages it into the target session's Prompt for review

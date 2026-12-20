@@ -404,7 +404,7 @@ const CodeBlock = memo(function CodeBlock({
               ...PRISM_THEME['pre[class*="language-"]'],
               margin: 0,
               borderRadius: `${UI_RADIUS.control}px`,
-              padding: centerCompactCopy ? "12px 12px 18px" : "40px 12px 18px",
+              padding: `var(--matrix-code-padding, ${centerCompactCopy ? "12px" : "40px"} 12px 18px)`,
               overflowX: wrapOnTouch ? "hidden" : "auto",
               maxWidth: "100%",
             }}

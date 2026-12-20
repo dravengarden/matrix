@@ -1,21 +1,14 @@
-import { Box, Chip, Stack, TextField } from "@mui/material";
+import { Box, Stack } from "@mui/material";
 import { useMemo, useRef } from "react";
-import { Markdown } from "../../Markdown";
-import {
-  Action,
-  Keycap,
-  KeyScope,
-  Notice,
-  Text,
-  UI_FONT_FAMILY,
-  useUiTokens,
-  uiSize,
-} from "../../ui";
-import { shortcutKey } from "../commands/imeShortcut";
+import { Action, KeyScope, Notice, Text, UI_RADIUS, useUiTokens, uiSize } from "../../ui";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { unifiedDiff } from "../../tools/diff";
 import { docReviewCommands, useDocReviewController } from "./useDocReviewController";
 import { BilingualDocRows } from "./BilingualDocRows";
+import { DocNotesRail } from "./DocNotesRail";
+import { DocReviewFooter } from "./DocReviewFooter";
+import { DocReviewHeader } from "./DocReviewHeader";
+import { docMonoSx, docPageSx, docReaderSx } from "./docReviewStyles";
 import { ReviewCommands } from "./useReviewCommands";
 import {
   reviewDocumentKey,
@@ -55,6 +48,10 @@ export interface DocReviewProps extends ReviewSnapshot {
   onRefresh?: () => void;
   onOpenPath?: (path: string) => void;
   onPin?: () => void;
+  /** Whether onPin would remove an existing pin. */
+  pinned?: boolean;
+  /** A host fact worth stating beside the revision, e.g. "In Trash". */
+  contextLabel?: string;
   onPromote?: () => void;
   onOpenSession?: (mode: import("./annotations").ReadingMode) => void;
   onRemove?: () => void;
@@ -67,41 +64,62 @@ function DiffText({ from, to, label }: { from: string; to: string; label: string
   const diff = useMemo(() => unifiedDiff(from, to), [from, to]);
   const tokens = useUiTokens();
   return (
-    <Stack gap={0.5} sx={{ p: 1, border: 1, borderColor: "divider", mb: 1 }}>
-      <Text>
-        {label} · +{diff.added} −{diff.removed}
-      </Text>
+    <Box
+      sx={{
+        mb: uiSize(16),
+        overflow: "hidden",
+        border: `1px solid ${tokens.border.default}`,
+        borderRadius: `${UI_RADIUS.control}px`,
+        bgcolor: tokens.surface.panel,
+      }}
+    >
+      <Stack
+        direction="row"
+        alignItems="center"
+        sx={{
+          gap: uiSize(8),
+          px: uiSize(12),
+          py: uiSize(6),
+          borderBottom: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <Text role="caption" weight={620} sx={{ flex: 1 }}>
+          {label}
+        </Text>
+        <Text role="mono" tone="success">{`+${diff.added}`}</Text>
+        <Text role="mono" tone="error">{`−${diff.removed}`}</Text>
+      </Stack>
       {diff.added || diff.removed ? (
-        <Box
-          component="pre"
-          sx={{
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-            fontFamily: UI_FONT_FAMILY.mono,
-            m: 0,
-          }}
-        >
-          {diff.text.split("\n").map((line, i) => (
-            <Box
-              component="div"
-              key={i}
-              sx={{
-                color:
-                  line[0] === "+"
-                    ? tokens.tones.success.fg
-                    : line[0] === "-"
-                      ? tokens.tones.error.fg
-                      : "text.secondary",
-              }}
-            >
-              {line}
-            </Box>
-          ))}
+        <Box component="pre" sx={{ ...docMonoSx, py: uiSize(6) }}>
+          {diff.text.split("\n").map((line, i) => {
+            const tone =
+              line[0] === "+"
+                ? tokens.diff.added
+                : line[0] === "-"
+                  ? tokens.diff.removed
+                  : undefined;
+            return (
+              <Box
+                component="div"
+                key={i}
+                sx={{
+                  px: uiSize(12),
+                  minHeight: "1.55em",
+                  color: tone ? tokens.text.primary : tokens.text.secondary,
+                  ...(tone ? { bgcolor: tone.bg } : {}),
+                }}
+              >
+                {line}
+              </Box>
+            );
+          })}
         </Box>
       ) : (
-        <Text tone="muted">Markdown text unchanged (metadata or revision may have changed).</Text>
+        <Text role="caption" as="div" tone="muted" sx={{ px: uiSize(12), py: uiSize(8) }}>
+          Markdown text unchanged (metadata or revision may have changed).
+        </Text>
       )}
-    </Stack>
+    </Box>
   );
 }
 
@@ -144,141 +162,6 @@ function DocDiff({ c, props }: { c: Controller; props: DocReviewProps }) {
   );
 }
 
-function NotesRail({ c }: { c: Controller }) {
-  const tokens = useUiTokens();
-  if (!c.model.notes.length) return null;
-  return (
-    <Stack
-      aria-label="Review notes"
-      sx={{
-        width: uiSize(220),
-        maxWidth: "42%",
-        minWidth: 0,
-        overflow: "auto",
-        borderLeft: 1,
-        borderColor: "divider",
-      }}
-    >
-      {c.model.notes.map((note, i) => (
-        <Box
-          key={note.id}
-          onClick={() => c.selectNote(i)}
-          sx={{
-            p: 1,
-            bgcolor: i === c.note ? tokens.surface.subtle : undefined,
-            overflowWrap: "anywhere",
-          }}
-        >
-          <Text tone="muted">
-            {note.section}
-            {note.resolved ? " · Resolved" : ""}
-            {note.readingMode !== "en" ? " · Chinese view" : ""}
-          </Text>
-          {note.orphaned && (
-            <Notice compact tone="warning">
-              Orphaned · original passage
-            </Notice>
-          )}
-          <Markdown text={note.comment} />
-          {note.orphaned && (
-            <Box component="details">
-              <summary>Canonical quote</summary>
-              <Markdown text={note.quote} />
-            </Box>
-          )}
-          {c.canAnnotate && (
-            <>
-              <Action onClick={() => c.model.resolve(note.id)}>
-                {note.resolved ? "Reopen" : "Resolve"} <Keycap keys="r" />
-              </Action>
-              <Action onClick={() => c.model.remove(note.id)}>
-                Remove <Keycap keys="x" />
-              </Action>
-            </>
-          )}
-        </Box>
-      ))}
-    </Stack>
-  );
-}
-
-function DocReviewBar({ c, focusReader }: { c: Controller; focusReader: () => void }) {
-  const close = () => {
-    if (desktopCompositionActive()) return;
-    c.setComment(null);
-    focusReader();
-  };
-  const save = () => {
-    if (desktopCompositionActive()) return;
-    c.save();
-    focusReader();
-  };
-  return (
-    <>
-      {c.comment && (
-        <Stack direction="row" gap={1} sx={{ p: 1 }}>
-          <TextField
-            autoFocus
-            multiline
-            fullWidth
-            disabled={!c.canAnnotate}
-            label="Comment"
-            value={c.comment.text}
-            onChange={(e) =>
-              c.setComment((draft) => (draft ? { ...draft, text: e.target.value } : null))
-            }
-            onKeyDown={(e) => {
-              const key = shortcutKey(e.nativeEvent);
-              if (key === null) return;
-              if (key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-                e.preventDefault();
-                e.stopPropagation();
-                close();
-              } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === "Enter") {
-                e.preventDefault();
-                e.stopPropagation();
-                save();
-              }
-            }}
-          />
-          <Action disabled={!c.canAnnotate} onClick={save}>
-            Add <Keycap keys="⌘↵" />
-          </Action>
-          <Action onClick={close}>Cancel</Action>
-        </Stack>
-      )}
-      <Stack
-        direction="row"
-        gap={1}
-        alignItems="center"
-        flexWrap="wrap"
-        sx={{ p: 1, borderTop: 1, borderColor: "divider" }}
-      >
-        <Action disabled={!c.canAnnotate || !c.blocks.length} onClick={c.startComment}>
-          Comment <Keycap keys="c" />
-        </Action>
-        <Text tone="muted">j/k block · [[/]] heading · gg/G ends · n/N notes</Text>
-        <Box sx={{ flex: 1 }} />
-        <Action disabled={!c.compiled} onClick={() => c.target.copy(c.compiled)}>
-          Copy <Keycap keys="␣Y" />
-        </Action>
-        <Action disabled={!c.canStageNotes} onClick={c.stageNotes}>
-          Stage <Keycap keys="s" /> <Keycap keys="⌘↵" />
-        </Action>
-        <Action disabled={!c.canApprove} onClick={c.approve}>
-          Approve <Keycap keys="a" /> <Keycap keys="⌘⇧↵" />
-        </Action>
-        {c.supportsQuickApprove && (
-          <Action disabled={!c.canQuickApprove} onClick={c.openQuickApproval}>
-            Quick approve &amp; send <Keycap keys="A" />
-          </Action>
-        )}
-        {c.reason && <Text tone="muted">{c.reason}</Text>}
-      </Stack>
-    </>
-  );
-}
-
 function DocStatus({ c, props }: { c: Controller; props: DocReviewProps }) {
   switch (c.status) {
     case "live":
@@ -288,11 +171,11 @@ function DocStatus({ c, props }: { c: Controller; props: DocReviewProps }) {
           tone="warning"
           action={
             <Stack direction="row" gap={0.5}>
-              <Action onClick={c.reload}>
-                Reload <Keycap keys="gR" />
+              <Action shortcut="gR" onClick={c.reload}>
+                Reload
               </Action>
-              <Action disabled={!c.canDiff} onClick={c.toggleDiff}>
-                Diff <Keycap keys="D" />
+              <Action disabled={!c.canDiff} shortcut="D" onClick={c.toggleDiff}>
+                Diff
               </Action>
             </Stack>
           }
@@ -306,9 +189,9 @@ function DocStatus({ c, props }: { c: Controller; props: DocReviewProps }) {
           compact
           tone="warning"
           action={
-            <Action disabled={!c.canReload} onClick={c.reload}>
-              Retry <Keycap keys="gR" />
-            </Action>
+            <Action disabled={!c.canReload} shortcut="gR" onClick={c.reload}>
+                Retry
+              </Action>
           }
         >
           Worktree temporarily unavailable — retaining last snapshot. {props.error}
@@ -386,94 +269,19 @@ function DocStatus({ c, props }: { c: Controller; props: DocReviewProps }) {
   }
 }
 
-function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
-  const provenance =
-    c.status === "live"
-      ? c.stale
-        ? c.reviewed.provenance
-        : (props.provenance ?? c.reviewed.provenance)
-      : undefined;
-  const revision = c.reviewed.revisionLabel ?? c.reviewed.revision;
+/** Everything that qualifies the page below, inset from the pane edges so a
+ * notice reads as a card rather than a second toolbar. */
+function DocNotices({ c, props }: { c: Controller; props: DocReviewProps }) {
   return (
-    <>
-      <Stack
-        direction="row"
-        alignItems="center"
-        gap={0.5}
-        flexWrap="wrap"
-        sx={{ p: 1, borderBottom: 1, borderColor: "divider" }}
-      >
-        <Box
-          title={`${props.docPath} · ${c.reviewed.revision}`}
-          sx={{ flex: "1 1 140px", minWidth: 0 }}
-        >
-          <Text as="div" truncate>
-            {c.reviewed.title ?? props.docPath}
-          </Text>
-          <Text as="div" tone="muted" truncate>
-            {revision.length > 24 ? revision.slice(0, 24) + "…" : revision}
-            {props.originatingSessionStatus ? ` · Session: ${props.originatingSessionStatus}` : ""}
-          </Text>
-        </Box>
-        {c.reviewed.spec?.derived_state && (
-          <Text tone="muted">{c.reviewed.spec.derived_state}</Text>
-        )}
-        {c.reviewed.resourceLabel && (
-          <Chip size="small" variant="outlined" label={c.reviewed.resourceLabel} />
-        )}
-        {c.reviewed.externalUrl && (
-          <a href={c.reviewed.externalUrl} target="_blank" rel="noopener noreferrer">
-            Open external resource
-          </a>
-        )}
-        {provenance && (
-          <Chip
-            size="small"
-            variant="outlined"
-            title={`${provenance.machine} · ${provenance.branch} @ ${provenance.sha}`}
-            label={`${provenance.machine} · ${provenance.branch} @ ${provenance.sha.slice(0, 12)}`}
-          />
-        )}
-        {(["en", "bilingual", "zh"] as const).map((mode) => (
-          <Action
-            key={mode}
-            active={mode === c.reading.mode}
-            variant="ghost"
-            onClick={() => c.reading.choose(mode)}
-          >
-            {mode === "en" ? "EN" : mode === "zh" ? "ZH" : "Bilingual"}
-          </Action>
-        ))}
-        <Action variant="ghost" ariaLabel="Cycle reading mode" onClick={c.reading.cycle}>
-          <Keycap keys="t" />
-        </Action>
-        <Action variant="ghost" ariaLabel="Toggle English translation" onClick={c.reading.toggle}>
-          <Keycap keys="T" />
-        </Action>
-        <Action active={c.diff} disabled={!c.canDiff} onClick={c.toggleDiff}>
-          Diff <Keycap keys="D" />
-        </Action>
-        {c.status === "live" && !c.stale && c.canReload && (
-          <Action onClick={c.reload}>
-            Reload <Keycap keys="gR" />
-          </Action>
-        )}
-        {c.pin && c.status !== "removed" && (
-          <Action onClick={c.pin}>
-            Pin / unpin <Keycap keys="p" />
-          </Action>
-        )}
-        {c.promote && (
-          <Action onClick={c.promote}>
-            Move <Keycap keys="M" />
-          </Action>
-        )}
-        {c.openSession && (
-          <Action onClick={c.openSession}>
-            Open session beside <Keycap keys="o" />
-          </Action>
-        )}
-      </Stack>
+    <Stack
+      sx={{
+        flexShrink: 0,
+        gap: uiSize(6),
+        px: uiSize(12),
+        pt: uiSize(8),
+        "&:empty": { display: "none" },
+      }}
+    >
       <DocStatus c={c} props={props} />
       {(reviewTruncated(c.reviewed) || reviewTruncated(props)) && (
         <Notice compact tone="warning">
@@ -485,8 +293,8 @@ function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
           compact
           tone="neutral"
           action={
-            <Action onClick={() => c.translation.retry(c.current)}>
-              Retry translation <Keycap keys="R" />
+            <Action shortcut="R" onClick={() => c.translation.retry(c.current)}>
+              Retry translation
             </Action>
           }
         >
@@ -494,13 +302,7 @@ function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
           {translationDegradedMessage(c.translation.degradedReason, c.translation.degradedMessage)}
         </Notice>
       )}
-      {c.reading.mode !== "en" && c.translation.providerModel && !c.translation.degradedReason && (
-        <Text tone="muted" sx={{ px: 1 }}>
-          {c.translation.providerModel} ·{" "}
-          {c.translation.allVerified ? "All translations verified" : "Translation on demand"}
-        </Text>
-      )}
-    </>
+    </Stack>
   );
 }
 
@@ -518,22 +320,28 @@ function ReviewDocument(props: DocReviewProps) {
         data-desktop-keys="own"
         data-desktop-focus-default
         tabIndex={0}
-        sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}
+        sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", outline: "none" }}
       >
         <ReviewCommands enabled={props.focused !== false} commands={docReviewCommands(c)} />
-        <DocHeader c={c} props={props} />
+        <DocReviewHeader c={c} props={props} />
+        <DocNotices c={c} props={props} />
         <Stack direction="row" sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
           <Box
             ref={c.viewport.scrollRef}
             data-cockpit-reader-scroll
-            sx={{ flex: 1, minWidth: 0, overflow: "auto", overflowAnchor: "none", p: uiSize(8) }}
+            sx={docReaderSx}
           >
-            <DocDiff c={c} props={props} />
-            <BilingualDocRows c={c} {...(props.onOpenPath ? { openPath: props.onOpenPath } : {})} />
+            <Box sx={docPageSx(c.reading.mode === "bilingual" && !c.translation.degradedReason)}>
+              <DocDiff c={c} props={props} />
+              <BilingualDocRows
+                c={c}
+                {...(props.onOpenPath ? { openPath: props.onOpenPath } : {})}
+              />
+            </Box>
           </Box>
-          <NotesRail c={c} />
+          <DocNotesRail c={c} />
         </Stack>
-        <DocReviewBar c={c} focusReader={() => reader.current?.focus({ preventScroll: true })} />
+        <DocReviewFooter c={c} focusReader={() => reader.current?.focus({ preventScroll: true })} />
         {c.quickApproval && (
           <ConfirmApproveSheet
             intent={c.quickApproval}

@@ -4,6 +4,17 @@ import type { DocumentBlock } from "./blockSegmenter";
 import { BlockMarkdown, TranslatedCell, type BlockRenderContext } from "./BlockMarkdown";
 import { blockTranslation, cellId, type TranslationResults } from "./translationModel";
 
+/** Shared column shares for both languages, from the longest source cell: a
+ * one-word column must not take as much of a comparison as a sentence. */
+export function columnShares(rows: NonNullable<DocumentBlock["table"]>): number[] {
+  const columns = rows[0]?.cells.length ?? 0;
+  const weights = Array.from({ length: columns }, (_, c) =>
+    Math.min(48, Math.max(12, ...rows.map((row) => row.cells[c]?.enMarkdown.length ?? 0))),
+  );
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return weights.map((weight) => weight / total);
+}
+
 /** One actual table in both layouts. Wide pairs EN/ZH in equal column
  * groups; narrow interleaves rows in the same column grid, including headers.
  * No detached pipe strings or independent auto-sized sibling tables. */
@@ -26,6 +37,7 @@ export function BilingualTable({
   const columns = rows[0]?.cells.length ?? 0;
   if (!columns) return <BlockMarkdown text={block.enMarkdown} context={context} />;
   const paired = mode === "bilingual" && wide;
+  const shares = paired ? columnShares(rows) : [];
   const rowCells = (row: NonNullable<DocumentBlock["table"]>[number], r: number, zh: boolean) =>
     row.cells.map((cell, c) => {
       const Cell = row.header ? "th" : "td";
@@ -75,30 +87,44 @@ export function BilingualTable({
       sx={{
         minWidth: 0,
         overflowX: "auto",
-        "& table": { tableLayout: "fixed", width: "100%", borderCollapse: "collapse" },
+        border: "1px solid",
+        borderColor: "divider",
+        borderRadius: 1,
+        fontSize: "0.9em",
+        lineHeight: 1.5,
+        "& table": {
+          // A comparison needs equal language columns; one language sizes each
+          // column by its content and scrolls instead of splitting words.
+          tableLayout: paired ? "fixed" : "auto",
+          width: "100%",
+          borderCollapse: "separate",
+          borderSpacing: 0,
+        },
         "& th, & td": {
-          border: "1px solid",
-          borderColor: "divider",
-          p: 0.75,
+          px: "0.9em",
+          py: "0.55em",
           textAlign: "left",
           verticalAlign: "top",
-          overflowWrap: "anywhere",
+          overflowWrap: paired ? "anywhere" : "break-word",
         },
-        "& th": { bgcolor: "action.hover" },
-        "& [data-translation-row]": {
-          bgcolor: "action.hover",
-          borderLeft: "2px solid",
-          borderLeftColor: "divider",
+        "& [data-md-root]": paired ? {} : { wordBreak: "normal", overflowWrap: "break-word" },
+        "& tr > * + *": { borderLeft: "1px solid", borderLeftColor: "divider" },
+        "& thead tr + tr > *, & tbody tr > *": {
+          borderTop: "1px solid",
+          borderTopColor: "divider",
         },
-        "& [lang='zh-CN']": { bgcolor: "action.hover" },
+        "& th": { bgcolor: "action.hover", fontWeight: 620 },
+        "& [data-translation-row] > *": { bgcolor: "action.hover", borderTopStyle: "dashed" },
       }}
     >
       <table aria-label="Document table">
-        <colgroup>
-          {Array.from({ length: columns * (paired ? 2 : 1) }, (_, i) => (
-            <col key={i} style={{ width: `${100 / (columns * (paired ? 2 : 1))}%` }} />
-          ))}
-        </colgroup>
+        {paired && (
+          <colgroup>
+            {[...shares, ...shares].map((share, i) => (
+              <col key={i} style={{ width: `${share * 50}%` }} />
+            ))}
+          </colgroup>
+        )}
         <thead>
           {paired && (
             <tr>
