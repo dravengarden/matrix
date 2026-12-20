@@ -51,6 +51,7 @@ pub mod workflows;
 
 #[cfg(feature = "machine-host")]
 pub mod code_observer;
+pub mod dialer;
 #[cfg(feature = "machine-host")]
 pub mod execution_host;
 #[cfg(feature = "machine-host")]
