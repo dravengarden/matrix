@@ -13,6 +13,7 @@ mod tests;
 
 const ORIGIN: &str = "https://cardea.stormbird.xyz";
 pub const ISSUER: &str = "https://cardea.stormbird.xyz/oauth2/v4";
+pub const RECEIPT_CLOCK_SKEW_SECS: i64 = 5;
 const PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 const INVALID: &str = "invalid Cardea v4 evidence";
 
@@ -100,9 +101,26 @@ fn decode<T: serde::de::DeserializeOwned>(b: &[u8]) -> Result<T> {
     crate::credentials::decode_private_json(b, INVALID)
 }
 fn public(s: &str) -> Result<VerifyingKey> {
-    let k = VerifyingKey::from_bytes(&raw(s)?)?;
+    validate_ed25519_public_key(&raw(s)?)
+}
+
+/// Decode a pinned Ed25519 key and reject small-order points.
+pub fn validate_ed25519_public_key(bytes: &[u8; 32]) -> Result<VerifyingKey> {
+    let k = VerifyingKey::from_bytes(bytes)?;
     ensure!(!k.is_weak(), INVALID);
     Ok(k)
+}
+
+/// Verify the original compact JWS signing input under an Ed25519 pin.
+/// Callers separately enforce their closed header and claims profiles.
+pub fn verify_strict_ed25519_jws(
+    public_key: &[u8; 32],
+    signing_input: &[u8],
+    signature_b64: &str,
+) -> Result<()> {
+    let key = validate_ed25519_public_key(public_key)?;
+    key.verify_strict(signing_input, &Signature::from_bytes(&raw(signature_b64)?))?;
+    Ok(())
 }
 
 pub(super) fn load(bytes: &[u8]) -> Result<OidcProvider> {
@@ -249,7 +267,7 @@ fn verify<T: serde::de::DeserializeOwned>(pin: &Pin, typ: &str, token: &str) -> 
         h.alg == "EdDSA" && h.typ == typ && h.kid == pin.kid,
         INVALID
     );
-    public(&pin.x)?.verify_strict(input.as_bytes(), &Signature::from_bytes(&raw(sig)?))?;
+    verify_strict_ed25519_jws(&raw(&pin.x)?, input.as_bytes(), sig)?;
     decode(&B64.decode(payload)?)
 }
 

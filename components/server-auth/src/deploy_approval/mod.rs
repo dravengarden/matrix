@@ -1,0 +1,312 @@
+//! Deployment preflight for the host activator. The activator derives the
+//! manifest from the exact candidate, checks release trust and the reader /
+//! writer floor, then commits only after a successful trial. Restore the trusted
+//! accepted releases before admitting work after a restart or at adoption.
+
+mod receipt;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::netmap::{Action, PackKind, PackOrigin, PermissionLevel, classify_action};
+pub use receipt::{CardeaApprovalProof, Consumption, ConsumptionConfirmation, ReceiptProfile};
+
+/// Keep unknown names intact. Only netmap decides which are unprivileged.
+pub type PackCapability = String;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackManifest {
+    Pack {
+        origin: PackOrigin,
+        kind: PackKind,
+        /// Complete post-deploy set, including retained capabilities.
+        capabilities: BTreeSet<PackCapability>,
+    },
+    CoreBinary,
+    HostConfig,
+}
+
+impl PackManifest {
+    fn level(&self, digest: &[u8; 32]) -> PermissionLevel {
+        match self {
+            Self::Pack {
+                origin,
+                kind,
+                capabilities,
+            } => classify_action(Action::PackDeployment {
+                origin: *origin,
+                kind: *kind,
+                artifact_digest: digest,
+                held_capabilities: &capabilities.iter().map(String::as_str).collect::<Vec<_>>(),
+            }),
+            Self::CoreBinary => classify_action(Action::ForwardKernelChange),
+            Self::HostConfig => classify_action(Action::ForwardHostChange),
+        }
+    }
+
+    fn within(&self, accepted: &Self) -> bool {
+        match (self, accepted) {
+            (
+                Self::Pack {
+                    origin,
+                    kind,
+                    capabilities,
+                },
+                Self::Pack {
+                    origin: old_origin,
+                    kind: old_kind,
+                    capabilities: old,
+                },
+            ) => origin == old_origin && kind == old_kind && capabilities.is_subset(old),
+            _ => self == accepted,
+        }
+    }
+}
+
+pub struct DeployAuthorizationRequest {
+    pub target_host_id: String,
+    /// Stable Pack or component identity within the host.
+    pub component_id: String,
+    pub pack_manifest: PackManifest,
+    pub artifact_digest: String,
+    /// Digest observed at review, or None only for a new target.
+    pub expected_current_digest: Option<String>,
+    pub release_id: String,
+    pub approval_proof: Option<CardeaApprovalProof>,
+}
+
+impl DeployAuthorizationRequest {
+    fn validate(&self) -> Result<[u8; 32], DeployApprovalError> {
+        if self.release_id.trim().is_empty() || self.release_id.contains(char::is_control) {
+            return Err(DeployApprovalError::InvalidRequest);
+        }
+        if let Some(current) = &self.expected_current_digest {
+            parse_digest(current)?;
+        }
+        validate_release(
+            &self.target_host_id,
+            &self.component_id,
+            &self.artifact_digest,
+            &self.pack_manifest,
+        )
+    }
+}
+
+fn validate_release(
+    host: &str,
+    component: &str,
+    digest: &str,
+    manifest: &PackManifest,
+) -> Result<[u8; 32], DeployApprovalError> {
+    let invalid_id = |id: &str| {
+        id.is_empty() || id.contains(char::is_whitespace) || id.contains(char::is_control)
+    };
+    if invalid_id(host)
+        || invalid_id(component)
+        || matches!(manifest, PackManifest::Pack { capabilities, .. }
+            if capabilities.iter().any(|name| invalid_id(name)))
+    {
+        return Err(DeployApprovalError::InvalidRequest);
+    }
+    parse_digest(digest)
+}
+
+fn parse_digest(hex: &str) -> Result<[u8; 32], DeployApprovalError> {
+    if hex.len() != 64 {
+        return Err(DeployApprovalError::InvalidRequest);
+    }
+    let nibble = |byte: u8| match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(DeployApprovalError::InvalidRequest),
+    };
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Ok(digest)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployAuthorizationOutcome {
+    Normal,
+    RollbackToLastAccepted,
+    CardeaApproved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployApprovalError {
+    InvalidRequest,
+    MissingApproval,
+    ReceiptVerificationFailed,
+    TargetMismatch,
+    ReceiptExpired,
+    ReceiptNotYetValid,
+    ReceiptReplayed,
+    PersistenceFailed,
+}
+
+impl std::fmt::Display for DeployApprovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for DeployApprovalError {}
+
+/// Last successful trial for a single host/component, from the activator's
+/// trusted store. Never seed this from deployment requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedReleaseRecord {
+    pub target_host_id: String,
+    pub component_id: String,
+    pub artifact_digest: String,
+    pub manifest: PackManifest,
+}
+
+pub struct DeployApprovalGate {
+    profile: ReceiptProfile,
+    consumed: BTreeSet<String>,
+    accepted: BTreeMap<(String, String), AcceptedReleaseRecord>,
+}
+
+impl DeployApprovalGate {
+    /// Only for initial provisioning without any previously installed releases.
+    pub fn new(profile: ReceiptProfile) -> Result<Self, DeployApprovalError> {
+        Self::with_accepted(profile, [])
+    }
+
+    /// Restore the complete trusted snapshot. Reject the entire snapshot on a
+    /// malformed or duplicate target. A failed store read must abort startup.
+    pub fn with_accepted(
+        profile: ReceiptProfile,
+        records: impl IntoIterator<Item = AcceptedReleaseRecord>,
+    ) -> Result<Self, DeployApprovalError> {
+        profile.validate()?;
+        let mut accepted = BTreeMap::new();
+        for record in records {
+            validate_release(
+                &record.target_host_id,
+                &record.component_id,
+                &record.artifact_digest,
+                &record.manifest,
+            )?;
+            let key = (record.target_host_id.clone(), record.component_id.clone());
+            if accepted.insert(key, record).is_some() {
+                return Err(DeployApprovalError::InvalidRequest);
+            }
+        }
+        Ok(Self {
+            profile,
+            consumed: BTreeSet::new(),
+            accepted,
+        })
+    }
+
+    /// A supplied proof always takes the approval path, even when replayed
+    /// against a digest that has since become eligible for rollback.
+    ///
+    /// The trusted persist_consumed adapter must match the pending review,
+    /// durably reserve a unique jti across restarts, consume online, persist
+    /// confirmation and claim exactly one start (req-kymd04). Return Conflict
+    /// for duplicates and fail closed on any uncertain result.
+    pub fn authorize<'a>(
+        &'a mut self,
+        request: &'a DeployAuthorizationRequest,
+        now_ms: i64,
+        persist_consumed: impl FnOnce(
+            &Consumption,
+        ) -> cardea_authorization::Result<ConsumptionConfirmation>,
+    ) -> Result<PendingDeployment<'a>, DeployApprovalError> {
+        use DeployApprovalError as Error;
+        use DeployAuthorizationOutcome as Outcome;
+
+        if now_ms < 0 {
+            return Err(Error::InvalidRequest);
+        }
+        let digest = request.validate()?;
+        let key = (request.target_host_id.clone(), request.component_id.clone());
+        let manifest = &request.pack_manifest;
+        let last = self.accepted.get(&key);
+        let approval = request
+            .approval_proof
+            .as_ref()
+            .map(|proof| self.profile.verify(request, proof, now_ms))
+            .transpose()?;
+        // A replay stays a replay even if its first use advanced the target.
+        if approval
+            .as_ref()
+            .is_some_and(|c| self.consumed.contains(&c.receipt_id))
+        {
+            return Err(Error::ReceiptReplayed);
+        }
+        // Hold the exclusive gate borrow through trial and durable commit.
+        if request.expected_current_digest.as_ref() != last.map(|a| &a.artifact_digest) {
+            return Err(Error::TargetMismatch);
+        }
+        let level = manifest.level(&digest);
+        let outcome = if let Some(consumption) = approval {
+            // Fence before I/O. Neither an ambiguous write nor a failed trial
+            // can turn a consumed approval back into fresh authority.
+            self.consumed.insert(consumption.receipt_id.clone());
+            let confirmation = persist_consumed(&consumption).map_err(|error| match error {
+                cardea_authorization::Error::Conflict => Error::ReceiptReplayed,
+                cardea_authorization::Error::Expired => Error::ReceiptExpired,
+                _ => Error::PersistenceFailed,
+            })?;
+            consumption.check(confirmation, now_ms)?;
+            Outcome::CardeaApproved
+        } else if let Some(last) = last.filter(|a| a.artifact_digest == request.artifact_digest) {
+            if !manifest.within(&last.manifest) {
+                return Err(Error::MissingApproval);
+            }
+            Outcome::RollbackToLastAccepted
+        } else if level == PermissionLevel::Normal {
+            Outcome::Normal
+        } else {
+            return Err(Error::MissingApproval);
+        };
+        Ok(PendingDeployment {
+            gate: self,
+            key,
+            request,
+            outcome,
+        })
+    }
+}
+
+/// Exclusively borrows the gate through the trial. Drop on failure to leave
+/// the prior release eligible for recovery.
+#[must_use]
+pub struct PendingDeployment<'a> {
+    gate: &'a mut DeployApprovalGate,
+    key: (String, String),
+    request: &'a DeployAuthorizationRequest,
+    outcome: DeployAuthorizationOutcome,
+}
+
+impl PendingDeployment<'_> {
+    pub fn outcome(&self) -> DeployAuthorizationOutcome {
+        self.outcome
+    }
+
+    /// Atomically replace the host/component record in the trusted store.
+    /// The adapter must return success only after durable acceptance. If the
+    /// write outcome is uncertain, reload the store before the next trial.
+    pub fn commit<E>(
+        self,
+        persist_accepted: impl FnOnce(&AcceptedReleaseRecord) -> Result<(), E>,
+    ) -> Result<DeployAuthorizationOutcome, DeployApprovalError> {
+        let record = AcceptedReleaseRecord {
+            target_host_id: self.request.target_host_id.clone(),
+            component_id: self.request.component_id.clone(),
+            artifact_digest: self.request.artifact_digest.clone(),
+            manifest: self.request.pack_manifest.clone(),
+        };
+        if persist_accepted(&record).is_err() {
+            return Err(DeployApprovalError::PersistenceFailed);
+        }
+        self.gate.accepted.insert(self.key, record);
+        Ok(self.outcome)
+    }
+}

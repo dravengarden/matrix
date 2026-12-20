@@ -12,5 +12,6 @@ pub use cowboy::{
     telemetry_plugin, usage,
 };
 
+pub mod deploy_approval;
 pub mod netmap;
 pub mod server;
