@@ -83,6 +83,11 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.269.0 records Zed 1.39.26. Its private server keeps the
+1.15.0 source but builds with its own stable Rust 1.98.1 pin, independent of the
+workspace toolchain, and compiles its static C libraries from vendored source.
+No shared component changes.
+
 Component release 3.268.0 records provider-runtime 1.3.124 with
 its owned Antigravity ACP package 1.0.87. Antigravity (0.2.138) classifies
 startup empty-catalog failures (`errorreport.go: [failed to construct

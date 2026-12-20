@@ -1,4 +1,4 @@
-{ pkgs, rustToolchain, rustPlatform }:
+{ pkgs, rustPlatform }:
 # Private server source build. Building is neither publication nor installation;
 # exact static server/adapter bytes require connected capability acceptance.
 let
@@ -8,7 +8,9 @@ let
     rev = "aaf5f57dd36c41cf2ed49b13bcb091d52d5aef45";
     hash = "sha256-sAjiYGwmQB+Zzb/b7PGm4Nfv36Vb0myqKIBfpuHGTik=";
   };
-  toolchain = rustToolchain.override {
+  # The pinned Zed source has its own compiler pin: workspace nightlies can
+  # reject its locked dependencies. Move it together with the source revision.
+  toolchain = pkgs.rust-bin.stable."1.98.1".minimal.override {
     targets = [ "x86_64-unknown-linux-musl" ];
   };
   platform = pkgs.pkgsCross.musl64.makeRustPlatform {
@@ -304,6 +306,9 @@ in platform.buildRustPackage {
   doCheck = true;
   cargoTestFlags = [ "--package" "project" "--package" "fs" "--package" "lsp" "--lib"
     "--features" "project/test-support,fs/test-support,lsp/test-support" "cowboy_" ];
+  # This fully static target compiles vendored C libraries from source. The
+  # nixpkgs default would direct -sys crates to system libraries it lacks.
+  dontCargoUseSystemLibs = true;
   nativeBuildInputs = [ pkgs.cmake pkgs.perl pkgs.pkg-config pkgs.protobuf rustPlatform.bindgenHook ];
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.stdenv.cc}/bin/cc";
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "--cfg tokio_unstable -C target-feature=+crt-static -C force-frame-pointers=yes";
