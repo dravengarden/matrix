@@ -21,7 +21,7 @@ import { useReliableTouchTap } from "../useReliableTouchTap";
 // makes short hydrations quiet without delaying authoritative content or
 // changing the reader's scroll-anchor lifecycle.
 const revealLoading = keyframes`to { visibility: visible; }`;
-const delayedLoadingReveal = (delayMs: number) => ({
+export const delayedLoadingReveal = (delayMs: number) => ({
   visibility: "hidden",
   animation: `${revealLoading} 0ms ${delayMs}ms forwards`,
 } as const);

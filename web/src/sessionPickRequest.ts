@@ -3,15 +3,18 @@
 // the app owns navigation, drawer settling and the persisted active id.
 export const PICK_SESSION_EVENT = "cowboy:pick-session";
 import type { SessionMeta } from "./protocol";
+import type { SuccessorHandoff } from "./successorHandoff";
 
 export interface PickSessionDetail {
   readonly id: string;
   readonly session?: SessionMeta;
+  /** Set when `session` was just created from the session on screen. */
+  readonly handoff?: SuccessorHandoff;
 }
 
-export function requestPickSession(id: string, session?: SessionMeta): void {
+export function requestPickSession(id: string, session?: SessionMeta, handoff?: SuccessorHandoff): void {
   globalThis.dispatchEvent(
-    new CustomEvent<PickSessionDetail>(PICK_SESSION_EVENT, { detail: { id, ...(session ? { session } : {}) } }),
+    new CustomEvent<PickSessionDetail>(PICK_SESSION_EVENT, { detail: { id, ...(session ? { session } : {}), ...(handoff ? { handoff } : {}) } }),
   );
 }
 

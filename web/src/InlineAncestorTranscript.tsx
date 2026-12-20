@@ -1,13 +1,16 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ContinuityDivider } from "./ContinuityDivider";
-import { derive } from "./derive";
-import { InlineHandoffStatusStrip } from "./InlineHandoffStatusStrip";
-import { providerPresentation } from "./providerPresentation";
+import { derive, type RenderItem } from "./derive";
+import { groupToolRuns } from "./deriveChunks";
 import { ReadOnlyAncestorItemView } from "./ReadOnlyAncestorItemView";
 import { SessionContinuedFrom } from "./SessionContextCue";
 import { setSticky } from "./stickyStore";
+import { ToolGroupHeading } from "./tools/ToolGroupHeading";
+import { ToolCard, ToolRunCard } from "./TranscriptItems";
+import { delayedLoadingReveal } from "./transcript/TranscriptEmptyViews";
+import { toolRunRows } from "./transcript/transcriptToolRun";
 import { useSessionFromList } from "./useTranscriptAuxStore";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
 import { toolRuns } from "./tools/runs";
@@ -17,7 +20,7 @@ import {
 } from "./transcriptLoadingPresentation";
 import { type LoadedAncestorSegment, useSessionLineage } from "./useSessionLineage";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { LoadingLine, SkeletonConversation, UI_RADIUS } from "./ui";
+import { LoadingLine, SkeletonConversation, UI_MOTION, UI_RADIUS } from "./ui";
 
 const INITIAL_SEGMENT_ITEMS = 40;
 const SEGMENT_ITEMS_STEP = 60;
@@ -38,7 +41,7 @@ function AncestorHistorySkeleton({ desktop }: { desktop: boolean }): React.JSX.E
         pb: 0.75,
         width: "100%",
         minWidth: 0,
-        opacity: 0.85,
+        ...delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs),
       }}
     >
       <LoadingLine label="Loading previous conversation…" tone="neutral" size="xs" />
@@ -48,6 +51,49 @@ function AncestorHistorySkeleton({ desktop }: { desktop: boolean }): React.JSX.E
         fadeEdge="top"
       />
     </Box>
+  );
+}
+
+/** The live transcript's own tool run, so a successor's inherited rows sit
+ * exactly where the source showed them. */
+function AncestorToolRun({
+  group,
+  prefix,
+  desktop,
+  selectedToolKey,
+  onOpenTool,
+}: {
+  group: readonly RenderItem[];
+  prefix: string;
+  desktop: boolean;
+  selectedToolKey: string | null;
+  onOpenTool: (key: string) => void;
+}): React.JSX.Element {
+  return (
+    <ToolRunCard>
+      {toolRunRows(group).reverse().map(({ item, groupCount, groupOutcome, groupTone, ...row }) => (
+        <Box
+          key={item.key}
+          data-ancestor-item={`${prefix}${item.key}`}
+          sx={{ display: "flex", flexDirection: "column" }}
+        >
+          {!desktop && groupCount !== undefined && (
+            <ToolGroupHeading item={item} groupCount={groupCount} groupOutcome={groupOutcome} groupTone={groupTone} mobile />
+          )}
+          <ToolCard
+            item={item}
+            desktop={desktop}
+            selected={selectedToolKey === `${prefix}${item.key}`}
+            onOpen={onOpenTool}
+            grouped
+            {...row}
+            groupCount={desktop ? groupCount : undefined}
+            groupOutcome={desktop ? groupOutcome : undefined}
+            groupTone={desktop ? groupTone : undefined}
+          />
+        </Box>
+      ))}
+    </ToolRunCard>
   );
 }
 
@@ -79,7 +125,15 @@ function AncestorSegmentBlock({
     [segment.events],
   );
   const hiddenCount = revealAll ? 0 : Math.max(0, items.length - visibleLimit);
-  const visibleItems = hiddenCount > 0 ? items.slice(hiddenCount) : items;
+  const visibleItems = useMemo(
+    () => (hiddenCount > 0 ? items.slice(hiddenCount) : items),
+    [hiddenCount, items],
+  );
+  const groups = useMemo(() => groupToolRuns(visibleItems), [visibleItems]);
+  const openTool = useCallback(
+    (key: string): void => onSelectTool(segment.hop.session_id, key),
+    [onSelectTool, segment.hop.session_id],
+  );
   const prefix = `anc:${segment.hop.depth}:${segment.hop.session_id}:`;
 
   return (
@@ -105,24 +159,34 @@ function AncestorSegmentBlock({
           {segment.error}
         </Typography>
       )}
-      {visibleItems.map((item) => (
-        <Box
-          key={`${prefix}${item.key}`}
-          data-ancestor-item={`${prefix}${item.key}`}
-          sx={{ py: 0.625, display: "flex", flexDirection: "column", opacity: 0.92 }}
-        >
-          <ReadOnlyAncestorItemView
-            item={item}
-            originSessionId={segment.hop.session_id}
-            provider={segment.hop.provider}
+      {groups.map((group) => {
+        const item = group[0]!;
+        return item.kind === "tool" ? (
+          <AncestorToolRun
+            key={`${prefix}${item.key}`}
+            group={group}
+            prefix={prefix}
             desktop={desktop}
-            selectedToolKey={
-              selectedToolKey === `${prefix}${item.key}` ? item.key : null
-            }
-            onOpenTool={(key): void => onSelectTool(segment.hop.session_id, key)}
+            selectedToolKey={selectedToolKey}
+            onOpenTool={openTool}
           />
-        </Box>
-      ))}
+        ) : (
+          <Box
+            key={`${prefix}${item.key}`}
+            data-ancestor-item={`${prefix}${item.key}`}
+            sx={{ py: 0.625, display: "flex", flexDirection: "column" }}
+          >
+            <ReadOnlyAncestorItemView
+              item={item}
+              originSessionId={segment.hop.session_id}
+              provider={segment.hop.provider}
+              desktop={desktop}
+              selectedToolKey={null}
+              onOpenTool={openTool}
+            />
+          </Box>
+        );
+      })}
       <ContinuityDivider
         hop={segment.hop}
         childSessionId={childSessionId}
@@ -150,6 +214,11 @@ export function InlineAncestorTranscript({
     null,
   );
   const [revealedSegments, setRevealedSegments] = useState<ReadonlySet<string>>(() => new Set());
+
+  const selectTool = useCallback(
+    (segmentId: string, itemKey: string): void => setSelectedTool({ segmentId, itemKey }),
+    [],
+  );
 
   const selectedSegment = selectedTool
     ? segments.find((seg) => seg.hop.session_id === selectedTool.segmentId)
@@ -199,7 +268,7 @@ export function InlineAncestorTranscript({
       )}
       {segments.map((segment, index) => (
         <AncestorSegmentBlock
-          key={`${segment.hop.depth}:${segment.hop.session_id}:${segment.hop.edge_version}`}
+          key={`${segment.hop.depth}:${segment.hop.session_id}`}
           childSessionId={sessionId}
           segment={segment}
           childProvider={
@@ -210,7 +279,7 @@ export function InlineAncestorTranscript({
           desktop={desktop}
           selectedToolKey={selectedToolKey}
           revealAll={revealedSegments.has(segment.hop.session_id)}
-          onSelectTool={(segmentId, itemKey): void => setSelectedTool({ segmentId, itemKey })}
+          onSelectTool={selectTool}
         />
       ))}
       {selectedTool && selectedSegment && (
@@ -236,55 +305,6 @@ export function InlineAncestorTranscript({
           }}
         />
       )}
-    </Box>
-  );
-}
-
-/** Zero-blank empty/preparing presentation for forked & replaced sessions:
- *  renders the inherited conversation inline ABOVE a sleek in-flow status strip. */
-export function LineageEmptyContinuation({
-  sessionId,
-  kind,
-  location,
-  provider,
-  providerVersion,
-  providerDigest,
-  sleeping = false,
-  crashDetail = null,
-  desktop,
-}: {
-  sessionId: string;
-  kind: "preparing" | "blocked" | "ready";
-  location: string;
-  provider: string;
-  providerVersion?: string | undefined;
-  providerDigest?: string | undefined;
-  sleeping?: boolean | undefined;
-  crashDetail?: string | null | undefined;
-  desktop: boolean;
-}): React.JSX.Element {
-  const agent = providerPresentation(provider, providerVersion, providerDigest).agent;
-  return (
-    <Box
-      data-lineage-empty-continuation={kind}
-      data-conversation-empty-state={kind}
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        width: "100%",
-        minWidth: 0,
-        pb: 1.5,
-      }}
-    >
-      <InlineAncestorTranscript sessionId={sessionId} desktop={desktop} />
-      <InlineHandoffStatusStrip
-        sessionId={sessionId}
-        kind={kind}
-        location={location}
-        agent={agent}
-        sleeping={sleeping}
-        crashDetail={crashDetail}
-      />
     </Box>
   );
 }

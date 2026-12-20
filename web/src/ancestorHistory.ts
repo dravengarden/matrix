@@ -1,6 +1,7 @@
 import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { MIB, RecoverablePayloadCache, retainedPayloadBytes } from "./clientResources/payloadBudget";
 import type { Envelope, Status } from "./protocol";
+import { forgetSuccessor } from "./successorHandoff";
 
 export interface LineageHop {
   depth: number;
@@ -118,6 +119,7 @@ export function setCachedAncestorSegment(
 
 export function clearLineageCache(sessionId?: string): void {
   cacheRevision++;
+  forgetSuccessor(sessionId);
   if (sessionId) {
     lineageCache.delete(sessionId);
     for (const key of ancestorSegmentCache.keys()) {

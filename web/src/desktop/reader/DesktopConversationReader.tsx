@@ -613,6 +613,11 @@ function useDockCommands(
   }, [paneFocused, register, setJumpOpen]);
 }
 
+/** Every session switch mounts a new reader and bar. They start at the size the
+ * previous bar had: one frame at the constant fallback, until the observer
+ * answers, moved the whole transcript down and up again. */
+let lastDockClearance: string | null = null;
+
 function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -633,8 +638,12 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
       if (height === previous) return;
       previous = height;
       host.style.setProperty("--matrix-pane-dock-overlay-bottom", `${height + 6}px`);
-      reader.style.setProperty("--matrix-dock-clearance", `${height + 8}px`);
+      lastDockClearance = `${height + 8}px`;
+      reader.style.setProperty("--matrix-dock-clearance", lastDockClearance);
     };
+    if (lastDockClearance) {
+      reader.style.setProperty("--matrix-dock-clearance", lastDockClearance);
+    }
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       blockSize = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;

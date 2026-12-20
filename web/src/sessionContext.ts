@@ -514,16 +514,30 @@ export function useSessionContext(id: string, active = true, refreshOnFocus = tr
   return { data, error, reload };
 }
 
-const sends = new Map<
-  string,
-  {
-    operation: string;
-    revision: number;
-    text: string;
-    content: unknown[];
-    consume_queued_id?: string;
-  }
->();
+export interface ContextSend {
+  operation: string;
+  revision: number;
+  text: string;
+  content: unknown[];
+  consume_queued_id?: string;
+}
+const sends = new Map<string, ContextSend>();
+
+/** Sources whose handoff this device is sending. */
+const delivering = new Map<string, string>();
+/** Outlives the commit that moves the reader to the successor. */
+const DELIVERED_HOLD_MS = 250;
+
+/** This device's send is creating a successor and will open it. Until then the
+ * source stays the session being written in, not read-only history. */
+export function isHandingOff(id: string): boolean {
+  return delivering.has(id);
+}
+
+/** The send whose successor this device is still waiting for. */
+export function pendingContextSend(id: string): ContextSend | undefined {
+  return sends.get(id);
+}
 const observedHandoffs = new Set<string>();
 export class ContextNavigationNotice extends Error {
   constructor(readonly sessionId: string) {
@@ -535,7 +549,7 @@ export class ContextNavigationNotice extends Error {
 export function openContextDestination(
   receipt: ContextDelivery,
   sourceSessionId?: string,
-  options?: { sourceHandoffResumed?: boolean },
+  options?: { sourceHandoffResumed?: boolean; message?: ContextSend | undefined },
 ): void {
   const sourceResumed =
     options?.sourceHandoffResumed === true ||
@@ -559,12 +573,18 @@ export function openContextDestination(
   }
   observedHandoffs.add(receipt.operation);
   if (typeof globalThis.dispatchEvent === "function") {
-    requestPickSession(receipt.session_id, receipt.session);
+    // Reopening an earlier handoff is ordinary navigation: its source may have
+    // gone on since, so only the send that created the successor hands over.
+    requestPickSession(receipt.session_id, receipt.session, options?.message && {
+      message: options.message,
+      sourceTrashed: receipt.source_trashed,
+    });
   }
 }
 globalThis.addEventListener?.("cowboy:product-sign-out", () => {
   principalEpoch++;
   sends.clear();
+  delivering.clear();
   reads.clear();
   cachedContexts.clear();
   contextDependencies.clear();
@@ -674,6 +694,11 @@ export async function sendWithContext(
     ...(consumeQueuedId ? { consume_queued_id: consumeQueuedId } : {}),
   };
   sends.set(id, request);
+  const { operation } = request;
+  delivering.set(id, operation);
+  const settle = (): void => {
+    if (delivering.get(id) === operation) delivering.delete(id);
+  };
   let receipt: ContextDelivery;
   try {
     receipt = await json<ContextDelivery>(
@@ -685,6 +710,7 @@ export async function sendWithContext(
       },
     );
   } catch (cause) {
+    settle();
     // A definite HTTP refusal can precede admission. A transport failure is
     // ambiguous even if a racing GET has not observed the intent yet.
     if (cause instanceof ContextHttpError) {
@@ -695,6 +721,8 @@ export async function sendWithContext(
     }
     throw cause;
   }
+  if (receipt.state === "accepted") globalThis.setTimeout(settle, DELIVERED_HOLD_MS);
+  else settle();
   announceContext(id);
   if (receipt.state !== "accepted") {
     if (receipt.state === "failed") sends.delete(id);
@@ -707,7 +735,7 @@ export async function sendWithContext(
   }
   sends.delete(id);
   if (receipt.session_id !== id) {
-    openContextDestination(receipt, consumeQueuedId ? id : undefined);
+    openContextDestination(receipt, consumeQueuedId ? id : undefined, { message: request });
     offerHandoffUndo(id, receipt);
   }
   return true;

@@ -10,6 +10,8 @@ import { sameToolRun, toolRunInputs, toolRunRows, type ToolRunInputs } from "./t
 import { ToolGroupHeading } from "../tools/ToolGroupHeading";
 import { importantHaptic } from "../haptic";
 import { InlineAncestorTranscript } from "../InlineAncestorTranscript";
+import { hasInheritedHistory } from "../successorHandoff";
+import { useConversationEmptyMode } from "../useTranscriptAuxStore";
 import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
 import type { Status } from "../protocol";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
@@ -251,7 +253,7 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
             <OptimisticUserBubble sessionId={sessionId} message={om} />
           </Box>
         ))}
-      {loading && items.length === 0 && optimisticMsgs.length > 0 && (
+      {loading && items.length === 0 && optimisticMsgs.length > 0 && !hasInheritedHistory(sessionId) && (
         <Stack
           data-transcript-background-restore
           role="status"
@@ -429,7 +431,6 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     providerVersion,
     providerDigest,
     desktopNavigation,
-    managesScrollHistory,
     mountedItems,
     streamingRowKey,
     previewLinksRowKey,
@@ -441,17 +442,8 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     desktopForkPoints,
     forkEligible,
     recycledHeight,
-    paging,
-    backfillingViewport,
-    scrollbackFailed,
-    scrollbackLoading,
-    scrollbackFillHeight,
-    showHistoryLoadingFill,
-    viewportBackfillPaused,
-    onRetryScrollback,
-    onContinueViewportBackfill,
+    optimisticMsgs,
   } = props;
-  const { optimisticMsgs } = props;
   const previews = useMemo(() => sendImagePreviews(optimisticMsgs), [optimisticMsgs]);
   const committed = useRef<{ sessionId: string; previews: Map<string, SendImagePreviews> } | undefined>(undefined);
   const previousSendPreviews = committed.current?.sessionId === sessionId && committed.current.previews !== previews
@@ -473,10 +465,28 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
           style={{ height: recycledHeight, flex: "0 0 auto", pointerEvents: "none" }}
         />
       )}
-      {/* The conversation's true first row: where it came from. */}
-      {recycledHeight === 0 && (paging?.reachedStart ?? true) && (
-        <InlineAncestorTranscript sessionId={sessionId} desktop={desktopNavigation} />
-      )}
+    </>
+  );
+}
+
+/** Everything above the conversation's first row. */
+function TranscriptHistoryBoundary(props: TranscriptContentProps): React.JSX.Element {
+  const {
+    sessionId,
+    desktopNavigation,
+    managesScrollHistory,
+    paging,
+    backfillingViewport,
+    scrollbackFailed,
+    scrollbackLoading,
+    scrollbackFillHeight,
+    showHistoryLoadingFill,
+    viewportBackfillPaused,
+    onRetryScrollback,
+    onContinueViewportBackfill,
+  } = props;
+  return (
+    <>
       <ScrollbackBoundary
         key={sessionId}
         visible={paging != null && shouldShowScrollbackLoadingSkeleton({
@@ -516,33 +526,41 @@ export function TranscriptContent(props: TranscriptContentProps): React.JSX.Elem
     conversationContext,
     blockingTranscriptRestore,
     emptyPresentation,
+    recycledHeight,
+    paging,
   } = props;
+  const kind = emptyPresentation?.kind;
+  const inLineage = useConversationEmptyMode(sessionId, kind ?? "ready") === "lineage";
+  const restoring = blockingTranscriptRestore && kind !== "preparing" && kind !== "blocked";
+  const conversation = !restoring && emptyPresentation === null;
+  // The conversation's true first row: where it came from. A successor passes
+  // through restoring, preparing and its first message within a second, so
+  // this keeps one position across all of them and its rows never remount.
+  const inherited = inLineage && kind !== "cleared" && (
+    restoring
+      ? hasInheritedHistory(sessionId)
+      : conversation
+        ? recycledHeight === 0 && (paging?.reachedStart ?? true)
+        : true
+  );
   return (
     <>
-      {emptyPresentation?.kind === "preparing" || emptyPresentation?.kind === "blocked" ? (
-        <ConversationEmptyState
-          sessionId={sessionId}
-          kind={emptyPresentation.kind}
-          preparing={emptyPresentation.preparing}
-          crashDetail={crashDetail}
-          context={conversationContext}
-          desktop={desktopNavigation}
-        />
-      ) : blockingTranscriptRestore ? null : emptyPresentation !== null ? (
-        <ConversationEmptyState
-          sessionId={sessionId}
-          kind={emptyPresentation.kind}
-          preparing={emptyPresentation.preparing}
-          sleeping={status === "exited"}
-          context={conversationContext}
-          desktop={desktopNavigation}
-        />
-      ) : (
-        <>
-          <TranscriptTailSection {...props} />
-          <TranscriptRowsSection {...props} />
-        </>
-      )}
+      {conversation
+        ? <TranscriptTailSection {...props} />
+        : !restoring && emptyPresentation !== null && (
+          <ConversationEmptyState
+            sessionId={sessionId}
+            kind={emptyPresentation.kind}
+            preparing={emptyPresentation.preparing}
+            sleeping={status === "exited"}
+            crashDetail={crashDetail}
+            context={conversationContext}
+            desktop={desktopNavigation}
+          />
+        )}
+      {conversation && <TranscriptRowsSection {...props} />}
+      {inherited && <InlineAncestorTranscript sessionId={sessionId} desktop={desktopNavigation} />}
+      {conversation && <TranscriptHistoryBoundary {...props} />}
     </>
   );
 }

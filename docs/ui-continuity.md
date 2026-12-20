@@ -72,6 +72,14 @@ Signals: `ui.response`, `prompt.input`, `prompt.long_input`,
   placeholder in place; the rest stays interactive. Never hold the whole
   surface back until the slowest part arrives.
 
+- A Replace or Fork send keeps one conversation on screen. The successor starts
+  from the source history this device was already showing
+  (`web/src/successorHandoff.ts`) with the sent message in place; its lineage,
+  history page and bootstrap then confirm those rows without remounting them.
+  The source keeps its Composer until the reader moves. `successor-switch` and
+  `mobile-successor-switch` in `tools/idb-browser-conformance.ts` sample every
+  frame: history never leaves, is never covered, and moves up at most once.
+
 Signals: client boot and reload intents, `network.load.*` durations and
 `network.anomaly.bootstrap_slow`, `client_read_failed`, viewport restore
 outcomes. Gap: a field signal for a blank frame (a navigation or boot whose

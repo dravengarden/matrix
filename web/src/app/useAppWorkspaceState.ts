@@ -35,7 +35,8 @@ import {
 import { openMobileProduct } from "../mobile/appPagerMotion";
 import type { SessionMeta } from "../protocol";
 import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
-import { PICK_SESSION_EVENT, pickSessionDetail } from "../sessionPickRequest";
+import { PICK_SESSION_EVENT, pickSessionDetail, type PickSessionDetail } from "../sessionPickRequest";
+import { admitSuccessor } from "../successorHandoff";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { openSession, releaseInactiveHistory, seedCreatedSession, trashItems, useStoreSelector, currentSessions, currentSessionFolders } from "../store";
 import { sidebarDescendantCount } from "../sessions/sessionChildGroups";
@@ -350,9 +351,10 @@ export function useAppSessionEffects(args: {
   useEffect(() => {
     const onPickRequest = (event: Event): void => {
       const id = pickSessionDetail(event);
-      const created = (event as CustomEvent<{ session?: SessionMeta }>).detail?.session;
+      const { session: created, handoff } = (event as CustomEvent<Partial<PickSessionDetail>>).detail ?? {};
       if (created?.id === id) {
         seedCreatedSession(created);
+        if (handoff) admitSuccessor(created, handoff);
         setPendingCreatedSession(created);
       }
       if (id !== null) pick(id);

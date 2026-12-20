@@ -40,6 +40,8 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "desktop-composer": ["runDesktopComposerBrowserConformance", 36],
   "desktop-composer-ime": ["runComposerImeBrowserConformance", 3, "desktop-composer"],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1, "desktop-viewport"],
+  "successor-switch": ["runSuccessorSwitchBrowserConformance", 4, "desktop-viewport"],
+  "mobile-successor-switch": ["runMobileSuccessorSwitchBrowserConformance", 4, "desktop-viewport"],
   "transcript-expansion-handoff": [
     "runTranscriptExpansionHandoffBrowserConformance",
     1,

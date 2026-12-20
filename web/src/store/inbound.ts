@@ -21,7 +21,8 @@ import { type Envelope, type Outbound, type SessionMeta } from "../protocol";
 import { reconcileProviderCatalog } from "../providerCatalogRegistry";
 import { clearSessionRemoved } from "../removedSessionFence";
 import { envelopeCompletesPromptEcho, promptEchoReadyToReplaceOptimistic } from "../sendImagePreviews";
-import { evictSessionContext } from "../sessionContext";
+import { evictSessionContext, pendingContextSend } from "../sessionContext";
+import { admitSuccessor } from "../successorHandoff";
 import { classifyReplicaSnapshot, dropStaleReplicaPrefix, removeSessionById, upsertSession } from "../sessionDelta";
 import { errorNoticeFrom } from "../sessionErrorNotice";
 import { applyEnvelope, containsSeq, mergeEvents } from "../storeTimeline";
@@ -71,6 +72,11 @@ function applySessionUpdated(session: SessionMeta): void {
     }
   }
   const { sessions, previous } = upsertSession(rt.rawSessions, normalized);
+  if (previous === undefined && normalized.continued_from !== undefined && normalized.continued_from === rt.openedSessionId) {
+    // The source's Trash broadcast can move the reader here before the send
+    // receipt does, so the successor is prepared on its first broadcast.
+    admitSuccessor(normalized, { message: pendingContextSend(normalized.continued_from) });
+  }
   unlistedCreatedSessions.delete(session.id);
   syncSessionDelta(sessions, false);
   if (previous === undefined || previous.status !== normalized.status) schedulePrefetch();
