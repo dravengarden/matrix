@@ -220,12 +220,17 @@ async fn top_level_oidc_bridge(
 }
 
 fn is_internal_request(peer: SocketAddr, method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    let direct =
+        peer.ip().is_loopback() && !crate::product_auth::has_forwarded_client_headers(headers);
+    if path.starts_with("/api/home-admission/v1/") {
+        // The shared check covers X-Forwarded-* and X-Real-IP.
+        return direct && !headers.contains_key("forwarded");
+    }
     let device_bearer = crate::product_auth::bearer_token(headers).is_some_and(|token| {
         token.starts_with(crate::client_auth::ACCESS_TOKEN_PREFIX)
             || token.starts_with(crate::client_auth::AUTOMATION_ACCESS_TOKEN_PREFIX)
     });
-    peer.ip().is_loopback()
-        && !crate::product_auth::has_forwarded_client_headers(headers)
+    direct
         && (matches!(path, "/healthz" | "/version" | "/metrics")
             || (*method == Method::GET
                 && (path == "/"
