@@ -92,6 +92,7 @@ happens outside K1. An uncertain effect retains its reservation until
 reconciled.
 
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::concurrent_actors_cannot_overspend_or_leak_partial_rows`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::intent_dispatch_and_receipt_survive_process_loss`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::racing_requests_share_one_scoped_receipt`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::stale_epoch_revision_and_late_completion_cannot_mutate_anything`
 - Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::budget_failure_rolls_back_the_whole_transition_even_with_a_new_day_label`
@@ -174,6 +175,7 @@ revocation floors or prove a Class 3 effect unsent.
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::missing_publication_fences_commit_and_incomplete_restore`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::restore_replays_terminal_journal_revocation_and_unverifiable_intents`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::cas_digest_before_database_and_pins_across_collection`
+- Verified-by: manual:Start an isolated Home with SQLite older than 3.54.1 and verify that startup refuses write admission.
 - Verified-by: manual:Hold a live-density Home backup across the WAL cap. Restore the snapshot with the current Machine journal and verify readable references and no resurrection.
 
 ### ADDED req-ab5306: Blue/Green is the only Pack deployment path
