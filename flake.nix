@@ -724,6 +724,11 @@
         substitute ${cowboy-cargo-deps}/.cargo/config.toml "$out/config.toml" \
           --replace-fail "@vendor@" "$out"
       '';
+      # `-Z threads=8` runs the nightly parallel compiler frontend within Hawk's
+      # concurrency budget. On nightly, curve25519-dalek 4.1.3 picks its faulty
+      # AVX-512 backend (RUSTSEC-2026-0620) on CPUs that have it; the serial
+      # backend does not contain that code. The dev shell uses the same flags.
+      matrix-rustflags = "-Z threads=8 --cfg curve25519_dalek_backend=\"serial\"";
       # What the dependencies' build scripts read. A deps derivation and the
       # package built from it must agree, or Cargo rebuilds the whole graph.
       cowboy-release-cenv = {
@@ -731,9 +736,7 @@
         # _FORTIFY_SOURCE; keep C probes optimized so glibc does not reject
         # that valid combination during debug test builds.
         CFLAGS = "-O1";
-        # Enable the Rust nightly parallel compiler frontend to speed up
-        # single-crate builds while staying within Hawk concurrency budgets.
-        RUSTFLAGS = "-Z threads=8";
+        RUSTFLAGS = matrix-rustflags;
         # Cowboy is a low-throughput control plane with bursty JSON restore
         # allocations. Prefer promptly releasing memory over allocator
         # throughput: one arena, no thread cache, no dirty/muzzy decay, and no
@@ -1054,7 +1057,7 @@
         src = code-adapter-src;
         strictDeps = true;
         CFLAGS = "-O1";
-        RUSTFLAGS = "-Z threads=8";
+        RUSTFLAGS = matrix-rustflags;
         nativeBuildInputs = [ pkgs.pkg-config ];
         buildInputs = [ pkgs.openssl ];
         cargoVendorDir = cowboy-crane-vendor;
@@ -1728,8 +1731,8 @@
 
         shellHook = ''
           case " ''${RUSTFLAGS:-} " in
-            *" -Z threads="*|*" -Zthreads="*) ;;
-            *) export RUSTFLAGS="''${RUSTFLAGS:+''$RUSTFLAGS }-Z threads=8" ;;
+            *" curve25519_dalek_backend="*) ;;
+            *) export RUSTFLAGS="''${RUSTFLAGS:+''$RUSTFLAGS }"${pkgs.lib.escapeShellArg matrix-rustflags} ;;
           esac
           echo "matrix dev shell — rust + optional sccache + bun + sandbox runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
