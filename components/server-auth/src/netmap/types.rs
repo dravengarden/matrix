@@ -15,11 +15,19 @@ pub struct Netmap {
 #[serde(deny_unknown_fields)]
 pub struct NetmapEntry {
     pub identity: StableNodeIdentity,
-    /// P-256/SHA-256 signature in fixed-width r || s form.
-    pub owner_signature: Vec<u8>,
+    pub owner_assertion: OwnerPasskeyAssertion,
     pub hints: EndpointHints,
-    /// Same signature format, made by the enrolled node.
+    /// Node P-256/SHA-256 signature in fixed-width r || s form.
     pub hints_signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerPasskeyAssertion {
+    pub authenticator_data: Vec<u8>,
+    /// Original bytes from the browser, including whitespace and extension fields.
+    pub client_data_json: Vec<u8>,
+    pub signature_der: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

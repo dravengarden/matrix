@@ -4,6 +4,18 @@ pub enum PermissionLevel {
     CardeaApproved,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackOrigin {
+    FirstParty,
+    ThirdParty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackKind {
+    TypeScriptActor,
+    Other,
+}
+
 /// A local policy input, constructed from the actual operation. For Packs,
 /// derive the complete held set from the artifact identified by the digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +25,8 @@ pub enum Action<'a> {
     WorkspaceEdit,
     DevelopmentBuild,
     PackDeployment {
+        origin: PackOrigin,
+        kind: PackKind,
         artifact_digest: &'a [u8; 32],
         held_capabilities: &'a [&'a str],
     },
@@ -36,21 +50,20 @@ pub fn classify_action(action: Action<'_>) -> PermissionLevel {
     use PermissionLevel::{CardeaApproved, Normal};
 
     match action {
+        // Only explicitly known unprivileged capabilities are eligible.
         Action::PackDeployment {
-            held_capabilities, ..
-        } => {
-            if held_capabilities.iter().any(|capability| {
-                matches!(
-                    *capability,
-                    "secret" | "custody" | "deploy" | "netmap" | "host-admin"
-                )
-            }) {
-                CardeaApproved
-            } else {
-                Normal
-            }
+            origin: PackOrigin::FirstParty,
+            kind: PackKind::TypeScriptActor,
+            held_capabilities,
+            ..
+        } if held_capabilities
+            .iter()
+            .all(|capability| *capability == "read") =>
+        {
+            Normal
         }
-        Action::ForwardHostChange
+        Action::PackDeployment { .. }
+        | Action::ForwardHostChange
         | Action::ForwardNixosChange
         | Action::ForwardKernelChange
         | Action::ForwardWatchdogChange
