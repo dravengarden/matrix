@@ -36,7 +36,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         request: &SessionCreateRequest<'_>,
         origin: AdmissionOrigin<'_>,
     ) -> Result<SessionAdmissionReceipt> {
-        Ok(self.admit_session_at(home_id, request, origin, now_ms())?)
+        Ok(self.admit_session_at(home_id, request, origin, &now_ms)?)
     }
 
     pub(crate) fn admit_session_at(
@@ -44,7 +44,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         home_id: &str,
         request: &SessionCreateRequest<'_>,
         origin: AdmissionOrigin<'_>,
-        now: i64,
+        now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<SessionAdmissionReceipt, AdmissionError> {
         let mut home = self.home.lock();
         if home.resources_fenced {
@@ -52,6 +52,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
                 home_id: home_id.into(),
             });
         }
+        let now = now();
         let authority = home.admission.authorize(home_id, &origin, now)?;
         if [
             request.create_request_id,

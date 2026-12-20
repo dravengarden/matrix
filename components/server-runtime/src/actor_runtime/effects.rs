@@ -1,8 +1,11 @@
 //! K2 is a trusted local scheduler boundary. Packs have no attempt, evidence
 //! or settlement capability. The Provider must verify proofs before submission.
-use super::{ActorRuntimeHost, CrashPoint, envelope::amount};
+use super::{ActorRuntimeHost, CrashPoint, Home, envelope::amount};
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectClass, EffectOutcome};
 use anyhow::{Result, ensure};
+use parking_lot::Mutex;
+use std::sync::Arc;
+use tokio::{runtime::Handle, task::spawn_blocking};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DispatchReceipt {
@@ -25,19 +28,67 @@ pub enum RetryProof {
     NotApplied,
 }
 
-struct Running<'a, B, E> {
-    host: &'a ActorRuntimeHost<B, E>,
-    attempt: Attempt,
-    settled: bool,
+struct DispatchAuthority {
+    scope: String,
+    device: String,
+    generation: i64,
 }
 
-impl<B, E> Drop for Running<'_, B, E> {
-    fn drop(&mut self) {
-        if !self.settled
-            && let Err(error) = self.host.home.lock().writer.worker_lost(&self.attempt)
-        {
-            tracing::warn!(%error, "could not mark lost effect worker");
+impl DispatchAuthority {
+    fn borrowed(&self) -> Authority<'_> {
+        Authority {
+            owner_scope: &self.scope,
+            device: &self.device,
+            generation: self.generation,
         }
+    }
+}
+
+// Arm the guard on the blocking thread that claims the attempt. If the
+// caller disappears before receiving it, the claim still gets fenced.
+struct Running {
+    home: Arc<Mutex<Home>>,
+    runtime: Handle,
+    attempt: Attempt,
+    auth: DispatchAuthority,
+    finished: bool,
+}
+
+fn mark_lost(home: &mut Home, attempt: &Attempt) {
+    if let Err(error) = home.writer.worker_lost(attempt) {
+        tracing::warn!(%error, "could not mark lost effect worker");
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.finished {
+            // Cancellation can drop a send future on a Tokio worker.
+            let home = self.home.clone();
+            let attempt = self.attempt.clone();
+            self.runtime
+                .spawn_blocking(move || mark_lost(&mut home.lock(), &attempt));
+        }
+    }
+}
+
+impl Running {
+    fn finish(mut self, response: Result<DispatchReceipt>) -> Result<Effect> {
+        let mut home = self.home.lock();
+        let settled = response.and_then(|receipt| {
+            amount(receipt.actual_minor)?;
+            CrashPoint::BeforeSettle.hit();
+            home.writer
+                .complete(&self.attempt, receipt.outcome, receipt.actual_minor)
+        });
+        self.finished = true;
+        if let Err(error) = settled {
+            // Normal failures must be durable before callers can reconcile.
+            mark_lost(&mut home, &self.attempt);
+            return Err(error);
+        }
+        CrashPoint::AfterSettle.hit();
+        home.effect(self.auth.borrowed(), &self.attempt.effect_id)
     }
 }
 
@@ -84,40 +135,45 @@ impl<B, E> ActorRuntimeHost<B, E> {
         previous: &Attempt,
         send: impl FnOnce(Effect) -> F,
     ) -> Result<Effect> {
-        let attempt = {
-            let mut home = self.home.lock();
-            ensure!(!home.resources_fenced, "reopen Home after K3 failure");
-            let effect = home.effect(auth, &previous.effect_id)?;
+        let home = self.home.clone();
+        let auth = DispatchAuthority {
+            scope: auth.owner_scope.into(),
+            device: auth.device.into(),
+            generation: auth.generation,
+        };
+        let previous = previous.clone();
+        let (claimed, running) = spawn_blocking(move || -> Result<_> {
+            let mut locked = home.lock();
+            ensure!(!locked.resources_fenced, "reopen Home after K3 failure");
+            let effect = locked.effect(auth.borrowed(), &previous.effect_id)?;
             if effect.charged.is_some() {
-                return Ok(effect);
+                return Ok((effect, None));
             }
-            home.writer.start_attempt(previous)?
-        };
-        let mut running = Running {
-            host: self,
-            attempt,
-            settled: false,
-        };
-        let claimed = {
-            let mut home = self.home.lock();
-            home.effect(auth, &previous.effect_id)?;
-            home.writer.mark_may_have_sent(&running.attempt)?;
-            home.effect(auth, &previous.effect_id)?
+            let mut running = Running {
+                home: home.clone(),
+                runtime: Handle::current(),
+                attempt: locked.writer.start_attempt(&previous)?,
+                auth,
+                finished: false,
+            };
+            let claim = locked
+                .writer
+                .mark_may_have_sent(&running.attempt)
+                .and_then(|()| locked.effect(running.auth.borrowed(), &previous.effect_id));
+            if claim.is_err() {
+                mark_lost(&mut locked, &running.attempt);
+                running.finished = true;
+            }
+            Ok((claim?, Some(running)))
+        })
+        .await??;
+        let Some(running) = running else {
+            return Ok(claimed);
         };
         CrashPoint::BeforeSend.hit();
         let response = send(claimed).await;
         CrashPoint::AfterSend.hit();
-        let receipt = response?;
-        amount(receipt.actual_minor)?;
-        CrashPoint::BeforeSettle.hit();
-        self.home.lock().writer.complete(
-            &running.attempt,
-            receipt.outcome,
-            receipt.actual_minor,
-        )?;
-        running.settled = true;
-        CrashPoint::AfterSettle.hit();
-        self.effect(auth, &previous.effect_id)
+        spawn_blocking(move || running.finish(response)).await?
     }
 
     /// Cancel only an observed, provably unsent attempt. The writer fences a racing dispatch.

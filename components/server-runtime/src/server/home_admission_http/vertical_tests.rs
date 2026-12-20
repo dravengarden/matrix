@@ -11,15 +11,34 @@ use anyhow::Result;
 use axum::middleware;
 
 async fn unified() -> Result<(Router, Arc<runtime::Host>, Arc<Host>, TempDir)> {
+    unified_with(
+        Arc::default(),
+        |_| {},
+        |clock| {
+            chrono::Utc::now()
+                .timestamp_millis()
+                .max(clock.now.load(Ordering::Relaxed))
+        },
+    )
+    .await
+}
+
+async fn unified_with(
+    hooks: Arc<Host>,
+    before_persist: impl Fn(&NetmapFloorState) + Send + Sync + 'static,
+    sample: impl Fn(&Host) -> i64 + Send + Sync + 'static,
+) -> Result<(Router, Arc<runtime::Host>, Arc<Host>, TempDir)> {
     let dir = tempfile::tempdir()?;
-    let hooks = Arc::new(Host::default());
     let storage = hooks.clone();
     let admission = TurnAdmission::new(
         "example.com",
         "https://example.com",
         vec![runtime::fixtures::owner_key()],
         NetmapFloorState::default(),
-        move |next| storage.persist_floors(next),
+        move |next| {
+            before_persist(next);
+            storage.persist_floors(next)
+        },
     )?;
     let config = HomeAdmissionConfig {
         home_id: "local".into(),
@@ -41,10 +60,13 @@ async fn unified() -> Result<(Router, Arc<runtime::Host>, Arc<Host>, TempDir)> {
     let service =
         HomeAdmissionHttpService::from_actor_host(runtime.clone(), config, hooks.clone())?;
     let clock = hooks.clone();
+    let writer = runtime.clone();
     service.home.lock().await.clock = Box::new(move || {
-        chrono::Utc::now()
-            .timestamp_millis()
-            .max(clock.now.load(Ordering::Relaxed))
+        assert!(
+            writer.writer_locked(),
+            "HTTP sampled before taking the writer lock"
+        );
+        sample(&clock)
     });
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
     let transport =
@@ -283,5 +305,58 @@ async fn status_clock_floor_also_fences_runtime_after_clock_rollback() -> Result
             .downcast_ref::<AdmissionError>(),
         Some(AdmissionError::RemoteAuthStale)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_remote_status_samples_time_after_the_turn_persists_its_floor() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let pause = Mutex::new(Some((entered, resume)));
+    let hooks = Arc::new(Host::default());
+    let initial = hooks.clone();
+    let (app, host, hooks, _dir) = unified_with(
+        hooks,
+        move |next| {
+            // Pause the first clock advance after the initial signed map.
+            if initial.persisted.lock().highest_seq == 1
+                && let Some((entered, resume)) = pause.lock().take()
+            {
+                entered.send(next.highest_observed_ms).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        },
+        |clock| {
+            // The simulated clock advances from T0 to T1 with the durable write.
+            let persisted = clock.persisted.lock().highest_observed_ms;
+            let sampled = if persisted == 0 {
+                fixtures::home_now()
+            } else {
+                persisted
+            };
+            clock.now.store(sampled, Ordering::Relaxed);
+            sampled
+        },
+    )
+    .await?;
+    let t0 = hooks.persisted.lock().highest_observed_ms;
+    while chrono::Utc::now().timestamp_millis() <= t0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let mut turn = runtime::request(host.diagnostics()?.epoch, "actor", "advance", 0);
+    runtime::remote(&mut turn);
+    let (receipt, ()) = tokio::join!(host.turn(&turn), async {
+        let t1 = waiting.await.unwrap();
+        assert!(t1 > t0);
+        assert_eq!(hooks.persisted.lock().highest_observed_ms, t0);
+        let mut request =
+            std::pin::pin!(call(&app, STATUS, peer("phone", 3), Value::Null, Code::OK));
+        assert!(futures::poll!(&mut request).is_pending());
+        release.send(()).unwrap();
+        assert_eq!(request.await["netmap_fresh"], true);
+        assert!(hooks.now.load(Ordering::Relaxed) >= t1);
+    });
+    assert_eq!(receipt?.revision, 1);
     Ok(())
 }

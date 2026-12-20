@@ -180,6 +180,10 @@ fn reference(turn: &mut Turn<'_>) {
 }
 
 impl Host {
+    pub(crate) fn writer_locked(&self) -> bool {
+        self.home.is_locked()
+    }
+
     pub(crate) fn scalar(&self, sql: &str) -> i64 {
         self.home
             .lock()
@@ -405,12 +409,32 @@ async fn duplicate_operations_race_replay_conflict_and_expire_by_scope() -> Resu
     let mut original = intent(1, "idempotent");
     let mut changed = intent(1, "idempotent");
     changed.input["effects"][0]["payload"] = json!("different");
-    let (one, two, other) =
-        tokio::join!(biased;host.turn(&original),host.turn(&original),host.turn(&changed));
-    let (one, two) = (one?, two?);
-    assert_eq!(one.id, two.id);
-    assert_ne!(one.replay, two.replay);
-    assert_eq!(other.unwrap_err().to_string(), "operation conflict");
+    let (one, two, other) = tokio::join!(
+        host.turn(&original),
+        host.turn(&original),
+        host.turn(&changed)
+    );
+    // Blocking workers can commit in either order. Exactly one payload
+    // wins, and every request for the other payload must conflict.
+    let one = match other {
+        Ok(winner) => {
+            assert_eq!(one.unwrap_err().to_string(), "operation conflict");
+            assert_eq!(two.unwrap_err().to_string(), "operation conflict");
+            std::mem::swap(&mut original, &mut changed);
+            assert!(!winner.replay);
+            let replay = host.turn(&original).await?;
+            assert!(replay.replay);
+            assert_eq!(winner.id, replay.id);
+            winner
+        }
+        Err(error) => {
+            assert_eq!(error.to_string(), "operation conflict");
+            let (one, two) = (one?, two?);
+            assert_eq!(one.id, two.id);
+            assert_ne!(one.replay, two.replay);
+            one
+        }
+    };
     drop(host);
     let host = open(root.path()).await?;
     original.home_epoch = 2;

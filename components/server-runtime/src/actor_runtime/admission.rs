@@ -141,22 +141,22 @@ impl<B, E> ActorRuntimeHost<B, E> {
     pub(crate) fn authenticated_status(
         &self,
         origin: AdmissionOrigin<'_>,
-        now: i64,
+        now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<(NetmapFloorState, bool), AdmissionError> {
         let mut home = self.home.lock();
-        let (floors, fresh) = home.admission.status(origin, now)?;
+        let (floors, fresh) = home.admission.status(origin, now())?;
         Ok((floors.clone(), fresh))
     }
 
     pub(crate) fn apply_netmap_revocations(
         &self,
         map: Netmap,
-        now: i64,
+        now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<Vec<String>, NetmapApplyError> {
         let mut home = self.home.lock();
         let super::Home {
             writer, admission, ..
         } = &mut *home;
-        admission.apply(writer, map, now)
+        admission.apply(writer, map, now())
     }
 }

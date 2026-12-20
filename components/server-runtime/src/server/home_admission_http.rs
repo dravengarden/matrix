@@ -68,7 +68,7 @@ struct Home {
     service: Box<dyn HomeAdmissionBackend>,
     home_id: String,
     daily_budget_cap_minor: i64,
-    clock: Box<dyn Fn() -> i64 + Send>,
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
     host: Arc<dyn HomeAdmissionHost>,
 }
 
@@ -181,21 +181,17 @@ type Reply = Result<Response, ApiError>;
 impl Ingress {
     async fn run(
         self,
-        work: impl FnOnce(&mut Home, AdmissionOrigin<'_>, i64) -> Reply + Send + 'static,
+        work: impl FnOnce(&Home, AdmissionOrigin<'_>) -> Reply + Send + 'static,
     ) -> Reply {
         // Queue asynchronously so contending requests cannot occupy the whole
         // blocking pool. Keep the guard through commit even if HTTP is cancelled.
         let guard = self.0.home.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            let mut home = guard;
-            let now = (home.clock)();
-            work(&mut home, self.1.borrowed(), now)
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "Home admission task failed");
-            ApiError::UNAVAILABLE
-        })?
+        tokio::task::spawn_blocking(move || work(&guard, self.1.borrowed()))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "Home admission task failed");
+                ApiError::UNAVAILABLE
+            })?
     }
 }
 
@@ -240,8 +236,8 @@ fn reply(status: StatusCode, value: Value) -> Response {
 
 async fn status(ingress: Ingress) -> Reply {
     ingress
-        .run(|home, origin, now| {
-            let (floors, fresh) = home.service.authenticated_status(origin, now)?;
+        .run(|home, origin| {
+            let (floors, fresh) = home.service.authenticated_status(origin, &home.clock)?;
             Ok(reply(
                 StatusCode::OK,
                 json!({
@@ -274,7 +270,7 @@ async fn create(
 ) -> Reply {
     let Json(payload) = body?;
     ingress
-        .run(move |home, origin, now| {
+        .run(move |home, origin| {
             let receipt = home.service.admit_session(
                 &home.home_id,
                 origin,
@@ -286,7 +282,7 @@ async fn create(
                     budget_minor: payload.budget_minor,
                     created_at_ms: payload.created_at_ms,
                 },
-                now,
+                &home.clock,
             )?;
             let code = if receipt.replayed {
                 StatusCode::OK
@@ -318,7 +314,7 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
     }
     let Json(update) = body?;
     ingress
-        .run(move |home, _, now| {
+        .run(move |home, _| {
             if update.signature.is_empty()
                 || !home
                     .host
@@ -328,7 +324,7 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
             }
             let revoked = home
                 .service
-                .apply_netmap_revocations(update.netmap, now)
+                .apply_netmap_revocations(update.netmap, &home.clock)
                 .map_err(|error| match error {
                     NetmapApplyError::Conflict(source) => {
                         tracing::debug!(%source, "Conflicting Home netmap");
