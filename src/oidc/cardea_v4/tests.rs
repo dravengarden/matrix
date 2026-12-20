@@ -279,6 +279,16 @@ fn explicit_approval(token: String) -> Approval {
     .unwrap()
 }
 
+fn approved_status(token: &str, revision: u64, time: u64) -> Value {
+    json!({
+        "phase": "approved",
+        "revision": revision,
+        "outcome": "once",
+        "deadline": time + 120,
+        "receipt": token,
+    })
+}
+
 fn polled_approval() -> Approval {
     serde_json::from_value(json!({"request_id": request_id()})).unwrap()
 }
@@ -302,6 +312,7 @@ pub(super) struct Worker {
     reconciles: usize,
     statuses: usize,
     status_reply: Option<Value>,
+    unreachable: bool,
     approved_digest: String,
     deadline: i64,
 }
@@ -463,6 +474,10 @@ impl Worker {
             path if path == format!("/v4/actions/{}/status", request_id()) => {
                 assert_eq!(body, "{}");
                 self.statuses += 1;
+                if self.unreachable {
+                    let refused = reqwest::Client::new().get("no host").build().unwrap_err();
+                    return Err(anyhow::Error::new(refused).context("Cardea unavailable"));
+                }
                 if let Some(reply) = &self.status_reply {
                     return Ok(serde_json::to_vec(reply)?);
                 }
@@ -840,6 +855,7 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
             let mut guard = p.fixture.lock();
             let w = guard.as_mut().unwrap();
             w.deadline = (t + 120) as i64;
+            w.status_reply = Some(approved_status(&token, 2, t));
             w.lost = lost;
             w.consumed_on_server = lost && !revoked;
             w.revoked = revoked;
@@ -1159,11 +1175,12 @@ async fn cardea_v4_consume_retry_after_transport_failure_uses_reconcile_and_stat
     // Hedged ML-DSA-65 produces a different signature string for the same receipt claims on re-poll.
     let (token2, _) = receipt_v5(&action, t, 71);
     assert_ne!(token1, token2);
-    let approved = explicit_approval(token1);
+    let approved = explicit_approval(token1.clone());
     {
         let mut guard = p.fixture.lock();
         let w = guard.as_mut().unwrap();
         w.deadline = (t + 120) as i64;
+        w.status_reply = Some(approved_status(&token1, 2, t));
         w.lost = true;
         w.consumed_on_server = false;
     }
@@ -1198,7 +1215,7 @@ async fn cardea_v4_consume_retry_after_transport_failure_uses_reconcile_and_stat
     }
     p.consume(&db, &intent(), &action, &approved).await?;
     assert_eq!(p.fixture.lock().as_ref().unwrap().reconciles, 6);
-    assert_eq!(p.fixture.lock().as_ref().unwrap().statuses, 6);
+    assert_eq!(p.fixture.lock().as_ref().unwrap().statuses, 7);
     assert_eq!(p.fixture.lock().as_ref().unwrap().consumes, 2);
     assert!(
         db.start_v4_install(&intent(), action.binding(), t as i64)
@@ -1235,5 +1252,84 @@ async fn cardea_v4_rotating_pins_require_live_disjoint_keys() -> Result<()> {
     c["receipt_jwks"]["retiring"] = json!(HybridPublicJwk::new(&hybrid_pub(12)));
     write_json(&path, &c);
     assert!(OidcProvider::load(&path).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_recovery_accepts_only_the_signed_deadline() -> Result<()> {
+    for consumed_on_server in [true, false] {
+        let provider = fixture();
+        let p = provider.v4().unwrap();
+        let db = store().await?;
+        let action = sample_install_action(p);
+        p.submit(&db, &intent(), &action).await?;
+        let t = now_seconds()?;
+        let (token, receipt) = receipt_v5(&action, t, 80);
+        {
+            let mut guard = p.fixture.lock();
+            let w = guard.as_mut().unwrap();
+            w.deadline = (t + 900) as i64;
+            w.status_reply = Some(approved_status(&token, 2, t));
+            w.lost = true;
+            w.consumed_on_server = consumed_on_server;
+        }
+        assert!(
+            p.consume(&db, &intent(), &action, &polled_approval())
+                .await
+                .is_err()
+        );
+        let saved = db.v4_intent(&intent()).await?;
+        assert_eq!(saved.receipt_exp, Some(receipt.exp));
+        p.fixture.lock().as_mut().unwrap().lost = false;
+        // A later deadline than the one the owner signed is never installed.
+        assert!(
+            p.consume(&db, &intent(), &action, &polled_approval())
+                .await
+                .is_err()
+        );
+        assert!(db.v4_intent(&intent()).await?.deadline.is_none());
+        {
+            let mut guard = p.fixture.lock();
+            let w = guard.as_mut().unwrap();
+            w.deadline = receipt.exp;
+            w.consumed_on_server = true;
+        }
+        let admission = p
+            .consume(&db, &intent(), &action, &polled_approval())
+            .await?;
+        assert_eq!(admission.deadline, receipt.exp);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_supplied_revision_never_reaches_the_journal() -> Result<()> {
+    let provider = fixture();
+    let p = provider.v4().unwrap();
+    let db = store().await?;
+    let action = sample_install_action(p);
+    p.submit(&db, &intent(), &action).await?;
+    let t = now_seconds()?;
+    let (token, _) = receipt_v5(&action, t, 81);
+    {
+        let mut guard = p.fixture.lock();
+        let w = guard.as_mut().unwrap();
+        w.deadline = (t + 120) as i64;
+        w.status_reply = Some(json!({"phase": "pending", "revision": 0}));
+    }
+    let stale: Approval = serde_json::from_value(json!({
+        "request_id": request_id(), "revision": 1, "receipt": token,
+    }))?;
+    // One poll that Cardea never answered must not end a review that is open.
+    p.fixture.lock().as_mut().unwrap().unreachable = true;
+    assert!(p.awaiting_decision(&db, &intent(), &action, &stale).await?);
+    p.fixture.lock().as_mut().unwrap().unreachable = false;
+    assert!(p.awaiting_decision(&db, &intent(), &action, &stale).await?);
+    assert!(p.consume(&db, &intent(), &action, &stale).await.is_err());
+    assert!(db.v4_intent(&intent()).await?.receipt_jti.is_none());
+    p.fixture.lock().as_mut().unwrap().status_reply = Some(approved_status(&token, 2, t));
+    assert!(!p.awaiting_decision(&db, &intent(), &action, &stale).await?);
+    p.consume(&db, &intent(), &action, &stale).await?;
+    assert_eq!(db.v4_intent(&intent()).await?.expected_revision, Some(2));
     Ok(())
 }

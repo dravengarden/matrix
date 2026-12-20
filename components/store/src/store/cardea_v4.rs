@@ -10,6 +10,7 @@ pub struct Intent {
     pub request_id: Option<String>,
     pub receipt_jti: Option<String>,
     pub expected_revision: Option<i64>,
+    pub receipt_exp: Option<i64>,
     pub deadline: Option<i64>,
     pub started: i64,
 }
@@ -68,11 +69,17 @@ impl Store {
         })
     }
 
-    pub async fn v4_intent(&self, id: &str) -> Result<Intent> {
+    pub async fn find_v4_intent(&self, id: &str) -> Result<Option<Intent>> {
         database!(self, pool, {
-            Ok(sql::query_as("SELECT binding,request_id,receipt_jti,expected_revision,deadline,started FROM cardea_v4_intents WHERE intent_id=$1")
-                .bind(id).fetch_one(pool).await?)
+            Ok(sql::query_as("SELECT binding,request_id,receipt_jti,expected_revision,receipt_exp,deadline,started FROM cardea_v4_intents WHERE intent_id=$1")
+                .bind(id).fetch_optional(pool).await?)
         })
+    }
+
+    pub async fn v4_intent(&self, id: &str) -> Result<Intent> {
+        self.find_v4_intent(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("unknown intent"))
     }
 
     pub async fn reserve_v4_intent(&self, id: &str, binding: &str) -> Result<Intent> {
@@ -102,10 +109,11 @@ impl Store {
         request: &str,
         jti: &str,
         revision: i64,
+        receipt_exp: i64,
     ) -> Result<bool> {
         database!(self, pool, {
-            let updated=sql::query("UPDATE cardea_v4_intents SET receipt_jti=$1,expected_revision=$2 WHERE intent_id=$3 AND binding=$4 AND request_id=$5 AND receipt_jti IS NULL")
-                .bind(jti).bind(revision).bind(id).bind(binding).bind(request).execute(pool).await?;
+            let updated=sql::query("UPDATE cardea_v4_intents SET receipt_jti=$1,expected_revision=$2,receipt_exp=$3 WHERE intent_id=$4 AND binding=$5 AND request_id=$6 AND receipt_jti IS NULL")
+                .bind(jti).bind(revision).bind(receipt_exp).bind(id).bind(binding).bind(request).execute(pool).await?;
             Ok(updated.rows_affected() == 1)
         })
     }
@@ -209,7 +217,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let prepare = || store.prepare_v4_consume("id", "binding", "request", "receipt", 2);
+        let prepare = || store.prepare_v4_consume("id", "binding", "request", "receipt", 2, 200);
         let (left, right) = tokio::join!(prepare(), prepare());
         assert_ne!(left?, right?);
         drop(store);
@@ -231,10 +239,12 @@ mod tests {
         assert_eq!(row.receipt_jti.as_deref(), Some("receipt"));
         assert_eq!(row.request_id.as_deref(), Some("request"));
         assert_eq!(row.deadline, None);
+        assert_eq!(row.receipt_exp, Some(200));
+        assert!(store.find_v4_intent("absent").await?.is_none());
         assert!(!store.start_v4_install("id", "binding", 100).await?);
         assert!(
             !store
-                .prepare_v4_consume("id", "binding", "request", "receipt", 2)
+                .prepare_v4_consume("id", "binding", "request", "receipt", 2, 200)
                 .await?
         );
         store.reserve_v4_intent("other", "b").await?;
@@ -247,7 +257,7 @@ mod tests {
         store.bind_v4_request("other", "b", "other").await?;
         assert!(
             store
-                .prepare_v4_consume("other", "b", "other", "receipt", 2)
+                .prepare_v4_consume("other", "b", "other", "receipt", 2, 200)
                 .await
                 .is_err()
         );

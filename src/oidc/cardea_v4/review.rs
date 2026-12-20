@@ -202,6 +202,11 @@ impl Profile {
         self.build_action(id, OP_AGENT_PATCH, params)
     }
 
+    /// The page on which the owner decides.
+    pub fn review_url(request_id: &str) -> String {
+        format!("{}/v4/review/{request_id}", super::ORIGIN)
+    }
+
     pub async fn submit(&self, store: &Store, id: &str, action: &Action) -> Result<String> {
         let row = store.reserve_v4_intent(id, action.binding()).await?;
         ensure!(row.receipt_jti.is_none(), INVALID);
@@ -316,8 +321,39 @@ impl Profile {
         approval: &Approval,
         now: i64,
     ) -> Result<VerifiedActionReceipt> {
-        let status = match (approval.revision, approval.receipt.as_deref()) {
-            (Some(revision), Some(receipt)) => ActionStatusResponse {
+        // The signature does not cover the revision, so only Cardea's answer
+        // may be journaled, also when the caller supplies a receipt.
+        let status = self.poll_status(store, &approval.request_id).await?;
+        let live = self.verify_status_receipt(action, &approval.request_id, &status, now)?;
+        self.check_supplied(
+            action,
+            approval,
+            &live.receipt.jti,
+            live.expected_revision,
+            now,
+        )?;
+        Ok(live)
+    }
+
+    /// A supplied receipt must be the same approval. Its revision is a hint
+    /// that nothing signs, so it is not compared.
+    fn check_supplied(
+        &self,
+        action: &Action,
+        approval: &Approval,
+        jti: &str,
+        revision: u64,
+        now: i64,
+    ) -> Result<()> {
+        let receipt = match (approval.revision, approval.receipt.as_deref()) {
+            (Some(_), Some(receipt)) => receipt,
+            (None, None) => return Ok(()),
+            _ => anyhow::bail!(INVALID),
+        };
+        let supplied = self.verify_status_receipt(
+            action,
+            &approval.request_id,
+            &ActionStatusResponse {
                 phase: ActionPhase::Approved,
                 revision,
                 outcome: Some(ActionOutcome::Once),
@@ -325,10 +361,37 @@ impl Profile {
                 lease_id: None,
                 receipt: Some(receipt.to_owned()),
             },
-            (None, None) => self.poll_status(store, &approval.request_id).await?,
-            _ => anyhow::bail!(INVALID),
-        };
-        self.verify_status_receipt(action, &approval.request_id, &status, now)
+            now,
+        )?;
+        ensure!(supplied.receipt.jti == jti, INVALID);
+        Ok(())
+    }
+
+    /// Whether the owner has still to decide. A journaled receipt means they
+    /// have, and `consume` recovers from there. Asking changes nothing, so an
+    /// unreachable Cardea is simply asked again.
+    pub async fn awaiting_decision(
+        &self,
+        store: &Store,
+        id: &str,
+        action: &Action,
+        approval: &Approval,
+    ) -> Result<bool> {
+        raw::<32>(&approval.request_id)?;
+        let intent = store.v4_intent(id).await?;
+        ensure!(
+            intent.binding == action.binding()
+                && intent.request_id.as_ref() == Some(&approval.request_id),
+            INVALID
+        );
+        if intent.receipt_jti.is_some() {
+            return Ok(false);
+        }
+        match self.poll_status(store, &approval.request_id).await {
+            Ok(status) => Ok(!status.phase.is_terminal()),
+            Err(cause) if cause.is::<reqwest::Error>() => Ok(true),
+            Err(cause) => Err(cause),
+        }
     }
 
     fn verify_consumed_reply(
@@ -336,7 +399,7 @@ impl Profile {
         id: &str,
         receipt_jti: &str,
         expected_revision: u64,
-        expected_deadline: Option<i64>,
+        receipt_exp: i64,
         consumed: &ActionConsumeResponse,
         now: i64,
     ) -> Result<()> {
@@ -347,7 +410,7 @@ impl Profile {
                 && consumed.receipt_jti == receipt_jti
                 && consumed.approved_digest == action.approved_digest()
                 && expected_revision.checked_add(2) == Some(consumed.revision)
-                && expected_deadline.is_none_or(|d| d == consumed.deadline)
+                && receipt_exp == consumed.deadline
                 && now < consumed.deadline,
             INVALID
         );
@@ -364,32 +427,11 @@ impl Profile {
         approval: &Approval,
         saved_jti: &str,
         expected_rev: u64,
+        saved_exp: i64,
         saved_deadline: Option<i64>,
         now: i64,
     ) -> Result<Admission> {
-        match (approval.revision, approval.receipt.as_deref()) {
-            (Some(rev), Some(receipt)) => {
-                let supplied = self.verify_status_receipt(
-                    action,
-                    &approval.request_id,
-                    &ActionStatusResponse {
-                        phase: ActionPhase::Approved,
-                        revision: rev,
-                        outcome: Some(ActionOutcome::Once),
-                        deadline: None,
-                        lease_id: None,
-                        receipt: Some(receipt.to_owned()),
-                    },
-                    now,
-                )?;
-                ensure!(
-                    supplied.receipt.jti == saved_jti && supplied.expected_revision == expected_rev,
-                    INVALID
-                );
-            }
-            (None, None) => {}
-            _ => anyhow::bail!(INVALID),
-        }
+        self.check_supplied(action, approval, saved_jti, expected_rev, now)?;
         let consumed = match self
             .send_reconcile(store, &approval.request_id, id, saved_jti)
             .await?
@@ -400,7 +442,7 @@ impl Profile {
                     id,
                     saved_jti,
                     expected_rev,
-                    saved_deadline,
+                    saved_exp,
                     &consumed,
                     i64::try_from(now_seconds()?)?,
                 )?;
@@ -416,7 +458,9 @@ impl Profile {
                     i64::try_from(now_seconds()?)?,
                 )?;
                 ensure!(
-                    live.receipt.jti == saved_jti && live.expected_revision == expected_rev,
+                    live.receipt.jti == saved_jti
+                        && live.expected_revision == expected_rev
+                        && live.receipt.exp == saved_exp,
                     INVALID
                 );
                 let consumed = self
@@ -427,7 +471,7 @@ impl Profile {
                     id,
                     saved_jti,
                     expected_rev,
-                    Some(live.receipt.exp),
+                    saved_exp,
                     &consumed,
                     i64::try_from(now_seconds()?)?,
                 )?;
@@ -477,6 +521,9 @@ impl Profile {
                     approval,
                     saved_jti,
                     expected_rev,
+                    pending
+                        .receipt_exp
+                        .ok_or_else(|| anyhow::anyhow!(INVALID))?,
                     pending.deadline,
                     now,
                 )
@@ -493,12 +540,14 @@ impl Profile {
                 &verified.receipt.request_id,
                 &verified.receipt.jti,
                 expected_rev_i64,
+                verified.receipt.exp,
             )
             .await?;
         let journal = store.v4_intent(id).await?;
         ensure!(
             journal.receipt_jti.as_ref() == Some(&verified.receipt.jti)
                 && journal.expected_revision == Some(expected_rev_i64)
+                && journal.receipt_exp == Some(verified.receipt.exp)
                 && journal.started == 0,
             INVALID
         );
@@ -512,6 +561,7 @@ impl Profile {
                     approval,
                     &verified.receipt.jti,
                     verified.expected_revision,
+                    verified.receipt.exp,
                     journal.deadline,
                     now,
                 )
@@ -525,7 +575,7 @@ impl Profile {
             id,
             &verified.receipt.jti,
             verified.expected_revision,
-            Some(verified.receipt.exp),
+            verified.receipt.exp,
             &consumed,
             i64::try_from(now_seconds()?)?,
         )?;

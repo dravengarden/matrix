@@ -226,3 +226,18 @@ lifecycle via `step_up: { "action": "v4_begin", "intent_id": "..." }` and
 mapping directly to `preference.update`, `blueprint.commit`, `agent.replace`,
 and `agent.patch` in the approved catalog while keeping legacy consumer-passkey
 step-up disabled in v4 mode and intact in legacy mode.
+
+The web client learns the protocol from its ordinary `step_up: { "action":
+"begin" }`: a v4 session answers `protocol: "v4"` and no `publicKey`. The client
+then picks one 16-byte base64url intent ID, sends `v4_begin`, shows the returned
+`review_url`, and repeats `v4_confirm` with `approval: { "request_id": "..." }`.
+The reply stays `phase: "pending"` until the owner decides, and the confirm that
+follows the approval saves the change; nothing is typed or confirmed again in
+Matrix. An unreachable Cardea also counts as pending. `receipt` and `revision`
+are optional hints. Project environment edits must send back `base` and
+`plan_digest` from the first reply.
+
+Matrix remembers for ten minutes which permission asked for a review. If that
+permission changed, or a restart lost it, the approval is refused and the client
+starts over with a new intent ID. A refusal after a lost reply does not prove
+that nothing was saved, so the client asks the owner to reload and look.

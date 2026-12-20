@@ -1,6 +1,7 @@
 import { useState } from "react";
 import preview from "../../../.storybook/preview";
 import type { EnvironmentDocument } from "../../../../web/src/api/projectEnvironments";
+import { CardeaReviewView } from "../../../../web/src/auth/CardeaReviewDialog";
 import { EnvironmentRequestView } from "../../../../web/src/projectEnvironments/EnvironmentRequestDialog";
 import { ProjectEnvironmentsView } from "../../../../web/src/projectEnvironments/ProjectEnvironmentsSection";
 
@@ -82,8 +83,22 @@ function SettingsListExample() {
     />
   );
 }
+function CardeaReviewExample() {
+  const [opened, setOpened] = useState(false);
+  return (
+    <>
+      <RequestExample />
+      <CardeaReviewView
+        opened={opened}
+        onOpen={() => setOpened(true)}
+        onCancel={() => setOpened(false)}
+      />
+    </>
+  );
+}
 
 export const Request = meta.story({ render: () => <RequestExample /> });
 export const NoPasskey = meta.story({ render: () => <NoPasskeyExample /> });
 export const StaleRequest = meta.story({ render: () => <StaleRequestExample /> });
 export const SettingsList = meta.story({ render: () => <SettingsListExample /> });
+export const CardeaReview = meta.story({ render: () => <CardeaReviewExample /> });

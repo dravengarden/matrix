@@ -211,7 +211,7 @@ impl<'a> Review<'a> {
         store.bind_v4_request(id, binding, "request").await?;
         let deadline = auth_now_ms() / 1000 + 60;
         if store
-            .prepare_v4_consume(id, binding, "request", "receipt", 2)
+            .prepare_v4_consume(id, binding, "request", "receipt", 2, i64::MAX)
             .await?
         {
             store

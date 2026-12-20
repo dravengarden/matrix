@@ -1031,7 +1031,7 @@ async fn an_owner_without_an_app_passkey_is_told_to_add_one() {
 }
 
 #[tokio::test]
-async fn cardea_v4_step_up_denies_legacy_passkey_and_validates_v4_inputs() {
+async fn cardea_v4_step_up_names_its_protocol_and_validates_v4_inputs() {
     use crate::server::capability_exposure::test_support::OWNER_ID;
     let mut fixture = peer_notices::tests::fixture().await;
     let root = tempfile::tempdir().unwrap();
@@ -1087,7 +1087,11 @@ async fn cardea_v4_step_up_denies_legacy_passkey_and_validates_v4_inputs() {
         crate::store::portolan::authorization::Purpose::Blueprint,
     )
     .await;
-    assert_eq!(legacy_begin.err(), Some("step_up_required"));
+    let Ok(preferences::step_up::Proof::Challenge(offer)) = legacy_begin else {
+        panic!("a v4 profile must name its protocol");
+    };
+    assert_eq!(offer["protocol"], "v4");
+    assert!(offer.get("publicKey").is_none() && offer.get("request_id").is_none());
 
     let bad_intent = preferences::step_up::authorize(
         &state,
