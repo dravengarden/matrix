@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -181,6 +183,22 @@ class WorkspaceFixture:
         return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
 
+def scripted_cli_environment(environment):
+    """Point the verified native CLI at this fixture after bound launcher env cleanup."""
+    require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback namespace required")
+    url = environment["ANTHROPIC_BASE_URL"]
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", url), "expected a scripted loopback API")
+    binary = environment["COWBOY_PRIVATE_CLAUDE_EXECUTABLE"]
+    require(Path(binary).is_absolute() and binary == environment["CLAUDE_CODE_EXECUTABLE"],
+            "fixture requires one exact Claude CLI")
+    # The packaged launcher intentionally drops host endpoint overrides. Bind
+    # the disposable executable to one API port, preserving argv and signals.
+    with tempfile.NamedTemporaryFile(mode="w", dir=environment["TMPDIR"], prefix="fixture-cli-", delete=False) as script:
+        script.write(f'#!/bin/sh\nexport ANTHROPIC_BASE_URL={url}\nexec {shlex.quote(binary)} "$@"\n')
+    Path(script.name).chmod(0o700)
+    return {**environment, "COWBOY_PRIVATE_CLAUDE_EXECUTABLE": script.name, "CLAUDE_CODE_EXECUTABLE": script.name}
+
+
 class Claude:
     def __init__(self, binary, environment, runtime, fixture, *, aliases=True, resume=None,
                  custom_system_prompt=False, extra_arguments=(), model="claude-sonnet-4-6", bound_native=False,
@@ -197,6 +215,8 @@ class Claude:
                      "--strict-mcp-config", "--model", model, *extra_arguments]
         if resume:
             arguments.extend(["--resume", resume])
+        if bound_native and environment.get("COWBOY_EXECUTION_DESCRIPTOR"):
+            environment = scripted_cli_environment(environment)
         self.process = subprocess.Popen(arguments, cwd=runtime, env=environment, start_new_session=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
         self.reader = threading.Thread(target=self.read, daemon=True)

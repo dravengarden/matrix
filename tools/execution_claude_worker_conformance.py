@@ -21,7 +21,9 @@ import threading
 import time
 import zlib
 
-from execution_environment_claude_probe import Claude, ScriptedApi, WorkspaceFixture, tool as native_tool
+from execution_environment_claude_probe import (
+    Claude, ScriptedApi, WorkspaceFixture, scripted_cli_environment, tool as native_tool,
+)
 from execution_environment_probe import Executor, ProbeFailure, require
 from plugin_runtime_conformance import closed_environment
 from zion_execution_fixture import ZionFixture
@@ -1532,7 +1534,17 @@ def main():
     write_context_fixture(args.target)
     # The target's home is the harness's fresh one (see the justfile).
     skill_setup(args.target, Path(os.environ["HOME"]) / ".claude")
-    mcp_setup(args.target, Path(os.environ["HOME"]))
+    home = Path(os.environ["HOME"])
+    mcp_setup(args.target, home)
+    # The project scope is opt-in. Pin only the just-generated server file
+    # in the target's disposable user configuration.
+    project_config = (args.target / ".mcp.json").resolve(strict=True)
+    user_config = home / ".claude.json"
+    config = json.loads(user_config.read_text())
+    config["matrixApprovedMcpConfigs"] = {
+        str(project_config): "sha256:" + hashlib.sha256(project_config.read_bytes()).hexdigest(),
+    }
+    user_config.write_text(json.dumps(config))
     def png_chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     pixel = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) +
@@ -1972,7 +1984,7 @@ def main():
                     del notices[:-4096]
         def acp():
             instance = Acp([str(launcher.parent.parent / "bin/claude-agent-acp")], 120,
-                           environment=environment, cwd=args.runtime)
+                           environment=scripted_cli_environment(environment), cwd=args.runtime)
             instance.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
                                              "clientInfo": {"name": "cowboy-fixture", "version": "1"}})
             return instance
