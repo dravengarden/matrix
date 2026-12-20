@@ -174,7 +174,6 @@ async fn replay_cancelled_with_restore(
 
 async fn finish_cancelled_retire_and_source(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
     id: &str,
     source: &str,
     context: &mut crate::session_context::Context,
@@ -182,13 +181,9 @@ async fn finish_cancelled_retire_and_source(
     let note = if state.hub.session_is_trashed(id) {
         None
     } else {
-        super::super::session_trash::retire(state, principal, id)
+        settlement::return_work(state, id)
             .await
-            .err()
-            .map(|reason| {
-                tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");
-                format!("The new session stayed open: {reason}")
-            })
+            .map(|reason| format!("The new session stays open for now. {reason}"))
     };
     if note.is_none() {
         release_launching_worker(state, id);
@@ -197,6 +192,7 @@ async fn finish_cancelled_retire_and_source(
     if let Some(delivery) = context.delivery.as_mut() {
         delivery.state = CANCELLED.into();
         delivery.source_trashed = false;
+        delivery.source_kept = None;
     }
     let saved = match advance_applied(context) {
         Ok(()) => save(state, source, context).await,
@@ -366,9 +362,7 @@ async fn take_back(
         lineage::flush_store_barrier(&state).await?;
     }
     drop(_pending_locks);
-    let note =
-        finish_cancelled_retire_and_source(&state, &auth.principal, &id, &source, &mut context)
-            .await;
+    let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;
     Ok(Cancelled {
         session: state
             .hub
@@ -384,7 +378,7 @@ async fn take_back(
 /// Trash hibernates an idle worker, but this one may still be launching for
 /// the message just taken back. Release it once it is up; nothing can prompt
 /// a trashed session meanwhile.
-fn release_launching_worker(state: &Arc<AppState>, id: &str) {
+pub(super) fn release_launching_worker(state: &Arc<AppState>, id: &str) {
     const POLL: std::time::Duration = std::time::Duration::from_secs(2);
     const ATTEMPTS: usize = 90;
     let state = Arc::downgrade(state);

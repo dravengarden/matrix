@@ -272,7 +272,9 @@ impl Hub {
         let Some(head) = s.queue.first() else {
             return DrainDecision::Empty;
         };
-        if !context_allows(head.cmid.as_deref()) {
+        if s.handoff_fences.holds_notice(head.cmid.as_deref())
+            || !context_allows(head.cmid.as_deref())
+        {
             return DrainDecision::ContextHold;
         }
         // Editing a queued message pauses the whole queue auto-drain; editing a

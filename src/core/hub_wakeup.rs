@@ -143,7 +143,9 @@ impl Hub {
             .is_some_and(|(committed_gen, _, _)| *committed_gen == generation)
             && session.pending_wakeup_generation.is_none()
             && session.meta.trashed_at_ms.is_none()
-            && !session.meta.closing;
+            && !session.meta.closing
+            // The settlement hands it to the session that took over.
+            && session.handoff_fences.superseded_by.is_none();
         if current {
             session.committed_wakeup = None;
             if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -153,6 +155,29 @@ impl Hub {
             }
         }
         current
+    }
+
+    /// Drop a wakeup another session received. Returns whether none is left.
+    pub(in crate::core) fn discard_wakeup(&self, session_id: &str, generation: u64) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(session_id) else {
+            return true;
+        };
+        if session.pending_wakeup_generation.is_some()
+            || session
+                .committed_wakeup
+                .as_ref()
+                .is_none_or(|(committed, _, _)| *committed != generation)
+        {
+            return false;
+        }
+        session.committed_wakeup = None;
+        if let Some(tx) = self.inner.store_tx.as_ref() {
+            let _ = tx.send(StoreWrite::DeleteWakeup {
+                session_id: session_id.to_owned(),
+            });
+        }
+        true
     }
 
     fn arm_wakeup_timer(&self, session_id: &str, generation: u64, fire_at_ms: i64, prompt: String) {

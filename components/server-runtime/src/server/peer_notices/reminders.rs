@@ -125,6 +125,20 @@ impl Reminders {
         self.outstanding = kept;
     }
 
+    /// The watch moves to another session: a reminder still queued for the old
+    /// one is stale there, and a child that stays idle is reported anew.
+    pub(super) async fn release(
+        &mut self,
+        hub: &crate::core::Hub,
+        store: Option<&Store>,
+        sender: &str,
+    ) {
+        if !self.outstanding.is_empty() {
+            self.withdraw_all(hub, store, sender).await;
+            self.idle_sent = false;
+        }
+    }
+
     pub(super) async fn withdraw_all(
         &mut self,
         hub: &crate::core::Hub,

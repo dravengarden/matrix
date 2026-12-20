@@ -217,7 +217,13 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let child = sessions.get(child)?;
         (child.startup_failed()
-            && child.meta.parent_session_id.as_deref() == Some(parent)
+            && child
+                .meta
+                .parent_session_id
+                .as_deref()
+                .is_some_and(|creator| {
+                    creator == parent || self.continues_locked(&sessions, parent, creator)
+                })
             && child.meta.owner_user_id.as_deref() == owner
             && sessions
                 .get(parent)

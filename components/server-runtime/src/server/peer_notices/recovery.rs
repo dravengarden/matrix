@@ -1177,7 +1177,7 @@ mod tests {
             recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT).await,
             ActiveRecovery::Deferred
         ));
-        let watch = Watch {
+        let mut watch = Watch {
             record,
             grace: None,
         };
@@ -1187,7 +1187,7 @@ mod tests {
         let mut live = Box::pin(watch_prompt(
             state,
             &registration,
-            &watch,
+            &mut watch,
             DeadlineClock::now() + Duration::from_secs(30),
             true,
             &mut inline,

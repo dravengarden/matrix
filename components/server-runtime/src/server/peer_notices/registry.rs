@@ -71,6 +71,7 @@ pub(in crate::server) struct Registry {
     sequence: AtomicU64,
     publishing: parking_lot::Mutex<()>,
     waves: wave::Waves,
+    handoffs: tokio::sync::Notify,
     pub(super) inline_handoffs: parking_lot::Mutex<HashMap<Key, tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -87,6 +88,10 @@ fn now_ms() -> u64 {
 impl Registry {
     pub fn has_open_watch_for_target(&self, target: &str) -> bool {
         self.entries.lock().keys().any(|(t, _)| t == target)
+    }
+
+    pub(in crate::server) fn has_open_watch_for_sender(&self, sender: &str) -> bool {
+        Self::open_count_for_sender(&self.entries.lock(), sender) > 0
     }
 
     fn open_count_for_sender(entries: &HashMap<Key, Row>, sender: &str) -> usize {
@@ -273,6 +278,26 @@ impl Registry {
         false
     }
 
+    fn retarget(&self, key: &Key, token: u64, sender: &str) {
+        let mut entries = self.entries.lock();
+        let Some(row) = entries.get_mut(key).filter(|row| row.token == token) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut row.sender, sender.to_owned());
+        if Self::open_count_for_sender(&entries, &previous) == 0 {
+            self.waves.flush(&previous);
+        }
+    }
+
+    /// Wake every watch so one of a just-replaced session moves at once.
+    pub(in crate::server) fn handoff_changed(&self) {
+        self.handoffs.notify_waiters();
+    }
+
+    pub(super) async fn handoff(&self) {
+        self.handoffs.notified().await;
+    }
+
     fn settle(
         &self,
         hub: &Hub,
@@ -366,7 +391,8 @@ fn awaiting<'a>(
 pub(super) struct Registration {
     state: Arc<AppState>,
     _slot: Slot,
-    sender: String,
+    /// Changes once its session is replaced and the watch moves with the work.
+    sender: parking_lot::Mutex<String>,
     key: Key,
     token: u64,
 }
@@ -393,7 +419,7 @@ impl Registration {
         Self {
             state,
             _slot: slot,
-            sender,
+            sender: parking_lot::Mutex::new(sender),
             key,
             token,
         }
@@ -452,8 +478,23 @@ impl Registration {
             }
         };
         if changed {
-            state.peer_watches.publish(&state.hub, &self.sender);
+            self.publish();
         }
+    }
+
+    fn publish(&self) {
+        let sender = self.sender.lock().clone();
+        self.state.peer_watches.publish(&self.state.hub, &sender);
+    }
+
+    /// Report the rest of this watch to the session that took over.
+    pub(super) fn retarget(&self, sender: &str) {
+        let previous = std::mem::replace(&mut *self.sender.lock(), sender.to_owned());
+        self.state
+            .peer_watches
+            .retarget(&self.key, self.token, sender);
+        self.state.peer_watches.publish(&self.state.hub, &previous);
+        self.publish();
     }
 
     pub(super) fn observe(&self, observed: Observation, reminder: Option<Reminder>) {
@@ -466,9 +507,7 @@ impl Registration {
             .peer_watches
             .update(&self.key, self.token, observed, reminder)
         {
-            self.state
-                .peer_watches
-                .publish(&self.state.hub, &self.sender);
+            self.publish();
         }
     }
 }
@@ -476,9 +515,7 @@ impl Registration {
 impl Registration {
     pub(super) fn hide(&self) {
         if self.state.peer_watches.remove(&self.key, self.token) {
-            self.state
-                .peer_watches
-                .publish(&self.state.hub, &self.sender);
+            self.publish();
         }
     }
 
@@ -490,9 +527,7 @@ impl Registration {
             notice,
             deferrable,
         );
-        self.state
-            .peer_watches
-            .publish(&self.state.hub, &self.sender);
+        self.publish();
         ticket
     }
 }

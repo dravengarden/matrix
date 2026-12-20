@@ -9,6 +9,7 @@ mod fork;
 mod inheritance;
 pub mod lineage;
 pub mod rollover;
+pub mod settlement;
 pub use cancel::cancel;
 pub(crate) use cancel::is_cancellable_handoff_destination;
 pub use fork::{duplicate, duplicate_options, fork, promote_btw};
@@ -1241,7 +1242,6 @@ async fn deliver(
     }
     dispatch_prepared_context(
         &state,
-        &auth.principal,
         &auth.caller,
         &id,
         &target_id,
@@ -1260,7 +1260,6 @@ async fn deliver(
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_prepared_context(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
     caller: &crate::prompt_origin::RequestCaller,
     id: &str,
     target_id: &str,
@@ -1291,7 +1290,6 @@ async fn dispatch_prepared_context(
     }
     finalize_delivery_contexts(
         state,
-        principal,
         caller,
         id,
         target_id,
@@ -1307,7 +1305,6 @@ async fn dispatch_prepared_context(
 #[allow(clippy::too_many_arguments)]
 async fn finalize_delivery_contexts(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
     caller: &crate::prompt_origin::RequestCaller,
     id: &str,
     target_id: &str,
@@ -1339,63 +1336,37 @@ async fn finalize_delivery_contexts(
         context.sources.clear();
         context.waiting.clear();
     }
+    if target_id != id {
+        delivery.source_kept = Some(settlement::MOVING.to_owned());
+    }
     context.delivery = Some(delivery.clone());
     save(state, id, &context).await?;
     if target_id != id {
-        retire_source(state, principal, id, &mut context, &mut delivery).await;
+        retire_source(state, id, &mut context, &mut delivery).await;
     }
     Ok(delivery)
 }
 
 /// The work moved on, so the original leaves the list and stops holding a
-/// Machine slot. It stays readable until Trash retention ends. Best effort:
-/// a refusal only leaves it as read-only history beside the continuation,
-/// with the reason recorded for its dock. Background activity belongs to the
-/// old account. It must neither block sending to the new one nor be retired
-/// by the continuation's cleanup.
+/// Machine slot. It stays readable until Trash retention ends. Work that
+/// still has to move or end keeps it as read-only history beside the
+/// continuation, with the reason recorded for its dock; the settlement
+/// retires it once nothing is left. The caller holds the write lock.
 async fn retire_source(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
     id: &str,
     context: &mut Context,
     delivery: &mut Delivery,
 ) {
     // A new handoff returns a source the user had kept working in to history.
     state.hub.set_handoff_resumed(id, false);
-    let kept = if state
-        .hub
-        .session_info(id)
-        .is_some_and(|source| source.meta.background_tasks > 0)
+    state.hub.refresh_handoffs(Some(id));
+    settlement::settle_promptly(state, id).await;
+    if let Ok(settled) = crate::session_context::read(&state.hub, id)
+        && let Some(receipt) = settled.delivery.clone()
     {
-        "Background work was still running, so it stayed out of Trash.".to_owned()
-    } else if state.hub.has_runtime_ledger_notice_queued(id) {
-        "Runtime completion notices were still queued, so it stayed out of Trash.".to_owned()
-    } else {
-        match super::session_trash::retire(state, principal, id).await {
-            Ok(()) => String::new(),
-            Err(reason) => {
-                tracing::info!(session = %id, %reason, "handed-off session stayed out of Trash");
-                if state.supervisor.has_live_worker(id)
-                    && let Err(reason) = state.supervisor.hibernate_session(id)
-                {
-                    tracing::info!(session = %id, %reason, "handed-off session kept its idle worker");
-                }
-                format!("Trash refused it: {reason}")
-            }
-        }
-    };
-    delivery.source_trashed = kept.is_empty();
-    delivery.source_kept = (!kept.is_empty()).then_some(kept);
-    // A replayed receipt still offers Undo, and a kept source says why.
-    // The outcome itself stands, so a failed write only loses that note. A
-    // new revision makes readers of the accepted receipt reload for it.
-    context.delivery = Some(delivery.clone());
-    if let Err(reason) = advance_applied(context) {
-        tracing::info!(session = %id, %reason, "handoff Trash outcome not recorded");
-        return;
-    }
-    if let Err(reason) = save(state, id, context).await {
-        tracing::info!(session = %id, %reason, "handoff Trash outcome not recorded");
+        *delivery = receipt;
+        *context = settled;
     }
 }
 
@@ -1435,6 +1406,9 @@ pub async fn continue_here(
     if let Err(reason) = crate::server::agents::policy::check(&state, &id).await {
         return failure(reason);
     }
+    // Excludes the settlement: work either moved before this or stays here.
+    let lock = write_lock(&id);
+    let _guard = lock.lock().await;
     let result = current_authority(&state, &auth)
         .and_then(|()| owned(&state, &auth.principal, &id))
         .and_then(|_| {
@@ -1468,13 +1442,8 @@ mod tests {
         let fixture = super::super::peer_notices::tests::document_fixture().await;
         let state = &fixture.state;
         let id = "context-trash";
-        let owner = fixture.add(id, "codex", false).await.owner_user_id.unwrap();
+        fixture.add(id, "codex", false).await;
         state.hub.set_status(id, Status::Exited, None);
-        let principal = ProductPrincipal {
-            user_id: owner,
-            username: "owner".into(),
-            role: crate::admin::AdminRole::Owner,
-        };
         let request = Send {
             revision: 1,
             operation: "ctx-race".into(),
@@ -1506,7 +1475,6 @@ mod tests {
             .unwrap();
         let receipt = dispatch_prepared_context(
             state,
-            &principal,
             &crate::prompt_origin::RequestCaller::Person,
             id,
             id,
@@ -1813,6 +1781,26 @@ mod tests {
         assert!(continuation_blocked(false, Status::Starting));
     }
 
+    /// The receipts an accepted Replace records before it settles its source.
+    async fn accepted_handoff(
+        state: &AppState,
+        source: &str,
+        destination: &str,
+    ) -> (Context, Delivery) {
+        let delivery = Delivery {
+            session_id: destination.into(),
+            state: "accepted".into(),
+            source_kept: Some(settlement::MOVING.into()),
+            ..Delivery::default()
+        };
+        let context = Context {
+            delivery: Some(delivery.clone()),
+            ..Context::default()
+        };
+        save(state, source, &context).await.unwrap();
+        (context, delivery)
+    }
+
     #[tokio::test]
     async fn retire_source_does_not_trash_or_block_on_its_busy_subsession() {
         let fixture = super::super::peer_notices::tests::fixture().await;
@@ -1827,18 +1815,8 @@ mod tests {
         state.hub.refresh_session_sidebar_meta("child");
         state.hub.set_continued_from("new", Some("old".into()));
         state.hub.set_status("child", Status::Busy, None);
-        let principal = ProductPrincipal {
-            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
-            username: "owner".into(),
-            role: crate::admin::AdminRole::Owner,
-        };
-        let mut context = Context::default();
-        let mut delivery = Delivery {
-            session_id: "new".into(),
-            state: "accepted".into(),
-            ..Delivery::default()
-        };
-        retire_source(state, &principal, "old", &mut context, &mut delivery).await;
+        let (mut context, mut delivery) = accepted_handoff(state, "old", "new").await;
+        retire_source(state, "old", &mut context, &mut delivery).await;
         assert!(delivery.source_trashed, "{:?}", delivery.source_kept);
         assert!(state.hub.session_is_trashed("old"));
         assert!(!state.hub.session_is_trashed("child"));
@@ -2343,7 +2321,6 @@ mod tests {
 
         let receipt = dispatch_prepared_context(
             state,
-            &principal,
             &caller,
             "src-replace",
             "dst-replace",
@@ -2576,38 +2553,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retire_source_keeps_session_out_of_trash_when_runtime_notice_is_queued() {
-        let fixture = super::super::peer_notices::tests::fixture().await;
-        let state = &fixture.state;
-        fixture.add("notice-src", "codex", false).await;
-        assert!(
-            state
-                .hub
-                .submit_peer_notice("notice-src", "peer-1", "[Matrix] peer done".into())
-        );
-        let principal = ProductPrincipal {
-            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
-            username: "owner".into(),
-            role: crate::admin::AdminRole::Owner,
-        };
-        let mut context = Context::default();
-        let mut delivery = Delivery {
-            session_id: "new-dst".into(),
-            state: "accepted".into(),
-            ..Delivery::default()
-        };
-        retire_source(state, &principal, "notice-src", &mut context, &mut delivery).await;
-        assert!(!delivery.source_trashed);
-        assert!(
-            delivery
-                .source_kept
-                .as_deref()
-                .is_some_and(|msg| msg.contains("Runtime completion notices"))
-        );
-        assert!(!state.hub.session_is_trashed("notice-src"));
-    }
-
-    #[tokio::test]
     async fn deliver_blocks_busy_starting_in_flight_and_links_only_queue() {
         let fixture = super::super::peer_notices::tests::fixture().await;
         let state = &fixture.state;
@@ -2728,7 +2673,7 @@ mod tests {
             role: crate::admin::AdminRole::Owner,
         };
         let auth = AuthenticatedProductRequest {
-            principal: principal.clone(),
+            principal,
             cookie_session: None,
             device_identity: None,
             permissions: state.hub.observe_product_permissions("owner"),
@@ -2788,7 +2733,6 @@ mod tests {
             .expect("stage contention fence");
         let err = finalize_delivery_contexts(
             state,
-            &principal,
             &caller,
             "src-contend",
             "dst-contend",

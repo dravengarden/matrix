@@ -239,7 +239,8 @@ fn gate_view(state: &AppState, meta: &SessionMeta) -> (Value, usize) {
     )
 }
 
-/// A watch belongs to the original delegating parent and owner. Older task
+/// A watch belongs to the original delegating parent (or the session that
+/// took over its work) and owner. Older task
 /// fixtures/records may lack a planner field; their watch is the attribution.
 pub(in crate::server) fn delegation(
     hub: &Hub,
@@ -254,7 +255,7 @@ pub(in crate::server) fn delegation(
     let setting = hub.setting(&format!("{DELEGATION_TASK_PREFIX}{target}"))?;
     if setting["planner"]
         .as_str()
-        .is_some_and(|planner| planner != sender)
+        .is_some_and(|planner| planner != sender && !hub.continues_session(sender, planner))
     {
         return None;
     }

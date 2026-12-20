@@ -1,4 +1,5 @@
 //! A continuation remains beside its source in both sidebar orderings.
+mod handoff_work;
 mod transfer_helpers;
 pub(in crate::core) use transfer_helpers::HandoffFences;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
@@ -10,7 +11,7 @@ use transfer_helpers::{
     append_dedup, draft_is_reserved, durable_queue_with, has_row_or_cmid, mark_dirty_if_diverged,
     plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
     queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
-    take_live_queue_by_ids,
+    take_live_queue_by_ids, waits_as_notice,
 };
 
 impl Hub {
@@ -245,10 +246,13 @@ impl Hub {
         if s.in_flight || s.dispatch_pending.is_some() || s.handoff_fences.blocks_dispatch() {
             return false;
         }
+        let claims = self.inner.notice_claims.lock();
         let mut saw_bootstrap = false;
         for row in &s.queue {
             if row.cmid.as_deref() == Some(cmid) {
                 saw_bootstrap = true;
+            } else if waits_as_notice(s, &claims, session_id, row) {
+                // Controller notices go back through the handoff settlement.
             } else if !carried_queue_ids.iter().any(|id| id == &row.id) {
                 return false;
             }
@@ -619,7 +623,7 @@ impl Hub {
                 let mut cloned = row.clone();
                 cloned.explicit = None;
                 returned_queue.push(cloned);
-            } else {
+            } else if !waits_as_notice(dst, &claims, destination, row) {
                 return CancelHandoffBegin::Refused;
             }
         }
@@ -1306,7 +1310,7 @@ impl Hub {
             }
             session.meta.handoff_resumed = resumed;
         }
-        self.broadcast_session(session_id);
+        self.refresh_handoffs(Some(session_id));
     }
 }
 

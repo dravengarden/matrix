@@ -73,10 +73,11 @@ conversation, so there are two live lines. An accepted handoff moves the
 original to Trash, with Undo on the device that sent it, also when that device
 recovers a lost reply. In Trash it stays
 readable, by the continuation through Matrix MCP as well, until retention ends;
-its worktree is intact for **Restore** until then. If Trash refuses, or the
-original still has background work, the original stays as read-only history:
-the session list marks it **History** and its Composer gives way to a dock
-that says why it stayed (`delivery.source_kept` on the original's context).
+its worktree is intact for **Restore** until then. While work that only the
+original can end is left (see [Outstanding work](#outstanding-work-after-a-replace)),
+it stays as read-only history: the session list marks it **History** and its
+Composer gives way to a dock that says why it stayed (`delivery.source_kept` on
+the original's context). It goes to Trash by itself once that work ends.
 **Open** goes to the continuation. **Fork…** opens Session Settings at a
 fork-only form with the same choices as **Replace or fork** (agent,
 subscription, preset, inherited settings, model and reasoning), so the copy is
@@ -86,7 +87,8 @@ as a deliberate second line of work: it records the persisted
 `POST /api/sessions/SESSION/continue-here`), the History badge and dock go
 away on every device, and the Composer returns. A later handoff from the
 original clears the mark. **Move to Trash** clears the original away and opens
-the continuation. Restoring leads to the same state.
+the continuation. Restoring leads to the same state, and a restored original
+is never trashed again automatically.
 Writing in the original without that choice would silently split one piece of
 work in two, so the web does not offer it; Select sessions, Replace and the
 session menu item stay hidden while the original is history. While its agent
@@ -118,7 +120,9 @@ worker still launching is hibernated once it is up), both receipts become
 `cancelled`, and the sending device puts the message back in the original's
 Composer and opens it. Selected sources and the staged target are not
 restored. Once the agent has the message, or genuinely new messages are queued behind
-it, Cancel is refused; Stop applies to the running turn instead. Queued messages carried over from the source during Replace remain eligible for Cancel Switch and return to the source's queue alongside any carried drafts. A continuation opens with one link, "Continued from SOURCE · OLD → NEW" (also in
+it, Cancel is refused; Stop applies to the running turn instead. Completion
+notices and watches that followed the switch do not refuse it: they return to
+the original. Queued messages carried over from the source during Replace remain eligible for Cancel Switch and return to the source's queue alongside any carried drafts. A continuation opens with one link, "Continued from SOURCE · OLD → NEW" (also in
 its empty and preparing state), with `+N` for its other links.
 
 The links list in Session Settings starts folded under "N links" and has one row per link: "Forked from",
@@ -152,8 +156,8 @@ destination behind the bootstrap prompt. Optional `consume_queued_id` consumes
 that exact queued row as the bootstrap prompt without duplication (preserving it
 as a destination draft if edited concurrently during preparation). Held queue rows
 from a paused source land in the destination's drafts rather than its live queue
-so they never auto-dispatch behind the bootstrap turn; runtime ledger completion
-notices stay on the source so their notice ledgers remain intact. Links-only sends
+so they never auto-dispatch behind the bootstrap turn; completion notices move
+separately, below. Links-only sends
 on the same session still require an empty source queue. Session Settings keeps
 Replace enabled while the live queue is non-empty, disables Replace while the
 prompt carrying this session's context runs, disables native Fork while the live
@@ -203,6 +207,38 @@ worktree is never written, so Undo and Restore return it unchanged. Another
 project or Machine follows normal isolated-worktree creation and the changes
 stay with the source. Other registered directories retain their existing sharing
 rules. Selected source sessions are not stopped, modified or granted new access by a link.
+
+
+### Outstanding work after a Replace
+
+A Replace moves the conversation's obligations too, not only its messages. One
+derived answer, the original's *successor*, decides where they belong: the
+newest accepted same-owner continuation, followed through trashed, purged and
+again replaced hops. A handoff that is still preparing or failed has no
+successor, and neither has an original its owner chose to **Continue here**.
+
+- **Sub-sessions** fold under the successor as soon as the handoff is accepted,
+  also while the original is still listed.
+- **Completion watches** (`notify: true`) move to the successor from inside
+  their own task, durable record first, so each child reports once, to the
+  agent that is working now. Delegated goals and the executor limit follow.
+- **Completion notices** no turn has taken are relayed. A copy with a fixed
+  identity is committed for the successor, then the original's row settles as
+  `handed_off`. A crash in between repeats the first step as a no-op. Reminders
+  are dropped; their watch moved and repeats them.
+- A **scheduled wakeup** moves unless the successor has its own.
+- The results of **agent calls** the original started can be read by its
+  successors with `calls.result`; new rounds stay with the call's parent.
+
+A replaced session never starts a turn for a notice or a wakeup. What cannot
+move (running agent calls, commands, subagents, workflows, native background
+tasks, approvals, or another session that waits for this one) ends where it
+started: the original stays as history, `source_kept` names that work, and its
+notices are relayed when it ends. The settlement
+(`server/session_context/settlement.rs`) runs with the send, on changes and
+every ten seconds, and after a restart. It retires only an original whose
+receipt carries a kept reason. An explicit **Move to Trash** of a replaced
+session moves its work first; a refusal for any session names what blocks it.
 
 ## Back for in-place changes
 

@@ -1,0 +1,207 @@
+//! Work a handed-off session still owns and the session that took it over.
+//! Presentation and dispatch read the same derived successor, so completion
+//! notices, wakeups and sub-sessions never disagree about where work belongs.
+use crate::core::{Hub, QueuedMessage};
+
+impl Hub {
+    /// Re-derive which sessions have been taken over, and their children's
+    /// sidebar parents, after an input that is not a visibility or Replace
+    /// edge change (an accepted receipt, or the owner's "Continue here").
+    pub fn refresh_handoffs(&self, primary: Option<&str>) {
+        {
+            let mut sessions = self.inner.sessions.lock();
+            let before = crate::core::session_parent::sidebar_roots(&sessions);
+            self.reproject_sidebar_parents(&mut sessions, before, primary);
+        }
+        if let Some(id) = primary {
+            self.resume_handoff_held_work(id);
+        }
+    }
+
+    /// The live session that owns the outstanding work of `session_id` now.
+    /// `None` means `session_id` still owns it.
+    #[must_use]
+    pub fn handoff_successor(&self, session_id: &str) -> Option<String> {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)?
+            .handoff_fences
+            .superseded_by
+            .clone()
+    }
+
+    /// Every live session whose outstanding work belongs to another one.
+    #[must_use]
+    pub fn handed_off_sessions(&self) -> Vec<String> {
+        self.inner
+            .sessions
+            .lock()
+            .values()
+            .filter(|session| session.handoff_fences.superseded_by.is_some())
+            .map(|session| session.meta.id.clone())
+            .collect()
+    }
+
+    /// A session that owns its work again runs what its fence held.
+    pub fn resume_handoff_held_work(&self, session_id: &str) {
+        let wakeup = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions
+                .get(session_id)
+                .filter(|session| session.handoff_fences.superseded_by.is_none())
+            else {
+                return;
+            };
+            session
+                .committed_wakeup
+                .clone()
+                .filter(|_| session.pending_wakeup_generation.is_none())
+        };
+        if let Some((generation, fire_at_ms, prompt)) = wakeup {
+            self.arm_wakeup_if_current(session_id, generation, fire_at_ms, prompt);
+        }
+        self.try_drain(session_id);
+    }
+
+    /// Queued Controller completion notices no turn has taken, in order. A row
+    /// already being dispatched or withdrawn stays with its current owner.
+    #[must_use]
+    pub fn undelivered_notice_rows(&self, session_id: &str) -> Vec<QueuedMessage> {
+        let sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get(session_id) else {
+            return Vec::new();
+        };
+        let claims = self.inner.notice_claims.lock();
+        session
+            .queue
+            .iter()
+            .filter(|row| {
+                super::transfer_helpers::waits_as_notice(session, &claims, session_id, row)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Hand the source's scheduled wakeup to the session that took over. An
+    /// own wakeup there wins: a session has one. The source keeps its record
+    /// until the destination's is durable, so call this again to finish.
+    /// Returns whether the source has no wakeup left.
+    pub fn move_wakeup(&self, source: &str, destination: &str) -> bool {
+        let (held, pending, received) = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get(source) else {
+                return true;
+            };
+            let Some(next) = sessions.get(destination) else {
+                return false;
+            };
+            if next.pending_wakeup_generation.is_some() {
+                return false;
+            }
+            (
+                session.committed_wakeup.clone(),
+                session.pending_wakeup_generation.is_some(),
+                next.committed_wakeup.is_some(),
+            )
+        };
+        let Some((generation, fire_at_ms, prompt)) = held else {
+            return !pending;
+        };
+        if received {
+            return self.discard_wakeup(source, generation);
+        }
+        let delay = (fire_at_ms - chrono::Utc::now().timestamp_millis()).max(0) / 1000;
+        self.schedule_wakeup(destination, delay, prompt);
+        // In-memory mode arms at once; with a Store the next call finishes.
+        self.inner.store_tx.is_none() && self.discard_wakeup(source, generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{SessionOrigin, settings_keys};
+    use serde_json::json;
+
+    fn hub(ids: &[&str]) -> Hub {
+        let hub = Hub::new();
+        for id in ids {
+            hub.create_local_session(
+                (*id).into(),
+                "codex".into(),
+                "/tmp".into(),
+                (*id).into(),
+                SessionOrigin::Web,
+                false,
+            );
+        }
+        hub
+    }
+
+    fn receipt(hub: &Hub, id: &str, state: &str) {
+        hub.set_setting(
+            crate::session_context::key(id),
+            json!({"revision":1,"applied_revision":1,"delivery":{
+                "operation":"op","fingerprint":"fp","session_id":id,"state":state}}),
+        );
+    }
+
+    #[test]
+    fn work_follows_only_an_accepted_handoff_until_the_owner_continues_here() {
+        let hub = hub(&["a", "b", "c"]);
+        receipt(&hub, "b", "preparing");
+        hub.set_continued_from("b", Some("a".into()));
+        assert_eq!(hub.handoff_successor("a"), None, "not accepted yet");
+        receipt(&hub, "b", "accepted");
+        hub.refresh_handoffs(Some("a"));
+        assert_eq!(hub.handoff_successor("a").as_deref(), Some("b"));
+        hub.set_continued_from("c", Some("b".into()));
+        assert_eq!(hub.handoff_successor("a").as_deref(), Some("c"));
+        assert_eq!(hub.handoff_successor("b").as_deref(), Some("c"));
+        let mut sources = hub.handed_off_sessions();
+        sources.sort();
+        assert_eq!(sources, ["a", "b"]);
+        // B keeps running beside C: A's work stays on the line B continues.
+        hub.set_handoff_resumed("b", true);
+        assert_eq!(hub.handoff_successor("b"), None);
+        hub.set_handoff_resumed("a", true);
+        assert_eq!(hub.handoff_successor("a"), None);
+        hub.set_handoff_resumed("a", false);
+        assert!(hub.handoff_successor("a").is_some());
+    }
+
+    #[test]
+    fn a_cancelled_destination_gives_its_work_back() {
+        let hub = hub(&["a", "b"]);
+        hub.set_setting(
+            crate::session_context::key("b"),
+            json!({"revision":1,"applied_revision":1,"delivery":{
+                "operation":"op","fingerprint":"fp","session_id":"b","state":"cancelled",
+                "returned":{"source_session_id":"a","text":"hi"}}}),
+        );
+        hub.set_setting(
+            format!("{}b", settings_keys::SESSION_CONTINUED_FROM_PREFIX),
+            serde_json::Value::Null,
+        );
+        hub.refresh_handoffs(None);
+        assert_eq!(hub.handoff_successor("b").as_deref(), Some("a"));
+        assert_eq!(hub.handoff_successor("a"), None);
+    }
+
+    #[test]
+    fn a_replaced_session_keeps_notices_queued_and_hands_over_its_wakeup() {
+        let hub = hub(&["a", "b"]);
+        receipt(&hub, "b", "accepted");
+        hub.set_continued_from("b", Some("a".into()));
+        assert!(hub.submit_peer_notice("a", "child:prompt", "done".into()));
+        assert_eq!(hub.undelivered_notice_rows("a").len(), 1);
+        hub.schedule_wakeup("a", 3600, "look again".into());
+        let generation = hub.wakeup_generation("a").unwrap();
+        assert!(!hub.clear_persisted_wakeup_if_current("a", generation));
+        assert!(hub.move_wakeup("a", "b"));
+        assert!(hub.move_wakeup("a", "b"), "nothing is left to move");
+        let moved = hub.wakeup_generation("b").unwrap();
+        assert!(hub.clear_persisted_wakeup_if_current("b", moved));
+    }
+}
