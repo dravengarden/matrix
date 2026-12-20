@@ -4,7 +4,13 @@ use matrix_server_auth::netmap::{
 };
 use sha2::{Digest, Sha256};
 
-pub(super) const NOW: i64 = 1_700_000_000_000;
+// Freeze the Home clock within K1's wall-clock retention window. Leave room
+// to advance it on replay without moving beyond the writer clock.
+pub(super) fn home_now() -> i64 {
+    static NOW: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *NOW.get_or_init(|| chrono::Utc::now().timestamp_millis() - 1000)
+}
+
 pub(super) const DAY: i64 = 86_400_000;
 
 // Fixed P-256 fixtures exercise the real verifier without a test bypass.
@@ -48,7 +54,7 @@ fn entry(id: &str, role: &str, generation: u64, signature: &str) -> NetmapEntry 
             tailnet_ip: None,
             edge_hostname: None,
             sealing_pubkey_hint: None,
-            issued_at_ms: NOW,
+            issued_at_ms: 1_700_000_000_000,
         },
         hints_signature: decode(ROUTE),
     }
@@ -57,7 +63,7 @@ fn entry(id: &str, role: &str, generation: u64, signature: &str) -> NetmapEntry 
 pub(super) fn map(seq: u64) -> Netmap {
     Netmap {
         seq,
-        not_after_ms: NOW + DAY,
+        not_after_ms: home_now() + DAY,
         entries: vec![
             entry(
                 "other",

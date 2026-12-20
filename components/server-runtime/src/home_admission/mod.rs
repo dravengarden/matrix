@@ -15,6 +15,8 @@ pub use netmap::NetmapVerifier;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+const MAX_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeRole {
     SessionHome,
@@ -73,6 +75,7 @@ pub struct SessionAdmissionReceipt {
 pub enum AdmissionError {
     NotSessionHome,
     InvalidRequest,
+    ClockSkewExceeded,
     RemoteAuthStale,
     PeerRevoked,
     PeerUnknown,
@@ -89,6 +92,7 @@ impl fmt::Display for AdmissionError {
         match self {
             Self::NotSessionHome => f.write_str("node cannot host sessions"),
             Self::InvalidRequest => f.write_str("invalid session admission parameters"),
+            Self::ClockSkewExceeded => f.write_str("session timestamp exceeds allowed future skew"),
             Self::RemoteAuthStale => f.write_str("remote authentication unavailable"),
             Self::PeerRevoked => f.write_str("inactive peer generation"),
             Self::PeerUnknown => f.write_str("unknown peer"),
@@ -191,6 +195,7 @@ impl HomeAdmissionService {
         })
     }
 
+    /// Supply the Home's current UTC time in milliseconds for `now_ms`.
     pub fn admit_session(
         &mut self,
         request: &SessionCreateRequest<'_>,
@@ -209,6 +214,9 @@ impl HomeAdmissionService {
             || request.budget_minor < 0
         {
             return Err(AdmissionError::InvalidRequest);
+        }
+        if request.created_at_ms > now_ms.saturating_add(MAX_FUTURE_SKEW_MS) {
+            return Err(AdmissionError::ClockSkewExceeded);
         }
 
         // Fixed-order JSON, with no maps or floating point. A route change
@@ -236,7 +244,9 @@ impl HomeAdmissionService {
                 expected_revision: 0,
                 op_id: &op_id,
                 request_digest,
-                created_at_ms: request.created_at_ms,
+                // Clamp only K1's age check. The digest and state retain the
+                // original timestamp even as the Home clock advances on retry.
+                created_at_ms: request.created_at_ms.min(now_ms),
                 state: &state,
                 messages: &[],
                 wakes: &[],

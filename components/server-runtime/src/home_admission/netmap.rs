@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use matrix_server_auth::netmap::{
     CacheFreshness, Netmap, NetmapFloorState, OwnerKeyPins, apply_netmap, evaluate_cache_freshness,
@@ -22,6 +22,7 @@ pub struct NetmapVerifier {
     pins: OwnerKeyPins,
     floors: NetmapFloorState,
     persist: PersistFloors,
+    pending_revoked: BTreeSet<String>,
     map: Option<Netmap>,
     peers: BTreeMap<String, Peer>,
 }
@@ -36,6 +37,7 @@ impl NetmapVerifier {
             pins,
             floors,
             persist: Box::new(persist),
+            pending_revoked: BTreeSet::new(),
             map: None,
             peers: BTreeMap::new(),
         }
@@ -47,6 +49,9 @@ impl NetmapVerifier {
         let applied = apply_netmap(&mut self.floors, &self.pins, &map, now_ms)?;
         self.map = None;
         self.peers.clear();
+        // The floors have already advanced. Reapplying the same map after a
+        // failed write won't report these disconnects a second time.
+        self.pending_revoked.extend(applied.newly_revoked);
         (self.persist)(&self.floors)?;
         for entry in applied.verified_entries {
             let id = entry.identity;
@@ -70,9 +75,10 @@ impl NetmapVerifier {
                 },
             );
         }
-        let newly_revoked = applied.newly_revoked;
         self.map = Some(map);
-        Ok(newly_revoked)
+        Ok(std::mem::take(&mut self.pending_revoked)
+            .into_iter()
+            .collect())
     }
 
     pub(super) fn observe(&mut self, now_ms: i64) -> CacheFreshness {
