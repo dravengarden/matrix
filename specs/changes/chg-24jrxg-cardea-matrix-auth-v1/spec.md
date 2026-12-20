@@ -82,6 +82,16 @@ cannot extend it. At expiry fence remote authentication and ongoing remote
 access while local sessions continue. Resume remote access only with
 current verified authority.
 
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::only_locally_pinned_owners_are_trusted`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::webauthn_checks_signed_client_fields_and_authenticator_data`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::dhcp_update_needs_only_node_signature`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::sequence_and_content_survive_restart`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::revocations_are_monotonic_even_when_omitted_or_lowered`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::remote_deadline_is_inclusive_and_never_renewed_by_rereading`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::revocation_survives_a_failed_floor_write_and_is_delivered_once`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/tests.rs::only_authenticated_local_updates_disconnect_and_status_is_redacted`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::revoke_all_sessions_fence_replays_and_leave_other_peers_live`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::revoked_peer_fenced_before_commit_and_after_restore`
 - Verified-by: manual:Revoke a connected profile, restore a pre-revocation backup, replay its assertion in a higher sequence and require denial. Change DHCP hints and verify only the correctly signed hint is usable.
 - Verified-by: manual:Disconnect Cardea at wake, test timeout and both sides of expiry, and observe continued local turns.
 
@@ -103,8 +113,12 @@ Node and browser identity stays P-256. Hybrid-PQC scope is TLS key exchange
 `X25519MLKEM768`, Cardea composite JWS and Receipt v4/v5
 `cardea-mldsa65-ed25519-v1`, and R2 transit envelopes `X-Wing 0x647A`.
 
-- Verified-by: manual:Deploy an unprivileged Pack, then test each retained privilege with an empty capability diff. Reject missing approval, changed digest and reused receipt.
-- Verified-by: manual:With Cardea offline allow compatible rollback to the last accepted release and refuse an unapproved forward host change.
+- Verified-by: `test:contracts/actor-sdk-v1/actor-sdk-v1.test.ts::only known unprivileged first-party TypeScript artifacts classify as normal`
+- Verified-by: `test:components/server-auth/src/netmap/tests.rs::retained_pack_privileges_require_approval_even_with_empty_diff`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::only_unprivileged_first_party_actor_is_normal`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::signed_deploy_then_replay_and_scoped_rollback`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::approved_components_can_recover_offline_without_cross_component_authority`
+- Verified-by: manual:Deploy an unprivileged Pack on a live Home, then take Cardea offline. Allow compatible rollback to the last accepted release and refuse an unapproved forward host change.
 
 ### ADDED req-ca5303: MatrixDialer chooses an authenticated path by logical node
 
@@ -126,6 +140,14 @@ probes and 60 s stability on the preferred route. Replay in-flight requests
 with the original `operation_id` under req-g10003. A route change cannot
 repeat an uncertain effect.
 
+- Verified-by: `test:components/machine/src/dialer/tests.rs::blackhole_or_ip_collision_yields_to_tailnet_at_200_ms`
+- Verified-by: `test:components/machine/src/dialer/tests.rs::cellular_never_touches_lan`
+- Verified-by: `test:components/machine/src/dialer/tests.rs::half_open_session_times_out_in_ten_seconds_and_recovers_inside_retention`
+- Verified-by: `test:components/machine/src/dialer/tests.rs::failback_needs_three_successes_even_after_a_minute_and_only_signals`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::r1_r5_tailnet_loss_falls_back_then_requires_stable_recovery`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::r2_r6_shared_lan_survives_total_wan_loss`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::r1_silent_tailnet_times_out_and_redials_edge_within_retention`
+- Verified-by: `test:components/machine/src/peer_runtime/tests.rs::heartbeat_drives_r1_r5_revokes_and_stops`
 - Verified-by: manual:Trace leg start times on cellular and Wi-Fi, force a half-open socket, flap the preferred leg, then recover it. Verify one receipt and no route details outside explicit inspection.
 
 ### ADDED req-ca5304: Edge fallback survives overlay and DNS failure
@@ -153,6 +175,12 @@ when off or absent. Preserve IndexedDB and proof scope across routes.
 On loader timeout with a wedged overlay the native shell prompts to turn
 Stormbird off and retry the same origin.
 
+- Verified-by: `test:components/machine/src/dialer/socket.rs::dns_failure_uses_each_homes_own_last_good_address`
+- Verified-by: `test:components/machine/src/dialer/tests.rs::only_exact_peer_edge_names_are_valid`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::only the exact pinned pairs can form a nonempty binding`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::unknown, recursive and internal paths never reach assets or a tunnel`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::tunnel hostnames cannot recursively route to either Home`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::redirects and upstream errors fail closed without reflecting details`
 - Verified-by: manual:Wedge the TUN and force DNS SERVFAIL. Verify uplink fallback, hostname checks and refusal of arbitrary loopback, redirected and recursive destinations.
 - Verified-by: manual:Test each connector with both local hostnames, both other-Home hostnames and an arbitrary subdomain. Only the local pair reaches Matrix. All others receive 404.
 
@@ -176,6 +204,10 @@ Source: `components/server-auth/src/server/secure_transport.rs`,
 
 - Verified-by: `test:components/server-auth/src/server/secure_transport.rs::forwarded_tls_requires_a_same_host_proxy`
 - Verified-by: `test:components/server-auth/src/server/secure_transport.rs::transport_rejects_plaintext_stolen_cookies_unsigned_tokens_and_replays`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/tests.rs::secure_transport_only_exempts_direct_loopback_from_https`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/tests.rs::disabled_and_unauthenticated_precede_body_and_ignore_forwarded_headers`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::strips proxy claims and connection options while retaining Home credentials`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::rejects plaintext and unsupported schemes before dispatch`
 - Verified-by: manual:Compare direct and edge HTTPS, forged forwarding headers and tunneled internal routes.
 
 ### MODIFIED req-a8k3sp @ sha256:5a2b30034e78: Machine enrollment and connect proof (CR-12)
@@ -194,6 +226,8 @@ Source: `src/machine_auth.rs`.
 
 - Verified-by: `test:src/machine_auth.rs::verify_namespaced_rejects_malformed_sshsig_blobs`
 - Verified-by: `test:src/machine_auth.rs::verify_in_memory_matches_openssh_for_sha512_and_base64_armor`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::reject_mismatched_binding_generation_destination_and_dialed_identity`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::verified_peers_require_an_allowed_role_and_exact_live_generation`
 - Verified-by: manual:Refuse a wrong Node Key on every leg and deny legacy proof after migration.
 
 ### MODIFIED req-a8k3sb @ sha256:60d47fdd2d41: Device-bound browser cookies (CR-12)
@@ -215,6 +249,8 @@ Source: `components/server-auth/src/server/secure_transport.rs`.
 - Verified-by: `test:components/server-auth/src/server/secure_transport.rs::websocket_proof_is_carried_in_protocol_not_url`
 - Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::mandatory_transport_binds_real_password_sessions_and_honors_logout`
 - Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::auth_me_accepts_device_proofs_once_and_reuses_middleware_identity`
+- Verified-by: `test:components/server-auth/src/server/secure_transport.rs::transport_rejects_plaintext_stolen_cookies_unsigned_tokens_and_replays`
+- Verified-by: `test:apps/matrix-edge-worker/src/routing.test.ts::strips proxy claims and connection options while retaining Home credentials`
 - Verified-by: manual:Replay a copied cookie without its profile key on both DNS paths and require denial.
 
 ### MODIFIED req-4p2k7a @ sha256:e3c407e089fe: One Service endpoint per Home, separate execution lifetimes
@@ -245,6 +281,13 @@ Source: `components/server/src/server.rs`,
 
 - Verified-by: `test:components/server-runtime/src/server/static_asset_tests.rs::successful_shell_reads_retain_lazy_chunks_after_the_next_web_release`
 - Verified-by: `test:components/server-runtime/src/server/static_asset_tests.rs::missing_admin_html_is_not_the_session_spa`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::homes_with_no_map_can_each_reserve_the_full_cap`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::non_homes_never_open_a_writer`
+- Verified-by: `test:components/server-runtime/src/home_admission/tests.rs::target_is_explicit_and_requires_a_verified_reachable_home`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::runtime_only_host_has_no_ingress`
+- Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::forwarding_requires_the_home_grant_for_this_caller_session_and_scope`
+- Verified-by: `test:components/machine/src/peer_router/tests.rs::runtime_isolation_is_directional_and_precedes_every_dial`
+- Verified-by: `test:components/machine/src/peer_runtime/tests.rs::hosted_session_forwarding_requires_a_home_destination`
 - Verified-by: manual:Stop Hawk. Verify Falcon-native sessions continue, Hawk-bound Claude reports `HomeUnavailable` and OVH rejects out-of-session forwarding and forbidden RPCs.
 
 ### MODIFIED req-kymd02 @ sha256:56df7458d55a: Cardea Principal and OIDC admission
@@ -270,11 +313,12 @@ signed `/v4/introspect` for every access use. Never issue Matrix authority
 from bearer presentation. Require fresh endpoint-bound holder proof and
 durable replay admission for any resource request. Fail closed on uncertainty.
 
-- Verified-by: manual:Exercise signed PAR through callback and exchange under each profile with independent ID and access keys. Reject stale grants, replay, legacy proofs in both directions, incomplete composite signatures and algorithm substitution.
 - Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_signed_login_introspection_and_replay`
 - Verified-by: `test:components/server-auth/src/server/product_auth_api/oidc.rs::cardea_v4_accepts_only_registered_tls_route_and_unambiguous_callback`
 - Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_independent_identity_and_access_mutations`
 - Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::oidc_callback_validates_rfc9207_iss_and_rejects_duplicates_and_mismatches`
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_duplicate_claims_and_remote_header_keys_fail_closed`
+- Verified-by: manual:Run PAR, callback, exchange and introspection against Cardea under both registered profiles. Reject legacy proofs in both directions, incomplete composite signatures and algorithm substitution.
 
 ### MODIFIED req-kymd03 @ sha256:956a6f366764: Cardea one-use action approval
 
@@ -310,11 +354,14 @@ restricted to the reviewed intent. Preserve freeze, current membership,
 release trust, device restrictions where applicable and Machine CAS
 through dispatch.
 
-- Verified-by: manual: Exercise a reviewed install and refuse wrong keys, altered facts, denial, expiry, revoke, changed preconditions and duplicate dispatch.
-- Verified-by: manual:Consume v4 and v5 fixtures under their registered profiles. Reject version swaps, cross-action reuse, altered parameters and an incomplete composite signature before dispatch.
 - Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_review_consume_status_and_single_start`
 - Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_receipt_claims_are_closed`
 - Verified-by: `test:components/server-auth/src/server/operator_approval/tests/installation.rs::cardea_v4_install_requires_consumption_current_membership_and_exact_target`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::every_deploy_fact_is_bound`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::signed_but_wrong_profile_or_claims_are_rejected`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::consumption_must_confirm_exact_intent_revision_and_deadline`
+- Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::uncertain_persistence_fences_receipt_without_accepting_release`
+- Verified-by: manual:Exercise a live reviewed install through dispatch. Verify Cardea v4 and v5 consumption under their registered profiles and reject version swaps, cross-action reuse and incomplete composite signatures.
 
 ### MODIFIED req-a8k3sn @ sha256:d9f2f5a63428: Provider credential vault (CR-8, CR-12)
 
@@ -341,6 +388,7 @@ Source: `components/store/src/provider_service.rs`,
 - Verified-by: `test:components/store/src/provider_service.rs::service_generation_is_durable_cas_and_sealed_per_machine`
 - Verified-by: `test:components/store/src/provider_service.rs::transient_login_state_is_service_wide_but_not_replicated`
 - Verified-by: `test:components/server-auth/src/server/provider_auth_sync/tests.rs::conflicting_generation_metadata_is_not_joined`
+- Verified-by: `test:components/server-auth/src/server/provider_auth_sync/tests.rs::replacement_even_with_the_same_epoch_never_joins_or_retargets`
 - Verified-by: manual:Deliver to a netmap-only Machine and verify only its sealing key opens the bundle. Substitute another key, replay an old generation and revoke the Node. Each failure must withhold delivery.
 
 ## Verification
