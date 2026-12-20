@@ -14,6 +14,8 @@ struct Links {
     tailnet: bool,
     edge: bool,
     stalled: bool,
+    silent_direct: bool,
+    bidirectional: Option<PeerConnectionHandle>,
     wrong_identity: bool,
     attempts: Vec<PeerLeg>,
 }
@@ -52,8 +54,15 @@ impl DialConnector for Connector {
             Target::Tailnet(_) => PeerLeg::Tailnet,
             Target::CloudflareEdge(_) => PeerLeg::Edge,
         };
+        let silent = {
+            let mut links = self.0.0.lock();
+            links.attempts.push(leg);
+            links.silent_direct && leg != PeerLeg::Edge
+        };
+        if silent {
+            std::future::pending::<()>().await;
+        }
         let mut links = self.0.0.lock();
-        links.attempts.push(leg);
         anyhow::ensure!(links.reachable(leg), "offline");
         let peer = if links.wrong_identity {
             id("other")
@@ -62,7 +71,13 @@ impl DialConnector for Connector {
         };
         Ok(Authenticated {
             peer: peer.clone(),
-            connection: Session(PeerConnectionHandle::new(peer, self.1), leg),
+            connection: Session(
+                links
+                    .bidirectional
+                    .take()
+                    .unwrap_or_else(|| PeerConnectionHandle::new(peer, self.1)),
+                leg,
+            ),
         })
     }
 
@@ -372,7 +387,7 @@ async fn runtime_isolation_is_directional_and_precedes_every_dial() {
         assert_eq!(home.admit_inbound(&incoming, request), Err(error));
     }
     assert!(network.0.lock().attempts.is_empty());
-    assert_eq!(home.diagnostics()[0].active_connections, 0);
+    assert_eq!(home.diagnostics()[0].active_connections, 1);
     for kind in [BrainBlob, BrainResult, BrainStream, HostedSessionMcpForward] {
         let request = PeerRpcEnvelope {
             forward: (kind == HostedSessionMcpForward).then_some(forward),
@@ -474,4 +489,228 @@ async fn revocation_covers_cache_only_sessions_and_pending_first_dial() {
     assert_eq!(first.await.unwrap_err(), PeerRouterError::PeerRevoked);
     assert_eq!(router.diagnostics()[0].active_connections, 0);
     assert_eq!(router.diagnostics()[0].active_leg, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn newer_generation_survives_a_late_floor_advance() {
+    let (router, network) = fixture("falcon", Home);
+    let hawk = id("hawk");
+    install(&router, &network, "hawk", Home, 3).unwrap();
+    let request = rpc(&hawk, BrainResult);
+    let (receipt, session) = router.route(request).await.unwrap();
+    assert_eq!(router.diagnostics()[0].revoked_generation, None);
+    assert!(router.apply_revocations(&[(hawk.clone(), 2)]).is_empty());
+    assert!(!session.0.is_closed());
+    assert_eq!(router.route(request).await.unwrap().0, receipt);
+    let diag = router.diagnostics();
+    assert_eq!(diag[0].generation, Some(3));
+    assert_eq!(diag[0].revoked_generation, Some(2));
+    assert_eq!(diag[0].active_connections, 1);
+    let stale = PeerConnectionHandle::new(hawk, 2);
+    assert_eq!(
+        router.register_inbound(&stale),
+        Err(PeerRouterError::PeerRevoked)
+    );
+    assert!(stale.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_idle_and_denied_inbound_sessions_before_any_allowed_rpc() {
+    let (router, network) = fixture("falcon", Home);
+    install(&router, &network, "runtime", RuntimeOnly, 1).unwrap();
+    let runtime = id("runtime");
+    let idle = PeerConnectionHandle::inbound(runtime.clone(), 1, PeerLeg::Edge);
+    let denied = PeerConnectionHandle::inbound(runtime.clone(), 1, PeerLeg::Tailnet);
+    router.register_inbound(&idle).unwrap();
+    assert_eq!(
+        router.admit_inbound(&denied, rpc(&id("falcon"), Exec)),
+        Err(PeerRouterError::Denied(PlacementDenial::RpcNotAllowed))
+    );
+    assert!(!idle.is_closed() && !denied.is_closed());
+    assert_eq!(
+        router.apply_revocations(&[(runtime, 1)]),
+        [idle.id(), denied.id()]
+    );
+    assert!(idle.is_closed() && denied.is_closed());
+    assert!(network.0.lock().attempts.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn inbound_registration_closes_invalid_bindings_and_rejects_closed_handles() {
+    let (router, _) = fixture("falcon", Home);
+    for (node, generation, error) in [
+        ("other", 1, PeerRouterError::UnknownPeer),
+        ("hawk", 1, PeerRouterError::InvalidIdentity),
+    ] {
+        let handle = PeerConnectionHandle::new(id(node), generation);
+        assert_eq!(router.register_inbound(&handle), Err(error));
+        assert!(handle.is_closed());
+    }
+    let closed = PeerConnectionHandle::new(id("hawk"), 2);
+    closed.close();
+    assert_eq!(
+        router.register_inbound(&closed),
+        Err(PeerRouterError::Unavailable)
+    );
+    assert_eq!(router.diagnostics()[0].active_connections, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_recovers_after_total_outage_and_same_generation_refresh() {
+    let (router, network) = fixture("runtime", RuntimeOnly);
+    let hawk = id("hawk");
+    let unavailable = Err(PeerRouterError::Unavailable);
+    assert!(router.route(rpc(&hawk, Exec)).await.is_err());
+    assert_eq!(router.heartbeat(&hawk).await, unavailable);
+    assert!(network.0.lock().attempts.is_empty());
+
+    let (_, first) = router.route(rpc(&hawk, BrainStream)).await.unwrap();
+    network.0.lock().tailnet = false;
+    assert_eq!(router.heartbeat(&hawk).await, unavailable);
+    assert!(first.0.is_closed());
+    assert_eq!(router.diagnostics()[0].active_leg, None);
+    network.0.lock().edge = true;
+    router.heartbeat(&hawk).await.unwrap();
+    assert_eq!(router.diagnostics()[0].active_leg, Some(PeerLeg::Edge));
+
+    install(&router, &network, "hawk", Home, 2).unwrap();
+    assert_eq!(router.diagnostics()[0].active_connections, 0);
+    network.0.lock().tailnet = true;
+    router.heartbeat(&hawk).await.unwrap();
+    assert_eq!(router.diagnostics()[0].active_leg, Some(PeerLeg::Tailnet));
+    router.apply_revocations(&[(hawk.clone(), 2)]);
+    install(&router, &network, "hawk", Home, 3).unwrap();
+    assert_eq!(router.heartbeat(&hawk).await, unavailable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn r1_silent_tailnet_times_out_and_redials_edge_within_retention() {
+    let (router, network) = fixture("runtime", RuntimeOnly);
+    let hawk = id("hawk");
+    let request = rpc(&hawk, BrainStream);
+    let (_, direct) = router.route(request).await.unwrap();
+    assert_eq!(direct.1, PeerLeg::Tailnet);
+    *network.0.lock() = Links {
+        stalled: true,
+        silent_direct: true,
+        edge: true,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let mut redial = std::pin::pin!(router.route(request));
+    assert!(futures::poll!(&mut redial).is_pending());
+    advance(Duration::from_secs(9)).await;
+    assert!(futures::poll!(&mut redial).is_pending());
+    assert!(network.0.lock().attempts.is_empty());
+    advance(Duration::from_secs(1)).await;
+    assert!(futures::poll!(&mut redial).is_pending());
+    assert_eq!(network.0.lock().attempts, [PeerLeg::Lan]);
+    let (_, edge) = redial.await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(13));
+    assert!(direct.0.is_closed());
+    assert_eq!(edge.1, PeerLeg::Edge);
+    assert_eq!(
+        router.diagnostics()[0].fallback_reason,
+        Some(FallbackReason::LivenessTimeout)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn preferred_probes_never_block_verified_edge_or_bypass_admission() {
+    let (router, network) = fixture("runtime", RuntimeOnly);
+    let hawk = id("hawk");
+    let request = rpc(&hawk, BrainStream);
+    *network.0.lock() = Links {
+        edge: true,
+        ..Default::default()
+    };
+    let (receipt, edge) = router.route(request).await.unwrap();
+    assert_eq!(edge.1, PeerLeg::Edge);
+    network.0.lock().silent_direct = true;
+    network.0.lock().attempts.clear();
+    {
+        let mut heartbeat = std::pin::pin!(router.heartbeat(&hawk));
+        assert!(futures::poll!(&mut heartbeat).is_pending());
+        advance(Duration::from_millis(200)).await;
+        assert!(futures::poll!(&mut heartbeat).is_pending());
+        assert_eq!(network.0.lock().attempts, [PeerLeg::Lan, PeerLeg::Tailnet]);
+        let start = Instant::now();
+        assert_eq!(
+            router.route(rpc(&hawk, Exec)).await.unwrap_err(),
+            PeerRouterError::Denied(PlacementDenial::RpcNotAllowed)
+        );
+        let (again, live) = futures::FutureExt::now_or_never(router.route(request))
+            .expect("verified Edge must be immediately available")
+            .unwrap();
+        assert_eq!(again, receipt);
+        assert_eq!(live.1, PeerLeg::Edge);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+    // Cancelling the probe must restore normal liveness checks.
+    *network.0.lock() = Links {
+        tailnet: true,
+        ..Default::default()
+    };
+    let (_, direct) = router.route(request).await.unwrap();
+    assert_eq!(direct.1, PeerLeg::Tailnet);
+    assert!(edge.0.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoking_during_preferred_probe_stops_reuse_immediately() {
+    let (router, network) = fixture("falcon", Home);
+    let hawk = id("hawk");
+    let request = rpc(&hawk, BrainResult);
+    *network.0.lock() = Links {
+        edge: true,
+        ..Default::default()
+    };
+    let (_, session) = router.route(request).await.unwrap();
+    let mut heartbeat = std::pin::pin!(router.heartbeat(&hawk));
+    assert!(futures::poll!(&mut heartbeat).is_pending());
+    assert_eq!(
+        router.apply_revocations(&[(hawk.clone(), 2)]),
+        [session.0.id()]
+    );
+    assert!(session.0.is_closed());
+    assert_eq!(
+        router.route(request).await.unwrap_err(),
+        PeerRouterError::PeerRevoked
+    );
+    assert_eq!(heartbeat.await, Err(PeerRouterError::PeerRevoked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn inbound_first_bidirectional_socket_gains_dialed_leg_and_stays_live() {
+    let (router, network) = fixture("falcon", Home);
+    let hawk = id("hawk");
+    let handle = PeerConnectionHandle::new(hawk.clone(), 2);
+    let falcon = id("falcon");
+    router
+        .admit_inbound(&handle, rpc(&falcon, BrainBlob))
+        .unwrap();
+    assert_eq!(router.diagnostics()[0].active_leg, None);
+    network.0.lock().bidirectional = Some(handle.clone());
+    let request = rpc(&hawk, BrainStream);
+    assert_eq!(
+        router.route(request).await.unwrap().0.connection_id,
+        handle.id()
+    );
+    router
+        .admit_inbound(&handle, rpc(&falcon, BrainBlob))
+        .unwrap();
+    router.heartbeat(&hawk).await.unwrap();
+    assert_eq!(
+        router.route(request).await.unwrap().0.connection_id,
+        handle.id()
+    );
+    assert!(!handle.is_closed());
+    let diag = router.diagnostics();
+    assert_eq!(diag[0].active_connections, 1);
+    assert_eq!(diag[0].active_leg, Some(PeerLeg::Tailnet));
+    assert_eq!(network.0.lock().attempts, [PeerLeg::Lan, PeerLeg::Tailnet]);
+    assert_eq!(
+        router.peers.lock()[&hawk].sessions.active[&handle.id()].leg,
+        Some(PeerLeg::Tailnet)
+    );
 }

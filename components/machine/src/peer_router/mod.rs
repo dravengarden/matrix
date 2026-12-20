@@ -105,16 +105,35 @@ impl Tracked {
     }
 }
 
-#[derive(Default)]
-struct Sessions {
+struct Published<T> {
+    id: u64,
+    leg: PeerLeg,
+    connection: T,
+}
+
+struct Sessions<T> {
     active: BTreeMap<u64, Tracked>,
-    outbound: Option<u64>,
+    outbound: Option<Published<T>>,
+    probing_preferred: bool,
     fallback: Option<FallbackReason>,
 }
 
-impl Sessions {
+impl<T> Default for Sessions<T> {
+    fn default() -> Self {
+        Self {
+            active: BTreeMap::new(),
+            outbound: None,
+            probing_preferred: false,
+            fallback: None,
+        }
+    }
+}
+
+impl<T> Sessions<T> {
     fn track(&mut self, handle: &PeerConnectionHandle, leg: Option<PeerLeg>) {
-        if !self.active.contains_key(&handle.id) {
+        if let Some(session) = self.active.get_mut(&handle.id) {
+            session.leg = leg.or(session.leg);
+        } else {
             self.active.retain(|_, session| session.live());
             self.active.insert(
                 handle.id,
@@ -126,13 +145,15 @@ impl Sessions {
         }
     }
 
-    fn outbound_leg(&self) -> Option<PeerLeg> {
-        self.active.get(&self.outbound?).filter(|s| s.live())?.leg
+    fn live_outbound(&self) -> Option<&Published<T>> {
+        self.outbound
+            .as_ref()
+            .filter(|out| self.active.get(&out.id).is_some_and(Tracked::live))
     }
 
     // Prefer the selected dialer path, then the newest live accepted socket.
     fn active_leg(&self) -> Option<PeerLeg> {
-        self.outbound_leg().or_else(|| {
+        self.live_outbound().map(|out| out.leg).or_else(|| {
             self.active
                 .values()
                 .rev()
@@ -145,7 +166,8 @@ impl Sessions {
 struct Slot<C: DialConnector> {
     floor: Option<u64>,
     peer: Option<Arc<Peer<C>>>,
-    sessions: Sessions,
+    maintain: bool,
+    sessions: Sessions<C::Connection>,
 }
 
 impl<C: DialConnector> Slot<C> {
@@ -153,6 +175,7 @@ impl<C: DialConnector> Slot<C> {
         Self {
             floor: None,
             peer: None,
+            maintain: false,
             sessions: Sessions::default(),
         }
     }
@@ -172,6 +195,7 @@ impl<C: DialConnector> Slot<C> {
     }
 
     fn evict(&mut self, closed: &mut Vec<u64>) {
+        self.maintain = false;
         if let Some(peer) = &self.peer {
             peer.evicted.send_replace(true);
         }
@@ -190,6 +214,51 @@ pub struct PeerTransportRouter<C: DialConnector> {
     network: Mutex<NetworkContext>,
     // Never held across I/O. Eviction must preempt even a silent probe.
     peers: Mutex<HashMap<NodeId, Slot<C>>>,
+}
+
+// Look up this exact installation while holding the same lock as eviction.
+// Even an endpoint refresh at the same generation replaces the binding.
+fn bound_slot<'a, C: DialConnector>(
+    peers: &'a mut HashMap<NodeId, Slot<C>>,
+    node: &NodeId,
+    peer: &Peer<C>,
+) -> Result<&'a mut Slot<C>, PeerRouterError> {
+    peers
+        .get_mut(node)
+        .filter(|slot| {
+            slot.peer
+                .as_deref()
+                .is_some_and(|current| std::ptr::eq(current, peer))
+        })
+        .ok_or(PeerRouterError::PeerRevoked)
+}
+
+// Dropping a heartbeat future also ends the window for reusing verified Edge.
+struct PreferredProbe<'a, C: DialConnector> {
+    router: &'a PeerTransportRouter<C>,
+    node: &'a NodeId,
+    peer: &'a Peer<C>,
+}
+
+impl<'a, C: DialConnector> PreferredProbe<'a, C> {
+    fn start(
+        router: &'a PeerTransportRouter<C>,
+        node: &'a NodeId,
+        peer: &'a Peer<C>,
+    ) -> Result<Self, PeerRouterError> {
+        bound_slot(&mut router.peers.lock(), node, peer)?
+            .sessions
+            .probing_preferred = true;
+        Ok(Self { router, node, peer })
+    }
+}
+
+impl<C: DialConnector> Drop for PreferredProbe<'_, C> {
+    fn drop(&mut self) {
+        if let Ok(slot) = bound_slot(&mut self.router.peers.lock(), self.node, self.peer) {
+            slot.sessions.probing_preferred = false;
+        }
+    }
 }
 
 fn validate(id: &NodeId, policy: &HostPlacementPolicy) -> Result<(), PeerRouterError> {
@@ -277,7 +346,13 @@ where
         {
             return Err(PeerRouterError::InvalidIdentity);
         }
+        let maintain = slot.maintain
+            && slot
+                .peer
+                .as_ref()
+                .is_some_and(|p| p.generation == generation);
         slot.evict(&mut Vec::new());
+        slot.maintain = maintain;
         slot.peer = Some(Arc::new(Peer {
             generation,
             policy,
@@ -295,7 +370,13 @@ where
             let slot = peers.entry(id.clone()).or_insert_with(Slot::empty);
             if slot.floor.is_none_or(|old| *generation > old) {
                 slot.floor = Some(*generation);
-                slot.evict(&mut closed);
+                if slot
+                    .peer
+                    .as_ref()
+                    .is_some_and(|peer| peer.generation <= *generation)
+                {
+                    slot.evict(&mut closed);
+                }
             }
         }
         closed.sort_unstable();
@@ -322,6 +403,30 @@ where
         result
     }
 
+    /// Register immediately after authentication, before waiting for an RPC.
+    pub fn register_inbound(&self, handle: &PeerConnectionHandle) -> Result<(), PeerRouterError> {
+        Self::track_inbound(&mut self.peers.lock(), handle).map(drop)
+    }
+
+    fn track_inbound(
+        peers: &mut HashMap<NodeId, Slot<C>>,
+        handle: &PeerConnectionHandle,
+    ) -> Result<Arc<Peer<C>>, PeerRouterError> {
+        let slot = peers
+            .get_mut(&handle.peer)
+            .ok_or(PeerRouterError::UnknownPeer)
+            .inspect_err(|_| handle.close())?;
+        let peer = slot
+            .admitted(Some(handle.generation))
+            .cloned()
+            .inspect_err(|_| handle.close())?;
+        if handle.is_closed() {
+            return Err(PeerRouterError::Unavailable);
+        }
+        slot.sessions.track(handle, handle.inbound_leg);
+        Ok(peer)
+    }
+
     /// Check every request on the authenticated connection before dispatch.
     pub fn admit_inbound(
         &self,
@@ -329,15 +434,8 @@ where
         rpc: PeerRpcEnvelope<'_>,
     ) -> Result<PeerRouteReceipt, PeerRouterError> {
         let mut peers = self.peers.lock();
-        let slot = peers
-            .get_mut(&handle.peer)
-            .ok_or(PeerRouterError::UnknownPeer)?;
-        let peer = slot.admitted(Some(handle.generation))?;
+        let peer = Self::track_inbound(&mut peers, handle)?;
         allow(&peer.policy, &self.local, rpc)?;
-        if handle.is_closed() {
-            return Err(PeerRouterError::Unavailable);
-        }
-        slot.sessions.track(handle, handle.inbound_leg);
         Ok(PeerRouteReceipt {
             peer: handle.peer.clone(),
             kind: rpc.kind,
@@ -374,15 +472,22 @@ where
         rpc: Option<PeerRpcEnvelope<'_>>,
     ) -> Result<C::Connection, PeerRouterError> {
         let peer = {
-            let peers = self.peers.lock();
-            let slot = peers.get(node).ok_or(PeerRouterError::UnknownPeer)?;
-            let peer = slot.admitted(None)?;
+            let mut peers = self.peers.lock();
+            let slot = peers.get_mut(node).ok_or(PeerRouterError::UnknownPeer)?;
+            let peer = Arc::clone(slot.admitted(None)?);
             if let Some(rpc) = rpc {
                 allow(&self.local, &peer.policy, rpc)?;
-            } else if slot.sessions.outbound.is_none() {
+                slot.maintain = true;
+                if slot.sessions.probing_preferred
+                    && let Some(out) = slot.sessions.live_outbound()
+                    && out.leg == PeerLeg::Edge
+                {
+                    return Ok(out.connection.clone());
+                }
+            } else if !slot.maintain {
                 return Err(PeerRouterError::Unavailable);
             }
-            Arc::clone(peer)
+            peer
         };
 
         let mut evicted = peer.evicted.subscribe();
@@ -400,28 +505,34 @@ where
         maintenance: bool,
     ) -> Result<C::Connection, PeerRouterError> {
         let mut dialer = peer.dialer.lock().await;
-        if *peer.evicted.borrow() {
-            return Err(PeerRouterError::PeerRevoked);
-        }
         let network = *self.network.lock();
-        let disconnect = {
-            let peers = self.peers.lock();
-            let sessions = &peers[node].sessions;
-            match sessions.outbound_leg() {
-                None => sessions.outbound.is_some(),
-                Some(leg) => network.on_cellular && leg == PeerLeg::Lan,
+        {
+            let mut peers = self.peers.lock();
+            let sessions = &mut bound_slot(&mut peers, node, peer)?.sessions;
+            if let Some(out) = &sessions.outbound
+                && (sessions.live_outbound().is_none()
+                    || (network.on_cellular && out.leg == PeerLeg::Lan))
+            {
+                if let Some(session) = sessions.active.remove(&out.id) {
+                    session.close();
+                }
+                sessions.outbound = None;
+                dialer.disconnect();
             }
-        };
-        if disconnect {
-            dialer.disconnect();
         }
         let changed = dialer.check_liveness(network).await;
-        let failback = maintenance
+        if maintenance
             && matches!(changed, Ok(false))
-            && dialer.probe_preferred(network).await.is_some();
-        if failback {
-            // Existing RPCs retain their own handles until drained.
-            dialer.disconnect();
+            && dialer.snapshot().active_leg == Some(Leg::CloudflareEdge)
+        {
+            let _probe = PreferredProbe::start(self, node, peer)?;
+            if dialer.probe_preferred(network).await.is_some() {
+                // Existing RPCs retain their own handles until drained.
+                bound_slot(&mut self.peers.lock(), node, peer)?
+                    .sessions
+                    .outbound = None;
+                dialer.disconnect();
+            }
         }
         let replaced = !matches!(changed, Ok(false));
         let result = match changed {
@@ -436,18 +547,15 @@ where
         // Publish under the same lock that advances floors. A racing eviction
         // may have won after authentication or while waiting for the dialer.
         let mut peers = self.peers.lock();
-        if *peer.evicted.borrow() {
-            if let Ok(connection) = result {
+        let slot = bound_slot(&mut peers, node, peer).inspect_err(|_| {
+            if let Ok(connection) = &result {
                 connection.close_handle().close();
             }
-            return Err(PeerRouterError::PeerRevoked);
-        }
-        let slot = peers.get_mut(node).expect("slots retain floors");
+        })?;
         let sessions = &mut slot.sessions;
-        if let Some(id) = sessions.outbound.take()
-            && !failback
+        if let Some(out) = sessions.outbound.take()
             && replaced
-            && let Some(session) = sessions.active.remove(&id)
+            && let Some(session) = sessions.active.remove(&out.id)
         {
             session.close();
         }
@@ -465,8 +573,13 @@ where
             return Err(PeerRouterError::InvalidIdentity);
         }
         let leg = snapshot.active_leg.ok_or(PeerRouterError::Unavailable)?;
-        sessions.outbound = Some(handle.id);
-        sessions.track(handle, Some(leg.into()));
+        let leg = PeerLeg::from(leg);
+        sessions.track(handle, Some(leg));
+        sessions.outbound = Some(Published {
+            id: handle.id,
+            leg,
+            connection: connection.clone(),
+        });
         Ok(connection)
     }
 }
