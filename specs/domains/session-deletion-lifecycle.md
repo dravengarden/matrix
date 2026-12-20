@@ -71,6 +71,28 @@ transaction.
 - Verified-by: `test:src/core/session_trash.rs::cascade_respects_owner_managed_and_orchestrated_child_lifecycles`
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::session_trash_cascade_survives_hub_startup_and_child_restore`
 
+### req-6d2x7r: A replaced session's work follows its continuation
+
+A Replace leaves one session that owns the conversation's outstanding work.
+
+- Watched sub-sessions, untaken completion notices and a scheduled wakeup move
+  to the live accepted continuation, also across trashed, purged and again
+  replaced sessions. Each notice is delivered once, and a replaced session
+  never starts a turn for one.
+- The original retires by itself once no work blocks it, also after a
+  restart. Until then it stays listed and its receipt names that work. An
+  original its owner restored or continues in is never retired automatically.
+- Explicitly trashing a replaced session moves that work first and leaves the
+  continuation's sub-sessions out of the cascade.
+- A refused Trash names the work that blocks the session.
+
+- Verified-by: `test:components/server-runtime/src/server/session_context/settlement/tests.rs::a_replace_takes_watches_notices_and_wakeup_along_and_leaves_one_session`
+- Verified-by: `test:components/server-runtime/src/server/session_context/settlement/tests.rs::a_crash_between_the_relay_and_its_settlement_delivers_once`
+- Verified-by: `test:components/server-runtime/src/server/session_context/settlement/tests.rs::work_that_cannot_move_keeps_the_original_until_it_ends`
+- Verified-by: `test:components/server-runtime/src/server/session_context/settlement/tests.rs::continuing_here_or_an_older_receipt_is_never_retired`
+- Verified-by: `test:components/server-runtime/src/server/session_context/settlement/tests.rs::trash_moves_replaced_work_first_and_names_what_blocks_other_sessions`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/blocking.rs::a_refusal_names_and_counts_only_blocking_work`
+
 ### req-6d2x7d: Restore places items in live ancestors
 
 - A folder restores with everything below it.

@@ -3592,3 +3592,20 @@ native Selection writes, and no Mobile/iOS #69 behavior change. Verified in
 Chromium, Firefox, and WebKitGTK (screenshots confirm painted green Insert caret
 and Normal block across mount, live arrival, live clear, and Vim-off); physical
 macOS WebKit acceptance still pending user refresh.
+
+### Desktop Prompt blank after Send: no placeholder and no Vim block (2026-12-20)
+
+On macOS, sending from Vim Normal left the empty Prompt fully blank. The UI
+log shows the send's programmatic clear, sink ownership and no
+`cursor_missing` incident: placeholder and anchored block both had geometry
+and style, yet neither was painted. Their only common ancestor below the
+scroller is `.cm-content`, and `clear()` was the only writer of its opacity:
+one frame at `0.999`, then back. That nudge is from the iOS PWA
+(`a18e4209d`), where WebKit kept the sent text on screen.
+
+Fix: `clear()` nudges touch editors only. Desktop content never enters or
+leaves a transient layer. Mobile behavior and #69 are unchanged. WebKitGTK
+paints correctly with and without the nudge, also with forced compositing, so
+the macOS paint failure is inferred, not reproduced; confirm on a physical
+Mac. Computed style and WebDriver screenshots cannot show this class of bug:
+read the display's framebuffer.

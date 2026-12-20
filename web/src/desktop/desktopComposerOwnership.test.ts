@@ -206,3 +206,43 @@ test("imperative focus does not refocus an Insert editor with native composition
   assertEquals(f.focused, []);
   assertEquals(f.active.element, f.content);
 });
+
+test("clearing the Desktop composer never moves its content onto a transient layer", () => {
+  for (const touchInput of [false, true]) {
+    const opacity: string[] = [];
+    const style = {
+      set opacity(value: string) {
+        opacity.push(value);
+      },
+    };
+    const frame = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (run) => {
+      run(0);
+      return 0;
+    };
+    try {
+      let state = EditorState.create({ doc: "sent" });
+      const view = {
+        get state() {
+          return state;
+        },
+        contentDOM: { style },
+        dispatch: (spec: Parameters<EditorState["update"]>[0]) => {
+          state = state.update(spec).state;
+        },
+      };
+      buildComposerEditorHandle({
+        cmRef: { current: { view: view as unknown as EditorView } },
+        vimApiRef: { current: null },
+        selectedSlashCommandRef: { current: null },
+        touchInput,
+        afterTouchComposition: (_view, run) => run(false),
+        runViewCommand: () => {},
+      } as ComposerEditorHandleDeps).clear();
+      assertEquals(state.doc.length, 0);
+      assertEquals(opacity, touchInput ? ["0.999", ""] : []);
+    } finally {
+      globalThis.requestAnimationFrame = frame;
+    }
+  }
+});

@@ -692,6 +692,11 @@
     "call:update_pending": 1,
     "ordering:pending_commit_lock": 5
   },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/handoff.rs": {
+    "call:mark_call_notice_unknown_if": 1,
+    "call:remove_queued_by_cmid": 1,
+    "ordering:pending_commit_lock": 1
+  },
   "components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs": {
     "call:begin_call_notice_dispatch": 1,
     "call:commit_peer_notice_and_retire_watches": 1,
@@ -767,6 +772,11 @@
     "call:remove_queued_by_cmid": 3,
     "call:withdraw_unclaimed_peer_reminder": 1,
     "ordering:pending_commit_lock": 1
+  },
+  "components/server-runtime/src/server/peer_notices/handoff.rs": {
+    "call:admit_peer_watch": 1,
+    "call:remove_queued_by_cmid": 1,
+    "call:submit_peer_notice": 1
   },
   "components/server-runtime/src/server/peer_notices/inline.rs": {
     "call:arm_startup_cleanup": 1
@@ -914,6 +924,9 @@
     "call:retire_sol_delegation_context": 1,
     "call:set_setting": 2,
     "setting:SESSION_CONTEXT_ROLLOVER_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_context/settlement.rs": {
+    "call:move_wakeup": 1
   },
   "components/server-runtime/src/server/session_maintenance.rs": {
     "call:clear_idle_resource_wait": 1,
@@ -2189,8 +2202,8 @@
     "call:arm_wakeup_if_current": 1,
     "call:arm_wakeup_timer": 3,
     "call:release_failed_pending_wakeup": 1,
-    "ordering:sessions": 6,
-    "store_write:DeleteWakeup": 1,
+    "ordering:sessions": 7,
+    "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
   "src/core/hub_wrap_up.rs": {
@@ -2307,6 +2320,11 @@
     "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
     "setting:SESSION_HANDOFF_RESUMED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 2
+  },
+  "src/core/session_continuation/handoff_work.rs": {
+    "call:arm_wakeup_if_current": 1,
+    "call:schedule_wakeup": 1,
+    "ordering:sessions": 6
   },
   "src/core/session_fork.rs": {
     "call:set_fork_state": 4,

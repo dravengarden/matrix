@@ -26,6 +26,7 @@ mod advisories;
 mod cutover_tests;
 pub(in crate::server) mod durable;
 pub(super) mod goal_creation;
+pub(in crate::server) mod handoff;
 mod inline;
 pub(in crate::server) mod pending;
 mod recovery;
@@ -622,7 +623,7 @@ async fn start_new_watch(
 fn spawn_watch(
     state: &Arc<AppState>,
     registration: registry::Registration,
-    watch: Watch,
+    mut watch: Watch,
     deadline: DeadlineClock,
     ran: bool,
     mut inline: Option<inline::Window>,
@@ -630,7 +631,7 @@ fn spawn_watch(
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let settled = tokio::select! {
-            settled = watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline) => settled,
+            settled = watch_prompt(&state, &registration, &mut watch, deadline, ran, &mut inline) => settled,
             () = registration.refresh_attention() => return,
         };
         recovery::finish_live(&state, &registration, &watch.record, settled).await;
@@ -640,7 +641,7 @@ fn spawn_watch(
 async fn watch_prompt(
     state: &AppState,
     registration: &registry::Registration,
-    watch: &Watch,
+    watch: &mut Watch,
     deadline: DeadlineClock,
     mut ran: bool,
     inline: &mut Option<inline::Window>,
@@ -654,8 +655,14 @@ async fn watch_prompt(
     let mut reminders = Reminders::from_saved(&saved);
     let mut offline = advisories::Offline::default();
     let mut goal = pending::GoalWatch::new(state, &watch.record);
-    while inline::poll(deadline, inline).await {
+    while handoff::poll(state, deadline, inline).await {
         if state.hub.status(&watch.record.sender).is_none() {
+            return Terminal::Discard.into();
+        }
+        // An inline reply still belongs to the call that is waiting for it.
+        if inline.is_none()
+            && handoff::duplicate(state, registration, &mut watch.record, &mut reminders).await
+        {
             return Terminal::Discard.into();
         }
         let now = Instant::now();

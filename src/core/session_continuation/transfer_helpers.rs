@@ -10,11 +10,22 @@ use std::collections::HashMap;
 pub(in crate::core) struct HandoffFences {
     pub(in crate::core) cancel_pending: bool,
     pub(in crate::core) transfer_pending: bool,
+    /// The live session that took over this one's work, re-derived with the
+    /// sidebar parents. Automatic turns wait for the settlement to move them
+    /// there instead of waking the replaced agent.
+    pub(in crate::core) superseded_by: Option<String>,
 }
 
 impl HandoffFences {
     pub(in crate::core) fn blocks_dispatch(&self) -> bool {
         self.cancel_pending || self.transfer_pending
+    }
+
+    /// Whether a queue head is a completion notice that belongs to the
+    /// session that took over.
+    pub(in crate::core) fn holds_notice(&self, cmid: Option<&str>) -> bool {
+        self.superseded_by.is_some()
+            && cmid.is_some_and(crate::agent_model::is_runtime_ledger_notice_cmid)
     }
 }
 
@@ -87,6 +98,43 @@ pub(super) fn queue_row_is_non_movable(
                     .withdrawing
                     .contains(&(session_id.to_owned(), cmid.to_owned()))
         })
+}
+
+/// A trusted completion notice still waiting for its recipient's turn.
+pub(super) fn is_undelivered_notice(
+    s: &Session,
+    claims: &NoticeClaims,
+    session_id: &str,
+    row: &QueuedMessage,
+    cmid: &str,
+) -> bool {
+    crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
+        // Only the Controller's own rows: a caller may have typed the prefix.
+        && !matches!(
+            row.origin,
+            None | Some(
+                DeliveryOrigin::Owner | DeliveryOrigin::Automation | DeliveryOrigin::Peer { .. }
+            )
+        )
+        && !s.in_flight_dispatch_cmids.contains(cmid)
+        && !s.steer_reservations.values().any(|r| r.row_id == row.id)
+        && !claims
+            .withdrawing_row_ids
+            .contains(&(session_id.to_owned(), row.id.clone()))
+        && !claims
+            .withdrawing
+            .contains(&(session_id.to_owned(), cmid.to_owned()))
+}
+
+pub(super) fn waits_as_notice(
+    s: &Session,
+    claims: &NoticeClaims,
+    session_id: &str,
+    row: &QueuedMessage,
+) -> bool {
+    row.cmid
+        .as_deref()
+        .is_some_and(|cmid| is_undelivered_notice(s, claims, session_id, row, cmid))
 }
 
 pub(super) fn has_row_or_cmid(list: &[QueuedMessage], candidate: &QueuedMessage) -> bool {

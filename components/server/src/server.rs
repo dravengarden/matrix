@@ -583,6 +583,7 @@ fn spawn_background_tasks(
             &state.accounts,
         ))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
+        tokio::spawn(session_context::settlement::run(Arc::clone(state))),
         tokio::spawn(background_commands::reconcile::run_reconciler(
             Arc::clone(state),
             state.shutdown.clone(),

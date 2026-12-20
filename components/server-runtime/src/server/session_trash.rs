@@ -9,8 +9,10 @@ use crate::prompt_origin::RequestCaller;
 use crate::session_folders::FolderActor;
 use crate::store::TrashIdleResult;
 use std::collections::HashSet;
+mod blocking;
 mod startup_failures;
 mod worktree_cleanup;
+pub(super) use blocking::blocking_work;
 pub(super) use startup_failures::reap_startup_failures;
 
 pub const TRASHED_REFUSAL: &str = crate::core::TRASHED_SESSION_REFUSAL;
@@ -142,11 +144,24 @@ pub async fn trash_as(
     session_ids: &[String],
 ) -> Result<(), String> {
     let access = CascadeAccess::new(state, caller)?;
+    mutable_sessions(state, principal, session_ids)?;
+    for session_id in session_ids {
+        session_context::settlement::before_trash(state, session_id).await;
+    }
+    // Moving its work may already have retired a replaced session.
+    let remaining: Vec<String> = session_ids
+        .iter()
+        .filter(|id| !state.hub.session_is_trashed(id))
+        .cloned()
+        .collect();
+    if remaining.is_empty() && folder_ids.is_empty() && !session_ids.is_empty() {
+        return Ok(());
+    }
     trash_with_mode(
         state,
         principal,
         folder_ids,
-        session_ids,
+        &remaining,
         TrashMode::Explicit(&access),
     )
     .await
@@ -168,6 +183,21 @@ pub async fn retire(
     .await
 }
 
+/// The Controller's own retirement of a session another one took over.
+pub async fn retire_handed_off(state: &AppState, session_id: &str) -> Result<(), String> {
+    let trashed = move_to_trash(
+        state,
+        &FolderActor::local(),
+        &[],
+        &[session_id.to_owned()],
+        wall_ms(),
+        TrashMode::Retirement,
+    )
+    .await?;
+    release_trashed(state, &trashed);
+    Ok(())
+}
+
 async fn trash_with_mode(
     state: &AppState,
     principal: &ProductPrincipal,
@@ -177,7 +207,18 @@ async fn trash_with_mode(
 ) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
     mutable_sessions(state, principal, session_ids)?;
+    let explicit = matches!(mode, TrashMode::Explicit(_));
     let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms(), mode).await?;
+    if explicit {
+        for session_id in &trashed.sessions {
+            session_context::settlement::trashed_by_owner(state, session_id).await;
+        }
+    }
+    release_trashed(state, &trashed);
+    Ok(())
+}
+
+fn release_trashed(state: &AppState, trashed: &crate::core::Trashed) {
     for session_id in &trashed.sessions {
         // Best effort: a refusal only means the worker stays idle until the
         // permanent deletion stops it; nothing can wake it meanwhile.
@@ -192,7 +233,6 @@ async fn trash_with_mode(
         folders = trashed.folders.len(),
         "moved items to Trash"
     );
-    Ok(())
 }
 
 async fn move_to_trash(
@@ -280,10 +320,21 @@ async fn move_to_trash(
         match moved {
             TrashIdleResult::Moved => {}
             TrashIdleResult::SessionRefused(id) => {
-                return Err(format!(
-                    "{} has active work or changed while moving to Trash.",
-                    label(&id)
-                ));
+                let work = store
+                    .session_work(&id)
+                    .await
+                    .ok()
+                    .and_then(|rows| blocking_work(&rows));
+                return Err(match work {
+                    Some(work) => format!(
+                        "{} still has {work}. Let that finish or stop it, then move it to Trash.",
+                        label(&id)
+                    ),
+                    None => format!(
+                        "{} is busy or changed while moving to Trash. Try again when it is idle.",
+                        label(&id)
+                    ),
+                });
             }
             TrashIdleResult::FolderChanged => {
                 return Err("A folder changed while moving to Trash.".into());

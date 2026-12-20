@@ -40,6 +40,19 @@ pub enum PeerWatchAdmission {
     TargetUnavailable,
 }
 
+/// Outcome of [`Store::retarget_peer_watch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerWatchRetarget {
+    /// The record now names the new sender, with its exact birth.
+    Moved { sender_created_at_ms: i64 },
+    /// The new sender already watches this prompt; the old record is gone.
+    Duplicate,
+    /// No unsettled record exists for the old sender.
+    Missing,
+    /// The new sender is missing, trashed or deleted; nothing changed.
+    Unavailable,
+}
+
 /// ` AND EXISTS (...)` requiring an authoritative trusted Cowboy dispatch of
 /// the peer-notice kind for `(session $1, cmid $2)`.
 fn trusted_peer_dispatch() -> String {
@@ -123,6 +136,96 @@ impl Store {
                 "deleted_at"
             ),
             StorageBackend::Sqlite(db) => admit!(
+                &db.pool,
+                "BEGIN IMMEDIATE",
+                "",
+                "created_at_ms",
+                "deleted_at_ms"
+            ),
+        }
+    }
+
+    /// Move an unsettled watch to the session that took over its sender, under
+    /// both session row locks in the order Trash and admission use. A settled
+    /// watch stays: its outcome is already on its way to the old sender.
+    pub async fn retarget_peer_watch(
+        &self,
+        watch: &PeerWatch,
+        sender: &str,
+    ) -> Result<PeerWatchRetarget> {
+        let mut ids = [watch.sender.as_str(), sender];
+        ids.sort_unstable();
+        macro_rules! retarget {
+            ($pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
+                let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::retarget").await?;
+                let mut birth = None;
+                for id in ids {
+                    let row: Option<(i64, i64)> = sql::query_as(concat!(
+                        "SELECT ",
+                        $birth,
+                        ", CAST(CASE WHEN trashed_at_ms IS NULL AND ",
+                        $deleted,
+                        " IS NULL THEN 1 ELSE 0 END AS BIGINT) FROM sessions WHERE id = $1",
+                        $for_update
+                    ))
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if id == sender {
+                        birth = row.and_then(|(birth, live)| (live == 1).then_some(birth));
+                    }
+                }
+                let Some(birth) = birth else {
+                    sql::rollback(tx).await?;
+                    return Ok(PeerWatchRetarget::Unavailable);
+                };
+                let duplicate: Option<i64> = sql::query_scalar(
+                    "SELECT started_at_ms FROM peer_watches \
+                     WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4",
+                )
+                .bind(sender)
+                .bind(&watch.target)
+                .bind(&watch.prompt)
+                .bind(&watch.generation)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let statement = if duplicate.is_some() {
+                    "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 \
+                     AND generation=$4 AND terminal IS NULL AND sender<>$5 AND $6=$6"
+                } else {
+                    "UPDATE peer_watches SET sender=$5, sender_created_at_ms=$6 \
+                     WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4 \
+                     AND terminal IS NULL"
+                };
+                let changed = sql::query(statement)
+                    .bind(&watch.sender)
+                    .bind(&watch.target)
+                    .bind(&watch.prompt)
+                    .bind(&watch.generation)
+                    .bind(sender)
+                    .bind(birth)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                sql::commit(tx).await?;
+                Ok(match (changed, duplicate) {
+                    (0, _) => PeerWatchRetarget::Missing,
+                    (_, Some(_)) => PeerWatchRetarget::Duplicate,
+                    _ => PeerWatchRetarget::Moved {
+                        sender_created_at_ms: birth,
+                    },
+                })
+            }};
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => retarget!(
+                &db.pool,
+                "BEGIN",
+                " FOR UPDATE",
+                "round(extract(epoch FROM created_at) * 1000)::bigint",
+                "deleted_at"
+            ),
+            StorageBackend::Sqlite(db) => retarget!(
                 &db.pool,
                 "BEGIN IMMEDIATE",
                 "",
@@ -474,6 +577,7 @@ mod tests {
         assert_eq!(saved.terminal.as_deref(), Some(r#"{"kind":"discard"}"#));
         assert!(saved.reminders.contains(":r1"));
 
+        check_retarget(&store, &old).await;
         check_replaced_birth(&store, &old).await;
         check_echo_evidence(&store).await;
         store.delete_peer_watch(&old).await.unwrap();
@@ -490,6 +594,71 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    /// A Replace moves only unsettled watches, to a live destination, once.
+    async fn check_retarget(store: &Store, watch: &PeerWatch) {
+        store
+            .insert_session(&crate::store::fixtures::session("successor"))
+            .await
+            .unwrap();
+        let retarget = |record: PeerWatch, to: &'static str| {
+            let store = store.clone();
+            async move { store.retarget_peer_watch(&record, to).await.unwrap() }
+        };
+        let live = PeerWatch {
+            prompt: "moving".into(),
+            ..watch.clone()
+        };
+        store.insert_peer_watch(&live).await.unwrap();
+        assert_eq!(
+            retarget(live.clone(), "nobody").await,
+            PeerWatchRetarget::Unavailable
+        );
+        let PeerWatchRetarget::Moved {
+            sender_created_at_ms,
+        } = retarget(live.clone(), "successor").await
+        else {
+            panic!("a live watch moves");
+        };
+        let moved = PeerWatch {
+            sender: "successor".into(),
+            sender_created_at_ms: Some(sender_created_at_ms),
+            ..live.clone()
+        };
+        assert_eq!(
+            store.peer_watch_session_births(&moved).await.unwrap().0,
+            moved.sender_created_at_ms
+        );
+        assert!(
+            store
+                .session_work("successor")
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.work_kind == "peer_watch" && row.blocks_trash)
+        );
+        assert_eq!(
+            retarget(live.clone(), "successor").await,
+            PeerWatchRetarget::Missing
+        );
+        store.insert_peer_watch(&live).await.unwrap();
+        assert_eq!(
+            retarget(live.clone(), "successor").await,
+            PeerWatchRetarget::Duplicate
+        );
+        store.delete_peer_watch(&moved).await.unwrap();
+        store.insert_peer_watch(&live).await.unwrap();
+        store
+            .save_peer_watch_terminal(&live, r#"{"kind":"discard"}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            retarget(live.clone(), "successor").await,
+            PeerWatchRetarget::Missing,
+            "a settled watch delivers to the old sender first"
+        );
+        store.delete_peer_watch(&live).await.unwrap();
     }
 
     async fn check_replaced_birth(store: &Store, old: &PeerWatch) {

@@ -29,6 +29,7 @@ use crate::agent_api::MAX_REPLY_BYTES;
 
 mod experiments_runtime;
 mod host;
+mod inherited_calls;
 use host::Host;
 mod sandbox;
 use sandbox::Sandbox;
@@ -751,10 +752,12 @@ impl SessionHost<'_> {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let inherited =
+            inherited_calls::ledger(self.state, self.meta, self.ledger, &call_id).await?;
         super::managed_calls::prepare_windowed_result(
             self.state,
             self.meta,
-            self.ledger,
+            inherited.as_ref().unwrap_or(self.ledger),
             &call_id,
             budget,
             |result| result_window(result, args),
@@ -775,10 +778,12 @@ impl SessionHost<'_> {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let inherited =
+            inherited_calls::ledger(self.state, self.meta, self.ledger, &call_id).await?;
         super::managed_calls::read_windowed_result(
             self.state,
             self.meta,
-            self.ledger,
+            inherited.as_ref().unwrap_or(self.ledger),
             &call_id,
             budget,
             |result| result_window(result, args),

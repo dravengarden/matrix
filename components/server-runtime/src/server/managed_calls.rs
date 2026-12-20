@@ -29,8 +29,9 @@ pub use coordinator::{
 pub(super) use coordinator::{cancel_call, resolve_route_models};
 pub use history::pin_bounds;
 pub use notice_delivery::{
-    DispatchGate, NoticeDispatchToken, after_notice_dispatch_error, before_notice_dispatch,
-    prepare_windowed_result, prune_settled_restored_notices, read_windowed_result,
+    DispatchGate, HandedOff, NoticeDispatchToken, after_notice_dispatch_error,
+    before_notice_dispatch, handed_off_notice, prepare_windowed_result,
+    prune_settled_restored_notices, read_windowed_result, settle_handed_off_notice,
     spawn_commit_windowed_result, wake_notices_for_machine,
 };
 pub(crate) use runner::outcome::provider_refusal;
