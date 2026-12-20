@@ -19,8 +19,10 @@ use super::deletions::Owner;
 use super::namespace::Stage;
 use super::namespace::{Namespace, valid_id};
 
-const MAX_RECORDS: usize = 4096;
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// The namespace's only budget: about 290,000 live lineages. A full namespace
+/// refuses launches, so it must stay far above any Machine's live Sessions.
+/// Builds that predate it refuse a record of more than 4096 lineages.
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 const FILE: &str = "incarnations.json";
 const NOUN: &str = "Session incarnation namespace";
 
@@ -83,10 +85,6 @@ impl Store {
             ensure!(
                 record.owner == *owner,
                 "incarnation record belongs to another Machine or Service"
-            );
-            ensure!(
-                record.entries.len() <= MAX_RECORDS,
-                "incarnation record exceeds record limit"
             );
             let mut values = HashSet::new();
             for entry in record.entries {
@@ -170,10 +168,6 @@ impl Store {
             return Ok(entry.incarnation.clone());
         }
         self.admit_write()?;
-        ensure!(
-            self.entries.len() < MAX_RECORDS,
-            "Session incarnation record budget exhausted"
-        );
         let entry = Entry {
             session_id: session_id.to_owned(),
             incarnation: self.fresh_value(),
@@ -198,12 +192,6 @@ impl Store {
             .get(session_id)
             .map_or(Some(1), |entry| entry.epoch.checked_add(1))
             .context("Session incarnation epoch exhausted")?;
-        if !self.entries.contains_key(session_id) {
-            ensure!(
-                self.entries.len() < MAX_RECORDS,
-                "Session incarnation record budget exhausted"
-            );
-        }
         let entry = Entry {
             session_id: session_id.to_owned(),
             incarnation: self.fresh_value(),
@@ -423,9 +411,11 @@ mod tests {
     fn exhausted_budget_refuses_new_lineages_without_evicting() {
         let root = tempfile::tempdir().unwrap();
         let mut store = writer(root.path());
-        store.entries = (0..MAX_RECORDS as u64)
+        // The longest valid IDs fill the byte budget with the fewest entries.
+        let full = MAX_BYTES / 600;
+        store.entries = (0..full)
             .map(|n| {
-                let id = format!("sess-{n}");
+                let id = format!("{n:0512}");
                 (
                     id.clone(),
                     Entry {
@@ -437,13 +427,64 @@ mod tests {
                 )
             })
             .collect();
-        assert!(store.mint("sess-over", Origin::Minted).is_err());
-        assert!(store.rotate("sess-over").is_err());
-        assert_eq!(store.len(), MAX_RECORDS);
+        for refused in [
+            store.mint("sess-over", Origin::Minted),
+            store.rotate("sess-over"),
+        ] {
+            let error = refused.unwrap_err();
+            assert!(format!("{error:#}").contains("byte budget exhausted"));
+        }
+        assert_eq!(store.len(), full);
         assert!(!root.path().join(FILE).exists());
-        // An existing lineage can still rotate and end at the budget.
-        store.rotate("sess-1").unwrap();
-        store.end("sess-2").unwrap();
+        // Retiring lineages makes room again: the refusal fenced nothing.
+        let retained = store.entries.split_off(&format!("{:0512}", full / 2));
+        store.entries = retained;
+        store.mint("sess-over", Origin::Minted).unwrap();
+        store.end("sess-over").unwrap();
+    }
+
+    #[test]
+    fn a_record_filled_by_a_capped_build_keeps_every_lineage_and_grows_past_4096() {
+        let root = tempfile::tempdir().unwrap();
+        let entries: Vec<String> = (0..4096)
+            .map(|n| {
+                format!(
+                    "{{\"session_id\":\"sess-{n:08}\",\"incarnation\":\"{n:032x}\",\"epoch\":1,\"origin\":\"minted\"}}"
+                )
+            })
+            .collect();
+        // The exact bytes builds with the 4096-record cap committed.
+        let retained = format!(
+            "{{\"schema\":1,\"owner\":{{\"machine_id\":\"fixture-machine\",\"service_id\":\"fixture-service\"}},\"entries\":[{}]}}",
+            entries.join(",")
+        );
+        std::fs::write(root.path().join(FILE), &retained).unwrap();
+
+        let mut store = writer(root.path());
+        // Replaying a declaration at the old cap writes nothing.
+        assert_eq!(
+            store.mint("sess-00000007", Origin::Adopted).unwrap(),
+            format!("{:032x}", 7)
+        );
+        assert_eq!(
+            std::fs::read(root.path().join(FILE)).unwrap(),
+            retained.as_bytes()
+        );
+        let minted = store.mint("sess-next", Origin::Minted).unwrap();
+        let reset = store.rotate("sess-other").unwrap();
+        drop(store);
+
+        let mut store = writer(root.path());
+        assert_eq!(store.len(), 4098);
+        assert_eq!(store.get("sess-next").unwrap().incarnation, minted);
+        assert_eq!(store.get("sess-other").unwrap().incarnation, reset);
+        store.end("sess-next").unwrap();
+        store.end("sess-other").unwrap();
+        // Back at the old cap, the bytes match what the capped build wrote.
+        assert_eq!(
+            std::fs::read(root.path().join(FILE)).unwrap(),
+            retained.as_bytes()
+        );
     }
 
     #[test]
@@ -555,16 +596,6 @@ mod tests {
                 "{name}"
             );
         }
-        let over: Vec<Entry> = (0..=MAX_RECORDS)
-            .map(|n| Entry {
-                session_id: format!("sess-{n}"),
-                incarnation: format!("{n:032x}"),
-                epoch: 1,
-                origin: Origin::Minted,
-            })
-            .collect();
-        write(root.path(), over);
-        assert!(open(root.path()).is_err());
     }
 
     #[test]

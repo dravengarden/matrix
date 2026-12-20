@@ -18,6 +18,7 @@ checkout or a full host-system rebuild.
 | `machine-host-release` | Resident Machine, retained accepted workers |
 | `machine-host-bootstrap-release` | Resident cold-recovery input, retained workers |
 | `machine-writer-host-release` | Resident Machine retaining accepted workers and installed writer capability |
+| `machine-writer-release` | As `machine-release`, keeping the installed writer capability |
 
 The Web artifact depends on Web tests and structure checks; the Controller
 artifact depends on structure checks. Release outputs carry source receipts;
@@ -38,9 +39,11 @@ and native execution runtime. They retain its source receipt in
   boundary, not a forced host-only artifact.
 - Ordinary and bootstrap Machine builds are reader-only. Bootstrap omits
   the desired-generation argument; ordinary builds carry it.
-- The writer variant is non-bootstrap and retains workers. It declares
-  Session deletion and incarnation reader/writer schema 1; other variants
-  declare reader 1, writer 0. Writer startup admission is separate from
+- Both writer variants are non-bootstrap. One retains the accepted workers, the
+  other advances them. They declare Session deletion and incarnation
+  reader/writer schema 1; other variants declare reader 1, writer 0. A target
+  with an installed writer takes a writer variant for every activation: an
+  ordinary build there silently stops durable deletions. Writer startup admission is separate from
   constructing the artifact.
 
 Source: `flake.nix` (retained-worker-interface-compatible and

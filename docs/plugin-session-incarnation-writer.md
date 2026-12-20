@@ -42,7 +42,7 @@ safety dataset; builds without an admitted writer never refuse for it.
 
 Default and reader-only builds never write and never refuse a launch for the
 dataset. The dedicated writer build compiles
-`COWBOY_SESSION_INCARNATION_WRITER_BUILD` (runtime environment cannot set it) and
+`MATRIX_SESSION_INCARNATION_WRITER_BUILD` (runtime environment cannot set it) and
 declares `sessionIncarnations {readerSchema: 1, writerSchema: 1}`. Its startup
 admission requires, in this order and **before any namespace is opened**: the
 deletion writer admitted; the fixed root profile selecting this exact native
