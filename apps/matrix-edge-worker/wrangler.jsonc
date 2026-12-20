@@ -1,0 +1,7 @@
+{
+  "name": "matrix-edge-worker",
+  "compatibility_date": "2026-06-01",
+  "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false
+}
