@@ -291,8 +291,10 @@ capabilities` reports `enabled`, `default`, the limits (`max_concurrent`,
 
 ### Call budgets
 
-Two limits bound a parent's calls. `max_concurrent` (default 4, 1–16) is the
-number of calls running at once. `max_per_turn` (default 32, valid 1–256;
+Two limits bound a parent's calls. `max_concurrent` (default 3, 1–16) is the
+number of calls, reviews included, running at once. Settings → Agent tools sets
+it per agent kind and a session's Tools override it. The concurrency of one that
+generated Agent revisions carry is a placeholder, not a limit on calls. `max_per_turn` (default 32, valid 1–256;
 Settings offers 4, 8, 16, 32, 64 and 128) is the number of calls one **owner
 turn** may admit. There is no lifetime cap: a long-lived session that talks with
 its owner for many turns gets a fresh budget with each of the owner's prompts.

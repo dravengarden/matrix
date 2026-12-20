@@ -32,6 +32,12 @@ through native resume. So a pin advance is a **real native-generation replacemen
 every live Hawk worker**, including concurrent tasks, not a host-only fix. Record the
 live worker list before activation.
 
+**Keep the writer.** Hawk has an installed Session deletion writer. From
+2026-12-13 15:12 to at least 2026-12-20 it ran `matrix-machine-release`, which is
+reader-only, because no output combined new workers with the writer. Deletions in
+that window lived only in memory. Activate `matrix-machine-writer-release` when
+advancing Hawk's workers, and check the startup log for `writer_enabled=true`.
+
 ## When it is needed
 
 `matrix-machine-host-release` and `matrix-machine-writer-host-release` assert that
@@ -67,7 +73,7 @@ the release assertion.
      Codex generation, not `codex-acp`.
    - `just execution-session-conformance`. Input needs `"browser_device": true`
      (otherwise the Controller refuses the HTTP origin and the harness reports a
-     timeout) and the native `.cowboy-machine-wrapped` ELF as `machine`, because the
+     timeout) and the native `.matrix-machine-wrapped` ELF as `machine`, because the
      release wrapper already passes `--desired-generation`.
    - `just agent-worker-conformance` for Codex and for Claude coexistence. The harness
      wants `<id>-<version>.release.json`, its sibling `.cowboy-plugin`, and

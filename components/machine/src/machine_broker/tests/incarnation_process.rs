@@ -88,6 +88,37 @@ fn kill_at(root: &Path, operation: &str, stage: &str) {
 }
 
 #[test]
+fn sigkill_past_4096_lineages_never_loses_an_earlier_one() {
+    let entries: Vec<_> = (0..5000)
+        .map(|n| {
+            serde_json::json!({
+                "session_id": format!("sess-old-{n}"), "incarnation": format!("{n:032x}"),
+                "epoch": 1, "origin": "minted",
+            })
+        })
+        .collect();
+    let record = serde_json::json!({
+        "schema": 1, "owner": deletion_fixture_owner(), "entries": entries,
+    });
+    for (stage, published) in [("FileSynced", false), ("Renamed", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let namespace = root.path().join("incarnations");
+        std::fs::create_dir(&namespace).unwrap();
+        std::fs::write(namespace.join("incarnations.json"), record.to_string()).unwrap();
+        kill_at(&namespace, "mint", stage);
+        let reader = open(&namespace, false);
+        assert_eq!(reader.len(), 5000 + usize::from(published), "{stage}");
+        assert_eq!(reader.get("sess-1").is_some(), published);
+        for n in 0..5000 {
+            let entry = reader
+                .get(&format!("sess-old-{n}"))
+                .expect("earlier lineage");
+            assert_eq!(entry.incarnation, format!("{n:032x}"));
+        }
+    }
+}
+
+#[test]
 fn sigkill_at_each_commit_stage_leaves_a_valid_namespace_without_replaying_staging() {
     for operation in ["mint", "rotate", "end"] {
         for stage in STAGES {

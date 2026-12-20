@@ -162,6 +162,12 @@ function fixtureTransport() {
         },
         derived_state: amended ? "Amended" : "Draft",
         approved_blob: amended ? OID : null,
+        approval_action: {
+          kind: "prompt_directive",
+          summary_label: "Approve chg-k9m2p4",
+          directive: `Approved. Run: vasco spec approve chg-k9m2p4 --digest=${digest}`,
+          zh_suffix: `Reviewed via verified Chinese machine translation of canonical EN digest ${digest}.`,
+        },
       };
       return Response.json(snapshot);
     }
@@ -263,6 +269,26 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   check(
     document.querySelectorAll("[data-doc-block-kind=code]").length === 1,
     "Code must render once",
+  );
+  // A page of prose keeps a reading measure in a wide pane, headings outrank
+  // body text, and a fence is one framed object without a reserved copy row.
+  const size = (el: Element | null | undefined) => parseFloat(getComputedStyle(el!).fontSize);
+  const paneWidth = focusDoc().getBoundingClientRect().width;
+  check(
+    paneWidth < 900 || row(1).getBoundingClientRect().width < paneWidth * 0.95,
+    "Prose runs the full width of a wide pane",
+  );
+  await until(() => Boolean(row(0).querySelector("h1")), "Title did not render");
+  check(
+    size(row(0).querySelector("h1")) > size(row(2).querySelector("h2")) &&
+      size(row(2).querySelector("h2")) > size(row(1)),
+    "Headings do not outrank body text",
+  );
+  const fence = document.querySelector("[data-doc-block-kind=code] [data-code-lines]")!;
+  check(
+    parseFloat(getComputedStyle(fence).borderTopWidth) > 0 &&
+      parseFloat(getComputedStyle(fence.querySelector("pre")!).paddingTop) < 24,
+    "Code fence lost its frame or reserves an empty copy row",
   );
   check(press("]") && press("]"), "Heading sequence unhandled");
   check(row(2).dataset.docCurrent === "true", "]] did not move to the next heading");

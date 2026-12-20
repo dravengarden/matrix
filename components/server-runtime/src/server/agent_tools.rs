@@ -177,6 +177,9 @@ pub struct CallsPolicy {
     pub self_images: bool,
 }
 
+/// Managed calls (reviews included) one session may run at once by default;
+/// each agent kind and session can set its own in Tools.
+pub const DEFAULT_MAX_CONCURRENT: u16 = 3;
 /// The built-in calls an owner turn may admit: room for a multi-round review
 /// workflow and a planned test pass in one turn. It is a runaway guard; cost
 /// is bounded by quota mode and review routing.
@@ -756,7 +759,7 @@ impl AgentTools {
                 enabled: true,
                 targets,
                 default: AUTO.to_owned(),
-                max_concurrent: 4,
+                max_concurrent: DEFAULT_MAX_CONCURRENT,
                 max_per_turn: DEFAULT_MAX_PER_TURN,
                 images: true,
                 self_images: false,
@@ -921,7 +924,10 @@ pub(super) async fn admitted_tools(
                     calls.default = AUTO.to_owned();
                 }
             }
-            if let Some(limit) = policy.concurrency.and_then(|v| u16::try_from(v).ok()) {
+            if let Some(limit) = policy
+                .call_concurrency()
+                .and_then(|v| u16::try_from(v).ok())
+            {
                 calls.max_concurrent = calls.max_concurrent.min(limit);
             }
             if let Some(limit) = policy.delegation.and_then(|v| u16::try_from(v).ok()) {

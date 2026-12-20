@@ -849,7 +849,7 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     () => document.querySelector(`[data-desktop-item="${pinnedDocKey(PIN_ID)}"]`),
     "Refiling did not update the tree",
   );
-  clickText("Pin / unpin", focusReview());
+  clickText("Unpin", focusReview());
   await until(
     () => mock.patches.some((patch) => patch.status === "unpinned"),
     "Unpin did not patch status",
@@ -861,7 +861,7 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
         ?.textContent?.includes("Unpinned review"),
     "Unpin receipt not shown",
   );
-  clickText("Pin / unpin", focusReview());
+  clickText("Pin", focusReview());
   await until(
     () => mock.patches.some((patch) => patch.status === "active"),
     "Re-pin did not reactivate",

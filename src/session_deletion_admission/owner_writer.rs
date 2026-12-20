@@ -45,6 +45,8 @@ impl Dataset {
         }
     }
 }
+/// The Machine launcher link inside every release.
+const LAUNCHER: &str = "libexec/cowboy-machine";
 const LIMIT: u64 = 8192;
 
 #[derive(Deserialize)]
@@ -196,6 +198,28 @@ fn read_regular(path: &Path, uid: u32) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The executable a Nix `wrapProgram` launcher starts: `.<name>-wrapped` beside
+/// it. The release link keeps its legacy name while the launcher it resolves to
+/// was renamed, so the name comes from the resolved launcher.
+fn native_executable(release: &Path) -> Result<PathBuf> {
+    let launcher = release
+        .join(LAUNCHER)
+        .canonicalize()
+        .context("resolving the selected Machine launcher")?;
+    let name = launcher
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .context("Machine launcher has no name")?;
+    let native = launcher.with_file_name(format!(".{name}-wrapped"));
+    let metadata = std::fs::symlink_metadata(&native)
+        .context("reading the selected Machine native executable")?;
+    ensure!(
+        metadata.is_file(),
+        "component writer native is not a regular file"
+    );
+    Ok(native)
+}
+
 fn selected_release(profile: &Path) -> Result<PathBuf> {
     trusted_parents(profile)?;
     let parent = profile
@@ -253,21 +277,12 @@ pub fn admitted_dataset(dataset: Dataset, namespace: &Path, machine: &str) -> Re
         0,
     )?)?;
     source.validate(revision, dataset)?;
-    let wrapper = release.join("libexec/cowboy-machine").canonicalize()?;
-    let native = wrapper
-        .parent()
-        .context("Machine wrapper has no parent")?
-        .join(".cowboy-machine-wrapped");
+    let native = native_executable(&release)?;
     ensure!(
         native.canonicalize()? == std::env::current_exe()?.canonicalize()?,
         "component Session writer native executable is not selected"
     );
-    let native_metadata = std::fs::symlink_metadata(&native)?;
-    ensure!(
-        native_metadata.is_file(),
-        "component writer native is not a regular file"
-    );
-    trusted_metadata(&native_metadata, 0)?;
+    trusted_metadata(&std::fs::symlink_metadata(&native)?, 0)?;
     let floor_path = Path::new(dataset.floor());
     trusted_parents(floor_path)?;
     let floor: Floor = serde_json::from_slice(&read_regular(floor_path, 0)?)
@@ -415,6 +430,33 @@ mod tests {
                 serde_json::from_str::<Source>(&with(malformed)).is_err(),
                 "{malformed}"
             );
+        }
+    }
+
+    #[test]
+    fn native_executable_follows_the_renamed_launcher() {
+        use std::os::unix::fs::symlink;
+        // Releases before and after the Matrix rename link the same entry name.
+        let entry = Path::new(LAUNCHER).file_name().unwrap().to_str().unwrap();
+        for launcher in [entry, "matrix-machine"] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let bin = root.join("package/bin");
+            let link = root.join("release").join(LAUNCHER);
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::fs::write(bin.join(launcher), "launcher").unwrap();
+            if launcher != entry {
+                symlink(launcher, bin.join(entry)).unwrap();
+            }
+            symlink(bin.join(entry), link).unwrap();
+            let native = bin.join(format!(".{launcher}-wrapped"));
+            assert!(native_executable(&root.join("release")).is_err());
+            symlink(bin.join(launcher), &native).unwrap();
+            assert!(native_executable(&root.join("release")).is_err());
+            std::fs::remove_file(&native).unwrap();
+            std::fs::write(&native, "native").unwrap();
+            assert_eq!(native_executable(&root.join("release")).unwrap(), native);
         }
     }
 

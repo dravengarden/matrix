@@ -162,10 +162,16 @@ or malformed value uses the default. A deadline is
 ### req-6d2x7h: Machine deletion journal is a terminal fence
 
 `deletions.json` is a closed schema-1 record owned by one Machine and
-Service. It holds at most 4096 IDs in 4 MiB.
+Service. Its only budget is 32 MiB, about 1.5 million IDs.
 
 - `mark_deleted` requires an admitted writer, is idempotent and never evicts
-  when the budget is full.
+  when the budget is full. Terminal IDs are never compacted: Session IDs have
+  no order that a retained floor could stand for.
+- Builds before this budget refuse to start on more than 4096 IDs (or 4096
+  incarnations, req-6d2x7k). Once a Machine's record passes that size, such a
+  build is not a valid rollback or recovery target for it.
+- A reader-only build that opens a non-empty journal warns at startup that new
+  deletions do not survive a restart.
 - A committed ID refuses `EnsureSession` and worker reconnect.
 - A storage failure poisons the journal and fences later writes. The outcome
   is never reported as committed. An acknowledged delete survives SIGKILL.
@@ -176,7 +182,9 @@ Service. It holds at most 4096 IDs in 4 MiB.
 - Verified-by: `test:components/machine/src/machine_broker/deletions.rs::another_owner_or_corrupt_record_cannot_be_adopted`
 - Verified-by: `test:components/machine/src/machine_broker/deletions.rs::duplicate_ids_and_oversized_records_are_refused`
 - Verified-by: `test:components/machine/src/machine_broker/deletions.rs::storage_failure_fences_further_writes_without_claiming_commit`
-- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::uncommitted_staging_is_never_replayed_and_record_budget_never_evicts`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::uncommitted_staging_is_never_replayed_and_byte_budget_never_evicts`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::a_journal_filled_by_a_capped_build_keeps_every_id_and_grows_past_4096`
+- Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::sigkill_past_4096_records_never_loses_an_earlier_deletion`
 - Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::acknowledged_delete_survives_sigkill_and_a_second_reader_death`
 
 ### req-6d2x7j: Durable namespaces commit in fixed stages
@@ -200,7 +208,8 @@ The deletion, incarnation and cleanup namespaces share one mechanism.
 
 - Incarnations: `mint` is idempotent, `rotate` raises the epoch, `end`
   removes the record. Writes need the admitted writer. The deletion journal
-  is authoritative over incarnation records.
+  is authoritative over incarnation records. The record's only budget is
+  32 MiB, about 290,000 live lineages.
 - Cleanup continuations are advisory and carry no deletion authority. The
   first nomination is kept. They open only on an admitted deletion writer,
   and an open failure is non-fatal.
@@ -208,27 +217,33 @@ The deletion, incarnation and cleanup namespaces share one mechanism.
 
 - Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::writer_mints_once_rotates_with_a_higher_epoch_and_ends`
 - Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::a_reader_returns_existing_lineages_but_never_mutates`
+- Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::a_record_filled_by_a_capped_build_keeps_every_lineage_and_grows_past_4096`
+- Verified-by: `test:components/machine/src/machine_broker/tests/incarnation_process.rs::sigkill_past_4096_lineages_never_loses_an_earlier_one`
 - Verified-by: `test:components/machine/src/machine_broker/cleanups.rs::nominations_survive_reopen_and_retire_individually`
 - Verified-by: `test:components/machine/src/machine_broker/deleted_session_cleanup.rs::execution_runtime_cleanup_replays_only_durably_deleted_ids`
 
 ### req-6d2x7m: Writer admission is compile-time and closed
 
 A runtime variable can never enable a writer. The capability is selected only
-at build time (`COWBOY_SESSION_DELETION_WRITER_BUILD=schema1`). A default
-build is read-only, with no authority reads or namespace effects.
+at build time (`MATRIX_SESSION_DELETION_WRITER_BUILD=schema1`). A default
+build is read-only, with no authority reads or namespace effects. A Machine
+with an installed writer therefore takes a writer release for every
+activation, including one that advances its workers.
 
 - Admission requires a release `source.json` with:
   - component `cowboy`, lane `machine`, the exact repository and 40-hex
     revision;
   - not dirty, not a bootstrap build;
   - a reader-1/writer-1 journal declaration.
-- The running executable must be the selected one. Authority files must be
+- The running executable must be the selected one, found beside the launcher
+  the release resolves to. A release without it fails to build. Authority files must be
   root-owned and not group/world-writable. The floor must bind this Machine
   and this exact dataset path.
 - The incarnation writer additionally requires the deletion writer.
 
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::default_build_stays_read_only_without_authority_or_namespace_effects`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::source_requires_exact_clean_machine_writer_revision`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::native_executable_follows_the_renamed_launcher`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::floor_is_closed_and_binds_machine_and_exact_dataset`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::incarnation_declaration_selects_each_writer_and_stays_closed`
 - Verified-by: `test:src/session_deletion_admission/owner_writer.rs::authority_read_rejects_links_special_files_size_and_mutable_permissions`

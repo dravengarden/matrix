@@ -80,17 +80,19 @@ pub(super) async fn binding(
             "ambiguous_legacy_target" => "ambiguous_legacy_target",
             _ => "agent_not_found",
         })?;
-    let d = state
-        .store
-        .as_ref()
-        .ok_or("unavailable")?
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    let d = db
         .agent_revision(owner, &base.id, base.revision)
         .await
         .map_err(agents::refusal("unavailable"))?
         .ok_or("agent_not_found")?;
-    if d.override_policy.get("allow_session_override") != Some(&Value::Bool(true))
-        || d.account_id != account
-    {
+    // Generated heads from before overrides were exposed carry no flag; like
+    // the session picker, read an untouched one as allowing them.
+    let allowed = match d.override_policy.get("allow_session_override") {
+        Some(flag) => flag == &Value::Bool(true),
+        None => agents::untouched(db, owner, &base.id, base.revision).await?,
+    };
+    if !allowed || d.account_id != account {
         return Err("override_denied");
     }
     base.preset = Some(preset.to_owned());

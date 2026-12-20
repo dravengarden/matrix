@@ -33,8 +33,9 @@ rather than evicting prior deletion decisions.
 
 Ordinary and bootstrap builds stay read-only. No request, CLI flag or runtime
 environment variable can enable their writer. The dedicated
-`matrix-machine-writer-host-release` compiles the writer capability and exact
-clean Git revision into its native executable. On Hawk it also requires the
+`matrix-machine-writer-host-release` (retained workers) and
+`matrix-machine-writer-release` (the commit's own workers) compile the writer
+capability and exact clean Git revision into their native executable. On Hawk it also requires the
 administrator-owned component profile to select that exact native executable
 and matching schema-1 writer source, plus a valid existing root reader floor
 for the configured Machine and exact namespace. Refusal occurs before journal

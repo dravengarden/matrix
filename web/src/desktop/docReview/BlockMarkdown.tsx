@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { Box, Chip, Skeleton, Stack } from "@mui/material";
 import { Markdown } from "../../Markdown";
-import { Action, Keycap, Text, UI_FONT_FAMILY, uiSize } from "../../ui";
+import { Action, StatusBadge, UI_FONT_FAMILY, uiSize } from "../../ui";
 import type { DocumentBlock, DocumentDefinition } from "./blockSegmenter";
 import { markdownWithDefinitions, verificationAnchors } from "./blockReferences";
 import { type TranslationState, translationFailureReason } from "./translationModel";
@@ -42,9 +42,15 @@ export function CanonicalBlock({
         component="pre"
         sx={{
           m: 0,
+          px: "1em",
+          py: "0.7em",
+          borderRadius: 1,
+          bgcolor: "action.hover",
           whiteSpace: "pre-wrap",
           overflowWrap: "anywhere",
           fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: "0.82em",
+          lineHeight: 1.55,
           color: "text.secondary",
         }}
       >
@@ -61,7 +67,12 @@ export function CanonicalBlock({
     <>
       <BlockMarkdown text={block.enMarkdown} context={context} />
       {anchors.length > 0 && (
-        <Stack direction="row" gap={0.5} flexWrap="wrap" aria-label="Declared verification anchors">
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          aria-label="Declared verification anchors"
+          sx={{ gap: "0.4em", mt: "0.35em", pl: "1.6em" }}
+        >
           {anchors.map((a, i) => (
             <Chip
               key={i}
@@ -109,34 +120,24 @@ export function TranslatedCell({
         {!englishVisible && <BlockMarkdown text={enMarkdown} context={context} />}
         <Action
           variant="ghost"
+          shortcut="R"
           onClick={retry}
           dataAttributes={{ "data-doc-translation-failure": state.failure_code ?? "upstream" }}
-          sx={{ color: "text.secondary", whiteSpace: "normal", textAlign: "left" }}
+          sx={{
+            color: "text.secondary",
+            height: "auto",
+            ml: uiSize(-8),
+            whiteSpace: "normal",
+            textAlign: "left",
+          }}
         >
-          Translation failed · {reason} <Keycap keys="R" />
+          Translation failed · {reason}
         </Action>
       </Stack>
     );
   }
   return (
     <Stack gap={0.5}>
-      {state.status === "unverified" && (
-        <Stack direction="row" gap={uiSize(4)} alignItems="center" flexWrap="wrap">
-          <Chip
-            size="small"
-            color="warning"
-            variant="outlined"
-            label="Unverified"
-            title={state.unverified_reason ?? "Preservation could not be verified"}
-          />
-          <Action variant="ghost" onClick={() => setInspectEnglish((v) => !v)}>
-            {inspectEnglish ? "ZH" : "EN"}
-          </Action>
-          <Action variant="ghost" onClick={retry}>
-            Retry <Keycap keys="R" />
-          </Action>
-        </Stack>
-      )}
       <BlockMarkdown
         text={
           inspectEnglish && state.status === "unverified"
@@ -145,10 +146,23 @@ export function TranslatedCell({
         }
         context={context}
       />
-      {state.status === "verified" && (
-        <Text tone="muted" sx={{ fontSize: "0.7em" }}>
-          Verified
-        </Text>
+      {/* Below the text, so a pair keeps one baseline. */}
+      {state.status === "unverified" && (
+        <Stack direction="row" gap={uiSize(4)} alignItems="center" flexWrap="wrap">
+          <Box
+            component="span"
+            title={state.unverified_reason ?? "Preservation could not be verified"}
+            sx={{ display: "inline-flex" }}
+          >
+            <StatusBadge label="Unverified" tone="warning" size="xs" />
+          </Box>
+          <Action variant="ghost" onClick={() => setInspectEnglish((v) => !v)}>
+            {inspectEnglish ? "ZH" : "EN"}
+          </Action>
+          <Action variant="ghost" shortcut="R" onClick={retry}>
+            Retry
+          </Action>
+        </Stack>
       )}
     </Stack>
   );

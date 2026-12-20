@@ -122,6 +122,13 @@ impl EffectivePolicy {
             && !self.denials.contains(op)
             && self.spend_micros.is_none()
     }
+    /// The bound this policy puts on a session's concurrent managed calls.
+    /// Every generated Agent revision carries a concurrency of one that nobody
+    /// chose, and it wins every intersection. Read one as "no bound here": the
+    /// Tools setting `max_concurrent` owns the limit, including a limit of one.
+    pub fn call_concurrency(&self) -> Option<u32> {
+        self.concurrency.filter(|limit| *limit != 1)
+    }
     pub fn restrict(&mut self, rhs: &Self) {
         self.restrict_signed(rhs);
         intersect(&mut self.actions, rhs.actions.as_ref());

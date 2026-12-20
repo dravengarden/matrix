@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 use super::namespace::Stage;
 use super::namespace::{Namespace, valid_id};
 
-const MAX_RECORDS: usize = 4096;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The journal's only budget. A terminal ID can never be evicted or compacted
+/// (Session IDs carry no order a floor could stand for), so the bound is a size
+/// far beyond any Machine's lifetime: about 1.5 million IDs of today's length.
+/// Builds that predate it refuse a journal of more than 4096 IDs.
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 const NOUN: &str = "deletion journal";
 const FILE: &str = "deletions.json";
 
@@ -22,12 +25,22 @@ pub struct Owner {
     pub service_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 struct Record {
     schema: u16,
     owner: Owner,
     deleted: Vec<String>,
+}
+
+/// The same record borrowed from the retained set, so that a commit does not
+/// copy every earlier ID.
+#[derive(Serialize)]
+struct RecordRef<'a> {
+    schema: u16,
+    owner: &'a Owner,
+    deleted: Vec<&'a str>,
 }
 
 #[cfg(test)]
@@ -61,10 +74,6 @@ impl Journal {
                 record.owner == owner,
                 "deletion journal belongs to another Machine or Service"
             );
-            ensure!(
-                record.deleted.len() <= MAX_RECORDS,
-                "deletion journal exceeds record limit"
-            );
             for id in record.deleted {
                 ensure!(
                     valid_id(&id) && deleted.insert(id),
@@ -82,6 +91,14 @@ impl Journal {
             checkpoint: None,
         };
         journal.check()?;
+        if !writer_enabled && !journal.deleted.is_empty() {
+            // Only an admitted writer commits terminal IDs, so this Machine ran
+            // one before and is now losing new deletions on every restart.
+            tracing::warn!(
+                deleted_sessions = journal.deleted.len(),
+                "a reader-only Machine build replaced the Session deletion writer; new deletions do not survive a restart"
+            );
+        }
         Ok(journal)
     }
 
@@ -123,16 +140,12 @@ impl Journal {
         if self.deleted.contains(session_id) {
             return Ok(());
         }
-        ensure!(
-            self.deleted.len() < MAX_RECORDS,
-            "deletion journal record budget exhausted"
-        );
-        let mut next: Vec<_> = self.deleted.iter().cloned().collect();
-        next.push(session_id.to_owned());
-        next.sort();
-        let bytes = serde_json::to_vec(&Record {
+        let mut next: Vec<_> = self.deleted.iter().map(String::as_str).collect();
+        next.push(session_id);
+        next.sort_unstable();
+        let bytes = serde_json::to_vec(&RecordRef {
             schema: 1,
-            owner: self.owner.clone(),
+            owner: &self.owner,
             deleted: next,
         })?;
         ensure!(
@@ -330,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn uncommitted_staging_is_never_replayed_and_record_budget_never_evicts() {
+    fn uncommitted_staging_is_never_replayed_and_byte_budget_never_evicts() {
         let root = tempfile::tempdir().unwrap();
         let record = Record {
             schema: 1,
@@ -344,9 +357,77 @@ mod tests {
         .unwrap();
         let mut journal = Journal::open(root.path(), owner(), true).unwrap();
         assert!(journal.deleted().is_empty());
-        journal.deleted = (0..MAX_RECORDS).map(|n| format!("sess-{n}")).collect();
-        assert!(journal.mark_deleted("sess-over-budget").is_err());
-        assert_eq!(journal.deleted().len(), MAX_RECORDS);
+        // The longest valid IDs fill the byte budget with the fewest records.
+        let full = MAX_BYTES / 512;
+        journal.deleted = (0..full).map(|n| format!("{n:0512}")).collect();
+        let error = journal.mark_deleted("sess-over-budget").unwrap_err();
+        assert!(format!("{error:#}").contains("byte budget exhausted"));
+        assert_eq!(journal.deleted().len(), full);
         assert!(!root.path().join("deletions.json").exists());
+        // Nothing was staged, so the refusal does not fence the writer.
+        journal.check().unwrap();
+    }
+
+    /// The exact bytes builds with the 4096-record cap committed.
+    fn capped_build_record(ids: &[String]) -> Vec<u8> {
+        let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+        format!(
+            "{{\"schema\":1,\"owner\":{{\"machine_id\":\"fixture-machine\",\"service_id\":\"fixture-service\"}},\"deleted\":[{}]}}",
+            ids.join(",")
+        )
+        .into_bytes()
+    }
+
+    fn reopen(root: &Path, writer: bool) -> Journal {
+        // See `committed_terminal_ids_survive_close_and_read_only_reopen`.
+        for _ in 0..300 {
+            match Journal::open(root, owner(), writer) {
+                Err(error) if format!("{error:#}").contains("already owned") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                other => return other.unwrap(),
+            }
+        }
+        panic!("journal namespace stayed owned");
+    }
+
+    #[test]
+    fn a_journal_filled_by_a_capped_build_keeps_every_id_and_grows_past_4096() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join(FILE);
+        let mut ids: Vec<String> = (0..4096).map(|n| format!("sess-{n:08}")).collect();
+        let retained = capped_build_record(&ids);
+        std::fs::write(&record, &retained).unwrap();
+
+        // Opening never rewrites the record; neither does a replayed deletion.
+        let mut journal = reopen(root.path(), true);
+        journal.mark_deleted(&ids[0]).unwrap();
+        assert_eq!(std::fs::read(&record).unwrap(), retained);
+        for n in 4096..4100 {
+            let id = format!("sess-{n:08}");
+            journal.mark_deleted(&id).unwrap();
+            ids.push(id);
+        }
+        drop(journal);
+
+        // Same schema, owner, order and encoding as before the cap was removed.
+        assert_eq!(std::fs::read(&record).unwrap(), capped_build_record(&ids));
+        let reader = reopen(root.path(), false);
+        assert_eq!(reader.deleted().len(), ids.len());
+        assert!(ids.iter().all(|id| reader.deleted().contains(id)));
+    }
+
+    #[test]
+    fn a_hundred_thousand_terminal_ids_survive_write_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let ids: Vec<String> = (0..100_000).map(|n| format!("sess-{n:08}")).collect();
+        std::fs::write(root.path().join(FILE), capped_build_record(&ids)).unwrap();
+        let mut journal = reopen(root.path(), true);
+        journal.mark_deleted("sess-next").unwrap();
+        drop(journal);
+        let reader = reopen(root.path(), false);
+        assert_eq!(reader.deleted().len(), ids.len() + 1);
+        assert!(reader.deleted().contains("sess-next"));
+        assert!(ids.iter().all(|id| reader.deleted().contains(id)));
     }
 }

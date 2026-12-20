@@ -1,7 +1,7 @@
-import { Box, Button, Stack } from "@mui/material";
+import { Button, Stack } from "@mui/material";
 import { DesktopDocReview } from "../docReview";
 import { usePinnedReviewActions } from "../../pinnedDocs/usePinnedReviewActions";
-import { Action, Notice, Text, uiSize } from "../../ui";
+import { Action, Notice, Text } from "../../ui";
 import { DesktopModal, DesktopModalBody } from "../DesktopModal";
 import { ConfirmSheet } from "../../Sheet";
 import { useStageFleetSnapshot } from "./stageFleet";
@@ -66,21 +66,22 @@ export function StagePinnedDoc({
     ) : (
       <Text tone="muted">Opening pinned document…</Text>
     );
+  // An active pin is the ordinary state and its Unpin action already says so.
+  const contextLabel = trashed
+    ? "In Trash"
+    : doc.status === "active"
+      ? undefined
+      : "Unpinned review";
   return (
     <Stack
       data-pinned-review-id={id}
       sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
     >
-      <Box sx={{ px: uiSize(6), py: uiSize(3), display: "flex", alignItems: "center", gap: 1 }}>
-        <Text tone="muted">
-          {trashed ? "In Trash" : doc.status === "active" ? "Pinned review" : "Unpinned review"}
-          {doc.promoted_to_sidebar ? " · Sidebar" : ""}
-        </Text>
-        {doc.title_source === "agent" && <Text tone="muted">Agent title</Text>}
-      </Box>
       <DesktopDocReview
         {...props}
         focused={focused}
+        pinned={doc.status === "active"}
+        {...(contextLabel ? { contextLabel } : {})}
         {...(mode ? { initialReadingMode: mode } : {})}
         {...(readingRequest !== undefined ? { readingRequest } : {})}
         onRefresh={actions.reload}

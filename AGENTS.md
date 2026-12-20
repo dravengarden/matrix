@@ -118,8 +118,10 @@ require the exact successful build receipt and App Store Connect / TestFlight up
   Host releases also retain that pin's native execution runtime while using the
   current keeper. Recovery must preserve saved executor digests; do not silently
   advance the target executor when only upgrading the resident Machine.
-- Targets with an active schema-one Session deletion writer use
-  `.#cowboy-machine-writer-host-release` for resident fixes. This retains the
+- Targets with an active schema-one Session deletion writer (Hawk) never take
+  `.#matrix-machine-release`: it is reader-only, so later deletions are lost on
+  restart. To advance their workers use `.#matrix-machine-writer-release`; use
+  `.#cowboy-machine-writer-host-release` for resident fixes. The latter retains the
   same accepted worker/Code/Zed bundle and the installed writer capability.
   Its startup admission requires the fixed root component selection, exact
   native build and existing Hawk reader floor. Ordinary/bootstrap builds stay

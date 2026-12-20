@@ -61,7 +61,7 @@ let
   # tests. The distribution version is distinct from upstream's CLI version;
   # exact signed Plugin bytes select this pair, never a user's ordinary Zed.
   cowboy-zed-server = import ./server.nix {
-    inherit pkgs rustToolchain rustPlatform;
+    inherit pkgs rustPlatform;
   };
 in {
   inherit cowboy-zed-adapter cowboy-zed-adapter-portable cowboy-zed-server;

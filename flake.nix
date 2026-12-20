@@ -1318,18 +1318,23 @@
         report = builtins.toJSON retained-worker-interface-report;
       } "printf '%s\n' \"$report\" > $out";
       machine-release = bootstrap: retain-workers: writer:
-        assert !writer || (!bootstrap && retain-workers);
+        assert !(writer && bootstrap);
         let
           native-machine = if writer then cowboy-machine-writer else cowboy-machine;
           execution-config = if retain-workers then retained-execution-configuration else execution-configuration;
         in
         pkgs.runCommand
-          (if writer then "cowboy-machine-writer-host-release" else if bootstrap then "cowboy-machine-bootstrap-release" else "cowboy-machine-release")
+          (if writer then (if retain-workers then "cowboy-machine-writer-host-release" else "matrix-machine-writer-release") else if bootstrap then "cowboy-machine-bootstrap-release" else "cowboy-machine-release")
           { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
         test -e ${worker-registry-check}
         mkdir -p "$out/bin" "$out/libexec" "$out/etc/cowboy-release"
         ln -s ${native-machine}/bin/cowboy-machine \
           "$out/libexec/cowboy-machine"
+        # Writer admission resolves the native executable this way and refuses
+        # startup without it, so refuse the build instead.
+        launcher="$(readlink -f "$out"/libexec/*)"
+        native="$(dirname "$launcher")/.$(basename "$launcher")-wrapped"
+        test -f "$native" && test ! -L "$native" && test -x "$native"
         ${
           if bootstrap then
             ''makeWrapper "$out/libexec/cowboy-machine" "$out/bin/cowboy-machine" \
@@ -1398,9 +1403,11 @@
       # selects the read-only first-install input, `retainWorkers` reuses the
       # pinned worker bundle (and so requires the retained worker interface to
       # be byte-identical), `writer` selects the active-writer Machine, and
-      # `check` puts the row in `nix flake check` (the writer row needs a
-      # clean revision, so it is built at release time instead). The variants
-      # are not interchangeable: ordinary and bootstrap artifacts stay
+      # `check` puts the row in `nix flake check` (a writer row needs a clean
+      # revision, so it is built at release time instead). A Machine with an
+      # installed deletion writer takes a writer row for every release: the
+      # host row for a resident fix, the other to advance its workers. The
+      # variants are not interchangeable: ordinary and bootstrap artifacts stay
       # read-only, and retiring a row is a separately accepted migration
       # (docs/compatibility-exits.md).
       machine-release-matrix = {
@@ -1409,6 +1416,7 @@
         cowboy-machine-bootstrap-release = { bootstrap = true; retainWorkers = false; writer = false; check = true; };
         cowboy-machine-host-bootstrap-release = { bootstrap = true; retainWorkers = true; writer = false; check = true; };
         cowboy-machine-writer-host-release = { bootstrap = false; retainWorkers = true; writer = true; check = false; };
+        matrix-machine-writer-release = { bootstrap = false; retainWorkers = false; writer = true; check = false; };
       };
       machine-releases = pkgs.lib.mapAttrs (name: cell:
         let

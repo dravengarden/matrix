@@ -60,7 +60,7 @@ pub(super) async fn select_agent(
     } else {
         let account = map.get("provider_account_id").and_then(Value::as_str);
         let preset = map.get("preset").and_then(Value::as_str);
-        agents::legacy(state, &owner, provider, account, preset).await?
+        agents::named_preset(state, &owner, provider, account, preset).await?
     };
     map.remove("provider_account_id");
     map.insert("provider".into(), json!(b.provider));
