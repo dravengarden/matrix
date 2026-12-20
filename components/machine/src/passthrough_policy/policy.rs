@@ -107,7 +107,13 @@ pub fn evaluate_placement(
     policy: &HostPlacementPolicy,
     request: PlacementRequest<'_>,
 ) -> Result<(), PlacementDenial> {
-    if !valid_id(&policy.host_id) {
+    if !valid_id(&policy.host_id)
+        || policy
+            .deny_vendors
+            .iter()
+            .chain(&policy.allow_fallback_hosts)
+            .any(|id| !valid_id(id))
+    {
         return Err(PlacementDenial::InvalidIdentity);
     }
     match request {

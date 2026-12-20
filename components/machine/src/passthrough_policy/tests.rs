@@ -84,6 +84,26 @@ fn rpc(kind: PeerRpcKind, forward: Option<McpForward<'_>>) -> PlacementRequest<'
 }
 
 #[test]
+fn malformed_vendor_or_fallback_invalidates_the_entire_policy() {
+    for invalid in ["", " ", " sample", "sample ", "node-b\t"] {
+        let mut bad_vendor = policy();
+        bad_vendor.deny_vendors.insert(invalid.into());
+        let mut bad_fallback = policy();
+        bad_fallback.allow_fallback_hosts.insert("node-c".into());
+        bad_fallback.allow_fallback_hosts.insert(invalid.into());
+
+        for malformed in [bad_vendor, bad_fallback] {
+            for request in [login("sample", false), rpc(BrainStream, None)] {
+                assert_eq!(
+                    evaluate_placement(&malformed, request),
+                    Err(InvalidIdentity)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn runtime_rpc_ceiling_cannot_be_relaxed_by_configuration() {
     let mut policy = policy();
     for kind in [BrainStream, BrainResult, BrainBlob] {
@@ -179,10 +199,16 @@ fn accepted_launch() -> PassthroughBaseline {
         uid: 1001,
         state_root: "/state".into(),
         unit_name: "runtime.service".into(),
+        unit_properties: [
+            ("RestrictAddressFamilies".into(), "AF_UNIX AF_INET".into()),
+            ("UnsetEnvironment".into(), "HTTP_PROXY".into()),
+        ]
+        .into(),
         apparmor_profile: "confined".into(),
         argv: vec!["--first".into(), "--second".into()],
         env_fingerprint: "env-1".into(),
         egress_profile: "route-a".into(),
+        observed_egress: "192.0.2.1 via eth0".into(),
         initial_instructions_digest: "instructions-1".into(),
         mcp_tool_schema_digest: "tools-1".into(),
     }
@@ -202,15 +228,22 @@ fn exact_launch_passes_and_each_single_field_change_fails() {
         }
     );
     type Change = (&'static str, fn(&mut PassthroughBaseline));
-    let changes: [Change; 10] = [
+    let changes: [Change; 12] = [
         ("executable_digest", |b| b.executable_digest.push('2')),
         ("uid", |b| b.uid += 1),
         ("state_root", |b| b.state_root.push('/')),
         ("unit_name", |b| b.unit_name.push('2')),
+        ("unit_properties", |b| {
+            b.unit_properties
+                .insert("RestrictAddressFamilies".into(), "AF_UNIX".into());
+        }),
         ("apparmor_profile", |b| b.apparmor_profile.clear()),
         ("argv", |b| b.argv.reverse()),
         ("env_fingerprint", |b| b.env_fingerprint.push('2')),
         ("egress_profile", |b| b.egress_profile.push('2')),
+        ("observed_egress", |b| {
+            b.observed_egress = "192.0.2.2 via eth0".into()
+        }),
         ("initial_instructions_digest", |b| {
             b.initial_instructions_digest.clear()
         }),
@@ -229,6 +262,27 @@ fn exact_launch_passes_and_each_single_field_change_fails() {
             }
         );
     }
+}
+
+#[test]
+fn removed_unit_property_and_changed_route_fail_with_the_same_unit_and_profile() {
+    let expected = accepted_launch();
+    let mut actual = expected.clone();
+    actual.unit_properties.remove("UnsetEnvironment");
+    actual.observed_egress = "192.0.2.1 via eth1".into();
+    let report = compare_passthrough_baseline(&expected, &actual);
+    assert!(!report.passed);
+    assert_eq!(
+        report.diffs,
+        [
+            FieldDiff {
+                field: "unit_properties"
+            },
+            FieldDiff {
+                field: "observed_egress"
+            }
+        ]
+    );
 }
 
 #[test]

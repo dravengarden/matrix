@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Compare the observed launch verbatim, including path spelling and argv order.
@@ -8,10 +10,14 @@ pub struct PassthroughBaseline {
     pub uid: u32,
     pub state_root: String,
     pub unit_name: String,
+    /// Effective systemd launch properties with canonical values, keyed by name.
+    pub unit_properties: BTreeMap<String, String>,
     pub apparmor_profile: String,
     pub argv: Vec<String>,
     pub env_fingerprint: String,
     pub egress_profile: String,
+    /// Observed address and route, independent of the configured profile.
+    pub observed_egress: String,
     pub initial_instructions_digest: String,
     pub mcp_tool_schema_digest: String,
 }
@@ -62,10 +68,12 @@ pub fn compare_passthrough_baseline(
         uid,
         state_root,
         unit_name,
+        unit_properties,
         apparmor_profile,
         argv,
         env_fingerprint,
         egress_profile,
+        observed_egress,
         initial_instructions_digest,
         mcp_tool_schema_digest,
     )
