@@ -12,4 +12,5 @@ pub use cowboy::{
     telemetry_plugin, usage,
 };
 
+pub mod netmap;
 pub mod server;
