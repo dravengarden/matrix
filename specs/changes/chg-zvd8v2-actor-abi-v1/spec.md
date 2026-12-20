@@ -1,0 +1,382 @@
+# Actor ABI v1 and durable Home transitions
+
+## Context
+
+Matrix Next-Gen v5.3, Phase 0.5. A SessionHome must acknowledge work
+durably, survive process loss and upgrade Packs without dropping turns.
+External services can observe an effect even if the Home loses its receipt.
+Recovery must preserve that uncertainty and the original execution boundary.
+
+## Options & Trade-offs
+
+- A single writer serializes reservations and state in one database per
+  Home. Accept local write contention to avoid per-session shards, global
+  Raft and cross-Home budget escrow. Measure contention under backup load.
+- Immutable local blobs avoid large payloads in SQLite. Publication can
+  leave orphans. A grace period and staging pins let collection run safely.
+- Blue/Green processes cost temporary memory but preserve an intact route
+  while a candidate warms. Exclude an experimental worker loader and a
+  second deployment backend.
+
+## Decision & Invariants
+
+Rust Core owns transition admission, effect fences and resource lifetime.
+Actor Packs express behavior. Capability Providers perform authorized
+effects. No Pack can commit around the writer, substitute a new operation
+for an uncertain one or widen a host floor. Each Home remains independently
+writable for its own sessions. See chg-24jrxg for identity and reachability.
+
+## Migration / Compatibility
+
+1. Prepare SQLite separately with `sqlx 0.9.1`, `rusqlite 0.42+` and
+   `libsqlite3-sys 0.40` for the v5.3 WAL-reset and `RUSTSEC-2026-0459`
+   upgrade. Preserve applied migration bytes and use a data-preserving
+   fixture. Check Hawk writer admission and include `evals.sqlite` in backup.
+2. Phase 1a installs the activator before removing ambient root access.
+   Split UIDs and cgroups and enforce generic passthrough equivalence from
+   the first release. Require zero Domain A drift.
+3. Phase 1b gives Hawk and Falcon independent writers and CAS roots.
+   Validate restored data, journal and floors before opening each Home.
+   Never let old and new writers serve the same dataset concurrently.
+4. Phase 2 enables the ABI, SDK and Blue/Green after the six tests below.
+   Keep old readers usable through trial. If a trial fails, revert routing
+   and reconcile recorded intents with their original identities.
+5. Phase 3 moves P1–P4 Provider Packs to per-group quota holds. P5–P8
+   cover streaming, Swarms, Evals/Vela/Zion and MutableDoc/Blitz MCP.
+   The widget delta preserves the executable-content prohibition.
+
+## Delta
+
+### ADDED req-ab5301: Six Rust primitives and two extension axes
+
+| Primitive | Responsibility |
+| --- | --- |
+| `Actor` | Own state and propose a transition for one input |
+| `Log` | Record the ordered durable history of committed transitions |
+| `Message` | Carry addressed input between actors |
+| `Wake` | Schedule durable future input |
+| `Effect` | Bind an external intent to attempts and a recoverable outcome |
+| `Object` | Reference immutable bytes by digest |
+
+Extend only through Actor Packs and Capability Providers. Expose typed
+contracts through `@matrix/sdk`. Skills over MCP use progressive discovery
+via `matrix_status`, scoped `matrix_read`, explicit `matrix_execute` and
+`matrix_receipt` recovery under req-g10001 through req-g10003. Preserve
+legacy aliases. P1–P8 add zero primitives or resident tools.
+
+- Verified-by: manual:Map each P1–P8 flow to the six primitives and exercise discovery, execution and receipt recovery with the same four tools.
+
+### ADDED req-ab5302: K1 commits one atomic Actor transition
+
+One Rust `HomeWriter` per SessionHome runs one `BEGIN IMMEDIATE`
+transaction in `home.sqlite3`. Check current actor epoch, authority and
+operation identity before mutation. Commit all of the following together.
+
+- Actor state and Log append.
+- `seen_ops(owner_scope, op_id, request_digest)` and receipt identity
+  under req-g10003. Key uniqueness is on scope and ID. Compare the
+  digest as data. A duplicate cannot reserve or enqueue twice.
+- Outgoing messages, wakes and `EffectIntent` rows.
+- Hard reservations against the static per-host daily cap and CAS
+  reference counts for already published Objects.
+
+Refuse stale epochs, conflicting requests and insufficient budget without
+partial writes. Expose work and acknowledge only after commit. A competing
+transition cannot spend the last allocation twice. External dispatch
+happens outside K1. An uncertain effect retains its reservation until
+reconciled.
+
+- Verified-by: manual:Race two actors for the final daily allocation. Kill the writer around commit and verify exactly one complete transition or no change, including refcounts and outgoing work.
+
+### ADDED req-ab5303: K2 fences durable effects independently of outcomes
+
+Track `ExecutionState` × `EffectOutcome` independently. Stopping an
+executor proves nothing about external success. Keep `effect_id` stable
+across attempts and durably increase `attempt_generation` for each new
+attempt. Commit `MayHaveSent` before dispatch. Accept completion only
+for the current epoch and generation. Fence delayed workers and duplicate
+receipts from settlement or further state changes.
+
+| Recovery evidence | Required action |
+| --- | --- |
+| Committed intent, provably never dispatched | Resume under the existing effect identity |
+| Class 1 or 2 with a possible send | Reconcile via the Provider's idempotency or authoritative result contract before any safe continuation |
+| Class 3 with a possible send and no conclusive receipt | Stop execution as `AbandonedUnknown`, preserve the unknown outcome and never auto-retry |
+| Old backup with unverifiable Class 3 history, even if it shows only intent | Enter `Unknown` and prohibit automatic replay |
+| Durable terminal receipt | Return the recorded outcome after authorization, without dispatch |
+
+- Verified-by: manual:Delay an old completion past a generation change and restore an intent-only snapshot after a Class 3 send. Observe no stale commit, second charge or automatic replay.
+
+### ADDED req-ab5304: K3 binds resources to scoped lifetimes
+
+Represent each acquired resource as
+`ResourceBinding(ref, scope, owner, generation, expiresAt)`. Validate
+scope, owner, live generation and expiry on use and renewal. On expiry or
+scope end fence access and release only the matching generation. Late
+cleanup must leave any replacement intact. Apply this to tabs, GPUs,
+realtime streams, worktrees, remote threads, batch jobs, blobs and MCP
+connections. Keep realtime stream data off SQLite.
+
+- Verified-by: manual:Expire and rebind a resource, deliver the old cleanup twice and verify the new generation survives while stale and cross-owner use fails.
+
+### ADDED req-ab5305: Home storage publishes durable bytes before references
+
+Verify `sqlite_version() >= 3.54.1`, `journal_mode=WAL`,
+`synchronous=FULL` and `foreign_keys=ON` at startup on the relevant
+connections. Refuse write admission on mismatch. Use a read-only pool
+alongside the single writer. The `PASSIVE` checkpoint controller exempts
+backup connections from reader cancellation. Pause background writes at
+the WAL cap instead of cancelling `VACUUM INTO`.
+
+Keep Plain Local CAS under a UID-isolated `0700` root. For each new blob
+use `write temp → digest → fsync(file) → atomic publish → fsync(dir) →
+SQLite TX → ACK`. Protect staging through committed reference handoff.
+Mutually exclude GC and staging pin acquisition for the same digest.
+Recheck pins and references before unlink. Require seven days of grace
+for unreferenced bytes, including abandoned publications.
+
+`evals.sqlite` is a purely asynchronous projection. It can lag or be
+rebuilt and never participates in admission. Back up sequentially using
+`evals.sqlite → home.sqlite3 → CAS → manifest`. Preserve
+snapshot references from collection through copy. Publish a manifest
+only for a complete set and validate it and referenced bytes on restore.
+
+Preserve reversible Controller Trash, permanent deletion that stops
+execution then soft-deletes, and hard purge. Before reopening a restored
+Home, replay the current Machine terminal deletion journal over the
+snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
+invalid evidence. A snapshot cannot revive deleted work, rewind device
+revocation floors or prove a Class 3 effect unsent.
+
+- Verified-by: manual:Verify startup rejection for each wrong setting. Hold a backup across the WAL cap, race GC with staging and restore an older snapshot after deletion. Require a complete manifest, readable references and no resurrection.
+
+### ADDED req-ab5306: Blue/Green is the only Pack deployment path
+
+Pre-warm a separate `workerd` candidate. Require effective
+`--multithreaded` operation without fallback and non-zero `memoryMb`.
+Freeze Skills and MCP definitions as CAS blobs for each generation.
+Check the exact candidate under req-ca5302 before an O(1) `ArcSwap`
+routing switch. Leave the current process serving on preflight failure.
+Route new work to the selected generation and drain the old process to
+its deadline. Recover unfinished work through K1 and K2. Retain referenced
+blobs while work depends on them. Config updates use validation, atomic
+rename, reload and last-known-good fallback.
+
+- Verified-by: manual:Reject a silent threading fallback and zero memory limit. Switch under sustained traffic, force drain timeout and verify zero dropped turns and stable Skill and MCP bytes.
+
+### ADDED req-ab5307: Host activation distinguishes upgrades from recovery
+
+Install one root-owned activator binary before removing `NOPASSWD sudo`
+and other ambient root-equivalent paths. It spawns its own unit and accepts
+no caller executable or script. Apply the same two predicates across all
+entry points. Forward deployment requires writer continuity for installed
+writers. Rollback, recovery and boot require a reader compatible with the
+persisted dataset floor. Advance the release reader floor only after
+trial acceptance. Preserve the immutable portable bootstrap floor under
+req-6d2x7n.
+
+Forward host changes require `cardea-approved`. Rollback to the last
+accepted release requires no new approval. A compatible reader-only
+recovery can start but cannot acknowledge new durable deletions. Preserve
+the installed writer requirement for the next forward release.
+
+- Verified-by: manual:Try the same reader-only artifact as a forward downgrade and as compatible recovery. Require refusal then successful read-only startup. Reject a below-floor reader and verify a failed trial leaves the floor unchanged.
+
+### ADDED req-ab5308: Execution and custody are provider-independent
+
+`ExecutionClass = NativePassthrough` launches an unmodified upstream
+binary within its declared UID, state root, unit, AppArmor, argv, env
+and egress boundary. `CustodyMode = NativeOwned` leaves credentials and
+refresh cadence exclusively with the runtime. Core never copies, shares
+or independently polls tokens.
+
+Enforce static `placement.toml` and root-owned `machine-floor.toml` rules
+for `pin_runtime_host`, `allow_fallback_hosts`, `deny_vendors`,
+`allow_duplicate_login` and directional peer RPC allowlists. Apply the
+OVH runtime-only boundary of req-4p2k7a on every leg. Rust Core contains
+zero provider-specific branches.
+
+The generic pre-release `passthrough_equivalence_check` compares executable
+digest, UID, state root, unit properties, AppArmor, argv, environment,
+observed egress, initial instructions and MCP tool schema against the
+accepted launch. Any difference blocks rollout. Bind policy through
+configuration beginning in Phase 1a.
+
+- Verified-by: manual:Vary each field independently in a launch fixture, require rejection and verify identical launch passes with no credential transfer.
+
+### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
+
+A runtime variable can never enable a writer. The capability is selected only
+at build time (`MATRIX_SESSION_DELETION_WRITER_BUILD=schema1`). A default
+build is read-only, with no authority reads or namespace effects. A Machine
+with an installed writer requires a writer release for every forward
+activation, including one that advances its workers. Rollback, recovery
+and boot use the reader floor in req-ab5307. Reader-only startup never
+confers writer authority or acknowledges a durable deletion.
+
+- Writer admission requires all of the following in release `source.json`.
+  - component `cowboy`, lane `machine`, the exact repository and 40-hex
+    revision;
+  - a clean, non-bootstrap build,
+  - a reader-1/writer-1 journal declaration.
+- The running executable must be the selected one, found beside the launcher
+  the release resolves to. A release without it fails to build. Authority files must be
+  root-owned and not group/world-writable. The floor must bind this Machine
+  and this exact dataset path.
+- The incarnation writer additionally requires the deletion writer.
+
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::default_build_stays_read_only_without_authority_or_namespace_effects`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::source_requires_exact_clean_machine_writer_revision`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::native_executable_follows_the_renamed_launcher`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::floor_is_closed_and_binds_machine_and_exact_dataset`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::incarnation_declaration_selects_each_writer_and_stays_closed`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::authority_read_rejects_links_special_files_size_and_mutable_permissions`
+- Verified-by: manual:Start compatible recovery on a populated journal and verify existing fences hold and durable writes are refused.
+
+### MODIFIED req-a8k4mg @ sha256:5131c6abe375: Rate and usage limits
+
+- `rate_limited` holds until the usage-reported reset. Without one it holds
+  `DEFAULT_RATE_LIMIT_MS` (1 h). Resets beyond `MAX_QUOTA_RESET_MS` (8 days)
+  are ignored.
+- Phase 3 Provider Packs store an independent `QuotaHold` per account
+  and quota group. Park the affected group's sessions and unknown-model
+  sessions while applicable holds remain. A second group refusal adds a
+  separate hold. Unaffected known groups remain eligible. Explicit
+  account-wide limits still govern every group.
+- The first dispatch after expiry clears the limit unless usage shows the
+  quota still exhausted, which extends it.
+
+Source: `components/store/src/account_controls.rs`.
+
+- Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
+- Verified-by: manual:Hold two groups with different resets. Verify the third runs immediately, each held group resumes independently and unknown models wait for both.
+
+### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
+
+Full-DOM Widgets stay deferred through P5–P8. Actor Packs, Skills and
+MCP cannot grant executable rendering authority.
+
+Admit bounded nested `cowboy.widget/1` and flat
+`cowboy.widget/json-render/1` publish/replace input through the same
+canonical validator, raw and canonical 24KiB bounds. Read and patch the
+canonical representation. Render host-owned component keys and validated
+data props. Reject executable control, style and state-binding channels.
+Report/table/choice rendering retains the visible authored data and
+explicit human decision semantics, not hidden instructions/remote fetches.
+
+Executable `app`, `dom_app`, `mcp_app`, `html_app` are not new publish
+inputs and never start a runtime. Historical documents show inert fallback.
+Do not restore app frame routes, DOM/QuickJS/Worker runtime, tool dispatch
+or old browser version enrollment. An old browser retry may observe the
+exact recorded user-prompt occurrence via the retained app receipt path;
+changed occurrence content conflicts, previously unrecorded sends return
+`app_retired`, never a newly admitted app message.
+
+Source: `components/server-runtime/src/widgets.rs`,
+`components/server-runtime/src/widgets/json_render.rs`,
+`components/server-agent-api/src/server/agent_api/widget_app_messages.rs`,
+`web/src/widgets/widgetDocument.ts`.
+
+- Verified-by: `test:components/server-runtime/src/widgets.rs::retired_widgets_cannot_be_created_and_patch_keeps_their_fallback`
+- Verified-by: `test:web/src/widgets/widgetDocument.test.ts::retired executable widgets parse as their inert fallback`
+- Verified-by: `test:web/src/widgets/WidgetView.test.ts::choices render their question and option labels, never option values`
+- Verified-by: `test:web/src/widgets/WidgetView.test.ts::images in the inline carrier show their alt text, never a remote fetch`
+- Verified-by: manual:Send executable content through a Rich Pack and verify inert history and rejection of new input.
+
+### MODIFIED req-ev1a05 @ sha256:1ece453b9ef1: Environments never change what Claude or its runtime sees
+
+Starting in Phase 1a bind OVH `claude-code` to `NativePassthrough` and
+`NativeOwned` under req-ab5308. Pin OVH with no fallback or second
+login. Require the generic `passthrough_equivalence_check` before every
+release.
+
+An environment must not change the Claude runtime's executable, version,
+arguments, variables, unit properties or egress. It must not change the first
+message, discovered instructions, hooks, skills or tool definitions that
+Provider startup builds from the target. It never carries, stores or proxies an
+Anthropic subscription credential. No environment may make Claude run on, or
+fall back to, another Machine.
+
+The test suite compares the assembled startup context with and without an
+environment, using a project whose shell supplies a
+different `git`, sets `GIT_DIR` and whose hook writes `CLAUDE.local.md`. Before each production step, compare
+executable digest, arguments, variable names, unit properties and observed
+egress address on OVH. Any difference blocks rollout.
+
+This lowers operational risk. It does not guarantee Anthropic's account
+decisions.
+
+The launch code takes no environment input. A launch comparison test holds this
+now that the Controller carries an environment.
+
+- Verified-by: test:plugins/claude-code/runtime/startup.test.mjs::startup context ignores the project environment
+- Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
+- Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
+- Verified-by: manual:Compare the OVH baseline with the candidate, including hooks and Skills. Refuse fallback placement and duplicate login.
+
+### MODIFIED req-g10003 @ sha256:ccd178615b7b: Explicit effect and durable receipt
+
+An admitted control write survives a caller disconnect. Admission keys
+the operation by owner and parent session and compares its request digest.
+Same operation and digest reuses the receipt. Conflicting input is refused.
+A pending/unknown outcome is not success. Recover the original operation
+rather than retrying under a new identity. Current authority is checked
+before returning a replay receipt.
+
+Actor admission maps `operation_id` to `op_id` under the owner and
+parent session scope. Keep `seen_ops` for 30 days from admission. Reject
+envelopes older than 30 days even after collection. Retention expiry
+never authorizes replay of an unresolved effect.
+
+Source: `components/server-agent-api/src/server/agent_api/control/apply.rs`.
+
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::slow_admitted_writer_survives_the_short_submission_reply`
+- Verified-by: `test:components/store/src/store/agent_api_operations.rs::concurrent_submission_crash_and_receipt_are_owner_and_parent_scoped`
+- Verified-by: `test:components/store/src/store/agent_api_operations.rs::reopened_store_keeps_pending_uncertain_and_completed_non_replayable`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::peer_wait_replay_keeps_legacy_operation_identity`
+- Verified-by: manual:Replay inside the window with changed input and after expiry with identical input. Require refusal in both cases.
+
+### MODIFIED req-4p2k7g @ sha256:e9bdccdb586a: Retain worker and writer boundaries
+
+Host-only releases bind the `cowboy-workers` input's exact worker generation
+and native execution runtime. They retain its source receipt in
+`retained-worker-source.json`. Recovery preserves existing executor digests.
+
+- Retention requires byte-identical native wire, SDK and dependency interface
+  files. A changed interface needs a separately accepted worker maintenance
+  boundary, not a forced host-only artifact.
+- Ordinary and bootstrap Machine builds are reader-only. Bootstrap omits
+  the desired-generation argument. Ordinary builds carry it.
+- Both writer variants are non-bootstrap. One retains the accepted workers, the
+  other advances them. They declare Session deletion and incarnation
+  reader/writer schema 1. Other variants declare reader 1, writer 0. A target
+  with an installed writer takes a writer variant for every forward
+  activation. Rollback, recovery and boot check reader compatibility
+  under req-ab5307. Writer startup admission remains separate from
+  artifact construction.
+
+Source: `flake.nix` (retained-worker-interface-compatible and
+machine-release-matrix).
+
+- Verified-by: `check:retained-worker-interface-check`
+- Verified-by: manual:Exercise both worker variants and check that recovery never lowers the next forward writer requirement.
+
+## Verification
+
+Phase 0.5 requires strict Vasco validation and a separate live-density
+SQLite `FULL` probe covering backup exemption. Phase 2 requires a green
+`workerd` cgroup probe, zero dropped turns during Blue/Green and all six
+crash and correctness tests below.
+
+| Test | Injection and required observation |
+| --- | --- |
+| 1. Intent, dispatch and receipt kills | Kill before and after intent commit, around dispatch after `MayHaveSent`, and around receipt commit. Reopen and check atomicity, Class 1/2 reconciliation, Class 3 `AbandonedUnknown` and single settlement. |
+| 2. Restore without resurrection | Restore a pre-delete backup with an unverifiable Class 3 intent. Replay the current journal before reconnect. Require terminal IDs remain fenced and the effect stays `Unknown` without dispatch. |
+| 3. Duplicate and conflicting `op_id` | Race equal requests and a different digest, then restart. Require one receipt and reservation, conflict for changed bytes, scope isolation and rejection of an envelope older than 30 days. |
+| 4. Stale epoch commit | Replace a worker and attempt generation while the old one is paused. Release the old commit and receipt. Neither may change state, refcounts or budget. |
+| 5. CAS before DB | Kill after file sync, publish, directory sync and DB commit. Race staging against collection. Every acknowledged reference resolves and only unpinned orphans age out after seven days. |
+| 6. Revoked device rejected | Revoke a live generation, restore an older backup and replay its proof through another route. Require disconnect and rejection before K1 with no outgoing effect. |
+
+Phase 3 additionally exercises multi-provider, multi-node and outage
+scenarios with independent quota resets and inert historical widgets.
