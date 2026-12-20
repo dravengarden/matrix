@@ -233,7 +233,9 @@ then picks one 16-byte base64url intent ID, sends `v4_begin`, shows the returned
 `review_url`, and repeats `v4_confirm` with `approval: { "request_id": "..." }`.
 The reply stays `phase: "pending"` until the owner decides, and the confirm that
 follows the approval saves the change; nothing is typed or confirmed again in
-Matrix. An unreachable Cardea also counts as pending. `receipt` and `revision`
+Matrix. When Cardea gives no answer (a transport
+failure, `busy`, or a 5xx reply) at any step, the reply also stays pending and the next
+confirm resumes from the journal with the same approval. `receipt` and `revision`
 are optional hints. Project environment edits must send back `base` and
 `plan_digest` from the first reply.
 

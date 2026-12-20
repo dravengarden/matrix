@@ -1,4 +1,5 @@
 import { isFetchFailure } from "../actionErrorMessage";
+import { ResponseError } from "../api/responseFailure";
 import { productSessionSignal } from "../productSessionEnd";
 import {
   bytesToBase64url,
@@ -66,7 +67,7 @@ async function confirmByReview<T extends object, C extends StepUpChallenge>(
   const intent_id = bytesToBase64url(crypto.getRandomValues(new Uint8Array(16)).buffer);
   const begin = (): Promise<T | C> => send({ action: "v4_begin", intent_id }, plan);
   const opened = await begin().catch((cause: unknown) => {
-    if (isFetchFailure(cause)) return begin();
+    if (noAnswer(cause)) return begin();
     throw cause;
   });
   if (!isReview(opened) || !opened.request_id || !opened.review_url)
@@ -88,7 +89,7 @@ async function confirmByReview<T extends object, C extends StepUpChallenge>(
         if (!isReview(result)) return result as T;
         lost = false;
       } catch (cause) {
-        if (isFetchFailure(cause)) lost = true;
+        if (noAnswer(cause)) lost = true;
         else if (lost) throw uncertain(cause);
         else throw cause;
       }
@@ -97,6 +98,11 @@ async function confirmByReview<T extends object, C extends StepUpChallenge>(
     throw new Error(cancelled.aborted ? "Confirmation cancelled" : "Confirmation expired");
   });
 }
+
+/** The request may have been handled, but its reply did not arrive. */
+const noAnswer = (cause: unknown): boolean =>
+  isFetchFailure(cause) ||
+  (cause instanceof ResponseError && [502, 503, 504].includes(cause.status));
 
 /** A lost reply may have been the one that saved the change. */
 const uncertain = (cause?: unknown): Error =>

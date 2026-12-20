@@ -333,11 +333,11 @@ async fn authorize_v4(
                 .review_permissions(intent_id, &digest)
                 .filter(|p| p.current(&state.hub, &auth.principal.username))
                 .ok_or_else(|| denied("permissions"))?;
-            if profile
-                .awaiting_decision(store, intent_id, &action, approval)
+            let Some(admission) = profile
+                .admit(store, intent_id, &action, approval)
                 .await
                 .map_err(challenge_error)?
-            {
+            else {
                 return Ok(Proof::Challenge(json!({
                     "status": "step_up_required",
                     "protocol": "v4",
@@ -346,11 +346,7 @@ async fn authorize_v4(
                     "intent_id": intent_id,
                     "request_id": approval.request_id,
                 })));
-            }
-            let admission = profile
-                .consume(store, intent_id, &action, approval)
-                .await
-                .map_err(challenge_error)?;
+            };
             let now_secs = chrono::Utc::now().timestamp();
             let started = store
                 .start_v4_install(intent_id, action.binding(), now_secs)

@@ -475,8 +475,7 @@ impl Worker {
                 assert_eq!(body, "{}");
                 self.statuses += 1;
                 if self.unreachable {
-                    let refused = reqwest::Client::new().get("no host").build().unwrap_err();
-                    return Err(anyhow::Error::new(refused).context("Cardea unavailable"));
+                    return Err(anyhow::anyhow!("no answer").context(Unavailable));
                 }
                 if let Some(reply) = &self.status_reply {
                     return Ok(serde_json::to_vec(reply)?);
@@ -500,7 +499,7 @@ impl Worker {
                 );
                 self.consumes += 1;
                 if self.lost {
-                    anyhow::bail!("lost response");
+                    return Err(anyhow::anyhow!("lost response").context(Unavailable));
                 }
                 self.consumed_on_server = !self.revoked;
                 json!({
@@ -1320,10 +1319,6 @@ async fn cardea_v4_supplied_revision_never_reaches_the_journal() -> Result<()> {
     let stale: Approval = serde_json::from_value(json!({
         "request_id": request_id(), "revision": 1, "receipt": token,
     }))?;
-    // One poll that Cardea never answered must not end a review that is open.
-    p.fixture.lock().as_mut().unwrap().unreachable = true;
-    assert!(p.awaiting_decision(&db, &intent(), &action, &stale).await?);
-    p.fixture.lock().as_mut().unwrap().unreachable = false;
     assert!(p.awaiting_decision(&db, &intent(), &action, &stale).await?);
     assert!(p.consume(&db, &intent(), &action, &stale).await.is_err());
     assert!(db.v4_intent(&intent()).await?.receipt_jti.is_none());
@@ -1331,5 +1326,40 @@ async fn cardea_v4_supplied_revision_never_reaches_the_journal() -> Result<()> {
     assert!(!p.awaiting_decision(&db, &intent(), &action, &stale).await?);
     p.consume(&db, &intent(), &action, &stale).await?;
     assert_eq!(db.v4_intent(&intent()).await?.expected_revision, Some(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_an_unanswered_step_keeps_the_approval() -> Result<()> {
+    for consumed_on_server in [false, true] {
+        let provider = fixture();
+        let p = provider.v4().unwrap();
+        let db = store().await?;
+        let action = sample_install_action(p);
+        p.submit(&db, &intent(), &action).await?;
+        let t = now_seconds()?;
+        let (token, receipt) = receipt_v5(&action, t, 81);
+        let set = |change: &dyn Fn(&mut Worker)| change(p.fixture.lock().as_mut().unwrap());
+        let approval = polled_approval();
+        set(&|w| {
+            w.deadline = receipt.exp;
+            w.status_reply = Some(json!({"phase": "pending", "revision": 0}));
+            w.unreachable = true;
+        });
+        assert!(p.admit(&db, &intent(), &action, &approval).await?.is_none());
+        set(&|w| w.unreachable = false);
+        assert!(p.admit(&db, &intent(), &action, &approval).await?.is_none());
+        // The owner approves, and the reply to the consume is lost.
+        set(&|w| {
+            w.status_reply = Some(approved_status(&token, 2, t));
+            w.lost = true;
+            w.consumed_on_server = consumed_on_server;
+        });
+        assert!(p.admit(&db, &intent(), &action, &approval).await?.is_none());
+        assert!(db.v4_intent(&intent()).await?.receipt_jti.is_some());
+        set(&|w| w.lost = false);
+        let admission = p.admit(&db, &intent(), &action, &approval).await?;
+        assert_eq!(admission.map(|a| a.deadline), Some(receipt.exp));
+    }
     Ok(())
 }

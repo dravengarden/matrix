@@ -360,9 +360,8 @@ impl Profile {
     }
 
     /// Whether the owner has still to decide. A journaled receipt means they
-    /// have, and `consume` recovers from there. Asking changes nothing, so an
-    /// unreachable Cardea is simply asked again.
-    pub async fn awaiting_decision(
+    /// have, and `consume` recovers from there.
+    pub(super) async fn awaiting_decision(
         &self,
         store: &Store,
         id: &str,
@@ -379,10 +378,31 @@ impl Profile {
         if intent.receipt_jti.is_some() {
             return Ok(false);
         }
-        match self.poll_status(store, &approval.request_id).await {
-            Ok(status) => Ok(!status.phase.is_terminal()),
-            Err(cause) if cause.is::<reqwest::Error>() => Ok(true),
+        let status = self.poll_status(store, &approval.request_id).await?;
+        Ok(!status.phase.is_terminal())
+    }
+
+    /// Admit an approved action, or `None` while there is nothing to act on
+    /// yet. When Cardea gives no answer at any step, the next call resumes from
+    /// the journal, so the owner never has to approve twice.
+    pub async fn admit(
+        &self,
+        store: &Store,
+        id: &str,
+        action: &Action,
+        approval: &Approval,
+    ) -> Result<Option<Admission>> {
+        let admitted = match self.awaiting_decision(store, id, action, approval).await {
+            Ok(true) => return Ok(None),
+            Ok(false) => self.consume(store, id, action, approval).await.map(Some),
             Err(cause) => Err(cause),
+        };
+        match admitted {
+            Err(cause) if cause.is::<super::Unavailable>() => {
+                tracing::warn!("Cardea gave no answer; the approval stays open");
+                Ok(None)
+            }
+            settled => settled,
         }
     }
 

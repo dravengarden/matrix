@@ -1,5 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals, assertRejects } from "../../../tools/test-assert.ts";
+import { ResponseError } from "../api/responseFailure.ts";
 import { currentCardeaReview, subscribeCardeaReview } from "./cardeaReview.ts";
 import { confirmEdit, type StepUpChallenge } from "./cardeaStepUp.ts";
 
@@ -73,8 +74,21 @@ test("a refusal closes the review", async () => {
 });
 
 test("a refusal after a lost reply does not claim that nothing was saved", async () => {
-  const { send } = server([required, opened, offline(), new Error("Cardea did not confirm")]);
-  await assertRejects(() => confirmEdit<Saved>(send), Error, "Reload to see");
+  for (const lost of [offline(), new ResponseError("Bad gateway", 502)]) {
+    const { send } = server([required, opened, lost, new Error("Cardea did not confirm")]);
+    await assertRejects(() => confirmEdit<Saved>(send), Error, "Reload to see");
+  }
+});
+
+test("the same approval is used after a lost reply", async () => {
+  const { send, steps } = server([
+    required,
+    opened,
+    new ResponseError("Bad gateway", 502),
+    { revision: 4 },
+  ]);
+  assertEquals(await confirmEdit<Saved>(send), { revision: 4 });
+  assertEquals(steps[2], steps[3]);
 });
 
 test("cancelling stops asking", async () => {

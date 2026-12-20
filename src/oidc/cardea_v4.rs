@@ -12,6 +12,7 @@ use cardea_core::kernel_v4::{
         SigningSet, components_disjoint,
     },
 };
+use cardea_oidc_client::actions::classify_http_error;
 use cardea_oidc_client::v4::{
     HybridJwksSet, PrincipalBinding, sign_cardea_assertion, validate_v4_jwks_url,
 };
@@ -28,6 +29,16 @@ const ORIGIN: &str = "https://cardea.stormbird.xyz";
 pub const ISSUER: &str = "https://cardea.stormbird.xyz/oauth2/v4";
 const PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 const INVALID: &str = "invalid Cardea v4 evidence";
+
+/// Cardea gave no answer, which is never a decision: the same step may be
+/// asked again.
+#[derive(Debug)]
+struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cardea unavailable")
+    }
+}
 
 /// The protocol crates return plain codes, so keep the code as the cause.
 fn invalid(cause: impl std::fmt::Debug) -> anyhow::Error {
@@ -364,7 +375,20 @@ impl Profile {
         if let Some(worker) = self.fixture.lock().as_mut() {
             return worker.respond(request.build()?);
         }
-        let res = request.send().await.context("Cardea unavailable")?;
+        let res = request.send().await.context(Unavailable)?;
+        let status = res.status();
+        if status.is_server_error() {
+            return Err(anyhow::anyhow!("HTTP {}", status.as_u16()).context(Unavailable));
+        }
+        if status == reqwest::StatusCode::CONFLICT {
+            let body = read_bounded_bytes(res, 1024, "Cardea").await?;
+            let refusal = classify_http_error(status.as_u16(), &body);
+            return Err(if refusal.is_retryable() {
+                anyhow::anyhow!("busy").context(Unavailable)
+            } else {
+                invalid(refusal)
+            });
+        }
         ensure!(
             res.status().is_success()
                 && res
@@ -374,7 +398,10 @@ impl Profile {
                     .is_some_and(|s| s.split(';').next() == Some("application/json")),
             INVALID
         );
-        read_bounded_bytes(res, MAX_TOKEN_RESPONSE_BYTES, "Cardea").await
+        match read_bounded_bytes(res, MAX_TOKEN_RESPONSE_BYTES, "Cardea").await {
+            Err(cut) if cut.is::<reqwest::Error>() => Err(cut.context(Unavailable)),
+            read => read,
+        }
     }
 
     async fn send<T: serde::de::DeserializeOwned>(
