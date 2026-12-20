@@ -137,7 +137,7 @@ impl Profile {
                 && r.uv_at > 0
                 && r.uv_at <= r.iat
                 && r.iat - r.uv_at <= 60
-                && r.iat <= now + 5
+                && r.iat <= now + RECEIPT_CLOCK_SKEW_SECS
                 && r.exp > now
                 && r.exp == r.iat + 60
                 && r.action_digest == digest(a.action.as_bytes())

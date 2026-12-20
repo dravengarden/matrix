@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{DeployApprovalError as Error, DeployAuthorizationRequest, PackManifest};
 use crate::netmap::{PackKind, PackOrigin};
+use crate::oidc::cardea_v4;
 
 /// Trusted local registration. Supply only a validated, unique, receipt-only
 /// Ed25519 pin from the issuer's active key set, never a key from the proof.
@@ -144,7 +145,7 @@ impl ReceiptProfile {
                 self.account_epoch,
             ]
             .contains(&0)
-            || self.public_key == [0; 32]
+            || cardea_v4::validate_ed25519_public_key(&self.public_key).is_err()
         {
             return Err(Error::InvalidRequest);
         }
@@ -185,6 +186,7 @@ impl ReceiptProfile {
         };
         let mut scope = json!({
             "artifact_digest": request.artifact_digest,
+            "expected_current_digest": request.expected_current_digest,
             "manifest": manifest,
             "policy_revision": self.policy_revision,
             "release_id": request.release_id,
@@ -218,7 +220,7 @@ impl ReceiptProfile {
         if header.typ != "cardea-receipt+jwt" || header.alg != "EdDSA" || header.kid != self.kid {
             return Err(invalid);
         }
-        crate::client_auth::verify_signature(&self.public_key, input.as_bytes(), signature)
+        cardea_v4::verify_strict_ed25519_jws(&self.public_key, input.as_bytes(), signature)
             .map_err(verification_failure)?;
         decode(payload)
     }
@@ -231,7 +233,7 @@ impl ReceiptProfile {
     ) -> Result<Consumption, Error> {
         let r = self.signed_receipt(&proof.receipt)?;
         if r.version != 4
-            || r.iss != crate::oidc::cardea_v4::ISSUER
+            || r.iss != cardea_v4::ISSUER
             || r.sub != self.subject
             || r.aud != self.audience
             || r.principal_id != self.application_id
@@ -253,10 +255,11 @@ impl ReceiptProfile {
         {
             return Err(Error::ReceiptVerificationFailed);
         }
-        if now_ms / 1000 < r.iat {
+        let now_secs = now_ms / 1000;
+        if r.iat > now_secs + cardea_v4::RECEIPT_CLOCK_SKEW_SECS {
             return Err(Error::ReceiptNotYetValid);
         }
-        if now_ms / 1000 >= r.exp {
+        if now_secs >= r.exp {
             return Err(Error::ReceiptExpired);
         }
         if r.action_digest != digest(self.action(request, &proof.intent_id)?.as_bytes()) {

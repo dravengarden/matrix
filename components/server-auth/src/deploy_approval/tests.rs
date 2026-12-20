@@ -43,6 +43,7 @@ fn request(manifest: PackManifest) -> DeployAuthorizationRequest {
         pack_manifest: manifest,
         release_id: "release-1".into(),
         artifact_digest: "a0".repeat(32),
+        expected_current_digest: None,
         approval_proof: None,
     }
 }
@@ -104,12 +105,15 @@ fn offline(_: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmat
     panic!("unexpected consumption")
 }
 
+fn commit(pending: PendingDeployment<'_>) -> Result<Outcome, Error> {
+    pending.commit(|_| Ok::<_, ()>(()))
+}
+
 fn check(
     gate: &mut DeployApprovalGate,
     req: &DeployAuthorizationRequest,
 ) -> Result<Outcome, Error> {
-    gate.authorize(req, NOW, offline)
-        .map(PendingDeployment::commit)
+    gate.authorize(req, NOW, offline).and_then(commit)
 }
 
 #[test]
@@ -141,8 +145,10 @@ fn only_unprivileged_first_party_actor_is_normal() {
         let req = request(pack(PackOrigin::FirstParty, &["read", capability]));
         assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
     }
-    let req = request(pack(PackOrigin::FirstParty, &["read"]));
+    let mut req = request(pack(PackOrigin::FirstParty, &["read"]));
     assert_eq!(check(&mut gate, &req), Ok(Outcome::Normal));
+    assert_eq!(check(&mut gate, &req), Err(Error::TargetMismatch));
+    req.expected_current_digest = Some(req.artifact_digest.clone());
     assert_eq!(check(&mut gate, &req), Ok(Outcome::RollbackToLastAccepted));
 }
 
@@ -180,7 +186,7 @@ fn signed_deploy_then_replay_and_scoped_rollback() {
             consume(c)
         })
         .unwrap();
-    assert_eq!(pending.commit(), Outcome::CardeaApproved);
+    assert_eq!(commit(pending), Ok(Outcome::CardeaApproved));
     assert_eq!(check(&mut gate, &req), Err(Error::ReceiptReplayed));
     req.approval_proof = None;
     req.target_host_id = "host-2".into();
@@ -189,6 +195,7 @@ fn signed_deploy_then_replay_and_scoped_rollback() {
     req.component_id = "component-2".into();
     assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
     req.component_id = "component-1".into();
+    req.expected_current_digest = Some(req.artifact_digest.clone());
     for manifest in [
         pack(PackOrigin::ThirdParty, &["read"]),
         pack(PackOrigin::FirstParty, &["secret", "deploy"]),
@@ -199,14 +206,16 @@ fn signed_deploy_then_replay_and_scoped_rollback() {
     }
     req.pack_manifest = pack(PackOrigin::FirstParty, &["secret"]);
     assert_eq!(check(&mut gate, &req), Ok(Outcome::RollbackToLastAccepted));
-    assert_eq!(check(&mut gate, &privileged()), Err(Error::MissingApproval));
+    req.pack_manifest = privileged().pack_manifest;
+    assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
 }
 
 #[test]
 fn failed_trial_preserves_only_last_accepted_digest() {
     let mut gate = gate();
     let mut req = signed();
-    gate.authorize(&req, NOW, consume).unwrap().commit();
+    gate.authorize(&req, NOW, consume).and_then(commit).unwrap();
+    req.expected_current_digest = Some(req.artifact_digest.clone());
     req.artifact_digest = "b".repeat(64);
     req.approval_proof = None;
     assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
@@ -217,13 +226,16 @@ fn failed_trial_preserves_only_last_accepted_digest() {
     assert_eq!(check(&mut gate, &req), Err(Error::ReceiptReplayed));
     req.approval_proof = None;
     assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
+    let mut previous = privileged();
+    previous.expected_current_digest = Some(previous.artifact_digest.clone());
     assert_eq!(
-        check(&mut gate, &privileged()),
+        check(&mut gate, &previous),
         Ok(Outcome::RollbackToLastAccepted)
     );
     sign(&mut req, 8, |_, _| {});
-    gate.authorize(&req, NOW, consume).unwrap().commit();
-    assert_eq!(check(&mut gate, &privileged()), Err(Error::MissingApproval));
+    gate.authorize(&req, NOW, consume).and_then(commit).unwrap();
+    previous.expected_current_digest = Some(req.artifact_digest);
+    assert_eq!(check(&mut gate, &previous), Err(Error::MissingApproval));
 }
 
 #[test]
@@ -278,7 +290,7 @@ fn consumption_must_confirm_exact_intent_revision_and_deadline() {
 #[test]
 fn every_deploy_fact_is_bound() {
     let mut gate = gate();
-    for field in 0..8 {
+    for field in 0..9 {
         let mut req = signed();
         match field {
             0 => req.artifact_digest = "f".repeat(64),
@@ -288,7 +300,14 @@ fn every_deploy_fact_is_bound() {
             4 => req.pack_manifest = pack(PackOrigin::FirstParty, &["secret"]),
             5 => req.pack_manifest = pack(PackOrigin::ThirdParty, &["read", "secret"]),
             6 => req.pack_manifest = PackManifest::HostConfig,
-            _ => req.approval_proof.as_mut().unwrap().intent_id = B64.encode([9; 16]),
+            7 => req.approval_proof.as_mut().unwrap().intent_id = B64.encode([9; 16]),
+            _ => {
+                // Sign against an existing target, then substitute an initial
+                // deployment that matches the gate's empty local state.
+                req.expected_current_digest = Some("c".repeat(64));
+                sign(&mut req, 4, |_, _| {});
+                req.expected_current_digest = None;
+            }
         }
         assert_eq!(check(&mut gate, &req), Err(Error::TargetMismatch));
     }
@@ -350,7 +369,7 @@ fn reject_wrong_key_tampering_and_outside_validity() {
     );
     let mut gate = gate();
     assert_eq!(
-        gate.authorize(&req, NOW - 1, offline).err(),
+        gate.authorize(&req, NOW - 6_000, offline).err(),
         Some(Error::ReceiptNotYetValid)
     );
     assert_eq!(
@@ -387,8 +406,166 @@ fn approved_components_can_recover_offline_without_cross_component_authority() {
                 })
             })
             .unwrap();
-        assert_eq!(pending.commit(), Outcome::CardeaApproved);
+        assert_eq!(commit(pending), Ok(Outcome::CardeaApproved));
         req.approval_proof = None;
+        req.expected_current_digest = Some(req.artifact_digest.clone());
         assert_eq!(check(&mut gate, &req), Ok(Outcome::RollbackToLastAccepted));
+    }
+}
+
+#[test]
+fn restart_recovers_durable_release_and_failed_commit_keeps_it() {
+    let mut store = None;
+    let mut initial = gate();
+    let mut a = signed();
+    let trial = initial.authorize(&a, NOW, consume).unwrap();
+    trial
+        .commit(|record| {
+            store = Some(record.clone());
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    drop(initial);
+
+    let mut restored = DeployApprovalGate::with_accepted(profile(), store.clone()).unwrap();
+    a.approval_proof = None;
+    a.expected_current_digest = Some(a.artifact_digest.clone());
+    let trial = restored
+        .authorize(&a, NOW, |_| Err(cardea_authorization::Error::Unavailable))
+        .unwrap();
+    assert_eq!(trial.outcome(), Outcome::RollbackToLastAccepted);
+    drop(trial);
+
+    let mut b = privileged();
+    b.artifact_digest = "b".repeat(64);
+    b.expected_current_digest = Some(a.artifact_digest.clone());
+    sign(&mut b, 6, |_, _| {});
+    let trial = restored.authorize(&b, NOW, consume).unwrap();
+    assert_eq!(
+        trial.commit(|record| {
+            assert_eq!(record.artifact_digest, b.artifact_digest);
+            Err("write failed")
+        }),
+        Err(Error::PersistenceFailed)
+    );
+    assert_eq!(check(&mut restored, &b), Err(Error::ReceiptReplayed));
+    b.approval_proof = None;
+    assert_eq!(check(&mut restored, &b), Err(Error::MissingApproval));
+    assert_eq!(
+        check(&mut restored, &a),
+        Ok(Outcome::RollbackToLastAccepted)
+    );
+    assert_eq!(store.unwrap().artifact_digest, a.artifact_digest);
+}
+
+#[test]
+fn adoption_validates_the_entire_snapshot() {
+    let mut req = request(PackManifest::CoreBinary);
+    let record = AcceptedReleaseRecord {
+        target_host_id: req.target_host_id.clone(),
+        component_id: req.component_id.clone(),
+        artifact_digest: req.artifact_digest.clone(),
+        manifest: req.pack_manifest.clone(),
+    };
+    let mut adopted = DeployApprovalGate::with_accepted(profile(), [record.clone()]).unwrap();
+    for digest in ["f".repeat(63), "A".repeat(64), "x".repeat(64)] {
+        req.expected_current_digest = Some(digest);
+        assert_eq!(check(&mut adopted, &req), Err(Error::InvalidRequest));
+    }
+    req.expected_current_digest = Some(req.artifact_digest.clone());
+    assert_eq!(
+        check(&mut adopted, &req),
+        Ok(Outcome::RollbackToLastAccepted)
+    );
+    for field in 0..5 {
+        let mut other = record.clone();
+        other.component_id = "other".into();
+        match field {
+            0 => other.target_host_id.push(' '),
+            1 => other.component_id.clear(),
+            2 => other.artifact_digest = "A".repeat(64),
+            3 => other.manifest = pack(PackOrigin::FirstParty, &["bad capability"]),
+            _ => other.component_id.clone_from(&record.component_id),
+        }
+        assert_eq!(
+            DeployApprovalGate::with_accepted(profile(), [record.clone(), other]).err(),
+            Some(Error::InvalidRequest)
+        );
+    }
+}
+
+#[test]
+fn competing_approvals_require_the_reviewed_predecessor_before_consumption() {
+    let mut gate = gate();
+    let a = signed();
+    gate.authorize(&a, NOW, consume).and_then(commit).unwrap();
+    let candidate = |byte: &str, id| {
+        let mut req = privileged();
+        req.artifact_digest = byte.repeat(64);
+        req.expected_current_digest = Some(a.artifact_digest.clone());
+        sign(&mut req, id, |_, _| {});
+        req
+    };
+    let mut b = candidate("b", 6);
+    let mut c = candidate("c", 8);
+    gate.authorize(&c, NOW, consume).and_then(commit).unwrap();
+
+    assert_eq!(check(&mut gate, &b), Err(Error::TargetMismatch));
+    assert!(!gate.consumed.contains(&B64.encode([7; 16])));
+    // Rewriting the request to pass the local comparison breaks the signature binding.
+    b.expected_current_digest = Some(c.artifact_digest.clone());
+    assert_eq!(check(&mut gate, &b), Err(Error::TargetMismatch));
+    c.approval_proof = None;
+    assert_eq!(check(&mut gate, &c), Err(Error::TargetMismatch));
+    c.expected_current_digest = Some(c.artifact_digest.clone());
+    assert_eq!(check(&mut gate, &c), Ok(Outcome::RollbackToLastAccepted));
+}
+
+#[test]
+fn receipt_skew_allows_five_seconds_only_and_expiry_is_strict() {
+    let mut gate = gate();
+    let req = signed();
+    assert_eq!(
+        gate.authorize(&req, -1, offline).err(),
+        Some(Error::InvalidRequest)
+    );
+    assert_eq!(
+        gate.authorize(&req, NOW - 6_000, offline).err(),
+        Some(Error::ReceiptNotYetValid)
+    );
+    assert_eq!(
+        gate.authorize(&req, NOW + 60_000, offline).err(),
+        Some(Error::ReceiptExpired)
+    );
+    let trial = gate
+        .authorize(&req, NOW - 5_000, |c| {
+            Ok(ConsumptionConfirmation {
+                confirmed_at_ms: NOW - 5_000,
+                ..consume(c)?
+            })
+        })
+        .unwrap();
+    assert_eq!(trial.outcome(), Outcome::CardeaApproved);
+}
+
+#[test]
+fn reject_weak_and_undecodable_receipt_keys_at_construction() {
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let mut invalid = [0; 32];
+    invalid[0] = 2;
+    assert!(
+        ed25519_dalek::VerifyingKey::from_bytes(&identity)
+            .unwrap()
+            .is_weak()
+    );
+    assert!(ed25519_dalek::VerifyingKey::from_bytes(&invalid).is_err());
+    for key in [identity, invalid, [0; 32]] {
+        let mut registration = profile();
+        registration.public_key = key;
+        assert_eq!(
+            DeployApprovalGate::new(registration).err(),
+            Some(Error::InvalidRequest)
+        );
     }
 }
