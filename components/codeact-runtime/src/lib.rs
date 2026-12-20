@@ -1,6 +1,7 @@
 //! Contained JavaScript execution with a host-owned SDK and authorization boundary.
 pub mod b64;
 pub mod blitz;
+pub mod bluegreen_pool;
 mod seccomp;
 pub mod supervisor;
 mod supervisor_client;
