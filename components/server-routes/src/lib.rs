@@ -29,6 +29,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .with_state(state.telemetry_api_state());
     Router::new()
         .merge(cardea_authorization::routes())
+        .merge(home_admission_http::routes())
         .merge(agents::routes())
         .merge(doc_translation::routes())
         .merge(peer_notices::routes())
