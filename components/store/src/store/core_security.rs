@@ -314,6 +314,14 @@ impl Store {
                     .journal_mode(SqliteJournalMode::Wal)
                     .synchronous(SqliteSynchronous::Full)
                     .busy_timeout(Duration::from_secs(5));
+                super::sqlite::durability::preflight(&options)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "checking core Passkey SQLite durability at {}",
+                            path.display()
+                        )
+                    })?;
                 let pool = SqlitePoolOptions::new()
                     .after_connect(|conn, _| Box::pin(super::sqlite::durability::verify(conn)))
                     .max_connections(4)

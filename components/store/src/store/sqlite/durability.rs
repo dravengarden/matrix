@@ -3,7 +3,15 @@
 
 use super::sql;
 use semver::Version;
-use sqlx::{Error, SqliteConnection};
+use sqlx::{Connection as _, Error, SqliteConnection, sqlite::SqliteConnectOptions};
+
+// SQLx retries after_connect errors until the pool times out. Check once
+// outside the pool so startup reports the actual configuration mismatch.
+pub(in crate::store) async fn preflight(options: &SqliteConnectOptions) -> Result<(), Error> {
+    let mut conn = SqliteConnection::connect_with(options).await?;
+    let verified = verify(&mut conn).await;
+    verified.and(conn.close().await)
+}
 
 fn check(version: &str, journal: &str, synchronous: i64, foreign_keys: i64) -> Result<(), Error> {
     if Version::parse(version).is_ok_and(|v| v >= Version::new(3, 54, 1))
@@ -44,6 +52,27 @@ mod tests {
         assert!(check("3.54.1", "delete", 2, 1).is_err());
         assert!(check("3.54.1", "wal", 1, 1).is_err());
         assert!(check("3.54.1", "wal", 2, 0).is_err());
+    }
+
+    #[tokio::test]
+    async fn durable_sqlite_preflight_reports_mismatch_before_pool_timeout() {
+        use sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
+        let root = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(root.path().join("mismatch.db"))
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), preflight(&options))
+            .await
+            .expect("preflight waited for a pool timeout")
+            .unwrap_err();
+        let Error::Protocol(message) = error else {
+            panic!("expected a durability mismatch, got {error}");
+        };
+        assert!(message.contains("requires SQLite >= 3.54.1, WAL, FULL (2)"));
+        assert!(message.contains("journal_mode=wal, synchronous=1, foreign_keys=1"));
     }
 
     #[tokio::test]

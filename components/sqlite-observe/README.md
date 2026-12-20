@@ -2,7 +2,7 @@
 
 This crate is the deliberately isolated FFI exception to Matrix's
 `unsafe_code = "deny"` policy. It links the same bundled
-`libsqlite3-sys = 0.30.1` as SQLx and keeps all raw handles and callbacks
+`libsqlite3-sys = 0.40` as SQLx and keeps all raw handles and callbacks
 inside the crate. Hook installation is done while SQLx's worker is paused
 by its locked handle. No callback exports SQL parameter values, allocates
 summary strings, takes a Rust mutex, or logs through tracing.

@@ -1599,17 +1599,21 @@ impl SqliteStorage {
         // one control and one foreground content. Pending writers can
         // exhaust the main pool but cannot consume either reserve.
         let database_path = super::eval_facts::durable_sqlite_path(url, &options)?;
-        let max_connections = if database_path.is_none() { 1 } else { 10 };
+        let durable = database_path.is_some();
+        if durable {
+            durability::preflight(&options)
+                .await
+                .with_context(|| format!("checking SQLite durability for {url}"))?;
+        }
+        let max_connections = if durable { 10 } else { 1 };
         let namespace = options
             .get_filename()
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let observer =
-            sqlite_observe::Observer::new_main(namespace.clone(), database_path.is_some());
+        let observer = sqlite_observe::Observer::new_main(namespace.clone(), durable);
         let installer = observer.clone();
-        let durable = database_path.is_some();
         let pool = SqlitePoolOptions::new()
             .after_connect(move |conn, _| {
                 let observer = installer.clone();

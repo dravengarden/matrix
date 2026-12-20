@@ -1,1 +1,9 @@
-null
+{
+  "pin": "9f64fa790bd789b75944d4622d2cc5b7f7af7969",
+  "files": {
+    "Cargo.lock": "be4223d159380492a36ce29fd1500b3e4ea3909f3de66d0326f6261ff8f9a3d7",
+    "Cargo.toml": "3fd9d5dd31bf67fc8bebef268d8c1f40f83d16cd5c3222db9b42f5914bb268a3",
+    "components/store/Cargo.toml": "152dbe37b3aacd72acc6579d18ea106cf813a98bbbd0d95282e145dd5b35decf"
+  },
+  "change": "Upgrade bundled SQLite to 3.54.1 with SQLx 0.9.1 and rusqlite 0.42 to resolve RUSTSEC-2026-0459"
+}
