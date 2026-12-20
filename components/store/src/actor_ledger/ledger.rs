@@ -1,0 +1,420 @@
+use std::fs::File;
+use std::path::Path;
+
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use semver::Version;
+
+use super::{Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef};
+
+pub(super) const DAY: i64 = 86_400_000;
+const RETENTION: i64 = 30 * DAY;
+
+pub(super) fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Authenticated by the host. owner_scope includes the parent session.
+#[derive(Clone, Copy)]
+pub struct Authority<'a> {
+    pub owner_scope: &'a str,
+    pub device: &'a str,
+    pub generation: i64,
+}
+
+/// Current, validated Machine evidence from outside the backup. The caller
+/// must withhold startup if the journal or revocation map is unavailable.
+pub struct RecoveryEvidence<'a> {
+    pub deleted: &'a [&'a str],
+    pub revoked: &'a [(&'a str, i64)],
+}
+
+pub enum Startup {
+    Live,
+    /// Highest epoch issued by the original Home, including after snapshot.
+    Restore {
+        epoch_floor: i64,
+    },
+}
+
+pub struct Message<'a> {
+    pub recipient: &'a str,
+    pub payload: &'a [u8],
+}
+
+pub struct Wake<'a> {
+    pub at_ms: i64,
+    pub payload: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionPriority {
+    Foreground,
+    Background,
+}
+
+pub struct Transition<'a> {
+    pub priority: TransitionPriority,
+    pub authority: Authority<'a>,
+    pub actor: &'a str,
+    pub home_epoch: i64,
+    pub expected_revision: i64,
+    pub op_id: &'a str,
+    /// Digest of the canonical request, computed by trusted ingress.
+    pub request_digest: [u8; 32],
+    pub created_at_ms: i64,
+    pub state: &'a [u8],
+    pub messages: &'a [Message<'a>],
+    pub wakes: &'a [Wake<'a>],
+    pub effects: &'a [EffectIntent<'a>],
+    pub objects: &'a [ObjectRef],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub id: i64,
+    pub revision: i64,
+    pub replay: bool,
+}
+
+// A concurrent fork can briefly inherit the open file description until
+// exec. Release the lease explicitly, including on failed startup, so that
+// a Home can be reopened as soon as its own writer has closed.
+struct WriterLease(File);
+
+impl Drop for WriterLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub struct HomeWriter {
+    pub(super) db: Connection,
+    cas: LocalCas,
+    checkpoints: CheckpointController,
+    _lease: WriterLease,
+}
+
+pub(super) fn configure(db: &Connection, writer: bool) -> Result<()> {
+    if writer {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    db.execute_batch(
+        "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=0;",
+    )?;
+    // Match store/sqlite/durability.rs on the actual rusqlite handle.
+    verify(db)
+}
+
+pub(super) fn verify(db: &Connection) -> Result<()> {
+    let version: String = db.query_row("SELECT sqlite_version()", [], |row| row.get(0))?;
+    let journal: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let setting = |name| db.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+    ensure!(
+        Version::parse(&version)? >= Version::new(3, 54, 1)
+            && journal.eq_ignore_ascii_case("wal")
+            && setting("synchronous")? == 2
+            && setting("foreign_keys")? == 1
+            && setting("wal_autocheckpoint")? == 0,
+        "Home requires SQLite >=3.54.1, WAL, FULL, foreign keys and manual checkpoints"
+    );
+    Ok(())
+}
+
+pub(super) fn authorize(db: &Connection, auth: Authority<'_>) -> Result<()> {
+    ensure!(
+        !auth.owner_scope.is_empty() && !auth.device.is_empty() && auth.generation > 0,
+        "invalid authority"
+    );
+    ensure!(
+        !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revoked WHERE device=? AND generation>=?)",
+            params![auth.device, auth.generation],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "revoked device"
+    );
+    Ok(())
+}
+
+pub(super) fn check_epoch(db: &Connection, epoch: i64) -> Result<()> {
+    ensure!(
+        epoch == db.query_row("SELECT epoch FROM home", [], |r| r.get::<_, i64>(0))?,
+        "stale Home epoch"
+    );
+    Ok(())
+}
+
+// Live databases and VACUUM snapshots may predate per-attempt dispatch
+// tracking. Preserve uncertain sends when upgrading the original schema.
+fn upgrade_schema(tx: &Transaction<'_>) -> Result<()> {
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(version <= 1, "unsupported Home schema");
+    if version == 0 {
+        tx.execute_batch(include_str!("upgrade_v1.sql"))?;
+    }
+    Ok(())
+}
+
+fn apply_evidence(tx: &Transaction<'_>, evidence: RecoveryEvidence<'_>) -> Result<()> {
+    for &(device, generation) in evidence.revoked {
+        ensure!(!device.is_empty() && generation > 0, "invalid revocation");
+        tx.execute(
+            "INSERT INTO revoked VALUES(?,?) ON CONFLICT(device) DO UPDATE SET
+            generation=max(generation,excluded.generation)",
+            params![device, generation],
+        )?;
+    }
+    for &actor in evidence.deleted {
+        ensure!(!actor.is_empty(), "invalid tombstone");
+        tx.execute("INSERT OR IGNORE INTO deleted VALUES(?)", [actor])?;
+        super::effects::cancel_deleted(tx, actor)?;
+        tx.execute(
+            "UPDATE bindings SET expires_at_ms=min(expires_at_ms,?) WHERE owner_actor=?",
+            params![now_ms(), actor],
+        )?;
+        tx.execute(
+            "DELETE FROM messages WHERE recipient=?1 OR receipt IN
+            (SELECT receipt FROM log WHERE actor=?1)",
+            [actor],
+        )?;
+        tx.execute(
+            "DELETE FROM wakes WHERE receipt IN (SELECT receipt FROM log WHERE actor=?)",
+            [actor],
+        )?;
+    }
+    Ok(())
+}
+
+impl HomeWriter {
+    /// One local directory and one static budget for all actors on a host.
+    pub fn open(
+        home: &Path,
+        daily_limit: i64,
+        wal_cap_frames: u64,
+        startup: Startup,
+        evidence: RecoveryEvidence<'_>,
+    ) -> Result<Self> {
+        ensure!(
+            wal_cap_frames > 0 && daily_limit >= 0,
+            "invalid Home limits"
+        );
+        let home = home.canonicalize()?;
+        let lease = File::open(&home)?;
+        lease.try_lock()?;
+        let lease = WriterLease(lease);
+        let path = home.join("home.sqlite3");
+        let restore = matches!(startup, Startup::Restore { .. });
+        if restore {
+            ensure!(path.is_file(), "missing snapshot");
+        }
+        let cas = LocalCas::open(&home)?;
+        let mut db = Connection::open(&path)?;
+        configure(&db, true)?;
+        let checkpoints = CheckpointController::new(path, wal_cap_frames, cas.clone());
+        checkpoints.observe_commits(&mut db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if restore {
+            let ok: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            ensure!(ok == "ok", "invalid snapshot");
+            let mut objects = tx.prepare("SELECT digest FROM objects")?;
+            for digest in objects.query_map([], |r| r.get::<_, String>(0))? {
+                cas.read(&digest?)?;
+            }
+        } else {
+            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute("INSERT OR IGNORE INTO home VALUES(1,0,?)", [daily_limit])?;
+        }
+        let floor = match startup {
+            Startup::Live => 0,
+            Startup::Restore { epoch_floor } => {
+                ensure!(epoch_floor > 0, "missing restore epoch floor");
+                epoch_floor
+            }
+        };
+        ensure!(
+            tx.execute(
+                "UPDATE home SET epoch=max(epoch,?)+1 WHERE daily_limit=?",
+                params![floor, daily_limit]
+            )? == 1,
+            "static Home limit mismatch"
+        );
+        upgrade_schema(&tx)?;
+        // A restored intent is not proof of non-dispatch. Mark uncertainty
+        // before any tombstone can release its reservation.
+        super::effects::recover(&tx, restore)?;
+        apply_evidence(&tx, evidence)?;
+        tx.execute(
+            "UPDATE bindings SET expires_at_ms=?1 WHERE expires_at_ms>?1",
+            [now_ms()],
+        )?;
+        tx.commit()?;
+        lease.0.sync_all()?;
+        Ok(Self {
+            db,
+            cas,
+            checkpoints,
+            _lease: lease,
+        })
+    }
+
+    pub fn replay_journal(&mut self, evidence: RecoveryEvidence<'_>) -> Result<()> {
+        let tx = self.immediate()?;
+        apply_evidence(&tx, evidence)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn epoch(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT epoch FROM home", [], |r| r.get(0))?)
+    }
+
+    pub fn cas(&self) -> &LocalCas {
+        &self.cas
+    }
+    pub fn collect_orphans(&self) -> Result<usize> {
+        self.cas.collect(&self.db)
+    }
+    pub fn checkpoints(&self) -> &CheckpointController {
+        &self.checkpoints
+    }
+    pub fn checkpoint(&self) -> Result<Checkpoint> {
+        self.checkpoints.passive(&self.db)
+    }
+
+    pub(super) fn immediate(&mut self) -> Result<Transaction<'_>> {
+        Ok(self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    pub fn commit(&mut self, t: &Transition<'_>) -> Result<Receipt> {
+        if t.priority == TransitionPriority::Background
+            && self.checkpoints.status().background_writes_paused
+        {
+            return Err(super::BackgroundWritesPaused.into());
+        }
+        for object in t.objects {
+            self.cas.check_home(object)?;
+        }
+        let tx = self.immediate()?;
+        let now = now_ms();
+        let cutoff = now - RETENTION;
+        ensure!(
+            (cutoff..=now).contains(&t.created_at_ms),
+            "expired or future envelope"
+        );
+        ensure!(
+            !t.op_id.is_empty() && !t.actor.is_empty(),
+            "missing identity"
+        );
+        check_epoch(&tx, t.home_epoch)?;
+        authorize(&tx, t.authority)?;
+        let scope = t.authority.owner_scope;
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)
+            OR EXISTS(SELECT 1 FROM actors WHERE actor=?1 AND owner_scope<>?2)",
+                params![t.actor, scope],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "actor unavailable"
+        );
+        tx.execute(
+            "DELETE FROM seen_ops WHERE created_at_ms<? AND NOT EXISTS
+            (SELECT 1 FROM effects e WHERE e.receipt=seen_ops.receipt AND charged IS NULL)",
+            [cutoff],
+        )?;
+        let previous = tx
+            .query_row(
+                "SELECT receipt,revision,actor,request_digest FROM seen_ops JOIN log
+            USING(receipt) WHERE owner_scope=? AND op_id=?",
+                params![scope, t.op_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, revision, actor, digest)) = previous {
+            ensure!(
+                actor == t.actor && digest == t.request_digest,
+                "operation conflict"
+            );
+            return Ok(Receipt {
+                id,
+                revision,
+                replay: true,
+            });
+        }
+        let current = tx
+            .query_row(
+                "SELECT revision FROM actors WHERE actor=?",
+                [t.actor],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        ensure!(current == t.expected_revision, "stale revision");
+        let revision = current
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("revision exhausted"))?;
+        tx.execute(
+            "INSERT INTO actors VALUES(?,?,?,?) ON CONFLICT(actor) DO UPDATE SET
+            revision=excluded.revision,state=excluded.state",
+            params![t.actor, scope, revision, t.state],
+        )?;
+        let id = tx.query_row(
+            "INSERT INTO log(actor,revision,state) VALUES(?,?,?) RETURNING receipt",
+            params![t.actor, revision, t.state],
+            |r| r.get::<_, i64>(0),
+        )?;
+        tx.execute(
+            "INSERT INTO seen_ops VALUES(?,?,?,?,?)",
+            params![scope, t.op_id, t.request_digest, now, id],
+        )?;
+        for m in t.messages {
+            ensure!(
+                tx.execute(
+                    "INSERT INTO messages SELECT ?1,?2,?3 WHERE NOT EXISTS
+                (SELECT 1 FROM deleted WHERE actor=?2)",
+                    params![id, m.recipient, m.payload]
+                )? == 1,
+                "recipient deleted"
+            );
+        }
+        for w in t.wakes {
+            tx.execute(
+                "INSERT INTO wakes VALUES(?,?,?)",
+                params![id, w.at_ms, w.payload],
+            )?;
+        }
+        for object in t.objects {
+            tx.execute("INSERT INTO objects VALUES(?,1) ON CONFLICT(digest) DO UPDATE SET refcount=refcount+1",
+                [object.digest()])?;
+            tx.execute(
+                "INSERT INTO log_objects VALUES(?,?)",
+                params![id, object.digest()],
+            )?;
+        }
+        for effect in t.effects {
+            effect.prepare(&tx, id, now / DAY)?;
+        }
+        #[cfg(test)]
+        super::tests::crash_at("before-intent");
+        tx.commit()?;
+        #[cfg(test)]
+        super::tests::crash_at("after-intent");
+        Ok(Receipt {
+            id,
+            revision,
+            replay: false,
+        })
+    }
+}
