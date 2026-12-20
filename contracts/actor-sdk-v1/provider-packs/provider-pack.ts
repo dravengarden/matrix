@@ -101,8 +101,7 @@ export function proposeSettleProbeAfterExpiry(
     usageStillExhausted,
     reportedResetAtMs,
   );
-  if (state !== snapshot.state && usageStillExhausted)
-    return proposeHold(snapshot, opId, state, group, "quota_extended");
+  if (usageStillExhausted) return proposeHold(snapshot, opId, state, group, "quota_extended");
   const event = state === snapshot.state ? "probe_ignored" : "quota_cleared";
   return transition<QuotaHoldState>(snapshot.actorId, snapshot.version, opId)
     .setState(state)

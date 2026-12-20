@@ -1,8 +1,4 @@
-import {
-  ActorSdkValidationError,
-  validateIdentifier,
-  validateNonnegativeInteger,
-} from "../transition.ts";
+import { validateIdentifier, validateNonnegativeInteger } from "../transition.ts";
 
 export const DEFAULT_RATE_LIMIT_MS = 3_600_000;
 export const MAX_QUOTA_RESET_MS = 8 * 86_400_000;
@@ -21,11 +17,10 @@ export function initialQuotaState(accountId: string): QuotaHoldState {
 
 export function normalizeResetAtMs(nowMs: number, reportedResetAtMs?: number | null): number {
   validateNonnegativeInteger("nowMs", nowMs);
-  if (reportedResetAtMs != null) {
-    validateNonnegativeInteger("reportedResetAtMs", reportedResetAtMs);
-    if (reportedResetAtMs <= nowMs)
-      throw new ActorSdkValidationError("reportedResetAtMs", "be in the future", reportedResetAtMs);
-    if (reportedResetAtMs - nowMs <= MAX_QUOTA_RESET_MS) return reportedResetAtMs;
+  if (typeof reportedResetAtMs === "number" && Number.isFinite(reportedResetAtMs)) {
+    const reset = Math.trunc(reportedResetAtMs);
+    if (Number.isSafeInteger(reset) && reset > nowMs && reset - nowMs <= MAX_QUOTA_RESET_MS)
+      return reset;
   }
   const fallback = nowMs + DEFAULT_RATE_LIMIT_MS;
   validateNonnegativeInteger("resetAtMs", fallback);
@@ -85,7 +80,7 @@ export function evaluateDispatchEligibility(
   return untilMs > nowMs ? { eligible: false, untilMs } : { eligible: true };
 }
 
-/** null here explicitly targets the account-wide limit. Ignore stale wakes after an extension. */
+/** null targets the account-wide limit. Concurrent exhaustion overrides stale recovery. */
 export function onPostExpiryDispatchResult(
   state: QuotaHoldState,
   group: string | null,
@@ -93,13 +88,13 @@ export function onPostExpiryDispatchResult(
   usageStillExhausted: boolean,
   reportedResetAtMs?: number | null,
 ): QuotaHoldState {
-  validateNonnegativeInteger("nowMs", nowMs);
-  const deadline = group === null ? state.accountWideHoldUntilMs : groupDeadline(state, group);
-  if (deadline === null || deadline > nowMs) return state;
   if (usageStillExhausted)
     return group === null
       ? recordAccountWideLimit(state, nowMs, reportedResetAtMs)
       : recordGroupRateLimit(state, group, nowMs, reportedResetAtMs);
+  validateNonnegativeInteger("nowMs", nowMs);
+  const deadline = group === null ? state.accountWideHoldUntilMs : groupDeadline(state, group);
+  if (deadline === null || deadline > nowMs) return state;
   if (group === null) return { ...state, accountWideHoldUntilMs: null };
   const { [group]: expired, ...holds } = state.holds;
   return { ...state, holds };

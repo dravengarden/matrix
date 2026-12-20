@@ -114,10 +114,65 @@ test("resets default to one hour, accept exactly eight days and reject invalid c
   assertEquals(normalizeResetAtMs(t1, null), t1 + DEFAULT_RATE_LIMIT_MS);
   assertEquals(normalizeResetAtMs(t1, max), max);
   assertEquals(normalizeResetAtMs(t1, max + 1), t1 + DEFAULT_RATE_LIMIT_MS);
-  for (const reset of [0, t1 - 1, t1, NaN, t2 + 0.5])
-    assertThrows(() => normalizeResetAtMs(t1, reset), ActorSdkValidationError);
-  assertThrows(() => normalizeResetAtMs(Number.MAX_SAFE_INTEGER), ActorSdkValidationError);
+  assertEquals(normalizeResetAtMs(t1, 6000.5), 6000);
+  for (const reset of [0, t1 - 1, t1, t1 + 0.5, NaN, Infinity, 1e16])
+    assertEquals(normalizeResetAtMs(t1, reset), t1 + DEFAULT_RATE_LIMIT_MS);
+  for (const now of [-1, 0.5, NaN, Number.MAX_SAFE_INTEGER, 1e16])
+    assertThrows(() => normalizeResetAtMs(now), ActorSdkValidationError);
 });
+
+test("stale and unsafe reset reports still park refused dispatches for one hour", () => {
+  for (const reset of [t1 - 1, t1, 1e16]) {
+    const home = harness();
+    home.advanceClockAndFireWakes(t1);
+    const until = t1 + DEFAULT_RATE_LIMIT_MS;
+    home.commit(proposeRecordRateLimit(home.snapshot, "group", "A", t1, reset));
+    parked(home, "A", t1, until);
+    home.commit(proposeAccountWideLimit(home.snapshot, "account", t1, reset));
+    parked(home, "B", t1, until);
+    assertEquals(home.advanceClockAndFireWakes(until).length, 2);
+    home.commit(proposeSettleProbeAfterExpiry(home.snapshot, "probe", "A", until, true, reset));
+    parked(home, "A", until, until + DEFAULT_RATE_LIMIT_MS);
+  }
+});
+
+for (const group of ["A", null]) {
+  const scope = group === null ? "account" : "group";
+  for (const firstExhausted of [false, true]) {
+    const first = firstExhausted ? "a default hold" : "recovery";
+    test(`a concurrent probe reports ${scope} exhaustion after ${first}`, () => {
+      const home = harness();
+      home.commit(
+        group === null
+          ? proposeAccountWideLimit(home.snapshot, "limit", 0, t1)
+          : proposeRecordRateLimit(home.snapshot, "limit", group, 0, t1),
+      );
+      home.advanceClockAndFireWakes(t1);
+      home.commit(proposeSettleProbeAfterExpiry(home.snapshot, "first", group, t1, firstExhausted));
+      if (firstExhausted) parked(home, "A", t1, t1 + DEFAULT_RATE_LIMIT_MS);
+      else assertEquals(home.snapshot.state, initialQuotaState(accountId));
+
+      const resetAtMs = firstExhausted ? 90_000_000 : 5000;
+      const hold = { accountId, quotaGroup: group, resetAtMs };
+      home.commit(
+        proposeSettleProbeAfterExpiry(home.snapshot, "second", group, t1, true, resetAtMs),
+      );
+      assertEquals(home.log.at(-1)?.events, [{ event: "quota_extended", ...hold }]);
+      parked(home, "A", t1, resetAtMs);
+      if (group === null) parked(home, "B", t1, resetAtMs);
+      else
+        assertEquals(evaluateDispatchEligibility(home.snapshot.state, "B", t1), { eligible: true });
+
+      home.commit(proposeSettleProbeAfterExpiry(home.snapshot, "stale", group, t1, false));
+      assertEquals(home.log.at(-1)?.events, [
+        { event: "probe_ignored", accountId, quotaGroup: group },
+      ]);
+      home.advanceClockAndFireWakes(resetAtMs - 1);
+      parked(home, "A", resetAtMs - 1, resetAtMs);
+      assertEquals(home.advanceClockAndFireWakes(resetAtMs), [{ atMs: resetAtMs, payload: hold }]);
+    });
+  }
+}
 
 test("holds only extend and arbitrary identifiers remain isolated by account and group", () => {
   const empty = initialQuotaState(accountId);
