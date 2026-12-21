@@ -111,6 +111,11 @@ pub trait PoolBackend: MultithreadProbe + Send + Sync + 'static {
         instance: &PoolInstance,
     ) -> impl Future<Output = Result<(), String>> + Send;
 
+    /// Backends without a liveness check must not allow duplicate launches.
+    fn is_instance_alive(&self, _instance: &PoolInstance) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
     /// Return only once this launch is gone. Must tolerate partial or failed spawn.
     fn terminate_instance(&self, instance: &PoolInstance) -> impl Future<Output = ()> + Send;
 }
@@ -220,6 +225,14 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         // never observe zero between selecting a slot and pinning it.
         slot.leases.fetch_add(1, Ordering::Relaxed);
         Ok(InFlightLease(slot.clone()))
+    }
+
+    pub async fn is_active_alive(&self) -> bool {
+        let active = self.route().active.clone();
+        match active {
+            Some(slot) => self.backend.is_instance_alive(&slot.instance).await,
+            None => false,
+        }
     }
 
     pub fn diagnostics(&self) -> PoolDiagnosticsSnapshot {
@@ -339,10 +352,15 @@ impl<B: PoolBackend> PoolSupervisor<B> {
             generation: &generation,
             max_memory_mb: self.max_memory_mb,
         })?;
-        let color = match active.as_deref().map(|slot| &slot.instance) {
-            Some(old) if old.generation.generation_id == generation.generation_id => {
-                return Err(PoolError::DuplicateGeneration);
-            }
+        let old = active.as_ref().map(|slot| &slot.instance);
+        if let Some(old) = old
+            && old.generation.generation_id == generation.generation_id
+            && (!is_rollback || self.backend.is_instance_alive(old).await)
+        {
+            return Err(PoolError::DuplicateGeneration);
+        }
+        let reviving = old.is_some_and(|old| old.generation == generation);
+        let color = match old {
             Some(old) if old.color == PoolColor::Blue => PoolColor::Green,
             _ => PoolColor::Blue,
         };
@@ -369,9 +387,13 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         let (retired, previous_fallback) = {
             let mut routing = self.route();
             let retired = routing.active.replace(next);
-            let previous_fallback = routing.lkg_fallback_spec.take();
-            // Consume the fallback on rollback. Retrying must never
-            // promote the generation we just rolled back.
+            // Reviving the same generation does not consume its fallback.
+            // A genuine rollback must not make its retired generation eligible.
+            let previous_fallback = if reviving {
+                None
+            } else {
+                routing.lkg_fallback_spec.take()
+            };
             if !is_rollback {
                 routing.lkg_fallback_spec = retired
                     .as_ref()

@@ -398,3 +398,37 @@ async fn register_and_promote_shared_worker() {
     assert!(backend.workers.lock().unwrap().is_empty());
     assert!(backend.launches.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn same_generation_recovery_requires_a_dead_launch_and_preserves_fallback() {
+    let pool = pool().await;
+    assert!(!pool.is_active_alive().await);
+    pool.swap_to_candidate(generation("a")).await.unwrap();
+    pool.swap_to_candidate(generation("b")).await.unwrap();
+    let recover = || pool.promote(Promotion::Recover(Arc::new(generation("b"))));
+    assert!(pool.is_active_alive().await);
+    assert_eq!(recover().await, Err(PoolError::DuplicateGeneration));
+    let old = pid(&pool).await;
+    {
+        let lease = pool.acquire().unwrap();
+        let mut launches = pool.backend.launches.lock().await;
+        let launch = launches.get_mut(&launch_key(lease.instance())).unwrap();
+        launch.child.kill().await.unwrap();
+    }
+    assert_reaped(old);
+    assert!(!pool.is_active_alive().await);
+    assert_eq!(
+        pool.swap_to_candidate(generation("b")).await,
+        Err(PoolError::DuplicateGeneration)
+    );
+    let revived = recover().await.unwrap();
+    assert_eq!(revived.active_color, PoolColor::Blue);
+    assert_eq!(revived.drain, Some(DrainOutcome::Clean));
+    assert!(pool.is_active_alive().await);
+    assert_eq!(pool.backend.launches.lock().await.len(), 1);
+    assert_eq!(
+        pool.rollback_to_lkg().await.unwrap().generation_id,
+        generation("a").generation_id
+    );
+    shutdown(&pool).await;
+}

@@ -265,6 +265,10 @@ impl MultithreadProbe for Arc<SystemWorkerdSpawner> {
     }
 }
 impl PoolBackend for Arc<SystemWorkerdSpawner> {
+    async fn is_instance_alive(&self, instance: &PoolInstance) -> bool {
+        self.as_ref().is_instance_alive(instance).await
+    }
+
     async fn spawn_candidate(
         &self,
         instance: &PoolInstance,
@@ -281,6 +285,10 @@ impl PoolBackend for Arc<SystemWorkerdSpawner> {
 }
 
 impl PoolBackend for SystemWorkerdSpawner {
+    async fn is_instance_alive(&self, instance: &PoolInstance) -> bool {
+        self.address(instance).await.is_ok()
+    }
+
     async fn spawn_candidate(
         &self,
         instance: &PoolInstance,

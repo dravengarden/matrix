@@ -145,7 +145,7 @@ async fn real_pack_hot_swap_and_offline_rollback_preserve_state() -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restart_requires_explicit_offline_reactivation() -> Result<()> {
+async fn restart_restores_accepted_pack_only_while_trusted() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut v1 = artifact("v1");
     v1["skills_manifest"] = json!(format!("[]{}", " ".repeat(70000)));
@@ -157,9 +157,28 @@ async fn restart_requires_explicit_offline_reactivation() -> Result<()> {
     drop(opened);
     let opened = start(&bytes).await?;
     let diag = http(&opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
-    assert_eq!(diag.get("active_generation"), Some(&Value::Null));
-    activate(&opened, &v1, Some(&v1), "rollback_to_last_accepted").await;
+    assert_eq!(diag["active_generation"], v1["generation_id"]);
     commit(&opened, 2, json!({"release":"v1","prior":"v1"})).await?;
+    opened.shutdown().await?;
+    drop(opened);
+
+    let v2 = artifact("v2");
+    let opened = start(&settings(tmp.path(), &[&v2])).await?;
+    let diag = http(&opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
+    assert_eq!(diag.get("active_generation"), Some(&Value::Null));
+    assert_eq!(
+        http(
+            &opened,
+            DEPLOY,
+            request(&v1, Some(&v1)),
+            StatusCode::FORBIDDEN
+        )
+        .await,
+        json!({"error":"untrusted_pack_provenance"})
+    );
+    let replacement = http(&opened, DEPLOY, request(&v2, Some(&v1)), StatusCode::OK).await;
+    assert_eq!(replacement["active_generation"], v2["generation_id"]);
+    commit(&opened, 3, json!({"release":"v2","prior":"v1"})).await?;
     opened.shutdown().await
 }
 
@@ -308,5 +327,44 @@ async fn pending_deploy_leaves_ingress_available_and_redacts_failures() -> Resul
     })
     .await?;
     assert_eq!(error, json!({"error":"pack_activation_failed"}));
+    opened.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redeploy_same_accepted_pack_only_after_child_exit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let v1 = artifact("v1");
+    let v2 = artifact("v2");
+    let opened = start(&settings(tmp.path(), &[&v1, &v2])).await?;
+    activate(&opened, &v1, None, "normal").await;
+    activate(&opened, &v2, Some(&v1), "normal").await;
+    commit(&opened, 1, json!({"release":"v2"})).await?;
+    let redeploy = request(&v2, Some(&v2));
+    assert_eq!(
+        http(&opened, DEPLOY, redeploy.clone(), StatusCode::BAD_REQUEST).await,
+        json!({"error":"invalid_request"})
+    );
+
+    // Stop just the process, leaving the supervisor routing to the dead slot.
+    let worker = opened.worker.as_ref().unwrap();
+    {
+        let lease = worker.pool.acquire()?;
+        worker.spawner.terminate_instance(lease.instance()).await;
+    }
+    let failed = http(
+        &opened,
+        TURN,
+        json!({"actor":"actor","op_id":"turn-2","input":{}}),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(failed, json!({"error":"home_unavailable"}));
+    let result = http(&opened, DEPLOY, redeploy, StatusCode::OK).await;
+    assert_eq!(result["outcome"], "rollback_to_last_accepted");
+    assert_eq!(result["active_generation"], v2["generation_id"]);
+    assert_eq!(result["lkg_generation"], v1["generation_id"]);
+    commit(&opened, 2, json!({"release":"v2","prior":"v2"})).await?;
+    activate(&opened, &v1, Some(&v2), "rollback_to_last_accepted").await;
+    commit(&opened, 3, json!({"release":"v1","prior":"v2"})).await?;
     opened.shutdown().await
 }

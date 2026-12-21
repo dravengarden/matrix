@@ -339,6 +339,14 @@ impl LocalPackDeployHost {
 }
 
 impl DeployHost for LocalPackDeployHost {
+    fn accepted_artifact(&self, host: &str, component: &str) -> Result<Option<Vec<u8>>> {
+        self.installed
+            .get(&(host.into(), component.into()))
+            .and_then(|installed| installed.active.as_ref())
+            .map(|active| self.read_accepted(active.artifact.digest()))
+            .transpose()
+    }
+
     fn inspect(&self, host: &str, component: &str, artifact: &[u8]) -> Result<Candidate> {
         let pack = self.verified(artifact, component)?;
         ensure!(pack.host_id == host, PackReject::TargetMismatch);

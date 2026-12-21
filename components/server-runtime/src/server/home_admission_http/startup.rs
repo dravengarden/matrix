@@ -68,6 +68,8 @@ pub struct OpenedHomeAdmission<B = NoPackPoolBackend, E = ProposalExecutor> {
     runtime: Option<Weak<ActorRuntimeHost<B, E>>>,
     #[cfg(all(test, target_os = "linux"))]
     checkpoints: crate::actor_ledger::CheckpointController,
+    #[cfg(all(test, target_os = "linux"))]
+    worker: Option<tests::LiveWorker>,
     pub service: Arc<HomeAdmissionHttpService>,
 }
 
@@ -537,8 +539,11 @@ struct HomeParts {
     host: Arc<PinnedHomeAdmissionHost>,
 }
 
-fn open_parts(config: HomeAdmissionStartupConfig, on_disconnect: Disconnect) -> Result<HomeParts> {
-    let StartupPins { owners, keys } = config.pins()?;
+fn open_parts(
+    config: HomeAdmissionStartupConfig,
+    StartupPins { owners, keys }: StartupPins,
+    on_disconnect: Disconnect,
+) -> Result<HomeParts> {
     let store = FileNetmapFloorStore::open(&config.state_dir, &config.home_id)?;
     let floors = store.current.floors.clone();
     let revoked = floors
@@ -593,12 +598,13 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
         config.pack_runtime.is_none(),
         "pack_runtime requires deploy authentication"
     );
+    let pins = config.pins()?;
     let HomeParts {
         writer,
         admission,
         settings,
         host,
-    } = open_parts(config, on_disconnect)?;
+    } = open_parts(config, pins, on_disconnect)?;
     #[cfg(all(test, target_os = "linux"))]
     let checkpoints = writer.checkpoints().clone();
     let runtime = Arc::new(ActorRuntimeHost::new(
@@ -611,6 +617,8 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
     let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     Ok(OpenedHomeAdmission {
         runtime: Some(Arc::downgrade(&runtime)),
+        #[cfg(all(test, target_os = "linux"))]
+        worker: None,
         #[cfg(all(test, target_os = "linux"))]
         checkpoints,
         service: Arc::new(service),
@@ -713,6 +721,7 @@ async fn open_config<C: DeployConsumeClient + 'static>(
     #[cfg(target_os = "linux")]
     {
         use matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe;
+        let pins = config.pins()?;
         let cfg = tokio::task::spawn_blocking(move || cfg.validate(expected_owner_uid)).await??;
         let (profile, client) = auth(&cfg.policy_revision)?;
         cfg.validate_profile(&profile)?;
@@ -722,14 +731,34 @@ async fn open_config<C: DeployConsumeClient + 'static>(
             "workerd requires --multithreaded"
         );
         let handle = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
+        let home_id = config.home_id.clone();
+        let (opened, deployer) = tokio::task::spawn_blocking(move || {
             let dir = config.state_dir.clone();
-            let parts = open_parts(config, on_disconnect)?;
+            let parts = open_parts(config, pins, on_disconnect)?;
             cfg.open_live(parts, &dir, probe, handle, (profile, client))
         })
-        .await?
+        .await??;
+        let component_id = &deployer.component_id;
+        match deployer
+            .activator
+            .restore_accepted_pack(&home_id, component_id, deployer.pool.clone())
+            .await
+        {
+            Ok(Some(_)) => tracing::info!(%home_id, %component_id, "Restored accepted Home Pack"),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%home_id, %component_id, %error, "Home Pack recovery failed, keeping deployment available")
+            }
+        }
+        opened.service.home.lock().await.deployer = Some(Arc::new(deployer));
+        Ok(opened)
     }
 }
+
+#[cfg(target_os = "linux")]
+type LiveDeployer = super::backend::LivePackDeployer<
+    Arc<matrix_codeact_runtime::bluegreen_pool::SystemWorkerdSpawner>,
+>;
 
 #[cfg(target_os = "linux")]
 impl PackRuntimeStartupConfig {
@@ -809,7 +838,7 @@ impl PackRuntimeStartupConfig {
         probe: matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe,
         handle: tokio::runtime::Handle,
         (profile, client): (ReceiptProfile, impl DeployConsumeClient + 'static),
-    ) -> Result<OpenedHomeAdmission> {
+    ) -> Result<(OpenedHomeAdmission, LiveDeployer)> {
         use crate::{
             actor_runtime::WorkerdActorPackExecutor,
             deploy_activator::{DeployActivator, DeployPool, LocalPackDeployHost, PackProvenance},
@@ -840,6 +869,11 @@ impl PackRuntimeStartupConfig {
             local_host,
             client,
         )?);
+        #[cfg(test)]
+        let worker = Some(tests::LiveWorker {
+            pool: pool.clone(),
+            spawner: spawner.clone(),
+        });
         let runtime = Arc::new(ActorRuntimeHost::with_deploy_pool(
             writer,
             admission,
@@ -847,17 +881,20 @@ impl PackRuntimeStartupConfig {
             WorkerdActorPackExecutor::new(spawner),
         ));
         let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
-        service.home.blocking_lock().deployer = Some(Arc::new(super::backend::LivePackDeployer {
+        let deployer = LiveDeployer {
             component_id: self.component_id,
             pool,
             activator,
-        }));
-        Ok(OpenedHomeAdmission {
+        };
+        let opened = OpenedHomeAdmission {
             runtime: None,
             #[cfg(test)]
             checkpoints,
+            #[cfg(test)]
+            worker,
             service: Arc::new(service),
-        })
+        };
+        Ok((opened, deployer))
     }
 }
 

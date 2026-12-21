@@ -42,6 +42,9 @@ pub trait DeployConsumeClient: Send {
 /// supplied bytes. Read floors from the installed dataset, even during recovery.
 pub trait DeployHost: Send {
     fn inspect(&self, host: &str, component: &str, artifact: &[u8]) -> Result<Candidate>;
+    fn accepted_artifact(&self, _host: &str, _component: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     /// Raw bundles use the artifact digest. Containers bind their module separately.
     fn bundle_digest(&self, artifact: &[u8]) -> Result<String> {
         Ok(crate::digest::hex_sha256(artifact))
@@ -130,7 +133,8 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
             return Err(DeployApprovalError::InvalidRequest);
         }
         if matches!(self.supervisor.acquire(), Err(PoolError::Shutdown))
-            || self.diagnostics().active_generation_id.as_ref() == Some(&spec.generation_id)
+            || (self.diagnostics().active_generation_id.as_ref() == Some(&spec.generation_id)
+                && tokio::runtime::Handle::current().block_on(self.supervisor.is_active_alive()))
         {
             return Err(DeployApprovalError::InvalidRequest);
         }
@@ -197,6 +201,43 @@ impl DeployActivator {
             floor_pending: false,
         }))))
     }
+
+    /// Restore through the normal gate so the accepted bytes must still meet
+    /// today's host policy, without replaying a previous approval.
+    pub async fn restore_accepted_pack<B: PoolBackend>(
+        &self,
+        target_host_id: &str,
+        component_id: &str,
+        pool: Arc<DeployPool<B>>,
+    ) -> Result<Option<DeployAuthorizationOutcome>> {
+        let target_host_id = target_host_id.to_owned();
+        let component_id = component_id.to_owned();
+        self.with_state(move |state| {
+            let Some(record) = state.store.accepted().iter().find(|record| {
+                record.target_host_id == target_host_id && record.component_id == component_id
+            }) else {
+                return Ok(None);
+            };
+            let artifact = state
+                .host
+                .accepted_artifact(&target_host_id, &component_id)?
+                .ok_or_else(|| anyhow::anyhow!("missing accepted Pack artifact"))?;
+            let request = DeployAuthorizationRequest {
+                target_host_id,
+                component_id,
+                pack_manifest: record.manifest.clone(),
+                artifact_digest: record.artifact_digest.clone(),
+                expected_current_digest: Some(record.artifact_digest.clone()),
+                release_id: "startup-recovery".into(),
+                approval_proof: None,
+            };
+            state
+                .activate(&request, &artifact, Some(pool.as_ref()))
+                .map(Some)
+        })
+        .await
+    }
+
     pub async fn activate_pack<B: PoolBackend>(
         &self,
         request: DeployAuthorizationRequest,
@@ -213,19 +254,27 @@ impl DeployActivator {
         self.activate(request, artifact, None).await
     }
 
-    // Keep the transaction alive through acceptance and drain on disconnect.
     async fn activate(
         &self,
         request: DeployAuthorizationRequest,
         artifact: Vec<u8>,
         pool: Option<Arc<dyn PackTrial>>,
     ) -> Result<DeployAuthorizationOutcome> {
+        self.with_state(move |state| state.activate(&request, &artifact, pool.as_deref()))
+            .await
+    }
+
+    // Keep the transaction alive through acceptance and drain on disconnect.
+    async fn with_state<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let shared = self.0.clone();
         tokio::task::spawn_blocking(move || {
             let mut state = shared
                 .lock()
                 .map_err(|error| anyhow::anyhow!("interrupted deployment: {error}"))?;
-            state.activate(&request, &artifact, pool.as_deref())
+            work(&mut state)
         })
         .await?
     }

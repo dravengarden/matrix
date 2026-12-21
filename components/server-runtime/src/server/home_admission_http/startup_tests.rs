@@ -456,3 +456,41 @@ async fn rejects_invalid_pack_runtime_before_opening_state() -> Result<()> {
     assert!(!dir.join("state").exists());
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+use matrix_codeact_runtime::bluegreen_pool::SystemWorkerdSpawner;
+
+#[cfg(target_os = "linux")]
+pub(super) struct LiveWorker {
+    pub(super) pool: Arc<crate::deploy_activator::DeployPool<Arc<SystemWorkerdSpawner>>>,
+    pub(super) spawner: Arc<SystemWorkerdSpawner>,
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn invalid_home_pins_never_execute_workerd() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir()?;
+    let binary = tmp.path().join("workerd");
+    let marker = tmp.path().join("probed");
+    fs::write(&binary, "#!/bin/sh\n: > \"${0%/*}/probed\"\nexit 1\n")?;
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+    let mut cfg = pack_config(tmp.path());
+    cfg["pack_runtime"]["workerd_binary"] = json!(binary);
+    cfg["owner_keys"] = json!([]);
+    let bytes = serde_json::to_vec(&cfg)?;
+    let mut attempted_auth = false;
+    let result = open_from_config_json_with_deploy(&bytes, Arc::new(|_| Ok(())), |_| {
+        attempted_auth = true;
+        Ok((
+            matrix_server_auth::deploy_approval::fixtures::profile(),
+            pack_deploy_tests::Offline,
+        ))
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(!attempted_auth);
+    assert!(!marker.exists());
+    assert!(!tmp.path().join("state").exists());
+    Ok(())
+}
