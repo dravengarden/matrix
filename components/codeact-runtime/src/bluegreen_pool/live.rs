@@ -141,6 +141,15 @@ pub struct FrozenWorker {
     memory_mb: u32,
 }
 
+// Launch holds the allocation alive. A rollback can reuse the generation
+// within one supervisor, but always gets a new local launch ID.
+fn launch_key(instance: &PoolInstance) -> (usize, u64) {
+    (
+        Arc::as_ptr(&instance.generation) as usize,
+        instance.launch_id,
+    )
+}
+
 struct Launch {
     child: Child,
     generation: Arc<PoolGenerationSpec>,
@@ -155,7 +164,7 @@ struct Registration {
 pub struct SystemWorkerdSpawner {
     probe: SystemMultithreadProbe,
     workers: Mutex<HashMap<(String, u32), Registration>>,
-    launches: AsyncMutex<HashMap<u64, Launch>>,
+    launches: AsyncMutex<HashMap<(usize, u64), Launch>>,
 }
 
 impl SystemWorkerdSpawner {
@@ -226,7 +235,7 @@ impl SystemWorkerdSpawner {
     async fn address(&self, instance: &PoolInstance) -> io::Result<SocketAddr> {
         let mut launches = self.launches.lock().await;
         let launch = launches
-            .get_mut(&instance.launch_id)
+            .get_mut(&launch_key(instance))
             .filter(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
             .ok_or_else(|| io::Error::other("retired or foreign launch"))?;
         if launch.child.try_wait()?.is_some() {
@@ -310,7 +319,7 @@ impl PoolBackend for SystemWorkerdSpawner {
             .map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         let mut launches = self.launches.lock().await;
-        let std::collections::hash_map::Entry::Vacant(slot) = launches.entry(instance.launch_id)
+        let std::collections::hash_map::Entry::Vacant(slot) = launches.entry(launch_key(instance))
         else {
             return Err("duplicate workerd launch".into());
         };
@@ -340,7 +349,7 @@ impl PoolBackend for SystemWorkerdSpawner {
             .launches
             .lock()
             .await
-            .get_mut(&instance.launch_id)
+            .get_mut(&launch_key(instance))
             .filter(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
             .and_then(|launch| launch.config.take())
             .ok_or("missing candidate config")?;
@@ -355,12 +364,12 @@ impl PoolBackend for SystemWorkerdSpawner {
         let launch = {
             let mut launches = self.launches.lock().await;
             if !launches
-                .get(&instance.launch_id)
+                .get(&launch_key(instance))
                 .is_some_and(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
             {
                 return;
             }
-            launches.remove(&instance.launch_id)
+            launches.remove(&launch_key(instance))
         };
         if let Some(mut launch) = launch {
             let child = &mut launch.child;
@@ -394,7 +403,8 @@ impl SystemWorkerdSpawner {
             .launches
             .lock()
             .await
-            .get(&instance.launch_id)
+            .get(&launch_key(instance))
+            .filter(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
             .and_then(|launch| launch.child.id())
             .ok_or_else(|| io::Error::other("workerd exited"))?;
         check_threads(pid).await?;

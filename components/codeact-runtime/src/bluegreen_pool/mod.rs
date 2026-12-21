@@ -13,7 +13,7 @@ pub use live::*;
 mod tests;
 
 pub use command::*;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
@@ -85,9 +85,7 @@ pub struct PoolDiagnosticsSnapshot {
     pub last_outcome: Option<PromotionOutcome>,
 }
 
-static NEXT_LAUNCH_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Unique across supervisors even if rollback reuses a color and digest.
+/// Unique within a supervisor even if rollback reuses a color and digest.
 /// Route by launch_id so a timed-out lease cannot address a replacement.
 #[derive(Debug)]
 pub struct PoolInstance {
@@ -182,9 +180,9 @@ pub struct PoolSupervisor<B> {
     backend: B,
     max_memory_mb: u32,
     routing: Mutex<Routing>,
-    // Own both colors through candidate cleanup
+    // Own the launch sequence and both colors through candidate cleanup
     // or retired termination. Readers never take this lock.
-    mutations: Arc<AsyncMutex<()>>,
+    mutations: Arc<AsyncMutex<u64>>,
 }
 
 impl<B: PoolBackend> PoolSupervisor<B> {
@@ -255,8 +253,9 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<SwapOutcome, PoolError> {
         tokio::runtime::Handle::current().block_on(async {
-            let _guard = self.mutations.lock().await;
-            self.promote_locked(Some(Arc::new(spec)), accept).await
+            let mut sequence = self.mutations.lock().await;
+            self.promote_locked(&mut sequence, Some(Arc::new(spec)), accept)
+                .await
         })
     }
 
@@ -267,11 +266,11 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<RollbackOutcome, PoolError> {
         tokio::runtime::Handle::current().block_on(async {
-            let _guard = self.mutations.lock().await;
+            let mut sequence = self.mutations.lock().await;
             if self.route().lkg_fallback_spec.as_deref() != Some(&spec) {
                 return Err(PoolError::NoRollbackTarget);
             }
-            self.promote_locked(None, accept).await
+            self.promote_locked(&mut sequence, None, accept).await
         })
     }
 
@@ -283,12 +282,12 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         self: &Arc<Self>,
         candidate: Option<Arc<PoolGenerationSpec>>,
     ) -> Result<SwapOutcome, PoolError> {
-        let guard = self.mutations.clone().lock_owned().await;
+        let mut sequence = self.mutations.clone().lock_owned().await;
         let pool = self.clone();
         // Once admitted, cleanup must survive cancellation of the caller.
         tokio::spawn(async move {
-            let _guard = guard;
-            pool.promote_locked(candidate, || Ok(())).await
+            pool.promote_locked(&mut sequence, candidate, || Ok(()))
+                .await
         })
         .await
         .map_err(|error| PoolError::SupervisorTaskFailed(error.to_string()))?
@@ -296,12 +295,13 @@ impl<B: PoolBackend> PoolSupervisor<B> {
 
     async fn promote_locked(
         &self,
+        sequence: &mut u64,
         candidate: Option<Arc<PoolGenerationSpec>>,
         accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<SwapOutcome, PoolError> {
-        let launch_id = NEXT_LAUNCH_ID.fetch_add(1, Ordering::Relaxed);
+        *sequence += 1;
         let rollback = candidate.is_none();
-        let result = self.activate(launch_id, candidate, accept).await;
+        let result = self.activate(*sequence, candidate, accept).await;
         self.route().last_outcome = Some(if rollback {
             PromotionOutcome::Rollback(result.clone())
         } else {

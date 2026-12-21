@@ -65,7 +65,7 @@ async fn pool() -> Pool {
 
 async fn pid(pool: &Pool) -> u32 {
     let lease = pool.acquire().unwrap();
-    pool.backend.launches.lock().await[&lease.instance().launch_id]
+    pool.backend.launches.lock().await[&launch_key(lease.instance())]
         .child
         .id()
         .unwrap()
@@ -379,11 +379,12 @@ async fn register_and_promote_shared_worker() {
     other.swap_to_candidate(spec).await.unwrap();
     let a = pool.acquire().unwrap();
     let b = other.acquire().unwrap();
-    assert_ne!(a.instance().launch_id, b.instance().launch_id);
+    assert_eq!((a.instance().launch_id, b.instance().launch_id), (1, 1));
+    assert_ne!(launch_key(a.instance()), launch_key(b.instance()));
     let foreign = PoolInstance {
         launch_id: a.instance().launch_id,
         color: a.instance().color,
-        generation: b.instance().generation.clone(),
+        generation: Arc::new((*a.instance().generation).clone()),
     };
     backend.terminate_instance(&foreign).await;
     backend.connect_instance(a.instance()).await.unwrap();
