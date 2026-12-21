@@ -478,9 +478,17 @@ async fn open_home_service(
     let Some(path) = config else {
         return Ok(None);
     };
-    let opened = home_admission_http::startup::open_from_config_file(path, home_disconnect(state))
-        .await
-        .context("opening Home admission")?;
+    let opened = home_admission_http::startup::open_from_config_file_with_cardea(
+        path,
+        home_disconnect(state),
+        state
+            .product_authentication
+            .provider("cardea")
+            .cloned()
+            .zip(state.store.clone()),
+    )
+    .await
+    .context("opening Home admission")?;
     reconcile_home_service(opened).await
 }
 
@@ -498,6 +506,7 @@ async fn home_transport(
     let canonical = match request.uri().path() {
         "/v1/home/diagnostics" => Some("/api/home-admission/v1/diagnostics"),
         "/v1/home/actors/turn" => Some("/api/home-admission/v1/actors/turn"),
+        "/v1/home/packs/deploy" => Some("/api/home-admission/v1/packs/deploy"),
         "/v1/home/status" => Some("/api/home-admission/v1/status"),
         "/v1/home/admit" => Some("/api/home-admission/v1/sessions"),
         "/v1/home/netmap/revocations" => Some("/api/home-admission/v1/netmap/revocations"),
@@ -591,6 +600,11 @@ mod home_admission_tests {
                 None
             };
             let (url, server) = listen(state, service).await;
+            let deploy = || {
+                client.post(format!("{url}/packs/deploy")).json(&json!({
+                    "artifact_base64":"e30=", "release_id":"v1", "artifact_digest":"a".repeat(64)
+                }))
+            };
             let diagnostics = || client.get(format!("{url}/diagnostics"));
             let turn = || {
                 client.post(format!("{url}/actors/turn")).json(&json!({
@@ -600,7 +614,7 @@ mod home_admission_tests {
             if enabled {
                 // Plain forwarded HTTP stops at the HTTPS policy. Claiming
                 // HTTPS still cannot manufacture a verified local origin.
-                for request in [diagnostics(), turn()] {
+                for request in [diagnostics(), turn(), deploy()] {
                     assert_eq!(
                         request
                             .header("x-forwarded-for", "127.0.0.1")
@@ -611,7 +625,7 @@ mod home_admission_tests {
                         StatusCode::UPGRADE_REQUIRED
                     );
                 }
-                for request in [diagnostics(), turn()] {
+                for request in [diagnostics(), turn(), deploy()] {
                     assert_eq!(
                         request
                             .header("x-forwarded-for", "127.0.0.1")
@@ -630,14 +644,16 @@ mod home_admission_tests {
                 assert!(body["wal_frames"].is_u64());
                 assert_eq!(body["in_flight"], 0);
                 assert_eq!(body["unsettled_effects"], 0);
-                let response = turn().send().await.unwrap();
-                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(
-                    response.json::<serde_json::Value>().await.unwrap(),
-                    json!({"error":"pack_unavailable"})
-                );
+                for request in [turn(), deploy()] {
+                    let response = request.send().await.unwrap();
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(
+                        response.json::<serde_json::Value>().await.unwrap(),
+                        json!({"error":"pack_unavailable"})
+                    );
+                }
             } else {
-                for request in [diagnostics(), turn()] {
+                for request in [diagnostics(), turn(), deploy()] {
                     assert_eq!(
                         request.send().await.unwrap().status(),
                         StatusCode::SERVICE_UNAVAILABLE
@@ -648,6 +664,39 @@ mod home_admission_tests {
             server.abort();
             let _ = server.await;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn pack_startup_requires_cardea_v4() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let dir = fixture._root.path();
+        let mut config: serde_json::Value = serde_json::from_slice(&settings(dir)).unwrap();
+        let binary = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("workerd"))
+            .find(|path| path.is_file())
+            .expect("pinned workerd");
+        config["pack_runtime"] = json!({"workerd_binary":binary, "component_id":"test",
+            "max_memory_mb":64, "policy_revision":"p1"});
+        let path = dir.join("config");
+        std::fs::write(&path, config.to_string()).unwrap();
+        assert!(
+            state
+                .product_authentication
+                .provider("cardea")
+                .and_then(|provider| provider.v4())
+                .is_none()
+        );
+        assert!(open_home_service(Some(&path), state).await.is_err());
+        // Temp files also fail the production owner check. Exercise the bytes
+        // directly so the test independently covers missing deploy credentials.
+        assert!(
+            from_bytes(config.to_string().as_bytes(), home_disconnect(state))
+                .await
+                .is_err()
+        );
+        assert!(!dir.join("home").exists());
     }
 
     #[tokio::test]

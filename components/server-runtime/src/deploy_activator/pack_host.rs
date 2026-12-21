@@ -41,18 +41,39 @@ pub struct ActorPackArtifact {
     pub mcp_bindings: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackReject {
+    InvalidArtifact,
+    TargetMismatch,
+    UntrustedProvenance,
+    UndeclaredAuthority,
+}
+
+impl std::fmt::Display for PackReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for PackReject {}
+
 impl ActorPackArtifact {
+    /// Derive the requested authority only. The host still inspects the exact bytes.
+    pub fn parse_manifest(bytes: &[u8], component: &str) -> Result<PackManifest> {
+        Ok(Self::parse(bytes, component)?.manifest())
+    }
+
     fn parse(bytes: &[u8], component: &str) -> Result<Self> {
-        let pack: Self = serde_json::from_slice(bytes)?;
+        let pack: Self = serde_json::from_slice(bytes).map_err(|_| PackReject::InvalidArtifact)?;
+        ensure!(pack.component_id == component, PackReject::TargetMismatch);
         ensure!(
             pack.schema == "dravengarden.matrix.actor-pack/v1"
-                && pack.component_id == component
                 && !pack.module_source.trim().is_empty(),
-            "invalid actor pack"
+            PackReject::InvalidArtifact
         );
         ensure!(
             pack.writer_version.is_none_or(|w| w <= pack.reader_version),
-            "writer exceeds reader"
+            PackReject::InvalidArtifact
         );
         let mut seen = std::collections::BTreeSet::new();
         for name in &pack.capabilities {
@@ -62,10 +83,12 @@ impl ActorPackArtifact {
                         || b.is_ascii_digit()
                         || b"-_.:".contains(&b))
                     && seen.insert(name),
-                "invalid capability"
+                PackReject::InvalidArtifact
             );
         }
-        pack.generation().validate(3584)?;
+        pack.generation()
+            .validate(3584)
+            .map_err(|_| PackReject::InvalidArtifact)?;
         Ok(pack)
     }
     fn generation(&self) -> PoolGenerationSpec {
@@ -119,10 +142,7 @@ impl Entry {
             .chain(&self.required_capabilities)
             .chain(std::iter::once(&self.capability).filter(|s| !s.is_empty()))
         {
-            ensure!(
-                declared.contains(required),
-                "undeclared capability: {required}"
-            );
+            ensure!(declared.contains(required), PackReject::UndeclaredAuthority);
         }
         let explicit = !self.capability.is_empty()
             || !self.capabilities.is_empty()
@@ -133,14 +153,14 @@ impl Entry {
             }
             ensure!(
                 explicit || name == "read" || declared.contains(name),
-                "undeclared tool or binding: {name}"
+                PackReject::UndeclaredAuthority
             );
             let normalized = name.to_ascii_lowercase().replace('_', "-");
             for privileged in ["secret", "deploy", "custody", "netmap", "host-admin"] {
                 if normalized.contains(privileged) {
                     ensure!(
                         declared.iter().any(|c| c == privileged),
-                        "undeclared privileged binding: {privileged}"
+                        PackReject::UndeclaredAuthority
                     );
                 }
             }
@@ -158,7 +178,10 @@ fn check_manifest(raw: &str, declared: &[String]) -> Result<()> {
             entry.check(declared)?;
         }
     } else {
-        ensure!(raw.trim_start().starts_with('{'), "invalid pack manifest");
+        ensure!(
+            raw.trim_start().starts_with('{'),
+            PackReject::InvalidArtifact
+        );
         serde_json::from_str::<Entry>(raw)?.check(declared)?;
     }
     Ok(())
@@ -228,7 +251,7 @@ impl LocalPackDeployHost {
                     .provenance
                     .first_party_digests
                     .contains(&hex_sha256(bytes)),
-            "unauthenticated first-party pack"
+            PackReject::UntrustedProvenance
         );
         check_manifest(&pack.skills_manifest, &pack.capabilities)?;
         check_manifest(&pack.mcp_bindings, &pack.capabilities)?;
@@ -318,7 +341,7 @@ impl LocalPackDeployHost {
 impl DeployHost for LocalPackDeployHost {
     fn inspect(&self, host: &str, component: &str, artifact: &[u8]) -> Result<Candidate> {
         let pack = self.verified(artifact, component)?;
-        ensure!(pack.host_id == host, "wrong pack host");
+        ensure!(pack.host_id == host, PackReject::TargetMismatch);
         let current = self.installed.get(&(host.into(), component.into()));
         Ok(Candidate {
             manifest: pack.manifest(),

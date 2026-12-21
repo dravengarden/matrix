@@ -1,0 +1,312 @@
+use super::*;
+use crate::digest::hex_sha256;
+use base64::engine::general_purpose::STANDARD;
+use matrix_server_auth::deploy_approval::{
+    Consumption, ConsumptionConfirmation, fixtures::profile,
+};
+
+pub(super) struct Offline;
+impl DeployConsumeClient for Offline {
+    fn consume(
+        &mut self,
+        _: &Consumption,
+    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+        panic!("unexpected consume")
+    }
+    fn reconcile(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
+        panic!("unexpected reconcile")
+    }
+}
+
+const DEPLOY: &str = "/v1/home/packs/deploy";
+const TURN: &str = "/v1/home/actors/turn";
+const DIAGNOSTICS: &str = "/v1/home/diagnostics";
+
+fn artifact(version: &str) -> Value {
+    let source = r#"export default { async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/healthz') return new Response('ok');
+        if (request.method !== 'POST' || path !== '/transition') return new Response(null,{status:400});
+        const {snapshot, op_id} = await request.json();
+        return new Response(JSON.stringify({
+            actorId:snapshot.actorId, expectedVersion:snapshot.version, opId:op_id,
+            state:{release:'VERSION', prior:snapshot.state?.release},
+            events:[], messages:[], wakes:[], effects:[], reservations:[], resources:[], objects:[]
+        }));
+    }}"#.replace("VERSION",version);
+    json!({"schema":"dravengarden.matrix.actor-pack/v1", "host_id":"home","component_id":"test",
+        "generation_id":hex_sha256(version.as_bytes()),"origin":"FirstParty","capabilities":["read"],
+        "memory_mb":64,"reader_version":1,"writer_version":1,"module_source":source,
+        "skills_manifest":"[]","mcp_bindings":"{}"})
+}
+
+fn request(pack: &Value, previous: Option<&Value>) -> Value {
+    let bytes = pack.to_string();
+    json!({"artifact_base64":STANDARD.encode(&bytes), "artifact_digest":hex_sha256(bytes.as_bytes()),
+        "release_id":pack["generation_id"],
+        "expected_current_digest":previous.map(|p| hex_sha256(p.to_string().as_bytes()))})
+}
+
+fn settings(dir: &Path, trusted: &[&Value]) -> Vec<u8> {
+    let mut cfg = pack_config(dir);
+    cfg["pack_runtime"]["first_party_digests"] = json!(
+        trusted
+            .iter()
+            .map(|pack| hex_sha256(pack.to_string().as_bytes()))
+            .collect::<Vec<_>>()
+    );
+    serde_json::to_vec(&cfg).unwrap()
+}
+
+async fn start(bytes: &[u8]) -> Result<OpenedHomeAdmission> {
+    open_from_config_json_with_deploy(bytes, Arc::new(|_| Ok(())), |revision| {
+        assert_eq!(revision, "policy-1");
+        Ok((profile(), Offline))
+    })
+    .await
+}
+
+async fn http(opened: &OpenedHomeAdmission, path: &str, body: Value, status: StatusCode) -> Value {
+    let req = if path == DIAGNOSTICS {
+        Request::get(path)
+    } else {
+        Request::post(path)
+    };
+    let response = app(opened.service.clone())
+        .oneshot(
+            req.header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let code = response.status();
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(code, status, "{path} {value}");
+    value
+}
+
+async fn activate(
+    opened: &OpenedHomeAdmission,
+    pack: &Value,
+    previous: Option<&Value>,
+    outcome: &str,
+) {
+    let body = request(pack, previous);
+    let result = http(opened, DEPLOY, body.clone(), StatusCode::OK).await;
+    assert_eq!(
+        result,
+        json!({
+            "target_host_id":"home", "component_id":"test", "artifact_digest":body["artifact_digest"],
+            "release_id":body["release_id"], "outcome":outcome, "active_generation":pack["generation_id"],
+            "lkg_generation":previous.filter(|_| outcome == "normal").map(|p| &p["generation_id"])
+        })
+    );
+    let diag = http(opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
+    assert_eq!(diag["active_generation"], pack["generation_id"]);
+}
+
+async fn commit(opened: &OpenedHomeAdmission, revision: i64, expected: Value) -> Result<()> {
+    let receipt = http(
+        opened,
+        TURN,
+        json!({"actor":"actor","op_id":format!("turn-{revision}"),"input":{}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(receipt["revision"], revision);
+    assert_eq!(receipt["replayed"], false);
+    assert!(!receipt["receipt_id"].is_null());
+    opened.checkpoints.with_reader(|db| {
+        let bytes: Vec<u8> =
+            db.query_row("SELECT state FROM actors WHERE actor='actor'", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(serde_json::from_slice::<Value>(&bytes)?["state"], expected);
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pack_hot_swap_and_offline_rollback_preserve_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let v1 = artifact("v1");
+    let v2 = artifact("v2");
+    let opened = start(&settings(tmp.path(), &[&v1, &v2])).await?;
+    activate(&opened, &v1, None, "normal").await;
+    commit(&opened, 1, json!({"release":"v1"})).await?;
+    activate(&opened, &v2, Some(&v1), "normal").await;
+    commit(&opened, 2, json!({"release":"v2","prior":"v1"})).await?;
+    activate(&opened, &v1, Some(&v2), "rollback_to_last_accepted").await;
+    commit(&opened, 3, json!({"release":"v1","prior":"v2"})).await?;
+    opened.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_requires_explicit_offline_reactivation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut v1 = artifact("v1");
+    v1["skills_manifest"] = json!(format!("[]{}", " ".repeat(70000)));
+    let bytes = settings(tmp.path(), &[&v1]);
+    let opened = start(&bytes).await?;
+    activate(&opened, &v1, None, "normal").await;
+    commit(&opened, 1, json!({"release":"v1"})).await?;
+    opened.shutdown().await?;
+    drop(opened);
+    let opened = start(&bytes).await?;
+    let diag = http(&opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
+    assert_eq!(diag.get("active_generation"), Some(&Value::Null));
+    activate(&opened, &v1, Some(&v1), "rollback_to_last_accepted").await;
+    commit(&opened, 2, json!({"release":"v1","prior":"v1"})).await?;
+    opened.shutdown().await
+}
+
+#[tokio::test]
+async fn rejects_untrusted_or_misdirected_pack_deployments() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let v1 = artifact("v1");
+    let body = request(&v1, None);
+    let disabled = open_from_config_json(
+        &serde_json::to_vec(&config(tmp.path()))?,
+        Arc::new(|_| Ok(())),
+    )
+    .await?;
+    assert_eq!(
+        http(
+            &disabled,
+            DEPLOY,
+            body.clone(),
+            StatusCode::SERVICE_UNAVAILABLE
+        )
+        .await,
+        json!({"error":"pack_unavailable"})
+    );
+    disabled.shutdown().await?;
+    drop(disabled);
+    let mut privileged = artifact("privileged");
+    privileged["capabilities"] = json!(["secret"]);
+    let mut undeclared = artifact("undeclared");
+    undeclared["mcp_bindings"] = json!(r#"{"bindings":[{"name":"shell.exec"}]}"#);
+    let opened = start(&settings(tmp.path(), &[&v1, &privileged, &undeclared])).await?;
+    let remote = routes::<()>()
+        .layer(Extension(opened.service.clone()))
+        .layer(Extension(VerifiedHomeAdmissionOrigin::RemotePeer {
+            peer_node_id: "peer".into(),
+            presentation_generation: 1,
+        }));
+    let response = remote
+        .oneshot(Request::post(DEPLOY).body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 1024).await?)?,
+        json!({"error":"forbidden"})
+    );
+    for (pack, reason) in [
+        (artifact("untrusted"), "untrusted_pack_provenance"),
+        (privileged, "approval_required"),
+        (undeclared, "undeclared_pack_authority"),
+    ] {
+        assert_eq!(
+            http(&opened, DEPLOY, request(&pack, None), StatusCode::FORBIDDEN).await,
+            json!({"error":reason})
+        );
+    }
+    for field in [
+        "target_host_id",
+        "component_id",
+        "artifact_digest",
+        "expected_current_digest",
+        "pack_manifest",
+    ] {
+        let mut bad = body.clone();
+        bad[field] = if field == "pack_manifest" {
+            json!("core_binary")
+        } else {
+            json!("a".repeat(64))
+        };
+        assert_eq!(
+            http(
+                &opened,
+                "/api/home-admission/v1/packs/deploy",
+                bad,
+                StatusCode::CONFLICT
+            )
+            .await,
+            json!({"error":"target_mismatch"})
+        );
+    }
+    let mut bad_proof = body.clone();
+    bad_proof["approval_proof"] =
+        json!({"intent_id":"id","request_id":"r","revision":1,"receipt":"private details"});
+    assert_eq!(
+        http(&opened, DEPLOY, bad_proof, StatusCode::FORBIDDEN).await,
+        json!({"error":"invalid_receipt"})
+    );
+    for value in ["", "!", "e30="] {
+        let mut bad = body.clone();
+        bad["artifact_base64"] = json!(value);
+        assert_eq!(
+            http(&opened, DEPLOY, bad, StatusCode::BAD_REQUEST).await,
+            json!({"error":"invalid_request"})
+        );
+    }
+    opened.shutdown().await
+}
+
+#[tokio::test]
+async fn pending_deploy_leaves_ingress_available_and_redacts_failures() -> Result<()> {
+    use crate::server::home_admission_http::{DeployPayload, backend::PackDeployer};
+    use matrix_codeact_runtime::bluegreen_pool::PoolError;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Paused {
+        started: Notify,
+        resume: Notify,
+    }
+
+    impl PackDeployer for Paused {
+        fn component_id(&self) -> &str {
+            "test"
+        }
+
+        fn deploy(
+            &self,
+            _: String,
+            _: DeployPayload,
+        ) -> futures::future::BoxFuture<'_, Result<Value>> {
+            Box::pin(async {
+                self.started.notify_one();
+                self.resume.notified().await;
+                Err(PoolError::PreflightFailed("private details".into()).into())
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let bytes = serde_json::to_vec(&config(tmp.path()))?;
+    let opened = open_from_config_json(&bytes, Arc::new(|_| Ok(()))).await?;
+    let paused = Arc::new(Paused::default());
+    opened.service.home.lock().await.deployer = Some(paused.clone());
+    let deployment = http(
+        &opened,
+        DEPLOY,
+        request(&artifact("v1"), None),
+        StatusCode::BAD_GATEWAY,
+    );
+    let observe = async {
+        paused.started.notified().await;
+        let diag = http(&opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
+        assert!(diag["active_generation"].is_null());
+        paused.resume.notify_one();
+    };
+    let (error, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(deployment, observe)
+    })
+    .await?;
+    assert_eq!(error, json!({"error":"pack_activation_failed"}));
+    opened.shutdown().await
+}

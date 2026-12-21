@@ -17,7 +17,7 @@ mod cardea_v4_client;
 mod pack_host;
 pub use cardea_v4_client::{CardeaV4DeployConsumeClient, DeployReceiptProfile};
 #[cfg(target_os = "linux")]
-pub use pack_host::{ActorPackArtifact, LocalPackDeployHost, PackProvenance};
+pub use pack_host::{ActorPackArtifact, LocalPackDeployHost, PackProvenance, PackReject};
 
 #[cfg(test)]
 mod tests;

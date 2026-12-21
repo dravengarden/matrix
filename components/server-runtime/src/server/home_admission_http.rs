@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use matrix_codeact_runtime::bluegreen_pool::{PoolBackend, PoolError};
+use matrix_server_auth::deploy_approval::{DeployApprovalError, PackManifest};
 use matrix_server_auth::netmap::{Netmap, NetmapFloorState, OwnerKeyPins};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -72,6 +73,7 @@ pub trait HomeAdmissionHost: Send + Sync + 'static {
 
 struct Home {
     service: Arc<dyn backend::HomeAdmissionBackend>,
+    deployer: Option<Arc<dyn backend::PackDeployer>>,
     home_id: String,
     daily_budget_cap_minor: i64,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -83,6 +85,13 @@ pub struct HomeAdmissionHttpService {
 }
 
 impl HomeAdmissionHttpService {
+    pub async fn shutdown(
+        &self,
+    ) -> anyhow::Result<Option<matrix_codeact_runtime::bluegreen_pool::DrainOutcome>> {
+        let backend = self.home.lock().await.service.clone();
+        backend.shutdown().await
+    }
+
     /// Call from blocking startup code with the durable anti-rollback floors.
     /// Remote admission stays fenced until a signed map is supplied.
     pub fn open_blocking(
@@ -141,6 +150,7 @@ impl HomeAdmissionHttpService {
         Self {
             home: Arc::new(tokio::sync::Mutex::new(Home {
                 service: Arc::new(service),
+                deployer: None,
                 home_id,
                 daily_budget_cap_minor,
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
@@ -163,6 +173,12 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/home-admission/v1/sessions", post(create))
         .route("/api/home-admission/v1/netmap/revocations", post(revoke))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(
+            Router::new()
+                .route("/v1/home/packs/deploy", post(deploy))
+                .route("/api/home-admission/v1/packs/deploy", post(deploy))
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
 }
 
 struct Ingress(Arc<HomeAdmissionHttpService>, VerifiedHomeAdmissionOrigin);
@@ -491,4 +507,123 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
             Ok(reply(StatusCode::OK, json!({"disconnected": revoked})))
         })
         .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct DeployProof {
+    intent_id: String,
+    request_id: String,
+    revision: i64,
+    receipt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct DeployPayload {
+    target_host_id: Option<String>,
+    component_id: Option<String>,
+    artifact_digest: String,
+    expected_current_digest: Option<String>,
+    release_id: String,
+    artifact_base64: String,
+    pack_manifest: Option<PackManifest>,
+    approval_proof: Option<DeployProof>,
+}
+
+struct LocalDeploy(Arc<HomeAdmissionHttpService>);
+
+impl<S: Send + Sync + 'static> FromRequestParts<S> for LocalDeploy {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Ingress(service, origin) = Ingress::from_request_parts(parts, state).await?;
+        if !matches!(origin, VerifiedHomeAdmissionOrigin::LocalLoopback) {
+            return Err(AdmissionError::PeerRoleDenied.into());
+        }
+        Ok(Self(service))
+    }
+}
+
+async fn deploy(
+    LocalDeploy(service): LocalDeploy,
+    body: Result<Json<DeployPayload>, JsonRejection>,
+) -> Reply {
+    let (deployer, home_id, payload) = {
+        let home = service.home.lock().await;
+        let deployer = home.deployer.as_ref().ok_or(ApiError::PACK_UNAVAILABLE)?;
+        let Json(payload) = body?;
+        if payload
+            .target_host_id
+            .as_ref()
+            .is_some_and(|id| id != &home.home_id)
+            || payload
+                .component_id
+                .as_deref()
+                .is_some_and(|id| id != deployer.component_id())
+        {
+            return Err(ApiError::TARGET_MISMATCH);
+        }
+        (deployer.clone(), home.home_id.clone(), payload)
+    };
+    let value = deployer
+        .deploy(home_id, payload)
+        .await
+        .map_err(ApiError::deploy)?;
+    Ok(reply(StatusCode::OK, value))
+}
+
+impl ApiError {
+    const TARGET_MISMATCH: Self = Self(StatusCode::CONFLICT, "target_mismatch");
+    const DEPLOY_UNAVAILABLE: Self = Self(StatusCode::SERVICE_UNAVAILABLE, "deploy_unavailable");
+
+    fn deploy(error: anyhow::Error) -> Self {
+        use DeployApprovalError as Approval;
+        #[cfg(target_os = "linux")]
+        if let Some(reject) = error.downcast_ref::<crate::deploy_activator::PackReject>() {
+            use crate::deploy_activator::PackReject::*;
+            return match reject {
+                InvalidArtifact => Self::INVALID,
+                TargetMismatch => Self::TARGET_MISMATCH,
+                UntrustedProvenance => Self(StatusCode::FORBIDDEN, "untrusted_pack_provenance"),
+                UndeclaredAuthority => Self(StatusCode::FORBIDDEN, "undeclared_pack_authority"),
+            };
+        }
+        if error.is::<serde_json::Error>() {
+            return Self::INVALID;
+        }
+        if let Some(reason) = error.downcast_ref::<Approval>() {
+            return match reason {
+                Approval::InvalidRequest => Self::INVALID,
+                Approval::MissingApproval => Self(StatusCode::FORBIDDEN, "approval_required"),
+                Approval::ReceiptVerificationFailed => {
+                    Self(StatusCode::FORBIDDEN, "invalid_receipt")
+                }
+                Approval::ReceiptExpired => Self(StatusCode::FORBIDDEN, "receipt_expired"),
+                Approval::ReceiptNotYetValid => {
+                    Self(StatusCode::FORBIDDEN, "receipt_not_yet_valid")
+                }
+                Approval::TargetMismatch => Self::TARGET_MISMATCH,
+                Approval::ReceiptReplayed => Self(StatusCode::CONFLICT, "receipt_replayed"),
+                Approval::PersistenceFailed => Self::DEPLOY_UNAVAILABLE,
+            };
+        }
+        match error.downcast_ref::<PoolError>() {
+            Some(PoolError::InvalidMemory | PoolError::InvalidDigest(_)) => Self::INVALID,
+            Some(
+                PoolError::SpawnFailed(_)
+                | PoolError::PreflightFailed(_)
+                | PoolError::PreflightTimeout(_),
+            ) => Self(StatusCode::BAD_GATEWAY, "pack_activation_failed"),
+            Some(
+                PoolError::Shutdown
+                | PoolError::NoActiveGeneration
+                | PoolError::NoRollbackTarget
+                | PoolError::MultithreadedUnavailable,
+            ) => Self::PACK_UNAVAILABLE,
+            _ => Self::DEPLOY_UNAVAILABLE,
+        }
+    }
 }

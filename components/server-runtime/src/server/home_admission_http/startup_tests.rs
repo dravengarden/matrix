@@ -351,3 +351,108 @@ async fn startup_shares_writer_and_shuts_down_without_a_pack() -> Result<()> {
     );
     opened.shutdown().await
 }
+
+#[cfg(target_os = "linux")]
+#[path = "pack_deploy_tests.rs"]
+mod pack_deploy_tests;
+
+#[cfg(target_os = "linux")]
+fn pack_config(dir: &Path) -> Value {
+    let workerd = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("workerd"))
+        .find(|path| path.is_file())
+        .expect("pinned workerd");
+    let mut cfg = config(dir);
+    cfg["pack_runtime"] = json!({"workerd_binary":workerd, "component_id":"test",
+        "max_memory_mb":128, "policy_revision":"policy-1"});
+    cfg
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rejects_invalid_pack_runtime_before_opening_state() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let binary = dir.join("binary");
+    fs::write(&binary, "")?;
+    let writable = dir.join("writable");
+    fs::write(&writable, "")?;
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o775))?;
+    for (field, value) in [
+        ("unknown", json!(true)),
+        ("workerd_binary", json!("workerd")),
+        ("workerd_binary", json!(dir.join("../workerd"))),
+        ("workerd_binary", json!(dir.join("missing"))),
+        ("workerd_binary", json!(dir)),
+        ("workerd_binary", json!(binary)),
+        ("workerd_binary", json!(writable)),
+        ("component_id", json!("")),
+        ("component_id", json!(".")),
+        ("component_id", json!("..")),
+        ("component_id", json!("a/b")),
+        ("component_id", json!("é")),
+        ("max_memory_mb", json!(0)),
+        ("max_memory_mb", json!(3585)),
+        ("policy_revision", json!("")),
+        ("policy_revision", json!(" p")),
+        ("policy_revision", json!("p ")),
+        ("policy_revision", json!("p\n1")),
+        ("first_party_digests", json!(["f".repeat(63)])),
+        ("first_party_digests", json!(["A".repeat(64)])),
+        ("first_party_digests", json!(["g".repeat(64)])),
+        (
+            "first_party_digests",
+            json!(["f".repeat(64), "f".repeat(64)]),
+        ),
+    ] {
+        let mut cfg = pack_config(dir);
+        cfg["pack_runtime"][field] = value;
+        let result = open_from_config_json_with_deploy::<CardeaV4DeployConsumeClient>(
+            cfg.to_string().as_bytes(),
+            Arc::new(|_| Ok(())),
+            |_| panic!("invalid {field} reached auth"),
+        )
+        .await;
+        assert!(result.is_err(), "{field}");
+        assert!(!dir.join("state").exists());
+    }
+    let bytes = serde_json::to_vec(&pack_config(dir))?;
+    assert!(
+        open_from_config_json(&bytes, Arc::new(|_| Ok(())))
+            .await
+            .is_err()
+    );
+    for wrong_revision in [true, false] {
+        assert!(
+            open_from_config_json_with_deploy(&bytes, Arc::new(|_| Ok(())), |_| {
+                let mut profile = matrix_server_auth::deploy_approval::fixtures::profile();
+                if wrong_revision {
+                    profile.policy_revision.push('2');
+                } else {
+                    profile.account_epoch = 0;
+                }
+                Ok((profile, pack_deploy_tests::Offline))
+            })
+            .await
+            .is_err()
+        );
+    }
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+    let mut cfg = pack_config(dir);
+    cfg["pack_runtime"]["workerd_binary"] = json!(binary);
+    assert!(
+        open_from_config_json_with_deploy(
+            cfg.to_string().as_bytes(),
+            Arc::new(|_| Ok(())),
+            |_| Ok((
+                matrix_server_auth::deploy_approval::fixtures::profile(),
+                pack_deploy_tests::Offline
+            ))
+        )
+        .await
+        .is_err()
+    );
+    assert!(!dir.join("state").exists());
+    Ok(())
+}

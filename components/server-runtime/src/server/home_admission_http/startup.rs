@@ -12,11 +12,17 @@ use crate::{
     actor_ledger::HomeWriter,
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
 };
+use crate::{
+    deploy_activator::{CardeaV4DeployConsumeClient, DeployConsumeClient, DeployReceiptProfile},
+    oidc::OidcProvider,
+    store::Store,
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use matrix_codeact_runtime::bluegreen_pool::{
     DrainOutcome, MultithreadProbe, PoolBackend, PoolInstance, WorkerdCommandSpec,
 };
+use matrix_server_auth::deploy_approval::ReceiptProfile;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -59,18 +65,24 @@ impl PoolBackend for NoPackPoolBackend {
 
 pub struct OpenedHomeAdmission<B = NoPackPoolBackend, E = ProposalExecutor> {
     // Moving the service out must also transfer the writer and floor lease.
-    runtime: Weak<ActorRuntimeHost<B, E>>,
+    runtime: Option<Weak<ActorRuntimeHost<B, E>>>,
+    #[cfg(all(test, target_os = "linux"))]
+    checkpoints: crate::actor_ledger::CheckpointController,
     pub service: Arc<HomeAdmissionHttpService>,
 }
 
 impl<B: PoolBackend, E: ActorPackExecutor> OpenedHomeAdmission<B, E> {
     pub fn runtime(&self) -> Result<Arc<ActorRuntimeHost<B, E>>> {
-        self.runtime.upgrade().context("Home runtime closed")
+        self.runtime
+            .as_ref()
+            .context("Pack runtime managed by deployer")?
+            .upgrade()
+            .context("Home runtime closed")
     }
 
     pub async fn shutdown(&self) -> Result<()> {
         if let Some(DrainOutcome::ForcedAfterTimeout { remaining_leases }) =
-            self.runtime()?.shutdown().await?
+            self.service.shutdown().await?
         {
             anyhow::bail!("Home pool drain timed out with {remaining_leases} leases");
         }
@@ -169,6 +181,20 @@ struct HomeAdmissionStartupConfig {
     daily_budget_cap_minor: i64,
     owner_keys: Vec<String>,
     netmap_verifier_keys: Vec<String>,
+    #[serde(default)]
+    pack_runtime: Option<PackRuntimeStartupConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct PackRuntimeStartupConfig {
+    workerd_binary: PathBuf,
+    component_id: String,
+    max_memory_mb: u32,
+    policy_revision: String,
+    #[serde(default)]
+    first_party_digests: Vec<String>,
 }
 
 const RP_ID: &str = "cardea.stormbird.xyz";
@@ -252,11 +278,21 @@ impl Snapshot {
     }
 }
 
+// Like the writer lease, explicitly release even if a concurrent workerd
+// fork still holds a copy of the file description until exec.
+struct FloorLease(File);
+
+impl Drop for FloorLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 struct FileNetmapFloorStore {
     directory: PathBuf,
     // Separate from the writer's directory lease. Hold across restore and
     // every rename, including the interval before SQLite takes its lease.
-    _lease: File,
+    _lease: FloorLease,
     current: Snapshot,
 }
 
@@ -283,6 +319,7 @@ impl FileNetmapFloorStore {
         lease
             .try_lock()
             .context("Home floor store already in use")?;
+        let lease = FloorLease(lease);
         let path = dir.join(SNAPSHOT);
         let fresh = match fs::symlink_metadata(&path) {
             Ok(meta) => {
@@ -493,61 +530,14 @@ impl HomeAdmissionHost for PinnedHomeAdmissionHost {
     }
 }
 
-pub async fn open_from_config_file(
-    path: &Path,
-    on_disconnect: Disconnect,
-) -> Result<OpenedHomeAdmission> {
-    open_with_pool(path, on_disconnect, NoPackPoolBackend, 0, ProposalExecutor).await
+struct HomeParts {
+    writer: HomeWriter,
+    admission: TurnAdmission,
+    settings: HomeAdmissionConfig,
+    host: Arc<PinnedHomeAdmissionHost>,
 }
 
-/// Integration supplies the trusted executor and promotes a generation on
-/// the returned runtime after reconciling pending peer fences.
-pub async fn open_with_pool<B: PoolBackend, E: ActorPackExecutor + 'static>(
-    path: &Path,
-    on_disconnect: Disconnect,
-    backend: B,
-    max_memory_mb: u32,
-    executor: E,
-) -> Result<OpenedHomeAdmission<B, E>> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        open_blocking(
-            &read_trusted_config(&path, Some(0))?,
-            on_disconnect,
-            backend,
-            max_memory_mb,
-            executor,
-        )
-    })
-    .await?
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn open_from_config_json(
-    bytes: &[u8],
-    on_disconnect: Disconnect,
-) -> Result<OpenedHomeAdmission> {
-    let bytes = bytes.to_vec();
-    tokio::task::spawn_blocking(move || {
-        open_blocking(
-            &bytes,
-            on_disconnect,
-            NoPackPoolBackend,
-            0,
-            ProposalExecutor,
-        )
-    })
-    .await?
-}
-
-fn open_blocking<B: PoolBackend, E: ActorPackExecutor + 'static>(
-    bytes: &[u8],
-    on_disconnect: Disconnect,
-    backend: B,
-    max_memory_mb: u32,
-    executor: E,
-) -> Result<OpenedHomeAdmission<B, E>> {
-    let config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+fn open_parts(config: HomeAdmissionStartupConfig, on_disconnect: Disconnect) -> Result<HomeParts> {
     let StartupPins { owners, keys } = config.pins()?;
     let store = FileNetmapFloorStore::open(&config.state_dir, &config.home_id)?;
     let floors = store.current.floors.clone();
@@ -584,6 +574,33 @@ fn open_blocking<B: PoolBackend, E: ActorPackExecutor + 'static>(
     let admission = TurnAdmission::new(RP_ID, ORIGIN, owners, floors, move |next| {
         storage.persist_floors(next)
     })?;
+    Ok(HomeParts {
+        writer,
+        admission,
+        settings,
+        host,
+    })
+}
+
+fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
+    config: HomeAdmissionStartupConfig,
+    on_disconnect: Disconnect,
+    backend: B,
+    max_memory_mb: u32,
+    executor: E,
+) -> Result<OpenedHomeAdmission<B, E>> {
+    ensure!(
+        config.pack_runtime.is_none(),
+        "pack_runtime requires deploy authentication"
+    );
+    let HomeParts {
+        writer,
+        admission,
+        settings,
+        host,
+    } = open_parts(config, on_disconnect)?;
+    #[cfg(all(test, target_os = "linux"))]
+    let checkpoints = writer.checkpoints().clone();
     let runtime = Arc::new(ActorRuntimeHost::new(
         writer,
         admission,
@@ -593,9 +610,255 @@ fn open_blocking<B: PoolBackend, E: ActorPackExecutor + 'static>(
     ));
     let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     Ok(OpenedHomeAdmission {
-        runtime: Arc::downgrade(&runtime),
+        runtime: Some(Arc::downgrade(&runtime)),
+        #[cfg(all(test, target_os = "linux"))]
+        checkpoints,
         service: Arc::new(service),
     })
+}
+
+/// Integration supplies the trusted executor and promotes a generation on
+/// the returned runtime after reconciling pending peer fences.
+pub async fn open_with_pool<B: PoolBackend, E: ActorPackExecutor + 'static>(
+    path: &Path,
+    on_disconnect: Disconnect,
+    backend: B,
+    max_memory_mb: u32,
+    executor: E,
+) -> Result<OpenedHomeAdmission<B, E>> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        open_fixed(
+            serde_json::from_slice(&read_trusted_config(&path, Some(0))?)?,
+            on_disconnect,
+            backend,
+            max_memory_mb,
+            executor,
+        )
+    })
+    .await?
+}
+
+pub async fn open_from_config_file(
+    path: &Path,
+    on_disconnect: Disconnect,
+) -> Result<OpenedHomeAdmission> {
+    open_from_config_file_with_cardea(path, on_disconnect, None).await
+}
+
+pub async fn open_from_config_file_with_cardea(
+    path: &Path,
+    on_disconnect: Disconnect,
+    cardea: Option<(Arc<OidcProvider>, Store)>,
+) -> Result<OpenedHomeAdmission> {
+    let path = path.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || read_trusted_config(&path, Some(0))).await??;
+    open_config(&bytes, on_disconnect, Some(0), cardea_auth(cardea)).await
+}
+
+fn cardea_auth(
+    cardea: Option<(Arc<OidcProvider>, Store)>,
+) -> impl FnOnce(&str) -> Result<(ReceiptProfile, CardeaV4DeployConsumeClient)> {
+    move |revision| {
+        let (provider, store) = cardea.context("pack_runtime requires Cardea v4 and Store")?;
+        let profile = provider
+            .v4()
+            .context("pack_runtime requires Cardea v4")?
+            .receipt_profile(revision);
+        Ok((profile, CardeaV4DeployConsumeClient::new(provider, store)?))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn open_from_config_json(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+) -> Result<OpenedHomeAdmission> {
+    open_config(bytes, on_disconnect, None, cardea_auth(None)).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+    auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
+) -> Result<OpenedHomeAdmission> {
+    open_config(bytes, on_disconnect, None, auth).await
+}
+
+async fn open_config<C: DeployConsumeClient + 'static>(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+    expected_owner_uid: Option<u32>,
+    auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
+) -> Result<OpenedHomeAdmission> {
+    let mut config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+    let Some(cfg) = config.pack_runtime.take() else {
+        return tokio::task::spawn_blocking(move || {
+            open_fixed(
+                config,
+                on_disconnect,
+                NoPackPoolBackend,
+                0,
+                ProposalExecutor,
+            )
+        })
+        .await?;
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (cfg, auth, expected_owner_uid);
+        anyhow::bail!("pack_runtime is only supported on Linux")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe;
+        let cfg = tokio::task::spawn_blocking(move || cfg.validate(expected_owner_uid)).await??;
+        let (profile, client) = auth(&cfg.policy_revision)?;
+        cfg.validate_profile(&profile)?;
+        let probe = SystemMultithreadProbe::new(&cfg.workerd_binary).await?;
+        ensure!(
+            probe.supports_multithreaded(),
+            "workerd requires --multithreaded"
+        );
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let dir = config.state_dir.clone();
+            let parts = open_parts(config, on_disconnect)?;
+            cfg.open_live(parts, &dir, probe, handle, (profile, client))
+        })
+        .await?
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PackRuntimeStartupConfig {
+    fn validate(mut self, expected_owner_uid: Option<u32>) -> Result<Self> {
+        ensure!(
+            !self.component_id.is_empty()
+                && !matches!(self.component_id.as_str(), "." | "..")
+                && self
+                    .component_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+            "invalid Pack component"
+        );
+        ensure!(
+            (1..=3584).contains(&self.max_memory_mb),
+            "invalid Pack memory limit"
+        );
+        ensure!(
+            !self.policy_revision.is_empty()
+                && self.policy_revision.trim() == self.policy_revision
+                && !self.policy_revision.contains(char::is_control),
+            "invalid Pack policy revision"
+        );
+        let mut seen = BTreeSet::new();
+        for digest in &self.first_party_digests {
+            ensure!(
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && seen.insert(digest),
+                "invalid or duplicate first-party digest"
+            );
+        }
+        ensure!(
+            self.workerd_binary.is_absolute()
+                && !self
+                    .workerd_binary
+                    .components()
+                    .any(|p| p == Component::ParentDir),
+            "invalid workerd path"
+        );
+        self.workerd_binary = self.workerd_binary.canonicalize()?;
+        let meta = self.workerd_binary.metadata()?;
+        ensure!(
+            meta.is_file()
+                && meta.mode() & 0o111 != 0
+                && meta.mode() & 0o022 == 0
+                && expected_owner_uid.is_none_or(|uid| meta.uid() == uid),
+            "untrusted workerd binary"
+        );
+        Ok(self)
+    }
+
+    fn validate_profile(&self, profile: &ReceiptProfile) -> Result<()> {
+        ensure!(
+            profile.policy_revision == self.policy_revision,
+            "wrong deployment policy revision"
+        );
+        // The gate owns its profile. Validate a copy before opening any durable store.
+        matrix_server_auth::deploy_approval::DeployApprovalGate::new(ReceiptProfile {
+            application_id: profile.application_id.clone(),
+            audience: profile.audience.clone(),
+            subject: profile.subject.clone(),
+            policy_revision: profile.policy_revision.clone(),
+            kid: profile.kid.clone(),
+            public_key: profile.public_key.clone(),
+            ..*profile
+        })?;
+        Ok(())
+    }
+
+    fn open_live(
+        self,
+        parts: HomeParts,
+        dir: &Path,
+        probe: matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe,
+        handle: tokio::runtime::Handle,
+        (profile, client): (ReceiptProfile, impl DeployConsumeClient + 'static),
+    ) -> Result<OpenedHomeAdmission> {
+        use crate::{
+            actor_runtime::WorkerdActorPackExecutor,
+            deploy_activator::{DeployActivator, DeployPool, LocalPackDeployHost, PackProvenance},
+        };
+        use matrix_codeact_runtime::bluegreen_pool::SystemWorkerdSpawner;
+        let HomeParts {
+            writer,
+            admission,
+            settings,
+            host,
+        } = parts;
+        #[cfg(test)]
+        let checkpoints = writer.checkpoints().clone();
+        let spawner = Arc::new(SystemWorkerdSpawner::new(probe, Default::default()));
+        let pool = DeployPool::new(spawner.clone(), self.max_memory_mb);
+        let local_host = LocalPackDeployHost::new(
+            Arc::new(writer.cas().clone()),
+            spawner.clone(),
+            handle,
+            dir.join("packs"),
+            PackProvenance {
+                first_party_digests: self.first_party_digests.into_iter().collect(),
+            },
+        );
+        let activator = Arc::new(DeployActivator::open(
+            dir.join("deploy"),
+            profile,
+            local_host,
+            client,
+        )?);
+        let runtime = Arc::new(ActorRuntimeHost::with_deploy_pool(
+            writer,
+            admission,
+            &pool,
+            WorkerdActorPackExecutor::new(spawner),
+        ));
+        let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
+        service.home.blocking_lock().deployer = Some(Arc::new(super::backend::LivePackDeployer {
+            component_id: self.component_id,
+            pool,
+            activator,
+        }));
+        Ok(OpenedHomeAdmission {
+            runtime: None,
+            #[cfg(test)]
+            checkpoints,
+            service: Arc::new(service),
+        })
+    }
 }
 
 #[cfg(test)]

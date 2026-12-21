@@ -3,11 +3,13 @@ use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
 use crate::{actor_ledger::Receipt, actor_runtime::RuntimeDiagnostics};
 use futures::future::BoxFuture;
+use matrix_codeact_runtime::bluegreen_pool::DrainOutcome;
 use parking_lot::Mutex;
 
 pub(super) type HomeAdmissionStatus = (NetmapFloorState, bool);
 
 pub(super) trait HomeAdmissionBackend: Send + Sync {
+    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<Option<DrainOutcome>>>;
     fn authenticated_status(
         &self,
         origin: AdmissionOrigin<'_>,
@@ -41,6 +43,9 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
 }
 
 impl HomeAdmissionBackend for Mutex<HomeAdmissionService> {
+    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<Option<DrainOutcome>>> {
+        Box::pin(async { Ok(None) })
+    }
     fn authenticated_status(
         &self,
         origin: AdmissionOrigin<'_>,
@@ -71,6 +76,9 @@ impl HomeAdmissionBackend for Mutex<HomeAdmissionService> {
 }
 
 impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRuntimeHost<B, E>> {
+    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<Option<DrainOutcome>>> {
+        Box::pin(ActorRuntimeHost::shutdown(self))
+    }
     fn authenticated_status(
         &self,
         origin: AdmissionOrigin<'_>,
@@ -110,5 +118,80 @@ impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRun
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<Vec<String>, NetmapApplyError> {
         ActorRuntimeHost::apply_netmap_revocations(self, map, now)
+    }
+}
+
+pub(super) trait PackDeployer: Send + Sync {
+    fn component_id(&self) -> &str;
+    fn deploy(
+        &self,
+        home_id: String,
+        payload: DeployPayload,
+    ) -> BoxFuture<'_, anyhow::Result<Value>>;
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct LivePackDeployer<B> {
+    pub component_id: String,
+    pub pool: Arc<crate::deploy_activator::DeployPool<B>>,
+    pub activator: Arc<crate::deploy_activator::DeployActivator>,
+}
+
+#[cfg(target_os = "linux")]
+impl<B: PoolBackend> PackDeployer for LivePackDeployer<B> {
+    fn component_id(&self) -> &str {
+        &self.component_id
+    }
+
+    fn deploy(
+        &self,
+        home_id: String,
+        payload: DeployPayload,
+    ) -> BoxFuture<'_, anyhow::Result<Value>> {
+        use crate::deploy_activator::ActorPackArtifact;
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use matrix_server_auth::deploy_approval::{
+            CardeaApprovalProof, DeployAuthorizationOutcome, DeployAuthorizationRequest,
+        };
+        Box::pin(async move {
+            let artifact = STANDARD
+                .decode(payload.artifact_base64)
+                .map_err(|_| DeployApprovalError::InvalidRequest)?;
+            anyhow::ensure!(!artifact.is_empty(), DeployApprovalError::InvalidRequest);
+            let pack_manifest = match payload.pack_manifest {
+                Some(manifest) => manifest,
+                None => ActorPackArtifact::parse_manifest(&artifact, &self.component_id)?,
+            };
+            let request = DeployAuthorizationRequest {
+                target_host_id: home_id.clone(),
+                component_id: self.component_id.clone(),
+                artifact_digest: payload.artifact_digest.clone(),
+                expected_current_digest: payload.expected_current_digest,
+                release_id: payload.release_id.clone(),
+                pack_manifest,
+                approval_proof: payload.approval_proof.map(|proof| CardeaApprovalProof {
+                    intent_id: proof.intent_id,
+                    request_id: proof.request_id,
+                    revision: proof.revision,
+                    receipt: proof.receipt,
+                }),
+            };
+            let outcome = match self
+                .activator
+                .activate_pack(request, artifact, self.pool.clone())
+                .await?
+            {
+                DeployAuthorizationOutcome::Normal => "normal",
+                DeployAuthorizationOutcome::RollbackToLastAccepted => "rollback_to_last_accepted",
+                DeployAuthorizationOutcome::CardeaApproved => "cardea_approved",
+            };
+            let pool = self.pool.diagnostics();
+            Ok(json!({
+                "target_host_id": home_id, "component_id": self.component_id,
+                "artifact_digest": payload.artifact_digest, "release_id": payload.release_id,
+                "outcome": outcome, "active_generation": pool.active_generation_id,
+                "lkg_generation": pool.lkg_generation_id,
+            }))
+        })
     }
 }
