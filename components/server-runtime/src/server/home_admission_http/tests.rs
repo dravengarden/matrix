@@ -529,13 +529,10 @@ async fn secure_transport_only_exempts_direct_loopback_from_https() {
     }
 }
 
-#[tokio::test]
-async fn actor_turn_commits_replays_and_allows_concurrent_fencing() -> anyhow::Result<()> {
-    use crate::{
-        actor_ledger::HomeWriter,
-        actor_runtime::{TurnAdmission, tests as runtime},
-    };
-    use std::time::Duration;
+use crate::actor_runtime::tests as runtime;
+
+async fn active_home() -> anyhow::Result<(Router, Arc<runtime::Host>, Arc<Host>, TempDir)> {
+    use crate::{actor_ledger::HomeWriter, actor_runtime::TurnAdmission};
     let dir = tempfile::tempdir()?;
     let hooks = Arc::new(Host::default());
     let storage = hooks.clone();
@@ -568,6 +565,88 @@ async fn actor_turn_commits_replays_and_allows_concurrent_fencing() -> anyhow::R
         hooks.clone(),
     )?;
     let app = routes().layer(Extension(Arc::new(service)));
+    Ok((app, runtime, hooks, dir))
+}
+
+#[tokio::test]
+async fn turn_scope_is_the_configured_home_even_when_omitted() -> anyhow::Result<()> {
+    let (app, runtime, _, _dir) = active_home().await?;
+    let path = "/v1/home/actors/turn";
+    let mut body = json!({
+        "actor":"new", "owner_scope":"foreign", "op_id":"create",
+        "input": runtime::request(0, "new", "create", 0).input,
+    });
+    assert_eq!(
+        call(&app, path, LocalLoopback, body.clone(), Code::FORBIDDEN).await,
+        json!({"error":"scope_mismatch"})
+    );
+    assert_eq!(runtime.scalar("SELECT count(*) FROM actors"), 0);
+    assert_eq!(runtime.scalar("SELECT count(*) FROM seen_ops"), 0);
+    body.as_object_mut().unwrap().remove("owner_scope");
+    let mut receipt = call(&app, path, LocalLoopback, body.clone(), Code::OK).await;
+    assert_eq!(receipt["replayed"], false);
+    assert_eq!(
+        runtime.scalar("SELECT count(*) FROM actors WHERE actor='new' AND owner_scope='local'"),
+        1
+    );
+    body["owner_scope"] = json!("local");
+    receipt["replayed"] = json!(true);
+    assert_eq!(
+        call(&app, path, LocalLoopback, body, Code::OK).await,
+        receipt
+    );
+    runtime.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_refusals_distinguish_conflicts_budget_and_pack_output() -> anyhow::Result<()> {
+    let (app, runtime, _, _dir) = active_home().await?;
+    let path = "actors/turn";
+    let request = |op: &str, revision| {
+        json!({
+            "actor":"first", "op_id":op,
+            "input":runtime::request(0, "first", op, revision).input,
+        })
+    };
+    let mut changed = request("create", 0);
+    call(&app, path, LocalLoopback, changed.clone(), Code::OK).await;
+    changed["input"]["state"] = json!({"value":2});
+    let mut malformed = request("malformed", 1);
+    malformed["input"] = json!({"unexpected":"private"});
+    let mut expensive = request("expensive", 1);
+    expensive["input"]["effects"] =
+        json!([{"effectId":"send","class":"idempotent","payload":"external"}]);
+    expensive["input"]["reservations"] = json!([{"effectId":"send","reservedMinor":11}]);
+
+    // Seed an actor owned by another scope through the runtime itself.
+    let foreign = runtime::request(runtime.diagnostics()?.epoch, "other", "seed", 0);
+    runtime.turn(&foreign).await?;
+    let unavailable = json!({"actor":"other","op_id":"read","input":{}});
+    for (body, code, reason) in [
+        (changed, Code::CONFLICT, "operation_conflict"),
+        (request("stale", 0), Code::CONFLICT, "stale_revision"),
+        (malformed, Code::BAD_GATEWAY, "invalid_pack_output"),
+        (expensive, Code::TOO_MANY_REQUESTS, "budget_exhausted"),
+        (unavailable, Code::CONFLICT, "actor_unavailable"),
+    ] {
+        assert_eq!(
+            call(&app, path, LocalLoopback, body, code).await,
+            json!({"error":reason})
+        );
+    }
+    assert_eq!(
+        runtime.scalar("SELECT revision FROM actors WHERE actor='first'"),
+        1
+    );
+    runtime.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn actor_turn_commits_replays_and_allows_concurrent_fencing() -> anyhow::Result<()> {
+    use std::time::Duration;
+    let (app, runtime, hooks, _dir) = active_home().await?;
     let phone = peer("phone", 3);
     let request = |op: &str, revision| {
         json!({
@@ -660,7 +739,7 @@ async fn standalone_has_no_pack_or_runtime_diagnostics() {
         Code::SERVICE_UNAVAILABLE,
     )
     .await;
-    let body = json!({"actor":"a","owner_scope":"home","op_id":"op","input":{}});
+    let body = json!({"actor":"a","owner_scope":"local","op_id":"op","input":{}});
     assert_eq!(
         call(
             &app,

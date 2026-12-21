@@ -229,11 +229,20 @@ impl ApiError {
             return Self::PACK_UNAVAILABLE;
         }
         if error.is::<serde_json::Error>() {
-            return Self::INVALID;
+            return Self(StatusCode::BAD_GATEWAY, "invalid_pack_output");
         }
-        match error.downcast::<AdmissionError>() {
-            Ok(error) => Self::runtime(error),
-            Err(_) => Self::UNAVAILABLE,
+        let error = match error.downcast::<AdmissionError>() {
+            Ok(error) => return error.into(),
+            Err(error) => error,
+        };
+        // Like actor_runtime::session::commit_error, match only known K1
+        // refusals. Never expose the underlying ledger or executor message.
+        match error.to_string().as_str() {
+            "operation conflict" => Self(StatusCode::CONFLICT, "operation_conflict"),
+            "stale revision" => Self(StatusCode::CONFLICT, "stale_revision"),
+            "daily budget exhausted" => Self(StatusCode::TOO_MANY_REQUESTS, "budget_exhausted"),
+            "actor unavailable" => Self(StatusCode::CONFLICT, "actor_unavailable"),
+            _ => Self::UNAVAILABLE,
         }
     }
 
@@ -310,7 +319,7 @@ enum Priority {
 #[serde(deny_unknown_fields)]
 struct TurnPayload {
     actor: String,
-    owner_scope: String,
+    owner_scope: Option<String>,
     op_id: String,
     input: Value,
     #[serde(default)]
@@ -319,17 +328,22 @@ struct TurnPayload {
 
 async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) -> Reply {
     let Json(payload) = body?;
-    if [&payload.actor, &payload.owner_scope, &payload.op_id]
-        .iter()
-        .any(|s| s.trim().is_empty())
-    {
+    if payload.actor.trim().is_empty() || payload.op_id.trim().is_empty() {
         return Err(ApiError::INVALID);
     }
     let origin = ingress.1.clone();
     // Sample the writer epoch after authentication. Drop the ingress guard
     // before evaluation so a signed revocation can fence the pending commit.
-    let (service, home_epoch) = ingress
-        .run(|home, origin| {
+    let (service, home_epoch, owner_scope) = ingress
+        .run(move |home, origin| {
+            // A legacy caller can assert the Home ID, never select a namespace.
+            if payload
+                .owner_scope
+                .as_ref()
+                .is_some_and(|scope| scope != &home.home_id)
+            {
+                return Err(ApiError(StatusCode::FORBIDDEN, "scope_mismatch"));
+            }
             let d = home
                 .service
                 .diagnostics(origin, &home.clock)
@@ -338,13 +352,13 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
             if d.active_generation.is_none() {
                 return Err(ApiError::PACK_UNAVAILABLE);
             }
-            Ok((home.service.clone(), d.epoch))
+            Ok((home.service.clone(), d.epoch, home.home_id.clone()))
         })
         .await?;
     let receipt = service
         .run_turn(&Turn {
             actor: &payload.actor,
-            owner_scope: &payload.owner_scope,
+            owner_scope: &owner_scope,
             op_id: &payload.op_id,
             origin: origin.borrowed(),
             home_epoch,
