@@ -460,12 +460,12 @@ fn home_disconnect(state: &Arc<AppState>) -> home_admission_http::startup::Disco
 type HomeService = Option<Arc<home_admission_http::HomeAdmissionHttpService>>;
 
 async fn reconcile_home_service(
-    state: &AppState,
     opened: home_admission_http::startup::OpenedHomeAdmission,
 ) -> anyhow::Result<HomeService> {
     // A previous process may have stopped after the floor rename but before
     // the Controller Store committed the corresponding revocations.
-    fence_revoked_peers(state, &opened.revoked_peers)
+    opened
+        .reconcile_pending()
         .await
         .context("reconciling Home revocations")?;
     Ok(Some(opened.service))
@@ -481,7 +481,7 @@ async fn open_home_service(
     let opened = home_admission_http::startup::open_from_config_file(path, home_disconnect(state))
         .await
         .context("opening Home admission")?;
-    reconcile_home_service(state, opened).await
+    reconcile_home_service(opened).await
 }
 
 async fn home_transport(
@@ -538,17 +538,13 @@ mod home_admission_tests {
             "schema":"dravengarden.matrix.home-admission/v1","home_id":"home","daily_budget_cap_minor":10,
             "state_dir":dir.join("home"),
             "owner_keys":["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
-            "netmap_verifier_keys":["QqNN2A1k20kNDMwZHMiiBd693rGWflnelK64OgHzhYw"]
+            "netmap_verifier_keys":["ref0UlzQclaFjD2yTd6R2yInts01rJuje8PCWQNtnV8"]
         })).unwrap()
     }
 
-    async fn from_bytes(
-        state: &AppState,
-        bytes: &[u8],
-        disconnect: Disconnect,
-    ) -> anyhow::Result<HomeService> {
+    async fn from_bytes(bytes: &[u8], disconnect: Disconnect) -> anyhow::Result<HomeService> {
         let opened = open_from_config_json(bytes, disconnect).await?;
-        reconcile_home_service(state, opened).await
+        reconcile_home_service(opened).await
     }
 
     async fn listen(
@@ -593,9 +589,7 @@ mod home_admission_tests {
                 #[cfg(unix)]
                 assert!(open_home_service(Some(&path), state).await.is_err());
                 assert!(!dir.join("home").exists());
-                from_bytes(state, &bytes, home_disconnect(state))
-                    .await
-                    .unwrap()
+                from_bytes(&bytes, home_disconnect(state)).await.unwrap()
             } else {
                 open_home_service(None, state).await.unwrap()
             };
@@ -632,9 +626,9 @@ mod home_admission_tests {
         }
     }
 
-    async fn enroll(state: &AppState) {
+    async fn enroll_machine(state: &AppState, key_byte: u8) {
         let store = state.store.as_ref().unwrap();
-        let key = STANDARD.encode([9u8; 32]);
+        let key = STANDARD.encode([key_byte; 32]);
         let token = store
             .create_machine_enrollment("peer", "Peer", 60)
             .await
@@ -647,6 +641,11 @@ mod home_admission_tests {
             "peer".into(),
             RemoteRuntime::for_test(state.hub.clone(), Vec::new()),
         );
+    }
+
+    async fn enroll(state: &AppState) {
+        enroll_machine(state, 9).await;
+        let store = state.store.as_ref().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let device = crate::store::ProductDevice {
             id: DEVICE.into(),
@@ -672,7 +671,7 @@ mod home_admission_tests {
             .unwrap();
     }
 
-    async fn assert_fenced(state: &AppState, expected: bool) {
+    async fn assert_machine_fenced(state: &AppState, expected: bool) {
         let store = state.store.as_ref().unwrap();
         let machine = store
             .list_machines()
@@ -683,6 +682,11 @@ mod home_admission_tests {
             .unwrap();
         assert_eq!(machine.revoked, expected);
         assert_eq!(state.runtime_router.runtime("peer").is_none(), expected);
+    }
+
+    async fn assert_fenced(state: &AppState, expected: bool) {
+        assert_machine_fenced(state, expected).await;
+        let store = state.store.as_ref().unwrap();
         let (device, token) = store
             .user_device_refresh_by_hash(TOKEN)
             .await
@@ -692,15 +696,30 @@ mod home_admission_tests {
         assert_eq!(token.revoked_at_ms.is_some(), expected);
     }
 
-    async fn post_revocations(state: &AppState, service: HomeService) {
+    async fn post_revocations(
+        state: &AppState,
+        service: HomeService,
+        generation: u64,
+    ) -> StatusCode {
         let (url, server) = listen(state, service).await;
-        // OpenSSL Ed25519 signature over this typed, compact netmap.
+        // OpenSSL Ed25519 signatures over the two typed, compact netmaps.
+        let (seq, signature) = match generation {
+            3 => (
+                7,
+                "EUYm3sI7VXKw9DSqkA285B8NWd0ldaou0rKAppNXb9PqJTQTcWSOGBc6Zf3vyvI6gGR5TA495WutJr0Ttn-QBQ",
+            ),
+            5 => (
+                8,
+                "ugcjytdLY_2T1K16qpIs8tIawdHX3iksOCKjoKSuBGhnS2Bw75Zj6v-tXbrjMmYnAVN8kmVnzmIMDj-AxpzlBQ",
+            ),
+            _ => unreachable!(),
+        };
         let signed = json!({
-            "netmap":{"seq":7, "not_after_ms":1, "entries":[], "revocations":[
-                {"node_id":"peer","revoked_generation":3},
+            "netmap":{"seq":seq, "not_after_ms":1, "entries":[], "revocations":[
+                {"node_id":"peer","revoked_generation":generation},
                 {"node_id":DEVICE,"revoked_generation":1}
             ]},
-            "signature":URL_SAFE_NO_PAD.decode("ZPfRVj_oY1qsHqjHT6PDqQEhMecDzitV2i5RWz8QhJbjLRzs0kNsreegpNveNXht4JUSmInCVywJw7BXUzUEAg").unwrap()
+            "signature":URL_SAFE_NO_PAD.decode(signature).unwrap()
         });
         let response = reqwest::Client::new()
             .post(format!("{url}/netmap/revocations"))
@@ -709,10 +728,11 @@ mod home_admission_tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         response.bytes().await.unwrap();
         server.abort();
         let _ = server.await;
+        status
     }
 
     #[tokio::test]
@@ -721,14 +741,32 @@ mod home_admission_tests {
         let state = &fixture.state;
         enroll(state).await;
         assert_fenced(state, false).await;
-        let service = from_bytes(
-            state,
-            &settings(fixture._root.path()),
-            home_disconnect(state),
-        )
-        .await
-        .unwrap();
-        post_revocations(state, service).await;
+        let service = from_bytes(&settings(fixture._root.path()), home_disconnect(state))
+            .await
+            .unwrap();
+        assert_eq!(post_revocations(state, service, 3).await, StatusCode::OK);
+        assert_fenced(state, true).await;
+    }
+
+    #[tokio::test]
+    async fn reenrollment_survives_restart_until_a_higher_generation_is_revoked() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        enroll(state).await;
+        let bytes = settings(fixture._root.path());
+        let service = from_bytes(&bytes, home_disconnect(state)).await.unwrap();
+        assert_eq!(post_revocations(state, service, 3).await, StatusCode::OK);
+        assert_fenced(state, true).await;
+
+        enroll_machine(state, 11).await;
+        let reopened = from_bytes(&bytes, home_disconnect(state)).await.unwrap();
+        assert_machine_fenced(state, false).await;
+        assert_eq!(
+            post_revocations(state, reopened.clone(), 3).await,
+            StatusCode::OK
+        );
+        assert_machine_fenced(state, false).await;
+        assert_eq!(post_revocations(state, reopened, 5).await, StatusCode::OK);
         assert_fenced(state, true).await;
     }
 
@@ -738,20 +776,22 @@ mod home_admission_tests {
         let state = &fixture.state;
         enroll(state).await;
         let bytes = settings(fixture._root.path());
-        // Simulate a process that persisted the floor without touching Store.
-        let service = from_bytes(state, &bytes, Arc::new(|_| Ok(())))
-            .await
-            .unwrap();
-        post_revocations(state, service).await;
+        // Simulate an interruption after writing the floor but before touching Store.
+        let interrupted = || -> Disconnect { Arc::new(|_| anyhow::bail!("interrupted fence")) };
+        let service = from_bytes(&bytes, interrupted()).await.unwrap();
+        assert_eq!(
+            post_revocations(state, service, 3).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert_fenced(state, false).await;
-        let reopened = from_bytes(state, &bytes, home_disconnect(state))
-            .await
-            .unwrap();
+        assert!(from_bytes(&bytes, interrupted()).await.is_err());
+        let reopened = from_bytes(&bytes, home_disconnect(state)).await.unwrap();
         assert_fenced(state, true).await;
         drop(reopened);
-        from_bytes(state, &bytes, home_disconnect(state))
-            .await
-            .unwrap();
+
+        enroll_machine(state, 11).await;
+        let _restarted = from_bytes(&bytes, home_disconnect(state)).await.unwrap();
+        assert_machine_fenced(state, false).await;
     }
 }
 

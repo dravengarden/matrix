@@ -123,6 +123,7 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
         Arc::new(move |ids| {
             let saved: Snapshot = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
             assert_eq!(saved.floors.revoked_generations["peer"], 3);
+            assert!(saved.fenced_generations.is_empty());
             record.lock().extend_from_slice(ids);
             Ok(())
         }),
@@ -147,10 +148,13 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
             0o600
         );
     }
-    let opened = open_from_config_json(&fs::read(&path).unwrap(), Arc::new(|_| Ok(())))
-        .await
-        .unwrap();
-    assert_eq!(opened.revoked_peers, ["peer"]);
+    let opened = open_from_config_json(
+        &fs::read(&path).unwrap(),
+        Arc::new(|_| panic!("already fenced")),
+    )
+    .await
+    .unwrap();
+    opened.reconcile_pending().await.unwrap();
     let reopened = app(opened.service);
     let response = reopened
         .oneshot(Request::get("/v1/home/status").body(Body::empty()).unwrap())
@@ -162,6 +166,7 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
     assert_eq!(status["netmap_generation"], 7);
     assert_eq!(status["revoked_floors"]["peer"], 3);
     let mut store = FileNetmapFloorStore::open(&state, "home").unwrap();
+    assert_eq!(store.current.fenced_generations["peer"], 3);
     let original = fs::read(&snapshot).unwrap();
     let mut lower = store.current.floors.clone();
     lower.highest_seq = 6;
@@ -266,5 +271,62 @@ async fn failed_fence_is_retried_before_acknowledging_a_signed_replay() {
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
+    assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
     assert_eq!(*attempts.lock(), 2);
+}
+
+#[test]
+fn fence_acknowledgments_are_monotonic_bounded_and_atomic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = FileNetmapFloorStore::open(tmp.path(), "home").unwrap();
+    let mut floors = store.current.floors.clone();
+    floors.revoked_generations.insert("peer".into(), 3);
+    floors.revoked_generations.insert("other".into(), 2);
+    store.persist_floors(&floors).unwrap();
+    let targets = vec![("other".into(), 2), ("peer".into(), 3)];
+    assert_eq!(store.unfenced_targets(), targets);
+    for invalid in [("peer", 0), ("peer", 4), ("unknown", 1)] {
+        assert!(
+            store
+                .mark_fenced(&[("other".into(), 1), (invalid.0.into(), invalid.1)])
+                .is_err()
+        );
+        assert!(store.current.fenced_generations.is_empty());
+    }
+    let path = tmp.path().join(SNAPSHOT);
+    fs::rename(&path, tmp.path().join("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(store.mark_fenced(&targets).is_err());
+    assert_eq!(store.unfenced_targets(), targets);
+    fs::remove_dir(&path).unwrap();
+    fs::rename(tmp.path().join("original"), &path).unwrap();
+    store.mark_fenced(&targets).unwrap();
+    assert!(store.mark_fenced(&[("peer".into(), 2)]).is_err());
+    drop(store);
+    let mut reopened = FileNetmapFloorStore::open(tmp.path(), "home").unwrap();
+    assert!(reopened.unfenced_targets().is_empty());
+    floors.revoked_generations.insert("peer".into(), 5);
+    reopened.persist_floors(&floors).unwrap();
+    assert_eq!(reopened.unfenced_targets(), [("peer".into(), 5)]);
+}
+
+#[test]
+fn rejects_tampered_fence_even_with_recomputed_checksum() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = FileNetmapFloorStore::open(tmp.path(), "home").unwrap();
+    let mut floors = store.current.floors.clone();
+    floors.revoked_generations.insert("peer".into(), 3);
+    store.persist_floors(&floors).unwrap();
+    let mut saved = store.current.clone();
+    drop(store);
+    let path = tmp.path().join(SNAPSHOT);
+    saved.fenced_generations.insert("peer".into(), 2);
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(FileNetmapFloorStore::open(tmp.path(), "home").is_err());
+    for (id, generation) in [("peer", 4), ("peer", 0), ("unknown", 1)] {
+        saved.fenced_generations = BTreeMap::from([(id.into(), generation)]);
+        saved.checksum = saved.checksum().unwrap();
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(FileNetmapFloorStore::open(tmp.path(), "home").is_err());
+    }
 }

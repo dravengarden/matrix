@@ -1,6 +1,7 @@
 //! Opt-in SessionHome startup. Pins use unpadded base64url, with P-256 DER
 //! SPKI for WebAuthn and raw Ed25519 public keys for Cardea.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
@@ -27,7 +28,15 @@ pub type Disconnect = Arc<dyn Fn(&[String]) -> Result<()> + Send + Sync>;
 
 pub struct OpenedHomeAdmission {
     pub service: Arc<HomeAdmissionHttpService>,
-    pub revoked_peers: Vec<String>,
+}
+
+impl OpenedHomeAdmission {
+    /// Finish interrupted Store fences before exposing the service. Use the
+    /// same writer and blocking context as a live signed update.
+    pub async fn reconcile_pending(&self) -> Result<()> {
+        let guard = self.service.home.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || guard.host.try_disconnect(&[])).await?
+    }
 }
 
 const MAX_CONFIG: u64 = 64 * 1024;
@@ -166,12 +175,13 @@ impl HomeAdmissionStartupConfig {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     schema: String,
     home_id: String,
     floors: NetmapFloorState,
+    fenced_generations: BTreeMap<String, u64>,
     checksum: [u8; 32],
 }
 
@@ -179,7 +189,12 @@ impl Snapshot {
     // Detect accidental corruption even when a changed digit still parses.
     // The state directory itself must remain outside backup rollback.
     fn checksum(&self) -> Result<[u8; 32]> {
-        let bytes = serde_json::to_vec(&(&self.schema, &self.home_id, &self.floors))?;
+        let bytes = serde_json::to_vec(&(
+            &self.schema,
+            &self.home_id,
+            &self.floors,
+            &self.fenced_generations,
+        ))?;
         Ok(Sha256::digest(bytes).into())
     }
 }
@@ -232,6 +247,7 @@ impl FileNetmapFloorStore {
                 schema: FLOOR_SCHEMA.into(),
                 home_id: home_id.into(),
                 floors: NetmapFloorState::default(),
+                fenced_generations: BTreeMap::new(),
                 checksum: [0; 32],
             }
         } else {
@@ -248,6 +264,12 @@ impl FileNetmapFloorStore {
                 saved.checksum == saved.checksum()? && serde_json::to_vec(&saved)? == bytes,
                 "invalid Home floor encoding"
             );
+            for (id, generation) in &saved.fenced_generations {
+                ensure!(
+                    *generation > 0 && saved.floors.revoked_generations.get(id) >= Some(generation),
+                    "invalid fenced generation"
+                );
+            }
             saved
         };
         let mut store = Self {
@@ -256,7 +278,7 @@ impl FileNetmapFloorStore {
             current,
         };
         if fresh {
-            store.write_snapshot()?;
+            store.write_snapshot(store.current.clone())?;
         }
         Ok(store)
     }
@@ -299,22 +321,61 @@ impl FileNetmapFloorStore {
                 "revocation floor regression"
             );
         }
-        // Retain the higher bound even on ambiguous directory sync failure.
-        self.current.floors.clone_from(next);
-        self.write_snapshot()
+        self.write_snapshot(Snapshot {
+            floors: next.clone(),
+            schema: self.current.schema.clone(),
+            home_id: self.current.home_id.clone(),
+            fenced_generations: self.current.fenced_generations.clone(),
+            checksum: [0; 32],
+        })
     }
 
-    fn write_snapshot(&mut self) -> Result<()> {
-        self.current.checksum = self.current.checksum()?;
+    fn unfenced_targets(&self) -> Vec<(String, u64)> {
+        self.current
+            .floors
+            .revoked_generations
+            .iter()
+            .filter(|(id, generation)| {
+                **generation
+                    > self
+                        .current
+                        .fenced_generations
+                        .get(*id)
+                        .copied()
+                        .unwrap_or(0)
+            })
+            .map(|(id, generation)| (id.clone(), *generation))
+            .collect()
+    }
+
+    fn mark_fenced(&mut self, targets: &[(String, u64)]) -> Result<()> {
+        let mut next = self.current.clone();
+        for (id, generation) in targets {
+            ensure!(
+                *generation > 0
+                    && next.fenced_generations.get(id) <= Some(generation)
+                    && next.floors.revoked_generations.get(id) >= Some(generation),
+                "invalid fence advancement"
+            );
+            next.fenced_generations.insert(id.clone(), *generation);
+        }
+        self.write_snapshot(next)
+    }
+
+    fn write_snapshot(&mut self, mut next: Snapshot) -> Result<()> {
+        next.checksum = next.checksum()?;
         let dir = File::open(&self.directory)?;
         let tmp = self
             .directory
             .join(format!(".netmap-{:032x}.tmp", rand::random::<u128>()));
         let mut file = create_private(&tmp)?;
         let result = (|| {
-            file.write_all(&serde_json::to_vec(&self.current)?)?;
+            file.write_all(&serde_json::to_vec(&next)?)?;
             file.sync_all()?;
             fs::rename(&tmp, self.directory.join(SNAPSHOT))?;
+            // Until rename a failed write leaves the old targets pending.
+            // After rename retain the higher bounds even if directory sync fails.
+            self.current = next;
             dir.sync_all()?;
             Ok(())
         })();
@@ -329,7 +390,6 @@ struct PinnedHomeAdmissionHost {
     keys: Vec<[u8; 32]>,
     floors: Mutex<FileNetmapFloorStore>,
     on_disconnect: Disconnect,
-    pending: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl HomeAdmissionHost for PinnedHomeAdmissionHost {
@@ -355,17 +415,26 @@ impl HomeAdmissionHost for PinnedHomeAdmissionHost {
     }
 
     fn try_disconnect(&self, revoked: &[String]) -> Result<()> {
-        // The HTTP writer serializes updates. Once the floor has advanced a
-        // signed retry no longer looks new, so retain failed fences until ack.
-        let ids = {
-            let mut pending = self.pending.lock();
-            pending.extend(revoked.iter().cloned());
-            pending.iter().cloned().collect::<Vec<_>>()
+        // Compare durable generations even on replay, where no revocation
+        // is new to the verifier. Never hold the floor lock across Store I/O.
+        let (targets, ids) = {
+            let store = self.floors.lock();
+            let targets = store.unfenced_targets();
+            let mut ids: BTreeSet<_> = targets.iter().map(|(id, _)| id.clone()).collect();
+            ids.extend(
+                revoked
+                    .iter()
+                    .filter(|id| !store.current.floors.revoked_generations.contains_key(*id))
+                    .cloned(),
+            );
+            (targets, ids.into_iter().collect::<Vec<_>>())
         };
         if !ids.is_empty() {
             tracing::info!(revoked = ?ids, "Fencing revoked Home peers");
             (self.on_disconnect)(&ids)?;
-            self.pending.lock().clear();
+            if !targets.is_empty() {
+                self.floors.lock().mark_fenced(&targets)?;
+            }
         }
         Ok(())
     }
@@ -423,12 +492,10 @@ fn open_blocking(bytes: &[u8], on_disconnect: Disconnect) -> Result<OpenedHomeAd
             keys,
             floors: Mutex::new(store),
             on_disconnect,
-            pending: Mutex::default(),
         }),
     )?;
     Ok(OpenedHomeAdmission {
         service: Arc::new(service),
-        revoked_peers: floors.revoked_generations.into_keys().collect(),
     })
 }
 
