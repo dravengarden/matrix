@@ -154,9 +154,10 @@ impl<B: PoolBackend> PackDeployer for LivePackDeployer<B> {
             CardeaApprovalProof, DeployAuthorizationOutcome, DeployAuthorizationRequest,
         };
         Box::pin(async move {
-            let artifact = STANDARD
-                .decode(payload.artifact_base64)
-                .map_err(|_| DeployApprovalError::InvalidRequest)?;
+            let artifact = STANDARD.decode(payload.artifact_base64).map_err(|error| {
+                tracing::debug!(%error, "invalid pack artifact base64");
+                DeployApprovalError::InvalidRequest
+            })?;
             anyhow::ensure!(!artifact.is_empty(), DeployApprovalError::InvalidRequest);
             let pack_manifest = match payload.pack_manifest {
                 Some(manifest) => manifest,

@@ -64,7 +64,10 @@ impl ActorPackArtifact {
     }
 
     fn parse(bytes: &[u8], component: &str) -> Result<Self> {
-        let pack: Self = serde_json::from_slice(bytes).map_err(|_| PackReject::InvalidArtifact)?;
+        let pack: Self = serde_json::from_slice(bytes).map_err(|error| {
+            tracing::debug!(%error, "invalid actor pack JSON");
+            PackReject::InvalidArtifact
+        })?;
         ensure!(pack.component_id == component, PackReject::TargetMismatch);
         ensure!(
             pack.schema == "dravengarden.matrix.actor-pack/v1"
@@ -86,9 +89,10 @@ impl ActorPackArtifact {
                 PackReject::InvalidArtifact
             );
         }
-        pack.generation()
-            .validate(3584)
-            .map_err(|_| PackReject::InvalidArtifact)?;
+        pack.generation().validate(3584).map_err(|error| {
+            tracing::debug!(%error, "invalid actor pack generation");
+            PackReject::InvalidArtifact
+        })?;
         Ok(pack)
     }
     fn generation(&self) -> PoolGenerationSpec {
