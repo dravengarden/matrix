@@ -14,6 +14,8 @@ use cardea_core::{
     },
 };
 
+const MAX_RECEIPT_LIFETIME_SECS: i64 = 120;
+
 /// Trusted receipt-only registration. The proof cannot supply a key.
 pub struct ReceiptProfile {
     pub application_id: String,
@@ -36,6 +38,7 @@ pub struct CardeaApprovalProof {
 }
 
 pub struct Consumption {
+    pub approved_digest: String,
     pub receipt_id: String,
     pub request_id: String,
     pub intent_id: String,
@@ -46,6 +49,8 @@ pub struct Consumption {
 
 /// Authenticated v4 consumed response and local time at durable confirmation.
 pub struct ConsumptionConfirmation {
+    pub approved_digest: String,
+    pub receipt_jti: String,
     pub request_id: String,
     pub intent_id: String,
     pub revision: i64,
@@ -60,7 +65,9 @@ impl Consumption {
         now_ms: i64,
     ) -> Result<(), Error> {
         // The v4 worker increments once on reservation and once on reconciliation.
-        if response.request_id != self.request_id
+        if response.receipt_jti != self.receipt_id
+            || response.approved_digest != self.approved_digest
+            || response.request_id != self.request_id
             || response.intent_id != self.intent_id
             || self.expected_revision.checked_add(2) != Some(response.revision)
             || response.consume_until != self.expires_at
@@ -179,7 +186,10 @@ impl ReceiptProfile {
         now_ms: i64,
     ) -> Result<Consumption, Error> {
         let invalid = Error::ReceiptVerificationFailed;
-        if proof.receipt.len() > MAX_JWS_LEN || proof.revision < 0 {
+        if proof.receipt.len() > MAX_JWS_LEN
+            || proof.revision < 0
+            || proof.revision.checked_add(2).is_none()
+        {
             return Err(invalid);
         }
         let payload = verify_jws(
@@ -218,7 +228,8 @@ impl ReceiptProfile {
             || r.uv_at <= 0
             || r.uv_at > r.iat
             || r.iat - r.uv_at > 60
-            || r.iat.checked_add(60) != Some(r.exp)
+            || r.exp <= r.iat
+            || r.exp - r.iat > MAX_RECEIPT_LIFETIME_SECS
         {
             return Err(invalid);
         }
@@ -239,6 +250,7 @@ impl ReceiptProfile {
         }
         Ok(Consumption {
             receipt_id: r.jti,
+            approved_digest: r.approved_digest,
             request_id: r.request_id,
             intent_id: proof.intent_id.clone(),
             action_digest: r.action_digest,

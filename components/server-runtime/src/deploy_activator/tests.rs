@@ -77,6 +77,9 @@ impl DeployHost for Host {
             writer_version: (bytes != b"reader").then_some(2),
         })
     }
+    fn advance_floor(&mut self, _: &AcceptedReleaseRecord) -> Result<()> {
+        Ok(())
+    }
     fn trial(&mut self, _: &str, bytes: &[u8], mode: TrialMode) -> Result<()> {
         if bytes == b"reader" && self.writer.is_some() {
             assert_eq!(mode, TrialMode::Recovery);
@@ -104,13 +107,28 @@ impl DeployConsumeClient for Client {
         if !online {
             return Err(cardea_authorization::Error::Unavailable);
         }
-        Ok(ConsumptionConfirmation {
-            request_id: c.request_id.clone(),
-            intent_id: c.intent_id.clone(),
-            revision: c.expected_revision + 2,
-            consume_until: c.expires_at,
-            confirmed_at_ms: NOW,
-        })
+        assert_eq!(
+            state["consumed"].as_array().unwrap().last().unwrap()["phase"],
+            "Prepared"
+        );
+        Ok(confirmation(c))
+    }
+    fn reconcile(&self, c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
+        if self.online != Some(true) {
+            return Err(cardea_authorization::Error::Unavailable);
+        }
+        Ok(confirmation(c))
+    }
+}
+fn confirmation(c: &Consumption) -> ConsumptionConfirmation {
+    ConsumptionConfirmation {
+        approved_digest: c.approved_digest.clone(),
+        receipt_jti: c.receipt_id.clone(),
+        request_id: c.request_id.clone(),
+        intent_id: c.intent_id.clone(),
+        revision: c.expected_revision + 2,
+        consume_until: c.expires_at,
+        confirmed_at_ms: NOW,
     }
 }
 
@@ -146,7 +164,7 @@ fn request(bytes: &[u8], previous: Option<&[u8]>, id: Option<u8>) -> DeployAutho
 async fn run(a: &DeployActivator, bytes: &[u8], id: Option<u8>) -> Result<Outcome> {
     let req = request(bytes, None, id);
     if matches!(req.pack_manifest, PackManifest::Pack { .. }) {
-        a.activate_pack(req, bytes.to_vec(), PoolSupervisor::new(Backend, 256))
+        a.activate_pack(req, bytes.to_vec(), DeployPool::new(Backend, 256))
             .await
     } else {
         a.activate_component(req, bytes.to_vec()).await
@@ -191,7 +209,7 @@ async fn privileged_deployments_require_hybrid_receipts_and_fence_replay() {
         );
         let req = request(bytes, Some(bytes), None);
         let rollback = if matches!(req.pack_manifest, PackManifest::Pack { .. }) {
-            a.activate_pack(req, bytes.to_vec(), PoolSupervisor::new(Backend, 256))
+            a.activate_pack(req, bytes.to_vec(), DeployPool::new(Backend, 256))
                 .await
         } else {
             a.activate_component(req, bytes.to_vec()).await
@@ -204,7 +222,7 @@ async fn privileged_deployments_require_hybrid_receipts_and_fence_replay() {
 async fn normal_hot_swap_and_failed_privileged_trial_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state");
-    let pool = PoolSupervisor::new(Backend, 256);
+    let pool = DeployPool::new(Backend, 256);
     let a = open(&path, None, None).unwrap();
     assert_eq!(
         a.activate_pack(request(b"read", None, None), b"read".to_vec(), pool.clone())
@@ -241,7 +259,7 @@ async fn normal_hot_swap_and_failed_privileged_trial_survive_restart() {
         a.activate_pack(
             request(b"read", Some(b"read"), None),
             b"read".to_vec(),
-            PoolSupervisor::new(Backend, 256)
+            DeployPool::new(Backend, 256)
         )
         .await
         .unwrap(),
@@ -263,13 +281,9 @@ async fn uncertain_consume_and_untrusted_candidate_fail_closed() {
     let mut forged = request(b"secret", None, None);
     forged.pack_manifest = manifest(b"read");
     assert!(
-        a.activate_pack(
-            forged,
-            b"secret".to_vec(),
-            PoolSupervisor::new(Backend, 256)
-        )
-        .await
-        .is_err()
+        a.activate_pack(forged, b"secret".to_vec(), DeployPool::new(Backend, 256))
+            .await
+            .is_err()
     );
     assert_eq!(
         run(&a, b"core", Some(1))
@@ -287,7 +301,7 @@ async fn uncertain_consume_and_untrusted_candidate_fail_closed() {
             .unwrap_err()
             .downcast::<Error>()
             .unwrap(),
-        Error::ReceiptReplayed
+        Error::PersistenceFailed
     );
     drop(a);
     fs::write(&path, b"{").unwrap();
@@ -315,4 +329,267 @@ async fn only_compatible_recovery_may_omit_installed_writer() {
         .unwrap(),
         Outcome::RollbackToLastAccepted
     );
+}
+
+fn snapshot(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+struct ReconcileOnly;
+impl DeployConsumeClient for ReconcileOnly {
+    fn consume(
+        &mut self,
+        _: &Consumption,
+    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+        panic!("cannot repeat consume")
+    }
+    fn reconcile(&self, c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
+        Ok(confirmation(c))
+    }
+}
+
+#[tokio::test]
+async fn lost_response_reconciles_only_the_exact_prepared_or_confirmed_request() {
+    for confirmed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state");
+        let a = open(&path, Some(false), None).unwrap();
+        assert!(run(&a, b"core", Some(1)).await.is_err());
+        drop(a);
+        let mut state = snapshot(&path);
+        let fence = &mut state["consumed"][0];
+        assert_eq!(fence["phase"], "Prepared");
+        assert_eq!(fence["expected_revision"], 5);
+        assert_eq!(fence["approved_digest"].as_str().unwrap().len(), 43);
+        if confirmed {
+            // Simulate a crash after durable confirmation and before start.
+            fence["phase"] = serde_json::json!({"Confirmed":{"consume_until":NOW/1000+120}});
+            fs::write(&path, state.to_string()).unwrap();
+        }
+        let a =
+            DeployActivator::open(&path, profile(), Host { writer: None }, ReconcileOnly).unwrap();
+        a.0.lock().unwrap().now = || NOW;
+        let mut different = request(b"core", None, Some(1));
+        different.approval_proof.as_mut().unwrap().revision += 1;
+        assert_eq!(
+            a.activate_component(different, b"core".to_vec())
+                .await
+                .unwrap_err()
+                .downcast::<Error>()
+                .unwrap(),
+            Error::ReceiptReplayed
+        );
+        assert_eq!(
+            run(&a, b"config", Some(1))
+                .await
+                .unwrap_err()
+                .downcast::<Error>()
+                .unwrap(),
+            Error::ReceiptReplayed
+        );
+        assert_eq!(
+            run(&a, b"core", Some(1)).await.unwrap(),
+            Outcome::CardeaApproved
+        );
+        assert_eq!(snapshot(&path)["consumed"][0]["phase"], "Started");
+        drop(a);
+        let a = open(&path, None, None).unwrap();
+        assert_eq!(
+            run(&a, b"core", Some(1))
+                .await
+                .unwrap_err()
+                .downcast::<Error>()
+                .unwrap(),
+            Error::ReceiptReplayed
+        );
+    }
+}
+
+#[tokio::test]
+async fn preflight_does_not_reserve_or_consume_doomed_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state");
+    let a = open(&path, None, Some(2)).unwrap();
+    assert_eq!(
+        run(&a, b"reader", Some(2))
+            .await
+            .unwrap_err()
+            .downcast::<Error>()
+            .unwrap(),
+        Error::InvalidRequest
+    );
+    let pool = DeployPool::new(Backend, 64);
+    assert_eq!(
+        a.activate_pack(
+            request(b"secret", None, Some(3)),
+            b"secret".to_vec(),
+            pool.clone()
+        )
+        .await
+        .unwrap_err()
+        .downcast::<Error>()
+        .unwrap(),
+        Error::InvalidRequest
+    );
+    assert!(pool.acquire().is_err());
+    assert_eq!(snapshot(&path)["consumed"], serde_json::json!([]));
+    drop(a);
+    let a = open(&path, Some(true), None).unwrap();
+    assert_eq!(
+        run(&a, b"secret", Some(3)).await.unwrap(),
+        Outcome::CardeaApproved
+    );
+}
+
+struct FloorHost {
+    path: PathBuf,
+    floors: Arc<Mutex<Vec<String>>>,
+    fail_commit: bool,
+    fail_floor: bool,
+}
+impl DeployHost for FloorHost {
+    fn inspect(&self, host: &str, component: &str, bytes: &[u8]) -> Result<Candidate> {
+        Host { writer: None }.inspect(host, component, bytes)
+    }
+    fn trial(&mut self, _: &str, bytes: &[u8], mode: TrialMode) -> Result<()> {
+        assert_eq!(mode, TrialMode::Forward);
+        if bytes != b"read" {
+            assert_eq!(snapshot(&self.path)["consumed"][0]["phase"], "Started");
+        }
+        if self.fail_commit {
+            // Move the locked directory intact so the next atomic write fails.
+            let parent = self.path.parent().unwrap();
+            fs::rename(parent, parent.with_extension("saved"))?;
+        }
+        Ok(())
+    }
+    fn advance_floor(&mut self, record: &AcceptedReleaseRecord) -> Result<()> {
+        assert_eq!(
+            snapshot(&self.path)["accepted"][0]["artifact_digest"],
+            record.artifact_digest
+        );
+        ensure!(!self.fail_floor, "floor unavailable");
+        self.floors
+            .lock()
+            .unwrap()
+            .push(record.artifact_digest.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn failed_commit_compensates_pool_and_never_advances_floor() {
+    for previous in [None, Some(b"read".as_slice())] {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("data");
+        fs::create_dir(&parent).unwrap();
+        let path = parent.join("state");
+        let pool = DeployPool::new(Backend, 256);
+        if let Some(bytes) = previous {
+            let a = open(&path, None, None).unwrap();
+            a.activate_pack(request(bytes, None, None), bytes.to_vec(), pool.clone())
+                .await
+                .unwrap();
+        }
+        let floors = Arc::new(Mutex::new(vec![]));
+        let host = FloorHost {
+            path: path.clone(),
+            floors: floors.clone(),
+            fail_commit: true,
+            fail_floor: false,
+        };
+        let a = DeployActivator::open(
+            &path,
+            profile(),
+            host,
+            Client {
+                path: path.clone(),
+                online: Some(true),
+            },
+        )
+        .unwrap();
+        a.0.lock().unwrap().now = || NOW;
+        let before = floors.lock().unwrap().clone();
+        let result = a
+            .activate_pack(
+                request(b"secret", previous, Some(7)),
+                b"secret".to_vec(),
+                pool.clone(),
+            )
+            .await;
+        assert_eq!(
+            result.unwrap_err().downcast::<Error>().unwrap(),
+            Error::PersistenceFailed
+        );
+        assert_eq!(*floors.lock().unwrap(), before);
+        assert_eq!(pool.diagnostics().bundle_cas_digest, previous.map(digest));
+        assert_eq!(pool.acquire().is_ok(), previous.is_some());
+        drop(a);
+        fs::rename(parent.with_extension("saved"), &parent).unwrap();
+        let state = snapshot(&path);
+        assert_eq!(
+            state["accepted"][0]["artifact_digest"].as_str(),
+            previous.map(digest).as_deref()
+        );
+        assert_eq!(state["consumed"][0]["phase"], "Started");
+        let a = open(&path, None, None).unwrap();
+        assert_eq!(
+            a.activate_pack(
+                request(b"secret", previous, Some(7)),
+                b"secret".to_vec(),
+                pool.clone()
+            )
+            .await
+            .unwrap_err()
+            .downcast::<Error>()
+            .unwrap(),
+            Error::ReceiptReplayed
+        );
+    }
+}
+
+#[tokio::test]
+async fn floor_updates_follow_durable_pack_and_component_acceptance_and_recover_on_open() {
+    for bytes in [b"secret".as_slice(), b"core"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state");
+        let floors = Arc::new(Mutex::new(vec![]));
+        let host = |fail_floor| FloorHost {
+            path: path.clone(),
+            floors: floors.clone(),
+            fail_commit: false,
+            fail_floor,
+        };
+        let client = || Client {
+            path: path.clone(),
+            online: Some(true),
+        };
+        let a = DeployActivator::open(&path, profile(), host(true), client()).unwrap();
+        a.0.lock().unwrap().now = || NOW;
+        assert!(run(&a, bytes, Some(8)).await.is_err());
+        assert_eq!(
+            snapshot(&path)["accepted"][0]["artifact_digest"],
+            digest(bytes)
+        );
+        assert!(floors.lock().unwrap().is_empty());
+        drop(a);
+        assert!(DeployActivator::open(&path, profile(), host(true), client()).is_err());
+        let _restored = DeployActivator::open(&path, profile(), host(false), client()).unwrap();
+        assert_eq!(*floors.lock().unwrap(), vec![digest(bytes)]);
+    }
+}
+
+#[tokio::test]
+async fn leases_require_durable_publication() {
+    let pool = DeployPool::new(Backend, 256);
+    let spec = Host { writer: None }
+        .inspect("hawk", "test", b"read")
+        .unwrap()
+        .generation
+        .unwrap();
+    pool.supervisor.swap_to_candidate(spec).await.unwrap();
+    assert!(matches!(pool.acquire(), Err(PoolError::NoActiveGeneration)));
+    pool.publish();
+    assert!(pool.acquire().is_ok());
+    pool.shutdown().await.unwrap();
 }

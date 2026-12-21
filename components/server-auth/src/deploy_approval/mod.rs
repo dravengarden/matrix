@@ -172,6 +172,12 @@ pub struct AcceptedReleaseRecord {
     pub manifest: PackManifest,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsumeStep {
+    Consume,
+    Reconcile,
+}
+
 pub struct DeployApprovalGate {
     profile: ReceiptProfile,
     consumed: BTreeSet<String>,
@@ -240,6 +246,42 @@ impl DeployApprovalGate {
             &Consumption,
         ) -> cardea_authorization::Result<ConsumptionConfirmation>,
     ) -> Result<PendingDeployment<'a>, DeployApprovalError> {
+        self.authorize_inner(
+            request,
+            || now_ms,
+            None,
+            |_| Ok(()),
+            |c, _| persist_consumed(c),
+        )
+    }
+
+    /// The gate and journal must come from the same locked snapshot.
+    pub fn authorize_durable<'a>(
+        &'a mut self,
+        request: &'a DeployAuthorizationRequest,
+        now: impl Fn() -> i64,
+        store: &mut FileDeployApprovalStore,
+        preflight: impl FnOnce(DeployAuthorizationOutcome) -> Result<(), DeployApprovalError>,
+        consume: impl FnOnce(
+            &Consumption,
+            ConsumeStep,
+        ) -> cardea_authorization::Result<ConsumptionConfirmation>,
+    ) -> Result<PendingDeployment<'a>, DeployApprovalError> {
+        self.authorize_inner(request, now, Some(store), preflight, consume)
+    }
+
+    fn authorize_inner<'a>(
+        &'a mut self,
+        request: &'a DeployAuthorizationRequest,
+        now: impl Fn() -> i64,
+        mut journal: Option<&mut FileDeployApprovalStore>,
+        preflight: impl FnOnce(DeployAuthorizationOutcome) -> Result<(), DeployApprovalError>,
+        consume: impl FnOnce(
+            &Consumption,
+            ConsumeStep,
+        ) -> cardea_authorization::Result<ConsumptionConfirmation>,
+    ) -> Result<PendingDeployment<'a>, DeployApprovalError> {
+        let now_ms = now();
         use DeployApprovalError as Error;
         use DeployAuthorizationOutcome as Outcome;
 
@@ -256,27 +298,21 @@ impl DeployApprovalGate {
             .map(|proof| self.profile.verify(request, proof, now_ms))
             .transpose()?;
         // A replay stays a replay even if its first use advanced the target.
-        if approval
-            .as_ref()
-            .is_some_and(|c| self.consumed.contains(&c.receipt_id))
+        let mut step = ConsumeStep::Consume;
+        if let Some(c) = &approval
+            && self.consumed.contains(&c.receipt_id)
         {
-            return Err(Error::ReceiptReplayed);
+            if !journal.as_ref().is_some_and(|store| store.resumable(c)) {
+                return Err(Error::ReceiptReplayed);
+            }
+            step = ConsumeStep::Reconcile;
         }
         // Hold the exclusive gate borrow through trial and durable commit.
         if request.expected_current_digest.as_ref() != last.map(|a| &a.artifact_digest) {
             return Err(Error::TargetMismatch);
         }
         let level = manifest.level(&digest);
-        let outcome = if let Some(consumption) = approval {
-            // Fence before I/O. Neither an ambiguous write nor a failed trial
-            // can turn a consumed approval back into fresh authority.
-            self.consumed.insert(consumption.receipt_id.clone());
-            let confirmation = persist_consumed(&consumption).map_err(|error| match error {
-                cardea_authorization::Error::Conflict => Error::ReceiptReplayed,
-                cardea_authorization::Error::Expired => Error::ReceiptExpired,
-                _ => Error::PersistenceFailed,
-            })?;
-            consumption.check(confirmation, now_ms)?;
+        let outcome = if approval.is_some() {
             Outcome::CardeaApproved
         } else if let Some(last) = last.filter(|a| a.artifact_digest == request.artifact_digest) {
             if !manifest.within(&last.manifest) {
@@ -288,6 +324,28 @@ impl DeployApprovalGate {
         } else {
             return Err(Error::MissingApproval);
         };
+        preflight(outcome)?;
+        if let Some(consumption) = approval {
+            // Fence before I/O. Neither an ambiguous write nor a failed trial
+            // can turn a consumed approval back into fresh authority.
+            self.consumed.insert(consumption.receipt_id.clone());
+            if let Some(store) = journal.as_mut()
+                && step == ConsumeStep::Consume
+            {
+                store
+                    .fence(&consumption, now_ms)
+                    .map_err(store::persistence_failure)?;
+            }
+            let confirmation = consume(&consumption, step).map_err(|error| match error {
+                cardea_authorization::Error::Conflict => Error::ReceiptReplayed,
+                cardea_authorization::Error::Expired => Error::ReceiptExpired,
+                _ => Error::PersistenceFailed,
+            })?;
+            consumption.check(confirmation, now_ms)?;
+            if let Some(store) = journal {
+                store.claim_start(&consumption, now)?;
+            }
+        }
         Ok(PendingDeployment {
             gate: self,
             key,

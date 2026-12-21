@@ -73,7 +73,7 @@ pub fn sign(
         audience: &profile.audience,
         uv_at: NOW / 1000 - 1,
         approval_time: NOW / 1000,
-        lifetime_secs: 60,
+        lifetime_secs: 120,
         jti: [id + 1; 16],
     };
     let body = ReceiptBody::ActionAuthorize {

@@ -32,6 +32,15 @@ every `digest` parameter is a 43-char unpadded base64url SHA-256 digest):
 | `blueprint.commit` | `plan_digest` (digest) | `admission_api/profiles.rs` + `preferences/step_up.rs` |
 | `agent.replace` | `agent` (text <=128), `approval_digest` (digest) | `agents/replace.rs` + `preferences/step_up.rs` |
 | `agent.patch` | `agent` (text <=128), `approval_digest` (digest) | `agents.rs`, `agents/policy.rs`, `agents/routes.rs` + `preferences/step_up.rs` |
+| `deploy.activate` | `target_host_id` (text), `component_id` (text), `artifact_digest` (digest), `expected_current_digest` (text, digest or literal `initial`), `manifest_digest` (digest), `policy_revision` (text), `release_id` (text) | `server-auth/src/deploy_approval/receipt.rs` + `server-runtime/src/deploy_activator/` |
+
+For `deploy.activate`, all seven parameters are required. Hash the exact artifact
+bytes and the canonical JSON of the complete post-deploy manifest (sorted keys
+and sorted unique capabilities). Use `initial` only for an empty target.
+The version 2 authorize action uses the registered application as principal,
+the registered audience, the intent ID as `idempotency_id`, and once-only
+fulfillment. Omit resource, summary and pending seconds. The catalog sets
+`consume_ttl_secs: 120`. User verification must be within 60 seconds of issuance.
 
 ## Callers and owners
 

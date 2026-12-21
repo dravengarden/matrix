@@ -41,6 +41,8 @@ fn signed() -> DeployAuthorizationRequest {
 
 fn consume(c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
     Ok(ConsumptionConfirmation {
+        approved_digest: c.approved_digest.clone(),
+        receipt_jti: c.receipt_id.clone(),
         request_id: c.request_id.clone(),
         intent_id: c.intent_id.clone(),
         revision: c.expected_revision + 2,
@@ -208,7 +210,7 @@ fn uncertain_persistence_fences_receipt_without_accepting_release() {
 
 #[test]
 fn consumption_must_confirm_exact_intent_revision_and_deadline() {
-    for field in 0..6 {
+    for field in 0..8 {
         let mut gate = gate();
         let req = signed();
         let error = gate
@@ -220,7 +222,9 @@ fn consumption_must_confirm_exact_intent_revision_and_deadline() {
                     2 => result.consume_until += 1,
                     4 => result.request_id.clear(),
                     5 => result.confirmed_at_ms -= 1,
-                    _ => result.confirmed_at_ms += 60_000,
+                    6 => result.approved_digest.clear(),
+                    7 => result.receipt_jti.clear(),
+                    _ => result.confirmed_at_ms += 120_000,
                 }
                 Ok(result)
             })
@@ -286,7 +290,7 @@ fn signed_but_wrong_profile_or_claims_are_rejected() {
         ("request_id", json!(B64.encode([0; 32]))),
         ("jti", json!("")),
         ("uv_at", json!(NOW / 1000 - 61)),
-        ("exp", json!(NOW / 1000 + 61)),
+        ("exp", json!(NOW / 1000 + 121)),
         ("extra", json!(1)),
     ] {
         let mut req = privileged();
@@ -330,7 +334,7 @@ fn reject_wrong_key_tampering_and_outside_validity() {
         Some(Error::ReceiptNotYetValid)
     );
     assert_eq!(
-        gate.authorize(&req, NOW + 60_000, offline).err(),
+        gate.authorize(&req, NOW + 120_000, offline).err(),
         Some(Error::ReceiptExpired)
     );
     let token = &mut req.approval_proof.as_mut().unwrap().receipt;
@@ -356,9 +360,9 @@ fn approved_components_can_recover_offline_without_cross_component_authority() {
         assert_eq!(check(&mut gate, &req), Err(Error::MissingApproval));
         sign(&mut req, id, |_, _| {});
         let pending = gate
-            .authorize(&req, NOW + 59_999, |c| {
+            .authorize(&req, NOW + 119_999, |c| {
                 Ok(ConsumptionConfirmation {
-                    confirmed_at_ms: NOW + 59_999,
+                    confirmed_at_ms: NOW + 119_999,
                     ..consume(c)?
                 })
             })
@@ -491,7 +495,7 @@ fn receipt_skew_allows_five_seconds_only_and_expiry_is_strict() {
         Some(Error::ReceiptNotYetValid)
     );
     assert_eq!(
-        gate.authorize(&req, NOW + 60_000, offline).err(),
+        gate.authorize(&req, NOW + 120_000, offline).err(),
         Some(Error::ReceiptExpired)
     );
     let trial = gate
@@ -616,4 +620,89 @@ fn file_store_validates_every_record_and_never_resets() {
     }
     fs::remove_file(&path).unwrap();
     assert!(FileDeployApprovalStore::open(&path).is_err());
+}
+
+#[test]
+fn interrupted_initialization_recovers_but_lost_snapshot_is_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deploy");
+    let lock = path.with_added_extension("lock");
+    std::fs::write(&lock, b"").unwrap();
+    drop(FileDeployApprovalStore::open(&path).unwrap());
+    assert_eq!(std::fs::read(&lock).unwrap(), b"1");
+    std::fs::remove_file(&path).unwrap();
+    assert!(FileDeployApprovalStore::open(&path).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn receipt_lifetime_is_bounded_independently_of_uv_freshness() {
+    for lifetime in [0, 1, 60, 120, 121] {
+        let mut req = privileged();
+        sign(&mut req, 4, |_, claims| {
+            claims["exp"] = json!(NOW / 1000 + lifetime)
+        });
+        let mut gate = gate();
+        if !(1..=120).contains(&lifetime) {
+            assert_eq!(
+                check(&mut gate, &req),
+                Err(Error::ReceiptVerificationFailed)
+            );
+            continue;
+        }
+        assert_eq!(
+            gate.authorize(&req, NOW + lifetime * 1000, offline).err(),
+            Some(Error::ReceiptExpired)
+        );
+        let pending = gate
+            .authorize(&req, NOW, |c| {
+                assert_eq!(c.expires_at, NOW / 1000 + lifetime);
+                assert_eq!(B64.decode(&c.approved_digest).unwrap().len(), 32);
+                consume(c)
+            })
+            .unwrap();
+        assert_eq!(pending.outcome(), Outcome::CardeaApproved);
+    }
+}
+
+#[test]
+fn confirmed_deadline_is_durable_before_start_and_expiry_blocks_dispatch() {
+    use std::{cell::Cell, fs};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deploy");
+    let req = signed();
+    let mut store = FileDeployApprovalStore::open(&path).unwrap();
+    let mut gate = store.restore(profile()).unwrap();
+    let clock = Cell::new(NOW);
+    let result = gate.authorize_durable(
+        &req,
+        || clock.get(),
+        &mut store,
+        |_| Ok(()),
+        |c, step| {
+            assert_eq!(step, ConsumeStep::Consume);
+            clock.set(NOW + 120_000);
+            consume(c)
+        },
+    );
+    assert_eq!(result.err(), Some(Error::ReceiptExpired));
+    let state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        state["consumed"][0]["phase"],
+        json!({"Confirmed":{"consume_until":NOW/1000+120}})
+    );
+    drop(store);
+    let mut store = FileDeployApprovalStore::open(&path).unwrap();
+    let mut gate = store.restore(profile()).unwrap();
+    assert_eq!(
+        gate.authorize_durable(
+            &req,
+            || clock.get(),
+            &mut store,
+            |_| Ok(()),
+            |_, _| panic!("expired reconciliation")
+        )
+        .err(),
+        Some(Error::ReceiptExpired)
+    );
 }
