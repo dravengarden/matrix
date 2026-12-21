@@ -1,6 +1,6 @@
 import { test } from "bun:test";
-import { assertEquals } from "../../tools/test-assert.ts";
-import { bootAssetPaths } from "../bootAssets";
+import { assertEquals, assertThrows } from "../../tools/test-assert.ts";
+import { bootAssetPaths, checkedBootAssets } from "../bootAssets";
 
 test("boot closure includes Desktop cockpit, recovery facades and their JS/CSS dependencies", () => {
   const chunk = (name: string, facadeModuleId: string | null, imports: string[] = [], css: string[] = [], modules: Record<string, unknown> = {}) => ({
@@ -31,4 +31,27 @@ test("boot closure includes Desktop cockpit, recovery facades and their JS/CSS d
     "/assets/stage.css",
     "/assets/stage.js",
   ]);
+});
+
+const facade = (name: string, facadeModuleId: string | null, imports: string[] = []) => ({
+  fileName: `assets/${name}.js`,
+  facadeModuleId,
+  imports: imports.map((dependency) => `assets/${dependency}.js`),
+  modules: {},
+});
+
+test("the emitted boot list carries the lazy recovery facades an offline retry imports", () => {
+  assertEquals(checkedBootAssets([
+    facade("main-1", "/index.html", ["core"]),
+    facade("core", null),
+    facade("Mobile", "/src/mobile/MobileApp.tsx", ["core"]),
+    facade("MobileRecovery", "/src/mobile/MobileApp.tsx?bundle-recovery", ["core"]),
+  ]), ["/assets/Mobile.js", "/assets/MobileRecovery.js", "/assets/core.js"]);
+});
+
+test("a recovery facade the entry imports statically still fails the build", () => {
+  assertThrows(() => checkedBootAssets([
+    facade("main-1", "/index.html", ["MobileRecovery"]),
+    facade("MobileRecovery", "/src/mobile/MobileApp.tsx?bundle-recovery"),
+  ]), Error, "Eager recovery facade");
 });

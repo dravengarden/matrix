@@ -23,7 +23,7 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
-import { isBundleRecoveryUrl } from "./moduleRecovery";
+import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
 import {
   clearUpdateAttempt,
   rollbackToPreviousBuild,
@@ -76,6 +76,9 @@ const MobileApp = lazy(async () => {
     // @ts-expect-error Vite owns query-qualified module identities at build time.
     ? await import("./mobile/MobileApp?bundle-recovery")
     : await import("./mobile/MobileApp");
+  // Desktop's pre-module guard settles its own marker from the Cockpit.
+  const settled = settledBundleRecoveryUrl(globalThis.location.href);
+  if (settled) globalThis.history.replaceState(globalThis.history.state, "", settled);
   return { default: module.MobileApp };
 });
 

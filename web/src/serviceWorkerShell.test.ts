@@ -293,6 +293,21 @@ test("a device with no shell, an update and a recovery all go to the network", a
   assertEquals(await (await worker.navigate("/?cowboy-update=2").response).text(), "deployed");
 });
 
+test("a retry without a network boots the cached shell and its recovery surface", async () => {
+  const worker = startWorker();
+  const html = shellHtml("/assets/main-1.js", ["/assets/Mobile.js", "/assets/MobileRecovery.js"]);
+  worker.network = (url) => Promise.resolve(url === "/" ? basic(html) : script(`body of ${url}`));
+  const first = worker.navigate("/");
+  await first.response;
+  await first.settled();
+
+  worker.network = () => Promise.reject(new TypeError("offline"));
+  const retry = worker.navigate("/?matrix-recover=1");
+  assertEquals(await (await retry.response).text(), html);
+  const surface = await worker.get("/assets/MobileRecovery.js");
+  assertEquals(await surface.text(), "body of /assets/MobileRecovery.js");
+});
+
 test("a shell parameter on another URL never becomes the app shell", async () => {
   const worker = startWorker();
   await (await worker.caches.open(SHELL)).put("/", basic("cached shell"));

@@ -124,8 +124,8 @@ export default defineConfig({
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
       // names its entry and static preloads, but the app surfaces are lazy
-      // chunks. Cache both ordinary offline paths including the nested
-      // Cockpit. Recovery uses separate, network-first module identities.
+      // chunks (including Desktop's nested Cockpit and the small recovery
+      // facades), so list their static and CSS closure for both surfaces.
       name: "cowboy-boot-assets",
       buildStart() {
         groups.clear();

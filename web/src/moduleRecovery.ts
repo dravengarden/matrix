@@ -8,9 +8,22 @@ export function isModuleLoadError(error: Error): boolean {
   return MODULE_LOAD_PATTERNS.test(`${error.name} ${error.message}`);
 }
 
+const RECOVERY_PARAMS = ["matrix-recover", "cowboy-recover"];
+
 export function isBundleRecoveryUrl(currentUrl: string): boolean {
   const params = new URL(currentUrl).searchParams;
-  return params.has("matrix-recover") || params.has("cowboy-recover");
+  return RECOVERY_PARAMS.some((name) => params.has(name));
+}
+
+/** The URL to keep once a recovery document has loaded its surface, or
+ *  `undefined` when there is nothing to remove. The marker selects a distinct
+ *  module identity and a network-first navigation for ONE document; left in
+ *  place it would pin every later reload to that path. */
+export function settledBundleRecoveryUrl(currentUrl: string): string | undefined {
+  if (!isBundleRecoveryUrl(currentUrl)) return undefined;
+  const target = new URL(currentUrl);
+  for (const name of RECOVERY_PARAMS) target.searchParams.delete(name);
+  return target.toString();
 }
 
 export function forcedBundleRecoveryUrl(

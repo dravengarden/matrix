@@ -6,6 +6,7 @@ import {
   isBundleRecoveryUrl,
   isModuleLoadError,
   latestBundleRecoveryUrl,
+  settledBundleRecoveryUrl,
 } from "./moduleRecovery.ts";
 
 test("recognizes browser module and lazy chunk load failures", () => {
@@ -94,6 +95,25 @@ test("manual recovery always cache-busts the current top-level URL", () => {
 test("recovery navigation is visible to the module loader", () => {
   assertEquals(isBundleRecoveryUrl("https://cowboy.example/?cowboy-recover=9012"), true);
   assertEquals(isBundleRecoveryUrl("https://cowboy.example/?session=one"), false);
+});
+
+test("a loaded recovery document drops its marker and keeps the rest of the URL", () => {
+  const page = "https://matrix.example/?session=one#drafts";
+  assertEquals(settledBundleRecoveryUrl(forcedBundleRecoveryUrl(page)), page);
+  assertEquals(
+    settledBundleRecoveryUrl(forcedBundleRecoveryUrl("https://matrix.example/?matrix-recover=1")),
+    "https://matrix.example/",
+  );
+  assertEquals(settledBundleRecoveryUrl(page), undefined);
+});
+
+test("mobile settles the recovery marker only after its surface module loaded", async () => {
+  const entry = await readFile(new URL("./main.tsx", import.meta.url), "utf8");
+  const mobile = entry.slice(entry.indexOf("const MobileApp = lazy("), entry.indexOf("function Root()"));
+  assertEquals(
+    mobile.indexOf("settledBundleRecoveryUrl(") > mobile.indexOf('import("./mobile/MobileApp")'),
+    true,
+  );
 });
 
 test("mobile error recovery replaces the URL instead of reloading stale WKWebView HTML", async () => {

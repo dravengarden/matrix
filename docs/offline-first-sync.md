@@ -930,6 +930,10 @@ The boot closure includes the Desktop Cockpit's nested lazy import, both
 surfaces' recovery identities, and their static JS/CSS dependencies. A direct
 network-first recovery navigation still returns the document immediately,
 but may not promote it to the offline shell before that closure is cached.
+The recovery facades must stay in that list: without a network a retry opens
+the cached shell and imports only the recovery identity, so a missing facade
+makes every retry fail the same way. Mobile removes the recovery parameter
+once its surface module has loaded, so later reloads are cache-first again.
 Desktop's pre-module recovery guard probes these assets and bounds document
 replacements separately from readiness retries (see
 [Desktop bundle recovery](../web/src/desktop/FOCUS.md#desktop-bundle-recovery)).

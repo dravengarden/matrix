@@ -11,12 +11,10 @@ interface BootChunk {
 
 const bootRoot = /(?:^|\/)(?:MobileApp|DesktopApp|DesktopCockpitShell)\.tsx(?:\?.*)?$/;
 
-export function bootAssetPaths(chunks: readonly BootChunk[], includeRecovery = true): string[] {
+export function bootAssetPaths(chunks: readonly BootChunk[]): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some((id) =>
-      bootRoot.test(id) && (includeRecovery || !id.includes("?bundle-recovery"))
-    )
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some((id) => bootRoot.test(id))
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();
@@ -36,7 +34,10 @@ export function bootAssetPaths(chunks: readonly BootChunk[], includeRecovery = t
 // can acquire an eager dependency through a shared chunk or a side-effect
 // import even when its own import list looks clean.
 export function checkedBootAssets(chunks: readonly BootChunk[]): string[] {
-  const assets = bootAssetPaths(chunks, false);
+  // Recovery facades belong in this list. A retry without a network opens the
+  // cached shell, which then imports the recovery identity and nothing else;
+  // leaving it out turns every offline retry into the same module failure.
+  const assets = bootAssetPaths(chunks);
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const main = chunks.find((chunk) => /^assets\/main-[^/]+\.js$/.test(chunk.fileName));
   if (!main) throw new Error("Missing main entry chunk");
@@ -54,7 +55,7 @@ export function checkedBootAssets(chunks: readonly BootChunk[]): string[] {
   const boot = new Set([...assets, ...Array.from(visited, (name) => `/${name}`)]);
   if (assets.length === 0 || boot.size >= 80) throw new Error(`Unexpected boot size: ${boot.size}`);
   for (const chunk of chunks) {
-    if (boot.has(`/${chunk.fileName}`) && chunk.facadeModuleId?.includes("?bundle-recovery")) {
+    if (visited.has(chunk.fileName) && chunk.facadeModuleId?.includes("?bundle-recovery")) {
       throw new Error(`Eager recovery facade: ${chunk.fileName}`);
     }
   }
