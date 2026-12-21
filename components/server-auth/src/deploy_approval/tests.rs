@@ -2,28 +2,9 @@ use super::*;
 use DeployApprovalError as Error;
 use DeployAuthorizationOutcome as Outcome;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use ed25519_dalek::{Signer, SigningKey};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-const NOW: i64 = 1_800_000_000_000;
-const KEY: [u8; 32] = [7; 32];
-
-fn profile() -> ReceiptProfile {
-    ReceiptProfile {
-        application_id: B64.encode([1; 16]),
-        audience: "matrix".into(),
-        subject: "operator".into(),
-        environment: "test".into(),
-        policy_revision: "policy-1".into(),
-        principal_generation: 1,
-        capability_generation: 2,
-        account_epoch: 3,
-        kid: "receipt-key".into(),
-        public_key: SigningKey::from_bytes(&KEY).verifying_key().to_bytes(),
-    }
-}
-
+use cardea_core::kernel_v4::hybrid::{PublicKey, SEED_LEN, SigningKey};
+use fixtures::{NOW, profile, sign};
+use serde_json::json;
 fn gate() -> DeployApprovalGate {
     DeployApprovalGate::new(profile()).unwrap()
 }
@@ -52,40 +33,6 @@ fn privileged() -> DeployAuthorizationRequest {
     request(pack(PackOrigin::FirstParty, &["secret", "read"]))
 }
 
-fn sign(
-    request: &mut DeployAuthorizationRequest,
-    id: u8,
-    change: impl FnOnce(&mut Value, &mut Value),
-) {
-    let profile = profile();
-    let intent_id = B64.encode([id; 16]);
-    let request_id = B64.encode([id; 32]);
-    let action = profile.action(request, &intent_id).unwrap();
-    let mut header = json!({"typ":"cardea-receipt+jwt","alg":"EdDSA","kid":profile.kid});
-    let mut claims = json!({
-        "version":4, "iss":crate::oidc::cardea_v4::ISSUER, "sub":"operator", "aud":"matrix",
-        "principal_id":profile.application_id, "principal_generation":1,
-        "capability_generation":2, "account_epoch":3, "request_id":request_id,
-        "kind":"action.execute", "action_digest":B64.encode(Sha256::digest(action.as_bytes())),
-        "ui_digest":B64.encode(Sha256::digest(b"null")), "presentation_mode":"none",
-        "decision":"approve", "uv_at":NOW / 1000 - 1, "jti":B64.encode([id + 1;16]),
-        "iat":NOW / 1000, "exp":NOW / 1000 + 60
-    });
-    change(&mut header, &mut claims);
-    let input = format!(
-        "{}.{}",
-        B64.encode(header.to_string()),
-        B64.encode(claims.to_string())
-    );
-    let signature = SigningKey::from_bytes(&KEY).sign(input.as_bytes());
-    request.approval_proof = Some(CardeaApprovalProof {
-        intent_id,
-        request_id,
-        revision: 5,
-        receipt: format!("{input}.{}", B64.encode(signature.to_bytes())),
-    });
-}
-
 fn signed() -> DeployAuthorizationRequest {
     let mut req = privileged();
     sign(&mut req, 4, |_, _| {});
@@ -94,6 +41,7 @@ fn signed() -> DeployAuthorizationRequest {
 
 fn consume(c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
     Ok(ConsumptionConfirmation {
+        request_id: c.request_id.clone(),
         intent_id: c.intent_id.clone(),
         revision: c.expected_revision + 2,
         consume_until: c.expires_at,
@@ -260,7 +208,7 @@ fn uncertain_persistence_fences_receipt_without_accepting_release() {
 
 #[test]
 fn consumption_must_confirm_exact_intent_revision_and_deadline() {
-    for field in 0..4 {
+    for field in 0..6 {
         let mut gate = gate();
         let req = signed();
         let error = gate
@@ -270,6 +218,8 @@ fn consumption_must_confirm_exact_intent_revision_and_deadline() {
                     0 => result.intent_id.clear(),
                     1 => result.revision -= 1,
                     2 => result.consume_until += 1,
+                    4 => result.request_id.clear(),
+                    5 => result.confirmed_at_ms -= 1,
                     _ => result.confirmed_at_ms += 60_000,
                 }
                 Ok(result)
@@ -317,7 +267,11 @@ fn every_deploy_fact_is_bound() {
 fn signed_but_wrong_profile_or_claims_are_rejected() {
     let mut gate = gate();
     for (name, value) in [
-        ("version", json!(5)),
+        ("version", json!(4)),
+        ("purpose", json!("action.execute")),
+        ("operation", json!("other")),
+        ("environment", json!("development")),
+        ("approved_digest", json!(B64.encode([8; 32]))),
         ("kind", json!("login")),
         ("decision", json!("deny")),
         ("principal_id", json!(B64.encode([3; 16]))),
@@ -344,6 +298,7 @@ fn signed_but_wrong_profile_or_claims_are_rejected() {
         );
     }
     for (name, value) in [
+        ("alg", "EdDSA"),
         ("alg", "none"),
         ("typ", "id+jwt"),
         ("kid", "other"),
@@ -361,7 +316,9 @@ fn signed_but_wrong_profile_or_claims_are_rejected() {
 #[test]
 fn reject_wrong_key_tampering_and_outside_validity() {
     let mut wrong = profile();
-    wrong.public_key = SigningKey::from_bytes(&[42; 32]).verifying_key().to_bytes();
+    let other = SigningKey::from_seed(&[42; SEED_LEN]);
+    wrong.public_key = PublicKey::from_bytes(other.alg(), other.public_key()).unwrap();
+    wrong.kid = other.key_id();
     let mut req = signed();
     assert_eq!(
         check(&mut DeployApprovalGate::new(wrong).unwrap(), &req),
@@ -550,22 +507,113 @@ fn receipt_skew_allows_five_seconds_only_and_expiry_is_strict() {
 
 #[test]
 fn reject_weak_and_undecodable_receipt_keys_at_construction() {
-    let mut identity = [0; 32];
-    identity[0] = 1;
-    let mut invalid = [0; 32];
-    invalid[0] = 2;
-    assert!(
-        ed25519_dalek::VerifyingKey::from_bytes(&identity)
-            .unwrap()
-            .is_weak()
+    let mut registration = profile();
+    assert!(PublicKey::from_bytes(registration.public_key.alg(), &[0; 32]).is_err());
+    registration.kid.push('x');
+    assert_eq!(
+        DeployApprovalGate::new(registration).err(),
+        Some(Error::InvalidRequest)
     );
-    assert!(ed25519_dalek::VerifyingKey::from_bytes(&invalid).is_err());
-    for key in [identity, invalid, [0; 32]] {
-        let mut registration = profile();
-        registration.public_key = key;
+}
+
+#[test]
+fn reject_oversize_and_wrong_generations() {
+    for member in ["requester", "consumer"] {
+        for field in ["key_generation", "capability_generation", "id"] {
+            let mut req = privileged();
+            sign(&mut req, 4, |_, claims| {
+                claims[member][field] = if field == "id" {
+                    json!(B64.encode([9; 16]))
+                } else {
+                    json!(10)
+                }
+            });
+            assert_eq!(
+                check(&mut gate(), &req),
+                Err(Error::ReceiptVerificationFailed)
+            );
+        }
+    }
+    let mut req = signed();
+    req.approval_proof.as_mut().unwrap().receipt = "x".repeat(24577);
+    assert_eq!(
+        check(&mut gate(), &req),
+        Err(Error::ReceiptVerificationFailed)
+    );
+}
+
+#[test]
+fn legacy_eddsa_action_execute_is_never_accepted() {
+    use ed25519_dalek::{Signer, SigningKey};
+    let mut req = signed();
+    let proof = req.approval_proof.as_mut().unwrap();
+    let header = json!({"alg":"EdDSA","typ":"cardea-receipt+jwt","kid":profile().kid});
+    let payload = json!({"version":4,"kind":"action.execute","request_id":proof.request_id});
+    let input = format!(
+        "{}.{}",
+        B64.encode(header.to_string()),
+        B64.encode(payload.to_string())
+    );
+    let signature = SigningKey::from_bytes(&[7; 32]).sign(input.as_bytes());
+    proof.receipt = format!("{input}.{}", B64.encode(signature.to_bytes()));
+    assert_eq!(
+        check(&mut gate(), &req),
+        Err(Error::ReceiptVerificationFailed)
+    );
+}
+
+#[test]
+fn file_store_validates_every_record_and_never_resets() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deploy.json");
+    let mut store = FileDeployApprovalStore::open(&path).unwrap();
+    let mut gate = store.restore(profile()).unwrap();
+    let req = signed();
+    gate.authorize(&req, NOW, |c| {
+        store.fence(c, NOW).unwrap();
+        consume(c)
+    })
+    .unwrap()
+    .commit(|record| store.accept(record))
+    .unwrap();
+    drop(store);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            DeployApprovalGate::new(registration).err(),
-            Some(Error::InvalidRequest)
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
+    let state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for case in 0..13 {
+        let mut bad = state.clone();
+        match case {
+            0 => bad["version"] = json!(2),
+            1 => bad["unexpected"] = json!(1),
+            2 => bad["accepted"][0]["extra"] = json!(1),
+            3 => bad["consumed"][0]["extra"] = json!(1),
+            4 => bad["accepted"][0]["artifact_digest"] = json!("bad"),
+            5 => bad["accepted"][0]["target_host_id"] = json!(" "),
+            6 => bad["accepted"]
+                .as_array_mut()
+                .unwrap()
+                .push(state["accepted"][0].clone()),
+            7 => bad["consumed"]
+                .as_array_mut()
+                .unwrap()
+                .push(state["consumed"][0].clone()),
+            8 => bad["consumed"][0]["receipt_id"] = json!(""),
+            9 => bad["consumed"][0]["intent_id"] = json!("bad"),
+            10 => bad["consumed"][0]["request_id"] = json!("bad"),
+            11 => bad["consumed"][0]["action_digest"] = json!("bad"),
+            _ => bad["consumed"][0]["expires_at"] = json!(1),
+        }
+        fs::write(&path, bad.to_string()).unwrap();
+        assert!(FileDeployApprovalStore::open(&path).is_err(), "{case}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), bad.to_string());
+    }
+    fs::remove_file(&path).unwrap();
+    assert!(FileDeployApprovalStore::open(&path).is_err());
 }

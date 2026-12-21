@@ -4,6 +4,10 @@
 //! accepted releases before admitting work after a restart or at adoption.
 
 mod receipt;
+mod store;
+pub use store::{DeployApprovalStore, FileDeployApprovalStore};
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -15,10 +19,13 @@ pub use receipt::{CardeaApprovalProof, Consumption, ConsumptionConfirmation, Rec
 /// Keep unknown names intact. Only netmap decides which are unprivileged.
 pub type PackCapability = String;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum PackManifest {
     Pack {
+        #[serde(with = "store::Origin")]
         origin: PackOrigin,
+        #[serde(with = "store::Kind")]
         kind: PackKind,
         /// Complete post-deploy set, including retained capabilities.
         capabilities: BTreeSet<PackCapability>,
@@ -156,7 +163,8 @@ impl std::error::Error for DeployApprovalError {}
 
 /// Last successful trial for a single host/component, from the activator's
 /// trusted store. Never seed this from deployment requests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AcceptedReleaseRecord {
     pub target_host_id: String,
     pub component_id: String,
@@ -182,7 +190,21 @@ impl DeployApprovalGate {
         profile: ReceiptProfile,
         records: impl IntoIterator<Item = AcceptedReleaseRecord>,
     ) -> Result<Self, DeployApprovalError> {
+        Self::with_state(profile, records, [])
+    }
+
+    pub fn with_state(
+        profile: ReceiptProfile,
+        records: impl IntoIterator<Item = AcceptedReleaseRecord>,
+        consumed_receipt_ids: impl IntoIterator<Item = String>,
+    ) -> Result<Self, DeployApprovalError> {
         profile.validate()?;
+        let mut consumed = BTreeSet::new();
+        for id in consumed_receipt_ids {
+            if !receipt::encoded_id(&id, 16) || !consumed.insert(id) {
+                return Err(DeployApprovalError::InvalidRequest);
+            }
+        }
         let mut accepted = BTreeMap::new();
         for record in records {
             validate_release(
@@ -198,7 +220,7 @@ impl DeployApprovalGate {
         }
         Ok(Self {
             profile,
-            consumed: BTreeSet::new(),
+            consumed,
             accepted,
         })
     }

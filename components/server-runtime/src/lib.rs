@@ -30,6 +30,7 @@ pub use cowboy::{
 
 pub mod actor_runtime;
 pub mod agent_api;
+pub mod deploy_activator;
 pub mod home_admission;
 pub mod rich_packs;
 pub mod server;

@@ -1,31 +1,31 @@
-//! Closed EdDSA Receipt v4 profile, following oidc::cardea_v4::review.
-//! The pinned SDK's authorization::Receipt is an execution result, not
-//! signed approval evidence. Use its strict wire decoder and Matrix's
-//! Ed25519 verifier on the original compact JWS signing input.
-
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use cardea_core::authorization as wire;
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
-use sha2::{Digest, Sha256};
-
-use super::{DeployApprovalError as Error, DeployAuthorizationRequest, PackManifest};
-use crate::netmap::{PackKind, PackOrigin};
+//! Phase 2 deploy actions and pinned hybrid approval receipts.
+use super::{DeployApprovalError as Error, DeployAuthorizationRequest, parse_digest};
 use crate::oidc::cardea_v4;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use cardea_core::{
+    kernel_v4::{
+        audience::ReviewEnvironment,
+        catalog::{Value::Text, Values},
+        hybrid::{JOSE_ALG, MAX_JWS_LEN, PublicKey, SigningSet, verify_jws},
+    },
+    review_v4::{
+        ActionKindV2, ActionV2, FulfillmentRequest, PresentationMode, ReceiptBody, ReceiptV5,
+        VerdictV4, digest_v4,
+    },
+};
 
-/// Trusted local registration. Supply only a validated, unique, receipt-only
-/// Ed25519 pin from the issuer's active key set, never a key from the proof.
+/// Trusted receipt-only registration. The proof cannot supply a key.
 pub struct ReceiptProfile {
     pub application_id: String,
     pub audience: String,
     pub subject: String,
-    pub environment: String,
+    pub environment: ReviewEnvironment,
     pub policy_revision: String,
-    pub principal_generation: u64,
+    pub key_generation: u64,
     pub capability_generation: u64,
     pub account_epoch: u64,
     pub kid: String,
-    pub public_key: [u8; 32],
+    pub public_key: PublicKey,
 }
 
 pub struct CardeaApprovalProof {
@@ -46,6 +46,7 @@ pub struct Consumption {
 
 /// Authenticated v4 consumed response and local time at durable confirmation.
 pub struct ConsumptionConfirmation {
+    pub request_id: String,
     pub intent_id: String,
     pub revision: i64,
     pub consume_until: i64,
@@ -59,7 +60,8 @@ impl Consumption {
         now_ms: i64,
     ) -> Result<(), Error> {
         // The v4 worker increments once on reservation and once on reconciliation.
-        if response.intent_id != self.intent_id
+        if response.request_id != self.request_id
+            || response.intent_id != self.intent_id
             || self.expected_revision.checked_add(2) != Some(response.revision)
             || response.consume_until != self.expires_at
             || response.confirmed_at_ms < now_ms
@@ -73,156 +75,101 @@ impl Consumption {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Header {
-    typ: String,
-    alg: String,
-    kid: String,
+pub(super) fn encoded_id(id: &str, len: usize) -> bool {
+    id.len() == (len * 8).div_ceil(6) && B64.decode(id).is_ok_and(|bytes| bytes.len() == len)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    version: u8,
-    iss: String,
-    sub: String,
-    aud: String,
-    principal_id: String,
-    principal_generation: u64,
-    capability_generation: u64,
-    account_epoch: u64,
-    request_id: String,
-    kind: String,
-    action_digest: String,
-    ui_digest: String,
-    presentation_mode: String,
-    decision: String,
-    uv_at: i64,
-    jti: String,
-    iat: i64,
-    exp: i64,
+fn invalid_request(reason: impl std::fmt::Debug) -> Error {
+    tracing::debug!(?reason, "invalid deployment action");
+    Error::InvalidRequest
 }
 
-// These decoders return fixed reason codes or encoding errors. Never log
-// the token, decoded claims or signing input.
-fn verification_failure(reason: impl std::fmt::Display) -> Error {
-    tracing::debug!(%reason, "Cardea deploy receipt rejected");
+// Cardea's signature and strict receipt decoders return opaque Invalid errors.
+fn verification_failure(reason: impl std::fmt::Debug) -> Error {
+    tracing::debug!(?reason, "invalid deployment receipt");
     Error::ReceiptVerificationFailed
-}
-
-fn decode<T: DeserializeOwned>(segment: &str) -> Result<T, Error> {
-    let bytes = B64.decode(segment).map_err(verification_failure)?;
-    wire::decode(&bytes).map_err(verification_failure)
-}
-
-fn id16(id: &str) -> bool {
-    id.len() == 22 && B64.decode(id).is_ok_and(|bytes| bytes.len() == 16)
-}
-
-fn digest(bytes: &[u8]) -> String {
-    B64.encode(Sha256::digest(bytes))
 }
 
 impl ReceiptProfile {
     pub(super) fn validate(&self) -> Result<(), Error> {
-        if !id16(&self.application_id)
+        if !encoded_id(&self.application_id, 16)
+            || [&self.audience, &self.subject, &self.policy_revision]
+                .iter()
+                .any(|s| s.trim().is_empty())
+            || self.environment != ReviewEnvironment::derive(&self.audience)
             || [
-                &self.audience,
-                &self.subject,
-                &self.policy_revision,
-                &self.kid,
-            ]
-            .iter()
-            .any(|s| s.trim().is_empty())
-            || !matches!(
-                self.environment.as_str(),
-                "production" | "staging" | "development" | "test"
-            )
-            || [
-                self.principal_generation,
+                self.key_generation,
                 self.capability_generation,
                 self.account_epoch,
             ]
             .contains(&0)
-            || cardea_v4::validate_ed25519_public_key(&self.public_key).is_err()
+            || self.public_key.alg().jose() != JOSE_ALG
+            || self.kid != self.public_key.key_id()
         {
             return Err(Error::InvalidRequest);
         }
         Ok(())
     }
 
-    /// Canonical action for review submission and local recomputation. The
-    /// closed JCS subset uses ASCII field names, strings, booleans and small
-    /// integers. Capabilities are sorted and unique by construction.
+    /// Canonical bytes for submission and local recomputation.
     pub fn action(
         &self,
         request: &DeployAuthorizationRequest,
         intent_id: &str,
     ) -> Result<String, Error> {
-        self.validate()?;
-        request.validate()?;
-        if !id16(intent_id) {
-            return Err(Error::InvalidRequest);
-        }
-        let manifest = match &request.pack_manifest {
-            PackManifest::CoreBinary => json!({"kind":"core_binary"}),
-            PackManifest::HostConfig => json!({"kind":"host_config"}),
-            PackManifest::Pack {
-                origin,
-                kind,
-                capabilities,
-            } => {
-                let origin = match origin {
-                    PackOrigin::FirstParty => "first_party",
-                    PackOrigin::ThirdParty => "third_party",
-                };
-                let kind = match kind {
-                    PackKind::TypeScriptActor => "actor_pack",
-                    PackKind::Other => "other",
-                };
-                json!({"origin":origin,"kind":kind,"capabilities":capabilities})
-            }
-        };
-        let mut scope = json!({
-            "artifact_digest": request.artifact_digest,
-            "expected_current_digest": request.expected_current_digest,
-            "manifest": manifest,
-            "policy_revision": self.policy_revision,
-            "release_id": request.release_id,
-        });
-        scope.sort_all_objects();
-        let mut action = json!({
-            "audience":self.audience, "environment":self.environment,
-            "idempotency_id":intent_id, "kind":"action.execute",
-            "parameters":{
-                "amount":1, "destructive":true, "recipient":request.target_host_id,
-                "scope":scope.to_string(), "target":request.component_id, "unit":"deployment"
-            },
-            "principal_id":self.application_id, "resource":"matrix.deploy.v1", "version":4
-        });
-        action.sort_all_objects();
-        let action = action.to_string();
-        if action.len() > 16384 {
-            return Err(Error::InvalidRequest);
-        }
-        Ok(action)
+        let (_, canonical) = self.build(request, intent_id)?;
+        String::from_utf8(canonical).map_err(|error| invalid_request(error.utf8_error()))
     }
 
-    fn signed_receipt(&self, token: &str) -> Result<Receipt, Error> {
-        let invalid = Error::ReceiptVerificationFailed;
-        if token.len() > 8192 {
+    fn build(
+        &self,
+        request: &DeployAuthorizationRequest,
+        intent_id: &str,
+    ) -> Result<(ActionV2, Vec<u8>), Error> {
+        self.validate()?;
+        let artifact = request.validate()?;
+        let invalid = Error::InvalidRequest;
+        if !encoded_id(intent_id, 16) {
             return Err(invalid);
         }
-        let (input, signature) = token.rsplit_once('.').ok_or(invalid)?;
-        let (header, payload) = input.split_once('.').ok_or(invalid)?;
-        let header: Header = decode(header)?;
-        if header.typ != "cardea-receipt+jwt" || header.alg != "EdDSA" || header.kid != self.kid {
-            return Err(invalid);
-        }
-        cardea_v4::verify_strict_ed25519_jws(&self.public_key, input.as_bytes(), signature)
-            .map_err(verification_failure)?;
-        decode(payload)
+        let mut manifest = serde_json::to_value(&request.pack_manifest).map_err(invalid_request)?;
+        manifest.sort_all_objects();
+        let current = request
+            .expected_current_digest
+            .as_deref()
+            .map(parse_digest)
+            .transpose()?
+            .map_or_else(|| "initial".into(), |d| B64.encode(d));
+        let parameters = Values::from([
+            (
+                "target_host_id".into(),
+                Text(request.target_host_id.clone()),
+            ),
+            ("component_id".into(), Text(request.component_id.clone())),
+            ("artifact_digest".into(), Text(B64.encode(artifact))),
+            ("expected_current_digest".into(), Text(current)),
+            (
+                "manifest_digest".into(),
+                Text(digest_v4(manifest.to_string().as_bytes())),
+            ),
+            ("policy_revision".into(), Text(self.policy_revision.clone())),
+            ("release_id".into(), Text(request.release_id.clone())),
+        ]);
+        let action = ActionV2 {
+            version: 2,
+            kind: ActionKindV2::Authorize,
+            principal_id: self.application_id.clone(),
+            audience: self.audience.clone(),
+            operation: "deploy.activate".into(),
+            resource: None,
+            summary: None,
+            parameters,
+            fulfillment: FulfillmentRequest::Once,
+            pending_secs: None,
+            idempotency_id: intent_id.into(),
+        };
+        ActionV2::parse(&serde_json::to_vec(&action).map_err(invalid_request)?)
+            .map_err(invalid_request)
     }
 
     pub(super) fn verify(
@@ -231,38 +178,63 @@ impl ReceiptProfile {
         proof: &CardeaApprovalProof,
         now_ms: i64,
     ) -> Result<Consumption, Error> {
-        let r = self.signed_receipt(&proof.receipt)?;
-        if r.version != 4
-            || r.iss != cardea_v4::ISSUER
+        let invalid = Error::ReceiptVerificationFailed;
+        if proof.receipt.len() > MAX_JWS_LEN || proof.revision < 0 {
+            return Err(invalid);
+        }
+        let payload = verify_jws(
+            &proof.receipt,
+            SigningSet::Receipt.typ(),
+            std::slice::from_ref(&self.public_key),
+        )
+        .map_err(verification_failure)?;
+        let r = ReceiptV5::parse(&payload).map_err(verification_failure)?;
+        let ReceiptBody::ActionAuthorize {
+            consumer,
+            operation,
+            resource,
+            approved,
+        } = r.body
+        else {
+            return Err(invalid);
+        };
+        if r.iss != cardea_v4::ISSUER
             || r.sub != self.subject
             || r.aud != self.audience
-            || r.principal_id != self.application_id
-            || r.principal_generation != self.principal_generation
-            || r.capability_generation != self.capability_generation
+            || r.requester.id != self.application_id
+            || r.requester.key_generation != self.key_generation
+            || r.requester.capability_generation != self.capability_generation
+            || consumer.id != self.application_id
+            || consumer.key_generation != self.key_generation
+            || consumer.capability_generation != self.capability_generation
             || r.account_epoch != self.account_epoch
-            || !wire::opaque_id(&r.request_id)
+            || r.environment != self.environment
             || r.request_id != proof.request_id
-            || proof.revision < 0
-            || !id16(&r.jti)
-            || r.kind != "action.execute"
-            || r.presentation_mode != "none"
-            || r.decision != "approve"
-            || r.ui_digest != digest(b"null")
+            || operation != "deploy.activate"
+            || resource.is_some()
+            || r.presentation_mode != PresentationMode::None
+            || r.decision != VerdictV4::Approve
+            || r.ui_digest != digest_v4(b"null")
             || r.uv_at <= 0
             || r.uv_at > r.iat
             || r.iat - r.uv_at > 60
             || r.iat.checked_add(60) != Some(r.exp)
         {
-            return Err(Error::ReceiptVerificationFailed);
+            return Err(invalid);
         }
-        let now_secs = now_ms / 1000;
-        if r.iat > now_secs + cardea_v4::RECEIPT_CLOCK_SKEW_SECS {
+        let now = now_ms / 1000;
+        if r.iat > now + cardea_v4::RECEIPT_CLOCK_SKEW_SECS {
             return Err(Error::ReceiptNotYetValid);
         }
-        if now_secs >= r.exp {
+        if now >= r.exp {
             return Err(Error::ReceiptExpired);
         }
-        if r.action_digest != digest(self.action(request, &proof.intent_id)?.as_bytes()) {
+        let (action, canonical) = self.build(request, &proof.intent_id)?;
+        let expected = action.as_approved();
+        if r.action_digest != digest_v4(&canonical)
+            || r.approved_digest != B64.encode(expected.digest().map_err(verification_failure)?)
+            || approved != expected
+        {
             return Err(Error::TargetMismatch);
         }
         Ok(Consumption {
