@@ -56,11 +56,19 @@ impl VerifiedHomeAdmissionOrigin {
     }
 }
 
+pub const NETMAP_JWS_TYP: &str = "cardea-netmap+jwt";
+
+#[derive(Debug)]
+pub enum NetmapVerifyError {
+    InvalidSignature,
+    InvalidPayload,
+}
+
 /// Required host bindings. All callbacks run on blocking threads.
 pub trait HomeAdmissionHost: Send + Sync + 'static {
     /// Authenticate the complete Cardea payload, including sequence, deadline
     /// and removals, against trusted keys independent of the submitted map.
-    fn verify_signature(&self, netmap: &Netmap, signature: &[u8]) -> bool;
+    fn verify_signed_netmap(&self, signed_netmap: &str) -> Result<Netmap, NetmapVerifyError>;
     fn persist_floors(&self, floors: &NetmapFloorState) -> anyhow::Result<()>;
     /// Fence existing connections synchronously before the next admission.
     fn disconnect(&self, revoked: &[String]);
@@ -469,8 +477,7 @@ async fn create(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignedUpdate {
-    netmap: Netmap,
-    signature: Vec<u8>,
+    signed_netmap: String,
 }
 
 async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection>) -> Reply {
@@ -480,16 +487,18 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
     let Json(update) = body?;
     ingress
         .run(move |home, _| {
-            if update.signature.is_empty()
-                || !home
-                    .host
-                    .verify_signature(&update.netmap, &update.signature)
-            {
-                return Err(ApiError(StatusCode::FORBIDDEN, "invalid_signature"));
-            }
+            let netmap = home
+                .host
+                .verify_signed_netmap(&update.signed_netmap)
+                .map_err(|error| match error {
+                    NetmapVerifyError::InvalidSignature => {
+                        ApiError(StatusCode::FORBIDDEN, "invalid_signature")
+                    }
+                    NetmapVerifyError::InvalidPayload => ApiError::INVALID,
+                })?;
             let revoked = home
                 .service
-                .apply_netmap_revocations(update.netmap, &home.clock)
+                .apply_netmap_revocations(netmap, &home.clock)
                 .map_err(|error| match error {
                     NetmapApplyError::Conflict(source) => {
                         tracing::debug!(%source, "Conflicting Home netmap");

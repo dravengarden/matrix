@@ -765,7 +765,7 @@
       # Cowboy owns its Linux supervisor and runtime independently of the
       # protocol libraries. Keep the static launch executable and workerd
       # pinned; never fall back to host binaries at runtime.
-      cowboy-workerd = pkgs.stdenv.mkDerivation rec {
+      matrix-workerd = pkgs.stdenv.mkDerivation rec {
         pname = "workerd";
         version = "1.20261217.1";
         src = pkgs.fetchurl {
@@ -824,7 +824,7 @@
       };
       cowboy-sandbox-runtime = pkgs.symlinkJoin {
         name = "cowboy-sandbox-runtime";
-        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap pkgs.typescript ];
+        paths = [ matrix-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap pkgs.typescript ];
       };
       # Pinned at build time; the Agent API runs only in the contained
       # workerd runtime, with no Bun or unsandboxed fallback.
@@ -1211,6 +1211,9 @@
           exec ${bun}/bin/bun "$out/libexec/frontend-performance-report.js" --cowboy "$out/bin/cowboy" "\$@"
           EOF
           chmod +x "$out/bin/cowboy-frontend-performance-report"
+          ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            ln -s ${matrix-workerd}/bin/workerd "$out/bin/cowboy-workerd"
+          ''}
           ${matrix-command-aliases}
           test -x "$out/bin/matrix"
           cat >"$out/etc/cowboy-release/source.json" <<'EOF'

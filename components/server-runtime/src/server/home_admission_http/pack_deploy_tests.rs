@@ -66,6 +66,17 @@ async fn start(bytes: &[u8]) -> Result<OpenedHomeAdmission> {
     .await
 }
 
+#[tokio::test]
+async fn refuses_netmap_pin_shared_with_deploy_receipts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut cfg = pack_config(tmp.path());
+    cfg["netmap_verifier_keys"] = json!([URL_SAFE_NO_PAD.encode(profile().public_key.as_bytes())]);
+    let result = start(&serde_json::to_vec(&cfg)?).await;
+    assert!(result.is_err());
+    assert!(!tmp.path().join("state").exists());
+    Ok(())
+}
+
 async fn http(opened: &OpenedHomeAdmission, path: &str, body: Value, status: StatusCode) -> Value {
     let req = if path == DIAGNOSTICS {
         Request::get(path)

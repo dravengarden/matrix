@@ -538,7 +538,7 @@ mod home_admission_tests {
     use super::*;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use capability_exposure::test_support::{Fixture, OWNER_ID};
-    use home_admission_http::startup::{Disconnect, open_from_config_json};
+    use home_admission_http::startup::{Disconnect, netmap_fixture, open_from_config_json};
     use serde_json::json;
 
     const DEVICE: &str = "1234567890abcdef1234567890abcdef";
@@ -549,7 +549,7 @@ mod home_admission_tests {
             "schema":"dravengarden.matrix.home-admission/v1","home_id":"home","daily_budget_cap_minor":10,
             "state_dir":dir.join("home"),
             "owner_keys":["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
-            "netmap_verifier_keys":["ref0UlzQclaFjD2yTd6R2yInts01rJuje8PCWQNtnV8"]
+            "netmap_verifier_keys":[netmap_fixture::pin()]
         })).unwrap()
     }
 
@@ -826,25 +826,17 @@ mod home_admission_tests {
         generation: u64,
     ) -> StatusCode {
         let (url, server) = listen(state, service).await;
-        // OpenSSL Ed25519 signatures over the two typed, compact netmaps.
-        let (seq, signature) = match generation {
-            3 => (
-                7,
-                "EUYm3sI7VXKw9DSqkA285B8NWd0ldaou0rKAppNXb9PqJTQTcWSOGBc6Zf3vyvI6gGR5TA495WutJr0Ttn-QBQ",
-            ),
-            5 => (
-                8,
-                "ugcjytdLY_2T1K16qpIs8tIawdHX3iksOCKjoKSuBGhnS2Bw75Zj6v-tXbrjMmYnAVN8kmVnzmIMDj-AxpzlBQ",
-            ),
+        let seq = match generation {
+            3 => 7,
+            5 => 8,
             _ => unreachable!(),
         };
-        let signed = json!({
-            "netmap":{"seq":seq, "not_after_ms":1, "entries":[], "revocations":[
-                {"node_id":"peer","revoked_generation":generation},
-                {"node_id":DEVICE,"revoked_generation":1}
-            ]},
-            "signature":URL_SAFE_NO_PAD.decode(signature).unwrap()
-        });
+        let map = json!({"seq":seq, "not_after_ms":1, "entries":[], "revocations":[
+            {"node_id":"peer","revoked_generation":generation},
+            {"node_id":DEVICE,"revoked_generation":1}
+        ]});
+        let signed =
+            json!({"signed_netmap": netmap_fixture::sign(&serde_json::to_vec(&map).unwrap())});
         let response = reqwest::Client::new()
             .post(format!("{url}/netmap/revocations"))
             .header("connection", "close")

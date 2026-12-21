@@ -5,20 +5,22 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use cardea_core::kernel_v4::hybrid::{
+    MAX_JWS_LEN, ML_PUBLIC_KEY_LEN, SEED_LEN, SigningKey, sign_jws,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const OWNER: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg";
-const PIN: &str = "gDk4pmeNCooKFIcBfZXFcfqzeln__JvjKaln8QjJM9I";
-// OpenSSL Ed25519 signatures of the compact typed map, from distinct keys.
-const SIGNED: &str =
-    "585VBtcchRY25dM6OlxlMxLxfj9qsgkGtYK5XnWW3-_V7FEqyQ-ZilUut69tmGkKtpMLXveqwWBujmmRRiPICQ";
-const WRONG: &str =
-    "NXlFfI2nm1RxaoPxlYd7obetFXAN8aq6PnGXzx_kKDkfO_uBy28s-qtkR_EF5dgYC9iMfjOY8THSvqJOt-sbAQ";
+const LEGACY_PIN: &str = "gDk4pmeNCooKFIcBfZXFcfqzeln__JvjKaln8QjJM9I";
+
+fn second_key() -> SigningKey {
+    SigningKey::from_seed(&[43; SEED_LEN])
+}
 
 fn config(dir: &Path) -> Value {
     json!({"schema": CONFIG_SCHEMA, "home_id":"home", "state_dir":dir.join("state"),
-        "daily_budget_cap_minor":10, "owner_keys":[OWNER], "netmap_verifier_keys":[PIN]})
+        "daily_budget_cap_minor":10, "owner_keys":[OWNER], "netmap_verifier_keys":[netmap_fixture::pin()]})
 }
 
 async fn open(path: &Path) -> Result<Arc<HomeAdmissionHttpService>> {
@@ -33,7 +35,24 @@ async fn open(path: &Path) -> Result<Arc<HomeAdmissionHttpService>> {
 async fn rejects_invalid_config_before_creating_state() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config");
+    let pin = netmap_fixture::pin();
+    assert_eq!(pin.len(), 2646);
+    let first = URL_SAFE_NO_PAD.decode(&pin).unwrap();
+    let mut shared_ml = *second_key().public_key();
+    shared_ml[..ML_PUBLIC_KEY_LEN].copy_from_slice(&first[..ML_PUBLIC_KEY_LEN]);
+    let mut shared_ed = *second_key().public_key();
+    shared_ed[ML_PUBLIC_KEY_LEN..].copy_from_slice(&first[ML_PUBLIC_KEY_LEN..]);
     for (field, value) in [
+        ("netmap_verifier_keys", json!([LEGACY_PIN])),
+        ("netmap_verifier_keys", json!([format!("{pin}=")])),
+        (
+            "netmap_verifier_keys",
+            json!([pin, URL_SAFE_NO_PAD.encode(shared_ml)]),
+        ),
+        (
+            "netmap_verifier_keys",
+            json!([pin, URL_SAFE_NO_PAD.encode(shared_ed)]),
+        ),
         ("unknown", json!(true)),
         ("schema", json!("v0")),
         ("home_id", json!(" ")),
@@ -43,10 +62,10 @@ async fn rejects_invalid_config_before_creating_state() {
         ("owner_keys", json!([OWNER, OWNER, OWNER])),
         ("owner_keys", json!([OWNER, OWNER])),
         ("owner_keys", json!(["!!!!"])),
-        ("owner_keys", json!([PIN])),
+        ("owner_keys", json!([netmap_fixture::pin()])),
         ("netmap_verifier_keys", json!([])),
-        ("netmap_verifier_keys", json!([PIN, PIN, PIN])),
-        ("netmap_verifier_keys", json!([PIN, PIN])),
+        ("netmap_verifier_keys", json!([pin, pin, pin])),
+        ("netmap_verifier_keys", json!([pin, pin])),
         ("netmap_verifier_keys", json!([OWNER])),
         (
             "netmap_verifier_keys",
@@ -59,6 +78,33 @@ async fn rejects_invalid_config_before_creating_state() {
         assert!(open(&path).await.is_err(), "{field}");
         assert!(!tmp.path().join("state").exists());
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rejects_cardea_principal_and_receipt_pins_without_pack_runtime() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let provider = crate::oidc::cardea_v4::cardea_v4_provider(tmp.path());
+    let profile = provider.v4().unwrap();
+    check_cardea_pins(&[decode_pin(&netmap_fixture::pin())?], profile)?;
+    for pin in [
+        profile.registration()["public_key"].clone(),
+        json!(URL_SAFE_NO_PAD.encode(profile.receipt_pins().public_key.as_bytes())),
+    ] {
+        let mut cfg = config(tmp.path());
+        cfg["netmap_verifier_keys"] = json!([pin]);
+        let result = open_config(
+            &serde_json::to_vec(&cfg)?,
+            Arc::new(|_| Ok(())),
+            None,
+            Some(profile),
+            cardea_auth(None),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(!tmp.path().join("state").exists());
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -92,11 +138,19 @@ fn app(service: Arc<HomeAdmissionHttpService>) -> Router {
         .layer(Extension(VerifiedHomeAdmissionOrigin::LocalLoopback))
 }
 
-async fn update(app: &Router, signature: &str, seq: u64) -> StatusCode {
-    let body = json!({"netmap":{"seq":seq,"not_after_ms":1,"entries":[],
-        "revocations":[{"node_id":"peer","revoked_generation":3}]},
-        "signature":URL_SAFE_NO_PAD.decode(signature).unwrap()});
-    app.clone()
+fn map(seq: u64) -> Value {
+    json!({"seq":seq,"not_after_ms":1,"entries":[],
+        "revocations":[{"node_id":"peer","revoked_generation":3}]})
+}
+
+fn signed(seq: u64) -> String {
+    netmap_fixture::sign(map(seq).to_string().as_bytes())
+}
+
+async fn update(app: &Router, token: &str) -> StatusCode {
+    let body = json!({"signed_netmap":token});
+    let response = app
+        .clone()
         .oneshot(
             Request::post("/v1/home/netmap/revocations")
                 .header("content-type", "application/json")
@@ -104,8 +158,92 @@ async fn update(app: &Router, signature: &str, seq: u64) -> StatusCode {
                 .unwrap(),
         )
         .await
-        .unwrap()
-        .status()
+        .unwrap();
+    let status = response.status();
+    let expected = match status {
+        StatusCode::FORBIDDEN => "invalid_signature",
+        StatusCode::BAD_REQUEST => "invalid_request",
+        _ => return status,
+    };
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"error":expected})
+    );
+    status
+}
+
+fn rejected_tokens() -> Vec<String> {
+    let key = SigningKey::from_seed(&[42; SEED_LEN]);
+    let payload = map(7).to_string();
+    let token = signed(7);
+    let parts: Vec<_> = token.split('.').collect();
+    let mut invalid = vec![
+        sign_jws(&key, "cardea-receipt+jwt", payload.as_bytes(), &[0; 32]),
+        sign_jws(&second_key(), NETMAP_JWS_TYP, payload.as_bytes(), &[0; 32]),
+        format!(
+            "{}.{}.{}",
+            parts[0],
+            URL_SAFE_NO_PAD.encode(map(8).to_string()),
+            parts[2]
+        ),
+        netmap_fixture::sign(format!("{payload}{}", " ".repeat(MAX_JWS_LEN)).as_bytes()),
+    ];
+    for (field, value) in [("alg", "EdDSA".to_owned()), ("kid", second_key().key_id())] {
+        let mut header: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        header[field] = json!(value);
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            parts[1]
+        );
+        let signature = key.sign(
+            cardea_core::kernel_v4::hybrid::Context::Jws,
+            input.as_bytes(),
+            &[0; 32],
+        );
+        invalid.push(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)));
+    }
+    for index in [0, cardea_core::kernel_v4::hybrid::ML_SIGNATURE_LEN] {
+        let mut signature = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        signature[index] ^= 1;
+        invalid.push(format!(
+            "{}.{}.{}",
+            parts[0],
+            parts[1],
+            URL_SAFE_NO_PAD.encode(signature)
+        ));
+    }
+    invalid
+}
+
+#[tokio::test]
+async fn rotation_accepts_both_pins() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut cfg = config(tmp.path());
+    let second = second_key();
+    cfg["netmap_verifier_keys"] = json!([
+        netmap_fixture::pin(),
+        URL_SAFE_NO_PAD.encode(second.public_key())
+    ]);
+    let router = app(
+        open_from_config_json(&serde_json::to_vec(&cfg)?, Arc::new(|_| Ok(())))
+            .await?
+            .service,
+    );
+    assert_eq!(update(&router, &signed(7)).await, StatusCode::OK);
+    let next = sign_jws(
+        &second,
+        NETMAP_JWS_TYP,
+        &serde_json::to_vec(&map(8))?,
+        &[0; 32],
+    );
+    assert_eq!(update(&router, &next).await, StatusCode::OK);
+    let snapshot: Snapshot =
+        serde_json::from_slice(&fs::read(tmp.path().join("state").join(SNAPSHOT))?)?;
+    assert_eq!(snapshot.floors.highest_seq, 8);
+    Ok(())
 }
 
 #[tokio::test]
@@ -132,12 +270,20 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
     .unwrap()
     .service);
     let before = fs::read(&snapshot).unwrap();
-    for (signature, seq) in [(WRONG, 7), (SIGNED, 8), ("AA", 7)] {
-        assert_eq!(update(&router, signature, seq).await, StatusCode::FORBIDDEN);
+    for token in rejected_tokens() {
+        assert_eq!(update(&router, &token).await, StatusCode::FORBIDDEN);
+    }
+    let mut extra = map(7);
+    extra["extra"] = json!(true);
+    for payload in [format!("\u{feff}{}", map(7)), extra.to_string()] {
+        assert_eq!(
+            update(&router, &netmap_fixture::sign(payload.as_bytes())).await,
+            StatusCode::BAD_REQUEST
+        );
     }
     assert_eq!(fs::read(&snapshot).unwrap(), before);
     assert!(seen.lock().is_empty());
-    assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
+    assert_eq!(update(&router, &signed(7)).await, StatusCode::OK);
     assert_eq!(&*seen.lock(), &["peer"]);
     drop(router);
     #[cfg(unix)]
@@ -267,11 +413,11 @@ async fn failed_fence_is_retried_before_acknowledging_a_signed_replay() {
     .unwrap();
     let router = app(opened.service);
     assert_eq!(
-        update(&router, SIGNED, 7).await,
+        update(&router, &signed(7)).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
-    assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
+    assert_eq!(update(&router, &signed(7)).await, StatusCode::OK);
+    assert_eq!(update(&router, &signed(7)).await, StatusCode::OK);
     assert_eq!(*attempts.lock(), 2);
 }
 

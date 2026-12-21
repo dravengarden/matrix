@@ -26,8 +26,6 @@ const REVOKE: &str = "netmap/revocations";
 
 #[derive(Default)]
 struct Host {
-    // The test transport recognizes only exact envelopes registered out of band.
-    signed: Mutex<Vec<Vec<u8>>>,
     disconnected: Mutex<Vec<String>>,
     fail_write: std::sync::atomic::AtomicBool,
     now: AtomicI64,
@@ -36,15 +34,13 @@ struct Host {
 
 impl Host {
     fn signed(&self, map: Netmap) -> Value {
-        let mut signed = self.signed.lock();
-        signed.push(serde_json::to_vec(&map).unwrap());
-        json!({"netmap": map, "signature": [signed.len() - 1]})
+        json!({"signed_netmap": startup::netmap_fixture::sign(&serde_json::to_vec(&map).unwrap())})
     }
 }
 
 impl HomeAdmissionHost for Host {
-    fn verify_signature(&self, map: &Netmap, signature: &[u8]) -> bool {
-        matches!(signature, [i] if self.signed.lock().get(*i as usize) == Some(&serde_json::to_vec(map).unwrap()))
+    fn verify_signed_netmap(&self, token: &str) -> Result<Netmap, NetmapVerifyError> {
+        startup::netmap_fixture::verify(token)
     }
 
     fn persist_floors(&self, floors: &NetmapFloorState) -> anyhow::Result<()> {
@@ -234,7 +230,7 @@ async fn rejects_invalid_or_oversized_bodies() {
     unknown["origin"] = json!("local");
     call(&app, SESSIONS, LocalLoopback, unknown, Code::BAD_REQUEST).await;
     let mut update = host.signed(fixtures::map(1));
-    update["netmap"]["extra"] = json!(true);
+    update["extra"] = json!(true);
     call(&app, REVOKE, LocalLoopback, update, Code::BAD_REQUEST).await;
     let mut future = payload("future");
     future["created_at_ms"] = json!(i64::MAX);
@@ -306,7 +302,7 @@ async fn only_authenticated_local_updates_disconnect_and_status_is_redacted() {
         call(&app, REVOKE, origin, update.clone(), Code::FORBIDDEN).await;
     }
     let mut forged = update.clone();
-    forged["netmap"]["seq"] = json!(3);
+    forged["signed_netmap"] = json!("invalid");
     call(&app, REVOKE, LocalLoopback, forged, Code::FORBIDDEN).await;
     assert!(host.disconnected.lock().is_empty());
     call(

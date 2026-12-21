@@ -1,5 +1,5 @@
 //! Opt-in SessionHome startup. Pins use unpadded base64url, with P-256 DER
-//! SPKI for WebAuthn and raw Ed25519 public keys for Cardea.
+//! SPKI for WebAuthn and composite ML-DSA-65 + Ed25519 public keys for Cardea.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -19,6 +19,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cardea_core::kernel_v4::hybrid::{
+    KeyAlg, PUBLIC_KEY_LEN, PublicKey, components_disjoint, decode_exact, verify_jws,
+};
 use matrix_codeact_runtime::bluegreen_pool::{
     DrainOutcome, MultithreadProbe, PoolBackend, PoolInstance, WorkerdCommandSpec,
 };
@@ -28,10 +31,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    HomeAdmissionConfig, HomeAdmissionHost, HomeAdmissionHttpService, Netmap, NetmapFloorState,
-    OwnerKeyPins, RecoveryEvidence, Startup,
+    HomeAdmissionConfig, HomeAdmissionHost, HomeAdmissionHttpService, NETMAP_JWS_TYP, Netmap,
+    NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence, Startup,
 };
-use crate::{home_admission::NodeRole, oidc::cardea_v4::validate_ed25519_public_key};
+use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
 const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
 const FLOOR_SCHEMA: &str = "dravengarden.matrix.netmap-floors/v1";
@@ -204,7 +207,33 @@ const ORIGIN: &str = "https://cardea.stormbird.xyz";
 
 struct StartupPins {
     owners: Vec<Vec<u8>>,
-    keys: Vec<[u8; 32]>,
+    keys: Vec<PublicKey>,
+}
+
+fn decode_pin(encoded: &str) -> Result<PublicKey> {
+    decode_exact(encoded, PUBLIC_KEY_LEN)
+        .and_then(|bytes| PublicKey::from_bytes(KeyAlg::Ed25519MlDsa65, &bytes))
+        .map_err(|error| anyhow::anyhow!("invalid hybrid public key: {error:?}"))
+}
+
+// Profile exposes the principal and active receipt key. ID, access and
+// standby receipt JWKS entries are private to the OIDC verifier.
+fn check_cardea_pins(keys: &[PublicKey], profile: &Profile) -> Result<()> {
+    let registration = profile.registration();
+    let principal = decode_pin(
+        registration["public_key"]
+            .as_str()
+            .context("missing Cardea principal key")?,
+    )?;
+    ensure!(
+        components_disjoint(
+            keys.iter()
+                .chain([&principal, profile.receipt_pins().public_key])
+                .map(PublicKey::as_bytes)
+        ),
+        "netmap key overlaps Cardea signing keys"
+    );
+    Ok(())
 }
 
 impl HomeAdmissionStartupConfig {
@@ -241,17 +270,15 @@ impl HomeAdmissionStartupConfig {
             (1..=2).contains(&self.netmap_verifier_keys.len()),
             "expected one or two netmap keys"
         );
-        let mut keys = Vec::new();
-        for encoded in &self.netmap_verifier_keys {
-            let key = URL_SAFE_NO_PAD
-                .decode(encoded)?
-                .try_into()
-                .ok()
-                .context("expected Ed25519 netmap key")?;
-            validate_ed25519_public_key(&key)?;
-            ensure!(!keys.contains(&key), "duplicate netmap key");
-            keys.push(key);
-        }
+        let keys = self
+            .netmap_verifier_keys
+            .iter()
+            .map(|encoded| decode_pin(encoded))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            components_disjoint(keys.iter().map(PublicKey::as_bytes)),
+            "overlapping netmap keys"
+        );
         Ok(StartupPins { owners, keys })
     }
 }
@@ -478,22 +505,53 @@ impl FileNetmapFloorStore {
     }
 }
 
+fn verify_netmap(signed_netmap: &str, keys: &[PublicKey]) -> Result<Netmap, NetmapVerifyError> {
+    let payload = verify_jws(signed_netmap, NETMAP_JWS_TYP, keys).map_err(|error| {
+        tracing::debug!(error = ?error, "Rejected Home netmap signature");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    if payload.starts_with(b"\xef\xbb\xbf") {
+        tracing::debug!("Rejected UTF-8 BOM in signed Home netmap");
+        return Err(NetmapVerifyError::InvalidPayload);
+    }
+    serde_json::from_slice::<Netmap>(&payload).map_err(|error| {
+        tracing::debug!(%error, "Rejected signed Home netmap payload");
+        NetmapVerifyError::InvalidPayload
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod netmap_fixture {
+    use super::*;
+    use cardea_core::kernel_v4::hybrid::{SEED_LEN, SigningKey, sign_jws};
+
+    fn key() -> SigningKey {
+        SigningKey::from_seed(&[42; SEED_LEN])
+    }
+
+    pub fn pin() -> String {
+        URL_SAFE_NO_PAD.encode(key().public_key())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verify(token: &str) -> Result<Netmap, NetmapVerifyError> {
+        verify_netmap(token, &[decode_pin(&pin()).unwrap()])
+    }
+
+    pub fn sign(payload: &[u8]) -> String {
+        sign_jws(&key(), NETMAP_JWS_TYP, payload, &[0; 32])
+    }
+}
+
 struct PinnedHomeAdmissionHost {
-    keys: Vec<[u8; 32]>,
+    keys: Vec<PublicKey>,
     floors: Mutex<FileNetmapFloorStore>,
     on_disconnect: Disconnect,
 }
 
 impl HomeAdmissionHost for PinnedHomeAdmissionHost {
-    fn verify_signature(&self, netmap: &Netmap, signature: &[u8]) -> bool {
-        // Use exactly the compact typed JSON consumed by netmap::map_digest.
-        let (Ok(input), Ok(signature)) = (serde_json::to_vec(netmap), signature.try_into()) else {
-            return false;
-        };
-        self.keys.iter().any(|key| {
-            validate_ed25519_public_key(key)
-                .is_ok_and(|pin| pin.verify_strict(&input, &signature).is_ok())
-        })
+    fn verify_signed_netmap(&self, signed_netmap: &str) -> Result<Netmap, NetmapVerifyError> {
+        verify_netmap(signed_netmap, &self.keys)
     }
 
     fn persist_floors(&self, floors: &NetmapFloorState) -> Result<()> {
@@ -589,6 +647,7 @@ fn open_parts(
 
 fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
     config: HomeAdmissionStartupConfig,
+    pins: StartupPins,
     on_disconnect: Disconnect,
     backend: B,
     max_memory_mb: u32,
@@ -598,7 +657,6 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
         config.pack_runtime.is_none(),
         "pack_runtime requires deploy authentication"
     );
-    let pins = config.pins()?;
     let HomeParts {
         writer,
         admission,
@@ -636,8 +694,12 @@ pub async fn open_with_pool<B: PoolBackend, E: ActorPackExecutor + 'static>(
 ) -> Result<OpenedHomeAdmission<B, E>> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
+        let config: HomeAdmissionStartupConfig =
+            serde_json::from_slice(&read_trusted_config(&path, Some(0))?)?;
+        let pins = config.pins()?;
         open_fixed(
-            serde_json::from_slice(&read_trusted_config(&path, Some(0))?)?,
+            config,
+            pins,
             on_disconnect,
             backend,
             max_memory_mb,
@@ -661,7 +723,15 @@ pub async fn open_from_config_file_with_cardea(
 ) -> Result<OpenedHomeAdmission> {
     let path = path.to_owned();
     let bytes = tokio::task::spawn_blocking(move || read_trusted_config(&path, Some(0))).await??;
-    open_config(&bytes, on_disconnect, Some(0), cardea_auth(cardea)).await
+    let provider = cardea.as_ref().map(|(provider, _)| provider.clone());
+    open_config(
+        &bytes,
+        on_disconnect,
+        Some(0),
+        provider.as_deref().and_then(OidcProvider::v4),
+        cardea_auth(cardea),
+    )
+    .await
 }
 
 fn cardea_auth(
@@ -682,7 +752,7 @@ pub async fn open_from_config_json(
     bytes: &[u8],
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, cardea_auth(None)).await
+    open_config(bytes, on_disconnect, None, None, cardea_auth(None)).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -691,20 +761,26 @@ pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>
     on_disconnect: Disconnect,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, auth).await
+    open_config(bytes, on_disconnect, None, None, auth).await
 }
 
 async fn open_config<C: DeployConsumeClient + 'static>(
     bytes: &[u8],
     on_disconnect: Disconnect,
     expected_owner_uid: Option<u32>,
+    profile: Option<&Profile>,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
 ) -> Result<OpenedHomeAdmission> {
     let mut config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+    let pins = config.pins()?;
+    if let Some(profile) = profile {
+        check_cardea_pins(&pins.keys, profile)?;
+    }
     let Some(cfg) = config.pack_runtime.take() else {
         return tokio::task::spawn_blocking(move || {
             open_fixed(
                 config,
+                pins,
                 on_disconnect,
                 NoPackPoolBackend,
                 0,
@@ -721,10 +797,18 @@ async fn open_config<C: DeployConsumeClient + 'static>(
     #[cfg(target_os = "linux")]
     {
         use matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe;
-        let pins = config.pins()?;
         let cfg = tokio::task::spawn_blocking(move || cfg.validate(expected_owner_uid)).await??;
         let (profile, client) = auth(&cfg.policy_revision)?;
         cfg.validate_profile(&profile)?;
+        ensure!(
+            components_disjoint(
+                pins.keys
+                    .iter()
+                    .chain([&profile.public_key])
+                    .map(PublicKey::as_bytes)
+            ),
+            "netmap key overlaps deployment receipt key"
+        );
         let probe = SystemMultithreadProbe::new(&cfg.workerd_binary).await?;
         ensure!(
             probe.supports_multithreaded(),
