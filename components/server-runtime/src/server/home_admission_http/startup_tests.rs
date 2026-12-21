@@ -22,7 +22,11 @@ fn config(dir: &Path) -> Value {
 }
 
 async fn open(path: &Path) -> Result<Arc<HomeAdmissionHttpService>> {
-    open_from_config_file(path, Arc::new(|_| {})).await
+    Ok(
+        open_from_config_json(&fs::read(path)?, Arc::new(|_| Ok(())))
+            .await?
+            .service,
+    )
 }
 
 #[tokio::test]
@@ -77,6 +81,7 @@ async fn initialized_store_never_resets_on_missing_or_invalid_snapshot() {
         fs::write(&snapshot, bad).unwrap();
         assert!(open(&path).await.is_err());
     }
+    assert!(tmp.path().join("state/home.sqlite3").is_file());
     fs::remove_file(snapshot).unwrap();
     assert!(open(&path).await.is_err());
 }
@@ -113,16 +118,18 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
     let file = snapshot.clone();
-    let router = app(open_from_config_file(
-        &path,
+    let router = app(open_from_config_json(
+        &fs::read(&path).unwrap(),
         Arc::new(move |ids| {
             let saved: Snapshot = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
             assert_eq!(saved.floors.revoked_generations["peer"], 3);
             record.lock().extend_from_slice(ids);
+            Ok(())
         }),
     )
     .await
-    .unwrap());
+    .unwrap()
+    .service);
     let before = fs::read(&snapshot).unwrap();
     for (signature, seq) in [(WRONG, 7), (SIGNED, 8), ("AA", 7)] {
         assert_eq!(update(&router, signature, seq).await, StatusCode::FORBIDDEN);
@@ -140,7 +147,11 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
             0o600
         );
     }
-    let reopened = app(open(&path).await.unwrap());
+    let opened = open_from_config_json(&fs::read(&path).unwrap(), Arc::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert_eq!(opened.revoked_peers, ["peer"]);
+    let reopened = app(opened.service);
     let response = reopened
         .oneshot(Request::get("/v1/home/status").body(Body::empty()).unwrap())
         .await
@@ -161,4 +172,99 @@ async fn pinned_update_fences_synchronously_and_restores_monotonic_floors() {
     lower.revoked_generations.clear();
     assert!(store.persist_floors(&lower).is_err());
     assert_eq!(fs::read(snapshot).unwrap(), original);
+}
+
+#[test]
+fn interrupted_first_initialization_recovers_only_lease_and_regular_temps() {
+    for stale in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join(LOCK), []).unwrap();
+        let temp = dir.join(".netmap-stale.tmp");
+        if stale {
+            fs::write(&temp, b"partial").unwrap();
+        }
+        let store = FileNetmapFloorStore::open(dir, "home").unwrap();
+        assert_eq!(store.current.floors, NetmapFloorState::default());
+        assert!(dir.join(SNAPSHOT).is_file());
+        assert!(!temp.exists());
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let temp = tmp.path().join(".netmap-stale.tmp");
+    fs::write(&temp, []).unwrap();
+    fs::create_dir(tmp.path().join("cas")).unwrap();
+    assert!(FileNetmapFloorStore::open(tmp.path(), "home").is_err());
+    assert!(temp.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn floor_store_refuses_symlinks() {
+    use std::os::unix::fs::symlink;
+    for name in [LOCK, SNAPSHOT, ".netmap-stale.tmp"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("state");
+        fs::create_dir(&dir).unwrap();
+        let file = tmp.path().join("target");
+        fs::write(&file, []).unwrap();
+        symlink(&file, dir.join(name)).unwrap();
+        assert!(FileNetmapFloorStore::open(&dir, "home").is_err());
+        assert!(dir.join(name).is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trusted_config_checks_path_owner_permissions_and_size() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config");
+    fs::write(&path, b"config").unwrap();
+    let uid = path.metadata().unwrap().uid();
+    let owner = Some(uid);
+    for mode in [0o600, 0o644] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(read_trusted_config(&path, owner).unwrap(), b"config");
+    }
+    assert!(read_trusted_config(&path, Some(if uid == 0 { 1 } else { 0 })).is_err());
+    let link = tmp.path().join("link");
+    symlink(&path, &link).unwrap();
+    assert!(read_trusted_config(&link, None).is_err());
+    assert!(read_trusted_config(Path::new("config"), None).is_err());
+    fs::create_dir(tmp.path().join("child")).unwrap();
+    assert!(read_trusted_config(&tmp.path().join("child/../config"), None).is_err());
+    assert!(read_trusted_config(tmp.path(), None).is_err());
+    for mode in [0o664, 0o646] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(read_trusted_config(&path, None).is_err());
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&path, vec![0; MAX_CONFIG as usize + 1]).unwrap();
+    assert!(read_trusted_config(&path, None).is_err());
+}
+
+#[tokio::test]
+async fn failed_fence_is_retried_before_acknowledging_a_signed_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let attempts = Arc::new(Mutex::new(0));
+    let counter = attempts.clone();
+    let opened = open_from_config_json(
+        &serde_json::to_vec(&config(tmp.path())).unwrap(),
+        Arc::new(move |ids| {
+            assert_eq!(ids, ["peer"]);
+            let mut count = counter.lock();
+            *count += 1;
+            ensure!(*count > 1, "interrupted fence");
+            Ok(())
+        }),
+    )
+    .await
+    .unwrap();
+    let router = app(opened.service);
+    assert_eq!(
+        update(&router, SIGNED, 7).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(update(&router, SIGNED, 7).await, StatusCode::OK);
+    assert_eq!(*attempts.lock(), 2);
 }

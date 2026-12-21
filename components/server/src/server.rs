@@ -410,31 +410,78 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     }
 }
 
-fn home_disconnect(state: &AppState) -> impl Fn(&[String]) + Send + Sync + 'static + use<> {
-    let machines = state.machine_control.clone();
-    let devices = state.device_access.clone();
-    move |revoked| {
-        for id in revoked {
-            machines.disconnect(id);
-            devices.revoke_device(id);
+async fn fence_revoked_peers(state: &AppState, revoked: &[String]) -> anyhow::Result<()> {
+    let mut publish = false;
+    let mut failure = None;
+    for id in revoked {
+        let reg_guard = machine_handshake::machine_registration_lock(id).await;
+        if let Some(store) = state.store.as_ref() {
+            if id != "local" {
+                match store.revoke_machine(id).await {
+                    Ok(()) => publish = true,
+                    Err(error) if error.to_string() == "unknown or already revoked Machine" => {}
+                    Err(error) => {
+                        tracing::error!(%error, peer = ?id, "Home Machine revocation failed");
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            if let Err(error) = store
+                .revoke_user_device(id, chrono::Utc::now().timestamp_millis())
+                .await
+            {
+                tracing::error!(%error, peer = ?id, "Home device revocation failed");
+                failure.get_or_insert(error);
+            }
         }
+        // Even on storage failure, evict all live bindings and keep trying
+        // the rest of the batch. The HTTP host retains unacknowledged IDs.
+        state.machine_control.disconnect(id);
+        state.runtime_router.remove(id);
+        state.component_convergence.forget(id);
+        state.device_access.revoke_device(id);
+        drop(reg_guard);
     }
+    if publish {
+        state.machine_snapshots.publish().await;
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn home_disconnect(state: &Arc<AppState>) -> home_admission_http::startup::Disconnect {
+    let state = state.clone();
+    // HomeAdmissionHost runs on a blocking thread with the admission writer
+    // serialized until both durable and in-memory fences have completed.
+    Arc::new(move |revoked| {
+        tokio::runtime::Handle::current().block_on(fence_revoked_peers(&state, revoked))
+    })
 }
 
 type HomeService = Option<Arc<home_admission_http::HomeAdmissionHttpService>>;
 
+async fn reconcile_home_service(
+    state: &AppState,
+    opened: home_admission_http::startup::OpenedHomeAdmission,
+) -> anyhow::Result<HomeService> {
+    // A previous process may have stopped after the floor rename but before
+    // the Controller Store committed the corresponding revocations.
+    fence_revoked_peers(state, &opened.revoked_peers)
+        .await
+        .context("reconciling Home revocations")?;
+    Ok(Some(opened.service))
+}
+
 async fn open_home_service(
     config: Option<&std::path::Path>,
-    on_disconnect: impl Fn(&[String]) + Send + Sync + 'static,
+    state: &Arc<AppState>,
 ) -> anyhow::Result<HomeService> {
     let Some(path) = config else {
         return Ok(None);
     };
-    let service =
-        home_admission_http::startup::open_from_config_file(path, Arc::new(on_disconnect))
-            .await
-            .context("opening Home admission")?;
-    Ok(Some(service))
+    let opened = home_admission_http::startup::open_from_config_file(path, home_disconnect(state))
+        .await
+        .context("opening Home admission")?;
+    reconcile_home_service(state, opened).await
 }
 
 async fn home_transport(
@@ -475,34 +522,48 @@ async fn home_transport(
     secure_transport::enforce(State(transport), peer, request, next).await
 }
 
-#[tokio::test]
-async fn home_admission_disabled_and_direct_loopback_only() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    let transport = Arc::new(
-        secure_transport::SecureTransport::new(store, vec!["https://example.com".into()]).unwrap(),
-    );
-    let state = dir.path().join("home");
-    let config = dir.path().join("config");
-    let client = reqwest::Client::new();
-    for enabled in [false, true] {
-        if enabled {
-            let settings = serde_json::json!({
-                "schema":"dravengarden.matrix.home-admission/v1","home_id":"home","daily_budget_cap_minor":10,
-                "state_dir":state,
-                "owner_keys":["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
-                "netmap_verifier_keys":["gDk4pmeNCooKFIcBfZXFcfqzeln__JvjKaln8QjJM9I"]
-            });
-            std::fs::write(&config, settings.to_string()).unwrap();
-        }
-        let service = open_home_service(enabled.then_some(config.as_path()), |_| {})
-            .await
-            .unwrap();
+#[cfg(test)]
+mod home_admission_tests {
+    use super::*;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use capability_exposure::test_support::{Fixture, OWNER_ID};
+    use home_admission_http::startup::{Disconnect, open_from_config_json};
+    use serde_json::json;
+
+    const DEVICE: &str = "1234567890abcdef1234567890abcdef";
+    const TOKEN: &str = "peer-refresh";
+
+    fn settings(dir: &std::path::Path) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schema":"dravengarden.matrix.home-admission/v1","home_id":"home","daily_budget_cap_minor":10,
+            "state_dir":dir.join("home"),
+            "owner_keys":["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
+            "netmap_verifier_keys":["QqNN2A1k20kNDMwZHMiiBd693rGWflnelK64OgHzhYw"]
+        })).unwrap()
+    }
+
+    async fn from_bytes(
+        state: &AppState,
+        bytes: &[u8],
+        disconnect: Disconnect,
+    ) -> anyhow::Result<HomeService> {
+        let opened = open_from_config_json(bytes, disconnect).await?;
+        reconcile_home_service(state, opened).await
+    }
+
+    async fn listen(
+        state: &AppState,
+        service: HomeService,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let transport = Arc::new(
+            secure_transport::SecureTransport::new(
+                state.store.clone().unwrap(),
+                vec!["https://example.com".into()],
+            )
+            .unwrap(),
+        );
         let app: Router = home_admission_http::routes().layer(middleware::from_fn_with_state(
-            (transport.clone(), service),
+            (transport, service),
             home_transport,
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -515,35 +576,182 @@ async fn home_admission_disabled_and_direct_loopback_only() {
             .await
             .unwrap();
         });
-        let status = client
-            .get(format!("{url}/status"))
-            .send()
-            .await
-            .unwrap()
-            .status();
-        let admit = client
-            .post(format!("{url}/admit"))
-            .send()
-            .await
-            .unwrap()
-            .status();
-        if enabled {
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(admit, StatusCode::BAD_REQUEST);
-            let forwarded = client
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn disabled_and_direct_loopback_only() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let dir = fixture._root.path();
+        let bytes = settings(dir);
+        let client = reqwest::Client::new();
+        for enabled in [false, true] {
+            let service = if enabled {
+                let path = dir.join("config");
+                std::fs::write(&path, &bytes).unwrap();
+                #[cfg(unix)]
+                assert!(open_home_service(Some(&path), state).await.is_err());
+                assert!(!dir.join("home").exists());
+                from_bytes(state, &bytes, home_disconnect(state))
+                    .await
+                    .unwrap()
+            } else {
+                open_home_service(None, state).await.unwrap()
+            };
+            let (url, server) = listen(state, service).await;
+            let status = client
                 .get(format!("{url}/status"))
-                .header("x-forwarded-proto", "https")
                 .send()
                 .await
-                .unwrap();
-            assert_eq!(forwarded.status(), StatusCode::UNAUTHORIZED);
-        } else {
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(admit, StatusCode::SERVICE_UNAVAILABLE);
-            assert!(!state.exists());
+                .unwrap()
+                .status();
+            let admit = client
+                .post(format!("{url}/admit"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            if enabled {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(admit, StatusCode::BAD_REQUEST);
+                let forwarded = client
+                    .get(format!("{url}/status"))
+                    .header("x-forwarded-proto", "https")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(forwarded.status(), StatusCode::UNAUTHORIZED);
+            } else {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(admit, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(!dir.join("home").exists());
+            }
+            server.abort();
+            let _ = server.await;
         }
+    }
+
+    async fn enroll(state: &AppState) {
+        let store = state.store.as_ref().unwrap();
+        let key = STANDARD.encode([9u8; 32]);
+        let token = store
+            .create_machine_enrollment("peer", "Peer", 60)
+            .await
+            .unwrap();
+        store
+            .consume_machine_enrollment(&token, &format!("ssh-ed25519 {key}"), &key)
+            .await
+            .unwrap();
+        state.runtime_router.install(
+            "peer".into(),
+            RemoteRuntime::for_test(state.hub.clone(), Vec::new()),
+        );
+        let now = chrono::Utc::now().timestamp_millis();
+        let device = crate::store::ProductDevice {
+            id: DEVICE.into(),
+            user_id: OWNER_ID.into(),
+            name: "Device".into(),
+            public_key: URL_SAFE_NO_PAD.encode([5u8; 32]),
+            created_at_ms: now,
+            last_used_at_ms: None,
+            revoked_at_ms: None,
+        };
+        let token = crate::store::ProductDeviceRefreshToken {
+            token_hash: TOKEN.into(),
+            device_id: DEVICE.into(),
+            family_id: DEVICE.into(),
+            created_at_ms: now,
+            expires_at_ms: now + 60_000,
+            used_at_ms: None,
+            revoked_at_ms: None,
+        };
+        store
+            .admit_user_device(&device, &token, 8, true)
+            .await
+            .unwrap();
+    }
+
+    async fn assert_fenced(state: &AppState, expected: bool) {
+        let store = state.store.as_ref().unwrap();
+        let machine = store
+            .list_machines()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "peer")
+            .unwrap();
+        assert_eq!(machine.revoked, expected);
+        assert_eq!(state.runtime_router.runtime("peer").is_none(), expected);
+        let (device, token) = store
+            .user_device_refresh_by_hash(TOKEN)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(device.revoked_at_ms.is_some(), expected);
+        assert_eq!(token.revoked_at_ms.is_some(), expected);
+    }
+
+    async fn post_revocations(state: &AppState, service: HomeService) {
+        let (url, server) = listen(state, service).await;
+        // OpenSSL Ed25519 signature over this typed, compact netmap.
+        let signed = json!({
+            "netmap":{"seq":7, "not_after_ms":1, "entries":[], "revocations":[
+                {"node_id":"peer","revoked_generation":3},
+                {"node_id":DEVICE,"revoked_generation":1}
+            ]},
+            "signature":URL_SAFE_NO_PAD.decode("ZPfRVj_oY1qsHqjHT6PDqQEhMecDzitV2i5RWz8QhJbjLRzs0kNsreegpNveNXht4JUSmInCVywJw7BXUzUEAg").unwrap()
+        });
+        let response = reqwest::Client::new()
+            .post(format!("{url}/netmap/revocations"))
+            .header("connection", "close")
+            .json(&signed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.bytes().await.unwrap();
         server.abort();
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn signed_update_fences_machine_and_device_before_ack() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        enroll(state).await;
+        assert_fenced(state, false).await;
+        let service = from_bytes(
+            state,
+            &settings(fixture._root.path()),
+            home_disconnect(state),
+        )
+        .await
+        .unwrap();
+        post_revocations(state, service).await;
+        assert_fenced(state, true).await;
+    }
+
+    #[tokio::test]
+    async fn startup_reconciles_floors_left_before_store_fencing() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        enroll(state).await;
+        let bytes = settings(fixture._root.path());
+        // Simulate a process that persisted the floor without touching Store.
+        let service = from_bytes(state, &bytes, Arc::new(|_| Ok(())))
+            .await
+            .unwrap();
+        post_revocations(state, service).await;
+        assert_fenced(state, false).await;
+        let reopened = from_bytes(state, &bytes, home_disconnect(state))
+            .await
+            .unwrap();
+        assert_fenced(state, true).await;
+        drop(reopened);
+        from_bytes(state, &bytes, home_disconnect(state))
+            .await
+            .unwrap();
     }
 }
 
@@ -556,7 +764,7 @@ async fn serve_axum(
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
-    let home = open_home_service(home_config.as_deref(), home_disconnect(&state)).await?;
+    let home = open_home_service(home_config.as_deref(), &state).await?;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);

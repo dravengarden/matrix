@@ -2,8 +2,8 @@
 //! SPKI for WebAuthn and raw Ed25519 public keys for Cardea.
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
-    path::{Path, PathBuf},
+    io::{ErrorKind, Read, Write},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -23,7 +23,87 @@ const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
 const FLOOR_SCHEMA: &str = "dravengarden.matrix.netmap-floors/v1";
 const SNAPSHOT: &str = "netmap-floors.json";
 
-type Disconnect = Arc<dyn Fn(&[String]) + Send + Sync>;
+pub type Disconnect = Arc<dyn Fn(&[String]) -> Result<()> + Send + Sync>;
+
+pub struct OpenedHomeAdmission {
+    pub service: Arc<HomeAdmissionHttpService>,
+    pub revoked_peers: Vec<String>,
+}
+
+const MAX_CONFIG: u64 = 64 * 1024;
+const LOCK: &str = ".netmap.lock";
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+// This crate has no direct libc dependency. Use only known Controller ABIs
+// and refuse unsupported Unix targets instead of following links there.
+// The flags are O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC respectively.
+#[cfg(unix)]
+fn secure_flags() -> Result<i32> {
+    if cfg!(target_vendor = "apple") {
+        Ok(0x100 | 0x4 | 0x1000000)
+    } else if cfg!(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "arm")
+    )) {
+        Ok(0x8000 | 0x800 | 0x80000)
+    } else if cfg!(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64"
+        )
+    )) {
+        Ok(0x20000 | 0x800 | 0x80000)
+    } else {
+        anyhow::bail!("unsupported Home admission file flags")
+    }
+}
+
+fn secure_open() -> Result<OpenOptions> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(secure_flags()?);
+    Ok(options)
+}
+
+fn read_trusted_config(path: &Path, expected_owner_uid: Option<u32>) -> Result<Vec<u8>> {
+    ensure!(
+        path.is_absolute() && !path.components().any(|part| part == Component::ParentDir),
+        "expected absolute Home config path without parent traversal"
+    );
+    #[cfg(unix)]
+    if expected_owner_uid == Some(0) {
+        let parent = path.parent().context("missing Home config parent")?;
+        for dir in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let meta = fs::symlink_metadata(dir)?;
+            ensure!(
+                meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
+                "untrusted Home config ancestor"
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = expected_owner_uid;
+    let file = secure_open()?.open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_CONFIG,
+        "invalid Home config file"
+    );
+    #[cfg(unix)]
+    ensure!(
+        meta.mode() & 0o022 == 0 && expected_owner_uid.is_none_or(|uid| meta.uid() == uid),
+        "untrusted Home config file"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= MAX_CONFIG as usize, "oversized Home config");
+    Ok(bytes)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,16 +206,27 @@ fn create_private(path: &Path) -> Result<File> {
 impl FileNetmapFloorStore {
     fn open(dir: &Path, home_id: &str) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        let lock = dir.join(".netmap.lock");
-        let fresh = dir.read_dir()?.next().is_none();
-        let lease = if fresh {
-            create_private(&lock)?
-        } else {
-            File::open(&lock).context("missing Home floor lease")?
-        };
+        let mut options = secure_open()?;
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lease = options.open(dir.join(LOCK))?;
+        ensure!(lease.metadata()?.is_file(), "invalid Home floor lease");
         lease
             .try_lock()
             .context("Home floor store already in use")?;
+        let path = dir.join(SNAPSHOT);
+        let fresh = match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "expected regular Home floor file");
+                false
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Self::prepare_fresh_directory(dir)?;
+                true
+            }
+            Err(error) => return Err(error.into()),
+        };
         let current = if fresh {
             Snapshot {
                 schema: FLOOR_SCHEMA.into(),
@@ -144,12 +235,8 @@ impl FileNetmapFloorStore {
                 checksum: [0; 32],
             }
         } else {
-            let path = dir.join(SNAPSHOT);
-            ensure!(
-                path.symlink_metadata()?.is_file(),
-                "expected regular Home floor file"
-            );
-            let bytes = fs::read(path)?;
+            let mut bytes = Vec::new();
+            secure_open()?.open(path)?.read_to_end(&mut bytes)?;
             let saved: Snapshot = serde_json::from_slice(&bytes)?;
             ensure!(
                 saved.schema == FLOOR_SCHEMA && saved.home_id == home_id,
@@ -172,6 +259,31 @@ impl FileNetmapFloorStore {
             store.write_snapshot()?;
         }
         Ok(store)
+    }
+
+    // Only the lease and interrupted atomic writes can predate the very
+    // first snapshot. Check the entire directory before removing anything.
+    fn prepare_fresh_directory(dir: &Path) -> Result<()> {
+        let mut stale = Vec::new();
+        for entry in dir.read_dir()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == LOCK {
+                continue;
+            }
+            ensure!(
+                entry.file_type()?.is_file()
+                    && name
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(".netmap-") && name.ends_with(".tmp")),
+                "missing Home floors in initialized directory"
+            );
+            stale.push(entry.path());
+        }
+        for path in stale {
+            fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     fn persist_floors(&mut self, next: &NetmapFloorState) -> Result<()> {
@@ -217,6 +329,7 @@ struct PinnedHomeAdmissionHost {
     keys: Vec<[u8; 32]>,
     floors: Mutex<FileNetmapFloorStore>,
     on_disconnect: Disconnect,
+    pending: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl HomeAdmissionHost for PinnedHomeAdmissionHost {
@@ -236,55 +349,87 @@ impl HomeAdmissionHost for PinnedHomeAdmissionHost {
     }
 
     fn disconnect(&self, revoked: &[String]) {
-        if !revoked.is_empty() {
-            tracing::info!(?revoked, "Fencing revoked Home peers");
-            (self.on_disconnect)(revoked);
+        if let Err(error) = self.try_disconnect(revoked) {
+            tracing::error!(%error, "Home peer fencing failed");
         }
+    }
+
+    fn try_disconnect(&self, revoked: &[String]) -> Result<()> {
+        // The HTTP writer serializes updates. Once the floor has advanced a
+        // signed retry no longer looks new, so retain failed fences until ack.
+        let ids = {
+            let mut pending = self.pending.lock();
+            pending.extend(revoked.iter().cloned());
+            pending.iter().cloned().collect::<Vec<_>>()
+        };
+        if !ids.is_empty() {
+            tracing::info!(revoked = ?ids, "Fencing revoked Home peers");
+            (self.on_disconnect)(&ids)?;
+            self.pending.lock().clear();
+        }
+        Ok(())
     }
 }
 
 pub async fn open_from_config_file(
     path: &Path,
     on_disconnect: Disconnect,
-) -> Result<Arc<HomeAdmissionHttpService>> {
+) -> Result<OpenedHomeAdmission> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        let config: HomeAdmissionStartupConfig = serde_json::from_slice(&fs::read(path)?)?;
-        let (owners, keys) = config.pins()?;
-        let store = FileNetmapFloorStore::open(&config.state_dir, &config.home_id)?;
-        let floors = store.current.floors.clone();
-        let revoked = floors
-            .revoked_generations
-            .iter()
-            .filter(|(id, generation)| {
-                !id.is_empty() && id.as_str() != "matrix.local-loopback" && **generation > 0
-            })
-            .map(|(id, generation)| (id.as_str(), i64::try_from(*generation).unwrap_or(i64::MAX)))
-            .collect::<Vec<_>>();
-        let service = HomeAdmissionHttpService::open_blocking(
-            HomeAdmissionConfig {
-                home_id: config.home_id,
-                role: NodeRole::SessionHome,
-                daily_budget_cap_minor: config.daily_budget_cap_minor,
-                wal_cap_frames: 1024,
-            },
-            &config.state_dir,
-            Startup::Live,
-            RecoveryEvidence {
-                deleted: &[],
-                revoked: &revoked,
-            },
-            owners,
-            store.current.floors.clone(),
-            Arc::new(PinnedHomeAdmissionHost {
-                keys,
-                floors: Mutex::new(store),
-                on_disconnect,
-            }),
-        )?;
-        Ok(Arc::new(service))
+        open_blocking(&read_trusted_config(&path, Some(0))?, on_disconnect)
     })
     .await?
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn open_from_config_json(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+) -> Result<OpenedHomeAdmission> {
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || open_blocking(&bytes, on_disconnect)).await?
+}
+
+fn open_blocking(bytes: &[u8], on_disconnect: Disconnect) -> Result<OpenedHomeAdmission> {
+    let config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+    let (owners, keys) = config.pins()?;
+    let store = FileNetmapFloorStore::open(&config.state_dir, &config.home_id)?;
+    let floors = store.current.floors.clone();
+    let revoked = floors
+        .revoked_generations
+        .iter()
+        .filter(|(id, generation)| {
+            !id.is_empty() && id.as_str() != "matrix.local-loopback" && **generation > 0
+        })
+        .map(|(id, generation)| (id.as_str(), i64::try_from(*generation).unwrap_or(i64::MAX)))
+        .collect::<Vec<_>>();
+    let service = HomeAdmissionHttpService::open_blocking(
+        HomeAdmissionConfig {
+            home_id: config.home_id,
+            role: NodeRole::SessionHome,
+            daily_budget_cap_minor: config.daily_budget_cap_minor,
+            wal_cap_frames: 1024,
+        },
+        &config.state_dir,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &revoked,
+        },
+        owners,
+        store.current.floors.clone(),
+        Arc::new(PinnedHomeAdmissionHost {
+            keys,
+            floors: Mutex::new(store),
+            on_disconnect,
+            pending: Mutex::default(),
+        }),
+    )?;
+    Ok(OpenedHomeAdmission {
+        service: Arc::new(service),
+        revoked_peers: floors.revoked_generations.into_keys().collect(),
+    })
 }
 
 #[cfg(test)]

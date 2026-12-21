@@ -63,6 +63,11 @@ pub trait HomeAdmissionHost: Send + Sync + 'static {
     fn persist_floors(&self, floors: &NetmapFloorState) -> anyhow::Result<()>;
     /// Fence existing connections synchronously before the next admission.
     fn disconnect(&self, revoked: &[String]);
+    /// Durable hosts can refuse an acknowledgement until every fence commits.
+    fn try_disconnect(&self, revoked: &[String]) -> anyhow::Result<()> {
+        self.disconnect(revoked);
+        Ok(())
+    }
 }
 
 struct Home {
@@ -339,7 +344,10 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
                         ApiError::UNAVAILABLE
                     }
                 })?;
-            home.host.disconnect(&revoked);
+            home.host.try_disconnect(&revoked).map_err(|error| {
+                tracing::error!(%error, "Home peer fencing failed");
+                ApiError::UNAVAILABLE
+            })?;
             Ok(reply(StatusCode::OK, json!({"disconnected": revoked})))
         })
         .await
