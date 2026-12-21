@@ -2979,10 +2979,13 @@ struct ClientState {
     /// re-pushing it would duplicate every message. `load_session` is used
     /// purely to re-warm the agent's internal context, not to rebuild ours.
     suppress_updates: AtomicBool,
-    /// Content blocks Cowboy already echoed for the current prompt. Grok (and
-    /// any agent that ACP-accepts a prompt by emitting `user_message_chunk`)
-    /// would otherwise persist a second identical user bubble.
-    last_echoed_user_contents: Mutex<Vec<serde_json::Value>>,
+    /// Content blocks Cowboy already echoed, one entry per delivery: the current
+    /// prompt, then every message steered into it. Grok (and any agent that
+    /// ACP-accepts a prompt by emitting `user_message_chunk`) would otherwise
+    /// persist a second identical user bubble. Deliveries match independently:
+    /// Claude never replays the opening prompt and replays only some steers, so
+    /// an unreplayed delivery must not block the next one.
+    last_echoed_user_contents: Mutex<Vec<Vec<serde_json::Value>>>,
     /// Wall-clock of the last agent-streamed turn progress (not usage,
     /// session-info, or available-commands snapshots). The prompt watchdog
     /// uses this, plus pending human permissions, to tell a slow first token
@@ -4006,10 +4009,12 @@ fn handle_session_notification_with_foreground(
     // actually firing the wakeup, which the ACP runtime otherwise drops.
     maybe_arm_wakeup(state, &update);
     crate::prompt_origin::annotate_inbound_user_prompt(&mut update, &state.provider_id);
-    if crate::prompt_origin::take_matching_inbound_prompt_echo(
-        &update,
-        &mut state.last_echoed_user_contents.lock(),
-    ) {
+    if state
+        .last_echoed_user_contents
+        .lock()
+        .iter_mut()
+        .any(|delivery| crate::prompt_origin::take_matching_inbound_prompt_echo(&update, delivery))
+    {
         return;
     }
     note_turn_progress(state, &update);
@@ -4116,7 +4121,7 @@ fn echo_prompt_blocks(
             .push_tagged(session_id, Event::Update { update }, tag);
     }
     let prompt_compacting = crate::wrap_up::is_compaction_prompt_blocks(&echoed);
-    *state.last_echoed_user_contents.lock() = echoed;
+    *state.last_echoed_user_contents.lock() = vec![echoed];
     prompt_compacting
 }
 
@@ -4553,7 +4558,7 @@ async fn run_session(
                     } else if !(same_prompt || same_cycle) || target.as_ref().is_some_and(|target| !state.sink.delivery_target_is_current(&session_id, target)) {
                         "not_delivered"
                     } else {
-                        state.last_echoed_user_contents.lock().extend(blocks.iter().map(|block| serde_json::to_value(block).unwrap_or_default()));
+                        state.last_echoed_user_contents.lock().push(blocks.iter().map(|block| serde_json::to_value(block).unwrap_or_default()).collect());
                         let mut steering = serde_json::json!({"idleBehavior":"promptRequired", "priority":if next_checkpoint { "next" } else { "now" }});
                         if same_cycle {
                             steering["nativeCycle"] = serde_json::json!(expected_cycle);

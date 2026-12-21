@@ -203,6 +203,53 @@ fn fixture_state(resume: bool) -> (Arc<ClientState>, Arc<HubSink>) {
     (state, sink)
 }
 
+/// Claude never replays an opening prompt and replays only some steers. Those
+/// unreplayed deliveries must not let a later steer's replay become a second
+/// user bubble, while an unmatched user message still reaches the transcript.
+#[tokio::test]
+async fn steered_replay_is_dropped_after_deliveries_the_agent_never_replayed() {
+    let (state, sink) = activity_fixture("claude-code");
+    let text =
+        |text: &str| ContentBlock::Text(agent_client_protocol::v1::schema::TextContent::new(text));
+    echo_prompt_blocks(&state, SESSION, &[text("opening")], Some("first"));
+    let steers = [
+        vec![json!({"type":"text","text":"never replayed"})],
+        vec![
+            json!({"type":"image","mimeType":"image/png","data":"AQID"}),
+            json!({"type":"text","text":"steered"}),
+        ],
+    ];
+    state
+        .last_echoed_user_contents
+        .lock()
+        .extend(steers.iter().cloned());
+    let replay = |content: &Value| {
+        let update = json!({"sessionId": NATIVE, "update": {
+            "sessionUpdate": "user_message_chunk", "messageId": "native", "content": content
+        }});
+        handle_session_notification(&state, &serde_json::from_value(update).unwrap());
+    };
+    let user_chunks = || {
+        let events = sink.hub.snapshot(SESSION).unwrap().0;
+        events
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.event, Event::Update { update }
+                    if update["sessionUpdate"] == "user_message_chunk")
+            })
+            .count()
+    };
+    assert_eq!(user_chunks(), 1);
+    for block in &steers[1] {
+        replay(block);
+    }
+    assert_eq!(user_chunks(), 1);
+    // The replay is spent once, and other messages stay visible.
+    replay(&steers[1][1]);
+    replay(&json!({"type":"text","text":"typed in another client"}));
+    assert_eq!(user_chunks(), 3);
+}
+
 async fn send_json(writer: &mut (impl AsyncWrite + Unpin), value: Value) {
     let mut bytes = serde_json::to_vec(&value).unwrap();
     bytes.push(b'\n');
@@ -1495,6 +1542,8 @@ async fn current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle() {
             if events.iter().any(|entry| matches!(&entry.event, Event::Update { update } if update["cmid"] == "steered" && update["outcome"] == "injected")) { break; }
             tokio::task::yield_now().await;
         }
+        // The steer is its own delivery, not a tail of the opening prompt.
+        assert_eq!(state.last_echoed_user_contents.lock().len(), 2);
         assert_eq!(sink.prompt_starts.lock().len(), 1);
         assert!(sink.prompt_completions.lock().is_empty());
         command_tx
