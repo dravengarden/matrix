@@ -6,7 +6,14 @@ use crate::{
 use matrix_codeact_runtime::bluegreen_pool::SystemWorkerdSpawner;
 use matrix_server_auth::netmap::PackOrigin;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::runtime::Handle;
 
 #[derive(Serialize, Deserialize)]
@@ -82,9 +89,87 @@ impl ActorPackArtifact {
     }
 }
 
+/// Digests supplied by the host's authenticated release channel, never by
+/// a deployment request. An empty set trusts no first-party claims.
+pub struct PackProvenance {
+    pub first_party_digests: BTreeSet<String>,
+}
+
+// Fail closed on unknown binding shapes. Each entry must either name its
+// authority explicitly or use a recognized tool/skill name.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Entry {
+    name: String,
+    tool: String,
+    binding: String,
+    capability: String,
+    capabilities: Vec<String>,
+    required_capabilities: Vec<String>,
+    tools: Vec<Entry>,
+    bindings: Vec<Entry>,
+    skills: Vec<Entry>,
+}
+
+impl Entry {
+    fn check(&self, declared: &[String]) -> Result<()> {
+        for required in self
+            .capabilities
+            .iter()
+            .chain(&self.required_capabilities)
+            .chain(std::iter::once(&self.capability).filter(|s| !s.is_empty()))
+        {
+            ensure!(
+                declared.contains(required),
+                "undeclared capability: {required}"
+            );
+        }
+        for name in [&self.name, &self.tool, &self.binding] {
+            let normalized = name.to_ascii_lowercase().replace('_', "-");
+            for privileged in ["secret", "deploy", "custody", "netmap", "host-admin"] {
+                if normalized.contains(privileged) {
+                    ensure!(
+                        declared.iter().any(|c| c == privileged),
+                        "undeclared privileged binding: {privileged}"
+                    );
+                }
+            }
+        }
+        for entry in self.tools.iter().chain(&self.bindings).chain(&self.skills) {
+            entry.check(declared)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_manifest(raw: &str, declared: &[String]) -> Result<()> {
+    if raw.trim_start().starts_with('[') {
+        for entry in serde_json::from_str::<Vec<Entry>>(raw)? {
+            entry.check(declared)?;
+        }
+    } else {
+        ensure!(raw.trim_start().starts_with('{'), "invalid pack manifest");
+        serde_json::from_str::<Entry>(raw)?.check(declared)?;
+    }
+    Ok(())
+}
+
+struct WorkerPin {
+    spawner: Arc<SystemWorkerdSpawner>,
+    digest: String,
+    memory_mb: u32,
+}
+
+impl Drop for WorkerPin {
+    fn drop(&mut self) {
+        self.spawner.unregister_worker(&self.digest, self.memory_mb);
+    }
+}
+
 struct Publication {
     artifact: ObjectRef,
     _parts: [ObjectRef; 3],
+    worker: Option<WorkerPin>,
 }
 
 #[derive(Default)]
@@ -95,29 +180,122 @@ struct Installed {
     lkg: Option<Publication>,
 }
 
-/// Supply trusted local release artifacts. Origin is a provenance assertion
-/// from that input, not evidence authenticated by the JSON parser.
+/// The trusted state directory is dedicated to one deployment store.
 pub struct LocalPackDeployHost {
     cas: Arc<LocalCas>,
     spawner: Arc<SystemWorkerdSpawner>,
     handle: Handle,
+    pack_store_dir: PathBuf,
+    provenance: PackProvenance,
     installed: BTreeMap<(String, String), Installed>,
     staged: Option<Publication>,
 }
 
 impl LocalPackDeployHost {
-    pub fn new(cas: Arc<LocalCas>, spawner: Arc<SystemWorkerdSpawner>, handle: Handle) -> Self {
+    pub fn new(
+        cas: Arc<LocalCas>,
+        spawner: Arc<SystemWorkerdSpawner>,
+        handle: Handle,
+        pack_store_dir: PathBuf,
+        provenance: PackProvenance,
+    ) -> Self {
         Self {
             cas,
             spawner,
             handle,
+            pack_store_dir,
+            provenance,
             installed: BTreeMap::new(),
             staged: None,
         }
     }
+
+    fn verified(&self, bytes: &[u8], component: &str) -> Result<ActorPackArtifact> {
+        let pack = ActorPackArtifact::parse(bytes, component)?;
+        ensure!(
+            pack.origin != PackOrigin::FirstParty
+                || self
+                    .provenance
+                    .first_party_digests
+                    .contains(&hex_sha256(bytes)),
+            "unauthenticated first-party pack"
+        );
+        check_manifest(&pack.skills_manifest, &pack.capabilities)?;
+        check_manifest(&pack.mcp_bindings, &pack.capabilities)?;
+        Ok(pack)
+    }
+
+    fn persist(&self, bytes: &[u8]) -> Result<()> {
+        let dir = &self.pack_store_dir;
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => File::open(dir.join(".."))?.sync_all()?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => ensure!(
+                fs::symlink_metadata(dir)?.is_dir(),
+                "invalid pack directory"
+            ),
+            Err(e) => return Err(e.into()),
+        }
+        let temp = dir.join(format!(".trial-{:032x}", rand::random::<u128>()));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::rename(&temp, dir.join(hex_sha256(bytes)))?;
+            File::open(dir)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+
+    fn read_accepted(&self, digest: &str) -> Result<Vec<u8>> {
+        ensure!(
+            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid artifact digest"
+        );
+        let bytes = match fs::read(self.pack_store_dir.join(digest)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let bytes = self.cas.read(digest)?;
+                self.persist(&bytes)?;
+                bytes
+            }
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            hex_sha256(&bytes) == digest,
+            "accepted artifact digest mismatch"
+        );
+        Ok(bytes)
+    }
+
+    fn prune(&self, digest: &str) {
+        if self.installed.values().any(|i| {
+            i.active
+                .iter()
+                .chain(&i.lkg)
+                .any(|p| p.artifact.digest() == digest)
+        }) {
+            return;
+        }
+        let path = self.pack_store_dir.join(digest);
+        if let Err(error) =
+            fs::remove_file(path).and_then(|()| File::open(&self.pack_store_dir)?.sync_all())
+        {
+            tracing::warn!(%error, "failed to prune retired pack");
+        }
+    }
+
     fn publish(&self, bytes: &[u8], pack: &ActorPackArtifact) -> Result<Publication> {
         Ok(Publication {
             artifact: self.cas.stage(bytes)?,
+            worker: None,
             _parts: [
                 self.cas.stage(pack.module_source.as_bytes())?,
                 self.cas.stage(pack.skills_manifest.as_bytes())?,
@@ -129,7 +307,7 @@ impl LocalPackDeployHost {
 
 impl DeployHost for LocalPackDeployHost {
     fn inspect(&self, host: &str, component: &str, artifact: &[u8]) -> Result<Candidate> {
-        let pack = ActorPackArtifact::parse(artifact, component)?;
+        let pack = self.verified(artifact, component)?;
         ensure!(pack.host_id == host, "wrong pack host");
         let current = self.installed.get(&(host.into(), component.into()));
         Ok(Candidate {
@@ -152,15 +330,30 @@ impl DeployHost for LocalPackDeployHost {
             .is_some_and(|p| p.artifact.digest() == request.artifact_digest)
     }
     fn trial(&mut self, component: &str, artifact: &[u8], _: TrialMode) -> Result<()> {
-        let pack = ActorPackArtifact::parse(artifact, component)?;
-        let pins = self.publish(artifact, &pack)?;
+        let pack = self.verified(artifact, component)?;
+        self.discard_trial(false);
+        let mut pins = self.publish(artifact, &pack)?;
+        let digest = hex_sha256(pack.module_source.as_bytes());
         self.handle.block_on(self.spawner.register_worker(
-            hex_sha256(pack.module_source.as_bytes()),
+            digest.clone(),
             pack.module_source,
             pack.memory_mb,
         ))?;
+        pins.worker = Some(WorkerPin {
+            spawner: self.spawner.clone(),
+            digest,
+            memory_mb: pack.memory_mb,
+        });
+        self.persist(artifact)?;
         self.staged = Some(pins);
         Ok(())
+    }
+    fn discard_trial(&mut self, uncertain: bool) {
+        if let Some(pins) = self.staged.take()
+            && !uncertain
+        {
+            self.prune(pins.artifact.digest());
+        }
     }
     fn advance_floor(&mut self, accepted: &AcceptedReleaseRecord) -> Result<()> {
         let key = (
@@ -168,16 +361,7 @@ impl DeployHost for LocalPackDeployHost {
             accepted.component_id.clone(),
         );
         let digest = &accepted.artifact_digest;
-        if self
-            .installed
-            .get(&key)
-            .and_then(|i| i.active.as_ref())
-            .is_some_and(|p| p.artifact.digest() == digest)
-        {
-            return Ok(());
-        }
-        // On reopen, the durable acceptance points to the full artifact in CAS.
-        let bytes = self.cas.read(digest)?;
+        let bytes = self.read_accepted(digest)?;
         let pack = ActorPackArtifact::parse(&bytes, &accepted.component_id)?;
         ensure!(
             pack.host_id == accepted.target_host_id && pack.manifest() == accepted.manifest,
@@ -192,7 +376,32 @@ impl DeployHost for LocalPackDeployHost {
             .dataset_floor
             .max(pack.writer_version.unwrap_or_default());
         current.installed_writer = current.installed_writer.max(pack.writer_version);
-        current.lkg = current.active.replace(pins);
+        if current
+            .active
+            .as_ref()
+            .is_some_and(|p| p.artifact.digest() == digest)
+        {
+            // Relaunching an accepted release after reopen attaches a new
+            // worker registration but does not rotate the fallback.
+            if pins.worker.is_some() {
+                current.active = Some(pins);
+            }
+            return Ok(());
+        }
+        let old = current.active.replace(pins);
+        let retired = if current
+            .lkg
+            .as_ref()
+            .is_some_and(|p| p.artifact.digest() == digest)
+        {
+            current.lkg = None;
+            old
+        } else {
+            std::mem::replace(&mut current.lkg, old)
+        };
+        if let Some(retired) = retired {
+            self.prune(retired.artifact.digest());
+        }
         Ok(())
     }
 }

@@ -17,7 +17,7 @@ mod cardea_v4_client;
 mod pack_host;
 pub use cardea_v4_client::{CardeaV4DeployConsumeClient, DeployReceiptProfile};
 #[cfg(target_os = "linux")]
-pub use pack_host::{ActorPackArtifact, LocalPackDeployHost};
+pub use pack_host::{ActorPackArtifact, LocalPackDeployHost, PackProvenance};
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +52,8 @@ pub trait DeployHost: Send {
     /// Run the component trial or stage the verified Pack for pool preflight.
     /// Preserve installed writers in recovery. Never change reader floors here.
     fn trial(&mut self, component: &str, artifact: &[u8], mode: TrialMode) -> Result<()>;
+    /// Release a failed trial without disturbing the last accepted deployment.
+    fn discard_trial(&mut self, _uncertain: bool) {}
     /// Resolve the trusted release by digest and idempotently advance its
     /// reader floor. Never lower the dataset or portable bootstrap floor.
     fn advance_floor(&mut self, accepted: &AcceptedReleaseRecord) -> Result<()>;
@@ -115,6 +117,7 @@ trait PackTrial: Send + Sync {
     fn swap(
         &self,
         spec: PoolGenerationSpec,
+        lkg: bool,
         pending: PendingDeployment<'_>,
         store: &mut FileDeployApprovalStore,
     ) -> Result<()>;
@@ -136,10 +139,11 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
     fn swap(
         &self,
         spec: PoolGenerationSpec,
+        lkg: bool,
         pending: PendingDeployment<'_>,
         store: &mut FileDeployApprovalStore,
     ) -> Result<()> {
-        let result = self.supervisor.swap_to_candidate_with_accept(spec, || {
+        let accept = || {
             pending
                 .commit(|record| store.accept(record))
                 .map(|_| ())
@@ -147,7 +151,12 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
                     tracing::error!(%error, "failed to accept deployment");
                     PoolError::AcceptanceFailed
                 })
-        });
+        };
+        let result = if lkg {
+            self.supervisor.rollback_to_lkg_with_accept(spec, accept)
+        } else {
+            self.supervisor.swap_to_candidate_with_accept(spec, accept)
+        };
         match result {
             Ok(_) => Ok(()),
             Err(PoolError::AcceptanceFailed) => Err(DeployApprovalError::PersistenceFailed.into()),
@@ -304,7 +313,10 @@ impl State {
         };
         host.trial(&request.component_id, artifact, outcome.into())?;
         if let (Some(pool), Some(spec)) = (pool, candidate.generation) {
-            pool.swap(spec, pending, store)?;
+            if let Err(error) = pool.swap(spec, lkg, pending, store) {
+                host.discard_trial(store.requires_reopen());
+                return Err(error);
+            }
         } else {
             pending.commit(|record| store.accept(record))?;
         }

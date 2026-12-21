@@ -311,7 +311,11 @@ async fn live_module_logs_cannot_choose_the_listener() {
     "#,
     )
     .await;
-    let address = pool.backend.launches.lock().await[&1].address;
+    let address = pool
+        .backend
+        .address(pool.acquire().unwrap().instance())
+        .await
+        .unwrap();
     assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(address.port(), 1);
     for _ in 0..8 {
@@ -363,21 +367,33 @@ async fn register_and_promote_shared_worker() {
             .await
             .unwrap();
     }
-    for (text, limit) in [
-        (source.to_owned(), 128),
-        (source.replace("ok", "changed"), 64),
-    ] {
-        assert!(
-            backend
-                .register_worker(key.clone(), text, limit)
-                .await
-                .is_err()
-        );
-    }
-    pool.swap_to_candidate(spec).await.unwrap();
-    let lease = pool.acquire().unwrap();
-    backend.connect_instance(lease.instance()).await.unwrap();
-    drop(lease);
+    assert!(
+        backend
+            .register_worker(key.clone(), source.replace("ok", "changed"), 64)
+            .await
+            .is_err()
+    );
+    backend.unregister_worker(&key, 64);
+    pool.swap_to_candidate(spec.clone()).await.unwrap();
+    let other = PoolSupervisor::new(backend.clone(), 128);
+    other.swap_to_candidate(spec).await.unwrap();
+    let a = pool.acquire().unwrap();
+    let b = other.acquire().unwrap();
+    assert_ne!(a.instance().launch_id, b.instance().launch_id);
+    let foreign = PoolInstance {
+        launch_id: a.instance().launch_id,
+        color: a.instance().color,
+        generation: b.instance().generation.clone(),
+    };
+    backend.terminate_instance(&foreign).await;
+    backend.connect_instance(a.instance()).await.unwrap();
+    backend.connect_instance(b.instance()).await.unwrap();
+    drop(b);
+    other.shutdown().await.unwrap();
+    backend.connect_instance(a.instance()).await.unwrap();
+    drop(a);
     pool.shutdown().await.unwrap();
+    backend.unregister_worker(&key, 64);
+    assert!(backend.workers.lock().unwrap().is_empty());
     assert!(backend.launches.lock().await.is_empty());
 }

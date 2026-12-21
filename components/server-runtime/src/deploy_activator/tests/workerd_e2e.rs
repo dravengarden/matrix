@@ -112,10 +112,18 @@ async fn exercise() -> Result<()> {
     let backend = spawner().await?;
     let pool = DeployPool::new(backend.clone(), 128);
     let path = dir.path().join("deploy");
+    let v1 = artifact("v1", "read");
+    let v2 = artifact("v2", "read");
+    let privileged = artifact("privileged", "secret");
+    let packs = dir.path().join("packs");
     let local = LocalPackDeployHost::new(
         Arc::new(writer.cas().clone()),
         backend.clone(),
         Handle::current(),
+        packs.clone(),
+        PackProvenance {
+            first_party_digests: [digest(&v1), digest(&v2), digest(&privileged)].into(),
+        },
     );
     let a = DeployActivator::open(
         &path,
@@ -145,10 +153,8 @@ async fn exercise() -> Result<()> {
             resume: resume.clone(),
         },
     );
-    let v1 = artifact("v1", "read");
-    let v2 = artifact("v2", "read");
     assert_eq!(
-        deploy(&a, &pool, &artifact("privileged", "secret"), None)
+        deploy(&a, &pool, &privileged, None)
             .await
             .unwrap_err()
             .downcast::<Error>()?,
@@ -207,6 +213,10 @@ async fn exercise() -> Result<()> {
         state("actor")?,
         json!({"release":"v1","prior":"v2","value":1})
     );
+    assert!(packs.join(digest(&v1)).exists());
+    assert!(!packs.join(digest(&v2)).exists());
+    assert_eq!(pool.diagnostics().lkg_generation_id, None);
+    assert_eq!(deploy(&a, &pool, &v2, Some(&v1)).await?, Outcome::Normal);
     let instance = pool.acquire()?;
     let instance_copy = PoolInstance {
         launch_id: instance.instance().launch_id,
@@ -234,8 +244,19 @@ async fn strict_pack_inspection_and_reopen() -> Result<()> {
     )?;
     let backend = spawner().await?;
     let cas = Arc::new(writer.cas().clone());
-    let local = || LocalPackDeployHost::new(cas.clone(), backend.clone(), Handle::current());
     let v1 = artifact("v1", "read");
+    let packs = dir.path().join("packs");
+    let local = || {
+        LocalPackDeployHost::new(
+            cas.clone(),
+            backend.clone(),
+            Handle::current(),
+            packs.clone(),
+            PackProvenance {
+                first_party_digests: [digest(&v1)].into(),
+            },
+        )
+    };
     let host = local();
     assert!(host.inspect("other", "test", &v1).is_err());
     assert!(host.inspect("hawk", "other", &v1).is_err());
@@ -285,7 +306,33 @@ async fn strict_pack_inspection_and_reopen() -> Result<()> {
     );
     pool.shutdown().await?;
     drop(a);
+    let stored = packs.join(digest(&v1));
+    assert_eq!(fs::read(&stored)?, v1);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(&stored)?.permissions().mode() & 0o777, 0o600);
+    for key in [
+        &digest(&v1),
+        &spec.bundle_cas_digest,
+        &spec.skills_manifest_cas_digest,
+        &spec.mcp_bindings_cas_digest,
+    ] {
+        fs::remove_file(dir.path().join("objects").join(key))?;
+        assert!(cas.read(key).is_err());
+    }
     let reopened = open()?;
+    assert_eq!(cas.read(&digest(&v1))?, v1);
+    assert_eq!(
+        cas.read(&spec.bundle_cas_digest)?,
+        pack.module_source.as_bytes()
+    );
+    assert_eq!(
+        cas.read(&spec.skills_manifest_cas_digest)?,
+        pack.skills_manifest.as_bytes()
+    );
+    assert_eq!(
+        cas.read(&spec.mcp_bindings_cas_digest)?,
+        pack.mcp_bindings.as_bytes()
+    );
     let next = reopened
         .0
         .lock()
@@ -293,5 +340,142 @@ async fn strict_pack_inspection_and_reopen() -> Result<()> {
         .host
         .inspect("hawk", "test", &v1)?;
     assert_eq!((next.dataset_floor, next.installed_writer), (1, Some(1)));
+    drop(reopened);
+    fs::remove_file(&stored)?;
+    drop(open()?);
+    assert_eq!(fs::read(&stored)?, v1);
+    fs::write(&stored, b"tampered")?;
+    assert!(open().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn provenance_and_nested_authority_are_checked_before_trial() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let writer = HomeWriter::open(
+        dir.path(),
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )?;
+    let backend = spawner().await?;
+    let v1 = artifact("v1", "read");
+    let local = |first_party_digests| {
+        LocalPackDeployHost::new(
+            Arc::new(writer.cas().clone()),
+            backend.clone(),
+            Handle::current(),
+            dir.path().join("packs"),
+            PackProvenance {
+                first_party_digests,
+            },
+        )
+    };
+    let untrusted = local(Default::default());
+    assert!(untrusted.inspect("hawk", "test", &v1).is_err());
+    for (field, raw) in [
+        ("skills_manifest", "not json"),
+        ("mcp_bindings", "null"),
+        (
+            "skills_manifest",
+            r#"[{"required_capabilities":["secret"]}]"#,
+        ),
+        ("mcp_bindings", r#"{"capabilities":["custody"]}"#),
+        (
+            "mcp_bindings",
+            r#"{"tools":[{"name":"matrix.deploy.apply"}]}"#,
+        ),
+        ("skills_manifest", r#"{"skills":[{"tool":"host-admin"}]}"#),
+        (
+            "mcp_bindings",
+            r#"{"bindings":[{"binding":"netmap.update"}]}"#,
+        ),
+        (
+            "mcp_bindings",
+            r#"{"capabilities":["deploy"],"capabilities":[]}"#,
+        ),
+    ] {
+        let mut pack: Value = serde_json::from_slice(&v1)?;
+        pack[field] = json!(raw);
+        let bytes = serde_json::to_vec(&pack)?;
+        let host = local([digest(&bytes)].into());
+        assert!(host.inspect("hawk", "test", &bytes).is_err(), "{raw}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_module_can_change_memory_and_retire_old_registrations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let writer = HomeWriter::open(
+        dir.path(),
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )?;
+    let backend = spawner().await?;
+    let v1 = artifact("v1", "read");
+    let mut pack: ActorPackArtifact = serde_json::from_slice(&v1)?;
+    pack.memory_mb = 128;
+    pack.generation_id = digest(b"larger");
+    let larger = serde_json::to_vec(&pack)?;
+    let v3 = artifact("v3", "read");
+    pack.generation_id = digest(b"failed");
+    pack.module_source = "export default {fetch(){return new Response(null,{status:503})}}".into();
+    let failed = serde_json::to_vec(&pack)?;
+    let packs = dir.path().join("packs");
+    let local = LocalPackDeployHost::new(
+        Arc::new(writer.cas().clone()),
+        backend.clone(),
+        Handle::current(),
+        packs.clone(),
+        PackProvenance {
+            first_party_digests: [digest(&v1), digest(&larger), digest(&v3), digest(&failed)]
+                .into(),
+        },
+    );
+    let spec = local.inspect("hawk", "test", &v1)?.generation.unwrap();
+    let failed_spec = local.inspect("hawk", "test", &failed)?.generation.unwrap();
+    let path = dir.path().join("deploy");
+    let a = DeployActivator::open(
+        &path,
+        profile(),
+        local,
+        Client {
+            path: path.clone(),
+            online: Some(false),
+        },
+    )?;
+    let pool = DeployPool::new(backend.clone(), 128);
+    deploy(&a, &pool, &v1, None).await?;
+    assert_eq!(
+        deploy(&a, &pool, &larger, Some(&v1)).await?,
+        Outcome::Normal
+    );
+    assert_eq!(pool.acquire()?.instance().generation.memory_mb, 128);
+    assert!(packs.join(digest(&v1)).exists());
+    assert!(deploy(&a, &pool, &failed, Some(&larger)).await.is_err());
+    assert!(!packs.join(digest(&failed)).exists());
+    deploy(&a, &pool, &v3, Some(&larger)).await?;
+    assert!(!packs.join(digest(&v1)).exists());
+    assert!(packs.join(digest(&larger)).exists());
+    let second = PoolSupervisor::new(backend, 128);
+    assert!(matches!(
+        second.swap_to_candidate(failed_spec).await,
+        Err(PoolError::SpawnFailed(_))
+    ));
+    assert!(matches!(
+        second.swap_to_candidate(spec).await,
+        Err(PoolError::SpawnFailed(_))
+    ));
+    pool.shutdown().await?;
     Ok(())
 }

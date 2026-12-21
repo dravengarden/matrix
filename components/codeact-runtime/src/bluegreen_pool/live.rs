@@ -148,9 +148,13 @@ struct Launch {
     config: Option<crate::PrivateDirectory>,
 }
 
+struct Registration {
+    worker: FrozenWorker,
+    owners: usize,
+}
 pub struct SystemWorkerdSpawner {
     probe: SystemMultithreadProbe,
-    workers: AsyncMutex<HashMap<String, FrozenWorker>>,
+    workers: Mutex<HashMap<(String, u32), Registration>>,
     launches: AsyncMutex<HashMap<u64, Launch>>,
 }
 
@@ -158,7 +162,17 @@ impl SystemWorkerdSpawner {
     pub fn new(probe: SystemMultithreadProbe, workers: HashMap<String, FrozenWorker>) -> Self {
         Self {
             probe,
-            workers: AsyncMutex::new(workers),
+            workers: Mutex::new(
+                workers
+                    .into_iter()
+                    .map(|(digest, worker)| {
+                        (
+                            (digest, worker.memory_mb),
+                            Registration { worker, owners: 1 },
+                        )
+                    })
+                    .collect(),
+            ),
             launches: AsyncMutex::default(),
         }
     }
@@ -174,13 +188,30 @@ impl SystemWorkerdSpawner {
             return Err(io::Error::other("empty bundle digest"));
         }
         let worker = self.probe.compile_module(source, memory_mb).await?;
-        match self.workers.lock().await.entry(bundle_cas_digest) {
-            Entry::Occupied(slot) if slot.get() != &worker => {
-                Err(io::Error::other("conflicting frozen worker"))
+        let mut workers = self.workers.lock().unwrap();
+        match workers.entry((bundle_cas_digest, memory_mb)) {
+            Entry::Occupied(mut slot) => {
+                if slot.get().worker != worker {
+                    return Err(io::Error::other("conflicting frozen worker"));
+                }
+                slot.get_mut().owners += 1;
             }
-            slot => {
-                slot.or_insert(worker);
-                Ok(())
+            Entry::Vacant(slot) => {
+                slot.insert(Registration { worker, owners: 1 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Release one registration. A different pool or generation may still
+    /// own the same compiled configuration.
+    pub fn unregister_worker(&self, bundle_cas_digest: &str, memory_mb: u32) {
+        let mut workers = self.workers.lock().unwrap();
+        let key = (bundle_cas_digest.to_owned(), memory_mb);
+        if let Some(entry) = workers.get_mut(&key) {
+            entry.owners -= 1;
+            if entry.owners == 0 {
+                workers.remove(&key);
             }
         }
     }
@@ -247,17 +278,13 @@ impl PoolBackend for SystemWorkerdSpawner {
         command: &WorkerdCommandSpec,
     ) -> Result<(), String> {
         let generation = &instance.generation;
-        let worker = self
+        let binary = self
             .workers
             .lock()
-            .await
-            .get(&generation.bundle_cas_digest)
-            .cloned()
+            .unwrap()
+            .get(&(generation.bundle_cas_digest.clone(), generation.memory_mb))
+            .map(|entry| entry.worker.binary.clone())
             .ok_or("missing frozen worker")?;
-        if worker.memory_mb != generation.memory_mb {
-            return Err(PoolError::InvalidMemory.to_string());
-        }
-        let binary = worker.binary;
         let config = tokio::task::spawn_blocking(move || {
             let dir = crate::private_directory()?;
             std::fs::OpenOptions::new()
@@ -314,6 +341,7 @@ impl PoolBackend for SystemWorkerdSpawner {
             .lock()
             .await
             .get_mut(&instance.launch_id)
+            .filter(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
             .and_then(|launch| launch.config.take())
             .ok_or("missing candidate config")?;
         let result = self.check_candidate(instance).await;
@@ -324,7 +352,16 @@ impl PoolBackend for SystemWorkerdSpawner {
     }
 
     async fn terminate_instance(&self, instance: &PoolInstance) {
-        let launch = self.launches.lock().await.remove(&instance.launch_id);
+        let launch = {
+            let mut launches = self.launches.lock().await;
+            if !launches
+                .get(&instance.launch_id)
+                .is_some_and(|launch| Arc::ptr_eq(&launch.generation, &instance.generation))
+            {
+                return;
+            }
+            launches.remove(&instance.launch_id)
+        };
         if let Some(mut launch) = launch {
             let child = &mut launch.child;
             if let Some(pid) = child.id().and_then(|id| Pid::from_raw(id as i32))
