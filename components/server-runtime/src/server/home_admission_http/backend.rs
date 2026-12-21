@@ -1,6 +1,8 @@
 //! Both ingress modes serialize authentication and commits with their writer.
 use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
+use crate::{actor_ledger::Receipt, actor_runtime::RuntimeDiagnostics};
+use futures::future::BoxFuture;
 use parking_lot::Mutex;
 
 pub(super) type HomeAdmissionStatus = (NetmapFloorState, bool);
@@ -11,6 +13,19 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
         origin: AdmissionOrigin<'_>,
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<HomeAdmissionStatus, AdmissionError>;
+    fn diagnostics(
+        &self,
+        origin: AdmissionOrigin<'_>,
+        now: &(dyn Fn() -> i64 + Sync),
+    ) -> Result<Option<RuntimeDiagnostics>, AdmissionError> {
+        self.authenticated_status(origin, now)?;
+        Ok(None)
+    }
+
+    fn run_turn<'a>(&'a self, _: &'a Turn<'a>) -> BoxFuture<'a, anyhow::Result<Receipt>> {
+        Box::pin(async { Err(AdmissionError::NotSessionHome.into()) })
+    }
+
     fn admit_session(
         &self,
         home_id: &str,
@@ -55,13 +70,28 @@ impl HomeAdmissionBackend for Mutex<HomeAdmissionService> {
     }
 }
 
-impl<B: Send + Sync, E: Send + Sync> HomeAdmissionBackend for Arc<ActorRuntimeHost<B, E>> {
+impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRuntimeHost<B, E>> {
     fn authenticated_status(
         &self,
         origin: AdmissionOrigin<'_>,
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<HomeAdmissionStatus, AdmissionError> {
         ActorRuntimeHost::authenticated_status(self, origin, now)
+    }
+
+    fn diagnostics(
+        &self,
+        origin: AdmissionOrigin<'_>,
+        now: &(dyn Fn() -> i64 + Sync),
+    ) -> Result<Option<RuntimeDiagnostics>, AdmissionError> {
+        self.authenticated_status(origin, now)?;
+        ActorRuntimeHost::diagnostics(self)
+            .map(Some)
+            .map_err(AdmissionError::Ledger)
+    }
+
+    fn run_turn<'a>(&'a self, turn: &'a Turn<'a>) -> BoxFuture<'a, anyhow::Result<Receipt>> {
+        Box::pin(self.turn(turn))
     }
 
     fn admit_session(

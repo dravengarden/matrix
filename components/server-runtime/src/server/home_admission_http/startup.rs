@@ -5,11 +5,18 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
+use crate::{
+    actor_ledger::HomeWriter,
+    actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use matrix_codeact_runtime::bluegreen_pool::{
+    DrainOutcome, MultithreadProbe, PoolBackend, PoolInstance, WorkerdCommandSpec,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,11 +33,50 @@ const SNAPSHOT: &str = "netmap-floors.json";
 
 pub type Disconnect = Arc<dyn Fn(&[String]) -> Result<()> + Send + Sync>;
 
-pub struct OpenedHomeAdmission {
+pub struct NoPackPoolBackend;
+
+impl MultithreadProbe for NoPackPoolBackend {
+    fn supports_multithreaded(&self) -> bool {
+        false
+    }
+}
+
+impl PoolBackend for NoPackPoolBackend {
+    async fn spawn_candidate(
+        &self,
+        _: &PoolInstance,
+        _: &WorkerdCommandSpec,
+    ) -> Result<(), String> {
+        Err("no Pack generation active".into())
+    }
+
+    async fn preflight_health(&self, _: &PoolInstance) -> Result<(), String> {
+        Err("no Pack generation active".into())
+    }
+
+    async fn terminate_instance(&self, _: &PoolInstance) {}
+}
+
+pub struct OpenedHomeAdmission<B = NoPackPoolBackend, E = ProposalExecutor> {
+    // Moving the service out must also transfer the writer and floor lease.
+    runtime: Weak<ActorRuntimeHost<B, E>>,
     pub service: Arc<HomeAdmissionHttpService>,
 }
 
-impl OpenedHomeAdmission {
+impl<B: PoolBackend, E: ActorPackExecutor> OpenedHomeAdmission<B, E> {
+    pub fn runtime(&self) -> Result<Arc<ActorRuntimeHost<B, E>>> {
+        self.runtime.upgrade().context("Home runtime closed")
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        if let Some(DrainOutcome::ForcedAfterTimeout { remaining_leases }) =
+            self.runtime()?.shutdown().await?
+        {
+            anyhow::bail!("Home pool drain timed out with {remaining_leases} leases");
+        }
+        Ok(())
+    }
+
     /// Finish interrupted Store fences before exposing the service. Use the
     /// same writer and blocking context as a live signed update.
     pub async fn reconcile_pending(&self) -> Result<()> {
@@ -125,8 +171,16 @@ struct HomeAdmissionStartupConfig {
     netmap_verifier_keys: Vec<String>,
 }
 
+const RP_ID: &str = "cardea.stormbird.xyz";
+const ORIGIN: &str = "https://cardea.stormbird.xyz";
+
+struct StartupPins {
+    owners: Vec<Vec<u8>>,
+    keys: Vec<[u8; 32]>,
+}
+
 impl HomeAdmissionStartupConfig {
-    fn pins(&self) -> Result<(OwnerKeyPins, Vec<[u8; 32]>)> {
+    fn pins(&self) -> Result<StartupPins> {
         ensure!(
             self.schema == CONFIG_SCHEMA,
             "unsupported Home admission schema"
@@ -148,14 +202,13 @@ impl HomeAdmissionStartupConfig {
             self.daily_budget_cap_minor > 0,
             "expected positive Home budget"
         );
-        let owners = OwnerKeyPins::new(
-            "cardea.stormbird.xyz",
-            "https://cardea.stormbird.xyz",
-            self.owner_keys
-                .iter()
-                .map(|key| URL_SAFE_NO_PAD.decode(key))
-                .collect::<Result<_, _>>()?,
-        )?;
+        let owners = self
+            .owner_keys
+            .iter()
+            .map(|key| URL_SAFE_NO_PAD.decode(key))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Validate before creating anything in the state directory.
+        OwnerKeyPins::new(RP_ID, ORIGIN, owners.clone())?;
         ensure!(
             (1..=2).contains(&self.netmap_verifier_keys.len()),
             "expected one or two netmap keys"
@@ -171,7 +224,7 @@ impl HomeAdmissionStartupConfig {
             ensure!(!keys.contains(&key), "duplicate netmap key");
             keys.push(key);
         }
-        Ok((owners, keys))
+        Ok(StartupPins { owners, keys })
     }
 }
 
@@ -444,9 +497,27 @@ pub async fn open_from_config_file(
     path: &Path,
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
+    open_with_pool(path, on_disconnect, NoPackPoolBackend, 0, ProposalExecutor).await
+}
+
+/// Integration supplies the trusted executor and promotes a generation on
+/// the returned runtime after reconciling pending peer fences.
+pub async fn open_with_pool<B: PoolBackend, E: ActorPackExecutor + 'static>(
+    path: &Path,
+    on_disconnect: Disconnect,
+    backend: B,
+    max_memory_mb: u32,
+    executor: E,
+) -> Result<OpenedHomeAdmission<B, E>> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        open_blocking(&read_trusted_config(&path, Some(0))?, on_disconnect)
+        open_blocking(
+            &read_trusted_config(&path, Some(0))?,
+            on_disconnect,
+            backend,
+            max_memory_mb,
+            executor,
+        )
     })
     .await?
 }
@@ -457,12 +528,27 @@ pub async fn open_from_config_json(
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
     let bytes = bytes.to_vec();
-    tokio::task::spawn_blocking(move || open_blocking(&bytes, on_disconnect)).await?
+    tokio::task::spawn_blocking(move || {
+        open_blocking(
+            &bytes,
+            on_disconnect,
+            NoPackPoolBackend,
+            0,
+            ProposalExecutor,
+        )
+    })
+    .await?
 }
 
-fn open_blocking(bytes: &[u8], on_disconnect: Disconnect) -> Result<OpenedHomeAdmission> {
+fn open_blocking<B: PoolBackend, E: ActorPackExecutor + 'static>(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+    backend: B,
+    max_memory_mb: u32,
+    executor: E,
+) -> Result<OpenedHomeAdmission<B, E>> {
     let config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
-    let (owners, keys) = config.pins()?;
+    let StartupPins { owners, keys } = config.pins()?;
     let store = FileNetmapFloorStore::open(&config.state_dir, &config.home_id)?;
     let floors = store.current.floors.clone();
     let revoked = floors
@@ -473,28 +559,41 @@ fn open_blocking(bytes: &[u8], on_disconnect: Disconnect) -> Result<OpenedHomeAd
         })
         .map(|(id, generation)| (id.as_str(), i64::try_from(*generation).unwrap_or(i64::MAX)))
         .collect::<Vec<_>>();
-    let service = HomeAdmissionHttpService::open_blocking(
-        HomeAdmissionConfig {
-            home_id: config.home_id,
-            role: NodeRole::SessionHome,
-            daily_budget_cap_minor: config.daily_budget_cap_minor,
-            wal_cap_frames: 1024,
-        },
+    let settings = HomeAdmissionConfig {
+        home_id: config.home_id,
+        role: NodeRole::SessionHome,
+        daily_budget_cap_minor: config.daily_budget_cap_minor,
+        wal_cap_frames: 1024,
+    };
+    let writer = HomeWriter::open(
         &config.state_dir,
+        settings.daily_budget_cap_minor,
+        settings.wal_cap_frames,
         Startup::Live,
         RecoveryEvidence {
             deleted: &[],
             revoked: &revoked,
         },
-        owners,
-        store.current.floors.clone(),
-        Arc::new(PinnedHomeAdmissionHost {
-            keys,
-            floors: Mutex::new(store),
-            on_disconnect,
-        }),
     )?;
+    let host = Arc::new(PinnedHomeAdmissionHost {
+        keys,
+        floors: Mutex::new(store),
+        on_disconnect,
+    });
+    let storage = host.clone();
+    let admission = TurnAdmission::new(RP_ID, ORIGIN, owners, floors, move |next| {
+        storage.persist_floors(next)
+    })?;
+    let runtime = Arc::new(ActorRuntimeHost::new(
+        writer,
+        admission,
+        backend,
+        max_memory_mb,
+        executor,
+    ));
+    let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     Ok(OpenedHomeAdmission {
+        runtime: Arc::downgrade(&runtime),
         service: Arc::new(service),
     })
 }

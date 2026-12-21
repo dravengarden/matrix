@@ -457,7 +457,7 @@ fn home_disconnect(state: &Arc<AppState>) -> home_admission_http::startup::Disco
     })
 }
 
-type HomeService = Option<Arc<home_admission_http::HomeAdmissionHttpService>>;
+type HomeService = Option<Arc<home_admission_http::startup::OpenedHomeAdmission>>;
 
 async fn reconcile_home_service(
     opened: home_admission_http::startup::OpenedHomeAdmission,
@@ -468,7 +468,7 @@ async fn reconcile_home_service(
         .reconcile_pending()
         .await
         .context("reconciling Home revocations")?;
-    Ok(Some(opened.service))
+    Ok(Some(Arc::new(opened)))
 }
 
 async fn open_home_service(
@@ -491,11 +491,13 @@ async fn home_transport(
     next: Next,
 ) -> Response {
     if let Some(service) = service {
-        request.extensions_mut().insert(service);
+        request.extensions_mut().insert(service.service.clone());
     }
     // The router has already selected a Home endpoint. Give the short aliases
     // the same transport policy as their canonical paths, including HTTPS.
     let canonical = match request.uri().path() {
+        "/v1/home/diagnostics" => Some("/api/home-admission/v1/diagnostics"),
+        "/v1/home/actors/turn" => Some("/api/home-admission/v1/actors/turn"),
         "/v1/home/status" => Some("/api/home-admission/v1/status"),
         "/v1/home/admit" => Some("/api/home-admission/v1/sessions"),
         "/v1/home/netmap/revocations" => Some("/api/home-admission/v1/netmap/revocations"),
@@ -573,6 +575,79 @@ mod home_admission_tests {
             .unwrap();
         });
         (url, server)
+    }
+
+    #[tokio::test]
+    async fn runtime_routes_require_direct_loopback_and_an_active_pack_for_turns() {
+        let fixture = Fixture::new(Arc::new(agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let client = reqwest::Client::new();
+        for enabled in [false, true] {
+            let service = if enabled {
+                from_bytes(&settings(fixture._root.path()), home_disconnect(state))
+                    .await
+                    .unwrap()
+            } else {
+                None
+            };
+            let (url, server) = listen(state, service).await;
+            let diagnostics = || client.get(format!("{url}/diagnostics"));
+            let turn = || {
+                client.post(format!("{url}/actors/turn")).json(&json!({
+                    "actor":"first","owner_scope":"home","op_id":"test","input":{}
+                }))
+            };
+            if enabled {
+                // Plain forwarded HTTP stops at the HTTPS policy. Claiming
+                // HTTPS still cannot manufacture a verified local origin.
+                for request in [diagnostics(), turn()] {
+                    assert_eq!(
+                        request
+                            .header("x-forwarded-for", "127.0.0.1")
+                            .send()
+                            .await
+                            .unwrap()
+                            .status(),
+                        StatusCode::UPGRADE_REQUIRED
+                    );
+                }
+                for request in [diagnostics(), turn()] {
+                    assert_eq!(
+                        request
+                            .header("x-forwarded-for", "127.0.0.1")
+                            .header("x-forwarded-proto", "https")
+                            .send()
+                            .await
+                            .unwrap()
+                            .status(),
+                        StatusCode::UNAUTHORIZED
+                    );
+                }
+                let response = diagnostics().send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = response.json::<serde_json::Value>().await.unwrap();
+                assert!(body["epoch"].is_i64());
+                assert!(body["wal_frames"].is_u64());
+                assert_eq!(body["in_flight"], 0);
+                assert_eq!(body["unsettled_effects"], 0);
+                let response = turn().send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    response.json::<serde_json::Value>().await.unwrap(),
+                    json!({"error":"pack_unavailable"})
+                );
+            } else {
+                for request in [diagnostics(), turn()] {
+                    assert_eq!(
+                        request.send().await.unwrap().status(),
+                        StatusCode::SERVICE_UNAVAILABLE
+                    );
+                }
+                assert!(!fixture._root.path().join("home").exists());
+            }
+            server.abort();
+            let _ = server.await;
+        }
     }
 
     #[tokio::test]
@@ -795,6 +870,17 @@ mod home_admission_tests {
     }
 }
 
+fn start_session_recovery(state: &Arc<AppState>) {
+    execution::sessions::start_recovery(state);
+    workspace_preparation::start_recovery(state);
+    colocated_preparation::start_recovery(state);
+    managed_calls::Coordinator::start(state);
+    if let Some(store) = state.store.clone() {
+        let hub = state.hub.clone();
+        tokio::spawn(async move { background_tasks::repair_call_anchors(&hub, &store).await });
+    }
+}
+
 async fn serve_axum(
     (bind, home_config): (SocketAddr, Option<PathBuf>),
     data_dir: PathBuf,
@@ -820,14 +906,7 @@ async fn serve_axum(
             .context("Device authentication requires durable storage")?,
         state.public_origins.as_ref().clone(),
     )?);
-    execution::sessions::start_recovery(&state);
-    workspace_preparation::start_recovery(&state);
-    colocated_preparation::start_recovery(&state);
-    managed_calls::Coordinator::start(&state);
-    if let Some(store) = state.store.clone() {
-        let hub = state.hub.clone();
-        tokio::spawn(async move { background_tasks::repair_call_anchors(&hub, &store).await });
-    }
+    start_session_recovery(&state);
     let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
     let auth_state = ProductAuthState {
         service_config: state.service_config.clone(),
@@ -854,7 +933,7 @@ async fn serve_axum(
     };
 
     let home_layer =
-        middleware::from_fn_with_state((secure_transport.clone(), home), home_transport);
+        middleware::from_fn_with_state((secure_transport.clone(), home.clone()), home_transport);
     let app = Router::new()
         .merge(blueprints::routes(mirror))
         .merge(matrix_server_routes::platform_routes(&state))
@@ -927,6 +1006,11 @@ async fn serve_axum(
     .with_graceful_shutdown(shutdown_signal(shutdown_tx))
     .await
     .context("axum serve");
+    if let Some(home) = home
+        && let Err(error) = home.shutdown().await
+    {
+        tracing::error!(%error, "Home admission shutdown failed");
+    }
     lifetime.stop_native_gc().await?;
     #[cfg(unix)]
     local_operator.shutdown().await;

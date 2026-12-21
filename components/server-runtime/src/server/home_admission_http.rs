@@ -9,13 +9,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use matrix_codeact_runtime::bluegreen_pool::{PoolBackend, PoolError};
 use matrix_server_auth::netmap::{Netmap, NetmapFloorState, OwnerKeyPins};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    actor_ledger::{RecoveryEvidence, Startup},
-    actor_runtime::ActorRuntimeHost,
+    actor_ledger::{RecoveryEvidence, Startup, TransitionPriority},
+    actor_runtime::{ActorPackExecutor, ActorRuntimeHost, Turn},
     home_admission::{
         AdmissionError, AdmissionOrigin, HomeAdmissionConfig, HomeAdmissionService,
         NetmapApplyError, NetmapVerifier, SessionCreateRequest,
@@ -24,7 +25,6 @@ use crate::{
 
 mod backend;
 pub mod startup;
-use backend::HomeAdmissionBackend;
 #[cfg(test)]
 mod tests;
 
@@ -71,7 +71,7 @@ pub trait HomeAdmissionHost: Send + Sync + 'static {
 }
 
 struct Home {
-    service: Box<dyn HomeAdmissionBackend>,
+    service: Arc<dyn backend::HomeAdmissionBackend>,
     home_id: String,
     daily_budget_cap_minor: i64,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -110,7 +110,7 @@ impl HomeAdmissionHttpService {
     /// Attach to a running SessionHome. Supply the configuration used to
     /// open its writer. TurnAdmission already owns durable floor persistence;
     /// the HTTP host verifies envelopes and disconnects revoked peers.
-    pub fn from_actor_host<B: Send + Sync + 'static, E: Send + Sync + 'static>(
+    pub fn from_actor_host<B: PoolBackend, E: ActorPackExecutor + 'static>(
         runtime: Arc<ActorRuntimeHost<B, E>>,
         config: HomeAdmissionConfig,
         host: Arc<dyn HomeAdmissionHost>,
@@ -133,14 +133,14 @@ impl HomeAdmissionHttpService {
     }
 
     fn with_backend(
-        service: impl HomeAdmissionBackend + 'static,
+        service: impl backend::HomeAdmissionBackend + 'static,
         home_id: String,
         daily_budget_cap_minor: i64,
         host: Arc<dyn HomeAdmissionHost>,
     ) -> Self {
         Self {
             home: Arc::new(tokio::sync::Mutex::new(Home {
-                service: Box::new(service),
+                service: Arc::new(service),
                 home_id,
                 daily_budget_cap_minor,
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
@@ -152,9 +152,13 @@ impl HomeAdmissionHttpService {
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route("/v1/home/diagnostics", get(diagnostics))
+        .route("/v1/home/actors/turn", post(turn))
         .route("/v1/home/status", get(status))
         .route("/v1/home/admit", post(create))
         .route("/v1/home/netmap/revocations", post(revoke))
+        .route("/api/home-admission/v1/diagnostics", get(diagnostics))
+        .route("/api/home-admission/v1/actors/turn", post(turn))
         .route("/api/home-admission/v1/status", get(status))
         .route("/api/home-admission/v1/sessions", post(create))
         .route("/api/home-admission/v1/netmap/revocations", post(revoke))
@@ -188,10 +192,10 @@ impl<S: Send + Sync + 'static> FromRequestParts<S> for Ingress {
 type Reply = Result<Response, ApiError>;
 
 impl Ingress {
-    async fn run(
+    async fn run<T: Send + 'static>(
         self,
-        work: impl FnOnce(&Home, AdmissionOrigin<'_>) -> Reply + Send + 'static,
-    ) -> Reply {
+        work: impl FnOnce(&Home, AdmissionOrigin<'_>) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
         // Queue asynchronously so contending requests cannot occupy the whole
         // blocking pool. Keep the guard through commit even if HTTP is cancelled.
         let guard = self.0.home.clone().lock_owned().await;
@@ -207,6 +211,32 @@ impl Ingress {
 struct ApiError(StatusCode, &'static str);
 
 impl ApiError {
+    const PACK_UNAVAILABLE: Self = Self(StatusCode::SERVICE_UNAVAILABLE, "pack_unavailable");
+
+    fn runtime(error: AdmissionError) -> Self {
+        match error {
+            AdmissionError::RemoteAuthStale => Self(StatusCode::FORBIDDEN, "forbidden"),
+            AdmissionError::NotSessionHome => Self::PACK_UNAVAILABLE,
+            other => other.into(),
+        }
+    }
+
+    fn turn(error: anyhow::Error) -> Self {
+        if matches!(
+            error.downcast_ref::<PoolError>(),
+            Some(PoolError::NoActiveGeneration | PoolError::Shutdown)
+        ) {
+            return Self::PACK_UNAVAILABLE;
+        }
+        if error.is::<serde_json::Error>() {
+            return Self::INVALID;
+        }
+        match error.downcast::<AdmissionError>() {
+            Ok(error) => Self::runtime(error),
+            Err(_) => Self::UNAVAILABLE,
+        }
+    }
+
     const INVALID: Self = Self(StatusCode::BAD_REQUEST, "invalid_request");
     const UNAVAILABLE: Self = Self(StatusCode::SERVICE_UNAVAILABLE, "home_unavailable");
 }
@@ -241,6 +271,102 @@ impl From<AdmissionError> for ApiError {
 
 fn reply(status: StatusCode, value: Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
+async fn diagnostics(ingress: Ingress) -> Reply {
+    ingress
+        .run(|home, origin| {
+            let d = home
+                .service
+                .diagnostics(origin, &home.clock)
+                .map_err(ApiError::runtime)?
+                .ok_or(ApiError::UNAVAILABLE)?;
+            Ok(reply(
+                StatusCode::OK,
+                json!({
+                    "home_id": home.home_id,
+                    "active_generation": d.active_generation,
+                    "lkg_generation": d.lkg_generation,
+                    "in_flight": d.in_flight,
+                    "draining": d.draining,
+                    "epoch": d.epoch,
+                    "wal_frames": d.wal_frames,
+                    "unsettled_effects": d.unsettled_effects,
+                }),
+            ))
+        })
+        .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Priority {
+    #[default]
+    Foreground,
+    Background,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnPayload {
+    actor: String,
+    owner_scope: String,
+    op_id: String,
+    input: Value,
+    #[serde(default)]
+    priority: Priority,
+}
+
+async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) -> Reply {
+    let Json(payload) = body?;
+    if [&payload.actor, &payload.owner_scope, &payload.op_id]
+        .iter()
+        .any(|s| s.trim().is_empty())
+    {
+        return Err(ApiError::INVALID);
+    }
+    let origin = ingress.1.clone();
+    // Sample the writer epoch after authentication. Drop the ingress guard
+    // before evaluation so a signed revocation can fence the pending commit.
+    let (service, home_epoch) = ingress
+        .run(|home, origin| {
+            let d = home
+                .service
+                .diagnostics(origin, &home.clock)
+                .map_err(ApiError::runtime)?
+                .ok_or(ApiError::PACK_UNAVAILABLE)?;
+            if d.active_generation.is_none() {
+                return Err(ApiError::PACK_UNAVAILABLE);
+            }
+            Ok((home.service.clone(), d.epoch))
+        })
+        .await?;
+    let receipt = service
+        .run_turn(&Turn {
+            actor: &payload.actor,
+            owner_scope: &payload.owner_scope,
+            op_id: &payload.op_id,
+            origin: origin.borrowed(),
+            home_epoch,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+            priority: match payload.priority {
+                Priority::Foreground => TransitionPriority::Foreground,
+                Priority::Background => TransitionPriority::Background,
+            },
+            input: payload.input,
+        })
+        .await
+        .map_err(ApiError::turn)?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({
+            "actor_id": payload.actor,
+            "op_id": payload.op_id,
+            "receipt_id": receipt.id,
+            "revision": receipt.revision,
+            "replayed": receipt.replay,
+        }),
+    ))
 }
 
 async fn status(ingress: Ingress) -> Reply {

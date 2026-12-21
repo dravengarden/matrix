@@ -117,8 +117,16 @@ async fn send(
     expected: Code,
 ) -> Value {
     let mut request = Request::builder()
-        .method(if path == STATUS { "GET" } else { "POST" })
-        .uri(format!("/api/home-admission/v1/{path}"))
+        .method(if matches!(path, STATUS | "diagnostics") {
+            "GET"
+        } else {
+            "POST"
+        })
+        .uri(if path.starts_with("/") {
+            path.to_owned()
+        } else {
+            format!("/api/home-admission/v1/{path}")
+        })
         .extension(axum::extract::ConnectInfo(
             "127.0.0.1:3333".parse::<std::net::SocketAddr>().unwrap(),
         ))
@@ -158,7 +166,7 @@ async fn call(
 #[tokio::test]
 async fn disabled_and_unauthenticated_precede_body_and_ignore_forwarded_headers() {
     let (app, _, _dir) = setup().await;
-    for path in [STATUS, SESSIONS, REVOKE] {
+    for path in [STATUS, SESSIONS, REVOKE, "diagnostics", "actors/turn"] {
         assert_eq!(
             send(
                 &routes(),
@@ -519,4 +527,149 @@ async fn secure_transport_only_exempts_direct_loopback_from_https() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn actor_turn_commits_replays_and_allows_concurrent_fencing() -> anyhow::Result<()> {
+    use crate::{
+        actor_ledger::HomeWriter,
+        actor_runtime::{TurnAdmission, tests as runtime},
+    };
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let hooks = Arc::new(Host::default());
+    let storage = hooks.clone();
+    let admission = TurnAdmission::new(
+        "example.com",
+        "https://example.com",
+        vec![runtime::fixtures::owner_key()],
+        NetmapFloorState::default(),
+        move |next| storage.persist_floors(next),
+    )?;
+    let writer = HomeWriter::open(
+        dir.path(),
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )?;
+    let runtime = Arc::new(runtime::start_admitted(writer, admission).await?);
+    let service = HomeAdmissionHttpService::from_actor_host(
+        runtime.clone(),
+        HomeAdmissionConfig {
+            home_id: "local".into(),
+            role: NodeRole::SessionHome,
+            daily_budget_cap_minor: 10,
+            wal_cap_frames: 1024,
+        },
+        hooks.clone(),
+    )?;
+    let app = routes().layer(Extension(Arc::new(service)));
+    let phone = peer("phone", 3);
+    let request = |op: &str, revision| {
+        json!({
+            "actor":"first", "owner_scope":"local", "op_id":op, "priority":"foreground",
+            "input": runtime::request(0, "first", op, revision).input,
+        })
+    };
+    let body = request("test-op", 1);
+    let turn = "/v1/home/actors/turn";
+    for path in ["diagnostics", turn] {
+        call(&app, path, phone.clone(), body.clone(), Code::FORBIDDEN).await;
+    }
+    call(
+        &app,
+        REVOKE,
+        LocalLoopback,
+        hooks.signed(fixtures::map(1)),
+        Code::OK,
+    )
+    .await;
+    call(
+        &app,
+        SESSIONS,
+        phone.clone(),
+        payload("first"),
+        Code::CREATED,
+    )
+    .await;
+    for key in ["origin", "home_epoch", "created_at_ms"] {
+        let mut invalid = body.clone();
+        invalid[key] = json!(1);
+        call(&app, turn, phone.clone(), invalid, Code::BAD_REQUEST).await;
+    }
+    let mut first = call(&app, turn, phone.clone(), body.clone(), Code::OK).await;
+    let receipt = runtime.scalar("SELECT receipt FROM seen_ops WHERE op_id='test-op'");
+    assert_eq!(
+        first,
+        json!({"actor_id":"first", "op_id":"test-op", "receipt_id":receipt, "revision":2, "replayed":false})
+    );
+    first["replayed"] = json!(true);
+    assert_eq!(
+        call(&app, "actors/turn", phone.clone(), body.clone(), Code::OK).await,
+        first
+    );
+    assert_eq!(
+        runtime.scalar("SELECT revision FROM actors WHERE actor='first'"),
+        2
+    );
+
+    // The mock executor pauses this operation until its future is dropped.
+    {
+        let pending = call(
+            &app,
+            turn,
+            phone.clone(),
+            request("pause-turn", 2),
+            Code::OK,
+        );
+        tokio::pin!(pending);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                _ = &mut pending => panic!("paused turn completed"),
+                _ = async {
+                    while runtime.diagnostics().unwrap().in_flight == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    let d = call(&app, "diagnostics", phone.clone(), Value::Null, Code::OK).await;
+                    assert_eq!(d["in_flight"], 1);
+                    call(&app, REVOKE, LocalLoopback, hooks.signed(revocation()), Code::OK).await;
+                } => {}
+            }
+        })
+        .await?;
+    }
+    for path in ["diagnostics", turn] {
+        call(&app, path, phone.clone(), body.clone(), Code::FORBIDDEN).await;
+    }
+    runtime.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn standalone_has_no_pack_or_runtime_diagnostics() {
+    let (app, _, _dir) = setup().await;
+    call(
+        &app,
+        "diagnostics",
+        LocalLoopback,
+        Value::Null,
+        Code::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    let body = json!({"actor":"a","owner_scope":"home","op_id":"op","input":{}});
+    assert_eq!(
+        call(
+            &app,
+            "actors/turn",
+            LocalLoopback,
+            body,
+            Code::SERVICE_UNAVAILABLE
+        )
+        .await,
+        json!({"error":"pack_unavailable"})
+    );
 }

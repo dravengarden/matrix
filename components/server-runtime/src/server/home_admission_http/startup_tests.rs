@@ -330,3 +330,24 @@ fn rejects_tampered_fence_even_with_recomputed_checksum() {
         assert!(FileNetmapFloorStore::open(tmp.path(), "home").is_err());
     }
 }
+
+#[tokio::test]
+async fn startup_shares_writer_and_shuts_down_without_a_pack() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let bytes = serde_json::to_vec(&config(tmp.path()))?;
+    let opened = open_from_config_json(&bytes, Arc::new(|_| Ok(()))).await?;
+    opened.reconcile_pending().await?;
+    let router = app(opened.service.clone());
+    let response = router
+        .oneshot(Request::get("/v1/home/diagnostics").body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+    let live = opened.runtime()?.diagnostics()?;
+    assert_eq!(
+        body,
+        json!({"home_id":"home","active_generation":null,"lkg_generation":null,
+        "in_flight":0,"draining":false,"epoch":live.epoch,"wal_frames":live.wal_frames,"unsettled_effects":0})
+    );
+    opened.shutdown().await
+}
