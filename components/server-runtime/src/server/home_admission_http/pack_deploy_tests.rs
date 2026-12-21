@@ -359,6 +359,37 @@ async fn redeploy_same_accepted_pack_only_after_child_exit() -> Result<()> {
     )
     .await;
     assert_eq!(failed, json!({"error":"home_unavailable"}));
+    // A forward redeploy with a fresh approval must fail preflight before consuming it.
+    let v2_bytes = v2.to_string();
+    let v2_digest = hex_sha256(v2_bytes.as_bytes());
+    let mut auth = matrix_server_auth::deploy_approval::DeployAuthorizationRequest {
+        target_host_id: "home".into(),
+        component_id: "test".into(),
+        pack_manifest: crate::deploy_activator::ActorPackArtifact::parse_manifest(
+            v2_bytes.as_bytes(),
+            "test",
+        )?,
+        artifact_digest: v2_digest.clone(),
+        expected_current_digest: Some(v2_digest),
+        release_id: v2["generation_id"].as_str().unwrap().into(),
+        approval_proof: None,
+    };
+    let now = chrono::Utc::now().timestamp();
+    matrix_server_auth::deploy_approval::fixtures::sign(&mut auth, 9, |_, claims| {
+        claims["uv_at"] = json!(now - 1);
+        claims["iat"] = json!(now);
+        claims["exp"] = json!(now + 120);
+    });
+    let proof = auth.approval_proof.unwrap();
+    let mut forward = redeploy.clone();
+    forward["approval_proof"] = json!({
+        "intent_id": proof.intent_id, "request_id": proof.request_id,
+        "revision": proof.revision, "receipt": proof.receipt,
+    });
+    assert_eq!(
+        http(&opened, DEPLOY, forward, StatusCode::BAD_REQUEST).await,
+        json!({"error":"invalid_request"})
+    );
     let result = http(&opened, DEPLOY, redeploy, StatusCode::OK).await;
     assert_eq!(result["outcome"], "rollback_to_last_accepted");
     assert_eq!(result["active_generation"], v2["generation_id"]);

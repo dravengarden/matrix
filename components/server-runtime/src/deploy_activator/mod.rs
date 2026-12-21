@@ -116,7 +116,11 @@ impl<B: PoolBackend> DeployPool<B> {
 }
 
 trait PackTrial: Send + Sync {
-    fn preflight(&self, spec: &PoolGenerationSpec) -> Result<(), DeployApprovalError>;
+    fn preflight(
+        &self,
+        spec: &PoolGenerationSpec,
+        recovery: bool,
+    ) -> Result<(), DeployApprovalError>;
     fn swap(
         &self,
         spec: PoolGenerationSpec,
@@ -127,14 +131,20 @@ trait PackTrial: Send + Sync {
 }
 
 impl<B: PoolBackend> PackTrial for DeployPool<B> {
-    fn preflight(&self, spec: &PoolGenerationSpec) -> Result<(), DeployApprovalError> {
+    fn preflight(
+        &self,
+        spec: &PoolGenerationSpec,
+        recovery: bool,
+    ) -> Result<(), DeployApprovalError> {
         if let Err(error) = spec.validate(self.max_memory_mb) {
             tracing::debug!(%error, "invalid deployment generation");
             return Err(DeployApprovalError::InvalidRequest);
         }
         if matches!(self.supervisor.acquire(), Err(PoolError::Shutdown))
             || (self.diagnostics().active_generation_id.as_ref() == Some(&spec.generation_id)
-                && tokio::runtime::Handle::current().block_on(self.supervisor.is_active_alive()))
+                && (!recovery
+                    || tokio::runtime::Handle::current()
+                        .block_on(self.supervisor.is_active_alive())))
         {
             return Err(DeployApprovalError::InvalidRequest);
         }
@@ -342,7 +352,7 @@ impl State {
                     if Some(&spec.bundle_cas_digest) != bundle.as_ref() {
                         return Err(DeployApprovalError::TargetMismatch);
                     }
-                    pool.preflight(spec)?;
+                    pool.preflight(spec, lkg || TrialMode::from(outcome) == TrialMode::Recovery)?;
                 }
                 Ok(())
             },
