@@ -83,14 +83,44 @@ async fn rejects_invalid_config_before_creating_state() {
 #[cfg(unix)]
 #[tokio::test]
 async fn rejects_cardea_principal_and_receipt_pins_without_pack_runtime() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir()?;
-    let provider = crate::oidc::cardea_v4::cardea_v4_provider(tmp.path());
+    let base_provider = crate::oidc::cardea_v4::cardea_v4_provider(tmp.path());
+    drop(base_provider);
+    let mut cfg_doc: Value = serde_json::from_slice(&fs::read(tmp.path().join("config"))?)?;
+    let retiring_receipt = SigningKey::from_seed(&[55; SEED_LEN]);
+    cfg_doc["receipt_jwks"]["retiring"] = json!({
+        "kty": "AKP",
+        "alg": cardea_core::kernel_v4::hybrid::JOSE_ALG,
+        "pub": URL_SAFE_NO_PAD.encode(retiring_receipt.public_key()),
+        "kid": retiring_receipt.key_id(),
+        "use": "sig",
+    });
+    let v4_path = tmp.path().join("config-retiring");
+    fs::write(&v4_path, serde_json::to_vec(&cfg_doc)?)?;
+    fs::set_permissions(&v4_path, fs::Permissions::from_mode(0o600))?;
+    let provider = Arc::new(OidcProvider::load(&v4_path)?);
     let profile = provider.v4().unwrap();
+    assert_eq!(profile.all_public_key_bytes().len(), 5);
     check_cardea_pins(&[decode_pin(&netmap_fixture::pin())?], profile)?;
-    for pin in [
-        profile.registration()["public_key"].clone(),
-        json!(URL_SAFE_NO_PAD.encode(profile.receipt_pins().public_key.as_bytes())),
-    ] {
+
+    let unrelated = SigningKey::from_seed(&[77; SEED_LEN]);
+    let unrelated_pk = unrelated.public_key();
+    let ml_len = cardea_core::kernel_v4::hybrid::ML_PUBLIC_KEY_LEN;
+    let mut forbidden_pins = Vec::new();
+    for existing in profile.all_public_key_bytes() {
+        // Exact reuse of principal, ID, access, active receipt, or retiring receipt key.
+        forbidden_pins.push(URL_SAFE_NO_PAD.encode(existing));
+        // Sharing only the ML-DSA-65 half.
+        let mut shared_ml = existing[..ml_len].to_vec();
+        shared_ml.extend_from_slice(&unrelated_pk[ml_len..]);
+        forbidden_pins.push(URL_SAFE_NO_PAD.encode(&shared_ml));
+        // Sharing only the Ed25519 half.
+        let mut shared_ed = unrelated_pk[..ml_len].to_vec();
+        shared_ed.extend_from_slice(&existing[ml_len..]);
+        forbidden_pins.push(URL_SAFE_NO_PAD.encode(&shared_ed));
+    }
+    for pin in forbidden_pins {
         let mut cfg = config(tmp.path());
         cfg["netmap_verifier_keys"] = json!([pin]);
         let result = open_config(
@@ -163,6 +193,7 @@ async fn update(app: &Router, token: &str) -> StatusCode {
     let expected = match status {
         StatusCode::FORBIDDEN => "invalid_signature",
         StatusCode::BAD_REQUEST => "invalid_request",
+        StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
         _ => return status,
     };
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
@@ -187,7 +218,6 @@ fn rejected_tokens() -> Vec<String> {
             URL_SAFE_NO_PAD.encode(map(8).to_string()),
             parts[2]
         ),
-        netmap_fixture::sign(format!("{payload}{}", " ".repeat(MAX_JWS_LEN)).as_bytes()),
     ];
     for (field, value) in [("alg", "EdDSA".to_owned()), ("kid", second_key().key_id())] {
         let mut header: Value =
@@ -216,6 +246,78 @@ fn rejected_tokens() -> Vec<String> {
         ));
     }
     invalid
+}
+
+#[tokio::test]
+async fn applies_large_signed_netmap_above_24kib_and_rejects_oversize() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let router = app(open_from_config_json(
+        &serde_json::to_vec(&config(tmp.path()))?,
+        Arc::new(move |ids| {
+            record.lock().extend_from_slice(ids);
+            Ok(())
+        }),
+    )
+    .await?
+    .service);
+    let snapshot_path = tmp.path().join("state").join(SNAPSHOT);
+    let before = fs::read(&snapshot_path)?;
+
+    // Exceeds MAX_NETMAP_JWS_LEN (120 KiB) while fitting inside the 128 KiB route body cap.
+    let oversize_payload = format!("{}{}", map(7), " ".repeat(90 * 1024));
+    let oversize_token = netmap_fixture::sign(oversize_payload.as_bytes());
+    assert!(oversize_token.len() > MAX_NETMAP_JWS_LEN);
+    assert!(oversize_token.len() + 32 < 128 * 1024);
+    assert_eq!(
+        update(&router, &oversize_token).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(fs::read(&snapshot_path)?, before);
+    assert!(seen.lock().is_empty());
+
+    // Realistic 16-entry map exceeding cardea-core's 24 KiB MAX_JWS_LEN.
+    let entries: Vec<Value> = (0..16)
+        .map(|i| {
+            json!({
+                "identity": {
+                    "node_id": format!("node-{i:02}"),
+                    "role": "machine",
+                    "pubkey_p256_spki": vec![0x30u8; 91],
+                    "generation": 1
+                },
+                "owner_assertion": {
+                    "authenticator_data": vec![0x05u8; 37],
+                    "client_data_json": vec![b'a'; 180],
+                    "signature_der": vec![0x30u8; 72]
+                },
+                "hints": {
+                    "lan_ips": ["192.168.0.96"],
+                    "tailnet_ip": "100.64.0.4",
+                    "edge_hostname": format!("node-{i:02}.stormbird.xyz"),
+                    "sealing_pubkey_hint": vec![0x11u8; 32],
+                    "issued_at_ms": 1_700_000_000_000i64
+                },
+                "hints_signature": vec![0x22u8; 64]
+            })
+        })
+        .collect();
+    let large_map = json!({
+        "seq": 9,
+        "not_after_ms": 2,
+        "entries": entries,
+        "revocations": [{"node_id": "revoked-peer", "revoked_generation": 4}]
+    });
+    let large_token = netmap_fixture::sign(&serde_json::to_vec(&large_map)?);
+    assert!(large_token.len() > MAX_JWS_LEN);
+    assert!(large_token.len() <= MAX_NETMAP_JWS_LEN);
+    assert_eq!(update(&router, &large_token).await, StatusCode::OK);
+    assert_eq!(&*seen.lock(), &["revoked-peer"]);
+    let snapshot: Snapshot = serde_json::from_slice(&fs::read(&snapshot_path)?)?;
+    assert_eq!(snapshot.floors.highest_seq, 9);
+    assert_eq!(snapshot.floors.revoked_generations["revoked-peer"], 4);
+    Ok(())
 }
 
 #[tokio::test]

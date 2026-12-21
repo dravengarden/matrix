@@ -131,6 +131,21 @@ pub struct Profile {
     fixture: parking_lot::Mutex<Option<tests::Worker>>,
 }
 
+impl Profile {
+    /// Public key bytes for the Principal and every active or retiring pinned
+    /// JWKS key (ID, access, and receipt), for cross-role disjointness checks.
+    pub fn all_public_key_bytes(&self) -> Vec<&[u8]> {
+        let mut keys = Vec::with_capacity(7);
+        keys.push(self.key.public_key().as_slice());
+        for set in [&self.id_jwks, &self.access_jwks, &self.receipt_jwks] {
+            for key in set.keys() {
+                keys.push(key.as_bytes());
+            }
+        }
+        keys
+    }
+}
+
 impl OidcProvider {
     pub fn v4(&self) -> Option<&Profile> {
         if let RuntimeClientAuthentication::CardeaV4(p) = &self.client_authentication {

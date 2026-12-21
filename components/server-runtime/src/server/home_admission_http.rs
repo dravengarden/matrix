@@ -57,9 +57,11 @@ impl VerifiedHomeAdmissionOrigin {
 }
 
 pub const NETMAP_JWS_TYP: &str = "cardea-netmap+jwt";
+pub const MAX_NETMAP_JWS_LEN: usize = 120 * 1024;
 
 #[derive(Debug)]
 pub enum NetmapVerifyError {
+    PayloadTooLarge,
     InvalidSignature,
     InvalidPayload,
 }
@@ -174,13 +176,17 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/v1/home/actors/turn", post(turn))
         .route("/v1/home/status", get(status))
         .route("/v1/home/admit", post(create))
-        .route("/v1/home/netmap/revocations", post(revoke))
         .route("/api/home-admission/v1/diagnostics", get(diagnostics))
         .route("/api/home-admission/v1/actors/turn", post(turn))
         .route("/api/home-admission/v1/status", get(status))
         .route("/api/home-admission/v1/sessions", post(create))
-        .route("/api/home-admission/v1/netmap/revocations", post(revoke))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(
+            Router::new()
+                .route("/v1/home/netmap/revocations", post(revoke))
+                .route("/api/home-admission/v1/netmap/revocations", post(revoke))
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .merge(
             Router::new()
                 .route("/v1/home/packs/deploy", post(deploy))
@@ -491,6 +497,9 @@ async fn revoke(ingress: Ingress, body: Result<Json<SignedUpdate>, JsonRejection
                 .host
                 .verify_signed_netmap(&update.signed_netmap)
                 .map_err(|error| match error {
+                    NetmapVerifyError::PayloadTooLarge => {
+                        ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+                    }
                     NetmapVerifyError::InvalidSignature => {
                         ApiError(StatusCode::FORBIDDEN, "invalid_signature")
                     }

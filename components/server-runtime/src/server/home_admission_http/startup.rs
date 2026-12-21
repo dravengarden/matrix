@@ -20,7 +20,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cardea_core::kernel_v4::hybrid::{
-    KeyAlg, PUBLIC_KEY_LEN, PublicKey, components_disjoint, decode_exact, verify_jws,
+    Context as HybridContext, KeyAlg, PUBLIC_KEY_LEN, PublicKey, components_disjoint, decode_exact,
 };
 use matrix_codeact_runtime::bluegreen_pool::{
     DrainOutcome, MultithreadProbe, PoolBackend, PoolInstance, WorkerdCommandSpec,
@@ -31,8 +31,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    HomeAdmissionConfig, HomeAdmissionHost, HomeAdmissionHttpService, NETMAP_JWS_TYP, Netmap,
-    NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence, Startup,
+    HomeAdmissionConfig, HomeAdmissionHost, HomeAdmissionHttpService, MAX_NETMAP_JWS_LEN,
+    NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
+    Startup,
 };
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
@@ -216,20 +217,12 @@ fn decode_pin(encoded: &str) -> Result<PublicKey> {
         .map_err(|error| anyhow::anyhow!("invalid hybrid public key: {error:?}"))
 }
 
-// Profile exposes the principal and active receipt key. ID, access and
-// standby receipt JWKS entries are private to the OIDC verifier.
 fn check_cardea_pins(keys: &[PublicKey], profile: &Profile) -> Result<()> {
-    let registration = profile.registration();
-    let principal = decode_pin(
-        registration["public_key"]
-            .as_str()
-            .context("missing Cardea principal key")?,
-    )?;
     ensure!(
         components_disjoint(
             keys.iter()
-                .chain([&principal, profile.receipt_pins().public_key])
                 .map(PublicKey::as_bytes)
+                .chain(profile.all_public_key_bytes())
         ),
         "netmap key overlaps Cardea signing keys"
     );
@@ -505,11 +498,78 @@ impl FileNetmapFloorStore {
     }
 }
 
-fn verify_netmap(signed_netmap: &str, keys: &[PublicKey]) -> Result<Netmap, NetmapVerifyError> {
-    let payload = verify_jws(signed_netmap, NETMAP_JWS_TYP, keys).map_err(|error| {
-        tracing::debug!(error = ?error, "Rejected Home netmap signature");
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetmapJwsHeader {
+    alg: String,
+    kid: String,
+    typ: String,
+}
+
+fn verify_netmap_jws(
+    signed_netmap: &str,
+    keys: &[PublicKey],
+) -> Result<Vec<u8>, NetmapVerifyError> {
+    if signed_netmap.len() > MAX_NETMAP_JWS_LEN {
+        tracing::debug!(
+            len = signed_netmap.len(),
+            max = MAX_NETMAP_JWS_LEN,
+            "Rejected oversized Home netmap JWS"
+        );
+        return Err(NetmapVerifyError::PayloadTooLarge);
+    }
+    let mut parts = signed_netmap.split('.');
+    let (Some(h), Some(p), Some(s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        tracing::debug!("Rejected malformed Home netmap JWS framing");
+        return Err(NetmapVerifyError::InvalidSignature);
+    };
+    let header_bytes = URL_SAFE_NO_PAD.decode(h).map_err(|error| {
+        tracing::debug!(%error, "Rejected Home netmap JWS header base64url");
         NetmapVerifyError::InvalidSignature
     })?;
+    let header: NetmapJwsHeader = serde_json::from_slice(&header_bytes).map_err(|error| {
+        tracing::debug!(%error, "Rejected Home netmap JWS header JSON");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    let alg = KeyAlg::from_jose(&header.alg).map_err(|error| {
+        tracing::debug!(error = ?error, "Rejected Home netmap JWS algorithm");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    if header.typ != NETMAP_JWS_TYP {
+        tracing::debug!(typ = %header.typ, "Rejected Home netmap JWS typ");
+        return Err(NetmapVerifyError::InvalidSignature);
+    }
+    let sig = decode_exact(s, alg.signature_len()).map_err(|error| {
+        tracing::debug!(error = ?error, "Rejected Home netmap JWS signature encoding");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    let payload = URL_SAFE_NO_PAD.decode(p).map_err(|error| {
+        tracing::debug!(%error, "Rejected Home netmap JWS payload base64url");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    let Some(key) = keys
+        .iter()
+        .find(|k| k.alg() == alg && k.key_id() == header.kid)
+    else {
+        tracing::debug!(kid = %header.kid, "Rejected Home netmap JWS unknown kid");
+        return Err(NetmapVerifyError::InvalidSignature);
+    };
+    key.verify(
+        HybridContext::Jws,
+        &signed_netmap.as_bytes()[..h.len() + 1 + p.len()],
+        &sig,
+    )
+    .map_err(|error| {
+        tracing::debug!(error = ?error, "Rejected Home netmap JWS hybrid signature");
+        NetmapVerifyError::InvalidSignature
+    })?;
+    Ok(payload)
+}
+
+fn verify_netmap(signed_netmap: &str, keys: &[PublicKey]) -> Result<Netmap, NetmapVerifyError> {
+    let payload = verify_netmap_jws(signed_netmap, keys)?;
     if payload.starts_with(b"\xef\xbb\xbf") {
         tracing::debug!("Rejected UTF-8 BOM in signed Home netmap");
         return Err(NetmapVerifyError::InvalidPayload);
