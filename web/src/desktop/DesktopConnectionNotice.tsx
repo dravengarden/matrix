@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { retrySyncNow, useSyncStatus } from "./useDesktopStoreControllers";
-import { SYNC_PRESENTATION_DEBOUNCE_MS, SYNC_RECOVERED_FLASH_MS } from "../syncStatus";
+import { SYNC_RECOVERED_FLASH_MS, syncNoticeDelay } from "../syncStatus";
 import {
   desktopConnectionPresentation,
   type DesktopConnectionPresentation,
@@ -26,8 +26,12 @@ export function DesktopConnectionNotice(): React.JSX.Element | null {
     const update = () => tick((value) => value + 1);
     if (!isDesktopConnectionOutage(status.phase) && presented !== "recovered") return;
     if (presented === null || presented === "recovered") {
-      const duration = presented === null ? SYNC_PRESENTATION_DEBOUNCE_MS : SYNC_RECOVERED_FLASH_MS;
-      const deadline = Math.max(0, status.since + duration - Date.now());
+      const deadline =
+        presented === null
+          ? syncNoticeDelay(status, Date.now())
+          : Math.max(0, status.since + SYNC_RECOVERED_FLASH_MS - Date.now());
+      // Another failed retry, not time, decides: its status re-renders this.
+      if (deadline === null) return;
       const timer = globalThis.setTimeout(update, deadline);
       return () => globalThis.clearTimeout(timer);
     }
@@ -42,7 +46,7 @@ export function DesktopConnectionNotice(): React.JSX.Element | null {
       globalThis.clearInterval(interval);
       globalThis.clearTimeout(deadline);
     };
-  }, [presented, status.phase, status.since, status.retryAt]);
+  }, [presented, status]);
 
   const notice = shellConnectionNotice(status, presented, now);
   if (notice === null) return null;

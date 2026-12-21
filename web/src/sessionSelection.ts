@@ -14,6 +14,22 @@ export function sessionOpenMachineWait(
   return machineWait(session, machines)?.label ?? null;
 }
 
+/** How long a lost Machine may redial before the open session says so. In its
+ * rapid window a Machine redials every second, each dial bounded to 10 s, so
+ * this covers at least three attempts; ordinary drops recover within 20 s. */
+export const MACHINE_WAIT_NOTICE_MS = 30_000;
+/** The Controller already gave up on this Machine (its 60 s reconnect grace
+ * expired), so opening its session reports the wait at once. */
+export const MACHINE_OFFLINE_NOTICE_MS = 180;
+
+export function sessionOpenMachineWaitDelay(
+  session: Pick<SessionMeta, "machine_id"> | null,
+  machines: readonly MachineSummary[],
+): number {
+  const machine = machines.find((item) => item.id === session?.machine_id);
+  return machine?.status === "offline" ? MACHINE_OFFLINE_NOTICE_MS : MACHINE_WAIT_NOTICE_MS;
+}
+
 /** Continuations are placed directly after their source in the sidebar, so
  *  in wire order (its reverse) the latest one comes last. A source kept open
  *  and handed off again has several. */

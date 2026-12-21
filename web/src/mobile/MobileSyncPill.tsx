@@ -12,7 +12,6 @@ import { SYNC_SHEET_EVENT } from "../syncSheetRequest";
 import {
   presentedSyncPhase,
   relativeAge,
-  SYNC_PRESENTATION_DEBOUNCE_MS,
   type SyncPhase,
   syncStatusDetail,
   syncStatusLabel,
@@ -39,8 +38,8 @@ const sheetButtonSx = { borderRadius: 999, textTransform: "none", fontWeight: 60
  * The one Mobile connection indicator (docs/offline-first-sync.md §Mobile).
  * A tinted pill under the system clearance in the same language as the
  * transcript's activity pills: paint-only, no transform, no shadow, no work on
- * finger-down. It appears after a non-live phase has lasted the presentation
- * debounce, flashes "Synced" on recovery, hides while the sessions drawer
+ * finger-down. It appears once automatic reconnects have kept failing
+ * (`syncNoticeDelay`), flashes "Synced" on recovery, hides while the sessions drawer
  * shows its own status line, and opens one sheet with the detail, the
  * sessions that hold unsent rows, and the actions that fit the state.
  */
@@ -78,11 +77,6 @@ export function MobileSyncPill(): ReactNode {
     const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
     return () => globalThis.clearInterval(timer);
   }, [ticking]);
-  useEffect(() => {
-    if (status.phase === "live") return undefined;
-    const timer = globalThis.setTimeout(() => setNow(Date.now()), SYNC_PRESENTATION_DEBOUNCE_MS + 16);
-    return () => globalThis.clearTimeout(timer);
-  }, [status.phase, status.since]);
   // Other surfaces (the sessions drawer status line) open the same sheet.
   useEffect(() => {
     const onRequest = (): void => setOpen(true);

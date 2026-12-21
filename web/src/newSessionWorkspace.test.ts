@@ -4,7 +4,10 @@ import { defaultNewSessionWorkspace } from "./newSessionWorkspace.ts";
 import {
   continuationOf,
   resolveActiveSession,
+  MACHINE_OFFLINE_NOTICE_MS,
+  MACHINE_WAIT_NOTICE_MS,
   sessionOpenMachineWait,
+  sessionOpenMachineWaitDelay,
 } from "./sessionSelection.ts";
 import type { MachineSummary, SessionMeta } from "./protocol.ts";
 import {
@@ -156,6 +159,13 @@ test("opening a session on a disconnected Machine keeps the selected history and
   assertEquals(
     sessionOpenMachineWait(active, [{ ...unavailable, connected: true, status: "online" }], true),
     null,
+  );
+  // A Machine that is still redialling gets time to return; one the
+  // Controller has given up on is reported at once.
+  assertEquals(sessionOpenMachineWaitDelay(active, [unavailable]), MACHINE_WAIT_NOTICE_MS);
+  assertEquals(
+    sessionOpenMachineWaitDelay(active, [{ ...unavailable, status: "offline" }]),
+    MACHINE_OFFLINE_NOTICE_MS,
   );
   assertEquals(sessionOpenMachineWait(active, [unavailable], false), null);
   assertEquals(sessionOpenMachineWait(other, [unavailable], true), null);

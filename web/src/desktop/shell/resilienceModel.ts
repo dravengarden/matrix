@@ -5,8 +5,8 @@ import {
   type ConnectionNotice,
 } from "../connectionNotice";
 import {
-  SYNC_PRESENTATION_DEBOUNCE_MS,
   SYNC_RECOVERED_FLASH_MS,
+  syncNoticeDelay,
   type SyncPhase,
   type SyncStatus,
 } from "../../syncStatus";
@@ -128,7 +128,7 @@ export function isDesktopConnectionOutage(phase: SyncPhase): boolean {
 
 export type DesktopConnectionPresentation = SyncPhase | "recovered" | null;
 
-/** Debounce only entry into Layer N. Once visible, changing transport
+/** Gate only entry into Layer N (`syncNoticeDelay`). Once visible, changing transport
  * phases (including returning to backoff) cannot tear down the card.
  * Recovery is independent of held deliveries and has a precise deadline. */
 export function desktopConnectionPresentation(
@@ -140,9 +140,7 @@ export function desktopConnectionPresentation(
     return previous !== null && now - status.since < SYNC_RECOVERED_FLASH_MS ? "recovered" : null;
   }
   if (!isDesktopConnectionOutage(status.phase)) return null;
-  return previous !== null || now - status.since >= SYNC_PRESENTATION_DEBOUNCE_MS
-    ? status.phase
-    : null;
+  return previous !== null || syncNoticeDelay(status, now) === 0 ? status.phase : null;
 }
 
 type ShellConnectionBase = Omit<ConnectionNotice, "tone"> & {

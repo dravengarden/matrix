@@ -12,7 +12,8 @@ import {
   type DesktopConnectionPresentation,
 } from "./resilienceModel";
 import {
-  SYNC_PRESENTATION_DEBOUNCE_MS,
+  SYNC_OUTAGE_NOTICE_FAILURES,
+  SYNC_OUTAGE_NOTICE_MS,
   SYNC_RECOVERED_FLASH_MS,
   type SyncStatus,
 } from "../../syncStatus";
@@ -188,10 +189,14 @@ test("Desktop outages, degraded waits and recovery share the semantic notificati
 
 test("one Desktop outage presentation latches across attempts/backoff and recovers even with held rows", () => {
   let presented: DesktopConnectionPresentation = null;
+  const lostAt = 1000;
+  const shownAt = lostAt + SYNC_OUTAGE_NOTICE_MS;
   const advance = (status: Partial<SyncStatus>, now: number) => {
     const current: SyncStatus = {
       phase: "connecting",
-      since: 1000,
+      since: lostAt,
+      outageSince: lostAt,
+      failures: SYNC_OUTAGE_NOTICE_FAILURES,
       updateReady: false,
       outbox: { pending: 2, held: 1, sessions: ["other"] },
       ...status,
@@ -199,21 +204,23 @@ test("one Desktop outage presentation latches across attempts/backoff and recove
     presented = desktopConnectionPresentation(current, presented, now);
     return shellConnectionNotice(current, presented, now);
   };
-  assert.equal(advance({}, 1000 + SYNC_PRESENTATION_DEBOUNCE_MS - 1), null);
-  const backoff = advance({ phase: "unreachable", retryAt: 16_000 }, 3000)!;
+  assert.equal(advance({}, shownAt - 1), null);
+  assert.equal(advance({ failures: SYNC_OUTAGE_NOTICE_FAILURES - 1 }, shownAt), null);
+  const retryAt = shownAt + 13_000;
+  const backoff = advance({ phase: "unreachable", retryAt }, shownAt)!;
   assert.equal(backoff.detail, "Retrying in 13 s");
   assert.equal(backoff.glyph, "waiting");
   // The countdown keeps its last second; a fresh phase cannot re-debounce.
-  assert.equal(
-    advance({ phase: "unreachable", retryAt: 16_000 }, 15_999)?.detail,
-    "Retrying in 1 s",
-  );
-  const attempting = advance({ phase: "connecting", since: 16_000 }, 16_000)!;
+  assert.equal(advance({ phase: "unreachable", retryAt }, retryAt - 1)?.detail, "Retrying in 1 s");
+  const attempting = advance({ phase: "connecting", since: retryAt }, retryAt)!;
   assert.equal(attempting.detail, "Retrying now…");
   assert.equal(attempting.glyph, "running");
-  const again = advance({ phase: "unreachable", since: 16_250, retryAt: 29_250 }, 16_250)!;
+  const again = advance(
+    { phase: "unreachable", since: retryAt + 250, retryAt: retryAt + 13_250 },
+    retryAt + 250,
+  )!;
   assert.equal(again.detail, "Retrying in 13 s");
-  const recoveredAt = 18_000;
+  const recoveredAt = retryAt + 2000;
   const recovered = advance({ phase: "live", since: recoveredAt }, recoveredAt)!;
   assert.equal(recovered.title, "Reconnected");
   assert.equal(recovered.glyph, "done");
@@ -227,13 +234,18 @@ test("one Desktop outage presentation latches across attempts/backoff and recove
     advance({ phase: "live", since: recoveredAt }, recoveredAt + SYNC_RECOVERED_FLASH_MS),
     null,
   );
-  assert.equal(advance({ phase: "connecting", since: 40_000 }, 40_100), null);
+  assert.equal(
+    advance({ phase: "connecting", since: 90_000, outageSince: 90_000, failures: 1 }, 90_100),
+    null,
+  );
 });
 
 test("the disconnect toast detail stays short and generic errors are consumed only for an outage", () => {
   const status: SyncStatus = {
     phase: "unreachable",
     since: 0,
+    outageSince: 0,
+    failures: 2,
     retryAt: 15_000,
     outbox: { pending: 1, held: 0, sessions: ["s"] },
     updateReady: false,

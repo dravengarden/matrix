@@ -23,7 +23,7 @@ import { UndoHistoryHost } from "../../UndoHistorySheet";
 import { readUndoHistory } from "../../undoHistory";
 import { isMac } from "../../platform";
 import { currentDesktopVisitKey, desktopJumplist } from "../../desktop/sessionVisits";
-import { SYNC_RECOVERED_FLASH_MS } from "../../syncStatus";
+import { SYNC_OUTAGE_NOTICE_MS, SYNC_RECOVERED_FLASH_MS } from "../../syncStatus";
 import { NotificationSettingsContent } from "../../NotificationSettings";
 import { ModalLayer, Overlay } from "../workbench";
 import { ToastStack, ToastSurface } from "./index";
@@ -164,8 +164,12 @@ export async function mountToastBrowserConformance() {
   outage.begin();
   outage.countFailure();
   outage.countFailure();
+  outage.countFailure();
   setState({ ...rt.state, connected: false });
   backoff();
+  // Start past the notice gate; its timing is covered by syncStatus.test.ts.
+  if (rt.syncStatus)
+    rt.syncStatus = { ...rt.syncStatus, outageSince: Date.now() - SYNC_OUTAGE_NOTICE_MS };
   banner = update;
   for (const listener of listeners) listener();
 

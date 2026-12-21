@@ -30,6 +30,11 @@ export interface SyncStatus {
   readonly phase: SyncPhase;
   /** When the current phase began (epoch ms). */
   readonly since: number;
+  /** When the Hub stopped being live, across every phase since. Equals
+   * `since` while live. */
+  readonly outageSince: number;
+  /** Failed connections in this outage: the lost one plus each failed retry. */
+  readonly failures: number;
   /** Next automatic reconnect attempt, when one is scheduled. */
   readonly retryAt?: number;
   /** Capacity queue position, 1-based, while `waiting`. */
@@ -65,9 +70,18 @@ export const SYNC_DEGRADED_SILENCE_MS = 30_000;
 /** Outage attempts before a blip is presented as being offline. Matches the
  * connection banner's historical threshold. */
 export const SYNC_OFFLINE_ATTEMPTS = 2;
-/** Mobile/Desktop presentation waits this long before showing a non-live
- * phase, so a foreground reconnect never flashes chrome. */
+/** States the server or this account has settled (sign-in, a stale authority,
+ * a seat queue) are not retries: they are presented after this short debounce. */
 export const SYNC_PRESENTATION_DEBOUNCE_MS = 1_500;
+/** A device without a network waits out a Wi-Fi/cellular handoff. */
+export const SYNC_OFFLINE_NOTICE_MS = 5_000;
+/** An outage is presented only once automatic reconnects have had a fair
+ * chance: this long since the Hub was live, and this many failed connections
+ * (the lost one plus two retries). A Controller restart is back in about 10 s;
+ * the attempt count keeps a page resumed after a long sleep from presenting an
+ * outage before it has retried. */
+export const SYNC_OUTAGE_NOTICE_MS = 20_000;
+export const SYNC_OUTAGE_NOTICE_FAILURES = 3;
 /** How long the green "Synced" confirmation lingers after recovery. */
 export const SYNC_RECOVERED_FLASH_MS = 2_000;
 
@@ -95,6 +109,11 @@ export function deriveSyncStatus(
   const status: SyncStatus = {
     phase,
     since,
+    outageSince:
+      phase === "live" || previous === undefined || previous.phase === "live"
+        ? since
+        : previous.outageSince,
+    failures: phase === "live" ? 0 : input.attempts,
     outbox: input.outbox,
     updateReady: input.updateReady,
     ...(input.retryAt !== undefined && (phase === "connecting" || phase === "unreachable")
@@ -107,6 +126,8 @@ export function deriveSyncStatus(
     previous !== undefined &&
     previous.phase === status.phase &&
     previous.since === status.since &&
+    previous.outageSince === status.outageSince &&
+    previous.failures === status.failures &&
     previous.retryAt === status.retryAt &&
     previous.position === status.position &&
     previous.lastLiveAt === status.lastLiveAt &&
@@ -263,8 +284,34 @@ export function syncStatusTone(
 }
 
 /**
- * Presentation gate for the pill/segment. A non-live phase is shown only after
- * it has lasted `SYNC_PRESENTATION_DEBOUNCE_MS`; a recovery flashes briefly.
+ * How long until a non-live status has earned a notice: 0 when it has, null
+ * when time alone cannot decide (live, or a retry has yet to fail).
+ */
+export function syncNoticeDelay(status: SyncStatus, now: number): number | null {
+  switch (status.phase) {
+    case "live":
+      return null;
+    case "auth_required":
+    case "fenced":
+    case "waiting":
+      return Math.max(0, status.since + SYNC_PRESENTATION_DEBOUNCE_MS - now);
+    case "offline":
+      return Math.max(0, status.since + SYNC_OFFLINE_NOTICE_MS - now);
+    // A silent socket has not failed yet, so only its duration counts.
+    case "degraded":
+      return Math.max(0, status.outageSince + SYNC_OUTAGE_NOTICE_MS - now);
+    case "connecting":
+    case "unreachable":
+      return status.failures < SYNC_OUTAGE_NOTICE_FAILURES
+        ? null
+        : Math.max(0, status.outageSince + SYNC_OUTAGE_NOTICE_MS - now);
+  }
+}
+
+/**
+ * Presentation gate for the pill/segment. An outage is shown once it has
+ * earned a notice (`syncNoticeDelay`) and then stays through every phase
+ * change until recovery, which flashes briefly.
  */
 export function presentedSyncPhase(
   status: SyncStatus,
@@ -279,6 +326,6 @@ export function presentedSyncPhase(
     }
     return null;
   }
-  if (previousShown !== null && previousShown === status.phase) return status.phase;
-  return now - status.since >= SYNC_PRESENTATION_DEBOUNCE_MS ? status.phase : null;
+  if (previousShown !== null && previousShown !== "live") return status.phase;
+  return syncNoticeDelay(status, now) === 0 ? status.phase : null;
 }

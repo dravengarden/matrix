@@ -7,8 +7,12 @@ import {
   ordinal,
   presentedSyncPhase,
   relativeAge,
+  SYNC_OFFLINE_NOTICE_MS,
+  SYNC_OUTAGE_NOTICE_FAILURES,
+  SYNC_OUTAGE_NOTICE_MS,
   SYNC_PRESENTATION_DEBOUNCE_MS,
   SYNC_RECOVERED_FLASH_MS,
+  syncNoticeDelay,
   syncStatusDetail,
   syncStatusLabel,
   type SyncStatusInput,
@@ -112,28 +116,58 @@ test("labels are compact and count what matters", () => {
   assertEquals(relativeAge(undefined, now), null);
 });
 
-test("presentedSyncPhase debounces blips and flashes recovery once", () => {
+test("an outage earns a notice only after repeated failed reconnects, then stays until recovery", () => {
   const start = 1000;
-  const connecting = deriveSyncStatus(
-    { ...base, connected: false, socket: "connecting", attempts: 1 },
-    undefined,
-    start,
-  );
-  assertEquals(presentedSyncPhase(connecting, null, undefined, start + 500), null);
+  const down = { ...base, connected: false, socket: "none" } as const;
+  const lost = deriveSyncStatus({ ...down, attempts: 1 }, deriveSyncStatus(base, undefined, 0), start);
+  // A phase change inside one outage does not restart its clock.
+  const retried = deriveSyncStatus({ ...down, attempts: 2 }, lost, start + 3000);
+  assertEquals(retried.phase, "unreachable");
+  assertEquals(retried.since, start + 3000);
+  assertEquals(retried.outageSince, start);
+  // Time alone is not enough: a page resumed after a long sleep retries first.
+  assertEquals(syncNoticeDelay(retried, start + 600_000), null);
+  assertEquals(presentedSyncPhase(retried, null, undefined, start + 600_000), null);
+  // Failures alone are not enough: a Controller restart refuses several dials.
+  const failed = deriveSyncStatus({ ...down, attempts: SYNC_OUTAGE_NOTICE_FAILURES }, retried, start + 7000);
+  assertEquals(syncNoticeDelay(failed, start + 7000), SYNC_OUTAGE_NOTICE_MS - 7000);
+  assertEquals(presentedSyncPhase(failed, null, undefined, start + SYNC_OUTAGE_NOTICE_MS - 1), null);
   assertEquals(
-    presentedSyncPhase(connecting, null, undefined, start + SYNC_PRESENTATION_DEBOUNCE_MS),
-    "connecting",
+    presentedSyncPhase(failed, null, undefined, start + SYNC_OUTAGE_NOTICE_MS),
+    "unreachable",
   );
-  // Once shown, a same-phase status stays shown without waiting again.
-  assertEquals(presentedSyncPhase(connecting, "connecting", undefined, start + 100), "connecting");
-  const live = deriveSyncStatus(base, connecting, start + 5000);
-  assertEquals(presentedSyncPhase(live, "connecting", start + 5000, start + 5100), "recovered");
+  // Once shown, any later phase of the same outage keeps it.
+  const offline = deriveSyncStatus({ ...down, online: false, attempts: 4 }, failed, start + 30_000);
+  assertEquals(presentedSyncPhase(offline, "unreachable", undefined, start + 30_000), "offline");
+  const recoveredAt = start + 31_000;
+  const live = deriveSyncStatus(base, offline, recoveredAt);
+  assertEquals(live.failures, 0);
+  assertEquals(presentedSyncPhase(live, "offline", recoveredAt, recoveredAt + 100), "recovered");
   assertEquals(
-    presentedSyncPhase(live, "connecting", start + 5000, start + 5000 + SYNC_RECOVERED_FLASH_MS),
+    presentedSyncPhase(live, "offline", recoveredAt, recoveredAt + SYNC_RECOVERED_FLASH_MS),
     null,
   );
-  const held = deriveSyncStatus({ ...base, outbox: { pending: 0, held: 1, sessions: ["a"] } }, live, start + 9000);
-  assertEquals(presentedSyncPhase(held, null, undefined, start + 9000), "live");
+  // The next outage starts its own clock.
+  assertEquals(
+    deriveSyncStatus({ ...down, attempts: 1 }, live, recoveredAt + 5000).outageSince,
+    recoveredAt + 5000,
+  );
+  const held = deriveSyncStatus({ ...base, outbox: { pending: 0, held: 1, sessions: ["a"] } }, live, start + 90_000);
+  assertEquals(presentedSyncPhase(held, null, undefined, start + 90_000), "live");
+  assertEquals(presentedSyncPhase(lost, "live", undefined, start), null);
+});
+
+test("settled states are presented without waiting for reconnect attempts", () => {
+  const down = { ...base, connected: false, socket: "none" } as const;
+  const delay = (input: Partial<SyncStatusInput>) =>
+    syncNoticeDelay(deriveSyncStatus({ ...down, ...input }, undefined, 0), 0);
+  assertEquals(delay({ pausedForAuth: true }), SYNC_PRESENTATION_DEBOUNCE_MS);
+  assertEquals(delay({ fenced: true }), SYNC_PRESENTATION_DEBOUNCE_MS);
+  assertEquals(delay({ capacity: "waiting" }), SYNC_PRESENTATION_DEBOUNCE_MS);
+  assertEquals(delay({ online: false }), SYNC_OFFLINE_NOTICE_MS);
+  // A silent but open socket has not failed; its duration decides.
+  assertEquals(delay({ connected: true, socket: "open", silenceMs: 31_000 }), SYNC_OUTAGE_NOTICE_MS);
+  assertEquals(syncNoticeDelay(deriveSyncStatus(base, undefined, 0), 60_000), null);
 });
 
 test("attention counts held rows outside the opened session that were not dismissed", () => {
