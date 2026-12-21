@@ -124,7 +124,17 @@ impl Entry {
                 "undeclared capability: {required}"
             );
         }
+        let explicit = !self.capability.is_empty()
+            || !self.capabilities.is_empty()
+            || !self.required_capabilities.is_empty();
         for name in [&self.name, &self.tool, &self.binding] {
+            if name.is_empty() {
+                continue;
+            }
+            ensure!(
+                explicit || name == "read" || declared.contains(name),
+                "undeclared tool or binding: {name}"
+            );
             let normalized = name.to_ascii_lowercase().replace('_', "-");
             for privileged in ["secret", "deploy", "custody", "netmap", "host-admin"] {
                 if normalized.contains(privileged) {

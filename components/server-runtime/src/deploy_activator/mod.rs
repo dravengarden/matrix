@@ -117,7 +117,7 @@ trait PackTrial: Send + Sync {
     fn swap(
         &self,
         spec: PoolGenerationSpec,
-        lkg: bool,
+        recovery: bool,
         pending: PendingDeployment<'_>,
         store: &mut FileDeployApprovalStore,
     ) -> Result<()>;
@@ -139,7 +139,7 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
     fn swap(
         &self,
         spec: PoolGenerationSpec,
-        lkg: bool,
+        recovery: bool,
         pending: PendingDeployment<'_>,
         store: &mut FileDeployApprovalStore,
     ) -> Result<()> {
@@ -152,7 +152,7 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
                     PoolError::AcceptanceFailed
                 })
         };
-        let result = if lkg {
+        let result = if recovery {
             self.supervisor.rollback_to_lkg_with_accept(spec, accept)
         } else {
             self.supervisor.swap_to_candidate_with_accept(spec, accept)
@@ -311,9 +311,11 @@ impl State {
             }
             other => other,
         };
-        host.trial(&request.component_id, artifact, outcome.into())?;
+        let mode = TrialMode::from(outcome);
+        host.trial(&request.component_id, artifact, mode)?;
         if let (Some(pool), Some(spec)) = (pool, candidate.generation) {
-            if let Err(error) = pool.swap(spec, lkg, pending, store) {
+            if let Err(error) = pool.swap(spec, lkg || mode == TrialMode::Recovery, pending, store)
+            {
                 host.discard_trial(store.requires_reopen());
                 return Err(error);
             }

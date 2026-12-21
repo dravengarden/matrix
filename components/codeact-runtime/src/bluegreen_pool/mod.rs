@@ -176,6 +176,12 @@ struct Routing {
     last_outcome: Option<PromotionOutcome>,
 }
 
+enum Promotion {
+    Forward(Arc<PoolGenerationSpec>),
+    Rollback,
+    Recover(Arc<PoolGenerationSpec>),
+}
+
 pub struct PoolSupervisor<B> {
     backend: B,
     max_memory_mb: u32,
@@ -240,7 +246,7 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         self: &Arc<Self>,
         spec: PoolGenerationSpec,
     ) -> Result<SwapOutcome, PoolError> {
-        self.promote(Some(Arc::new(spec))).await
+        self.promote(Promotion::Forward(Arc::new(spec))).await
     }
 
     /// Blocking entry point for a host transaction on a Tokio blocking worker.
@@ -254,12 +260,13 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     ) -> Result<SwapOutcome, PoolError> {
         tokio::runtime::Handle::current().block_on(async {
             let mut sequence = self.mutations.lock().await;
-            self.promote_locked(&mut sequence, Some(Arc::new(spec)), accept)
+            self.promote_locked(&mut sequence, Promotion::Forward(Arc::new(spec)), accept)
                 .await
         })
     }
 
-    /// Consume only the exact fallback that was admitted by the host.
+    /// Recover the exact release admitted by the host. A newly started pool
+    /// may have no local fallback even though the host retained the release.
     pub fn rollback_to_lkg_with_accept(
         &self,
         spec: PoolGenerationSpec,
@@ -267,26 +274,21 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     ) -> Result<RollbackOutcome, PoolError> {
         tokio::runtime::Handle::current().block_on(async {
             let mut sequence = self.mutations.lock().await;
-            if self.route().lkg_fallback_spec.as_deref() != Some(&spec) {
-                return Err(PoolError::NoRollbackTarget);
-            }
-            self.promote_locked(&mut sequence, None, accept).await
+            self.promote_locked(&mut sequence, Promotion::Recover(Arc::new(spec)), accept)
+                .await
         })
     }
 
     pub async fn rollback_to_lkg(self: &Arc<Self>) -> Result<RollbackOutcome, PoolError> {
-        self.promote(None).await
+        self.promote(Promotion::Rollback).await
     }
 
-    async fn promote(
-        self: &Arc<Self>,
-        candidate: Option<Arc<PoolGenerationSpec>>,
-    ) -> Result<SwapOutcome, PoolError> {
+    async fn promote(self: &Arc<Self>, promotion: Promotion) -> Result<SwapOutcome, PoolError> {
         let mut sequence = self.mutations.clone().lock_owned().await;
         let pool = self.clone();
         // Once admitted, cleanup must survive cancellation of the caller.
         tokio::spawn(async move {
-            pool.promote_locked(&mut sequence, candidate, || Ok(()))
+            pool.promote_locked(&mut sequence, promotion, || Ok(()))
                 .await
         })
         .await
@@ -296,12 +298,12 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     async fn promote_locked(
         &self,
         sequence: &mut u64,
-        candidate: Option<Arc<PoolGenerationSpec>>,
+        promotion: Promotion,
         accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<SwapOutcome, PoolError> {
         *sequence += 1;
-        let rollback = candidate.is_none();
-        let result = self.activate(*sequence, candidate, accept).await;
+        let rollback = !matches!(promotion, Promotion::Forward(_));
+        let result = self.activate(*sequence, promotion, accept).await;
         self.route().last_outcome = Some(if rollback {
             PromotionOutcome::Rollback(result.clone())
         } else {
@@ -313,18 +315,24 @@ impl<B: PoolBackend> PoolSupervisor<B> {
     async fn activate(
         &self,
         launch_id: u64,
-        candidate: Option<Arc<PoolGenerationSpec>>,
+        promotion: Promotion,
         accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<SwapOutcome, PoolError> {
-        let is_rollback = candidate.is_none();
+        let is_rollback = !matches!(promotion, Promotion::Forward(_));
         let (generation, active) = {
             let routing = self.route();
             if routing.shutdown {
                 return Err(PoolError::Shutdown);
             }
-            let spec = candidate
-                .or_else(|| routing.lkg_fallback_spec.clone())
-                .ok_or(PoolError::NoRollbackTarget)?;
+            let fallback = routing.lkg_fallback_spec.as_ref();
+            let spec = match promotion {
+                Promotion::Forward(spec) => spec,
+                Promotion::Rollback => fallback.cloned().ok_or(PoolError::NoRollbackTarget)?,
+                Promotion::Recover(admitted) => fallback
+                    .filter(|local| **local == admitted)
+                    .cloned()
+                    .unwrap_or(admitted),
+            };
             (spec, routing.active.clone())
         };
         let command = WorkerdCommandBuilder(&self.backend).build(&WorkerdLaunchConfig {

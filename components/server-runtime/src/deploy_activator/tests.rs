@@ -728,3 +728,34 @@ mod wire;
 
 #[cfg(target_os = "linux")]
 mod workerd_e2e;
+
+#[tokio::test]
+async fn admitted_recovery_replaces_a_different_fallback_only_after_acceptance() -> Result<()> {
+    let supervisor = PoolSupervisor::new(Backend, 256);
+    let spec = |bytes: &[u8]| -> Result<_> {
+        Ok(Host { writer: None }
+            .inspect("hawk", "test", bytes)?
+            .generation
+            .unwrap())
+    };
+    supervisor.swap_to_candidate(spec(b"stale")?).await?;
+    supervisor.swap_to_candidate(spec(b"current")?).await?;
+    let admitted = spec(b"read")?;
+    let pool = supervisor.clone();
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            pool.rollback_to_lkg_with_accept(admitted.clone(), || Err(PoolError::AcceptanceFailed)),
+            Err(PoolError::AcceptanceFailed)
+        );
+        let before = pool.diagnostics();
+        assert_eq!(before.active_generation_id, Some(digest(b"current")));
+        assert_eq!(before.lkg_generation_id, Some(digest(b"stale")));
+        pool.rollback_to_lkg_with_accept(admitted, || Ok(()))
+    })
+    .await??;
+    let after = supervisor.diagnostics();
+    assert_eq!(after.active_generation_id, Some(digest(b"read")));
+    assert_eq!(after.lkg_generation_id, None);
+    supervisor.shutdown().await?;
+    Ok(())
+}

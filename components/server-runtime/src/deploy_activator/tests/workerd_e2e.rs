@@ -380,6 +380,9 @@ async fn provenance_and_nested_authority_are_checked_before_trial() -> Result<()
     for (field, raw) in [
         ("skills_manifest", "not json"),
         ("mcp_bindings", "null"),
+        ("mcp_bindings", r#"{"name":"shell.exec"}"#),
+        ("skills_manifest", r#"[{"tool":"shell.exec"}]"#),
+        ("mcp_bindings", r#"{"bindings":[{"binding":"shell.exec"}]}"#),
         (
             "skills_manifest",
             r#"[{"required_capabilities":["secret"]}]"#,
@@ -477,5 +480,98 @@ async fn same_module_can_change_memory_and_retire_old_registrations() -> Result<
         Err(PoolError::SpawnFailed(_))
     ));
     pool.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_then_forward_deploy_recovers_the_durable_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let writer = HomeWriter::open(
+        dir.path(),
+        10,
+        1024,
+        Startup::Live,
+        RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        },
+    )?;
+    let cas = Arc::new(writer.cas().clone());
+    let path = dir.path().join("deploy");
+    let v1 = artifact("v1", "read");
+    let v2 = artifact("v2", "read");
+    let open = |backend| {
+        let host = LocalPackDeployHost::new(
+            cas.clone(),
+            backend,
+            Handle::current(),
+            dir.path().join("packs"),
+            PackProvenance {
+                first_party_digests: [digest(&v1), digest(&v2)].into(),
+            },
+        );
+        DeployActivator::open(
+            &path,
+            profile(),
+            host,
+            Client {
+                path: path.clone(),
+                online: Some(false),
+            },
+        )
+    };
+    {
+        let backend = spawner().await?;
+        let pool = DeployPool::new(backend.clone(), 128);
+        let a = open(backend)?;
+        assert_eq!(deploy(&a, &pool, &v1, None).await?, Outcome::Normal);
+        pool.shutdown().await?;
+    }
+
+    // Start with an empty worker registry and never relaunch v1 before v2.
+    let backend = spawner().await?;
+    let pool = DeployPool::new(backend.clone(), 128);
+    let a = open(backend.clone())?;
+    assert_eq!(deploy(&a, &pool, &v2, Some(&v1)).await?, Outcome::Normal);
+    assert_eq!(pool.diagnostics().lkg_generation_id, None);
+    let db = writer.checkpoints().clone();
+    let admission = TurnAdmission::new(
+        "example.com",
+        "https://example.com",
+        vec![actors::fixtures::owner_key()],
+        Default::default(),
+        |_| Ok(()),
+    )?;
+    let runtime = ActorRuntimeHost::with_deploy_pool(
+        writer,
+        admission,
+        &pool,
+        WorkerdActorPackExecutor::new(backend),
+    );
+    runtime
+        .turn(&actors::request(1, "actor", "green", 0))
+        .await?;
+    assert_eq!(
+        deploy(&a, &pool, &v1, Some(&v2)).await?,
+        Outcome::RollbackToLastAccepted
+    );
+    assert_eq!(pool.diagnostics().lkg_generation_id, None);
+    let receipt = runtime
+        .turn(&actors::request(1, "actor", "recovered", 1))
+        .await?;
+    assert_eq!(receipt.revision, 2);
+    db.with_reader(|conn| {
+        let bytes: Vec<u8> =
+            conn.query_row("SELECT state FROM actors WHERE actor='actor'", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?["state"],
+            json!({"release":"v1","prior":"v2","value":1})
+        );
+        Ok(())
+    })?;
+    assert_eq!(deploy(&a, &pool, &v2, Some(&v1)).await?, Outcome::Normal);
+    assert_eq!(runtime.shutdown().await?, Some(DrainOutcome::Clean));
     Ok(())
 }
