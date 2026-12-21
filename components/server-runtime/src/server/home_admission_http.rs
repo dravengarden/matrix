@@ -232,7 +232,7 @@ impl ApiError {
             return Self(StatusCode::BAD_GATEWAY, "invalid_pack_output");
         }
         let error = match error.downcast::<AdmissionError>() {
-            Ok(error) => return error.into(),
+            Ok(error) => return Self::runtime(error),
             Err(error) => error,
         };
         // Like actor_runtime::session::commit_error, match only known K1
