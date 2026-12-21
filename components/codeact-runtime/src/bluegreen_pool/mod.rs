@@ -35,6 +35,7 @@ pub enum PoolError {
     SpawnFailed(String),
     PreflightFailed(String),
     PreflightTimeout(Duration),
+    AcceptanceFailed,
     NoActiveGeneration,
     NoRollbackTarget,
     Shutdown,
@@ -242,6 +243,22 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         self.promote(Some(Arc::new(spec))).await
     }
 
+    /// Blocking entry point for a host transaction on a Tokio blocking worker.
+    /// The caller owns the transaction through cleanup, so acceptance can
+    /// borrow its journal without moving it into a detached task. Readers
+    /// keep using the old slot throughout preflight and durable acceptance.
+    pub fn swap_to_candidate_with_accept(
+        &self,
+        spec: PoolGenerationSpec,
+        accept: impl FnOnce() -> Result<(), PoolError>,
+    ) -> Result<SwapOutcome, PoolError> {
+        tokio::runtime::Handle::current().block_on(async {
+            let mut sequence = self.mutations.lock().await;
+            self.promote_locked(&mut sequence, Some(Arc::new(spec)), accept)
+                .await
+        })
+    }
+
     pub async fn rollback_to_lkg(self: &Arc<Self>) -> Result<RollbackOutcome, PoolError> {
         self.promote(None).await
     }
@@ -254,24 +271,35 @@ impl<B: PoolBackend> PoolSupervisor<B> {
         let pool = self.clone();
         // Once admitted, cleanup must survive cancellation of the caller.
         tokio::spawn(async move {
-            *sequence += 1;
-            let rollback = candidate.is_none();
-            let result = pool.activate(*sequence, candidate).await;
-            pool.route().last_outcome = Some(if rollback {
-                PromotionOutcome::Rollback(result.clone())
-            } else {
-                PromotionOutcome::Swap(result.clone())
-            });
-            result
+            pool.promote_locked(&mut sequence, candidate, || Ok(()))
+                .await
         })
         .await
         .map_err(|error| PoolError::SupervisorTaskFailed(error.to_string()))?
+    }
+
+    async fn promote_locked(
+        &self,
+        sequence: &mut u64,
+        candidate: Option<Arc<PoolGenerationSpec>>,
+        accept: impl FnOnce() -> Result<(), PoolError>,
+    ) -> Result<SwapOutcome, PoolError> {
+        *sequence += 1;
+        let rollback = candidate.is_none();
+        let result = self.activate(*sequence, candidate, accept).await;
+        self.route().last_outcome = Some(if rollback {
+            PromotionOutcome::Rollback(result.clone())
+        } else {
+            PromotionOutcome::Swap(result.clone())
+        });
+        result
     }
 
     async fn activate(
         &self,
         launch_id: u64,
         candidate: Option<Arc<PoolGenerationSpec>>,
+        accept: impl FnOnce() -> Result<(), PoolError>,
     ) -> Result<SwapOutcome, PoolError> {
         let is_rollback = candidate.is_none();
         let (generation, active) = {
@@ -300,7 +328,13 @@ impl<B: PoolBackend> PoolSupervisor<B> {
             color,
             generation: generation.clone(),
         };
-        if let Err(error) = self.prepare(&instance, &command).await {
+        // Serialize mutations, but never hold the routing lock during I/O.
+        // A rejected candidate has never served a lease or changed the LKG.
+        if let Err(error) = self
+            .prepare(&instance, &command)
+            .await
+            .and_then(|()| accept())
+        {
             self.backend.terminate_instance(&instance).await;
             return Err(error);
         }

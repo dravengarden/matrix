@@ -74,26 +74,16 @@ impl From<DeployAuthorizationOutcome> for TrialMode {
 pub struct DeployPool<B> {
     supervisor: Arc<PoolSupervisor<B>>,
     max_memory_mb: u32,
-    accepted_generation: parking_lot::RwLock<Option<String>>,
 }
 impl<B: PoolBackend> DeployPool<B> {
     pub fn new(backend: B, max_memory_mb: u32) -> Arc<Self> {
         Arc::new(Self {
             supervisor: PoolSupervisor::new(backend, max_memory_mb),
             max_memory_mb,
-            accepted_generation: parking_lot::RwLock::new(None),
         })
     }
     pub fn acquire(&self) -> Result<InFlightLease, PoolError> {
-        // Promotion switches routing before the snapshot is durable. Do not
-        // hand out leases on that generation during commit or compensation.
-        let lease = self.supervisor.acquire()?;
-        if self.accepted_generation.read().as_ref()
-            != Some(&lease.instance().generation.generation_id)
-        {
-            return Err(PoolError::NoActiveGeneration);
-        }
-        Ok(lease)
+        self.supervisor.acquire()
     }
     pub fn diagnostics(&self) -> PoolDiagnosticsSnapshot {
         self.supervisor.diagnostics()
@@ -105,9 +95,12 @@ impl<B: PoolBackend> DeployPool<B> {
 
 trait PackTrial: Send + Sync {
     fn preflight(&self, spec: &PoolGenerationSpec) -> Result<(), DeployApprovalError>;
-    fn swap(&self, spec: PoolGenerationSpec) -> Result<()>;
-    fn publish(&self);
-    fn compensate(&self, previous: Option<&str>);
+    fn swap(
+        &self,
+        spec: PoolGenerationSpec,
+        pending: PendingDeployment<'_>,
+        store: &mut FileDeployApprovalStore,
+    ) -> Result<()>;
 }
 
 impl<B: PoolBackend> PackTrial for DeployPool<B> {
@@ -123,24 +116,25 @@ impl<B: PoolBackend> PackTrial for DeployPool<B> {
         }
         Ok(())
     }
-    fn swap(&self, spec: PoolGenerationSpec) -> Result<()> {
-        tokio::runtime::Handle::current().block_on(self.supervisor.swap_to_candidate(spec))?;
-        Ok(())
-    }
-    fn publish(&self) {
-        *self.accepted_generation.write() = self.diagnostics().active_generation_id;
-    }
-    fn compensate(&self, previous: Option<&str>) {
-        let runtime = tokio::runtime::Handle::current();
-        if previous.is_some() && self.diagnostics().lkg_generation_id.is_some() {
-            match runtime.block_on(self.supervisor.rollback_to_lkg()) {
-                Ok(_) if self.diagnostics().bundle_cas_digest.as_deref() == previous => return,
-                Ok(_) => tracing::error!("pool fallback differs from accepted deployment"),
-                Err(error) => tracing::error!(%error, "failed to restore accepted deployment"),
-            }
-        }
-        if let Err(error) = runtime.block_on(self.shutdown()) {
-            tracing::error!(%error, "failed to drain unaccepted deployment");
+    fn swap(
+        &self,
+        spec: PoolGenerationSpec,
+        pending: PendingDeployment<'_>,
+        store: &mut FileDeployApprovalStore,
+    ) -> Result<()> {
+        let result = self.supervisor.swap_to_candidate_with_accept(spec, || {
+            pending
+                .commit(|record| store.accept(record))
+                .map(|_| ())
+                .map_err(|error| {
+                    tracing::error!(%error, "failed to accept deployment");
+                    PoolError::AcceptanceFailed
+                })
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(PoolError::AcceptanceFailed) => Err(DeployApprovalError::PersistenceFailed.into()),
+            Err(error) => Err(error.into()),
         }
     }
 }
@@ -193,7 +187,7 @@ impl DeployActivator {
         self.activate(request, artifact, None).await
     }
 
-    // Hold the lease through compensation even if the caller disconnects.
+    // Keep the transaction alive through acceptance and drain on disconnect.
     async fn activate(
         &self,
         request: DeployAuthorizationRequest,
@@ -276,19 +270,12 @@ impl State {
                 ConsumeStep::Reconcile => client.reconcile(c),
             },
         )?;
-        host.trial(&request.component_id, artifact, pending.outcome().into())?;
+        let outcome = pending.outcome();
+        host.trial(&request.component_id, artifact, outcome.into())?;
         if let (Some(pool), Some(spec)) = (pool, candidate.generation) {
-            pool.swap(spec)?;
-        }
-        let result = pending.commit(|record| store.accept(record));
-        if result.is_err()
-            && let Some(pool) = pool
-        {
-            pool.compensate(request.expected_current_digest.as_deref());
-        }
-        let outcome = result?;
-        if let Some(pool) = pool {
-            pool.publish();
+            pool.swap(spec, pending, store)?;
+        } else {
+            pending.commit(|record| store.accept(record))?;
         }
         *floor_pending = true;
         let record = store

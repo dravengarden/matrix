@@ -2,9 +2,12 @@ use super::*;
 use DeployApprovalError as Error;
 use DeployAuthorizationOutcome as Outcome;
 use fixtures::{NOW, profile, sign};
-use matrix_codeact_runtime::bluegreen_pool::{MultithreadProbe, PoolInstance, WorkerdCommandSpec};
+use matrix_codeact_runtime::bluegreen_pool::{
+    DrainOutcome, MultithreadProbe, PoolInstance, PromotionOutcome, WorkerdCommandSpec,
+};
 use matrix_server_auth::netmap::PackOrigin;
 use std::{fs, path::PathBuf, time::Duration};
+use tokio::{sync::Notify, time::timeout};
 
 struct Backend;
 impl MultithreadProbe for Backend {
@@ -64,8 +67,8 @@ impl DeployHost for Host {
                 skills_manifest_cas_digest: digest(b"skills"),
                 mcp_bindings_cas_digest: digest(b"bindings"),
                 memory_mb: 128,
-                drain_timeout: Duration::from_secs(1),
-                preflight_timeout: Duration::from_secs(1),
+                drain_timeout: Duration::from_secs(15),
+                preflight_timeout: Duration::from_secs(15),
                 extra_args: vec![],
             });
         Ok(Candidate {
@@ -477,14 +480,137 @@ impl DeployHost for FloorHost {
     }
 }
 
+#[derive(Default)]
+struct Stages {
+    checking: Notify,
+    healthy: Notify,
+    terminating: Notify,
+    reaped: Notify,
+    terminated: Mutex<Vec<String>>,
+}
+
+struct ControlledBackend(Arc<Stages>);
+
+impl MultithreadProbe for ControlledBackend {
+    fn supports_multithreaded(&self) -> bool {
+        true
+    }
+}
+
+impl PoolBackend for ControlledBackend {
+    async fn spawn_candidate(
+        &self,
+        _: &PoolInstance,
+        _: &WorkerdCommandSpec,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    async fn preflight_health(&self, instance: &PoolInstance) -> Result<(), String> {
+        if instance.generation.bundle_cas_digest == digest(b"secret") {
+            self.0.checking.notify_one();
+            self.0.healthy.notified().await;
+        }
+        Ok(())
+    }
+    async fn terminate_instance(&self, instance: &PoolInstance) {
+        let bundle = &instance.generation.bundle_cas_digest;
+        if *bundle == digest(b"secret") {
+            self.0.terminating.notify_one();
+            timeout(Duration::from_secs(10), self.0.reaped.notified())
+                .await
+                .expect("release candidate cleanup");
+        }
+        self.0.terminated.lock().unwrap().push(bundle.clone());
+    }
+}
+
+fn promote_secret(
+    a: DeployActivator,
+    pool: Arc<DeployPool<ControlledBackend>>,
+    previous: Option<&'static [u8]>,
+) -> tokio::task::JoinHandle<Result<Outcome>> {
+    tokio::spawn(async move {
+        a.activate_pack(
+            request(b"secret", previous, Some(7)),
+            b"secret".to_vec(),
+            pool,
+        )
+        .await
+    })
+}
+
 #[tokio::test]
-async fn failed_commit_compensates_pool_and_never_advances_floor() {
+async fn new_turns_route_without_a_gap_during_preflight_and_in_flight_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state");
+    let stages = Arc::new(Stages::default());
+    let pool = DeployPool::new(ControlledBackend(stages.clone()), 256);
+    let a = open(&path, Some(true), None).unwrap();
+    a.activate_pack(request(b"read", None, None), b"read".to_vec(), pool.clone())
+        .await
+        .unwrap();
+    let old = pool.acquire().unwrap();
+    let task = promote_secret(a, pool.clone(), Some(b"read"));
+    timeout(Duration::from_secs(5), stages.checking.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        pool.acquire().unwrap().instance().launch_id,
+        old.instance().launch_id
+    );
+    assert_eq!(
+        snapshot(&path)["accepted"][0]["artifact_digest"],
+        digest(b"read")
+    );
+    stages.healthy.notify_one();
+    let new = timeout(Duration::from_secs(5), async {
+        loop {
+            let lease = pool.acquire().expect("a new turn must always have a route");
+            if lease.instance().launch_id != old.instance().launch_id {
+                break lease;
+            }
+            drop(lease);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        new.instance().generation.bundle_cas_digest,
+        digest(b"secret")
+    );
+    assert_eq!(
+        snapshot(&path)["accepted"][0]["artifact_digest"],
+        digest(b"secret")
+    );
+    assert!(pool.diagnostics().draining);
+    assert!(!task.is_finished());
+    assert_eq!(
+        pool.acquire().unwrap().instance().launch_id,
+        new.instance().launch_id
+    );
+    assert!(stages.terminated.lock().unwrap().is_empty());
+    drop(old);
+    assert_eq!(task.await.unwrap().unwrap(), Outcome::CardeaApproved);
+    assert!(matches!(
+        pool.diagnostics().last_outcome,
+        Some(PromotionOutcome::Swap(Ok(result))) if result.drain == Some(DrainOutcome::Clean)
+    ));
+    assert_eq!(*stages.terminated.lock().unwrap(), vec![digest(b"read")]);
+    drop(new);
+    stages.reaped.notify_one();
+    pool.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_commit_reaps_only_the_unrouted_candidate_and_preserves_the_floor() {
     for previous in [None, Some(b"read".as_slice())] {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("data");
         fs::create_dir(&parent).unwrap();
         let path = parent.join("state");
-        let pool = DeployPool::new(Backend, 256);
+        let stages = Arc::new(Stages::default());
+        let pool = DeployPool::new(ControlledBackend(stages.clone()), 256);
         if let Some(bytes) = previous {
             let a = open(&path, None, None).unwrap();
             a.activate_pack(request(bytes, None, None), bytes.to_vec(), pool.clone())
@@ -510,13 +636,33 @@ async fn failed_commit_compensates_pool_and_never_advances_floor() {
         .unwrap();
         a.0.lock().unwrap().now = || NOW;
         let before = floors.lock().unwrap().clone();
-        let result = a
-            .activate_pack(
-                request(b"secret", previous, Some(7)),
-                b"secret".to_vec(),
-                pool.clone(),
-            )
-            .await;
+        let old = previous.map(|_| pool.acquire().unwrap());
+        let assert_unchanged = || {
+            if let Some(old) = &old {
+                assert_eq!(
+                    pool.acquire().unwrap().instance().launch_id,
+                    old.instance().launch_id
+                );
+            } else {
+                assert!(matches!(pool.acquire(), Err(PoolError::NoActiveGeneration)));
+            }
+            assert!(!pool.diagnostics().draining);
+        };
+        let task = promote_secret(a, pool.clone(), previous);
+        timeout(Duration::from_secs(5), stages.checking.notified())
+            .await
+            .unwrap();
+        assert_unchanged();
+        stages.healthy.notify_one();
+        timeout(Duration::from_secs(5), stages.terminating.notified())
+            .await
+            .unwrap();
+        assert_unchanged();
+        stages.reaped.notify_one();
+        let result = task.await.unwrap();
+        assert_unchanged();
+        assert_eq!(*stages.terminated.lock().unwrap(), vec![digest(b"secret")]);
+        drop(old);
         assert_eq!(
             result.unwrap_err().downcast::<Error>().unwrap(),
             Error::PersistenceFailed
@@ -524,7 +670,6 @@ async fn failed_commit_compensates_pool_and_never_advances_floor() {
         assert_eq!(*floors.lock().unwrap(), before);
         assert_eq!(pool.diagnostics().bundle_cas_digest, previous.map(digest));
         assert_eq!(pool.acquire().is_ok(), previous.is_some());
-        drop(a);
         fs::rename(parent.with_extension("saved"), &parent).unwrap();
         let state = snapshot(&path);
         assert_eq!(
@@ -577,19 +722,4 @@ async fn floor_updates_follow_durable_pack_and_component_acceptance_and_recover_
         let _restored = DeployActivator::open(&path, profile(), host(false), client()).unwrap();
         assert_eq!(*floors.lock().unwrap(), vec![digest(bytes)]);
     }
-}
-
-#[tokio::test]
-async fn leases_require_durable_publication() {
-    let pool = DeployPool::new(Backend, 256);
-    let spec = Host { writer: None }
-        .inspect("hawk", "test", b"read")
-        .unwrap()
-        .generation
-        .unwrap();
-    pool.supervisor.swap_to_candidate(spec).await.unwrap();
-    assert!(matches!(pool.acquire(), Err(PoolError::NoActiveGeneration)));
-    pool.publish();
-    assert!(pool.acquire().is_ok());
-    pool.shutdown().await.unwrap();
 }
