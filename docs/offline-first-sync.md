@@ -934,6 +934,16 @@ The recovery facades must stay in that list: without a network a retry opens
 the cached shell and imports only the recovery identity, so a missing facade
 makes every retry fail the same way. Mobile removes the recovery parameter
 once its surface module has loaded, so later reloads are cache-first again.
+
+When a module cannot load and Matrix cannot be reached, the crash card says it
+is waiting, probes with backoff (and at once on `online` or return to the
+foreground) and reopens the app itself. At most two automatic reloads run per
+tab until a surface stays up for eight seconds; manual retries are counted
+apart, so presses made offline do not cancel that reload. After two recoveries
+that led back to the card it offers **Clean restart**: the worker downloads the
+shell and every boot asset again over the cached copies and removes nothing, so
+a failed download leaves the cached app usable. Queued messages, drafts and
+settings are kept. After a render crash it also leaves the open session.
 Desktop's pre-module recovery guard probes these assets and bounds document
 replacements separately from readiness retries (see
 [Desktop bundle recovery](../web/src/desktop/FOCUS.md#desktop-bundle-recovery)).

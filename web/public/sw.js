@@ -324,7 +324,7 @@ async function cachedBootAsset(url, promoteTo) {
   return hit;
 }
 
-async function cacheBootAssets(urls) {
+async function cacheBootAssets(urls, fresh = false) {
   const assets = await caches.open(ASSET_CACHE);
   let next = 0;
   let done = 0;
@@ -335,7 +335,7 @@ async function cacheBootAssets(urls) {
     while (!failed && next < urls.length) {
       const url = urls[next++];
       try {
-        if (!await cachedBootAsset(url, assets)) {
+        if (fresh || !await cachedBootAsset(url, assets)) {
           const asset = await fetch(url, { cache: "no-store", credentials: "omit" });
           if (!validBootAsset(url, asset)) {
             failed = true;
@@ -363,7 +363,7 @@ async function cacheBootAssets(urls) {
 
 // Fetch the deployed shell and cache its boot assets; promote it only when the
 // whole set is here, so a cached shell can always boot without the network.
-function refreshShell(candidate) {
+function refreshShell(candidate, fresh = false) {
   shellRefresh ??= (async () => {
     try {
       // A device that rolled back has already watched this build fail to
@@ -373,7 +373,7 @@ function refreshShell(candidate) {
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
       const urls = bootAssetUrls(html);
-      if (!await cacheBootAssets(urls)) return false;
+      if (!await cacheBootAssets(urls, fresh)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
       // promoting here would undo it.
       if (await rollbackAttempts() > 0) return false;
@@ -389,6 +389,21 @@ function refreshShell(candidate) {
     shellProgress = undefined;
   });
   return shellRefresh;
+}
+
+// The crash card's last resort: download every boot asset again over the cached
+// copy, in case the copy is what fails. Nothing is deleted first, so losing the
+// network halfway leaves an app that still opens. The press also lifts a
+// rollback, and a failed download puts that mark back.
+async function cleanShell() {
+  while (shellRefresh) await shellRefresh;
+  const attempts = await rollbackAttempts();
+  const state = await caches.open(STATE_CACHE);
+  await state.delete(ROLLBACK_MARK);
+  while (shellRefresh) await shellRefresh;
+  const ok = await refreshShell(undefined, true);
+  if (!ok && attempts > 0) await state.put(ROLLBACK_MARK, new Response(String(attempts)));
+  return ok;
 }
 
 // Explicit requests share one check. If a navigation had picked its HTML
@@ -453,6 +468,19 @@ self.addEventListener("message", (event) => {
       if (watching) shellProgressPorts.delete(port);
       port.postMessage({ ok });
     })());
+    return;
+  }
+
+  if (message?.type === "matrix.clean-shell") {
+    const port = event.ports?.[0];
+    if (!port) return;
+    // Answer at once: silence is how the page recognizes an older worker.
+    port.postMessage({ type: "progress", done: 0, total: 0 });
+    shellProgressPorts.add(port);
+    event.waitUntil(cleanShell().catch(() => false).then((ok) => {
+      shellProgressPorts.delete(port);
+      port.postMessage({ ok });
+    }));
     return;
   }
 

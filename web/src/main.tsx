@@ -23,6 +23,7 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
+import { CrashRecoverySettled } from "./CrashRecoverySettled";
 import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
 import {
   clearUpdateAttempt,
@@ -120,7 +121,7 @@ function Root(): React.JSX.Element {
         <ProductAuthGate>
           <DeviceAuthorizationRoute active={deviceAuthorizationActive}>
             <FrontendPerformancePilot surface={surface.kind}>
-              <Suspense fallback={<BootSkeleton />}>{subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}</Suspense>
+              <Suspense fallback={<BootSkeleton />}>{subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}<CrashRecoverySettled /></Suspense>
             </FrontendPerformancePilot>
             <DocumentNotifications mobile={!desktop} />
             <UndoHistoryHost />

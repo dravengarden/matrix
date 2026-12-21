@@ -2,17 +2,20 @@ import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
 import { forcedBundleRecoveryUrl, latestBundleRecoveryUrl } from "./moduleRecovery";
 import { readNativeFunction } from "./nativeBridge";
 import { markClientReloadIntent, reportClientLog } from "./observability";
-import { readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
+import { MAX_AUTOMATIC_RECOVERIES, prepareCleanRestart, readCrashRecovery, recordCrashRecovery, resetCrashedView } from "./crashRecovery";
 
-const MODULE_RECOVERY_KEY = "matrix.module-recovery-at";
-const LEGACY_MODULE_RECOVERY_KEY = "cowboy.module-recovery-at";
-const MODULE_RECOVERY_COOLDOWN_MS = 30_000;
+/** `unavailable`: Matrix cannot be reached, probe again later.
+ *  `exhausted`: automatic reloads keep landing on the card, so stop. */
+export type BundleRecovery = "navigating" | "unavailable" | "exhausted";
 
 function boundedRecoveryFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return fetchWithRecoveryTimeout(input, init, 4_000);
 }
 
-export async function recoverLatestBundle(force = false): Promise<boolean> {
+export async function recoverLatestBundle(
+  force = false,
+  superseded: () => boolean = () => false,
+): Promise<BundleRecovery> {
   const now = Date.now();
   const desktopRecovery = readNativeFunction<(force?: boolean) => Promise<void>>(
     "__matrixRecoverLatestBundle",
@@ -21,8 +24,9 @@ export async function recoverLatestBundle(force = false): Promise<boolean> {
   if (desktopRecovery) {
     // The pre-module guard owns Desktop's screen, retry budget and actual
     // navigation, including a manual reset of an exhausted budget.
+    if (force) recordCrashRecovery("manual");
     await desktopRecovery(force);
-    return true;
+    return "navigating";
   }
   // A user-requested retry must actually navigate. The readiness probe below
   // is deliberately conservative for automatic recovery, but it can time out
@@ -31,17 +35,12 @@ export async function recoverLatestBundle(force = false): Promise<boolean> {
   // reopening the app recovered immediately.
   if (force) {
     const target = forcedBundleRecoveryUrl(globalThis.location.href, () => now);
+    recordCrashRecovery("manual");
     markClientReloadIntent("module_error_manual_retry");
     globalThis.location.replace(target);
-    return true;
+    return "navigating";
   }
-  const previous = Number(
-    readDualStorage(MODULE_RECOVERY_KEY, LEGACY_MODULE_RECOVERY_KEY, safeSessionStorage()) ?? 0,
-  );
-  if (!force && Number.isFinite(previous) && now - previous < MODULE_RECOVERY_COOLDOWN_MS) {
-    return false;
-  }
-  writeDualStorage(MODULE_RECOVERY_KEY, String(now), safeSessionStorage());
+  if (readCrashRecovery().automatic >= MAX_AUTOMATIC_RECOVERIES) return "exhausted";
   // Do not wait for the Service Worker updater: native WKWebView has no SW API,
   // and WebKit can leave registration.update() pending while backgrounded.
   if ("serviceWorker" in navigator) {
@@ -56,15 +55,38 @@ export async function recoverLatestBundle(force = false): Promise<boolean> {
     boundedRecoveryFetch,
     () => now,
   );
+  if (superseded()) return "navigating";
   if (!target) {
     reportClientLog(
       "warn",
       "module_recovery_probe_failed",
       "Automatic module recovery did not find a ready bundle",
     );
-    return false;
+    return "unavailable";
   }
+  if (!recordCrashRecovery("automatic")) return "exhausted";
   markClientReloadIntent("module_error_automatic_recovery");
+  globalThis.location.replace(target);
+  return "navigating";
+}
+
+/** Download the deployed app again, then reopen it. `false` leaves everything
+ *  as it was. Queued messages and drafts are never touched. */
+export async function cleanRestart(
+  resetView: boolean,
+  onProgress: (done: number, total: number) => void,
+): Promise<boolean> {
+  const target = await prepareCleanRestart({
+    currentUrl: globalThis.location.href,
+    resetView,
+    worker: globalThis.navigator.serviceWorker?.controller,
+    fetchRecovery: boundedRecoveryFetch,
+    onProgress,
+  });
+  if (!target) return false;
+  if (resetView) resetCrashedView();
+  recordCrashRecovery("manual");
+  markClientReloadIntent("crash_clean_restart");
   globalThis.location.replace(target);
   return true;
 }

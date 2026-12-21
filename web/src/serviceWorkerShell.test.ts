@@ -510,6 +510,35 @@ test("asking again is what lifts a rejection", async () => {
   assert((await cachedText(worker.caches, SHELL, "/"))?.includes("/assets/main.js"));
 });
 
+test("a clean restart downloads over a damaged cached copy", async () => {
+  const worker = startWorker();
+  const html = shellHtml("/assets/main-1.js", ["/assets/Mobile.js"]);
+  worker.network = (url) => Promise.resolve(url === "/" ? basic(html) : script("damaged"));
+  await worker.message({ type: "matrix.refresh-shell" });
+
+  worker.network = (url) => Promise.resolve(url === "/" ? basic(html) : script("repaired"));
+  const replies = await worker.message({ type: "matrix.clean-shell" });
+  assertEquals(replies[0], { type: "progress", done: 0, total: 0 });
+  assertEquals(replies.at(-1), { ok: true });
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/Mobile.js"), "repaired");
+});
+
+test("a clean restart without a network keeps the cached app and a rollback mark", async () => {
+  const worker = startWorker();
+  const html = shellHtml("/assets/main-1.js", ["/assets/Mobile.js"]);
+  worker.network = (url) => Promise.resolve(url === "/" ? basic(html) : script("cached"));
+  await worker.message({ type: "matrix.refresh-shell" });
+  const state = await worker.caches.open(`${version}-state`);
+  const mark = /const ROLLBACK_MARK = "([^"]+)"/.exec(source)![1]!;
+  await state.put(mark, new Response("2"));
+
+  worker.network = () => Promise.reject(new TypeError("offline"));
+  assertEquals((await worker.message({ type: "matrix.clean-shell" })).at(-1), { ok: false });
+  assertEquals(await cachedText(worker.caches, SHELL, "/"), html);
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/Mobile.js"), "cached");
+  assertEquals(await (await state.match(mark))!.text(), "2");
+});
+
 test("a second failed start is counted, so the surface can give up", async () => {
   const worker = startWorker();
   const previous = version.replace(/\d+$/, (n) => String(Number(n) - 1));

@@ -16,7 +16,8 @@
 
 import { Box, Button, Typography } from "@mui/material";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { recoverLatestBundle } from "./bundleRecovery";
+import { cleanRestart, recoverLatestBundle } from "./bundleRecovery";
+import { offersCleanRestart, readCrashRecovery, recoveryProbeDelayMs } from "./crashRecovery";
 import { isModuleLoadError } from "./moduleRecovery";
 import {
   rollbackToPreviousBuild,
@@ -33,28 +34,80 @@ import {
 interface State {
   readonly error: Error | undefined;
   readonly recovering: boolean;
-  readonly recoveryFailed: boolean;
+  /** Matrix is unreachable; the card keeps probing and reloads by itself. */
+  readonly waiting: boolean;
+  readonly cleaning: "idle" | "running" | "failed";
+  readonly cleanPercent: number;
 }
 
+const IDLE = { recovering: false, waiting: false, cleaning: "idle", cleanPercent: 0 } as const;
+
 export class AppErrorBoundary extends Component<{ children: ReactNode }, State> {
-  override state: State = {
-    error: undefined,
-    recovering: false,
-    recoveryFailed: false,
-  };
+  override state: State = { error: undefined, ...IDLE };
+  private probeTimer: ReturnType<typeof setTimeout> | undefined;
+  private probeFailures = 0;
+  private probing = false;
+  // A press or a clean restart owns the next navigation; a probe that was
+  // already in flight must not replace it.
+  private pressed = false;
 
   static getDerivedStateFromError(error: Error): State {
-    return { error, recovering: false, recoveryFailed: false };
+    return { error, ...IDLE };
   }
 
   private readonly recover = async (force: boolean): Promise<void> => {
-    if (this.state.recovering) return;
-    this.setState({ recovering: true, recoveryFailed: false });
-    const navigating = await recoverLatestBundle(force);
-    if (!navigating) {
-      this.setState({ recovering: false, recoveryFailed: true });
+    if (force) this.pressed = true;
+    else if (this.probing || this.pressed) return;
+    clearTimeout(this.probeTimer);
+    this.probing = !force;
+    // A background probe keeps the waiting card still instead of flickering.
+    if (force || !this.state.waiting) this.setState({ recovering: true });
+    const result = await recoverLatestBundle(force, () => !force && this.pressed);
+    if (!force) this.probing = false;
+    if (result === "navigating") return;
+    if (this.pressed) return;
+    this.setState({ recovering: false, waiting: result === "unavailable" });
+    if (result === "unavailable") this.scheduleProbe();
+  };
+
+  private readonly scheduleProbe = (delayMs = recoveryProbeDelayMs(this.probeFailures++)): void => {
+    clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(() => void this.recover(false), delayMs);
+  };
+
+  private readonly probeNow = (): void => {
+    if (this.state.waiting && globalThis.document.visibilityState === "visible") {
+      this.scheduleProbe(0);
     }
   };
+
+  private readonly restartClean = async (): Promise<void> => {
+    if (this.state.cleaning === "running" || !this.state.error) return;
+    this.pressed = true;
+    clearTimeout(this.probeTimer);
+    this.setState({ cleaning: "running", cleanPercent: 0 });
+    // A missing module says nothing about the open screen, so keep it.
+    const restarted = await cleanRestart(!isModuleLoadError(this.state.error), (done, total) => {
+      this.setState({ cleanPercent: Math.min(100, Math.floor((done / total) * 100)) });
+    });
+    if (restarted) return;
+    this.pressed = false;
+    this.setState({ cleaning: "failed" });
+    if (this.state.waiting) this.scheduleProbe();
+  };
+
+  override componentDidMount(): void {
+    globalThis.addEventListener("online", this.probeNow);
+    globalThis.addEventListener("pageshow", this.probeNow);
+    globalThis.document.addEventListener("visibilitychange", this.probeNow);
+  }
+
+  override componentWillUnmount(): void {
+    clearTimeout(this.probeTimer);
+    globalThis.removeEventListener("online", this.probeNow);
+    globalThis.removeEventListener("pageshow", this.probeNow);
+    globalThis.document.removeEventListener("visibilitychange", this.probeNow);
+  }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     // Keep the stack in the console for a dev/remote-debug session; the card
@@ -83,7 +136,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
 
   private readonly rollBack = async (): Promise<void> => {
     if (this.state.recovering) return;
-    this.setState({ recovering: true, recoveryFailed: false });
+    this.setState({ recovering: true });
     reportClientLog(
       "error",
       "client_update_crash_rollback",
@@ -102,10 +155,11 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
   };
 
   override render(): ReactNode {
-    const { error, recovering, recoveryFailed } = this.state;
+    const { error, recovering, waiting, cleaning, cleanPercent } = this.state;
     if (!error) {
       return this.props.children;
     }
+    const cleanable = offersCleanRestart(readCrashRecovery());
     return (
       <Box
         role="alert"
@@ -128,25 +182,39 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
         }}
       >
         <Typography variant="h6" fontWeight={600}>
-          Something went wrong
+          {waiting ? "Waiting for the connection" : "Something went wrong"}
         </Typography>
         <Typography variant="body2" sx={{ maxWidth: 480, opacity: 0.9, wordBreak: "break-word" }}>
-          {error.message || "The app hit an unexpected error and couldn’t render."}
+          {waiting
+            ? "Part of the app could not be loaded. Matrix reopens by itself once it can be reached."
+            : error.message || "The app hit an unexpected error and couldn’t render."}
         </Typography>
-        {recoveryFailed && (
-          <Typography variant="body2" sx={{ maxWidth: 480, opacity: 0.9 }}>
-            The latest app bundle is not ready yet. Check the connection and retry.
-          </Typography>
-        )}
         <Button
           variant="contained"
           color="inherit"
-          disabled={recovering}
+          disabled={recovering || cleaning === "running"}
           onClick={() => void this.recover(true)}
           sx={{ mt: 1, color: "error.main", fontWeight: 600 }}
         >
-          {recovering ? "Checking update…" : recoveryFailed ? "Retry update" : "Update & reload"}
+          {recovering ? "Checking update…" : waiting ? "Retry update" : "Update & reload"}
         </Button>
+        {cleanable && (
+          <>
+            <Button
+              variant="outlined"
+              color="inherit"
+              disabled={cleaning === "running"}
+              onClick={() => void this.restartClean()}
+            >
+              {cleaning === "running" ? `Downloading Matrix… ${String(cleanPercent)}%` : "Clean restart"}
+            </Button>
+            <Typography variant="body2" sx={{ maxWidth: 480, opacity: 0.9 }}>
+              {cleaning === "failed"
+                ? "Matrix could not be downloaded, so nothing was changed. Check the connection and try again."
+                : "Downloads the app again. Unsent messages and drafts are kept."}
+            </Typography>
+          </>
+        )}
       </Box>
     );
   }
