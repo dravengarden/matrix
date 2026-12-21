@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod backend;
+pub mod startup;
 use backend::HomeAdmissionBackend;
 #[cfg(test)]
 mod tests;
@@ -146,6 +147,9 @@ impl HomeAdmissionHttpService {
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route("/v1/home/status", get(status))
+        .route("/v1/home/admit", post(create))
+        .route("/v1/home/netmap/revocations", post(revoke))
         .route("/api/home-admission/v1/status", get(status))
         .route("/api/home-admission/v1/sessions", post(create))
         .route("/api/home-admission/v1/netmap/revocations", post(revoke))

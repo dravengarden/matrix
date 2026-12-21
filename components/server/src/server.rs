@@ -356,7 +356,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
         let result = serve_axum(
-            args.bind,
+            (args.bind, args.home_admission_config),
             args.data_dir.clone(),
             state,
             shutdown_tx,
@@ -410,8 +410,145 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     }
 }
 
+fn home_disconnect(state: &AppState) -> impl Fn(&[String]) + Send + Sync + 'static + use<> {
+    let machines = state.machine_control.clone();
+    let devices = state.device_access.clone();
+    move |revoked| {
+        for id in revoked {
+            machines.disconnect(id);
+            devices.revoke_device(id);
+        }
+    }
+}
+
+type HomeService = Option<Arc<home_admission_http::HomeAdmissionHttpService>>;
+
+async fn open_home_service(
+    config: Option<&std::path::Path>,
+    on_disconnect: impl Fn(&[String]) + Send + Sync + 'static,
+) -> anyhow::Result<HomeService> {
+    let Some(path) = config else {
+        return Ok(None);
+    };
+    let service =
+        home_admission_http::startup::open_from_config_file(path, Arc::new(on_disconnect))
+            .await
+            .context("opening Home admission")?;
+    Ok(Some(service))
+}
+
+async fn home_transport(
+    State((transport, service)): State<(Arc<secure_transport::SecureTransport>, HomeService)>,
+    peer: ConnectInfo<SocketAddr>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if let Some(service) = service {
+        request.extensions_mut().insert(service);
+    }
+    // The router has already selected a Home endpoint. Give the short aliases
+    // the same transport policy as their canonical paths, including HTTPS.
+    let canonical = match request.uri().path() {
+        "/v1/home/status" => Some("/api/home-admission/v1/status"),
+        "/v1/home/admit" => Some("/api/home-admission/v1/sessions"),
+        "/v1/home/netmap/revocations" => Some("/api/home-admission/v1/netmap/revocations"),
+        _ => None,
+    };
+    if let Some(path) = canonical {
+        let uri = match request.uri().query() {
+            Some(query) => format!("{path}?{query}").parse().expect("valid Home URI"),
+            None => Uri::from_static(path),
+        };
+        *request.uri_mut() = uri;
+    }
+    let headers = request.headers();
+    if peer.0.ip().is_loopback()
+        && !crate::product_auth::has_forwarded_client_headers(headers)
+        && !headers.contains_key("forwarded")
+        && !headers.contains_key(header::ORIGIN)
+        && !headers.contains_key("sec-fetch-site")
+    {
+        request
+            .extensions_mut()
+            .insert(home_admission_http::VerifiedHomeAdmissionOrigin::LocalLoopback);
+    }
+    secure_transport::enforce(State(transport), peer, request, next).await
+}
+
+#[tokio::test]
+async fn home_admission_disabled_and_direct_loopback_only() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    let transport = Arc::new(
+        secure_transport::SecureTransport::new(store, vec!["https://example.com".into()]).unwrap(),
+    );
+    let state = dir.path().join("home");
+    let config = dir.path().join("config");
+    let client = reqwest::Client::new();
+    for enabled in [false, true] {
+        if enabled {
+            let settings = serde_json::json!({
+                "schema":"dravengarden.matrix.home-admission/v1","home_id":"home","daily_budget_cap_minor":10,
+                "state_dir":state,
+                "owner_keys":["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
+                "netmap_verifier_keys":["gDk4pmeNCooKFIcBfZXFcfqzeln__JvjKaln8QjJM9I"]
+            });
+            std::fs::write(&config, settings.to_string()).unwrap();
+        }
+        let service = open_home_service(enabled.then_some(config.as_path()), |_| {})
+            .await
+            .unwrap();
+        let app: Router = home_admission_http::routes().layer(middleware::from_fn_with_state(
+            (transport.clone(), service),
+            home_transport,
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/home", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let status = client
+            .get(format!("{url}/status"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        let admit = client
+            .post(format!("{url}/admit"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        if enabled {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(admit, StatusCode::BAD_REQUEST);
+            let forwarded = client
+                .get(format!("{url}/status"))
+                .header("x-forwarded-proto", "https")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(forwarded.status(), StatusCode::UNAUTHORIZED);
+        } else {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(admit, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!state.exists());
+        }
+        server.abort();
+        let _ = server.await;
+    }
+}
+
 async fn serve_axum(
-    bind: std::net::SocketAddr,
+    (bind, home_config): (SocketAddr, Option<PathBuf>),
     data_dir: PathBuf,
     state: Arc<AppState>,
     shutdown_tx: watch::Sender<bool>,
@@ -419,6 +556,7 @@ async fn serve_axum(
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
+    let home = open_home_service(home_config.as_deref(), home_disconnect(&state)).await?;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -467,6 +605,8 @@ async fn serve_axum(
         capacity_runtime: state.capacity_runtime.clone(),
     };
 
+    let home_layer =
+        middleware::from_fn_with_state((secure_transport.clone(), home), home_transport);
     let app = Router::new()
         .merge(blueprints::routes(mirror))
         .merge(matrix_server_routes::platform_routes(&state))
@@ -488,7 +628,6 @@ async fn serve_axum(
             enforce_product_api,
         ))
         .merge(product_auth_router(auth_state))
-        .merge(home_admission_http::routes())
         .merge(external_intake::routes(external_intake::Service::new(
             Arc::clone(&state),
             intake_config,
@@ -497,6 +636,7 @@ async fn serve_axum(
             secure_transport,
             secure_transport::enforce,
         ))
+        .merge(home_admission_http::routes().layer(home_layer))
         .layer(web_compression())
         .layer(TraceLayer::new_for_http());
 

@@ -57,6 +57,10 @@ pub struct ServeAcpArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct ServeArgs {
+    /// Opt into SessionHome admission with a local, pinned JSON configuration.
+    #[arg(long, env = "MATRIX_HOME_ADMISSION_CONFIG")]
+    pub home_admission_config: Option<PathBuf>,
+
     /// Private Controller mount for the local Blueprint mirror.
     #[arg(long, hide = true)]
     pub config_dir: Option<PathBuf>,
@@ -370,6 +374,7 @@ impl ServeArgs {
         args.plugin_catalog_dir = None;
         args.plugin_host_config = None;
         args.core_security_config = None;
+        args.home_admission_config = None;
         args.auth_config = None;
         args.cardea_oidc_config = None;
         args.database_url = None;
@@ -442,6 +447,15 @@ mod tests {
         assert_eq!(args.database_url(), database);
         assert_eq!(args.cardea_oidc_config, oidc.map(PathBuf::from));
         assert_eq!(args.auth_config, auth.map(PathBuf::from));
+        assert_eq!(
+            args.home_admission_config,
+            matches!(mode.as_str(), "matrix" | "both").then(|| PathBuf::from("/matrix-home"))
+        );
+        let explicit =
+            ServeOnly::try_parse_from(["matrix", "--home-admission-config", "/home.json"])
+                .unwrap()
+                .args;
+        assert_eq!(explicit.home_admission_config, Some("/home.json".into()));
         let acp = ServeAcpOnly::try_parse_from(["cowboy"]).unwrap().args;
         let (url, auth_state) = match mode.as_str() {
             "legacy" => ("https://cowboy.example", Some("/legacy-credentials")),
@@ -498,6 +512,7 @@ mod tests {
                     ("MATRIX_DATABASE_URL", "sqlite:///matrix.sqlite3"),
                     ("MATRIX_CARDEA_OIDC_CONFIG", "/matrix-oidc"),
                     ("MATRIX_AUTH_CONFIG", "/matrix-auth"),
+                    ("MATRIX_HOME_ADMISSION_CONFIG", "/matrix-home"),
                     ("MATRIX_DAEMON_URL", "https://matrix.example"),
                     ("MATRIX_AUTH_STATE_DIR", "/matrix-credentials"),
                 ]);
