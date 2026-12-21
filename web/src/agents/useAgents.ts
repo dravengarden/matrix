@@ -34,6 +34,7 @@ export function useAgents(enabled = true) {
   useEffect(() => {
     if (!enabled) {
       setCatalog(undefined);
+      setError("");
       return;
     }
     const lifetime = productSessionSignal();

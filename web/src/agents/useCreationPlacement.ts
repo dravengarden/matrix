@@ -104,7 +104,8 @@ export function useCreationPlacement(
         error:
           access?.mode === "denied"
             ? "Cannot access Agent placement"
-            : active && !choice.agents?.length
+            : // Undefined agents are still loading, not missing.
+              active && choice.legacy
               ? "Choose an available Agent in Settings."
               : "",
       };

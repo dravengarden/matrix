@@ -8,6 +8,7 @@ import { providerPresentationEntry, useProviderCatalog } from "../providerCatalo
 
 type Placement = {
   derived?: boolean;
+  loading?: boolean;
   preview?: import("./useCreationPlacement").Preview | undefined;
   retry?: () => void;
   agentInstallation(
@@ -175,7 +176,12 @@ export function RunsOn({
 
 export function PlacementSummary({ placement }: { placement: Placement }) {
   const p = placement.preview;
-  if (!p) return <Typography role="status">Choose a workspace to check placement.</Typography>;
+  if (!p)
+    return (
+      <Typography role="status">
+        {placement.loading ? "Checking placement…" : "Choose a workspace to check placement."}
+      </Typography>
+    );
   const runtime = p.runtime_machine_id;
   const workspace = p.machine_id;
   return (
