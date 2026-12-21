@@ -12,6 +12,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod cardea_v4_client;
+pub use cardea_v4_client::{CardeaV4DeployConsumeClient, DeployReceiptProfile};
+
 #[cfg(test)]
 mod tests;
 

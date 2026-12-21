@@ -12,7 +12,7 @@ use cardea_core::kernel_v4::{
         SigningSet, components_disjoint,
     },
 };
-use cardea_oidc_client::actions::classify_http_error;
+use cardea_oidc_client::actions::{ActionHttpError, classify_http_error};
 use cardea_oidc_client::v4::{
     HybridJwksSet, PrincipalBinding, sign_cardea_assertion, validate_v4_jwks_url,
 };
@@ -21,7 +21,10 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 mod login;
 mod review;
-pub use review::{Action, Admission, Approval, sha256_digest_b64url};
+pub use review::{
+    Action, Admission, Approval, DeployConsumption, OP_DEPLOY_ACTIVATE, ReceiptPins,
+    sha256_digest_b64url,
+};
 #[cfg(test)]
 mod tests;
 
@@ -400,11 +403,21 @@ impl Profile {
         if status.is_server_error() {
             return Err(anyhow::anyhow!("HTTP {}", status.as_u16()).context(Unavailable));
         }
+        if status == reqwest::StatusCode::GONE {
+            return Err(invalid(status).context(cardea_authorization::Error::Expired));
+        }
         if status == reqwest::StatusCode::CONFLICT {
             let body = read_bounded_bytes(res, 1024, "Cardea").await?;
             let refusal = classify_http_error(status.as_u16(), &body);
+            // Only a definite decision can be reported to the deployment gate as replay.
+            let conflict = matches!(
+                refusal,
+                ActionHttpError::Consumed | ActionHttpError::IdempotencyConflict
+            ) || matches!(&refusal, ActionHttpError::Conflict(Some(code)) if code == "conflict");
             return Err(if refusal.is_retryable() {
                 anyhow::anyhow!("busy").context(Unavailable)
+            } else if conflict {
+                invalid(refusal).context(cardea_authorization::Error::Conflict)
             } else {
                 invalid(refusal)
             });
@@ -464,6 +477,9 @@ impl Profile {
         let proof = self.assertion(&url, &body, now, jti_bytes)?;
         let mut header = reqwest::header::HeaderValue::from_str(&proof)?;
         header.set_sensitive(true);
+        // A fixture may route the signed production URL to a loopback listener.
+        #[cfg(feature = "test-support")]
+        let url = format!("{}{path}", self.config.origin);
         self.send_raw(
             self.http
                 .post(url)
@@ -550,4 +566,17 @@ pub fn cardea_v4_provider(root: &std::path::Path) -> std::sync::Arc<OidcProvider
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     std::sync::Arc::new(OidcProvider::load(&config).unwrap())
+}
+
+#[cfg(feature = "test-support")]
+pub fn cardea_v4_loopback_provider(root: &Path, port: u16) -> std::sync::Arc<OidcProvider> {
+    use std::sync::Arc;
+    let mut provider = cardea_v4_provider(root);
+    let RuntimeClientAuthentication::CardeaV4(profile) =
+        &mut Arc::get_mut(&mut provider).unwrap().client_authentication
+    else {
+        unreachable!()
+    };
+    Arc::get_mut(profile).unwrap().config.origin = format!("http://127.0.0.1:{port}");
+    provider
 }

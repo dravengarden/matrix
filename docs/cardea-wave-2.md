@@ -18,7 +18,7 @@ The active Matrix Principal in `https://cardea.stormbird.xyz` is:
 
 - `principal_id`: `g3clAsGeK37ODVAlcKWPxQ`
 - `key_generation`: `1`
-- `capability_generation`: `2`
+- `capability_generation`: `4`
 - `account_epoch`: `1`
 - `audience`: `https://matrix.stormbird.xyz` (Core-derived environment: `production`)
 
@@ -79,6 +79,9 @@ All rows without an explicit callback have none.
   `agents/{routes,policy,replace}.rs`. The installation path crosses
   `cardea_authorization.rs`, `cardea_authorization/v4.rs`, server-auth
   `cardea_grant.rs`, `cardea_grant/v4.rs`, and `operator_approval/installation.rs`.
+- The host activator uses `components/server-runtime/src/deploy_activator/cardea_v4_client.rs`
+  for signed `deploy.activate` consumption and reconciliation. Normal unprivileged
+  Pack deployments and recovery to the last accepted release run offline.
 - Store has no outbound Cardea client. `components/store/src/store/cardea_v4.rs`
   owns v4 login replay, assertion proof replay, and durable monotonic intent
   fencing (`cardea_v4_intents`). `components/store/src/store/cardea_operations.rs`
@@ -128,7 +131,7 @@ arguments.
   "client_private_key_file": "<absolute protected 64-byte Hybrid PQC seed path>",
   "account_epoch": 1,
   "key_generation": 1,
-  "capability_generation": 2,
+  "capability_generation": 4,
   "redirect_uri": "https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
   "subject": "<approved subject>",
   "account": "<local username>",

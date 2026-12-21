@@ -8,18 +8,41 @@ use cardea_core::{
     },
 };
 use cardea_oidc_client::actions::{
-    ActionConsumeResponse, ActionOutcome, ActionPhase, ActionReconcileRequest,
-    ActionReconcileResponse, ActionStatusResponse, VerifiedActionReceipt, action_consume_path,
-    action_reconcile_path, action_status_path, build_action_create_body,
+    ActionConsumeRequest, ActionConsumeResponse, ActionOutcome, ActionPhase,
+    ActionReconcileRequest, ActionReconcileResponse, ActionStatusResponse, VerifiedActionReceipt,
+    action_consume_path, action_reconcile_path, action_status_path, build_action_create_body,
     parse_action_consume_response, parse_action_create_response, parse_action_reconcile_response,
     parse_action_status_response, verify_action_status_receipt,
 };
 
+pub const OP_DEPLOY_ACTIVATE: &str = "deploy.activate";
 pub const OP_PLUGIN_INSTALL: &str = "plugin.install";
 pub const OP_PREFERENCE_UPDATE: &str = "preference.update";
 pub const OP_BLUEPRINT_COMMIT: &str = "blueprint.commit";
 pub const OP_AGENT_REPLACE: &str = "agent.replace";
 pub const OP_AGENT_PATCH: &str = "agent.patch";
+
+/// Active registration only. A retiring key cannot authorize new deployments.
+pub struct ReceiptPins<'a> {
+    pub application_id: &'a str,
+    pub audience: &'a str,
+    pub subject: &'a str,
+    pub environment: ReviewEnvironment,
+    pub key_generation: u64,
+    pub capability_generation: u64,
+    pub account_epoch: u64,
+    pub public_key: &'a cardea_core::kernel_v4::hybrid::PublicKey,
+}
+
+/// The host gate has already verified the receipt and durably fenced this intent.
+pub struct DeployConsumption<'a> {
+    pub request_id: &'a str,
+    pub intent_id: &'a str,
+    pub receipt_jti: &'a str,
+    pub approved_digest: &'a str,
+    pub expected_revision: u64,
+    pub receipt_exp: i64,
+}
 
 pub struct Action {
     action: ActionV2,
@@ -91,6 +114,56 @@ fn check_digest_param(value: &str) -> Result<CatalogValue> {
 }
 
 impl Profile {
+    pub fn receipt_pins(&self) -> ReceiptPins<'_> {
+        let c = &self.config;
+        ReceiptPins {
+            application_id: &c.client_id,
+            audience: &c.action_audience,
+            subject: &c.subject,
+            environment: self.environment,
+            key_generation: c.key_generation,
+            capability_generation: c.capability_generation,
+            account_epoch: c.account_epoch,
+            // Pin::parse always places the active key first in the nonempty set.
+            public_key: &self.receipt_jwks.keys()[0],
+        }
+    }
+
+    /// Reuse the gate's canonical action so submission and verification bind
+    /// the same manifest, policy revision and target.
+    pub fn deploy_activate_action(&self, canonical: &[u8]) -> Result<Action> {
+        let (action, _) = ActionV2::parse(canonical).map_err(invalid)?;
+        // ActionV2 checks the envelope, but does not enforce catalog parameters.
+        ensure!(action.parameters.len() == 7, INVALID);
+        for name in [
+            "target_host_id",
+            "component_id",
+            "artifact_digest",
+            "expected_current_digest",
+            "manifest_digest",
+            "policy_revision",
+            "release_id",
+        ] {
+            let Some(CatalogValue::Text(value)) = action.parameters.get(name) else {
+                anyhow::bail!(INVALID);
+            };
+            match name {
+                "expected_current_digest" if value == "initial" => {}
+                "expected_current_digest" | "manifest_digest" | "artifact_digest" => {
+                    raw::<32>(value)?;
+                }
+                _ => ensure!(!value.trim().is_empty(), INVALID),
+            }
+        }
+        let expected = self.build_action(
+            &action.idempotency_id,
+            OP_DEPLOY_ACTIVATE,
+            action.parameters.clone(),
+        )?;
+        ensure!(action == expected.action, INVALID);
+        Ok(expected)
+    }
+
     fn build_action(&self, id: &str, operation: &str, parameters: CatalogValues) -> Result<Action> {
         raw::<16>(id)?;
         let action = ActionV2 {
@@ -407,7 +480,7 @@ impl Profile {
     }
 
     fn verify_consumed_reply(
-        action: &Action,
+        approved_digest: &str,
         id: &str,
         receipt_jti: &str,
         expected_revision: u64,
@@ -420,7 +493,7 @@ impl Profile {
                 && consumed.phase == ActionPhase::Consumed
                 && consumed.intent_id == id
                 && consumed.receipt_jti == receipt_jti
-                && consumed.approved_digest == action.approved_digest()
+                && consumed.approved_digest == approved_digest
                 && expected_revision.checked_add(2) == Some(consumed.revision)
                 && receipt_exp == consumed.deadline
                 && now < consumed.deadline,
@@ -450,7 +523,7 @@ impl Profile {
         {
             ActionReconcileResponse::Consumed(consumed) => {
                 Self::verify_consumed_reply(
-                    action,
+                    action.approved_digest(),
                     id,
                     saved_jti,
                     expected_rev,
@@ -479,7 +552,7 @@ impl Profile {
                     .send_consume(store, &approval.request_id, &live, intent_bytes)
                     .await?;
                 Self::verify_consumed_reply(
-                    action,
+                    action.approved_digest(),
                     id,
                     saved_jti,
                     expected_rev,
@@ -583,7 +656,7 @@ impl Profile {
             .send_consume(store, &verified.receipt.request_id, &verified, intent_bytes)
             .await?;
         Self::verify_consumed_reply(
-            action,
+            action.approved_digest(),
             id,
             &verified.receipt.jti,
             verified.expected_revision,
@@ -602,5 +675,94 @@ impl Profile {
         Ok(Admission {
             deadline: consumed.deadline,
         })
+    }
+}
+
+impl Profile {
+    pub async fn consume_deploy(
+        &self,
+        store: &Store,
+        c: &DeployConsumption<'_>,
+    ) -> cardea_authorization::Result<ActionConsumeResponse> {
+        c.check_deadline()?;
+        let path = action_consume_path(c.request_id).map_err(invalid_deploy_request)?;
+        let body = ActionConsumeRequest {
+            intent_id: c.intent_id.into(),
+            receipt_jti: c.receipt_jti.into(),
+            approved_digest: c.approved_digest.into(),
+            expected_revision: c.expected_revision,
+        }
+        .to_canonical_bytes()
+        .map_err(invalid_deploy_request)?;
+        let raw = self
+            .post_raw(store, &path, body)
+            .await
+            .map_err(deploy_error)?;
+        c.verify(parse_action_consume_response(&raw).map_err(invalid_deploy_reply)?)
+    }
+
+    pub async fn reconcile_deploy(
+        &self,
+        store: &Store,
+        c: &DeployConsumption<'_>,
+    ) -> cardea_authorization::Result<ActionConsumeResponse> {
+        c.check_deadline()?;
+        match self
+            .send_reconcile(store, c.request_id, c.intent_id, c.receipt_jti)
+            .await
+            .map_err(deploy_error)?
+        {
+            ActionReconcileResponse::Consumed(reply) => c.verify(reply),
+            ActionReconcileResponse::NotConsumed => {
+                Err(cardea_authorization::Error::OutcomeUnknown)
+            }
+        }
+    }
+}
+
+fn invalid_deploy_request(cause: impl std::fmt::Debug) -> cardea_authorization::Error {
+    tracing::debug!(?cause, "invalid Cardea deployment consume request");
+    cardea_authorization::Error::InvalidContract
+}
+
+fn invalid_deploy_reply(cause: impl std::fmt::Debug) -> cardea_authorization::Error {
+    tracing::debug!(?cause, "unverified Cardea deployment confirmation");
+    cardea_authorization::Error::OutcomeUnknown
+}
+
+fn deploy_error(error: anyhow::Error) -> cardea_authorization::Error {
+    error
+        .downcast()
+        .unwrap_or(cardea_authorization::Error::Unavailable)
+}
+
+impl DeployConsumption<'_> {
+    fn check_deadline(&self) -> cardea_authorization::Result<i64> {
+        let now = chrono::Utc::now().timestamp();
+        if now >= self.receipt_exp {
+            return Err(cardea_authorization::Error::Expired);
+        }
+        Ok(now)
+    }
+
+    fn verify(
+        &self,
+        reply: ActionConsumeResponse,
+    ) -> cardea_authorization::Result<ActionConsumeResponse> {
+        let now = self.check_deadline()?;
+        if now >= reply.deadline {
+            return Err(cardea_authorization::Error::Expired);
+        }
+        Profile::verify_consumed_reply(
+            self.approved_digest,
+            self.intent_id,
+            self.receipt_jti,
+            self.expected_revision,
+            self.receipt_exp,
+            &reply,
+            now,
+        )
+        .map_err(invalid_deploy_reply)?;
+        Ok(reply)
     }
 }
