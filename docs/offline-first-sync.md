@@ -136,7 +136,7 @@ Server (`src`):
    whose effect cannot be made idempotent or bound to a target are refused
    offline, and they say so in place.
 3. **Honest, quiet status.** The app shows one status, only when it is not
-   `live`, only after a short debounce, and escalates to a banner only when
+   `live`, only once automatic reconnects keep failing, and escalates to a banner only when
    the user must decide something.
 4. **Server-attributed outcomes.** Every replayed obligation ends in a
    confirmation, an addressed rejection, or a visible held state. Silent
@@ -338,13 +338,38 @@ means adding its owner.
 
 ## User experience
 
+### Notice gate
+
+Reconnecting is automatic, so a notice means the retries are not working. One
+gate (`syncNoticeDelay` in `web/src/syncStatus.ts`) serves the Mobile pill, the
+sessions drawer caption and the Desktop connection notice:
+
+| Phase | Shown after |
+| --- | --- |
+| `connecting`, `unreachable` | 20 s since the Hub was live **and** 3 failed connections (the lost one plus two retries) |
+| `degraded` | 20 s in the phase (about 50 s of silence) |
+| `offline` (device has no network) | 5 s |
+| `waiting`, `auth_required`, `fenced` | 1.5 s; the server or account has settled these |
+
+The clock covers the whole outage, not one phase, and a shown notice stays
+until recovery. The failure count keeps a page resumed after a long sleep from
+presenting an outage before it has retried.
+
+The open session's "Waiting for Machine … to reconnect" notice follows the same
+rule: 30 s while the Machine is still redialling, at once when the Controller's
+60 s reconnect grace has already expired. Between the 2026-12-17 reconnect fixes
+and 2026-12-21, every Controller restart and ordinary drop of OVH, Hawk and
+Falcon recovered within 20 s; the one longer gap was a real network outage
+(141 s). In-place state (the outgoing row, Settings, the Desktop status
+line) stays immediate.
+
 ### Mobile
 
 **Status pill.** The one connection indicator on the Agent surface: a
 tinted pill centred under the system clearance in the same language as the
 transcript's activity pills, paint-only, no transform, no shadow, present
-only when the phase is not `live` and after a 1.5 s debounce so a foreground
-blip never flashes. The transcript tail paints nothing about transport (the
+only when an outage has earned a notice (§Notice gate) so a foreground blip
+or a Controller restart never flashes. The transcript tail paints nothing about transport (the
 former "Reconnecting…" tail row is gone) and the Composer never reads it.
 Tapping the pill opens an `ObsidianSheet` with the phase, last synced time,
 queued count, the sessions that hold unsent rows with an Open action, and
@@ -461,15 +486,15 @@ window never clips the connection state. Click opens the command palette filtere
 `Reconnect now`, `Retry held sends`, `Reload app`, `Update now`.
 
 **Connection notice.** The status line alone was too quiet: a lasting outage
-went unnoticed until a send sat waiting. Once `offline`, `unreachable`,
-`degraded` or `waiting` outlasts the presentation debounce, a tinted chip
+went unnoticed until a send sat waiting. Once an outage has earned a notice
+(§Notice gate), a tinted chip
 appears in the Prompt pane header, where the eyes are when writing. The
 header has a fixed height, so the chip never moves the editor or its caret
 (an earlier strip above the editor pushed the text down on every flap). It
 shows the phase and the retry countdown, last sync age and queued-message
 outcome on one line, with Retry now; its hover hint adds whether the device
 or the server is the thing to check. On recovery it flashes "Reconnected"
-and leaves. A short `connecting` blip stays
+and leaves. A shorter outage stays
 in the status line only. While the server is not live the send button and its
 shortcut hint read "Queue", because that is what a send does.
 
@@ -986,7 +1011,7 @@ Phase 3 shipped in part with the same release (service worker
   (`useSessionObligations`), a "not cached" glyph marks sessions without a
   cached tail while the Hub is not live (`useCachedTailSessions`), and the
   Mobile drawer shows its own tappable connection line once the presentation
-  debounce passes while the floating pill hides.
+  notice gate passes while the floating pill hides.
 - Drafts in IndexedDB (service worker `cowboy-v1732`, conflict 19): a
   composer draft's attachment bytes are written to the dataset-scoped
   `session:<sid>:draft` cache while localStorage keeps the text with its

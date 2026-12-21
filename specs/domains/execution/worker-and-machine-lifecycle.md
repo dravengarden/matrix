@@ -117,7 +117,8 @@ Inspection of a crashed session preserves its failure. Explicit preparation
 can recycle a crashed worker while retaining the native thread and cwd.
 A disconnected runtime Machine defers open reconciliation, not inspection.
 Keep the Session selected with its existing history and drafts and report
-the temporary Machine wait; only absence from the authoritative Session list
+the temporary Machine wait once its automatic redials have had 30 s, or at
+once when the Controller already marked the Machine offline; only absence from the authoritative Session list
 permits fallback to another Session.
 A crashed-worker drain fences prompt admission and replacement until
 retirement evidence arrives. Unacknowledged uncertain effects block drain

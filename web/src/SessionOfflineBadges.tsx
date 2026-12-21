@@ -6,7 +6,7 @@ import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { requestSyncSheet } from "./syncSheetRequest";
 import {
   relativeAge,
-  SYNC_PRESENTATION_DEBOUNCE_MS,
+  syncNoticeDelay,
   syncStatusLabel,
   syncStatusTone,
 } from "./syncStatus";
@@ -49,7 +49,7 @@ function OfflineCacheGlyph({ sessionId }: { sessionId: string }): React.JSX.Elem
 /** The sessions drawer's own connection line while the Hub is not live: the
  * phase, when the list was last synced, and a tap into the connection sheet.
  * The floating pill hides while the drawer is open, so this is the single
- * indicator on that surface. It waits out the presentation debounce so a
+ * indicator on that surface. It waits for the same notice gate, so a
  * reconnect blip never flashes it. */
 export function SessionsSyncedCaption(): React.JSX.Element | null {
   const status = useSyncStatus();
@@ -61,7 +61,7 @@ export function SessionsSyncedCaption(): React.JSX.Element | null {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, [live, status.since]);
-  if (live || now - status.since < SYNC_PRESENTATION_DEBOUNCE_MS) return null;
+  if (syncNoticeDelay(status, now) !== 0) return null;
   const age = relativeAge(status.lastLiveAt, now);
   const label = syncStatusLabel(status, now) ?? "Reconnecting…";
   const tone = syncStatusTone(status.phase);

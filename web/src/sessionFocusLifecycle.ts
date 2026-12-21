@@ -1,10 +1,9 @@
-import { type MutableRefObject, useEffect } from "react";
+import { type MutableRefObject, useEffect, useState } from "react";
 import { clearDualStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 import { setActiveSessionId } from "./controlPlane";
 import { type SessionMeta } from "./protocol";
-import { continuationOf, sessionOpenMachineWait } from "./sessionSelection";
+import { continuationOf, sessionOpenMachineWait, sessionOpenMachineWaitDelay } from "./sessionSelection";
 import { notify, notifySessionMachineWait, openSession, useStoreSelector } from "./store";
-import { UI_MOTION } from "./ui/tokens/designTokens";
 
 /** Effects that follow the resolved focused session: persist it, report a
  *  restored focus that vanished, self-heal a load that never received a
@@ -30,24 +29,37 @@ export function useSessionFocusLifecycle({
   const machineWait = useStoreSelector((snapshot) =>
     sessionOpenMachineWait(draftActive ? null : active, snapshot.machines, snapshot.connected),
   );
+  const machineWaitDelay = useStoreSelector((snapshot) =>
+    sessionOpenMachineWaitDelay(active, snapshot.machines),
+  );
   const activeSessionId = active?.id;
+  const machineWaitKey =
+    machineWait === null || activeSessionId === undefined
+      ? null
+      : `${activeSessionId}\n${machineWait}`;
+  const [dueMachineWait, setDueMachineWait] = useState<string | null>(null);
   // Presence, not a failed open or an absent worker, owns this warning.
   // Use the existing out-of-flow notice; never replace the readable history
-  // or remount the composer. Coalesce short disconnect/reconnect blips.
+  // or remount the composer. The Machine redials by itself, so the notice
+  // waits until those retries have kept failing.
   useEffect(() => {
-    if (machineWait === null || activeSessionId === undefined) return;
-    let clearWarning: (() => void) | undefined;
-    const timer = globalThis.setTimeout(() => {
-      clearWarning = notifySessionMachineWait(
-        activeSessionId,
-        `${machineWait}. Session history and drafts remain available.`,
-      );
-    }, UI_MOTION.asyncSpinnerDelayMs);
-    return () => {
-      globalThis.clearTimeout(timer);
-      clearWarning?.();
-    };
-  }, [activeSessionId, machineWait]);
+    if (machineWaitKey === null) {
+      setDueMachineWait(null);
+      return;
+    }
+    const timer = globalThis.setTimeout(() => setDueMachineWait(machineWaitKey), machineWaitDelay);
+    return () => globalThis.clearTimeout(timer);
+  }, [machineWaitKey, machineWaitDelay]);
+  // Separate from the timer: a Machine going from reconnecting to offline
+  // shortens the delay but must not retract a notice already shown.
+  const machineWaitDue = machineWaitKey !== null && dueMachineWait === machineWaitKey;
+  useEffect(() => {
+    if (!machineWaitDue || machineWait === null || activeSessionId === undefined) return;
+    return notifySessionMachineWait(
+      activeSessionId,
+      `${machineWait}. Session history and drafts remain available.`,
+    );
+  }, [activeSessionId, machineWait, machineWaitDue]);
 
   // Persist the *resolved* focus so a reload reopens it. Keyed on `active.id`
   // (not raw `activeId`) so a stale stored id that fell back to sessions[0]

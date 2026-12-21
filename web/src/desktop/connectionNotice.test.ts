@@ -9,6 +9,8 @@ function status(overrides: Partial<SyncStatus>): SyncStatus {
   return {
     phase: "live",
     since: now - 60_000,
+    outageSince: now - 60_000,
+    failures: 0,
     outbox: { pending: 0, held: 0, sessions: [] },
     updateReady: false,
     ...overrides,

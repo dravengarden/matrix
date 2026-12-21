@@ -70,6 +70,10 @@ events over a hole.
   authentication-required pauses retain their existing semantics.
 - On reconnect the client resends pending mutations, except rows still
   waiting on their durability barrier.
+- A connection notice means automatic reconnects are not working: it appears
+  after 20 s without the Hub and three failed connections, then stays through
+  every phase of that outage until recovery. States the server or account has
+  settled (sign-in, stale authority, seat queue) do not wait for retries.
 
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::fanout_delta_projection_enforces_seq_visibility_and_legacy_fallback`
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::websocket_bootstrap_contains_only_global_state`
@@ -77,6 +81,7 @@ events over a hole.
 - Verified-by: `test:components/server-runtime/src/server/websocket_send_tests.rs::stalled_websocket_write_times_out_so_the_connection_can_reconcile`
 - Verified-by: `test:web/src/stateSyncLifecycle.test.ts::reconnect and reentrant observers cannot send an optimistic row before its durability barrier`
 - Verified-by: `test:web/src/reconnectBackoff.test.ts::briefly admitted sockets retain exponential reconnect pressure and jitter`
+- Verified-by: `test:web/src/syncStatus.test.ts::an outage earns a notice only after repeated failed reconnects, then stays until recovery`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::bootstrap watchdog retires a stalled socket into one automatic backoff`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::a failed foreground liveness probe and a stuck upgrade both back off`
 

@@ -37,10 +37,23 @@ test("uncertain effect confirmation is fenced by exact identity", () => {
 });
 
 import { shellConnectionNotice } from "./resilienceModel";
-import { presentedSyncPhase, type SyncPhase, type SyncStatus } from "../../syncStatus";
+import {
+  presentedSyncPhase,
+  SYNC_OUTAGE_NOTICE_FAILURES,
+  SYNC_OUTAGE_NOTICE_MS,
+  type SyncPhase,
+  type SyncStatus,
+} from "../../syncStatus";
 
 function sync(phase: SyncPhase): SyncStatus {
-  return { phase, since: 0, outbox: { pending: 2, held: 0, sessions: [] }, updateReady: false };
+  return {
+    phase,
+    since: 0,
+    outageSince: 0,
+    failures: SYNC_OUTAGE_NOTICE_FAILURES,
+    outbox: { pending: 2, held: 0, sessions: [] },
+    updateReady: false,
+  };
 }
 test("connection presentation debounces brief outages and flashes recovery", () => {
   for (const phase of ["connecting", "offline", "unreachable", "waiting", "degraded"] as const) {
@@ -51,8 +64,8 @@ test("connection presentation debounces brief outages and flashes recovery", () 
     );
     const notice = shellConnectionNotice(
       status,
-      presentedSyncPhase(status, null, undefined, 1600),
-      1600,
+      presentedSyncPhase(status, null, undefined, SYNC_OUTAGE_NOTICE_MS),
+      SYNC_OUTAGE_NOTICE_MS,
     );
     assert.equal(notice?.canRetry, true);
     assert.equal(
