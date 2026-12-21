@@ -13,7 +13,11 @@ use std::{
 };
 
 mod cardea_v4_client;
+#[cfg(target_os = "linux")]
+mod pack_host;
 pub use cardea_v4_client::{CardeaV4DeployConsumeClient, DeployReceiptProfile};
+#[cfg(target_os = "linux")]
+pub use pack_host::{ActorPackArtifact, LocalPackDeployHost};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +42,13 @@ pub trait DeployConsumeClient: Send {
 /// supplied bytes. Read floors from the installed dataset, even during recovery.
 pub trait DeployHost: Send {
     fn inspect(&self, host: &str, component: &str, artifact: &[u8]) -> Result<Candidate>;
+    /// Raw bundles use the artifact digest. Containers bind their module separately.
+    fn bundle_digest(&self, artifact: &[u8]) -> Result<String> {
+        Ok(crate::digest::hex_sha256(artifact))
+    }
+    fn is_lkg(&self, _request: &DeployAuthorizationRequest) -> bool {
+        false
+    }
     /// Run the component trial or stage the verified Pack for pool preflight.
     /// Preserve installed writers in recovery. Never change reader floors here.
     fn trial(&mut self, component: &str, artifact: &[u8], mode: TrialMode) -> Result<()>;
@@ -84,6 +95,9 @@ impl<B: PoolBackend> DeployPool<B> {
             supervisor: PoolSupervisor::new(backend, max_memory_mb),
             max_memory_mb,
         })
+    }
+    pub(crate) fn supervisor(&self) -> Arc<PoolSupervisor<B>> {
+        self.supervisor.clone()
     }
     pub fn acquire(&self) -> Result<InFlightLease, PoolError> {
         self.supervisor.acquire()
@@ -249,6 +263,12 @@ impl State {
                 && pool.is_some() == candidate.generation.is_some(),
             "wrong activation path"
         );
+        let bundle = if pool.is_some() {
+            Some(host.bundle_digest(artifact)?)
+        } else {
+            None
+        };
+        let lkg = host.is_lkg(request);
         let pending = gate.authorize_durable(
             request,
             *now,
@@ -261,7 +281,7 @@ impl State {
                     return Err(DeployApprovalError::InvalidRequest);
                 }
                 if let (Some(pool), Some(spec)) = (pool, &candidate.generation) {
-                    if spec.bundle_cas_digest != digest {
+                    if Some(&spec.bundle_cas_digest) != bundle.as_ref() {
                         return Err(DeployApprovalError::TargetMismatch);
                     }
                     pool.preflight(spec)?;
@@ -273,7 +293,15 @@ impl State {
                 ConsumeStep::Reconcile => client.reconcile(c),
             },
         )?;
-        let outcome = pending.outcome();
+        // Only identify a normal, independently authorized redeployment as
+        // recovery after the gate has checked the current digest and floors.
+        // LKG membership never grants permission or relaxes writer checks.
+        let outcome = match pending.outcome() {
+            DeployAuthorizationOutcome::Normal if lkg => {
+                DeployAuthorizationOutcome::RollbackToLastAccepted
+            }
+            other => other,
+        };
         host.trial(&request.component_id, artifact, outcome.into())?;
         if let (Some(pool), Some(spec)) = (pool, candidate.generation) {
             pool.swap(spec, pending, store)?;

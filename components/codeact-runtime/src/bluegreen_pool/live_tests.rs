@@ -343,3 +343,41 @@ async fn live_module_preserves_vertical_tab_and_escape() {
     assert_eq!(request(&pool).await, PoolColor::Blue);
     shutdown(&pool).await;
 }
+
+#[tokio::test]
+async fn register_and_promote_shared_worker() {
+    let backend = Arc::new(SystemWorkerdSpawner::new(probe().await, HashMap::new()));
+    let pool = PoolSupervisor::new(backend.clone(), 128);
+    let spec = generation("a");
+    let key = spec.bundle_cas_digest.clone();
+    let source = "export default {fetch(){return new Response('ok')}}";
+    assert!(
+        backend
+            .register_worker(String::new(), source.into(), 64)
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        backend
+            .register_worker(key.clone(), source.into(), 64)
+            .await
+            .unwrap();
+    }
+    for (text, limit) in [
+        (source.to_owned(), 128),
+        (source.replace("ok", "changed"), 64),
+    ] {
+        assert!(
+            backend
+                .register_worker(key.clone(), text, limit)
+                .await
+                .is_err()
+        );
+    }
+    pool.swap_to_candidate(spec).await.unwrap();
+    let lease = pool.acquire().unwrap();
+    backend.connect_instance(lease.instance()).await.unwrap();
+    drop(lease);
+    pool.shutdown().await.unwrap();
+    assert!(backend.launches.lock().await.is_empty());
+}

@@ -11,6 +11,10 @@ mod session;
 #[cfg(test)]
 pub(crate) mod tests;
 mod turn;
+#[cfg(target_os = "linux")]
+mod workerd_executor;
+#[cfg(target_os = "linux")]
+pub use workerd_executor::WorkerdActorPackExecutor;
 
 pub use admission::TurnAdmission;
 pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
@@ -127,6 +131,7 @@ pub struct ActorRuntimeHost<B, E> {
     cas: Arc<LocalCas>,
     executor: E,
     pool: Arc<PoolSupervisor<B>>,
+    managed: bool,
     pins: Arc<tokio::sync::Mutex<GenerationPins>>,
     turns: Arc<AtomicUsize>,
 }
@@ -140,6 +145,31 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         max_memory_mb: u32,
         executor: E,
     ) -> Self {
+        Self::from_pool(
+            writer,
+            admission,
+            PoolSupervisor::new(backend, max_memory_mb),
+            executor,
+            false,
+        )
+    }
+
+    pub fn with_deploy_pool(
+        writer: HomeWriter,
+        admission: TurnAdmission,
+        pool: &crate::deploy_activator::DeployPool<B>,
+        executor: E,
+    ) -> Self {
+        Self::from_pool(writer, admission, pool.supervisor(), executor, true)
+    }
+
+    fn from_pool(
+        writer: HomeWriter,
+        admission: TurnAdmission,
+        pool: Arc<PoolSupervisor<B>>,
+        executor: E,
+        managed: bool,
+    ) -> Self {
         Self {
             cas: Arc::new(writer.cas().clone()),
             home: Arc::new(Mutex::new(Home {
@@ -148,7 +178,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                 resources_fenced: false,
             })),
             executor,
-            pool: PoolSupervisor::new(backend, max_memory_mb),
+            pool,
+            managed,
             pins: Arc::default(),
             turns: Arc::default(),
         }
@@ -198,6 +229,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     /// Only submit an admitted frozen candidate. Keep all three publications
     /// pinned until retirement, including while the previous Pack is LKG.
     pub async fn swap_generation(&self, spec: PoolGenerationSpec) -> Result<SwapOutcome> {
+        anyhow::ensure!(!self.managed, "use DeployActivator for managed pools");
         let cas = self.cas.clone();
         let pool = self.pool.clone();
         let pins = self.pins.clone();
@@ -225,6 +257,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     }
 
     pub async fn rollback_to_lkg(&self) -> Result<SwapOutcome> {
+        anyhow::ensure!(!self.managed, "use DeployActivator for managed pools");
         let pool = self.pool.clone();
         let pins = self.pins.clone();
         tokio::spawn(async move {

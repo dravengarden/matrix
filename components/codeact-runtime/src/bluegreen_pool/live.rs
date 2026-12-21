@@ -135,6 +135,7 @@ impl MultithreadProbe for SystemMultithreadProbe {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct FrozenWorker {
     binary: Arc<[u8]>,
     memory_mb: u32,
@@ -149,7 +150,7 @@ struct Launch {
 
 pub struct SystemWorkerdSpawner {
     probe: SystemMultithreadProbe,
-    workers: HashMap<String, FrozenWorker>,
+    workers: AsyncMutex<HashMap<String, FrozenWorker>>,
     launches: AsyncMutex<HashMap<u64, Launch>>,
 }
 
@@ -157,9 +158,38 @@ impl SystemWorkerdSpawner {
     pub fn new(probe: SystemMultithreadProbe, workers: HashMap<String, FrozenWorker>) -> Self {
         Self {
             probe,
-            workers,
+            workers: AsyncMutex::new(workers),
             launches: AsyncMutex::default(),
         }
+    }
+
+    pub async fn register_worker(
+        &self,
+        bundle_cas_digest: String,
+        source: String,
+        memory_mb: u32,
+    ) -> io::Result<()> {
+        use std::collections::hash_map::Entry;
+        if bundle_cas_digest.trim().is_empty() {
+            return Err(io::Error::other("empty bundle digest"));
+        }
+        let worker = self.probe.compile_module(source, memory_mb).await?;
+        match self.workers.lock().await.entry(bundle_cas_digest) {
+            Entry::Occupied(slot) if slot.get() != &worker => {
+                Err(io::Error::other("conflicting frozen worker"))
+            }
+            slot => {
+                slot.or_insert(worker);
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn connect_instance(&self, instance: &PoolInstance) -> io::Result<TcpStream> {
+        let address = self.address(instance).await?;
+        let stream = TcpStream::connect(address).await?;
+        self.address(instance).await?;
+        Ok(stream)
     }
 
     async fn address(&self, instance: &PoolInstance) -> io::Result<SocketAddr> {
@@ -179,16 +209,34 @@ impl PoolSupervisor<SystemWorkerdSpawner> {
     /// Keep the lease through the last response byte. Recheck after connect
     /// in case forced retirement released the port while connecting.
     pub async fn connect(&self, lease: &InFlightLease) -> io::Result<TcpStream> {
-        let address = self.backend.address(lease.instance()).await?;
-        let stream = TcpStream::connect(address).await?;
-        self.backend.address(lease.instance()).await?;
-        Ok(stream)
+        self.backend.connect_instance(lease.instance()).await
     }
 }
 
 impl MultithreadProbe for SystemWorkerdSpawner {
     fn supports_multithreaded(&self) -> bool {
         self.probe.supports_multithreaded()
+    }
+}
+
+impl MultithreadProbe for Arc<SystemWorkerdSpawner> {
+    fn supports_multithreaded(&self) -> bool {
+        self.as_ref().supports_multithreaded()
+    }
+}
+impl PoolBackend for Arc<SystemWorkerdSpawner> {
+    async fn spawn_candidate(
+        &self,
+        instance: &PoolInstance,
+        command: &WorkerdCommandSpec,
+    ) -> Result<(), String> {
+        self.as_ref().spawn_candidate(instance, command).await
+    }
+    async fn preflight_health(&self, instance: &PoolInstance) -> Result<(), String> {
+        self.as_ref().preflight_health(instance).await
+    }
+    async fn terminate_instance(&self, instance: &PoolInstance) {
+        self.as_ref().terminate_instance(instance).await
     }
 }
 
@@ -201,12 +249,15 @@ impl PoolBackend for SystemWorkerdSpawner {
         let generation = &instance.generation;
         let worker = self
             .workers
+            .lock()
+            .await
             .get(&generation.bundle_cas_digest)
+            .cloned()
             .ok_or("missing frozen worker")?;
         if worker.memory_mb != generation.memory_mb {
             return Err(PoolError::InvalidMemory.to_string());
         }
-        let binary = worker.binary.clone();
+        let binary = worker.binary;
         let config = tokio::task::spawn_blocking(move || {
             let dir = crate::private_directory()?;
             std::fs::OpenOptions::new()

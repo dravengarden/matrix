@@ -725,3 +725,6 @@ async fn floor_updates_follow_durable_pack_and_component_acceptance_and_recover_
 }
 
 mod wire;
+
+#[cfg(target_os = "linux")]
+mod workerd_e2e;
