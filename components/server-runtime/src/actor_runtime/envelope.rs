@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{CrashPoint, Turn, now_ms, turn::TurnContext};
 use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, LocalCas, Message, ObjectRef, Receipt,
-    Transition, TurnMeta, Wake,
+    Transition, TurnMeta, Wake, is_reserved,
 };
 
 #[derive(Deserialize)]
@@ -115,6 +115,7 @@ pub(super) fn snapshot(
         !turn.actor.trim().is_empty() && !turn.op_id.trim().is_empty(),
         "missing identity"
     );
+    ensure!(!is_reserved(&turn.actor), "actor unavailable");
     writer.checkpoints().with_reader(|db| {
         let (allowed, version, bytes) = db.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)

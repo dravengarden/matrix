@@ -12,8 +12,11 @@ CREATE TABLE IF NOT EXISTS history (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS history_revision ON history(actor,revision);
 CREATE INDEX IF NOT EXISTS history_snapshots ON history(actor,revision) WHERE state IS NOT NULL;
--- Objects whose last reference went away less than the grace period ago.
+-- Objects whose last reference went away at at_ms. Each row counts as one
+-- reference until the grace period ends, so an earlier release, which only
+-- looks at the count, keeps the bytes as well.
 CREATE TABLE IF NOT EXISTS released_objects (digest TEXT PRIMARY KEY, at_ms INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS released_objects_at ON released_objects(at_ms);
 -- Tables of Rust Core live beside the actors' ones, named core_<domain>_*.
 CREATE TABLE IF NOT EXISTS core_domains (name TEXT PRIMARY KEY, steps INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS core_objects (

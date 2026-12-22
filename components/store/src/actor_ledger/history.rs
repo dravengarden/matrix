@@ -38,6 +38,7 @@ pub(super) struct PrunePlan {
     references: String,
     receipts: String,
     settled: String,
+    released: String,
 }
 
 /// Install the tables and take over the states that an earlier release kept
@@ -102,18 +103,40 @@ pub(super) fn refer(tx: &Connection, digest: &str) -> Result<()> {
 /// Drop one reference, whose own row is already gone. The bytes stay for the
 /// whole grace period after the last one.
 pub(super) fn unrefer(tx: &Connection, digest: &str) -> Result<()> {
+    // An earlier release is still counted if the Object was taken up again.
+    let last: bool = tx
+        .prepare_cached(
+            "SELECT refcount-(SELECT count(*) FROM released_objects WHERE digest=?1)<=1
+             FROM objects WHERE digest=?1",
+        )?
+        .query_row([digest], |row| row.get(0))?;
+    if last {
+        // Its count passes to the grace period.
+        tx.execute("UPDATE objects SET refcount=1 WHERE digest=?", [digest])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO released_objects VALUES(?,?)",
+            params![digest, now_ms()],
+        )?;
+    } else {
+        count_down(tx, digest)?;
+    }
+    Ok(())
+}
+
+fn count_down(tx: &Connection, digest: &str) -> Result<()> {
     let left = tx.execute(
         "UPDATE objects SET refcount=refcount-1 WHERE digest=? AND refcount>1",
         [digest],
     )?;
     if left == 0 {
         tx.execute("DELETE FROM objects WHERE digest=?", [digest])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO released_objects VALUES(?,?)",
-            params![digest, now_ms()],
-        )?;
     }
     Ok(())
+}
+
+/// Releases whose grace period is over.
+fn expired() -> String {
+    format!("at_ms<{}", now_ms() - GRACE_MS)
 }
 
 /// A row of `history` older than the actor's last two snapshots.
@@ -171,6 +194,7 @@ pub(super) fn plan(db: &Connection) -> Result<Option<PrunePlan>> {
         references: find(db, "log_objects", UNUSED)?,
         receipts: find(db, "log", UNREFERENCED)?,
         settled: find(db, "effects", FORGOTTEN)?,
+        released: find(db, "released_objects", &expired())?,
     };
     let [messages, wakes] = &plan.feeds;
     let found = [
@@ -180,6 +204,7 @@ pub(super) fn plan(db: &Connection) -> Result<Option<PrunePlan>> {
         &plan.references,
         &plan.receipts,
         &plan.settled,
+        &plan.released,
     ];
     Ok(found.iter().any(|ids| *ids != "[]").then_some(plan))
 }
@@ -219,10 +244,16 @@ impl HomeWriter {
             &format!("DELETE FROM log WHERE {LISTED} AND {UNREFERENCED}"),
             [&plan.receipts],
         )?;
-        tx.execute(
-            "DELETE FROM released_objects WHERE at_ms<?",
-            [now_ms() - GRACE_MS],
-        )?;
+        let expired: Vec<String> = tx
+            .prepare(&format!(
+                "DELETE FROM released_objects WHERE {LISTED} AND {} RETURNING digest",
+                expired()
+            ))?
+            .query_map([&plan.released], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for digest in &expired {
+            count_down(&tx, digest)?;
+        }
         tx.commit()?;
         Ok(Pruned {
             history,

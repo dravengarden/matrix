@@ -13,8 +13,21 @@ const SENDER: &str = "matrix.core/";
 /// The sender an actor sees for a message from Core.
 const FROM: &str = "matrix.core";
 
+/// Names only the host uses. No Pack can run under one.
+const RESERVED: &str = "matrix.";
+
+pub fn is_reserved(actor: &str) -> bool {
+    actor.starts_with(RESERVED)
+}
+
 pub(super) fn is_core(actor: &str) -> bool {
     actor.starts_with(SENDER)
+}
+
+/// The actor that stands for Core in one component and scope. The length
+/// keeps two pairs apart whatever characters they contain.
+fn sender_for(component: &str, owner_scope: &str) -> String {
+    format!("{SENDER}{}/{component}/{owner_scope}", component.len())
 }
 
 /// How a receiving actor sees `sender`.
@@ -113,7 +126,7 @@ impl<D: CoreTables> CoreTx<'_, D> {
             payload,
         } = *message;
         ensure!(
-            ![owner_scope, component, recipient].contains(&"") && !is_core(recipient),
+            ![owner_scope, component, recipient].contains(&"") && !is_reserved(recipient),
             "invalid message"
         );
         let deleted: bool = self
@@ -134,7 +147,18 @@ impl<D: CoreTables> CoreTx<'_, D> {
         );
         // The queue takes scope and component from the sender's own actor,
         // which also lets an earlier release deliver this entry.
-        let sender = format!("{SENDER}{component}/{owner_scope}");
+        let sender = sender_for(component, owner_scope);
+        let foreign: bool = self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM actors LEFT JOIN actor_components USING(actor)
+                 WHERE actor=? AND (owner_scope<>? OR component IS NOT ?))",
+            )?
+            .query_row([&sender, owner_scope, component], |row| row.get(0))?;
+        ensure!(
+            !foreign,
+            "Core sender belongs to another scope or component"
+        );
         let revision: i64 = self
             .db
             .prepare_cached(
