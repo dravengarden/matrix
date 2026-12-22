@@ -28,7 +28,7 @@ follow in Stage 8.
 | `peer_notices`, `peer_watches` | Messages; the watch is `session` state | 9 |
 | `capacity_waiters` | Messages to `quota` | 10 |
 | `swarms`, `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks` | `swarm` | 10 |
-| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow` | 10 |
+| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; notices move with `call` | 9 |
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
 | `background_commands`, `background_command_notices` | `task` | 9 |
 | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
@@ -38,7 +38,7 @@ follow in Stage 8.
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
 | `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `doc`; list, place and Trash mark in `library` | 7 |
 | `doc_translation_cache` | Cache as Objects; may be deleted | 10 |
-| `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal` | 10 |
+| `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
 | `web_push_subscriptions`, `web_push_subscription_capabilities` | Core (endpoint keys) | 10 |
 | `experiments`, `experiment_revisions`, `experiment_proposals`, `experiment_decision_snapshots`, `experiment_audit_log` | `experiment` | 10 |
@@ -240,7 +240,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Delegation `rt/sol_delegation/gate/quota.rs` | `call` and `quota` | 9 |
 | Peer notices `rt/peer_notices.rs` and its recovery | Messages | 9 |
 | Swarms `rt/swarms.rs`, `rt/swarms/` (`board`, `reconcile`, `spawn`) | `swarm` | 10 |
-| Workflows `rt/workflows.rs`, `rt/workflows/` (`reconcile`, `rpc`) | `workflow` | 10 |
+| Workflows `rt/workflows.rs`, `rt/workflows/` (`reconcile`, `rpc`) | `workflow` | 9 |
 | Automations `rt/automations/engine.rs`, `rt/automations/engine/observe.rs` | `automation` | 10 |
 | Background commands `rt/background_commands.rs`, `rt/background_commands/reconcile.rs` | `task` | 9 |
 | Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 10 |
