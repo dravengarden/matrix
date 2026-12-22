@@ -7,7 +7,6 @@ use crate::config::schema::{
 use crate::core::settings_keys::{MACHINE_MAINTENANCE_PREFIX, SESSION_RESOURCE_WAIT_PREFIX};
 use crate::machine_protocol::MachineCapacity;
 
-mod claude_release;
 pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
@@ -26,7 +25,6 @@ pub struct Coordinator {
     reclaiming: parking_lot::Mutex<std::collections::HashSet<String>>,
     /// Crashed sessions whose worker is still attached (detection only).
     pub crashed_workers: crashed_workers::Observed,
-    claude_releases: claude_release::Spacing,
 }
 
 impl Coordinator {
@@ -327,6 +325,16 @@ fn account_parked(state: &Arc<AppState>, meta: &crate::core::SessionMeta) -> boo
     reason.is_some()
 }
 
+/// The sessions of a released Claude account start one after another: show
+/// that this one waits for its turn and skip it. `take` takes the turn.
+fn start_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, take: bool) -> bool {
+    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take);
+    if let Some(reason) = reason {
+        wait(&state.hub, &meta.id, reason);
+    }
+    reason.is_some()
+}
+
 /// End the session's wait, and the explicit intent of a send it held.
 pub fn clear_wait(hub: &Hub, session: &str) {
     hub.clear_resource_wait(session);
@@ -427,7 +435,6 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             .then(|| state.hub.returned_dispatch_head(&meta.id))
             .flatten();
         let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
-        let held = claude_release::was_held(meta, &reason);
         state.hub.set_resource_wait(&meta.id, Some(reason));
         let Some(info) = state.hub.session_info(&meta.id) else {
             continue;
@@ -437,9 +444,7 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             continue;
         }
         if retries_wait(meta, retry, explicit) {
-            if retry_blocked(state, meta, explicit)
-                || (held && !state.session_maintenance.claude_releases.ready(meta))
-            {
+            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false) {
                 continue;
             }
             if holds_worker_slot(&state.runtime_router, meta) {
@@ -459,8 +464,8 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
                     continue;
                 }
             }
-            if held {
-                state.session_maintenance.claude_releases.started(meta);
+            if start_waits(state, meta, true) {
+                continue;
             }
             if explicit {
                 state.hub.retry_explicit_wait(&meta.id);

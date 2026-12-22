@@ -15,6 +15,11 @@ use super::{AccountState, Control};
 use crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX;
 
 const LOGIN_REJECTED: &str = "login_rejected:";
+/// The stored reason of a rejected sign-in nobody can name. No later sign-in
+/// is known to replace it, so a person releases it.
+pub const UNKNOWN_LOGIN: &str = "unknown_login_rejected";
+/// The reason of the `ok` state after a newer sign-in ended a hold.
+pub const SIGNED_IN_AGAIN: &str = "signed_in_again";
 
 /// Why Claude refused the account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +34,8 @@ pub enum ClaudeRefusal {
 /// Classify a turn ending (`error: ...`) or a worker's crash detail.
 #[must_use]
 pub fn classify(ending: &str) -> Option<ClaudeRefusal> {
-    let error = ending.strip_prefix("error: ").unwrap_or(ending);
-    let projected = error.strip_prefix("acp connection: ").unwrap_or(error);
-    if projected.starts_with(PROVIDER_AUTH_REQUIRED_PREFIX) {
+    let error = unwrapped(ending);
+    if error.starts_with(PROVIDER_AUTH_REQUIRED_PREFIX) {
         return Some(ClaudeRefusal::Login);
     }
     match error_kind(error)?.as_str() {
@@ -42,9 +46,33 @@ pub fn classify(ending: &str) -> Option<ClaudeRefusal> {
     }
 }
 
+/// The ACP error inside what the worker and the Machine say around it: a turn
+/// (`error: `), a connection, and a worker that never became ready.
+fn unwrapped(ending: &str) -> &str {
+    let mut error = ending.strip_prefix("error: ").unwrap_or(ending);
+    error = error
+        .strip_prefix("fallback after generation launch failed: ")
+        .unwrap_or(error);
+    if let Some((worker, detail)) = error.split_once(" before readiness: ")
+        && let Some(worker) = worker.strip_prefix("worker ")
+        && let Some((_, end)) = worker.split_once(' ')
+        && matches!(
+            end,
+            "exited" | "entered Some(Crashed)" | "entered Some(Exited)"
+        )
+    {
+        error = detail;
+    }
+    error.strip_prefix("acp connection: ").unwrap_or(error)
+}
+
 /// `errorKind` of the data that ends an ACP internal error. The data is the
 /// one suffix that is a complete JSON object, so JSON quoted in the message
 /// before it does not count.
+///
+/// An error without data whose message itself ends in such JSON cannot be told
+/// apart here. It holds the account although Anthropic refused nothing. That
+/// is the safe direction: a person releases it, and nothing was sent.
 fn error_kind(error: &str) -> Option<String> {
     let mut rest = error.strip_prefix("Internal error")?;
     while let Some((_, suffix)) = rest.split_once(": ") {
@@ -79,6 +107,11 @@ fn parse(reason: &str) -> Option<(&str, u64)> {
 
 /// Whether the hold in place stays as it is: a rejected sign-in never replaces
 /// a hold only a person may end, and a repeated one changes nothing.
+///
+/// One Machine is recorded, because an account has one: the Controller admits
+/// Claude on a single Machine (`RuntimeRestrictions`), for signing in as for
+/// running. A rejection from another one changes nothing; should the pin have
+/// moved in between, a person releases the hold.
 #[must_use]
 pub fn keeps(current: (AccountState, &str), next: (AccountState, &str)) -> bool {
     if current.0 != AccountState::VerificationRequired || next.0 != current.0 {
@@ -91,6 +124,8 @@ pub fn keeps(current: (AccountState, &str), next: (AccountState, &str)) -> bool 
 }
 
 const LOGIN_WAIT: &str = "Claude rejected this account's sign-in; sign in to it again";
+const UNKNOWN_LOGIN_WAIT: &str =
+    "Claude rejected this account's sign-in; sign in to it again, then release it";
 const ON_HOLD_WAIT: &str = "Anthropic put this account on hold; release it when that is resolved";
 
 /// What a waiting session shows, when `reason` is one of these holds. A
@@ -100,19 +135,23 @@ pub fn describe(reason: &str) -> Option<&'static str> {
     if reason.starts_with(LOGIN_REJECTED) {
         return Some(LOGIN_WAIT);
     }
-    (reason == "account_on_hold").then_some(ON_HOLD_WAIT)
+    match reason {
+        UNKNOWN_LOGIN => Some(UNKNOWN_LOGIN_WAIT),
+        "account_on_hold" => Some(ON_HOLD_WAIT),
+        _ => None,
+    }
 }
 
-/// Whether a session's stored wait came from one of these holds.
+/// The control revision that ended the account's last hold, and when. An owner
+/// also clears other states this way; what follows is spaced the same.
 #[must_use]
-pub fn is_wait(wait: &str) -> bool {
-    [
-        LOGIN_WAIT,
-        ON_HOLD_WAIT,
-        AccountState::VerificationRequired.describe_for("claude-code"),
-    ]
-    .iter()
-    .any(|text| wait.ends_with(text))
+pub fn release(control: &Control) -> Option<(i64, i64)> {
+    let released = control.state == AccountState::Ok
+        && matches!(
+            control.reason.as_str(),
+            SIGNED_IN_AGAIN | "owner_clear" | "owner_unblock"
+        );
+    released.then_some((control.revision, control.updated_at_ms))
 }
 
 #[cfg(test)]
@@ -141,6 +180,31 @@ mod tests {
             )),
             Some(ClaudeRefusal::Person("verification_required"))
         );
+        // A worker that failed while it started or restored its session.
+        let ended = r#"Internal error: no replies: {"errorKind":"verification_required"}"#;
+        for ending in [
+            format!("acp connection: {ended}"),
+            format!("worker sess-1 exited before readiness: acp connection: {ended}"),
+            format!(
+                "worker sess-1 entered Some(Crashed) before readiness: acp connection: {ended}"
+            ),
+            format!(
+                "fallback after generation launch failed: worker sess-1 exited before readiness: \
+                 acp connection: {ended}: worker sess-1 exited before readiness: acp connection: {ended}"
+            ),
+        ] {
+            assert_eq!(
+                classify(&ending),
+                Some(ClaudeRefusal::Person("verification_required")),
+                "{ending}"
+            );
+        }
+        assert_eq!(
+            classify(&format!(
+                "worker sess-1 exited before readiness: acp connection: {login}"
+            )),
+            Some(ClaudeRefusal::Login)
+        );
         assert_eq!(
             classify(&failed("held", r#"{"errorKind":"account_on_hold"}"#)),
             Some(ClaudeRefusal::Person("account_on_hold"))
@@ -157,6 +221,7 @@ mod tests {
             format!("error: the model said {PROVIDER_AUTH_REQUIRED_PREFIX}x"),
             format!("error: Internal error: {PROVIDER_AUTH_REQUIRED_PREFIX}x"),
             format!("error: {quoted}"),
+            format!("the model quoted worker sess-1 exited before readiness: {quoted}"),
             failed(
                 &format!("it printed: {quoted}"),
                 r#"{"errorKind":"server_error"}"#,
@@ -176,7 +241,8 @@ mod tests {
         let held = AccountState::VerificationRequired;
         let (old, new) = (login_reason("hawk", 4), login_reason("hawk", 5));
         let keeps = |current: &str, next: &str| keeps((held, current), (held, next));
-        assert!(keeps("verification_required", &old));
+        assert!(keeps("verification_required", &old) && keeps(UNKNOWN_LOGIN, &old));
+        assert!(!keeps(&old, UNKNOWN_LOGIN) && parse(UNKNOWN_LOGIN).is_none());
         assert!(keeps(&old, &old) && keeps(&new, &old));
         assert!(!keeps(&old, &new));
         assert!(!keeps(&old, "verification_required"));

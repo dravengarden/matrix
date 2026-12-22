@@ -320,7 +320,6 @@ pub(super) async fn persist_native_auth_expired_before_ack(
     else {
         return;
     };
-    super::turn_end::signal_rejected_login(shared, session_id, detail, notification.generation);
     let store = shared.native_store.lock().clone();
     if let Some((_, store)) = store
         && let Ok(Some((_, completion))) = store
@@ -356,7 +355,6 @@ pub(super) async fn persist_native_auth_expired_before_ack(
 pub(super) fn notify_native_auth_expired_for_session(
     shared: &Shared,
     session_id: &str,
-    detail: &str,
     explicit_launch: Option<&StartSession>,
     stable_observed_at_ms: Option<i64>,
 ) {
@@ -368,6 +366,5 @@ pub(super) fn notify_native_auth_expired_for_session(
     ) else {
         return;
     };
-    super::turn_end::signal_rejected_login(shared, session_id, detail, notification.generation);
     crate::controller_hooks::on_native_auth_expired(notification);
 }

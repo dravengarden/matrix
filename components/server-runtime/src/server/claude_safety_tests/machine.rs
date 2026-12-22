@@ -25,6 +25,15 @@ pub(super) struct Delivered {
     pub(super) text: String,
 }
 
+/// How a Machine reports a worker that failed while it started.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Reported {
+    /// The worker connected and said so itself.
+    ByWorker,
+    /// Only the Machine's snapshot of the dead worker says it.
+    BySnapshot,
+}
+
 #[derive(Default)]
 struct Worker {
     /// What it was started with, which it reports with every snapshot.
@@ -34,6 +43,9 @@ struct Worker {
     /// How many workers the session had before this one.
     replaced: u32,
     crashed: bool,
+    exit_detail: Option<String>,
+    /// Not ready yet.
+    starting: bool,
     turn: Option<String>,
     last_seq: u64,
     /// Events no Controller has acknowledged.
@@ -47,6 +59,11 @@ struct State {
     /// Accept a prompt without telling the Controller.
     silent: bool,
     overlapping: usize,
+    /// Workers started or replaced.
+    launches: usize,
+    /// Messages for a turn that was running.
+    steered: usize,
+    refused_starts: BTreeMap<String, (Reported, String)>,
     frames: Vec<String>,
     connection: Option<mpsc::UnboundedSender<Frame>>,
 }
@@ -69,6 +86,7 @@ impl State {
     /// Start a worker, in place of the session's last one.
     fn start(&mut self, session: &str, mut launch: StartSession) {
         launch.adopt_only = false;
+        self.launches += 1;
         let replaced = self
             .workers
             .get(session)
@@ -108,16 +126,19 @@ impl State {
             "state": match worker.turn {
                 Some(_) => "busy",
                 None if worker.crashed => "crashed",
+                None if worker.starting => "starting",
                 None => "running",
             },
             "agent_session_id": format!("native-{session}"),
             "native_thread_materialized": true,
             "config_options": [],
             // An idle worker says that no background task keeps it.
+            "supports_current_turn": true, "delivery_controls": {"version": 1},
             "reports_worker_pins": true, "worker_pinned_background_tasks": 0,
         }))
         .unwrap();
         snapshot.current_turn_id.clone_from(&worker.turn);
+        snapshot.exit_detail.clone_from(&worker.exit_detail);
         snapshot.last_runtime_seq = worker.last_seq;
         snapshot.launch.clone_from(&worker.launch);
         snapshot
@@ -183,6 +204,7 @@ impl Machine {
         let worker = state.workers.get_mut(session).unwrap();
         let turn_id = worker.turn.take().unwrap();
         worker.crashed = true;
+        worker.exit_detail = Some(error.into());
         state.event(
             session,
             RuntimeEvent::TurnEnded {
@@ -198,6 +220,20 @@ impl Machine {
                 detail: Some(error.into()),
             },
         );
+    }
+
+    /// The worker of `session` fails with `detail` before it is ready.
+    pub(super) fn refuse_start(&self, session: &str, how: Reported, detail: &str) {
+        let refusal = (how, detail.to_owned());
+        self.0.lock().refused_starts.insert(session.into(), refusal);
+    }
+
+    pub(super) fn launches(&self) -> usize {
+        self.0.lock().launches
+    }
+
+    pub(super) fn steered(&self) -> usize {
+        self.0.lock().steered
     }
 
     /// Whether the Machine receives `count` prompts within a minute.
@@ -313,6 +349,28 @@ fn describe(frame: &Frame) -> String {
     )
 }
 
+fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
+    let snapshot = |state: &State| Frame::Snapshot {
+        worker: Box::new(state.snapshot(&id)),
+    };
+    state.workers.get_mut(&id).unwrap().starting = true;
+    state.send(snapshot(state));
+    acknowledge(state, id.clone(), format!("ensure:{id}"));
+    let worker = state.workers.get_mut(&id).unwrap();
+    worker.crashed = true;
+    worker.exit_detail = Some(detail.clone());
+    match how {
+        Reported::ByWorker => state.event(
+            &id,
+            RuntimeEvent::Status {
+                state: WorkerState::Crashed,
+                detail: Some(detail),
+            },
+        ),
+        Reported::BySnapshot => state.send(snapshot(state)),
+    }
+}
+
 fn acknowledge(state: &State, session_id: String, command_id: String) {
     state.send(Frame::CommandAck {
         busy: None,
@@ -330,6 +388,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             if !session.adopt_only {
                 if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
                     state.start(&id, session);
+                    if let Some((how, detail)) = state.refused_starts.get(&id).cloned() {
+                        return fail_start(state, id, how, detail);
+                    }
                 }
             } else if let Some(worker) = state.workers.get_mut(&id) {
                 worker.staged = Some(session);
@@ -353,6 +414,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 worker: Box::new(state.snapshot(&session_id)),
             });
         }
+        CoreCommand::Steer { .. } => state.steered += 1,
         CoreCommand::Prompt {
             session_id,
             command_id,

@@ -2,45 +2,136 @@
 //! (`crate::account_controls::claude_hold` decides what counts).
 //!
 //! The hold is the account's ordinary control state, so the existing gates
-//! keep queued prompts in order and refuse worker launches. Running turns go
-//! on. Nothing here asks Anthropic anything: a rejected sign-in is over once
-//! the store holds a newer completed one, and every other hold is released by
-//! the owner's `clear`.
+//! keep queued prompts in order and refuse worker launches; [`send_gate`] asks
+//! once more where a command goes to the Machine. Running turns go on. Nothing here
+//! asks Anthropic anything: a rejected sign-in is over once the store holds a
+//! newer completed one, and every other hold is released by the owner's
+//! `clear`. The sessions of a released account start in turn (`claude_pace`).
+use super::claude_pace::Pace;
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
-use crate::remote_runtime::turn_end::TurnEnd;
+use crate::remote_runtime::account_gate::{Admission, Gate as SendGate, Recorder};
 
-/// Take over a turn ending of a named Claude account; `true` when it is one.
-pub(super) fn observe(state: &Arc<AppState>, meta: &SessionMeta, end: &TurnEnd) -> bool {
-    if meta.provider != "claude-code" {
-        return false;
-    }
-    if meta.provider_account_id.is_default() {
-        return true;
-    }
-    if let Some(refusal) = claude_hold::classify(&end.stop_reason)
-        && let Some(controls) = of(state)
-    {
-        let (meta, generation) = (meta.clone(), end.auth_generation);
-        // Registered before the ending is acknowledged, so the next queued
-        // prompt already waits.
-        controls.begin_signal(&meta);
-        tokio::spawn(async move { controls.hold_claude(&meta, refusal, generation).await });
-    }
-    true
+/// How long the frame that carries a refusal waits to be acknowledged for the
+/// hold to be stored. After that the connection starts over and repeats it.
+const STORED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+const NEXT_START: &str = "other sessions of this account start first";
+
+/// Where one start may be taken: when the queue is dispatched, and when the
+/// command goes to the Machine. Work can stay between the two for long.
+#[derive(Default)]
+pub(super) struct Paces {
+    dispatch: Pace,
+    transport: Pace,
 }
 
-/// Why the Claude account of `session` accepts no new work now. For the paths
-/// that reach a live worker without the launch gate.
+/// Stores the hold of a refused account. The account is parked as soon as the
+/// refusal is seen, also while the store cannot be written.
+pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
+    let weak = Arc::downgrade(state);
+    Arc::new(move |failure| {
+        let refusal = claude_hold::classify(&failure.ending)?;
+        let state = weak.upgrade()?;
+        let meta = state.hub.session_info(&failure.session_id)?.meta;
+        if !holds(&meta) {
+            return None;
+        }
+        let controls = of(&state)?;
+        controls.begin_signal(&meta);
+        let stored = tokio::spawn(async move {
+            controls
+                .hold_claude(&meta, refusal, failure.auth_generation)
+                .await;
+        });
+        Some(Box::pin(async move {
+            tokio::time::timeout(STORED_WITHIN, stored)
+                .await
+                .map_err(|_| "the store did not answer".to_owned())?
+                .map_err(|error| error.to_string())
+        }))
+    })
+}
+
+/// The last look at the account before a command goes to the Machine.
+pub fn send_gate(state: &Arc<AppState>) -> SendGate {
+    let weak = Arc::downgrade(state);
+    Arc::new(move |meta, take| {
+        let Some(controls) = weak.upgrade().as_ref().and_then(of) else {
+            return Admission::Held;
+        };
+        if !holds(meta) {
+            return Admission::Open;
+        }
+        if controls.refusal(meta).is_some() {
+            return Admission::Held;
+        }
+        let pace = &controls.cache.claude_paces.transport;
+        controls
+            .next_start(pace, meta, take)
+            .map_or(Admission::Open, Admission::After)
+    })
+}
+
+/// Why the refused Claude account of `session` accepts nothing now, for the
+/// paths that reach a live worker without the launch gate.
 pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
     let meta = state.hub.session_info(session)?.meta;
-    (meta.provider == "claude-code")
-        .then(|| parked_reason(state, &meta))
-        .flatten()
+    if !holds(&meta) {
+        return None;
+    }
+    of(state)?.refusal(&meta)
+}
+
+/// Why the session's queue waits although its account was released: another
+/// one started just now. `take` starts it.
+pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Option<&'static str> {
+    if !holds(meta) {
+        return None;
+    }
+    let controls = of(state)?;
+    let pace = &controls.cache.claude_paces.dispatch;
+    controls.next_start(pace, meta, take).map(|_| NEXT_START)
+}
+
+fn holds(meta: &SessionMeta) -> bool {
+    meta.provider == "claude-code" && !meta.provider_account_id.is_default()
 }
 
 impl Controls {
+    /// Reads the cache alone, never the Hub or a runtime: the transport asks
+    /// while it holds its own locks. A used-up quota is not a refusal; the
+    /// gates before this one own it.
+    fn refusal(&self, meta: &SessionMeta) -> Option<String> {
+        if !self.cache.loaded.load(Ordering::Acquire) {
+            return Some("account controls are loading".into());
+        }
+        if self.signal_pending(&meta.provider_account_id) {
+            return Some(SIGNAL_PENDING.into());
+        }
+        let control = self.cache.control(meta.provider_account_id.as_str())?;
+        match control.state {
+            AccountState::Ok | AccountState::RateLimited => None,
+            state => Some(
+                claude_hold::describe(&control.reason)
+                    .unwrap_or_else(|| state.describe_for(&control.provider_id))
+                    .to_owned(),
+            ),
+        }
+    }
+
+    fn next_start(
+        &self,
+        pace: &Pace,
+        meta: &SessionMeta,
+        take: bool,
+    ) -> Option<std::time::Duration> {
+        let control = self.cache.control(meta.provider_account_id.as_str());
+        let release = control.as_ref().and_then(claude_hold::release);
+        pace.wait(meta, release, self.env.now_ms(), take)
+    }
+
     /// Hold the account of `meta`, registered by [`Self::begin_signal`].
     /// Until the store has answered, the account stays parked.
     pub(super) async fn hold_claude(
@@ -68,19 +159,15 @@ impl Controls {
             ClaudeRefusal::Person(reason) => reason.to_owned(),
             ClaudeRefusal::Login => {
                 let current = self.current_login(owner, account, &meta.machine_id).await?;
-                // Without a recorded sign-in no new one could end the hold.
-                let Some(rejected) = generation.or(current) else {
-                    tracing::warn!(
-                        account = account.as_str(),
-                        "a rejected Claude sign-in has no recorded generation"
-                    );
-                    return Ok(());
-                };
-                // A worker of the replaced sign-in may still report late.
-                if current.is_some_and(|current| current > rejected) {
-                    return Ok(());
+                match generation.or(current) {
+                    // A worker of the replaced sign-in may still report late.
+                    Some(rejected) if current.is_some_and(|current| current > rejected) => {
+                        return Ok(());
+                    }
+                    Some(rejected) => claude_hold::login_reason(&meta.machine_id, rejected),
+                    // No later sign-in could be told from the rejected one.
+                    None => claude_hold::UNKNOWN_LOGIN.to_owned(),
                 }
-                claude_hold::login_reason(&meta.machine_id, rejected)
             }
         };
         let hold = policy::Transition {
@@ -117,7 +204,7 @@ impl Controls {
                 .enter(
                     &control,
                     AccountState::Ok,
-                    "signed_in_again",
+                    claude_hold::SIGNED_IN_AGAIN,
                     None,
                     Some(control.revision),
                     false,

@@ -294,6 +294,30 @@ async fn control(controls: &Controls) -> Control {
         .unwrap_or_else(|| initial(ACCOUNT, "owner", "antigravity"))
 }
 
+/// Neither the turn nor the store names the sign-in, so no later one can be
+/// told from it: a person ends the hold.
+#[tokio::test]
+async fn a_rejected_sign_in_of_unknown_generation_is_held_for_a_person() {
+    use crate::account_controls::claude_hold::ClaudeRefusal;
+    let (fake, controls, _root) = fixture().await;
+    let mut claude = meta(&fake, "s1");
+    claude.provider = "claude-code".into();
+    controls.begin_signal(&claude);
+    controls
+        .hold_claude(&claude, ClaudeRefusal::Login, None)
+        .await;
+    let held = control(&controls).await;
+    assert_eq!(held.state, AccountState::VerificationRequired);
+    assert!(
+        controls
+            .parked_reason(&claude)
+            .unwrap()
+            .contains("then release it")
+    );
+    controls.release_renewed_logins().await;
+    assert_eq!(control(&controls).await, held);
+}
+
 #[tokio::test]
 async fn admission_and_account_state_gate_dispatch_and_revival() {
     let (fake, controls, _root) = fixture().await;

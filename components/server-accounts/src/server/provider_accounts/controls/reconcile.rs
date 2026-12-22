@@ -68,14 +68,10 @@ pub fn turn_end_listener(state: &Arc<AppState>) -> crate::remote_runtime::turn_e
             .hub
             .session_info(&end.session_id)
             .map(|info| info.meta)
+            .filter(|meta| crate::provider_account::named_only(&meta.provider))
         else {
             return;
         };
-        if super::claude::observe(&state, &meta, &end)
-            || !crate::provider_account::named_only(&meta.provider)
-        {
-            return;
-        }
         let Some(transition) =
             policy::signal_transition(&policy::classify_stop_reason(&end.stop_reason))
         else {
