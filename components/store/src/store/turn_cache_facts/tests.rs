@@ -177,20 +177,26 @@ fn normalize_turn_usage_enforces_disjoint_breakdown_and_preserves_unknowns() {
     }
 }
 
+fn model_usage_fixture(rows: &Value, meta: Option<Value>) -> Value {
+    let mut raw = serde_json::Map::new();
+    if let Some(meta) = meta {
+        raw.insert("_meta".into(), meta);
+    }
+    raw.insert("_cowboy".into(), json!({ "modelUsage": rows }));
+    json!({ "raw": raw })
+}
+
 #[test]
 fn extract_session_model_uses_exact_and_provider_declared_equivalences_only() {
-    let fable_51_usage = json!({
-        "raw": { "_cowboy": { "modelUsage": [{ "model": "claude-fable-5-1" }] } }
-    });
-    let fable_52_usage = json!({
-        "raw": { "_cowboy": { "modelUsage": [{ "model": "claude-fable-5-2" }] } }
-    });
-    let multi_usage = json!({
-        "raw": { "_cowboy": { "modelUsage": [
+    let fable_51_usage = model_usage_fixture(&json!([{ "model": "claude-fable-5-1" }]), None);
+    let fable_52_usage = model_usage_fixture(&json!([{ "model": "claude-fable-5-2" }]), None);
+    let multi_usage = model_usage_fixture(
+        &json!([
             { "model": "claude-fable-5-1", "totalTokens": 500_000 },
             { "model": "claude-fable-5-2", "totalTokens": 50_000 }
-        ] } }
-    });
+        ]),
+        None,
+    );
     let fable_prefs = json!({ "model": "fable" });
     let fable_options = json!([{
         "id": "model",
@@ -267,6 +273,64 @@ fn extract_session_model_uses_exact_and_provider_declared_equivalences_only() {
         )
         .as_deref(),
         Some("model-a")
+    );
+}
+
+#[test]
+fn extract_session_model_resolves_claude_meta_and_builtin_aliases() {
+    // Claude Code live sessions report alias `default` / `opus` in `config_options`
+    // while `usage_update._meta["_claude/model"]` carries the exact turn billing model.
+    let claude_rows = json!([
+        { "model": "claude-opus-5-6", "totalTokens": 500_000 },
+        { "model": "claude-haiku-5-5", "totalTokens": 12_000 }
+    ]);
+    let claude_meta_usage = model_usage_fixture(
+        &claude_rows,
+        Some(json!({ "_claude/model": "claude-opus-5-6" })),
+    );
+    let claude_usage_only = model_usage_fixture(&claude_rows, None);
+    let claude_default_opts = json!([{ "id": "model", "currentValue": "default" }]);
+    let claude_opus_opts = json!([{ "id": "model", "currentValue": "opus[1m]" }]);
+    assert_eq!(
+        extract_session_model(Some(&claude_meta_usage), None, Some(&claude_default_opts))
+            .as_deref(),
+        Some("claude-opus-5-6")
+    );
+    assert_eq!(
+        extract_session_model(
+            Some(&claude_meta_usage),
+            Some(&json!({"model": "opus[1m]"})),
+            Some(&claude_opus_opts)
+        )
+        .as_deref(),
+        Some("claude-opus-5-6")
+    );
+    // Multi-model usage with subagent Haiku still resolves unambiguously to Opus.
+    assert_eq!(
+        extract_session_model(
+            Some(&claude_usage_only),
+            Some(&json!({"model": "opus[1m]"})),
+            Some(&claude_opus_opts)
+        )
+        .as_deref(),
+        Some("claude-opus-5-6")
+    );
+    // Conflicting user preference or contradictory family alias still stays None.
+    assert_eq!(
+        extract_session_model(
+            Some(&claude_meta_usage),
+            Some(&json!({"model": "sonnet"})),
+            Some(&claude_opus_opts)
+        ),
+        None
+    );
+    assert_eq!(
+        extract_session_model(
+            Some(&claude_meta_usage),
+            None,
+            Some(&json!([{ "id": "model", "currentValue": "sonnet" }]))
+        ),
+        None
     );
 }
 
