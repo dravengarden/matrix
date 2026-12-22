@@ -2090,8 +2090,8 @@ test("output that keeps arriving is read once per settle interval", async (t) =>
   connection.call = async (method) => {
     assert.equal(method, "process/read");
     reads++;
-    // One short line per read, like a build printing as it goes, for 300 ms.
-    const closed = Date.now() - started >= 300;
+    // One short line per read, like a build printing as it goes.
+    const closed = reads === 10;
     return {
       chunks: closed
         ? []
@@ -2110,9 +2110,10 @@ test("output that keeps arriving is read once per settle interval", async (t) =>
   const result = await tools.collectOutput("chatty", 10000);
   assert.equal(result.exitCode, 0);
   assert.equal(result.output, "line\n".repeat(seq));
-  // About ten settle intervals fit; without the wait every read returns at
-  // once and the count runs into the hundreds.
-  assert.ok(reads >= 5 && reads <= 16, `reads=${reads}`);
+  // A settle interval lies between two reads. Without the wait all ten return
+  // at once. A slow machine only takes longer; a timer may fire 1 ms early.
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 9 * 29, `elapsed=${elapsed}`);
 });
 
 test("a full page of output is drained without waiting", async (t) => {
