@@ -229,9 +229,8 @@ persisted dataset floor. Advance the release reader floor only after
 trial acceptance. Preserve the immutable portable bootstrap floor under
 req-6d2x7n.
 
-Forward host changes require `cardea-approved` unless req-ca5302 classifies
-them as `normal`. Rollback of a failing activation to the last accepted
-release requires no new approval. A compatible reader-only
+Forward host changes are recorded and need no approval under req-ca5302.
+Rollback to the last accepted release requires no new approval. A compatible reader-only
 recovery can start but cannot acknowledge new durable deletions. Preserve
 the installed writer requirement for the next forward release.
 

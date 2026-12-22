@@ -99,20 +99,18 @@ current verified authority.
 
 | Level | Permitted scope |
 | --- | --- |
-| `normal` | Everyday turns, workspace read/edit, development builds and hot deployment of strictly unprivileged first-party TypeScript Actor Packs. A forward NixOS release that the root-owned activator itself proves to be `routine` |
-| `cardea-approved` | Device enrollment or replacement, Cloudflare Worker deployment, every other forward change to host/NixOS, forward changes to Kernel, Watchdog or Domain A and every Pack holding any of `secret`, `custody`, `deploy`, `netmap` or `host-admin` after deployment |
+| `normal` | Everyday turns, workspace read/edit, development builds and hot deployment of strictly unprivileged first-party TypeScript Actor Packs. Forward changes to host/NixOS and Kernel (Controller) through the Columbus activators, including those started by an agent |
+| `cardea-approved` | Device enrollment or replacement, Cloudflare Worker deployment, forward changes to Watchdog or Domain A and every Pack holding any of `secret`, `custody`, `deploy`, `netmap` or `host-admin` after deployment |
 
 Evaluate the complete resulting capability set on the exact artifact
 digest, including retained privileges. Require matching consumed approval
 before the privileged effect. A cached map cannot approve a deployment.
-A NixOS release is `routine` only under the closure comparison of Columbus
-req-c7k5s8. A caller's claim, a path rule or a failed comparison never makes
-it `routine`. One Cardea review may approve a named set of exact patches and
-their effects for at most 24 hours.
-Under req-ab5307 the host activator may roll back a failing activation to
-the last accepted release without new online approval after checking the
-reader floor. A requested rollback below the host's security floor needs
-approval or break-glass.
+Host and Kernel changes are recorded by their activation receipts and need no
+human approval. This is owner decision D3 in `docs/host-isolation-design.md`,
+confirmed on 2026-12-22. The Pack activator is not their path and still refuses
+a core binary or host configuration without approval.
+Under req-ab5307 the host activator may roll back to the last accepted
+release without new online approval after checking the reader floor.
 Existing owner, scope and local policy checks still apply.
 
 Node and browser identity stays P-256. Hybrid-PQC scope is TLS key exchange
@@ -124,7 +122,7 @@ Node and browser identity stays P-256. Hybrid-PQC scope is TLS key exchange
 - Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::only_unprivileged_first_party_actor_is_normal`
 - Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::signed_deploy_then_replay_and_scoped_rollback`
 - Verified-by: `test:components/server-auth/src/deploy_approval/tests.rs::approved_components_can_recover_offline_without_cross_component_authority`
-- Verified-by: manual:Deploy an unprivileged Pack on a live Home, then take Cardea offline. Allow compatible rollback to the last accepted release and refuse an unapproved forward host change.
+- Verified-by: manual:Deploy an unprivileged Pack on a live Home, then take Cardea offline. Allow compatible rollback to the last accepted release and refuse an unapproved privileged Pack.
 
 ### ADDED req-ca5303: MatrixDialer chooses an authenticated path by logical node
 
@@ -339,7 +337,7 @@ action kind, target revision and local policy to the typed parameters.
 | Plugin installation | Exact Plugin, version, artifact, envelope and Machine |
 | Device enrollment or replacement | Stable identity tuple from req-ca5301 and the prior generation on replacement |
 | Cloudflare Worker deployment | Worker identity and exact artifact digest |
-| Forward host/NixOS, Kernel, Watchdog or Domain A change | Machine, component and exact release or configuration digest |
+| Forward Watchdog or Domain A change | Machine, component and exact release or configuration digest |
 | Privileged Pack deployment | Target, Pack identity, exact digest and complete post-deploy capability set |
 
 Reject unknown schemas, extra fields and changed retries. Hash RFC 8785
