@@ -497,7 +497,8 @@ pub async fn api_session_prompt(
         return send_delivery::submit(state, session_id, caller, req).await;
     }
     if let Some(response) = replayed_submit_response(&state, &session_id, &req, delivery).await {
-        return response;
+        let operation = req.operation.as_deref();
+        return prompt_admission::after_save(&state, &session_id, operation, response).await;
     }
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
@@ -532,8 +533,9 @@ pub async fn api_session_prompt(
             false,
         )
         .await;
+        return response;
     }
-    response
+    prompt_admission::after_save(&state, &session_id, Some(&p10_op), response).await
 }
 
 fn dispatch_prompt_under_fence(

@@ -28,6 +28,12 @@ pub enum RetryProof {
     NotApplied,
 }
 
+/// A receipt, and what to tell the actor when it settles.
+pub(super) struct Sent {
+    pub receipt: DispatchReceipt,
+    pub report: Option<Vec<u8>>,
+}
+
 struct DispatchAuthority {
     scope: String,
     device: String,
@@ -73,13 +79,19 @@ impl Drop for Running {
 }
 
 impl Running {
-    fn finish(mut self, response: Result<DispatchReceipt>) -> Result<Effect> {
+    fn finish(mut self, response: Result<Sent>) -> Result<Effect> {
         let mut home = self.home.lock();
-        let settled = response.and_then(|receipt| {
+        let settled = response.and_then(|Sent { receipt, report }| {
             amount(receipt.actual_minor)?;
             CrashPoint::BeforeSettle.hit();
-            home.writer
-                .complete(&self.attempt, receipt.outcome, receipt.actual_minor)
+            let (outcome, charge) = (receipt.outcome, receipt.actual_minor);
+            match report {
+                None => home.writer.complete(&self.attempt, outcome, charge),
+                Some(report) => {
+                    home.writer
+                        .complete_with_report(&self.attempt, outcome, charge, &report)
+                }
+            }
         });
         self.finished = true;
         if let Err(error) = settled {
@@ -130,6 +142,24 @@ impl<B, E> ActorRuntimeHost<B, E> {
     /// dispatch. The closure receives the persisted identity and payload.
     /// Cancellation or an inconclusive result fences the running worker.
     pub async fn dispatch<F: Future<Output = Result<DispatchReceipt>>>(
+        &self,
+        auth: Authority<'_>,
+        previous: &Attempt,
+        send: impl FnOnce(Effect) -> F,
+    ) -> Result<Effect> {
+        self.dispatch_reported(auth, previous, |effect| {
+            let response = send(effect);
+            async {
+                Ok(Sent {
+                    receipt: response.await?,
+                    report: None,
+                })
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn dispatch_reported<F: Future<Output = Result<Sent>>>(
         &self,
         auth: Authority<'_>,
         previous: &Attempt,

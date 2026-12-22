@@ -405,6 +405,9 @@ mod incident_classification_tests;
 mod replayed_submit_tests;
 
 #[cfg(test)]
+mod durable_dispatch_tests;
+
+#[cfg(test)]
 mod store_writer_tests;
 
 #[cfg(test)]

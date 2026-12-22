@@ -46,12 +46,13 @@ impl Hub {
     /// Preserve global queue/draft ID repair order even for cold shells.
     pub(super) fn repair_restored_pending(
         &self,
+        session_id: &str,
         queue: &mut Vec<QueuedMessage>,
         drafts: &mut Vec<QueuedMessage>,
         seen: &mut HashSet<String>,
     ) -> (bool, bool) {
         use crate::agent_model::LEGACY_AUTO_CONTINUE_PREFIX;
-        let mut healed = false;
+        let mut healed = self.park_handed_off_rows(session_id, queue, drafts);
         let queue_len = queue.len();
         let drafts_len = drafts.len();
         queue.retain(|message| {

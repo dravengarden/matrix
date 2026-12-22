@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod backend;
+mod deliveries;
 mod epoch_record;
 mod local_actor;
 pub mod startup;
@@ -85,7 +86,8 @@ pub trait HomeAdmissionHost: Send + Sync + 'static {
 
 struct Home {
     service: Arc<dyn backend::HomeAdmissionBackend>,
-    deployer: Option<Arc<dyn backend::PackDeployer>>,
+    /// One per Pack component. The first serves requests that name none.
+    deployers: Vec<Arc<dyn backend::PackDeployer>>,
     home_id: String,
     daily_budget_cap_minor: i64,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -173,7 +175,7 @@ impl HomeAdmissionHttpService {
         Self {
             home: Arc::new(tokio::sync::Mutex::new(Home {
                 service: Arc::new(service),
-                deployer: None,
+                deployers: Vec::new(),
                 home_id,
                 daily_budget_cap_minor,
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
@@ -191,6 +193,10 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/v1/home/admit", post(create))
         .route("/api/home-admission/v1/diagnostics", get(diagnostics))
         .route("/api/home-admission/v1/actors/turn", post(turn))
+        .route(
+            "/api/home-admission/v1/deliveries",
+            get(deliveries::list).post(deliveries::resolve),
+        )
         .route("/api/home-admission/v1/status", get(status))
         .route("/api/home-admission/v1/sessions", post(create))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -284,6 +290,7 @@ impl ApiError {
             "operation conflict" => Self(StatusCode::CONFLICT, "operation_conflict"),
             "stale revision" => Self(StatusCode::CONFLICT, "stale_revision"),
             "daily budget exhausted" => Self(StatusCode::TOO_MANY_REQUESTS, "budget_exhausted"),
+            "component mismatch" => Self::TARGET_MISMATCH,
             "actor unavailable" => Self(StatusCode::CONFLICT, "actor_unavailable"),
             _ => Self::UNAVAILABLE,
         }
@@ -344,6 +351,9 @@ async fn diagnostics(ingress: Ingress) -> Reply {
                     "epoch": d.epoch,
                     "wal_frames": d.wal_frames,
                     "unsettled_effects": d.unsettled_effects,
+                    "components": d.components,
+                    "pending_deliveries": d.deliveries.pending,
+                    "parked_deliveries": d.deliveries.parked,
                 }),
             ))
         })
@@ -362,6 +372,8 @@ enum Priority {
 #[serde(deny_unknown_fields)]
 struct TurnPayload {
     actor: String,
+    /// The Pack component that runs the actor. Defaults to the first one.
+    component_id: Option<String>,
     owner_scope: Option<String>,
     op_id: String,
     input: Value,
@@ -369,12 +381,20 @@ struct TurnPayload {
     priority: Priority,
 }
 
+const RESERVED: &str = "matrix.";
+
 async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) -> Reply {
     let Json(payload) = body?;
     if payload.actor.trim().is_empty() || payload.op_id.trim().is_empty() {
         return Err(ApiError::INVALID);
     }
+    // The driver's own operations and input types cannot be claimed.
+    let input_type = payload.input.get("type").and_then(Value::as_str);
+    if payload.op_id.starts_with(RESERVED) || input_type.is_some_and(|t| t.starts_with(RESERVED)) {
+        return Err(ApiError::INVALID);
+    }
     let origin = ingress.1.clone();
+    let component = payload.component_id.clone();
     // Sample the writer epoch after authentication. Drop the ingress guard
     // before evaluation so a signed revocation can fence the pending commit.
     let (service, home_epoch, owner_scope) = ingress
@@ -392,7 +412,14 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
                 .diagnostics(origin, &home.clock)
                 .map_err(ApiError::runtime)?
                 .ok_or(ApiError::PACK_UNAVAILABLE)?;
-            if d.active_generation.is_none() {
+            let active = match &component {
+                None => d.active_generation.is_some(),
+                Some(name) => d
+                    .components
+                    .iter()
+                    .any(|c| c.component_id == *name && c.active_generation.is_some()),
+            };
+            if !active {
                 return Err(ApiError::PACK_UNAVAILABLE);
             }
             Ok((home.service.clone(), d.epoch, home.home_id.clone()))
@@ -401,6 +428,8 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
     let receipt = service
         .run_turn(&Turn {
             actor: &payload.actor,
+            component: payload.component_id.as_deref(),
+            delivery: None,
             owner_scope: &owner_scope,
             op_id: &payload.op_id,
             origin: origin.borrowed(),
@@ -584,19 +613,23 @@ async fn deploy(
 ) -> Reply {
     let (deployer, home_id, payload) = {
         let home = service.home.lock().await;
-        let deployer = home.deployer.as_ref().ok_or(ApiError::PACK_UNAVAILABLE)?;
+        let first = home.deployers.first().ok_or(ApiError::PACK_UNAVAILABLE)?;
         let Json(payload) = body?;
         if payload
             .target_host_id
             .as_ref()
             .is_some_and(|id| id != &home.home_id)
-            || payload
-                .component_id
-                .as_deref()
-                .is_some_and(|id| id != deployer.component_id())
         {
             return Err(ApiError::TARGET_MISMATCH);
         }
+        let deployer = match payload.component_id.as_deref() {
+            None => first,
+            Some(id) => home
+                .deployers
+                .iter()
+                .find(|deployer| deployer.component_id() == id)
+                .ok_or(ApiError::TARGET_MISMATCH)?,
+        };
         (deployer.clone(), home.home_id.clone(), payload)
     };
     let value = deployer

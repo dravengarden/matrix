@@ -17,7 +17,7 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
     }}]);
     let receipt = {
         let mut home = host.home.lock();
-        let context = turn::TurnContext::from(&turn);
+        let context = turn::TurnContext::new(&turn, "default", true);
         let snapshot = envelope::snapshot(&home.writer, &context, AUTH)?;
         envelope::commit(
             &mut home,

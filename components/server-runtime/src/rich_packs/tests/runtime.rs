@@ -41,6 +41,8 @@ impl PoolBackend for Backend {
 fn turn<'a>(op_id: &'a str, input: Value) -> Turn<'a> {
     Turn {
         actor: "leader",
+        component: None,
+        delivery: None,
         owner_scope: AUTH.owner_scope,
         origin: AdmissionOrigin::LocalLoopback,
         home_epoch: 1,

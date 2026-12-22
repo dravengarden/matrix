@@ -106,7 +106,7 @@ impl Drop for PendingRecoveryActivationCommit {
             let mut claims = hub.inner.notice_claims.lock();
             if let Some(s) = sessions.get_mut(&sid) {
                 self.reservation.release_in_session(s);
-                hub.finish_in_flight_pending_commit(&sid, &s.queue, &s.drafts, &mut claims);
+                hub.finish_in_flight_pending_commit(&sid, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&sid);
             }
@@ -463,48 +463,28 @@ impl Hub {
                         crate::prompt_origin::DeliveryOrigin::cowboy("schedule_unverified")
                     })
             };
-            let dispatch_origin =
-                crate::prompt_origin::compute_dispatch_origin(m.origin.as_ref(), Some(&trigger));
+            let row = QueuedMessage {
+                id: self.next_qid(),
+                text: m.text,
+                content: m.content,
+                cmid,
+                schedule: None,
+                origin: m.origin,
+                initiator: Some(trigger.clone()),
+                explicit: None,
+            };
             if wired
                 && !s.meta.paused
                 && Self::ready(s, true)
                 && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, cmid.as_deref())
+                && self.context_allows_dispatch(session_id, row.cmid.as_deref())
             {
-                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
-                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-                s.in_flight = true;
-                s.dispatch_pending = Some(s.in_flight_epoch);
-                dispatch = Some(DispatchReq {
-                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                    session_id: session_id.to_owned(),
-                    text: m.text,
-                    content: m.content,
-                    cmid: Some(dispatch_cmid),
-                    explicit: false,
-                    origin: m.origin,
-                    initiator: Some(trigger.clone()),
-                    dispatch_origin,
-                    trigger,
-                });
+                dispatch = Some(self.begin_direct_dispatch(session_id, s, row, false, trigger));
+            } else if front {
+                s.queue.insert(0, row);
+                self.settle_explicit_locked(session_id, s);
             } else {
-                let id = self.next_qid();
-                let msg = QueuedMessage {
-                    id,
-                    text: m.text,
-                    content: m.content,
-                    cmid,
-                    schedule: None,
-                    origin: m.origin,
-                    initiator: Some(trigger),
-                    explicit: None,
-                };
-                if front {
-                    s.queue.insert(0, msg);
-                    self.settle_explicit_locked(session_id, s);
-                } else {
-                    s.queue.push(msg);
-                }
+                s.queue.push(row);
             }
         }
         self.emit_pending(session_id);
@@ -936,7 +916,7 @@ impl Hub {
                 preview_drafts.remove(pos);
                 let Some(rx) = self.send_acked_update_pending_with_retired(
                     &sid,
-                    preview_queue,
+                    Self::durable_queue_with(s, &preview_queue),
                     preview_drafts,
                     Vec::new(),
                     Vec::new(),
@@ -1011,7 +991,7 @@ impl Hub {
                 }
                 commit.reservation.release_in_session(s);
                 let snapshot = (s.queue.clone(), s.drafts.clone());
-                self.finish_in_flight_pending_commit(&sid, &snapshot.0, &snapshot.1, &mut claims);
+                self.finish_in_flight_pending_commit(&sid, s, &mut claims);
                 Some(snapshot)
             } else {
                 claims.in_flight_pending_commits.remove(&sid);
@@ -1046,7 +1026,7 @@ impl Hub {
                 s.unsettle_head_command();
                 self.write_receipts_locked(&sid, s);
             }
-            self.finish_in_flight_pending_commit(&sid, &s.queue, &s.drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&sid, s, &mut claims);
         } else {
             claims.in_flight_pending_commits.remove(&sid);
         }
@@ -1237,41 +1217,25 @@ impl Hub {
         let dispatch_origin =
             crate::prompt_origin::compute_dispatch_origin(m.origin.as_ref(), Some(&trigger));
         let is_owner_turn = dispatch_origin.is_owner();
+        let row = QueuedMessage {
+            id: self.next_qid(),
+            text: m.text,
+            content: m.content,
+            cmid: effective_cmid,
+            schedule: None,
+            origin: m.origin,
+            initiator: Some(trigger.clone()),
+            explicit: None,
+        };
         let dispatch = if wired
             && !s.meta.paused
             && s.meta.trashed_at_ms.is_none()
             && Self::ready(s, true)
             && s.queue.is_empty()
-            && self.context_allows_dispatch(session_id, effective_cmid.as_deref())
+            && self.context_allows_dispatch(session_id, row.cmid.as_deref())
         {
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.dispatch_pending = Some(s.in_flight_epoch);
-            let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(effective_cmid);
-            Self::note_dispatched(s, Some(&dispatch_cmid));
-            Some(DispatchReq {
-                ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                session_id: session_id.to_owned(),
-                text: m.text,
-                content: m.content,
-                cmid: Some(dispatch_cmid),
-                explicit: true,
-                origin: m.origin,
-                initiator: Some(trigger.clone()),
-                dispatch_origin,
-                trigger,
-            })
+            Some(self.begin_direct_dispatch(session_id, s, row, true, trigger))
         } else {
-            let row = QueuedMessage {
-                id: self.next_qid(),
-                text: m.text,
-                content: m.content,
-                cmid: effective_cmid,
-                schedule: None,
-                origin: m.origin,
-                initiator: Some(trigger),
-                explicit: None,
-            };
             if front {
                 s.queue.insert(0, row);
                 self.settle_explicit_locked(session_id, s);

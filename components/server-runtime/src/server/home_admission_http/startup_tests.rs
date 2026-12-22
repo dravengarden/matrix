@@ -595,7 +595,9 @@ async fn startup_shares_writer_and_shuts_down_without_a_pack() -> Result<()> {
     assert_eq!(
         body,
         json!({"home_id":"home","active_generation":null,"lkg_generation":null,
-        "in_flight":0,"draining":false,"epoch":live.epoch,"wal_frames":live.wal_frames,"unsettled_effects":0})
+        "in_flight":0,"draining":false,"epoch":live.epoch,"wal_frames":live.wal_frames,"unsettled_effects":0,
+        "pending_deliveries":0,"parked_deliveries":0,
+        "components":[{"component_id":"default","active_generation":null,"lkg_generation":null,"draining":false}]})
     );
     opened.shutdown().await
 }

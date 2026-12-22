@@ -1433,6 +1433,9 @@ pub enum StoreWrite {
         require_claim_release: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
+        /// Delete the wakeup due at this time: this queue holds its prompt.
+        #[serde(default)]
+        consumed_wakeup: Option<i64>,
     },
     /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
     /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
@@ -2100,17 +2103,6 @@ impl Hub {
         }
     }
 
-    /// Drop a session's persisted wakeup — called by the scheduler once it has
-    /// consumed (fired or dropped) the pending wakeup, so it won't re-fire on the
-    /// next restart.
-    pub fn clear_persisted_wakeup(&self, session_id: &str) {
-        if let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::DeleteWakeup {
-                session_id: session_id.to_owned(),
-            });
-        }
-    }
-
     /// Tell the scheduler a human turn arrived for a session, resetting its
     /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
     pub fn notify_human_turn(&self, session_id: &str) {
@@ -2327,7 +2319,7 @@ impl Hub {
                     last_event_at_ms,
                 } = r;
                 let (mut healed, removed_legacy_continuation) =
-                    self.repair_restored_pending(&mut queue, &mut drafts, &mut seen);
+                    self.repair_restored_pending(&meta.id, &mut queue, &mut drafts, &mut seen);
                 let id = meta.id.clone();
                 let explicit =
                     hub_queue::ExplicitIntent::restored(self, &id, &mut queue, &mut healed);

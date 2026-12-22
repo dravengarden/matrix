@@ -151,23 +151,6 @@ pub(super) fn append_dedup(target: &mut Vec<QueuedMessage>, incoming: &mut Vec<Q
     }
 }
 
-pub(super) fn durable_queue_with(s: &Session, queue: &[QueuedMessage]) -> Vec<QueuedMessage> {
-    let mut out = queue.to_vec();
-    if let Some((epoch, head)) = s.durable_handoff_head.as_ref()
-        && *epoch == s.in_flight_epoch
-        && s.in_flight
-        && !head.cmid.as_deref().is_some_and(|cid| {
-            out.iter()
-                .any(|existing| existing.cmid.as_deref() == Some(cid))
-        })
-        && !out.iter().any(|existing| existing.id == head.id)
-    {
-        let index = usize::from(s.explicit_head());
-        out.insert(index.min(out.len()), head.clone());
-    }
-    out
-}
-
 pub(super) fn prepare_moved_draft(
     mut draft: QueuedMessage,
     mover: &DeliveryOrigin,
