@@ -572,6 +572,12 @@ export is built. The transcripts need a format of their own, the next free numbe
 when their reader ships (3 if it follows the preferences). Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
+**Known gap.** The host's floor file must stay. If it is deleted after the move,
+the host starts and activates any release again. A release from `2c7ef4d0e` on
+still refuses by itself, because it reads the mark in the ledger. An older one has
+no such check and would show the old rows. No code covers this: do not delete the
+file, and restore it with floor 2 before any release is activated.
+
 A restore of only one database is closed too: main tables marked as moved without
 the domain in the ledger are **lost**, and preferences stay unavailable until the
 matching ledger is restored.
