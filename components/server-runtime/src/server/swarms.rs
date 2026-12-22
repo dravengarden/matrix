@@ -71,6 +71,12 @@ impl From<subagents::SubagentError> for SwarmError {
     }
 }
 
+/// Offer Swarm from a Home that runs no Pack, to test what sessions see.
+#[cfg(any(test, feature = "test-support"))]
+pub fn offer_for_test(state: &AppState, home: &Arc<HomeAdmissionHttpService>) {
+    let _ = state.swarms.0.set(Arc::downgrade(home));
+}
+
 type Result<T> = std::result::Result<T, SwarmError>;
 
 /// Offer Swarm if `home` runs the Pack. Returns the effects it may propose.

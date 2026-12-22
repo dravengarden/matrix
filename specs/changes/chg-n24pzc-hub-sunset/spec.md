@@ -588,7 +588,10 @@ Three domains wait, although their tables are empty or small:
   to its parent are one SQL transaction today, and the notice uses the delivery
   of call notices. Capacity and account checks share transactions with
   subagents and calls, and large bodies need Objects. Moving it earlier would
-  need a bridge that Stage 9 deletes again.
+  need a bridge that Stage 9 deletes again. Clearing a transcript also updates
+  workflow rows, in the transaction that clears every session, Claude's
+  included. Account revocation counts them too. All five tables are empty and
+  no session is offered workflows, so an earlier move would gain nothing.
 - **Preferences wait for Rust slots.** The `principal` actor is a Rust slot, and
   the runtime loads only Packs so far. The Supervisor also reads preferences
   inside the Controller, so a Pack would put a workerd call on that path.
