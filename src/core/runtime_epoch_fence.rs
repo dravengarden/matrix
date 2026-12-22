@@ -36,106 +36,40 @@
 //! has not yet reported a discarded native id, can project frames that carry
 //! no id until it does. Closing it needs a context identity on the wire.
 
-use std::collections::HashMap;
+//! The decisions are the `epoch` session rules; this file keeps the guard and
+//! the stored list of discarded native ids.
 
-use super::{Hub, settings_keys};
-
-/// Fenced epochs kept per session. One beyond this is old enough that its
-/// worker no longer emits frames; a discarded native id still fences it.
-const MAX_EPOCHS: usize = 32;
-/// Discarded native ids kept per session.
-const MAX_CLEARED_NATIVE: usize = 8;
+use super::{Hub, rule_inputs::rule_now, settings_keys};
+use crate::matrix_session_rules::{Rules, clear, epoch, settled};
 
 /// How the fence classifies one runtime frame's worker epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuntimeEpoch {
-    Current,
-    /// Bound to a context Clear discarded.
-    Fenced,
-    /// Admitted as current until this frame named a discarded native id: any
-    /// ownership it took while unidentified is void.
-    Reclassified,
-}
+pub use crate::matrix_session_rules::epoch::Verdict as RuntimeEpoch;
 
 #[derive(Default)]
-pub(super) struct EpochFence {
-    generation: u64,
-    /// Epoch -> (generation that admitted it, binding order).
-    epochs: HashMap<String, (u64, u64)>,
-    bound: u64,
-}
+pub(super) struct EpochFence(epoch::State);
 
 impl EpochFence {
     /// Start a new context: every epoch admitted so far is fenced.
     pub(super) fn advance(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-    }
-
-    fn stale(&self) -> u64 {
-        self.generation.wrapping_sub(1)
+        let discard = epoch::Command::Discard;
+        self.0 = settled(epoch::WorkerEpochs::decide(&self.0, discard, rule_now())).state;
     }
 
     /// `discarded`: the frame reports a native id Clear discarded.
     fn classify(&mut self, epoch: &str, discarded: bool) -> RuntimeEpoch {
-        let known = self.epochs.get(epoch).map(|(generation, _)| *generation);
-        if discarded {
-            // Also an epoch first admitted without its id: it runs the old context.
-            self.bind(epoch, self.stale());
-            return if known == Some(self.generation) {
-                RuntimeEpoch::Reclassified
-            } else {
-                RuntimeEpoch::Fenced
-            };
+        // Most frames only read.
+        if let Some(verdict) = self.0.known(epoch, discarded) {
+            return verdict;
         }
-        if let Some(generation) = known {
-            return if generation == self.generation {
-                RuntimeEpoch::Current
-            } else {
-                RuntimeEpoch::Fenced
-            };
-        }
-        self.bind(epoch, self.generation);
-        RuntimeEpoch::Current
+        let report = epoch::Command::Report {
+            epoch: epoch.to_owned(),
+            discarded,
+        };
+        let decided = settled(epoch::WorkerEpochs::decide(&self.0, report, rule_now()));
+        self.0 = decided.state;
+        // A report always gets its verdict.
+        (decided.events.first().copied()).unwrap_or(RuntimeEpoch::Fenced)
     }
-
-    #[cfg(test)]
-    fn admit(&mut self, epoch: &str, discarded: bool) -> bool {
-        self.classify(epoch, discarded) == RuntimeEpoch::Current
-    }
-
-    fn bind(&mut self, epoch: &str, generation: u64) {
-        if self.epochs.len() >= MAX_EPOCHS && !self.epochs.contains_key(epoch) {
-            // Forget an older current-generation epoch first (reloads leave
-            // them behind; a later frame binds it to the same generation
-            // again), never the newest one, which is the likely live owner.
-            // Only then the oldest fenced one.
-            let current = self.generation;
-            let newest = self
-                .epochs
-                .values()
-                .filter(|(bound, _)| *bound == current)
-                .map(|(_, order)| *order)
-                .max();
-            let victim = self
-                .epochs
-                .iter()
-                .filter(|(_, (_, order))| Some(*order) != newest)
-                .min_by_key(|(_, (bound, order))| (*bound != current, *bound, *order))
-                .map(|(epoch, _)| epoch.clone());
-            if let Some(victim) = victim {
-                self.epochs.remove(&victim);
-            }
-        }
-        self.bound = self.bound.wrapping_add(1);
-        self.epochs
-            .insert(epoch.to_owned(), (generation, self.bound));
-    }
-}
-
-/// The Machine broker's registry placeholder restates a declaration rather
-/// than a worker of either context; only its native id can identify it.
-fn placeholder(epoch: &str) -> bool {
-    epoch.starts_with("broker-")
 }
 
 fn cleared_key(session_id: &str) -> String {
@@ -184,18 +118,10 @@ impl Hub {
         native: Option<String>,
     ) -> (String, serde_json::Value) {
         let mut cleared = self.cleared_native(session_id);
-        if let Some(native) = native
-            && !cleared.contains(&native)
-        {
-            cleared.push(native);
-        }
-        let count = self
+        let agents = self
             .session_info(session_id)
             .map_or(1, |info| info.meta.agent_count);
-        let capacity =
-            MAX_CLEARED_NATIVE.max(usize::try_from(count).unwrap_or(1).saturating_mul(2));
-        let excess = cleared.len().saturating_sub(capacity);
-        cleared.drain(..excess);
+        clear::discard(&mut cleared, native, clear::natives_kept(agents));
         (cleared_key(session_id), serde_json::json!(cleared))
     }
 
@@ -231,52 +157,14 @@ impl Hub {
                 .as_ref()
                 .is_some_and(|ids| ids.iter().any(|id| id == native))
         });
-        if placeholder(epoch) {
-            return if discarded {
-                RuntimeEpoch::Fenced
-            } else {
-                RuntimeEpoch::Current
-            };
-        }
         session.runtime_epochs.classify(epoch, discarded)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EpochFence, MAX_EPOCHS};
+    use super::EpochFence;
     use crate::core::Hub;
-
-    #[test]
-    fn an_epoch_keeps_the_generation_that_first_admitted_it() {
-        let mut fence = EpochFence::default();
-        assert!(fence.admit("old", false));
-        fence.advance();
-        assert!(!fence.admit("old", false));
-        assert!(fence.admit("new", false));
-        // A worker first seen without its id, later reporting a discarded one.
-        assert!(fence.admit("late-id", false));
-        assert!(!fence.admit("late-id", true));
-        assert!(!fence.admit("late-id", false));
-    }
-
-    #[test]
-    fn eviction_forgets_current_epochs_before_fenced_ones() {
-        let mut fence = EpochFence::default();
-        assert!(fence.admit("fenced", false));
-        fence.advance();
-        for index in 0..MAX_EPOCHS * 2 {
-            assert!(fence.admit(&format!("e{index}"), false));
-        }
-        assert!(fence.epochs.len() <= MAX_EPOCHS);
-        assert!(!fence.admit("fenced", false));
-        // The newest current epoch survives eviction, so the next Clear fences it.
-        let newest = format!("e{}", MAX_EPOCHS * 2 - 1);
-        fence.bind("fenced-again", 0);
-        assert!(fence.epochs.contains_key(&newest));
-        fence.advance();
-        assert!(!fence.admit(&newest, false));
-    }
 
     #[test]
     fn a_discarded_native_id_survives_a_controller_restart() {

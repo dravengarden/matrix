@@ -1,11 +1,26 @@
 //! Session-local advance reservation and installation of the store's already
 //! committed marker. No user entry point initiates this reservation in S1.
+use super::rule_inputs::{rule_now, rule_status};
 use super::*;
+use crate::matrix_session_rules::advance::{Advance, Command, Refusal, Standing, State};
 
+/// Only sessions that have a reservation.
 #[derive(Default)]
-pub(super) struct LifecycleReservations {
-    advances: HashMap<String, String>,
-    maintenance: std::collections::HashSet<String>,
+pub(super) struct LifecycleReservations(HashMap<String, State>);
+
+impl LifecycleReservations {
+    fn settle(&mut self, session: &str, command: Command) -> Result<(), Refusal> {
+        let held = self.0.remove(session).unwrap_or_default();
+        let decided = Advance::decide(&held, command, rule_now());
+        let (next, answer) = match decided {
+            Ok(outcome) => (outcome.state, Ok(())),
+            Err(refusal) => (held, Err(refusal)),
+        };
+        if next != State::default() {
+            self.0.insert(session.to_owned(), next);
+        }
+        answer
+    }
 }
 
 pub struct ExecutionMaintenanceGuard {
@@ -15,12 +30,8 @@ pub struct ExecutionMaintenanceGuard {
 
 impl Drop for ExecutionMaintenanceGuard {
     fn drop(&mut self) {
-        self.hub
-            .inner
-            .agent_advance_reservations
-            .lock()
-            .maintenance
-            .remove(&self.session);
+        let mut reservations = self.hub.inner.agent_advance_reservations.lock();
+        let _ended = reservations.settle(&self.session, Command::EndMaintenance);
     }
 }
 
@@ -30,10 +41,9 @@ impl Hub {
         &self,
         session: &str,
     ) -> Result<ExecutionMaintenanceGuard, String> {
-        let mut state = self.inner.agent_advance_reservations.lock();
-        if state.advances.contains_key(session) || !state.maintenance.insert(session.into()) {
-            return Err("session lifecycle maintenance is in progress".into());
-        }
+        (self.inner.agent_advance_reservations.lock())
+            .settle(session, Command::StartMaintenance)
+            .map_err(|_taken| "session lifecycle maintenance is in progress")?;
         Ok(ExecutionMaintenanceGuard {
             hub: self.clone(),
             session: session.into(),
@@ -53,8 +63,9 @@ impl Hub {
         self.inner
             .agent_advance_reservations
             .lock()
-            .advances
-            .contains_key(session)
+            .0
+            .get(session)
+            .is_some_and(|held| held.operation.is_some())
     }
 
     /// Called under Supervisor's synchronous lifecycle lock; the reservation,
@@ -63,37 +74,34 @@ impl Hub {
         let _projection = self.runtime_projection_exclusive();
         let sessions = self.inner.sessions.lock();
         let state = sessions.get(session).ok_or("session unavailable")?;
-        if state.meta.status != Status::Exited
-            || !state.queue.is_empty()
-            || state.in_flight
-            || state.dispatch_pending.is_some()
-            || state.delivery_hold.is_some()
-            || state.active_turn_id.is_some()
-            || state
+        let standing = Standing {
+            status: rule_status(state.meta.status),
+            prompt: !state.queue.is_empty()
+                || state.in_flight
+                || state.dispatch_pending.is_some()
+                || state.delivery_hold.is_some()
+                || state.active_turn_id.is_some(),
+            unreadable_binding: state
                 .meta
                 .execution_binding
                 .as_ref()
-                .is_some_and(|binding| binding.decode().is_err() && binding.colocated().is_none())
-            || state.meta.closing
-            || state.clear_pending
-            || state.trash_pending
-            || state.meta.trashed_at_ms.is_some()
-            || state.lineage_pins > 0
-            || self.inner.context_edits.lock().contains(session)
-        {
-            return Err("session is not dormant for agent advance".into());
-        }
-        let mut reservations = self.inner.agent_advance_reservations.lock();
-        if reservations.maintenance.contains(session)
-            || reservations
-                .advances
-                .get(session)
-                .is_some_and(|old| old != op)
-        {
-            return Err("another session agent advance is pending".into());
-        }
-        reservations.advances.insert(session.into(), op.into());
-        Ok(())
+                .is_some_and(|binding| binding.decode().is_err() && binding.colocated().is_none()),
+            leaving: state.meta.closing
+                || state.clear_pending
+                || state.trash_pending
+                || state.meta.trashed_at_ms.is_some(),
+            in_use: state.lineage_pins > 0 || self.inner.context_edits.lock().contains(session),
+        };
+        let reserve = Command::Reserve {
+            operation: op.to_owned(),
+            standing,
+        };
+        (self.inner.agent_advance_reservations.lock())
+            .settle(session, reserve)
+            .map_err(|refusal| match refusal {
+                Refusal::NotDormant => "session is not dormant for agent advance".to_owned(),
+                Refusal::Taken => "another session agent advance is pending".to_owned(),
+            })
     }
 
     /// Startup loads the complete nonterminal set before admitting ingress.
@@ -104,15 +112,8 @@ impl Hub {
     ) -> anyhow::Result<()> {
         let mut reservations = self.inner.agent_advance_reservations.lock();
         for (session, operation) in pending {
-            anyhow::ensure!(
-                !reservations.maintenance.contains(&session)
-                    && reservations
-                        .advances
-                        .get(&session)
-                        .is_none_or(|old| old == &operation),
-                "multiple nonterminal advances"
-            );
-            reservations.advances.insert(session, operation);
+            let restored = reservations.settle(&session, Command::Restore { operation });
+            anyhow::ensure!(restored.is_ok(), "multiple nonterminal advances");
         }
         Ok(())
     }
@@ -123,21 +124,16 @@ impl Hub {
         self.inner
             .agent_advance_reservations
             .lock()
-            .advances
+            .0
             .iter()
-            .map(|(session, operation)| (session.clone(), operation.clone()))
+            .filter_map(|(session, held)| Some((session.clone(), held.operation.clone()?)))
             .collect()
     }
 
     pub fn release_agent_advance(&self, session: &str, op: &str) {
+        let operation = op.to_owned();
         let mut reservations = self.inner.agent_advance_reservations.lock();
-        if reservations
-            .advances
-            .get(session)
-            .is_some_and(|old| old == op)
-        {
-            reservations.advances.remove(session);
-        }
+        let _released = reservations.settle(session, Command::Release { operation });
     }
 
     pub fn apply_committed_agent_advance(

@@ -965,7 +965,7 @@
     "call:clear_idle_resource_wait": 1,
     "call:clear_resource_wait": 1,
     "call:commit_setting_locked": 1,
-    "call:edit_resource_wait": 3,
+    "call:edit_resource_wait": 2,
     "call:publish_setting": 1,
     "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
@@ -1948,7 +1948,7 @@
     "call:set_provider_update_when_idle": 1,
     "call:set_setting": 3,
     "call:set_status_if_revision": 1,
-    "call:settle_flight": 2,
+    "call:settle_flight": 3,
     "call:settle_restored_cancels": 1,
     "call:settle_stop": 1,
     "call:stop_after": 1,
@@ -1987,11 +1987,13 @@
   "src/core/clear_conversation.rs": {
     "call:apply_owner_turn_lost": 1,
     "call:begin_clear_discarding": 1,
+    "call:clear_state": 2,
     "call:clear_transcript_memory": 1,
     "call:commit_setting_locked": 2,
     "call:mark_context_cleared": 1,
     "call:reset_context": 1,
     "call:retire_sol_delegation_context": 1,
+    "call:settle_clear": 2,
     "ordering:sessions": 5,
     "setting:SESSION_CLEARED_WORKER_PREFIX": 1,
     "store_write:ClearAgentSession": 1,
@@ -2256,6 +2258,7 @@
     "call:set_status": 1,
     "call:set_status_if_revision": 3,
     "call:settle_flight": 6,
+    "call:take_restart_interruption": 1,
     "ordering:sessions": 6,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 2,
     "setting:SESSION_HIBERNATED_PREFIX": 2
@@ -2394,7 +2397,8 @@
   "src/core/runtime_reconciliation.rs": {
     "call:record_restart_interruption_at": 1,
     "call:set_status_if_revision": 1,
-    "ordering:sessions": 3
+    "call:settle_restart": 4,
+    "ordering:sessions": 4
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
@@ -2504,11 +2508,8 @@
     "store_write:PutSetting": 1
   },
   "src/core/worker_background.rs": {
-    "call:apply_snapshot": 2,
     "call:mutate_background": 2,
     "call:observe_worker_background_level": 1,
-    "call:reset_worker_background": 2,
-    "call:set_live_worker": 1,
     "ordering:sessions": 5
   },
   "src/local_operator.rs": {
