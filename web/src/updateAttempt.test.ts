@@ -124,7 +124,7 @@ test("the boot guard rolls back before it renders the tree that failed", async (
   // away during a deploy, and says nothing about the build.
   assert(forward > 0 && swapCheck > forward, "a module load error must never roll back");
   const rollback = boundary.slice(boundary.indexOf("private readonly rollBack"));
-  const settled = rollback.indexOf("clearUpdateAttempt(");
+  const settled = rollback.indexOf("settleUpdateAttempt(");
   assert(
     settled > 0 && settled < rollback.indexOf("location.replace("),
     "a rollback must settle the swap, or the restored build rolls back again",
@@ -161,6 +161,6 @@ test("a recovery for a missing chunk settles the swap before it navigates", asyn
   const recovery = await Bun.file(new URL("./bundleRecovery.ts", import.meta.url)).text();
   for (const intent of ["module_error_automatic_recovery", "module_error_manual_retry"]) {
     const at = recovery.indexOf(`markClientReloadIntent("${intent}")`);
-    assert(at > 0 && recovery.slice(at - 120, at).includes("clearUpdateAttempt("), intent);
+    assert(at > 0 && recovery.slice(at - 120, at).includes("settleUpdateAttempt("), intent);
   }
 });

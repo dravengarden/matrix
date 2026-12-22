@@ -291,35 +291,36 @@ test("native receipt operations coalesce before dispatch and own their deadlines
   }
 });
 
-for (const busy of [false, true]) {
-  test(`a steer whose turn ended runs once as the next turn${busy ? " ahead of the queue" : ""}`, async () => {
-    const client = queue();
-    const http = nativeHttpFixture();
-    try {
-      if (busy) applyQueuePatch(sessionId, 1, { queue: [{ id: "q-later", text: "later", content: [] }], drafts: [] }, [], true);
-      currentTurns.stage(cmid, deliveryTarget, false);
-      await mutateQueueDurably(sessionId, "addQueue", { row: nativeRow() }, cmid);
-      const work = currentTurnRequests.get(cmid)!;
-      await http.arrival(1);
-      http.requests[0]!.reply.resolve(Response.json({ status: "not_delivered", reason: "turn_unavailable" }));
-      await work;
-      expect(http.requests).toHaveLength(1);
-      // Exactly one new send under its own identity; the steer has retired.
-      expect(sent).toEqual([expect.objectContaining({
-        type: "submit", front: true, content: [image.block, { type: "text", text: "native message" }],
-      })]);
-      const next = client.pending().map((m) => m.id);
-      expect(next).toHaveLength(1);
-      expect(next[0]).not.toBe(cmid);
-      expect(rt.state.queues.get(sessionId)?.[0]).toEqual(expect.objectContaining({ cmid: next[0], text: "native message" }));
-      expect(rt.state.queues.get(sessionId)?.some((r) => r.currentTurn || r.status === "failed")).toBe(false);
-      expect(rt.presentationHoldCount).toBe(0);
-      expect(held?.nativeReceipts).toBeUndefined();
-    } finally {
-      http.restore();
-    }
-  });
+async function endedSteerRunsOnce(busy: boolean): Promise<void> {
+  const client = queue();
+  const http = nativeHttpFixture();
+  try {
+    if (busy) applyQueuePatch(sessionId, 1, { queue: [{ id: "q-later", text: "later", content: [] }], drafts: [] }, [], true);
+    currentTurns.stage(cmid, deliveryTarget, false);
+    await mutateQueueDurably(sessionId, "addQueue", { row: nativeRow() }, cmid);
+    const work = currentTurnRequests.get(cmid)!;
+    await http.arrival(1);
+    http.requests[0]!.reply.resolve(Response.json({ status: "not_delivered", reason: "turn_unavailable" }));
+    await work;
+    expect(http.requests).toHaveLength(1);
+    // Exactly one new send under its own identity; the steer has retired.
+    expect(sent).toEqual([expect.objectContaining({
+      type: "submit", front: true, content: [image.block, { type: "text", text: "native message" }],
+    })]);
+    const next = client.pending().map((m) => m.id);
+    expect(next).toHaveLength(1);
+    expect(next[0]).not.toBe(cmid);
+    expect(rt.state.queues.get(sessionId)?.[0]).toEqual(expect.objectContaining({ cmid: next[0], text: "native message" }));
+    expect(rt.state.queues.get(sessionId)?.some((r) => r.currentTurn || r.status === "failed")).toBe(false);
+    expect(rt.presentationHoldCount).toBe(0);
+    expect(held?.nativeReceipts).toBeUndefined();
+  } finally {
+    http.restore();
+  }
 }
+
+test("a steer whose turn ended runs once as the next turn", () => endedSteerRunsOnce(false));
+test("a steer whose turn ended runs once ahead of a waiting queue", () => endedSteerRunsOnce(true));
 
 test("a turn_unavailable receipt first read after a reload stays the owner's decision", async () => {
   held = { held: [cmid] };

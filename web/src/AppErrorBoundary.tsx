@@ -20,9 +20,9 @@ import { cleanRestart, recoverLatestBundle } from "./bundleRecovery";
 import { offersCleanRestart, readCrashRecovery, recoveryProbeDelayMs } from "./crashRecovery";
 import { isModuleLoadError } from "./moduleRecovery";
 import {
-  clearUpdateAttempt,
   rollbackToPreviousBuild,
   rolledBackNavigationUrl,
+  settleUpdateAttempt,
   updateSwapInFlight,
 } from "./updateAttempt";
 import {
@@ -157,7 +157,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
     }
     // The swap is settled. Left behind, its marker makes the restored build
     // look like a second failed start and roll back again.
-    clearUpdateAttempt(globalThis.localStorage);
+    settleUpdateAttempt();
     markClientReloadIntent("update_crash_rollback", result.version);
     globalThis.location.replace(rolledBackNavigationUrl(globalThis.location.href, Date.now()));
   };

@@ -421,9 +421,7 @@
         const fresh = attempt && typeof attempt.at === "number" &&
           Date.now() - attempt.at <= TTL_MS && Date.now() >= attempt.at;
         if (!fresh) {
-          try {
-            localStorage.removeItem(KEY);
-          } catch {}
+          window.__matrixSettleUpdateAttempt();
           return;
         }
         if (attempt.phase === "swapping") {
@@ -434,9 +432,7 @@
         }
         if (attempt.phase === "booting") {
           window.__cowboyUpdateBootFailed = attempt;
-          try {
-            localStorage.removeItem(KEY);
-          } catch {}
+          window.__matrixSettleUpdateAttempt();
         }
       })();
     </script>
