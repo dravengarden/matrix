@@ -1,0 +1,281 @@
+import { test } from "bun:test";
+import { assert, assertEquals } from "../../../tools/test-assert.ts";
+import { R0_LABELLED_SCENARIOS, SCENARIO_NOW } from "./replay-scenarios.ts";
+import {
+  aggregateCandidateScarcity,
+  canonicalOutageId,
+  computeBoundedL3RetryWakeMs,
+  DEFAULT_THRESHOLDS,
+  decideFromTable,
+  enforceDifficultyFloor,
+  evaluateSwitchStrategy,
+  normalizeQuotaGroup,
+  reconcileOutageId,
+  type CandidateInput,
+  type CandidatePoolClass,
+  type DifficultyLevel,
+  type RankedCandidate,
+  type TieState,
+  type WaitZone,
+} from "./strategy.ts";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+test("exhaustive decision table returns exactly one valid outcome for every input combination", () => {
+  const waitZones: readonly WaitZone[] = ["wait_short", "grey_warm", "grey_cold", "switch_long"];
+  const poolClasses: readonly CandidatePoolClass[] = [
+    "none_admissible",
+    "cheap_exact_or_surplus",
+    "scarce_exact",
+    "scarce_overprovisioned",
+  ];
+  const tieStates: readonly TieState[] = ["clear_winner", "close_tie"];
+  const difficulties: readonly DifficultyLevel[] = ["easy", "routine", "hard"];
+  const resetChoices: readonly (number | null)[] = [2 * HOUR, 3 * DAY, null];
+  const weakerChoices: readonly (readonly string[])[] = [[], ["weak-t1"]];
+
+  let tested = 0;
+  for (const waitZone of waitZones) {
+    for (const poolClass of poolClasses) {
+      for (const tieState of tieStates) {
+        for (const difficulty of difficulties) {
+          for (const resetInMs of resetChoices) {
+            for (const weakerCandidateIds of weakerChoices) {
+              const tiers: readonly ("T1" | "T2" | "T3")[] =
+                poolClass === "none_admissible"
+                  ? ["T1"]
+                  : poolClass === "scarce_overprovisioned" && difficulty === "easy"
+                    ? ["T2", "T3"]
+                    : poolClass === "scarce_overprovisioned"
+                      ? ["T3"]
+                      : difficulty === "easy"
+                        ? ["T1"]
+                        : difficulty === "routine"
+                          ? ["T2"]
+                          : ["T3"];
+              for (const topTier of tiers) {
+                const topCandidate: RankedCandidate | null =
+                  poolClass === "none_admissible"
+                    ? null
+                    : {
+                        agentId: `agent-${topTier.toLowerCase()}`,
+                        agentRevision: 1,
+                        providerId: "codex",
+                        custodyFamily: "openai",
+                        accountId: "acct-1",
+                        tier: topTier,
+                        scarcity:
+                          poolClass === "cheap_exact_or_surplus" ? "on_pace" : "scarce_weekly",
+                        minRemainingPct: 50,
+                        earliestResetInMs: 4 * DAY,
+                      };
+                const outcome = decideFromTable({
+                  waitZone,
+                  poolClass,
+                  tieState,
+                  difficulty,
+                  topCandidate,
+                  admissibleCandidateIds: topCandidate ? [topCandidate.agentId] : [],
+                  weakerCandidateIds,
+                  resetAtMs: resetInMs === null ? null : SCENARIO_NOW + resetInMs,
+                  resetInMs,
+                  thresholds: DEFAULT_THRESHOLDS,
+                });
+                tested += 1;
+
+                // Every cell produces a valid closed action with non-empty reasonCode.
+                assert(
+                  outcome.action === "wait" ||
+                    outcome.action === "switch" ||
+                    outcome.action === "escalate_l3" ||
+                    outcome.action === "pause_ask",
+                );
+                assert(outcome.reasonCode.length > 0);
+
+                // Invariant: wait_short ALWAYS waits.
+                if (waitZone === "wait_short") {
+                  assertEquals(outcome.action, "wait");
+                }
+                // Invariant: grey_warm NEVER switches without L3, and waits on scarce pools.
+                if (waitZone === "grey_warm") {
+                  assert(outcome.action === "wait" || outcome.action === "escalate_l3");
+                  if (poolClass !== "cheap_exact_or_surplus") {
+                    assertEquals(outcome.action, "wait");
+                  }
+                }
+                // Invariant: hard + none_admissible NEVER switches or escalates below floor.
+                if (poolClass === "none_admissible") {
+                  assert(outcome.action === "wait" || outcome.action === "pause_ask");
+                  if (waitZone === "switch_long" && weakerCandidateIds.length > 0) {
+                    assertEquals(outcome.reasonCode, "downgrade_blocked");
+                  }
+                }
+                // Invariant: easy + scarce_overprovisioned T3 NEVER auto-switches or escalates.
+                if (
+                  difficulty === "easy" &&
+                  poolClass === "scarce_overprovisioned" &&
+                  topTier === "T3"
+                ) {
+                  assert(outcome.action === "wait" || outcome.action === "pause_ask");
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert(tested >= 576, `expected exhaustive matrix >= 576 cells, ran ${tested}`);
+});
+
+test("Finding #2 property: weekly scarcity always vetoes short-window expiring_surplus", () => {
+  const shortRemValues = [40, 50, 75, 95];
+  const shortResetMins = [15, 60, 110];
+  const weeklyRemValues = [20, 25, 35, 39];
+  const weeklyResetDays = [3, 5, 6];
+
+  for (const sRem of shortRemValues) {
+    for (const sMin of shortResetMins) {
+      for (const wRem of weeklyRemValues) {
+        for (const wDay of weeklyResetDays) {
+          const candidate: CandidateInput = {
+            agentId: "t3-cand",
+            agentRevision: 1,
+            providerId: "codex",
+            custodyFamily: "openai",
+            accountId: "acct-1",
+            tier: "T3",
+            billing: "subscription",
+            ownerListed: true,
+            switchAgentsGranted: true,
+            agentInitiatedAllowed: true,
+            accountState: "ok",
+            targetGroupHeld: false,
+            weakAutoPaused: false,
+            sameMachinePlacement: true,
+            toolsAndModalityFit: true,
+            contextWindowFits: true,
+            riskAvoidBlocked: false,
+            windows: [
+              {
+                id: "5h",
+                windowMinutes: 300,
+                remainingPct: sRem,
+                resetsAtMs: SCENARIO_NOW + sMin * MIN,
+                observedAtMs: SCENARIO_NOW - MIN,
+                stale: false,
+              },
+              {
+                id: "7d",
+                windowMinutes: 10_080,
+                remainingPct: wRem,
+                resetsAtMs: SCENARIO_NOW + wDay * DAY,
+                observedAtMs: SCENARIO_NOW - MIN,
+                stale: false,
+              },
+            ],
+          };
+          const agg = aggregateCandidateScarcity(candidate, SCENARIO_NOW, "easy");
+          assertEquals(agg.scarcity, "scarce_weekly");
+        }
+      }
+    }
+  }
+});
+
+test("Finding #1 & #6 & #8: rust floor is immutable, outageId collapses usage/acct evidence, and L3 wake is bounded", () => {
+  // Finding #1: immutable minimum across all layers.
+  assertEquals(enforceDifficultyFloor("hard", "easy"), "hard");
+  assertEquals(enforceDifficultyFloor("hard", "routine"), "hard");
+  assertEquals(enforceDifficultyFloor("routine", "easy"), "routine");
+  assertEquals(enforceDifficultyFloor("easy", "hard"), "hard");
+  assertEquals(enforceDifficultyFloor("routine", undefined), "routine");
+
+  // Finding #6: usage five_hour vs acct primary (even straddling a 5m bucket
+  // boundary or missing reset on one side) collapse to ONE durable outageId.
+  const firstReset = SCENARIO_NOW + 60 * MIN;
+  const fromUsage = canonicalOutageId("owner-1", "anthropic", "acct-c1", "five_hour", firstReset);
+  const reconciledFromControl = reconcileOutageId(
+    [
+      {
+        outageId: fromUsage,
+        ownerId: "owner-1",
+        custodyFamily: "anthropic",
+        accountId: "acct-c1",
+        normalizedQuotaGroup: normalizeQuotaGroup("five_hour"),
+        resetAtMs: firstReset,
+      },
+    ],
+    {
+      ownerId: "owner-1",
+      custodyFamily: "anthropic",
+      accountId: "acct-c1",
+      quotaGroup: "primary",
+      resetAtMs: SCENARIO_NOW + 61 * MIN,
+    },
+  );
+  assertEquals(reconciledFromControl, fromUsage);
+  const reconciledUnknownReset = reconcileOutageId(
+    [
+      {
+        outageId: fromUsage,
+        ownerId: "owner-1",
+        custodyFamily: "anthropic",
+        accountId: "acct-c1",
+        normalizedQuotaGroup: normalizeQuotaGroup("five_hour"),
+        resetAtMs: firstReset,
+      },
+    ],
+    {
+      ownerId: "owner-1",
+      custodyFamily: "anthropic",
+      accountId: "acct-c1",
+      quotaGroup: "5h",
+      resetAtMs: null,
+    },
+  );
+  assertEquals(reconciledUnknownReset, fromUsage);
+
+  // Finding #8: bounded L3 retry wake = min(sourceReset, nextBudgetDay, now + 60m).
+  const nextDay = SCENARIO_NOW + 8 * HOUR;
+  assertEquals(computeBoundedL3RetryWakeMs(SCENARIO_NOW, null, nextDay), SCENARIO_NOW + 60 * MIN);
+  assertEquals(
+    computeBoundedL3RetryWakeMs(SCENARIO_NOW, SCENARIO_NOW + 20 * MIN, nextDay),
+    SCENARIO_NOW + 20 * MIN,
+  );
+  assertEquals(
+    computeBoundedL3RetryWakeMs(SCENARIO_NOW, SCENARIO_NOW + 3 * DAY, SCENARIO_NOW + 12 * MIN),
+    SCENARIO_NOW + 12 * MIN,
+  );
+});
+
+test("all 60 pre-labelled R0 scenarios match their independently authored expected outcomes", () => {
+  assert(
+    R0_LABELLED_SCENARIOS.length >= 50,
+    `need >= 50 labelled scenarios, found ${R0_LABELLED_SCENARIOS.length}`,
+  );
+  for (const scenario of R0_LABELLED_SCENARIOS) {
+    const decision = evaluateSwitchStrategy(scenario.input, DEFAULT_THRESHOLDS);
+    assertEquals(
+      decision.outcome.action,
+      scenario.expectedAction,
+      `scenario ${scenario.id} (${scenario.description}) expected ${scenario.expectedAction}, got ${decision.outcome.action} (${decision.outcome.reasonCode})`,
+    );
+    if (scenario.expectedReasonCode) {
+      assertEquals(
+        decision.outcome.reasonCode,
+        scenario.expectedReasonCode,
+        `scenario ${scenario.id} expected reason ${scenario.expectedReasonCode}, got ${decision.outcome.reasonCode}`,
+      );
+    }
+    if (scenario.expectedCandidateId && decision.outcome.action === "switch") {
+      assertEquals(
+        decision.outcome.candidateId,
+        scenario.expectedCandidateId,
+        `scenario ${scenario.id} expected candidate ${scenario.expectedCandidateId}`,
+      );
+    }
+  }
+});

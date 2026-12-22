@@ -1,0 +1,281 @@
+import { test } from "bun:test";
+import { assert, assertEquals } from "../../../tools/test-assert.ts";
+import type { RankedCandidate } from "./strategy.ts";
+import {
+  buildTopArbiterRequest,
+  validateTopArbiterResponse,
+  type ArbiterSlotInput,
+} from "./top-arbiter.ts";
+
+const NOW = 1_798_000_000_000;
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const NEXT_DAY = NOW + 8 * HOUR;
+
+const CAND_CODEX_T2: RankedCandidate = {
+  agentId: "agent-secret-codex-prod",
+  agentRevision: 4,
+  providerId: "codex",
+  custodyFamily: "openai",
+  accountId: "acct-real-openai-email@example.com",
+  tier: "T2",
+  scarcity: "scarce_weekly",
+  minRemainingPct: 35,
+  earliestResetInMs: 4 * 24 * HOUR,
+};
+
+const CAND_CLAUDE_T3: RankedCandidate = {
+  agentId: "agent-secret-claude-ovh",
+  agentRevision: 7,
+  providerId: "claude-code",
+  custodyFamily: "anthropic",
+  accountId: "acct-real-claude-ovh-99",
+  tier: "T3",
+  scarcity: "on_pace",
+  minRemainingPct: 68,
+  earliestResetInMs: 3 * HOUR,
+};
+
+function twoSlotInputs(): ArbiterSlotInput[] {
+  return [
+    {
+      sessionId: "sess-real-alpha-123",
+      outageId: "outage:owner:antigravity:acct-ag-1:gemini:r1",
+      sourceCauseEpoch: "until:1798100000000",
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      rustDifficultyFloor: "routine",
+      effectiveDifficulty: "routine",
+      urgency: "interactive",
+      waitZone: "grey_cold",
+      contextBucket: "small",
+      switchesSoFar: 0,
+      admissibleCandidates: [CAND_CODEX_T2],
+    },
+    {
+      sessionId: "sess-real-beta-456",
+      outageId: "outage:owner:antigravity:acct-ag-1:gemini:r1",
+      sourceCauseEpoch: "until:1798100000000",
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      rustDifficultyFloor: "hard",
+      effectiveDifficulty: "hard",
+      urgency: "interactive",
+      waitZone: "switch_long",
+      contextBucket: "large_cold",
+      switchesSoFar: 1,
+      admissibleCandidates: [CAND_CLAUDE_T3],
+    },
+  ];
+}
+
+function wrapOpenAi(content: string): string {
+  return JSON.stringify({
+    choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
+  });
+}
+
+test("facts-only arbiter request strips real session/account/agent IDs and enforces per-slot allowed sets", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const wire = JSON.stringify(built.chatRequest);
+
+  // Zero real identifiers leak onto the wire.
+  assert(!wire.includes("sess-real-alpha-123"));
+  assert(!wire.includes("sess-real-beta-456"));
+  assert(!wire.includes("agent-secret-codex-prod"));
+  assert(!wire.includes("agent-secret-claude-ovh"));
+  assert(!wire.includes("acct-real-openai-email"));
+  assert(!wire.includes("acct-real-claude-ovh-99"));
+
+  assertEquals(built.chatRequest.model, "deepseek-flash");
+  assertEquals(built.chatRequest.thinking.type, "disabled");
+  assertEquals(built.chatRequest.response_format.type, "json_object");
+  assertEquals(built.payload.slots.length, 2);
+  assertEquals(built.payload.slots[0]!.allowed_candidate_tokens, ["cand_01"]);
+  assertEquals(built.payload.slots[1]!.allowed_candidate_tokens, ["cand_02"]);
+  assert(built.maxEstimatedCostUsd < 0.002);
+});
+
+test("strict response validation rejects wrong slot, duplicate slot, unknown candidate, bad JSON and failure responses", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const ctx = {
+    nowMs: NOW,
+    sourceResetAtMs: NOW + 3 * 24 * HOUR,
+    nextUtcBudgetDayMs: NEXT_DAY,
+  };
+
+  // 1. Valid response with omitted second slot -> slot_01 switches, omitted slot_02 waits.
+  const validWithOmitted = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            {
+              slot_token: "slot_01",
+              action: "switch",
+              candidate_token: "cand_01",
+              reason_code: "long_outage_switch",
+            },
+          ],
+          reason_code: "partial_plan",
+          confidence: 0.88,
+          short_rationale: "Switch routine slot, wait on hard slot.",
+        }),
+      ),
+    },
+    built.tokenMap,
+    ctx,
+  );
+  assertEquals(validWithOmitted.ok, true);
+  if (validWithOmitted.ok) {
+    assertEquals(validWithOmitted.assignments.length, 2);
+    assertEquals(validWithOmitted.assignments[0]!.sessionId, "sess-real-alpha-123");
+    assertEquals(validWithOmitted.assignments[0]!.action, "switch");
+    assertEquals(validWithOmitted.assignments[0]!.agentId, "agent-secret-codex-prod");
+    assertEquals(validWithOmitted.assignments[0]!.agentRevision, 4);
+    assertEquals(validWithOmitted.assignments[1]!.sessionId, "sess-real-beta-456");
+    assertEquals(validWithOmitted.assignments[1]!.action, "wait");
+    assertEquals(validWithOmitted.assignments[1]!.reasonCode, "omitted_slot_wait");
+  }
+
+  // 2. Wrong slot token rejected.
+  const wrongSlot = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_99", action: "wait", candidate_token: null }],
+          reason_code: "bad",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    ctx,
+  );
+  assertEquals(wrongSlot.ok, false);
+  if (!wrongSlot.ok) assertEquals(wrongSlot.failureCode, "unknown_slot_token");
+
+  // 3. Duplicate slot token rejected.
+  const duplicateSlot = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
+            { slot_token: "slot_01", action: "wait", candidate_token: null },
+          ],
+          reason_code: "dup",
+          confidence: 0.8,
+        }),
+      ),
+    },
+    built.tokenMap,
+    ctx,
+  );
+  assertEquals(duplicateSlot.ok, false);
+  if (!duplicateSlot.ok) assertEquals(duplicateSlot.failureCode, "duplicate_slot_token");
+
+  // 4. Unknown candidate token rejected.
+  const unknownCand = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_99" }],
+          reason_code: "hallucinated",
+          confidence: 0.8,
+        }),
+      ),
+    },
+    built.tokenMap,
+    ctx,
+  );
+  assertEquals(unknownCand.ok, false);
+  if (!unknownCand.ok) assertEquals(unknownCand.failureCode, "candidate_not_allowed_for_slot");
+
+  // 5. Cross-slot candidate leak rejected (cand_01 is valid for slot_01, NOT for hard slot_02!).
+  const crossSlot = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_02", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "cross_slot_leak",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    ctx,
+  );
+  assertEquals(crossSlot.ok, false);
+  if (!crossSlot.ok) assertEquals(crossSlot.failureCode, "candidate_not_allowed_for_slot");
+
+  // 6. Empty / whitespace JSON (DeepSeek json_object documented failure mode) & malformed JSON rejected.
+  for (const [body, expectedCode] of [
+    [wrapOpenAi("   \n\t  "), "empty_message_content"],
+    [wrapOpenAi("{not-json"), "malformed_decision_json"],
+    ["", "empty_response_body"],
+    ["{bad-outer", "malformed_outer_json"],
+  ] as const) {
+    const res = validateTopArbiterResponse(
+      { kind: "http_ok", status: 200, rawBody: body },
+      built.tokenMap,
+      ctx,
+    );
+    assertEquals(res.ok, false);
+    if (!res.ok) {
+      assertEquals(res.failureCode, expectedCode);
+      assertEquals(res.fallbackAction, "pause_wait_notify");
+      assertEquals(res.boundedWakeAtMs, NOW + 60 * MIN);
+      assertEquals(res.manualResumeAllowed, true);
+    }
+  }
+
+  // 7. Transport faults: timeout, HTTP 402 (no prepaid balance), 401, 429, 503, budget exhausted.
+  for (const [transport, expectedCode] of [
+    [{ kind: "timeout" } as const, "arbiter_timeout"],
+    [{ kind: "http_error", status: 402 } as const, "arbiter_insufficient_balance"],
+    [{ kind: "http_error", status: 401 } as const, "arbiter_auth_rejected"],
+    [{ kind: "http_error", status: 429 } as const, "arbiter_rate_limited"],
+    [{ kind: "http_error", status: 503 } as const, "arbiter_http_503"],
+    [{ kind: "budget_exhausted" } as const, "arbiter_budget_exhausted"],
+  ] as const) {
+    const res = validateTopArbiterResponse(transport, built.tokenMap, ctx);
+    assertEquals(res.ok, false);
+    if (!res.ok) {
+      assertEquals(res.failureCode, expectedCode);
+      assertEquals(res.fallbackAction, "pause_wait_notify");
+      assertEquals(res.boundedWakeAtMs, NOW + 60 * MIN);
+      assertEquals(res.manualResumeAllowed, true);
+    }
+  }
+
+  // 8. Policy recheck catches source-hold recovery during L3 round-trip (Finding #3 & #4).
+  const sourceRecovered = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "switch",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      ...ctx,
+      recheckSlotPolicy: () => ({ ok: false, rejectCode: "source_hold_cleared" }),
+    },
+  );
+  assertEquals(sourceRecovered.ok, false);
+  if (!sourceRecovered.ok) assertEquals(sourceRecovered.failureCode, "source_hold_cleared");
+});
