@@ -32,7 +32,7 @@ import { TriggerSessionsSection } from "../../TriggerSessions";
 import { LoadingState, type MovePickSubject } from "../../sessions/SessionListChrome";
 import { SessionListOverlays } from "../../sessions/SessionListOverlays";
 import { renderSessionTreeRow } from "../../sessions/SessionListRows";
-import { SessionListTopBar, SessionMovePickStrip } from "../../sessions/SessionListTopBar";
+import { SessionListAttentionInbox, SessionListTopBar, SessionMovePickStrip } from "../../sessions/SessionListTopBar";
 import { handleDesktopSessionListKeyDown } from "../../sessions/useSessionListCommands";
 import { useSessionListState } from "../../sessions/useSessionListState";
 
@@ -302,10 +302,13 @@ function renderNavigatorRows({
   rowsCtx,
   rowsLive,
   attention,
-}: ReturnType<typeof useNavigatorState>) {
+}: ReturnType<typeof useNavigatorState>, loading: boolean) {
   const desktopRows = rowsCtx.desktop ? { live: rowsLive, attention } : undefined;
   return ordering.sortable.order.map((rowKey) => {
     const row = state.rowByKey.get(rowKey);
+    // The Browsers section closes the list; above the first sessions it would
+    // travel the whole pane once they load.
+    if (loading && row?.kind === "browser") return null;
     return row ? renderSessionTreeRow(row, rowKey, rowsCtx, desktopRows) : null;
   });
 }
@@ -414,7 +417,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               onChoose={() => state.performMove(null)}
             />
           )}
-          {(view === "workspace" || state.movePicking) && renderNavigatorRows(controller)}
+          {(view === "workspace" || state.movePicking) && renderNavigatorRows(controller, !loaded && sessions.length === 0)}
           {loaded && !state.movePicking && (
             <>
               {view === "automations" && (
@@ -454,10 +457,23 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               <LoadingState compact />
             ))}
         </List>
+        {unifiedHeader && <NavigatorInbox props={props} state={state} />}
         <NavigatorOverlays props={props} state={state} />
       </Stack>
     </>
   );
+}
+
+/** Below the list, so a request elsewhere moves no row. */
+function NavigatorInbox({
+  props,
+  state,
+}: {
+  props: DesktopNavigatorProps;
+  state: ReturnType<typeof useSessionListState>;
+}): React.JSX.Element | null {
+  if (state.movePicking || state.pinned) return null;
+  return <SessionListAttentionInbox sessions={props.sessions} onPick={props.onPick} />;
 }
 
 function NavigatorOverlays({

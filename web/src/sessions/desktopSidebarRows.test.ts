@@ -378,7 +378,7 @@ test("Compact sidebar model labels drop zero-value provider noise and version bo
   }
 });
 
-test("Compact desktop session metadata formats machine + model and renders after badges on Line 2", () => {
+test("Compact desktop session metadata formats machine + model and renders before badges on Line 2", () => {
   const localMeta = compactDesktopSessionMeta(quietSidebarSession, "gemini-4-neon");
   assertEquals(localMeta?.label, "hawk neon");
   assertEquals(localMeta?.tooltipTitle, "hawk · gemini-4-neon");
@@ -423,7 +423,8 @@ test("Compact desktop session metadata formats machine + model and renders after
   assertStringIncludes(markup, "data-desktop-model-badge");
   assertStringIncludes(markup, ">hawk<");
   assertStringIncludes(markup, ">neon<");
-  assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
+  assert(markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-machine-badge"));
+  assert(markup.indexOf("data-desktop-model-badge") < markup.indexOf('role="note"'));
   assert(
     markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"),
   );

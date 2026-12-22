@@ -1,4 +1,5 @@
 import { Box } from "@mui/material";
+import { useState } from "react";
 import { Text, uiSize } from "../../ui";
 import { DesktopAttentionRequestCard } from "./DesktopAttentionRequestCard";
 import { useDesktopDelegatedQuestionsController } from "./useDesktopDelegatedQuestionsController";
@@ -24,6 +25,8 @@ function ConnectedQuestions({
   onOpenTask?: ((childId: string) => void) | undefined;
 }) {
   const controller = useDesktopDelegatedQuestionsController(sessionId);
+  // A question that joins while Context is open was not asked for.
+  const [opened] = useState(() => new Set(controller.rows.map(({ request }) => request.key)));
   if (controller.count === 0) return null;
   return (
     <Box
@@ -47,6 +50,7 @@ function ConnectedQuestions({
             waiting={controller.count}
             position={index + 1}
             framing="context"
+            openedOnPurpose={opened.has(request.key)}
             localLetters
             commandsActive={false}
             onOpenTask={() => (onOpenTask ?? controller.openTask)(request.owner.sessionId)}

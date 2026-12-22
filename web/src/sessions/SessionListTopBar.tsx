@@ -44,6 +44,7 @@ export interface SessionListTopBarProps {
   unifiedHeader?: boolean;
   desktop: boolean;
   mobileDrawer: boolean;
+  mobileDrawerOpen?: boolean;
   allowNewSession: boolean;
   desktopHeaderActions: HTMLElement | null;
   sessions: SessionMeta[];
@@ -143,19 +144,15 @@ function SessionListReorderBanner(): React.JSX.Element {
   );
 }
 
-function SessionListAttentionInbox({
+/** Desktop's inbox row, below the list: opening it there takes the last rows'
+ * space and leaves every row where it was. */
+export function SessionListAttentionInbox({
   sessions,
   onPick,
-  floating,
-  hidden,
 }: {
   sessions: readonly SessionMeta[];
   onPick: (id: string) => void;
-  floating: boolean;
-  hidden: boolean;
 }) {
-  if (!floating) return <SessionAttentionMenu sessions={sessions} onPick={onPick} />;
-  if (hidden) return null;
   // Keep the attention inbox out of the tree's hit targets. The previous
   // floating inbox covered folder counts and their revealed row actions.
   // An empty inbox still costs no vertical space.
@@ -166,7 +163,7 @@ function SessionListAttentionInbox({
         flexShrink: 0,
         justifyContent: "flex-end",
         px: uiSize(6),
-        pt: uiSize(2),
+        py: uiSize(2),
         "&:empty": { display: "none" },
         "& [data-session-attention-inbox]": {
           minHeight: uiSize(20),
@@ -191,6 +188,7 @@ export function SessionListTopBar({
   unifiedHeader = false,
   desktop,
   mobileDrawer,
+  mobileDrawerOpen = false,
   allowNewSession,
   desktopHeaderActions,
   sessions,
@@ -326,12 +324,9 @@ export function SessionListTopBar({
           {desktop && pinned && <SessionListReorderBanner />}
         </Box>
       )}
-      <SessionListAttentionInbox
-        sessions={sessions}
-        onPick={onPick}
-        floating={unifiedHeader}
-        hidden={movePicking || pinned}
-      />
+      {!unifiedHeader && (
+        <SessionAttentionMenu sessions={sessions} onPick={onPick} hold={mobileDrawerOpen} />
+      )}
     </>
   );
 }

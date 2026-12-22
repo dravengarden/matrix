@@ -302,8 +302,8 @@ function StatusLineAnswer({
   covered: boolean;
 }) {
   if (attention.count === 0) return null;
-  // The sync and leader instruments stay at the right edge. Quota can use
-  // the room for Answer until there is actually something to answer.
+  // Usage, sync and leader keep their places at the right edge. Answer opens
+  // on their free side, out of the residual hint space.
   return (
     <Box data-desktop-answer-slot sx={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
       {attention.onAnswer ? (
@@ -322,9 +322,30 @@ function StatusLineAnswer({
   );
 }
 
-/** Compact in-place sync instrument: sits snugly beside the leader chip while
- * LIVE, and expands leftward into the bar's free space for Reconnecting/Retry
- * without shifting workspace panes or the trailing leader anchor. */
+const RESTING_SYNC_LABEL = "LIVE";
+
+/** The width of the resting sync slot: its dot, gap, padding and label. */
+function RestingSyncSpace() {
+  return (
+    <Box
+      aria-hidden
+      data-desktop-sync-space={RESTING_SYNC_LABEL}
+      sx={{
+        visibility: "hidden",
+        flexShrink: 0,
+        pl: `calc(${uiSize(4)} + ${uiSize(7)} + ${uiSize(5)})`,
+        pr: uiSize(4),
+        fontFamily: UI_FONT_FAMILY.mono,
+        fontSize: UI_TYPE.sm,
+        "&::before": { content: "attr(data-desktop-sync-space)" },
+      }}
+    />
+  );
+}
+
+/** Sync instrument beside the leader chip while LIVE. Any longer reading moves
+ * to the free side of the trailing cluster and leaves the resting slot empty,
+ * so an outage never shifts Usage under the pointer. */
 function StatusLineSyncSlot({
   fenced,
   onReload,
@@ -349,13 +370,16 @@ function StatusLineSyncSlot({
   const live = syncPhase === undefined ? syncLive : syncPhase === "live";
   const retry = !fenced && !live ? onRetrySync : undefined;
   const error = fenced || (syncPhase !== undefined && shellSyncTone(syncPhase) === "error");
+  const resting = live && !fenced && syncLabel === RESTING_SYNC_LABEL;
   return (
+    <>
     <Stack
       data-desktop-sync-slot
       direction="row"
       alignItems="center"
       gap={uiSize(5)}
       sx={{
+        order: resting ? 0 : -1,
         height: uiSize(24),
         flexShrink: 0,
         px: uiSize(4),
@@ -432,6 +456,8 @@ function StatusLineSyncSlot({
         </Box>
       )}
     </Stack>
+    {!resting && <RestingSyncSpace />}
+    </>
   );
 }
 
@@ -701,19 +727,19 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
         }
         trailing={
           <>
-            <StatusLineQuota
-              {...props}
-              {...(props.focusLayer && props.focusLayer.kind !== "leader"
-                ? { onOpenUsage: undefined }
-                : {})}
-            />
+            {props.heldMessages}
             {props.stageReading && (
               <StatusLineAnswer
                 attention={props.stageReading.attention}
                 covered={!!props.focusLayer && props.focusLayer.kind !== "leader"}
               />
             )}
-            {props.heldMessages}
+            <StatusLineQuota
+              {...props}
+              {...(props.focusLayer && props.focusLayer.kind !== "leader"
+                ? { onOpenUsage: undefined }
+                : {})}
+            />
             <StatusLineSyncSlot {...props} />
             <StatusLineCommands {...props} />
           </>

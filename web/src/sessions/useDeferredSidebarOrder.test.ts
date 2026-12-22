@@ -11,3 +11,15 @@ test("defer a permutation without invalidating existing row identities, release 
   const structural = ["x", "b", "a"];
   assert.equal(deferSidebarOrder(before, structural, true), structural);
 });
+
+test("hold back sessions that arrive from elsewhere, not rows the user reveals", () => {
+  const before = ["a", "b"];
+  const arrived = (key: string) => key === "new";
+  assert.equal(deferSidebarOrder(before, ["new", "b", "a"], true, arrived), before);
+  const released = ["new", "a", "b"];
+  assert.equal(deferSidebarOrder(before, released, false, arrived), released);
+  const unfolded = ["new", "a", "child", "b"];
+  assert.equal(deferSidebarOrder(before, unfolded, true, arrived), unfolded);
+  const deleted = ["new", "a"];
+  assert.equal(deferSidebarOrder(before, deleted, true, arrived), deleted);
+});

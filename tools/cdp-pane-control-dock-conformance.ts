@@ -270,18 +270,19 @@ try {
     await until(footer, state + " footer");
     const result = await page.evaluate<{
       dockBottom: number;
-      footerTop: number;
+      dockTop: number;
+      footerBottom: number;
       viewportBottom: number;
       inside: boolean;
       separate: boolean;
     }>(
-      `(()=>{const v=${q("[data-desktop-transcript-viewport]")},b=${bar}.getBoundingClientRect(),f=${footer}.getBoundingClientRect();return {dockBottom:b.bottom,footerTop:f.top,viewportBottom:v.getBoundingClientRect().bottom,inside:v.contains(${bar}),separate:!v.contains(${footer})}})()`,
+      `(()=>{const v=${q("[data-desktop-transcript-viewport]")},b=${bar}.getBoundingClientRect(),f=${footer}.getBoundingClientRect();return {dockBottom:b.bottom,dockTop:b.top,footerBottom:f.bottom,viewportBottom:v.getBoundingClientRect().bottom,inside:v.contains(${bar}),separate:!v.contains(${footer})}})()`,
     );
     assert(
       result.inside &&
         result.separate &&
-        result.dockBottom <= result.footerTop &&
-        result.viewportBottom <= result.footerTop,
+        result.footerBottom <= result.dockTop &&
+        result.dockBottom <= result.viewportBottom,
       JSON.stringify(result),
     );
     console.log(theme, state, result);

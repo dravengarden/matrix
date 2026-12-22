@@ -44,6 +44,10 @@ export function useDesktopStatusHasSessionItems(focusedRegion: string | null): b
   );
 }
 
+export function useDesktopSessionsLoaded(): boolean {
+  return useStoreSelector((snapshot) => snapshot.sessionsLoaded);
+}
+
 export function useDesktopPromptRailCounts(sessionId: string): { queued: number; drafts: number } {
   const queued = useStoreSelector((state) => (state.queues.get(sessionId) ?? NO_MESSAGES).length);
   const drafts = useStoreSelector((state) => (state.drafts.get(sessionId) ?? NO_MESSAGES).length);
