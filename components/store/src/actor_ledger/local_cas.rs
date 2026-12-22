@@ -59,6 +59,13 @@ impl LocalCas {
         Ok(Self { root })
     }
 
+    /// For a process that only reads. Creates and checks nothing.
+    pub(crate) fn reader(home: &Path) -> Self {
+        Self {
+            root: home.join("objects"),
+        }
+    }
+
     pub(super) fn snapshot_pin(&self) -> Result<File> {
         let dir = File::open(&self.root)?;
         dir.lock_shared()?;

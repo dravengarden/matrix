@@ -814,7 +814,17 @@ to every release that claims it. That release, with nothing moved yet:
 Both the running and the rollback release must read format 3 before the first
 session moves.
 
+Every read goes through `Store::transcript` (`store/transcripts.rs`), which finds
+out for each session where its rows are. A mark in the main Store, written before
+the commit that moves a session, closes the old rows: without the ledger the
+session is unavailable. [transcript-reads.md](transcript-reads.md) lists the
+queries that still go to `events` directly. A session that uses or used
+`claude-code` does not move in this release; `copy` and `finish` refuse it.
+
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
 
 **Still open in this track:**
 

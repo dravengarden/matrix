@@ -149,6 +149,7 @@ pub mod task_notifications;
 mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
+pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;
 mod usage_ingest;
@@ -525,6 +526,7 @@ pub struct Store {
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
+    transcripts: std::sync::Arc<transcripts::Place>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
