@@ -125,6 +125,33 @@ async fn startup_admission_check_reads_existing_state_without_creating_it() {
         !root.path().join("provider-auth-service").exists(),
         "the check never opens the Service vault"
     );
+
+    // A Home ledger that nothing depends on yet changes no answer. With a
+    // recorded floor one that cannot be read refuses the release.
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("home.sqlite3"), b"damaged".repeat(1000)).unwrap();
+    let config = root.path().join("home.json");
+    std::fs::write(&config, serde_json::json!({"state_dir": home}).to_string()).unwrap();
+    let floor = root.path().join("floor.json");
+    let with_home = || {
+        let mut args = crate::serve_args::ServeArgs::test_plugin_check(root.path());
+        args.check_plugin_hosts = false;
+        args.check_startup_admission = true;
+        args.database_url = Some(url.clone());
+        args.home_admission_config = Some(config.clone());
+        args.ledger_reader_floor = Some(floor.clone());
+        crate::server::serve(args)
+    };
+    with_home().await.unwrap();
+    std::fs::write(&floor, r#"{"schema":1,"readerSchema":1}"#).unwrap();
+    let refused = with_home().await.unwrap_err().to_string();
+    assert!(
+        refused.contains("cannot serve the Home ledger"),
+        "{refused}"
+    );
+    std::fs::remove_file(home.join("home.sqlite3")).unwrap();
+    with_home().await.unwrap();
 }
 
 #[tokio::test]

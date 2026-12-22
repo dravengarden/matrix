@@ -183,6 +183,28 @@ snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
 invalid evidence. A snapshot cannot revive deleted work, rewind device
 revocation floors or prove a Class 3 effect unsent.
 
+The daily Hawk backup includes the ledger and its referenced Objects, on and
+off the host. Close these gaps before the transcript moves into the ledger:
+
+- **Size.** Every backup copies all Objects again, within fixed limits (90 s
+  for the snapshot, 60 s for the archive), and keeps 14 days. Copy only new
+  Objects and derive the limits from the size.
+- **Checkpoints.** The online copy holds a read on the ledger, which delays
+  checkpoints while it runs. Measure the WAL under transcript load.
+- **Order.** The host copies the main Store, `evals.sqlite`, then the ledger;
+  the order above omits the main Store. Settle one order that covers it. A
+  session can also change its owner between two copies. Prevent that during a
+  backup, or detect it on restore.
+- **Failure.** A failed ledger snapshot still publishes a set, with
+  `"home": null`. Once the ledger is in use, such a set must not count as
+  complete.
+- **Restore.** Only unit tests and the archive check cover a restore. Restore a
+  full set of the real size into an empty Home, start the Controller on it, and
+  compare counts and digests. The epoch record and the revocation floors are not
+  in the set, so this must also show how a lost host is rebuilt.
+- **Use mark.** A snapshot from before the ledger was put in use restores an
+  unmarked ledger (req-4p2k7j). Define what a restore does then.
+
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::admission_verifies_each_connection_setting_and_single_writer`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::passive_checkpoint_exempts_vacuum_and_drains_after_backup`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::cas_crash_ordering_and_grace`

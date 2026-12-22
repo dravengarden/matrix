@@ -1115,6 +1115,7 @@
       };
 
       release-revision = if self ? rev then self.rev else null;
+      ledger-format = builtins.fromJSON (builtins.readFile ./components/store/src/ledger_format.json);
       release-source = lane: bootstrap: {
         schema = 1;
         component = "cowboy";
@@ -1229,6 +1230,12 @@
             # writes and refuses any release that does not.
             # Reader 2 adds `host-admin`, `access` and `write`.
             projectEnvironments = { readerSchema = 2; };
+            # The deployment records the ledger formats that every release it
+            # may still activate reads, before a writer of one starts.
+            actorLedger = {
+              readerSchema = ledger-format.reader;
+              writerSchema = ledger-format.writer;
+            };
           })}
           EOF
         '';
