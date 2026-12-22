@@ -359,6 +359,94 @@ fn finding_fact(
     Some(observation)
 }
 
+fn executor_context(hub: &Hub, watch: &PeerWatch, provider: &str) -> SessionContext {
+    let mut context = hub
+        .session_info(&watch.sender)
+        .map_or_else(
+            || SessionContext::identified(&watch.sender),
+            |info| SessionContext::from_meta(&info.meta),
+        )
+        .target_provider(provider);
+    if let Some(target_info) = hub.session_info(&watch.target) {
+        let meta = &target_info.meta;
+        let last_usage = meta
+            .usage
+            .as_ref()
+            .and_then(|usage| serde_json::to_value(usage).ok());
+        let config_options = hub
+            .config_options(&watch.target)
+            .or_else(|| hub.persisted_config_options(&watch.target));
+        let config_preferences = hub.config_preferences(&watch.target);
+        context.envelope.provider_version =
+            (!meta.provider_version.is_empty()).then(|| meta.provider_version.clone());
+        context.envelope.account_id = (!meta.provider_account_id.is_default())
+            .then(|| meta.provider_account_id.as_str().to_owned());
+        context.envelope.model = crate::store::turn_cache_facts::extract_session_model(
+            last_usage.as_ref(),
+            config_preferences.as_ref(),
+            config_options.as_ref(),
+        )
+        .or_else(|| {
+            config_preferences
+                .as_ref()
+                .and_then(|prefs| prefs.get("model"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+        context.envelope.effort = config_preferences.as_ref().and_then(|prefs| {
+            ["reasoning_effort", "effort"].into_iter().find_map(|key| {
+                prefs
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+        });
+        context.envelope.machine_id =
+            (!meta.machine_id.is_empty()).then(|| meta.machine_id.clone());
+        context.provider_generation_digest = (!meta.provider_generation_digest.is_empty())
+            .then(|| meta.provider_generation_digest.clone());
+    }
+    context
+}
+
+fn executor_observation(
+    hub: &Hub,
+    watch: &PeerWatch,
+    provider: &str,
+    preset: Option<&str>,
+    outcome: &str,
+    usage: Option<crate::agent_model::TurnUsage>,
+    observed_at_ms: i64,
+) -> Option<Observation> {
+    let context = executor_context(hub, watch, provider);
+    let state = match outcome {
+        "finished" | "ended" => "completed",
+        "refused" => "refused",
+        "withdrawn" => "cancelled",
+        _ => "failed",
+    };
+    let wall_ms = (watch.started_at_ms > 0)
+        .then(|| observed_at_ms.saturating_sub(watch.started_at_ms).max(0));
+    Delegation {
+        preset,
+        state: Some(state),
+        error_code: (outcome == "refused").then_some("refusal"),
+        total_tokens: usage.map(|usage| usage.total_tokens),
+        uncached_input: usage.and_then(|usage| usage.uncached_input_tokens),
+        output: usage.map(|usage| usage.output_tokens),
+        wall_ms,
+        ..Delegation::default()
+    }
+    .observe(
+        "finished",
+        Some(&(&watch.target, &watch.prompt)),
+        observed_at_ms,
+        context,
+    )
+}
+
 /// Legacy executor watches finish at the peer notice settlement. Use the
 /// target and original prompt as the stable delegation identity.
 pub(in crate::server) fn record_executor(
@@ -388,35 +476,10 @@ pub(in crate::server) fn record_executor(
     if !capture::enabled() {
         return;
     }
-    let context = hub
-        .session_info(&watch.sender)
-        .map_or_else(
-            || SessionContext::identified(&watch.sender),
-            |info| SessionContext::from_meta(&info.meta),
-        )
-        .target_provider(provider);
-    let state = match outcome {
-        "finished" | "ended" => "completed",
-        "refused" => "refused",
-        "withdrawn" => "cancelled",
-        _ => "failed",
-    };
-    let observation = Delegation {
-        preset,
-        state: Some(state),
-        error_code: (outcome == "refused").then_some("refusal"),
-        total_tokens: usage.map(|usage| usage.total_tokens),
-        uncached_input: usage.and_then(|usage| usage.uncached_input_tokens),
-        output: usage.map(|usage| usage.output_tokens),
-        ..Delegation::default()
-    }
-    .observe(
-        "finished",
-        Some(&(&watch.target, &watch.prompt)),
-        chrono::Utc::now().timestamp_millis(),
-        context,
-    );
-    if let Some(observation) = observation {
+    let observed_at_ms = chrono::Utc::now().timestamp_millis();
+    if let Some(observation) =
+        executor_observation(hub, watch, provider, preset, outcome, usage, observed_at_ms)
+    {
         observation.emit();
     }
 }
@@ -746,5 +809,70 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn executor_observation_populates_wall_ms_and_target_model() {
+        use crate::core::{SessionOrigin, SessionRegistration};
+        let hub = Hub::new();
+        let reg = |id: &str, provider: &str| SessionRegistration {
+            id: id.into(),
+            provider: provider.into(),
+            provider_account_id: Default::default(),
+            provider_version: "1.2.3".into(),
+            provider_generation_digest: "gen-1".into(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/fixture".into(),
+            title: String::new(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some("owner".into()),
+            owner_username: None,
+        };
+        hub.create_session(reg("sess-parent", "claude-code"));
+        hub.create_session(reg("sess-exec", "codex"));
+        hub.set_config_options(
+            "sess-exec",
+            json!([{"id": "model", "currentValue": "gpt-6.3-astra"}]),
+        );
+        hub.set_config_preference("sess-exec", "model".into(), json!("gpt-6.3-astra"))
+            .unwrap();
+        hub.set_config_preference("sess-exec", "reasoning_effort".into(), json!("medium"))
+            .unwrap();
+        let watch = PeerWatch {
+            sender: "sess-parent".into(),
+            target: "sess-exec".into(),
+            prompt: "p-1".into(),
+            owner: Some("owner".into()),
+            kind: "executor".into(),
+            started_at_ms: 10_000,
+            generation: "g-1".into(),
+            sender_created_at_ms: None,
+            target_created_at_ms: None,
+            terminal: None,
+            reminders: String::new(),
+        };
+        let obs = executor_observation(
+            &hub,
+            &watch,
+            "codex",
+            Some("astra-6-3-medium"),
+            "finished",
+            None,
+            14_250,
+        )
+        .expect("delegation observation");
+        let fact = obs.as_fact();
+        assert_eq!(fact.envelope.provider.as_deref(), Some("codex"));
+        assert_eq!(fact.envelope.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(fact.envelope.effort.as_deref(), Some("medium"));
+        assert_eq!(fact.envelope.provider_version.as_deref(), Some("1.2.3"));
+        assert_eq!(fact.measures["wall_ms"], 4_250);
     }
 }

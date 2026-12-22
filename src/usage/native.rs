@@ -148,6 +148,19 @@ impl Cache {
         )
     }
 
+    /// Read-only snapshot of an existing cached entry without inserting a slot
+    /// or triggering collection.
+    #[must_use]
+    pub fn peek(&self, owner: &str, account: &str) -> Option<Entry> {
+        let slot = self
+            .0
+            .lock()
+            .get(&(owner.to_owned(), account.to_owned()))
+            .cloned()?;
+        let entry = slot.data.lock().clone();
+        Some(entry)
+    }
+
     pub fn retain(&self, owner: &str, ids: &[&str]) {
         self.0.lock().retain(|(entry_owner, account), _| {
             entry_owner != owner || ids.contains(&account.as_str())

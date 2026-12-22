@@ -934,6 +934,11 @@ async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
 ) {
+    matrix_server_runtime::server::session_supervisor::start(
+        state,
+        home.map(|opened| &opened.service),
+    )
+    .await;
     let Some(home) = home else {
         return;
     };

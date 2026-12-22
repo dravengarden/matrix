@@ -85,9 +85,78 @@ fn now_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::server) struct WatchedTarget {
+    pub target: String,
+    pub prompt: String,
+    pub task_id: Option<String>,
+    pub started_at_ms: i64,
+}
+
 impl Registry {
     pub fn has_open_watch_for_target(&self, target: &str) -> bool {
         self.entries.lock().keys().any(|(t, _)| t == target)
+    }
+
+    #[cfg(test)]
+    pub(in crate::server) fn insert_watch_for_test(
+        &self,
+        sender: &str,
+        owner: &str,
+        target: &str,
+        prompt: &str,
+        task_id: Option<&str>,
+        started_at_ms: i64,
+    ) {
+        let token = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let key = (target.to_owned(), prompt.to_owned());
+        self.entries.lock().insert(
+            key,
+            Row {
+                token,
+                owner: Some(owner.to_owned()),
+                sender: sender.to_owned(),
+                target: target.to_owned(),
+                prompt: prompt.to_owned(),
+                kind: "prompt".into(),
+                task_id: task_id.map(str::to_owned),
+                started_at_ms: u64::try_from(started_at_ms).unwrap_or_default(),
+                attention_since_ms: None,
+                observed: Observation {
+                    state: WatchState::Queued,
+                    attention: None,
+                    inputs: Vec::new(),
+                },
+                last_reminder: None,
+            },
+        );
+    }
+
+    /// Read-only list of open peer watches initiated by `sender` for `owner`.
+    pub(in crate::server) fn watched_targets_for_sender(
+        &self,
+        sender: &str,
+        owner: &str,
+    ) -> Vec<WatchedTarget> {
+        let mut rows: Vec<_> = self
+            .entries
+            .lock()
+            .values()
+            .filter(|row| row.sender == sender && row.owner.as_deref() == Some(owner))
+            .map(|row| WatchedTarget {
+                target: row.target.clone(),
+                prompt: row.prompt.clone(),
+                task_id: row.task_id.clone(),
+                started_at_ms: i64::try_from(row.started_at_ms).unwrap_or(0),
+            })
+            .collect();
+        rows.sort_unstable_by(|left, right| {
+            left.started_at_ms
+                .cmp(&right.started_at_ms)
+                .then_with(|| left.target.cmp(&right.target))
+                .then_with(|| left.prompt.cmp(&right.prompt))
+        });
+        rows
     }
 
     pub(in crate::server) fn has_open_watch_for_sender(&self, sender: &str) -> bool {
