@@ -1,6 +1,11 @@
 import type { MockMatrixServer } from "../../../storybook/src/runtime/mockMatrixServer";
 import type { Controls } from "./contract";
-import type { Event as ProtocolEvent, SessionMeta } from "../../../web/src/protocol";
+import type { CallApproval } from "../../../web/src/callApproval";
+import type {
+  ChildPendingInput,
+  Event as ProtocolEvent,
+  SessionMeta,
+} from "../../../web/src/protocol";
 
 const SENTENCES = [
   "The reader keeps its place while new output arrives below it.",
@@ -88,12 +93,126 @@ export function seedSessions(server: MockMatrixServer, now: number): void {
   });
 }
 
+const OPTIONS = [
+  { kind: "allow_once", name: "Allow once", optionId: "allow_once" },
+  { kind: "allow_always", name: "Always allow", optionId: "allow_always" },
+  { kind: "reject_once", name: "Deny", optionId: "reject_once" },
+];
+
+function permission(id: string): ProtocolEvent {
+  const command = `hawk route add ${id}.example 6006`;
+  return {
+    kind: "permission_request",
+    options: OPTIONS,
+    request_id: id,
+    tool_call: { kind: "execute", rawInput: { command }, title: command, toolCallId: id },
+  } as unknown as ProtocolEvent;
+}
+
+/** Notes each answer that arrives, and serves the inputs of delegated tasks. */
+function watchServer(server: MockMatrixServer, answers: string[], inputs: ChildPendingInput[]) {
+  const handle = server.handleInbound.bind(server);
+  server.handleInbound = (socket, message) => {
+    if (message.type === "permission") answers.push(`${message.session_id}:${message.option_id}`);
+    handle(socket, message);
+  };
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const [, session, route] =
+      /\/api\/sessions\/([^/]+)\/(calls\/approval|watches)$/.exec(url) ?? [];
+    if (route === "watches") return Response.json({ child_inputs: inputs, watches: [] });
+    if (route === "calls/approval") {
+      const { decision } = JSON.parse(String(init?.body)) as { decision: string };
+      answers.push(`${session}:${decision}`);
+      return Response.json({ ok: true });
+    }
+    return fetchBefore(input, init);
+  };
+}
+
+type RequestControls = Pick<
+  Controls,
+  | "answers"
+  | "approval"
+  | "approvalElsewhere"
+  | "approvalReplaced"
+  | "callApproval"
+  | "delegatedApproval"
+>;
+
+function requestControls(server: MockMatrixServer, open: () => string): RequestControls {
+  const answers: string[] = [];
+  const inputs: ChildPendingInput[] = [];
+  watchServer(server, answers, inputs);
+  return {
+    answers: () => answers,
+    approval: () => server.injectApproval(),
+    approvalElsewhere: () => {
+      server["updateSession"]("sess-visual-1", {
+        attention: { approvals: 1, questions: 0 },
+        status: "busy",
+      });
+      server["appendEvent"]("sess-visual-1", permission("elsewhere"));
+    },
+    approvalReplaced: () => {
+      const turn = server["activeTurns"].get(open());
+      if (turn?.waitingRequestId === undefined) return;
+      const next = permission("replacement");
+      server["appendEvent"](open(), {
+        kind: "permission_resolved",
+        option_id: null,
+        request_id: turn.waitingRequestId,
+      } as unknown as ProtocolEvent);
+      turn.waitingRequestId = "replacement";
+      server["appendEvent"](open(), next);
+    },
+    callApproval: () => {
+      const approval: CallApproval = {
+        agents: ["codex"],
+        caller: open(),
+        items: [
+          {
+            agent: "codex",
+            approval_request_id: "call-1",
+            purpose: "review",
+            summary: "Read the change",
+          },
+        ],
+        prompt_revision: 1,
+        reason: "calls_disabled",
+        request_ids: ["call-1"],
+        requests: 1,
+        schema: 1,
+        ttl_ms: 600_000,
+      };
+      server["broadcast"]({ approval, session_id: open(), type: "call_approval" });
+    },
+    delegatedApproval: () => {
+      inputs.push({
+        child: "sess-visual-1",
+        input: {
+          child: "sess-visual-1",
+          kind: "permission",
+          options: OPTIONS.map(({ kind, name, optionId }) => ({ id: optionId, kind, label: name })),
+          request_id: "delegated",
+          summary: "",
+          title: "Run the release check",
+        },
+        relation: "spawned",
+        task: "Release check",
+      });
+      server["broadcast"]({ session_id: open(), type: "peer_watches_updated" });
+    },
+  };
+}
+
 export function createControls(server: MockMatrixServer): Controls {
   const open = (): string => server.reviewSessionId() ?? "";
   return {
+    ...requestControls(server, open),
     disconnect: () => server.setConnection("offline"),
     connect: () => server.setConnection("online"),
-    approval: () => server.injectApproval(),
     question: async () => {
       const id = open();
       // Loaded on use: the store must not start before the mock server is in.

@@ -11,6 +11,16 @@ export interface Controls {
   approval(): void;
   /** The agent asks the user something in the open session. */
   question(): void;
+  /** Another request takes the place of the approval on screen. */
+  approvalReplaced(): void;
+  /** The agent wants to call another agent. */
+  callApproval(): void;
+  /** A task the open session started asks for permission. */
+  delegatedApproval(): void;
+  /** A gated tool call waits in a session that is not open. */
+  approvalElsewhere(): void;
+  /** Every answer that reached the server, as `<session>:<answer>`. */
+  answers(): readonly string[];
   /** The server refused something: a transient notice. */
   toast(message: string): void;
   /** The open session's Machine leaves; the Controller stays. */

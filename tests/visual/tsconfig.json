@@ -23,6 +23,8 @@
   "files": [
     "playwright.config.ts",
     "matrix.spec.ts",
+    "press.spec.ts",
+    "app.ts",
     "harness.ts",
     "geometry.ts"
   ]
