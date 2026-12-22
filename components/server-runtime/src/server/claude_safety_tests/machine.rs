@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::json;
@@ -58,6 +58,10 @@ struct State {
     delivered: Vec<Delivered>,
     /// Accept a prompt without telling the Controller.
     silent: bool,
+    /// Receive a launch and do nothing, as a Machine that dies over it.
+    loses_launches: bool,
+    /// When each session was asked to start a worker, also a lost one.
+    asked_to_start: Vec<(String, Instant)>,
     overlapping: usize,
     /// Workers started or replaced.
     launches: usize,
@@ -176,6 +180,15 @@ impl Machine {
     /// a silent one ran.
     pub(super) fn set_silent(&self, silent: bool) {
         self.0.lock().silent = silent;
+    }
+
+    /// Lose (or stop losing) every launch: no worker, and no answer.
+    pub(super) fn lose_launches(&self, lose: bool) {
+        self.0.lock().loses_launches = lose;
+    }
+
+    pub(super) fn asked_to_start(&self) -> Vec<(String, Instant)> {
+        self.0.lock().asked_to_start.clone()
     }
 
     pub(super) fn delivered(&self) -> Vec<Delivered> {
@@ -402,6 +415,12 @@ fn command_received(state: &mut State, command: CoreCommand) {
         CoreCommand::EnsureSession { session } => {
             let id = session.session_id.clone();
             if !session.adopt_only {
+                if !state.workers.contains_key(&id) {
+                    state.asked_to_start.push((id.clone(), Instant::now()));
+                }
+                if state.loses_launches {
+                    return;
+                }
                 if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
                     state.start(&id, session);
                     if let Some((how, detail)) = state.refused_starts.get(&id).cloned() {

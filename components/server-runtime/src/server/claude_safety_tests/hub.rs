@@ -180,6 +180,34 @@ impl Controller for HubController {
         state.hub.set_status(session, Status::Exited, None);
     }
 
+    async fn add_session_of(&self, provider: &str, session: &str) {
+        let state = &self.fixture.state;
+        state.hub.create_session(SessionRegistration {
+            id: session.into(),
+            provider: provider.into(),
+            provider_version: "1.0.0".into(),
+            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: Some(crate::provider::legacy_behavior(provider)),
+            machine_id: MACHINE.into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tasks/matrix".into(),
+            title: session.into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some(OWNER_ID.into()),
+            owner_username: None,
+        });
+        let meta = state.hub.session_info(session).unwrap().meta;
+        let store = state.store.as_ref().unwrap();
+        store.insert_session(&meta).await.unwrap();
+        state.hub.set_status(session, Status::Exited, None);
+    }
+
     async fn submit(&self, session: &str, id: &str, text: &str) {
         self.fixture.state.hub.submit(
             session,
@@ -188,6 +216,11 @@ impl Controller for HubController {
             Some(id.into()),
             &RequestCaller::Person,
         );
+    }
+
+    async fn cancel(&self, session: &str, id: &str) {
+        let hub = &self.fixture.state.hub;
+        assert!(hub.withdraw_queued_by_cmid(session, id), "{id} is queued");
     }
 
     async fn store_overdue_wakeup(&self, session: &str, text: &str) {
@@ -296,6 +329,15 @@ impl Controller for HubController {
     async fn reconnect(&mut self, machine: &Machine) {
         machine.drop_connection();
         self.attach().await;
+    }
+
+    fn drafts(&self, session: &str) -> usize {
+        self.fixture
+            .state
+            .hub
+            .session_info(session)
+            .unwrap()
+            .drafts_count
     }
 
     async fn explain(&self) -> String {
