@@ -276,6 +276,7 @@ export function SessionList({
     rowKeys: state.rowKeys,
     rowByKey: state.rowByKey,
     sessionFolders: state.sessionFolders,
+    reading: { sessions: state.byId, activeId, held: mobileDrawer && mobileDrawerOpen },
     mobileDrawer,
     listRef,
     revealMovedRow: state.revealMovedRow,
@@ -419,8 +420,8 @@ export function SessionList({
       <SessionListTopBar
         desktop={desktop}
         mobileDrawer={mobileDrawer}
-        allowNewSession={allowNewSession}
         mobileDrawerOpen={mobileDrawerOpen}
+        allowNewSession={allowNewSession}
         desktopHeaderActions={desktopHeaderActions}
         sessions={sessions}
         listRef={listRef}
