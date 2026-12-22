@@ -150,6 +150,20 @@ fn usage_reported_during_the_compaction_keeps_the_reading_current() {
 }
 
 #[test]
+fn a_repeated_completion_keeps_a_measured_reading_current() {
+    let (hub, _rx) = hub_with("twice");
+    hub.set_session_usage("twice", live(400_000));
+    compaction(&hub, "twice", "in_progress");
+    hub.set_session_usage("twice", live(42_000));
+    compaction(&hub, "twice", "completed");
+    compaction(&hub, "twice", "completed");
+    turn_end(&hub, "twice");
+    compaction(&hub, "twice", "completed");
+    assert!(!meta(&hub, "twice").context_usage_stale());
+    assert_eq!(meta(&hub, "twice").context_used, 42_000);
+}
+
+#[test]
 fn usage_reported_right_after_the_completion_replaces_the_mark() {
     // Claude Code reports the retained tokens at its compaction boundary,
     // which can follow the typed completion.

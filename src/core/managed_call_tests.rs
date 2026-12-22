@@ -243,7 +243,7 @@ fn a_withdrawn_managed_prompt_never_reaches_a_worker() {
     assert!(hub.queued_managed_calls().is_empty());
     assert_eq!(
         hub.drain_decision_for("child", false, false),
-        Some(super::hub_queue::DrainDecision::Empty)
+        Some(crate::matrix_session_rules::queue::Decision::Empty)
     );
 }
 

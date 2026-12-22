@@ -39,7 +39,11 @@ mod logout;
 mod plan;
 mod quota;
 mod reconcile;
-pub use claude::{hold_reason as claude_hold, refusal_recorder, send_gate, start_wait};
+#[cfg(any(test, feature = "test-support"))]
+pub use claude::set_start_gap;
+pub use claude::{
+    cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, send_gate, start_wait,
+};
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,

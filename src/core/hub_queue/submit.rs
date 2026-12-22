@@ -199,7 +199,9 @@ impl Hub {
             };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if wired && Self::ready(s, true) && s.queue.is_empty() && context_allows {
+            } else if Self::placement(s, wired, true, true, || context_allows)
+                == queue::Placement::Direct
+            {
                 dispatch = Some(self.begin_direct_dispatch(session_id, s, row, true, initiator));
                 self.save_pending_locked(session_id, s, PendingSave::default());
             } else {
@@ -295,6 +297,27 @@ impl Hub {
         }
     }
 
+    /// Where a new prompt goes: straight to the worker, or into the queue.
+    pub(in crate::core) fn placement(
+        s: &Session,
+        wired: bool,
+        front: bool,
+        forced: bool,
+        context_allows: impl FnOnce() -> bool,
+    ) -> queue::Placement {
+        let admission = queue::Admission {
+            wired,
+            front,
+            forced,
+        };
+        queue::place(
+            Self::gate(s),
+            Self::queue_facts(s),
+            admission,
+            context_allows,
+        )
+    }
+
     /// Refuse an ordinary prompt for a conversation another controller owns:
     /// a managed child's parent call, or an Automation run until handoff.
     fn refuse_controlled_session(&self, session_id: &str) -> bool {
@@ -386,15 +409,9 @@ impl Hub {
             };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if wired
-                && !s.meta.paused
-                // A trashed session keeps admitted work queued (a scheduled
-                // wakeup is preserved, never consumed) until it is restored.
-                && s.meta.trashed_at_ms.is_none()
-                && !s.trash_pending
-                && Self::ready(s, true)
-                && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, row.cmid.as_deref())
+            } else if (Self::placement(s, wired, front, false, || {
+                self.context_allows_dispatch(session_id, row.cmid.as_deref())
+            })) == queue::Placement::Direct
             {
                 // Never an owner send (account gates); a prompt Cowboy
                 // submitted by itself (a wakeup, a notice) is no user
@@ -467,23 +484,15 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if s.meta.status != Status::Exited
-                || s.meta.paused
-                || s.meta.closing
-                || s.meta.trashed_at_ms.is_some()
-                || s.trash_pending
-                || s.in_flight
-                || s.dispatch_pending.is_some()
-                || s.delivery_hold.is_some()
-                || s.editing.is_some()
-                || s.head_awaits_retry()
-                || s.queue.first().and_then(|m| m.cmid.as_deref()) != Some(completion_id)
-                || s.queue
-                    .first()
-                    .is_some_and(|m| self.is_row_withdrawing(session_id, &m.id))
-                || self.is_notice_withdrawing(session_id, completion_id)
-                || !self.context_allows_dispatch(session_id, Some(completion_id))
-            {
+            let leads = || {
+                s.queue.first().is_some_and(|head| {
+                    head.cmid.as_deref() == Some(completion_id)
+                        && !self.is_row_withdrawing(session_id, &head.id)
+                }) && !self.is_notice_withdrawing(session_id, completion_id)
+                    && self.context_allows_dispatch(session_id, Some(completion_id))
+            };
+            let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
+            if !queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
                 return false;
             }
             let mut head = s.queue.remove(0);

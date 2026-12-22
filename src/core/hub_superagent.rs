@@ -29,17 +29,7 @@ impl Hub {
         let Some(cmid) = cmid.filter(|c| Self::tracks_delivery(c)) else {
             return;
         };
-        if s.dispatched_cmids.iter().any(|seen| seen.cmid == cmid) {
-            return;
-        }
-        if s.dispatched_cmids.len() >= 64 {
-            s.dispatched_cmids.pop_front();
-        }
-        s.dispatched_cmids.push_back(DispatchedPrompt {
-            cmid: cmid.to_owned(),
-            epoch: s.in_flight_epoch,
-            echoed: false,
-        });
+        flight::remember(&mut s.dispatched_cmids, cmid, s.in_flight_epoch);
     }
 
     pub fn abandon_superagent_prompt(&self, session_id: &str, cmid: &str) {
@@ -165,9 +155,7 @@ impl Hub {
             {
                 return false;
             }
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.dispatch_pending = Some(s.in_flight_epoch);
+            Self::settle_flight(s, flight::Command::Dispatch);
             let origin = crate::prompt_origin::DeliveryOrigin::cowboy("superagent");
             Self::note_dispatched(s, Some(&cmid));
             DispatchReq {

@@ -23,27 +23,8 @@ use tokio::sync::mpsc;
 /// wakeup" note rather than a user bubble.
 pub use crate::agent_model::WAKEUP_PREFIX;
 use crate::core::Hub;
-
-/// `ScheduleWakeup` clamps `delaySeconds` to `[60, 3600]`; mirror it so a bad
-/// value can't busy-loop or schedule absurdly far out.
-const MIN_DELAY_S: i64 = 60;
-const MAX_DELAY_S: i64 = 3600;
-
-/// Safety net: stop firing after this many consecutive wakeup turns with no
-/// human turn in between, so a self-re-arming loop can't burn the token pool
-/// forever. Reset by any human submit (see `Hub::submit`), not by a restart
-/// (see `Hub::unattended_wakeups`). Generous — a
-/// legitimate long `/loop` rarely runs this many iterations unattended.
-const MAX_CONSECUTIVE_FIRES: u32 = 100;
-
-/// The gap between two overdue timers of one provider account. After a restart
-/// every wakeup and scheduled draft that came due meanwhile is overdue at once;
-/// they leave one at a time so the account sees no burst.
-const OVERDUE_GAP_MS: i64 = 15_000;
-
-/// How soon to look again at an overdue timer whose session still waits for
-/// its Machine to reconnect.
-const RECONCILING_RECHECK_MS: i64 = 1_000;
+use crate::matrix_session_rules::Now;
+use crate::matrix_session_rules::schedule::{self, Due, OVERDUE_GAP_MS, Timer};
 
 /// Command to the scheduler task.
 pub enum ScheduleCmd {
@@ -96,20 +77,14 @@ enum Action {
 }
 
 struct Pending {
-    fire_at_ms: i64,
-    /// When to look at it next: its time, or later while it waits its turn.
-    not_before_ms: i64,
-    /// Armed after its time had passed, so it may be one of many.
-    overdue: bool,
+    timer: Timer,
     action: Action,
 }
 
 impl Pending {
     fn new(fire_at_ms: i64, action: Action) -> Self {
         Self {
-            fire_at_ms,
-            not_before_ms: fire_at_ms,
-            overdue: fire_at_ms <= now_ms(),
+            timer: Timer::armed(fire_at_ms, Now::from_unix_ms(now_ms())),
             action,
         }
     }
@@ -126,7 +101,7 @@ impl Pending {
 /// called the tool, which is ≈ now.
 #[must_use]
 pub fn fire_at_from_delay(delay_seconds: i64) -> i64 {
-    now_ms() + delay_seconds.clamp(MIN_DELAY_S, MAX_DELAY_S) * 1000
+    schedule::wakeup_at(delay_seconds, Now::from_unix_ms(now_ms()))
 }
 
 fn now_ms() -> i64 {
@@ -186,7 +161,7 @@ impl Timers {
         let now = now_ms();
         self.pending
             .values()
-            .map(|p| (p.not_before_ms - now).max(0))
+            .map(|p| (p.timer.not_before_ms - now).max(0))
             .min()
             .map(|ms| std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0)))
     }
@@ -200,17 +175,14 @@ impl Timers {
                 prompt,
             } => {
                 let key = Key::Wakeup(session_id.clone());
-                let stale = matches!(
-                    self.pending.get(&key),
-                    Some(Pending {
-                        action: Action::Wakeup {
-                            generation: existing,
-                            ..
-                        },
-                        ..
-                    }) if *existing > generation
-                );
-                if !stale {
+                let armed = self
+                    .pending
+                    .get(&key)
+                    .and_then(|armed| match &armed.action {
+                        Action::Wakeup { generation, .. } => Some(*generation),
+                        Action::Draft { .. } => None,
+                    });
+                if schedule::replaces(armed, generation) {
                     let action = Action::Wakeup {
                         session_id,
                         generation,
@@ -255,8 +227,8 @@ impl Timers {
         let mut due: Vec<(i64, Key)> = self
             .pending
             .iter()
-            .filter(|(_, p)| p.not_before_ms <= now)
-            .map(|(key, p)| (p.fire_at_ms, key.clone()))
+            .filter(|(_, p)| p.timer.not_before_ms <= now)
+            .map(|(key, p)| (p.timer.fire_at_ms, key.clone()))
             .collect();
         due.sort_by_key(|(fire_at_ms, _)| *fire_at_ms);
         for (_, key) in due {
@@ -264,22 +236,21 @@ impl Timers {
                 continue;
             };
             let account = self.hub.session_account(p.session_id());
-            if p.overdue {
-                if self
+            let reconnecting = p.timer.overdue
+                && self
                     .hub
-                    .session_runtime_reconciliation_pending(p.session_id())
-                {
-                    p.not_before_ms = now + RECONCILING_RECHECK_MS;
-                    continue;
-                }
-                let turn = account
-                    .as_ref()
-                    .and_then(|account| self.last_fired_ms.get(account))
-                    .map_or(now, |last| last + self.overdue_gap_ms);
-                if turn > now {
-                    p.not_before_ms = turn;
-                    continue;
-                }
+                    .session_runtime_reconciliation_pending(p.session_id());
+            let account_fired = account
+                .as_ref()
+                .and_then(|account| self.last_fired_ms.get(account))
+                .copied();
+            let at = Now::from_unix_ms(now);
+            let due = p
+                .timer
+                .due(at, reconnecting, account_fired, self.overdue_gap_ms);
+            if let Due::Wait { until_ms } = due {
+                p.timer.not_before_ms = until_ms;
+                continue;
             }
             let Some(p) = self.pending.remove(&key) else {
                 continue;
@@ -303,13 +274,13 @@ impl Timers {
                 // The Hub checks that this generation is still current, so a
                 // stale timer never deletes or fires over a newer replacement
                 // awaiting its ACK.
-                let n = self
+                let earlier = self
                     .fires
                     .get(&sid)
                     .copied()
-                    .unwrap_or_else(|| self.hub.unattended_wakeups(&sid))
-                    .saturating_add(1);
-                if n > MAX_CONSECUTIVE_FIRES {
+                    .unwrap_or_else(|| self.hub.unattended_wakeups(&sid));
+                let Some(n) = schedule::unattended(earlier) else {
+                    let n = earlier.saturating_add(1);
                     if self.hub.clear_persisted_wakeup_if_current(&sid, generation) {
                         tracing::warn!(
                             session = %sid, fires = n,
@@ -318,7 +289,7 @@ impl Timers {
                         self.fires.insert(sid, n);
                     }
                     return false;
-                }
+                };
                 // Own turn: idle → dispatch, busy → queue. The `__wake__`
                 // cmid tags the echo as a "↻ scheduled wakeup" note.
                 let fired = self.hub.fire_wakeup(&sid, generation, prompt);
@@ -340,7 +311,7 @@ impl Timers {
                     "scheduler: firing scheduled draft",
                 );
                 self.hub
-                    .fire_scheduled_draft_at(&sid, &draft_id, Some(p.fire_at_ms));
+                    .fire_scheduled_draft_at(&sid, &draft_id, Some(p.timer.fire_at_ms));
                 true
             }
         }

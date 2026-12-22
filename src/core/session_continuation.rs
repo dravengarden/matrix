@@ -2478,7 +2478,7 @@ mod cancel_restore_tests {
         // 1) Destination dispatch is fenced while transfer is in flight!
         assert_eq!(
             hub.drain_decision_for("dst", true, true),
-            Some(crate::core::hub_queue::DrainDecision::NotReady),
+            Some(crate::matrix_session_rules::queue::Decision::NotReady),
             "transfer_pending must block destination dispatch while SQL awaits"
         );
         // Contended concurrent begin returns Contended (not NoChanges/Ineligible).

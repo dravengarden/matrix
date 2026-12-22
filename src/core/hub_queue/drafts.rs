@@ -394,7 +394,6 @@ impl Hub {
         {
             return;
         }
-        let now_ms = chrono::Utc::now().timestamp_millis();
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
         {
@@ -415,26 +414,27 @@ impl Hub {
             if is_recovery_draft(&s.drafts[pos]) {
                 return;
             }
-            let still_due = s.drafts[pos].schedule.as_ref().is_some_and(|sc| {
-                expected_fire_at_ms.map_or(sc.fire_at_ms <= now_ms, |expected| {
-                    sc.fire_at_ms == expected && sc.fire_at_ms <= now_ms
-                })
-            });
-            if !still_due {
-                s.deferred_scheduled_drafts.retain(|id| id != draft_id);
-                return;
-            }
             // Do not fire stale text out from under an active editor or an
             // in-flight steer reservation. Record the elapsed timer so releasing
             // the hold or reservation fires the draft if still due.
-            if s.editing.as_deref() == Some(draft_id)
-                || s.activating_recovery_drafts.contains(draft_id)
-                || s.steer_reservations.values().any(|r| r.row_id == draft_id)
-            {
-                if !s.deferred_scheduled_drafts.iter().any(|id| id == draft_id) {
-                    s.deferred_scheduled_drafts.push(draft_id.to_owned());
+            let draft = schedule::Draft {
+                fire_at_ms: s.drafts[pos].schedule.as_ref().map(|sc| sc.fire_at_ms),
+                in_use: s.editing.as_deref() == Some(draft_id)
+                    || s.activating_recovery_drafts.contains(draft_id)
+                    || s.steer_reservations.values().any(|r| r.row_id == draft_id),
+            };
+            match draft.due(expected_fire_at_ms, rule_now()) {
+                schedule::DraftDue::Send => {}
+                schedule::DraftDue::Stale => {
+                    s.deferred_scheduled_drafts.retain(|id| id != draft_id);
+                    return;
                 }
-                return;
+                schedule::DraftDue::Defer => {
+                    if !s.deferred_scheduled_drafts.iter().any(|id| id == draft_id) {
+                        s.deferred_scheduled_drafts.push(draft_id.to_owned());
+                    }
+                    return;
+                }
             }
             s.deferred_scheduled_drafts.retain(|id| id != draft_id);
             let cmid = Some(format!("{SCHED_PREFIX}{session_id}-{draft_id}"));
@@ -473,12 +473,10 @@ impl Hub {
                 initiator: Some(trigger.clone()),
                 explicit: None,
             };
-            if wired
-                && !s.meta.paused
-                && Self::ready(s, true)
-                && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, row.cmid.as_deref())
-            {
+            let placed = Self::placement(s, wired, front, false, || {
+                self.context_allows_dispatch(session_id, row.cmid.as_deref())
+            });
+            if placed == queue::Placement::Direct {
                 dispatch = Some(self.begin_direct_dispatch(session_id, s, row, false, trigger));
             } else if front {
                 s.queue.insert(0, row);
@@ -1227,13 +1225,10 @@ impl Hub {
             initiator: Some(trigger.clone()),
             explicit: None,
         };
-        let dispatch = if wired
-            && !s.meta.paused
-            && s.meta.trashed_at_ms.is_none()
-            && Self::ready(s, true)
-            && s.queue.is_empty()
-            && self.context_allows_dispatch(session_id, row.cmid.as_deref())
-        {
+        let placed = Self::placement(s, wired, front, false, || {
+            self.context_allows_dispatch(session_id, row.cmid.as_deref())
+        });
+        let dispatch = if placed == queue::Placement::Direct {
             Some(self.begin_direct_dispatch(session_id, s, row, true, trigger))
         } else {
             if front {
