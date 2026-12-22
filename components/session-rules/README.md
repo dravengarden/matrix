@@ -60,7 +60,7 @@ the dependency, and replace the `#[path]` module with
 | Native fork life | `fork` | `session_fork.rs` | done; staging and lineage storage remain in the Hub |
 | History capture against Clear and unstored rows | `lineage` | `session_lineage.rs` | done; the authorization parent index remains |
 | Selected options, unanswered selections, previews | `configuration` | `hub_config.rs` | done; projecting a Provider's own controls is worker code and stays |
-| Provider pins, repins, auth recovery | - | `hub_provider_pins.rs` | remaining, piece B |
+| Provider pins, repins, auth recovery | `release` | `hub_provider_pins.rs` | done; matching a worker's own snapshot compares wire types and stays |
 | Reload and rollback | - | `hub_provider_pins/reload_rollback.rs` | remaining, piece B |
 | Parents and children in the sidebar | - | `session_parent.rs` | remaining, piece C |
 | Trash and restore | - | `session_trash.rs` | remaining, piece D; needs C for membership |
