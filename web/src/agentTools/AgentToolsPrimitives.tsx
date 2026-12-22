@@ -312,6 +312,7 @@ function CallTargetCustomOptions({
 
 export function CallTargetCard({
   agent,
+  own = false,
   presets,
   options,
   allowed,
@@ -321,6 +322,8 @@ export function CallTargetCard({
   onChoice,
 }: {
   agent: string;
+  /** The session's own agent family, which Auto tries last. */
+  own?: boolean;
   presets: readonly Preset[];
   options: readonly ToolOption[];
   allowed: boolean;
@@ -371,6 +374,11 @@ export function CallTargetCard({
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="body2" sx={{ fontWeight: 700 }}>
               {label}
+              {own && (
+                <Typography component="span" variant="caption" color="text.secondary">
+                  {" · this agent"}
+                </Typography>
+              )}
             </Typography>
             <Typography variant="caption" color="text.secondary" noWrap component="div">
               {allowed ? choiceSummary(choice, presets, options) : "Not called"}

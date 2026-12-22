@@ -3,6 +3,7 @@ import { assert, assertEquals, assertRejects } from "../../tools/test-assert.ts"
 import {
   agentLabel,
   type AgentTools,
+  allowTarget,
   callableTargets,
   choiceFor,
   choiceValues,
@@ -189,7 +190,7 @@ test("the call budget is per owner turn, with the new default among its choices"
   assertEquals(overrideFor(defaults, defaults), { schema: 1 });
 });
 
-test("Antigravity sessions can explicitly opt Antigravity into callable targets while Codex/Claude exclude their own family", () => {
+test("every agent may call its own family, listed last", () => {
   const catalog = {
     call_targets: [
       { agent: "codex", presets: [], options: [] },
@@ -203,10 +204,30 @@ test("Antigravity sessions can explicitly opt Antigravity into callable targets 
   );
   assertEquals(
     callableTargets("codex", catalog).map((target) => target.agent),
-    ["claude-code", "antigravity"],
+    ["claude-code", "antigravity", "codex"],
   );
   assertEquals(
-    callableTargets("claude-code", catalog).map((target) => target.agent),
-    ["codex", "antigravity"],
+    callableTargets("claude-deepseek", catalog).map((target) => target.agent),
+    ["codex", "antigravity", "claude-code"],
   );
+});
+
+test("switching the own family off is recorded apart from the target list", () => {
+  const change = (agent: string, allowed: boolean): AgentTools => ({
+    ...defaults,
+    calls: { ...defaults.calls, ...allowTarget(defaults.calls, "codex", agent, allowed) },
+  });
+  assertEquals(overrideFor(defaults, change("codex", false)), {
+    schema: 1,
+    calls: { targets: [{ agent: "claude-code" }], self_calls: false },
+  });
+  assertEquals(overrideFor(defaults, change("codex", true)), { schema: 1 });
+  assertEquals(overrideFor(defaults, change("claude-code", false)), {
+    schema: 1,
+    calls: { targets: [{ agent: "codex" }] },
+  });
+  // Only this session allows it again.
+  const off = change("codex", false);
+  const on = { ...off, calls: { ...off.calls, ...allowTarget(off.calls, "codex", "codex", true) } };
+  assertEquals(overrideFor(off, on).calls?.self_calls, true);
 });
