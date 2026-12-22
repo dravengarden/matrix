@@ -85,6 +85,13 @@ fn state(host: &Actors, actor: &str) -> Value {
         .unwrap_or_default()
 }
 
+/// The first queued entry has failed `attempts` times and is due again.
+fn fail(host: &Actors, attempts: i64) -> Result<()> {
+    host.ledger.write(WriteClass::Control, move |home| {
+        home.delivery_failed(1, attempts, 0, false, "again")
+    })
+}
+
 /// Keeps every input, and does what a `send` input says.
 fn mailbox(state: &Value, input: &Value) -> Result<Value> {
     if input["payload"] == "poison" {
@@ -137,10 +144,7 @@ async fn a_failing_message_backs_off_parks_and_blocks_nobody() -> Result<()> {
     assert_eq!(host.deliver_due().await?, 1);
     assert_eq!(state(&host, "next")[0]["payload"], "good");
     for attempts in 1..super::super::driver::MAX_ATTEMPTS {
-        host.home
-            .lock()
-            .writer
-            .delivery_failed(1, attempts, 0, false, "again")?;
+        fail(&host, attempts)?;
         assert_eq!(host.deliver_due().await?, 1);
     }
     let parked = host.parked_deliveries(10)?;
@@ -159,16 +163,11 @@ async fn a_failing_message_backs_off_parks_and_blocks_nobody() -> Result<()> {
     assert_eq!(host.deliver_due().await?, 1);
     host.shutdown().await?;
     // A missing Pack is not the message's failure.
-    let attempts = host.home.lock().writer.due_deliveries(i64::MAX, 1)?[0].attempts;
-    host.home
-        .lock()
-        .writer
-        .delivery_failed(1, attempts, 0, false, "again")?;
+    let next = || host.ledger.read(|db| db.due_deliveries(i64::MAX, 1));
+    let attempts = next()?[0].attempts;
+    fail(&host, attempts)?;
     assert_eq!(host.deliver_due().await?, 1);
-    assert_eq!(
-        host.home.lock().writer.due_deliveries(i64::MAX, 1)?[0].attempts,
-        attempts
-    );
+    assert_eq!(next()?[0].attempts, attempts);
     Ok(())
 }
 
@@ -280,14 +279,13 @@ async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> 
         {"effectId":"one","class":"unverifiable","payload":{"kind":"start"}}
     ]}});
     host.turn(&input(&host, "op", send)).await?;
-    {
-        // The process stops between the send and its receipt.
-        let mut home = host.home.lock();
-        let effect = home.writer.effect(AUTH, "one")?;
+    // The process stops between the send and its receipt.
+    host.ledger.write(WriteClass::Control, |home| {
+        let effect = home.effect(AUTH, "one")?;
         assert_eq!(effect.class, EffectClass::Unverifiable);
-        let attempt = home.writer.start_attempt(&effect.attempt)?;
-        home.writer.mark_may_have_sent(&attempt)?;
-    }
+        let attempt = home.start_attempt(&effect.attempt)?;
+        home.mark_may_have_sent(&attempt)
+    })?;
     host.shutdown().await?;
     drop(host);
     let host = actors(dir.path(), mailbox).await?;
@@ -385,5 +383,102 @@ async fn a_pack_cannot_declare_a_prompt_repeatable() -> Result<()> {
                 .all(|r| r["payload"]["outcome"] == "not_applied")
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn turns_on_one_actor_queue_instead_of_racing() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let ops: Vec<_> = (0..20).map(|n| format!("op-{n}")).collect();
+    let turns: Vec<_> = ops.iter().map(|op| input(&host, op, json!(op))).collect();
+    let receipts = futures::future::join_all(turns.iter().map(|turn| host.turn(turn))).await;
+    let mut revisions = receipts
+        .into_iter()
+        .map(|receipt| Ok(receipt?.revision))
+        .collect::<Result<Vec<_>>>()?;
+    revisions.sort_unstable();
+    assert_eq!(revisions, (1..=20).collect::<Vec<_>>());
+    assert_eq!(state(&host, "actor").as_array().map(Vec::len), Some(20));
+    host.shutdown().await?;
+    Ok(())
+}
+
+struct Prompted;
+
+impl crate::actor_ledger::CoreTables for Prompted {
+    const NAME: &'static str = "prompted";
+    const STEPS: &'static [&'static str] =
+        &["CREATE TABLE core_prompted_rows (receipt INTEGER PRIMARY KEY) STRICT"];
+}
+
+#[tokio::test]
+async fn core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    host.ledger().install_core::<Prompted>()?;
+    let rows = |fail: bool| -> CoreRows {
+        Box::new(move |home, receipt| {
+            let id = receipt.id;
+            home.core::<Prompted, _>(|tx| {
+                tx.execute("INSERT INTO core_prompted_rows VALUES(?)", [id])?;
+                anyhow::ensure!(!fail, "row refused");
+                Ok(())
+            })
+        })
+    };
+    let turn = input(&host, "op", json!("prompt"));
+    assert!(host.turn_with(&turn, Some(rows(true))).await.is_err());
+    assert_eq!(state(&host, "actor"), Value::Null, "neither is written");
+    let receipt = host.turn_with(&turn, Some(rows(false))).await?;
+    assert!(host.turn_with(&turn, Some(rows(true))).await?.replay);
+    let stored = host.ledger.read(|db| {
+        Ok(
+            db.query_row("SELECT receipt FROM core_prompted_rows", [], |r| {
+                r.get::<_, i64>(0)
+            })?,
+        )
+    });
+    assert_eq!(stored?, receipt.id);
+
+    let mut committed = host.ledger().committed();
+    committed.borrow_and_update();
+    host.ledger()
+        .core::<Prompted, _>(WriteClass::Background { bytes: 10 }, |tx| {
+            tx.send(&crate::actor_ledger::CoreMessage {
+                owner_scope: AUTH.owner_scope,
+                component: "default",
+                recipient: "actor",
+                payload: b"\"ended\"",
+            })
+        })
+        .await?;
+    assert!(committed.has_changed()?, "the driver looks at once");
+    assert_eq!(host.deliver_due().await?, 1);
+    assert_eq!(
+        state(&host, "actor")[1],
+        json!({"type":"matrix.message","from":"matrix.core","payload":"ended"})
+    );
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_for_a_deleted_recipient_is_an_input_of_its_own() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    host.replay_journal(RecoveryEvidence {
+        deleted: &["gone"],
+        revoked: &[],
+    })?;
+    let send = json!({"send": {"messages": [{"recipient":"gone","payload":"hello"}]}});
+    host.turn(&input(&host, "op", send)).await?;
+    assert_eq!(host.deliver_due().await?, 1);
+    assert_eq!(
+        state(&host, "actor")[1],
+        json!({"type":"matrix.undelivered","recipient":"gone",
+            "reason":"recipient deleted","payload":"hello"})
+    );
+    host.shutdown().await?;
     Ok(())
 }

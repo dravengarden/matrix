@@ -1,5 +1,5 @@
-//! Maintenance belongs to the sole Home writer. Backup reads run on a
-//! separate connection so a long VACUUM never holds the writer mutex.
+//! Maintenance runs beside the ledger's writer, in small commits. Backup
+//! reads use a connection of their own, so a long VACUUM holds up nobody.
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
@@ -17,18 +17,17 @@ pub struct MaintenanceReport {
 
 impl<B, E> ActorRuntimeHost<B, E> {
     pub fn maintain(&self) -> Result<MaintenanceReport> {
-        let mut home = self.home.lock();
         Ok(MaintenanceReport {
-            pruned: home.writer.prune()?,
-            checkpoint: home.writer.checkpoint()?,
-            orphans_collected: home.writer.collect_orphans()?,
+            pruned: self.ledger.prune()?,
+            checkpoint: self.ledger.checkpoint()?,
+            orphans_collected: self.ledger.collect_orphans()?,
         })
     }
 
     /// Keep this guard through both vacuum_into and copying the referenced
     /// CAS bytes. Dropping it resumes ordinary background admission and GC.
     pub fn backup(&self) -> Result<BackupReader> {
-        self.home.lock().writer.checkpoints().backup()
+        self.ledger.backup()
     }
 }
 

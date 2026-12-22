@@ -169,52 +169,61 @@ fn release(tx: &Connection, cost: i64, day: i64, charge: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cancel_deleted(tx: &Connection, actor: &str) -> Result<()> {
-    let mut stmt = tx.prepare(
-        "UPDATE effects SET execution='Stopped',outcome='NotSent',charged=0
-         WHERE charged IS NULL AND may_have_sent=0
-         AND receipt IN (SELECT receipt FROM log WHERE actor=?) RETURNING cost,day",
-    )?;
-    let mut rows = stmt.query([actor])?;
+/// Effects of deleted actors that were certainly never sent.
+const UNSENT_OF_DELETED: &str = "charged IS NULL AND may_have_sent=0
+    AND receipt IN (SELECT receipt FROM log JOIN deleted USING(actor))";
+
+pub(super) fn has_deleted(db: &Connection) -> Result<bool> {
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM effects WHERE {UNSENT_OF_DELETED})");
+    Ok(db.query_row(&sql, [], |row| row.get(0))?)
+}
+
+/// Settle at most `limit` of them. The rest stays fenced meanwhile.
+pub(super) fn cancel_deleted(tx: &Connection, limit: usize) -> Result<()> {
+    let mut stmt = tx.prepare(&format!(
+        "UPDATE effects SET execution='Stopped',outcome='NotSent',charged=0 WHERE rowid IN
+         (SELECT rowid FROM effects WHERE {UNSENT_OF_DELETED} LIMIT {limit}) RETURNING cost,day"
+    ))?;
+    let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         release(tx, row.get(0)?, row.get(1)?, 0)?;
     }
     Ok(())
 }
 
-impl HomeWriter {
-    pub fn effect(&self, auth: Authority<'_>, id: &str) -> Result<Effect> {
-        authorize(&self.db, auth)?;
-        let sql = "SELECT epoch,attempt_generation,class,execution,outcome,may_have_sent,
-                   charged,payload,sent_generation FROM effects JOIN log USING(receipt)
-                   JOIN actors USING(actor) CROSS JOIN home
-                   WHERE effect_id=? AND owner_scope=? AND actor NOT IN (SELECT actor FROM deleted)";
-        Ok(self.db.query_row(sql, params![id, auth.owner_scope], |r| {
-            use rusqlite::Error::InvalidQuery;
-            Ok(Effect {
-                attempt: Attempt {
-                    effect_id: id.into(),
-                    home_epoch: r.get(0)?,
-                    attempt_generation: r.get(1)?,
-                },
-                class: class(r.get(2)?)?,
-                execution: execution(&r.get::<_, String>(3)?)?,
-                outcome: match r.get::<_, String>(4)?.as_str() {
-                    "NotSent" => EffectOutcome::NotSent,
-                    "Applied" => EffectOutcome::Applied,
-                    "NotApplied" => EffectOutcome::NotApplied,
-                    "Unknown" => EffectOutcome::Unknown,
-                    "PartiallyApplied" => EffectOutcome::PartiallyApplied,
-                    _ => return Err(InvalidQuery),
-                },
-                may_have_sent: r.get(5)?,
-                charged: r.get(6)?,
-                payload: r.get(7)?,
-                sent_generation: r.get(8)?,
-            })
-        })?)
-    }
+pub(super) fn find(db: &Connection, auth: Authority<'_>, id: &str) -> Result<Effect> {
+    authorize(db, auth)?;
+    let sql = "SELECT epoch,attempt_generation,class,execution,outcome,may_have_sent,
+               charged,payload,sent_generation FROM effects JOIN log USING(receipt)
+               JOIN actors USING(actor) CROSS JOIN home
+               WHERE effect_id=? AND owner_scope=? AND actor NOT IN (SELECT actor FROM deleted)";
+    Ok(db.query_row(sql, params![id, auth.owner_scope], |r| {
+        use rusqlite::Error::InvalidQuery;
+        Ok(Effect {
+            attempt: Attempt {
+                effect_id: id.into(),
+                home_epoch: r.get(0)?,
+                attempt_generation: r.get(1)?,
+            },
+            class: class(r.get(2)?)?,
+            execution: execution(&r.get::<_, String>(3)?)?,
+            outcome: match r.get::<_, String>(4)?.as_str() {
+                "NotSent" => EffectOutcome::NotSent,
+                "Applied" => EffectOutcome::Applied,
+                "NotApplied" => EffectOutcome::NotApplied,
+                "Unknown" => EffectOutcome::Unknown,
+                "PartiallyApplied" => EffectOutcome::PartiallyApplied,
+                _ => return Err(InvalidQuery),
+            },
+            may_have_sent: r.get(5)?,
+            charged: r.get(6)?,
+            payload: r.get(7)?,
+            sent_generation: r.get(8)?,
+        })
+    })?)
+}
 
+impl HomeWriter {
     /// Compare and advance the generation observed by the scheduler.
     pub fn start_attempt(&mut self, previous: &Attempt) -> Result<Attempt> {
         let tx = self.immediate()?;
@@ -434,6 +443,7 @@ impl HomeWriter {
         tx.commit()?;
         #[cfg(test)]
         super::tests::crash_at("after-receipt");
+        self.work_queued |= report.is_some();
         Ok(())
     }
 }

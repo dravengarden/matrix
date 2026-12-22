@@ -27,7 +27,9 @@ use super::{
     effects::Sent,
     now_ms,
 };
-use crate::actor_ledger::{Authority, EffectClass, EffectOutcome, ExecutionState, ScheduledEffect};
+use crate::actor_ledger::{
+    Authority, EffectClass, EffectOutcome, ExecutionState, LedgerReads, ScheduledEffect, WriteClass,
+};
 
 const CONCURRENCY: usize = 8;
 /// A handler that runs longer is treated as an uncertain send.
@@ -169,12 +171,14 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                     spawn_blocking(move || {
                         super::envelope::amount(reply.actual_minor)?;
                         let report = report(&effect, reply.outcome, &reply.result)?;
-                        host.home.lock().writer.reconcile_with_report(
-                            &effect.attempt,
-                            reply.outcome,
-                            reply.actual_minor,
-                            &report,
-                        )
+                        host.ledger.write(WriteClass::Control, move |home| {
+                            home.reconcile_with_report(
+                                &effect.attempt,
+                                reply.outcome,
+                                reply.actual_minor,
+                                &report,
+                            )
+                        })
                     })
                     .await??;
                     return Ok(false);
@@ -204,8 +208,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let (host, effect) = (self.clone(), effect.clone());
             return spawn_blocking(move || {
                 let report = report(&effect, EffectOutcome::Unknown, &Value::Null)?;
-                let mut home = host.home.lock();
-                home.writer.report_abandoned(&effect.attempt, &report)
+                host.ledger.write(WriteClass::Control, move |home| {
+                    home.report_abandoned(&effect.attempt, &report)
+                })
             })
             .await?;
         }
@@ -262,23 +267,24 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut again = None;
         if let Err(error) = self.run_effect(&effect, &handler).await {
             tracing::warn!(effect_id = id, kind = effect.kind, %error, "Actor effect not settled");
-            let host = self.clone();
             let delay = backoff_ms(effect.attempts);
             again = Some(Duration::from_millis(delay.unsigned_abs()));
             let due = now_ms() + delay;
-            let saved = spawn_blocking(move || {
-                let mut home = host.home.lock();
-                home.writer.effect_failed(&id, due, &error.to_string())
-            })
-            .await;
-            if !matches!(saved, Ok(Ok(()))) {
+            let error = error.to_string();
+            let saved = self
+                .ledger
+                .write_async(WriteClass::Control, move |home| {
+                    home.effect_failed(&id, due, &error)
+                })
+                .await;
+            if saved.is_err() {
                 tracing::error!("could not record an effect's retry");
                 // Do not spin on an effect the ledger still calls due.
                 tokio::time::sleep(IDLE).await;
             }
         }
         // A report may have been queued, or a slot freed.
-        self.committed.send_replace(());
+        self.ledger.wake();
         again
     }
 
@@ -288,11 +294,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         prompts: bool,
         limit: usize,
     ) -> Result<Vec<ScheduledEffect>> {
-        let (home, handlers) = (self.home.clone(), handlers.clone());
+        let (ledger, handlers) = (self.ledger.clone(), handlers.clone());
         spawn_blocking(move || {
-            home.lock()
-                .writer
-                .due_effects(&handlers.keys(prompts), now_ms(), limit)
+            ledger.read(|db| db.due_effects(&handlers.keys(prompts), now_ms(), limit))
         })
         .await?
     }
@@ -304,7 +308,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         handlers: EffectHandlers,
         mut shutdown: watch::Receiver<bool>,
     ) {
-        let mut committed = self.committed.subscribe();
+        let mut committed = self.ledger.committed();
         let mut running = JoinSet::new();
         let mut active = BTreeSet::new();
         let mut prompting: Option<String> = None;

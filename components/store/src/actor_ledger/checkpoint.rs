@@ -149,6 +149,13 @@ impl CheckpointController {
         Ok(())
     }
 
+    /// A connection that copies the WAL beside the writer.
+    pub(super) fn open_checkpointer(&self) -> Result<Connection> {
+        let db = Connection::open(&self.path)?;
+        super::ledger::configure(&db, true)?;
+        Ok(db)
+    }
+
     fn open_reader(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         super::ledger::configure(&db, false)?;
@@ -163,7 +170,7 @@ impl CheckpointController {
         };
         let result = read(&db);
         let mut pool = self.readers.lock();
-        if db.is_autocommit() && pool.len() < 4 {
+        if db.is_autocommit() && pool.len() < 16 {
             pool.push(db);
         }
         result
@@ -191,11 +198,17 @@ impl CheckpointController {
             db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
+        if busy {
+            // Another connection is at it.
+            return Ok(self.status());
+        }
         // SQLite reports -1 when there is no applicable WAL.
         let total = u64::try_from(total)?;
         let done = u64::try_from(done)?;
-        ensure!(!busy && done <= total, "checkpoint unavailable");
+        ensure!(done <= total, "checkpoint unavailable");
         let mut state = self.state.lock();
+        // Beside the writer, frames it added meanwhile are still to be copied.
+        let total = total.max(state.last.total_frames);
         state.last = Checkpoint {
             total_frames: total,
             checkpointed_frames: done,

@@ -22,6 +22,7 @@ mod core_rows;
 mod delivery;
 mod history;
 mod regressions;
+mod writer;
 
 const AUTH: Authority<'static> = Authority {
     owner_scope: "owner/session",

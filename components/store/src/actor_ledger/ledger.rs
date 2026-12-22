@@ -42,6 +42,10 @@ pub enum Startup {
     },
 }
 
+/// Background work waits for a backup once the WAL holds 256 MiB. That is
+/// about a minute of peak load, and a backup's copy takes seconds.
+pub const DEFAULT_WAL_CAP_FRAMES: u64 = 65_536;
+
 /// Backups set this SQLite `application_id` in their copy of the ledger.
 pub const SNAPSHOT_ID: i64 = 0x4d48_534e;
 
@@ -160,8 +164,11 @@ impl WriteTx<'_> {
 
 pub struct HomeWriter {
     pub(super) db: Connection,
+    pub(super) epoch: i64,
     /// Objects a transaction refers to, pinned until it is durable.
     pins: Vec<ObjectRef>,
+    /// Whether the open or last commit queued input or an effect.
+    pub(super) work_queued: bool,
     cas: LocalCas,
     checkpoints: CheckpointController,
     _lease: WriterLease,
@@ -173,12 +180,7 @@ struct Batch<'a>(&'a mut HomeWriter);
 
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
-        if !self.0.db.is_autocommit()
-            && let Err(error) = self.0.db.execute_batch("ROLLBACK")
-        {
-            tracing::error!(%error, "could not roll the ledger back");
-        }
-        self.0.pins.clear();
+        self.0.end_batch();
     }
 }
 
@@ -187,7 +189,8 @@ pub(super) fn configure(db: &Connection, writer: bool) -> Result<()> {
         db.pragma_update(None, "journal_mode", "WAL")?;
     }
     db.execute_batch(
-        "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=0;",
+        "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=0;
+         PRAGMA journal_size_limit=67108864;",
     )?;
     // Match store/sqlite/durability.rs on the actual rusqlite handle.
     verify(db)
@@ -255,19 +258,9 @@ fn apply_evidence(tx: &Connection, evidence: RecoveryEvidence<'_>) -> Result<()>
     for &actor in evidence.deleted {
         ensure!(!actor.is_empty(), "invalid tombstone");
         tx.execute("INSERT OR IGNORE INTO deleted VALUES(?)", [actor])?;
-        super::effects::cancel_deleted(tx, actor)?;
         tx.execute(
             "UPDATE bindings SET expires_at_ms=min(expires_at_ms,?) WHERE owner_actor=?",
             params![now_ms(), actor],
-        )?;
-        tx.execute(
-            "DELETE FROM messages WHERE recipient=?1 OR receipt IN
-            (SELECT receipt FROM log WHERE actor=?1)",
-            [actor],
-        )?;
-        tx.execute(
-            "DELETE FROM wakes WHERE receipt IN (SELECT receipt FROM log WHERE actor=?)",
-            [actor],
         )?;
     }
     delivery::drop_deleted(tx)
@@ -344,9 +337,12 @@ impl HomeWriter {
         )?;
         tx.commit()?;
         lease.0.sync_all()?;
+        let epoch = db.query_row("SELECT epoch FROM home", [], |row| row.get(0))?;
         Ok(Self {
             db,
+            epoch,
             pins: Vec::new(),
+            work_queued: false,
             cas,
             checkpoints,
             _lease: lease,
@@ -361,9 +357,7 @@ impl HomeWriter {
     }
 
     pub fn epoch(&self) -> Result<i64> {
-        Ok(self
-            .db
-            .query_row("SELECT epoch FROM home", [], |r| r.get(0))?)
+        Ok(self.epoch)
     }
 
     pub fn cas(&self) -> &LocalCas {
@@ -394,6 +388,16 @@ impl HomeWriter {
         if !self.db.is_autocommit() {
             self.pins.extend(objects);
         }
+    }
+
+    /// After the commit, or instead of it.
+    pub(super) fn end_batch(&mut self) {
+        if !self.db.is_autocommit()
+            && let Err(error) = self.db.execute_batch("ROLLBACK")
+        {
+            tracing::error!(%error, "could not roll the ledger back");
+        }
+        self.pins.clear();
     }
 
     /// Run several writes as one commit. An error leaves none of them.
@@ -527,6 +531,7 @@ impl HomeWriter {
         tx.commit()?;
         #[cfg(test)]
         super::tests::crash_at("after-intent");
+        self.work_queued = true;
         Ok(Receipt {
             id,
             revision,
