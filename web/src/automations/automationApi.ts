@@ -20,6 +20,8 @@ export interface AutomationRecordDto extends AgentBinding {
   circuit_open_latched?: boolean;
   active_revision_id?: string | null;
   pending_revision_id?: string | null;
+  /** Why the pending revision cannot be approved and must be staged again. */
+  restage_reason?: string | null;
 }
 
 export interface AutomationRevisionDto extends AgentBinding {

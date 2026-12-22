@@ -246,15 +246,16 @@ pub(super) async fn resources(
     for (&kind, keys) in &p.inputs.resources {
         for (id, revision, count) in keys {
             if kind == "automation" {
-                let (title, status, active, pending) = db
-                    .card_automation(h.owner, id)
-                    .await
-                    .map_err(refusal(UNAVAILABLE))?;
+                let ledger = h.state.automations.ledger().ok_or(UNAVAILABLE)?;
+                let found = ledger.get_automation(h.owner, id).await;
+                let found = found.map_err(refusal(UNAVAILABLE))?.ok_or(UNAVAILABLE)?;
+                let status = found.state.as_str();
+                let (active, pending) = (found.active_revision_id, found.pending_revision_id);
                 let mut row = adapters::card(
                     kind,
                     id,
-                    &title,
-                    match status.as_str() {
+                    &found.title,
+                    match status {
                         "active" => "ok",
                         "archived" => "archived",
                         _ => "blocked",

@@ -1096,4 +1096,4 @@ impl PackRuntimeStartupConfig {
 
 #[cfg(test)]
 #[path = "startup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

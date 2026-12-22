@@ -938,7 +938,8 @@ async fn start_home_actors(
         return;
     };
     quota_actor::start(&state.accounts, &home.service).await;
-    let effects = swarms::install(state, &home.service).await;
+    let mut effects = swarms::install(state, &home.service).await;
+    effects.extend(automations::install(state, &home.service).await);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;

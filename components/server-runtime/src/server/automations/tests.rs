@@ -27,11 +27,7 @@ use crate::execution_environment::{
 use crate::product_auth::ProductPrincipal;
 use crate::prompt_origin::RequestCaller;
 use crate::store::Store;
-use crate::store::automations::{
-    AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, ChallengeAction, ChallengeKind,
-    ConsumeChallengeInput, CreateChallengeInput, MarkSeenOutcome, RunState, SettleRunInput,
-    StageRevisionInput, StateDisposition,
-};
+use crate::store::automations::{ChallengeAction, MarkSeenOutcome, RunState};
 use crate::store::task_notifications::StoredSubscription;
 
 fn make_cookie_session(
@@ -528,265 +524,80 @@ fn hub_prompt_fencing_and_single_use_dispatch_tokens_for_automation_runs() {
     ));
 }
 
-#[tokio::test]
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn push_v2_eligibility_respects_generation_prefs_and_seen_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
+    use super::ledger::tests::{admit, admitted, decide, settle};
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use crate::store::automations::fixtures::{NOW, stage_input};
+
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home = crate::server::home_admission_http::Automations::install(state).await;
+    let ledger = state.automations.ledger().unwrap();
 
     // Enroll a Web Push subscription (starts at subscription_generation = 1).
     let sub = StoredSubscription {
         endpoint_sha256: "ep-sha-1".to_owned(),
         endpoint: "https://push.example/sub1".to_owned(),
-        owner_user_id: "u-1".to_owned(),
+        owner_user_id: OWNER_ID.to_owned(),
         p256dh: "p256".to_owned(),
         auth: "auth".to_owned(),
         preferences: "{}".to_owned(),
     };
-    store
-        .upsert_web_push_subscription(&sub, None, 1_700_000_000_000)
-        .await
-        .unwrap();
-    let gen1 = store
-        .upsert_automation_push_settings(
-            "ep-sha-1",
-            "u-1",
-            Some(2),
-            Some(true),
-            Some(true),
-            Some(false),
-            1_700_000_000_000,
-        )
-        .await
-        .unwrap();
-    assert_eq!(gen1, 1);
-
-    // Stage, approve, admit, and settle a run with notify_category = "completed".
-    let staged = store
-        .stage_automation_revision(&StageRevisionInput {
-            owner_user_id: "u-1".into(),
-            operation_id: "op-s1".into(),
-            request_hash: "h-s1".into(),
-            existing_automation_id: None,
-            slug: "push-job".into(),
-            title: "Push Job".into(),
-            description: String::new(),
-            definition_digest: "sha256:d1".into(),
-            bundle_definition_digest: "sha256:bd1".into(),
-            context_tree_digest: "sha256:t1".into(),
-            bundle_bytes: 256,
-            canonical_config_json: "{}".into(),
-            prompt_text: "hi".into(),
-            context_files_json: "{}".into(),
-            pinned_files_json: "{}".into(),
-            execution_machine_id: "hawk".into(),
-            execution_machine_fingerprint: "sha256:fp-hawk".into(),
-            runtime_machine_id: "hawk".into(),
-            runtime_machine_fingerprint: "sha256:fp-hawk".into(),
-            workspace_id: String::new(),
-            workspace_canonical_path: String::new(),
-            pinned_runtime_id: None,
-            pinned_exec_sha256: None,
-            execution_profile: "read_only_offline".into(),
-            provider_id: "codex".into(),
-            provider_account_id: None,
-            staged_by_session_id: None,
-            caller_placement: None,
-            max_automations_per_owner: 64,
-            max_pending_revisions_per_automation: 5,
-            max_owner_bytes: 32 * 1024 * 1024,
-            now_ms: 1_700_000_000_000,
-        })
-        .await
-        .unwrap();
-    let ch = store
-        .create_automation_approval_challenge(&CreateChallengeInput {
-            automation_id: staged.automation.id.clone(),
-            owner_user_id: "u-1".into(),
-            kind: ChallengeKind::Challenge,
-            action: ChallengeAction::Approve,
-            revision_id: Some(staged.revision.id.clone()),
-            expected_definition_digest: Some("sha256:d1".into()),
-            expected_context_tree_digest: Some("sha256:t1".into()),
-            expected_pause_epoch: staged.automation.pause_epoch,
-            expected_state: staged.automation.state.as_str().into(),
-            operation_id: "op-app-push".into(),
-            browser_session_id: Some("bsess-1".into()),
-            token_sha256: "t-push".into(),
-            expires_at_ms: 1_700_000_600_000,
-            now_ms: 1_700_000_000_100,
-        })
-        .await
-        .unwrap();
-    store
-        .consume_automation_approval_challenge(&ConsumeChallengeInput {
-            challenge_id: ch.challenge_id,
-            automation_id: staged.automation.id.clone(),
-            token_sha256: "t-push".into(),
-            owner_user_id: "u-1".into(),
-            action: ChallengeAction::Approve,
-            browser_session_id: "bsess-1".into(),
-            operation_id: "op-app-push".into(),
-            expected_revision_id: Some(staged.revision.id.clone()),
-            expected_definition_digest: Some("sha256:d1".into()),
-            expected_context_tree_digest: Some("sha256:t1".into()),
-            expected_pause_epoch: staged.automation.pause_epoch,
-            next_slot_at_ms: None,
-            next_due_at_ms: None,
-            now_ms: 1_700_000_000_200,
-        })
-        .await
-        .unwrap();
-    let run_id = match store
-        .admit_manual_automation_run(&AdmitManualRunInput {
-            automation_id: staged.automation.id.clone(),
-            owner_user_id: "u-1".into(),
-            operation_id: "op-r1".into(),
-            request_hash: "h-r1".into(),
-            overlap_policy: "skip".into(),
-            caller_placement: None,
-            limits: AdmissionLimits {
-                max_concurrent_runs: 4,
-                max_concurrent_per_account: 2,
-                manual_run_min_interval_ms: 60_000,
-            },
-            now_ms: 1_700_000_001_000,
-        })
-        .await
-        .unwrap()
-    {
-        AdmitRunOutcome::Admitted { run, .. } => run.id,
-        other => panic!("unexpected {other:?}"),
+    let enroll = async |sub: &StoredSubscription, at| {
+        store.upsert_web_push_subscription(sub, None, at).await?;
+        let (endpoint, yes) = (&sub.endpoint_sha256, Some(true));
+        store
+            .upsert_automation_push_settings(endpoint, OWNER_ID, Some(2), yes, yes, Some(false), at)
+            .await
     };
-    store
-        .settle_automation_run_terminal(&SettleRunInput {
-            run_id: run_id.clone(),
-            terminal_state: RunState::Completed,
-            max_consecutive_failures: 5,
-            headline: Some("Done".into()),
-            summary_md: None,
-            outcome_json: None,
-            artifacts_json: None,
-            unstructured: false,
-            usage_json: None,
-            error_code: None,
-            error_detail: None,
-            committed_state_version: None,
-            state_digest: None,
-            state_disposition: Some(StateDisposition::Unchanged),
-            notify_category: Some("completed".into()),
-            notify_expires_at_ms: Some(1_700_090_000_000),
-            next_slot_after_completion: None,
-            update_schedule_anchor: false,
-            now_ms: 1_700_000_002_000,
-        })
-        .await
-        .unwrap();
+    assert_eq!(enroll(&sub, NOW).await.unwrap(), 1);
 
-    // Expand intent -> creates 1 delivery bound to generation 1.
-    let intents = store
-        .due_automation_notification_intents(1_700_000_003_000, 10)
-        .await
-        .unwrap();
-    assert_eq!(intents.len(), 1);
-    let dedupe_key = intents[0].dedupe_key.clone();
-    let expanded = store
-        .expand_automation_notification_intent(&dedupe_key, 1_700_000_003_000)
-        .await
-        .unwrap();
-    assert_eq!(expanded, 1);
+    let input = stage_input(OWNER_ID, "push-job", "op-s1", &json!({"kind": "manual"}));
+    let staged = ledger.stage_automation_revision(&input).await.unwrap();
+    let id = &staged.automation.id;
+    decide(ledger, id, ChallengeAction::Approve).await.unwrap();
+    let run = admit(ledger, id, "op-r1");
+    let run = admitted(run.await.unwrap()).id;
+    let ended = settle(&run, RunState::Completed);
+    ledger.settle_automation_run_terminal(&ended).await.unwrap();
 
-    // Eligible for completed @ gen1, NOT eligible for failed (disabled in prefs).
-    assert!(
-        store
-            .fetch_eligible_automation_delivery_target(
-                &dedupe_key,
-                &run_id,
-                "ep-sha-1",
-                gen1,
-                "completed",
-                1_700_000_003_500
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        store
-            .fetch_eligible_automation_delivery_target(
-                &dedupe_key,
-                &run_id,
-                "ep-sha-1",
-                gen1,
-                "failed",
-                1_700_000_003_500
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let targets = async |category: &str| {
+        let notice = json!({
+            "run_id": run, "category": category, "headline": "Done", "expires_at_ms": i64::MAX,
+        });
+        let found = super::push::targets(state, notice).await.unwrap();
+        found.map(|found| found["targets"].clone())
+    };
+    let first = json!([{"endpoint_sha256": "ep-sha-1", "generation": 1}]);
+    assert_eq!(targets("completed").await, Some(first));
+    assert_eq!(targets("failed").await, Some(json!([])), "switched off");
+    let eligible = async |generation| {
+        let found = store.fetch_eligible_automation_delivery_target(
+            OWNER_ID,
+            "ep-sha-1",
+            generation,
+            "completed",
+        );
+        found.await.unwrap().is_some()
+    };
+    assert!(eligible(1).await);
 
-    // Key rotation bumps subscription_generation -> old gen1 delivery becomes ineligible.
+    // New keys bump the generation, so nothing goes to the old enrollment.
     let rotated = StoredSubscription {
         p256dh: "p256-rotated".to_owned(),
         ..sub
     };
-    store
-        .upsert_web_push_subscription(&rotated, None, 1_700_000_004_000)
-        .await
-        .unwrap();
-    let gen2 = store
-        .upsert_automation_push_settings(
-            "ep-sha-1",
-            "u-1",
-            Some(2),
-            Some(true),
-            Some(true),
-            Some(false),
-            1_700_000_004_100,
-        )
-        .await
-        .unwrap();
-    assert_eq!(gen2, 2);
-    assert!(
-        store
-            .fetch_eligible_automation_delivery_target(
-                &dedupe_key,
-                &run_id,
-                "ep-sha-1",
-                gen1,
-                "completed",
-                1_700_000_004_500
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(enroll(&rotated, NOW + 1).await.unwrap(), 2);
+    assert!(!eligible(1).await && eligible(2).await);
 
-    // Marking run seen immediately makes even gen2 ineligible (prevents stale push retry).
-    assert!(matches!(
-        store
-            .mark_automation_run_seen("u-1", &staged.automation.id, &run_id, 1_700_000_005_000)
-            .await
-            .unwrap(),
-        MarkSeenOutcome::Marked
-    ));
-    assert!(
-        store
-            .fetch_eligible_automation_delivery_target(
-                &dedupe_key,
-                &run_id,
-                "ep-sha-1",
-                gen2,
-                "completed",
-                1_700_000_005_500
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    // Nobody is told about a run that its owner has seen.
+    let seen = ledger.mark_automation_run_seen(OWNER_ID, id, &run, NOW + 50);
+    assert!(matches!(seen.await.unwrap(), MarkSeenOutcome::Marked));
+    assert_eq!(targets("completed").await, None);
+    home.close().await;
 }
 
 #[test]

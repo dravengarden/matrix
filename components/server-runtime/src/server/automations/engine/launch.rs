@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::ContentBlock;
 use cowboy_provider_sdk::AutomationRuntimeProfile;
+use futures::future::BoxFuture;
 
 use super::super::super::{AppState, ResolvedProviderGeneration};
+use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
 use super::observe::observe_bound_run;
 use super::quota::{QuotaGate, bounded_defer_backoff_ms, evaluate_quota_gate};
@@ -26,7 +28,6 @@ use crate::machine_protocol::execution::{
     AutomationRunPrepareV1, Request as ExecRequest, Response as ExecResponse,
 };
 use crate::provider_account::ProviderAccountId;
-use crate::store::Store;
 use crate::store::automations::{
     AutomationRecord, AutomationRevisionRecord, AutomationRunRecord, AutomationState,
     BindRunLaunchInput, RunState, SettleRunInput, StateDisposition, TriggerSource,
@@ -58,9 +59,9 @@ impl Drop for ObserverGuard {
 /// Execute a run already claimed into `PreflightRunning` by the scheduler loop.
 pub(super) async fn execute_claimed_run(
     state: Arc<AppState>,
-    store: Store,
+    store: Ledger,
     run: AutomationRunRecord,
-    _guard: ObserverGuard,
+    guard: ObserverGuard,
 ) {
     let policy = ServicePolicy::from_state(&state);
     let now = now_ms();
@@ -172,40 +173,70 @@ pub(super) async fn execute_claimed_run(
         return;
     }
 
-    let _ = store
-        .transition_automation_run_state(
-            &run.id,
-            &[RunState::PreflightRunning],
-            RunState::SessionStarting,
-            now_ms(),
-        )
-        .await;
-
-    launch_and_observe(
-        &state,
-        &store,
-        &automation,
-        &revision,
-        &spec,
-        &run,
-        &generation,
-        &prepared,
+    // The prompt is an effect: it waits its turn behind other prompts and is
+    // sent at most once. What it needs stays in memory only, so a restart
+    // never sends it later.
+    let id = run.id.clone();
+    let launch = Launch {
+        store: store.clone(),
+        automation,
+        revision,
+        spec,
+        run,
+        generation,
+        prepared,
         runtime_profile,
-        LaunchIds {
+        ids: LaunchIds {
             session_id,
             turn_id,
             worker_epoch,
             command_id,
         },
-        policy,
-    )
-    .await;
+        guard,
+    };
+    let sender = Arc::clone(&state);
+    let start: Start = Box::new(move || Box::pin(launch.start(sender)));
+    state.automations.launches.lock().insert(id.clone(), start);
+    let asked = store.start_automation_run(&id, now_ms()).await;
+    if !matches!(asked, Ok(true)) {
+        if let Err(error) = asked {
+            tracing::warn!(%error, run = %id, "automation start could not be recorded");
+        }
+        state.automations.launches.lock().remove(&id);
+        state.automations.wake();
+    }
+}
+
+/// Send the prompt of a prepared run, or say why it was not sent.
+pub(in crate::server::automations) type Start =
+    Box<dyn FnOnce() -> BoxFuture<'static, Result<(), &'static str>> + Send>;
+
+/// A prepared run that waits to send its prompt. While it exists, its guard
+/// keeps the scheduler from taking the run for an orphan.
+struct Launch {
+    store: Ledger,
+    automation: AutomationRecord,
+    revision: AutomationRevisionRecord,
+    spec: AutomationSpecV1,
+    run: AutomationRunRecord,
+    generation: ResolvedProviderGeneration,
+    prepared: AutomationPreparedV1,
+    runtime_profile: AutomationRuntimeProfile,
+    ids: LaunchIds,
+    guard: ObserverGuard,
+}
+
+/// The Machine need not keep what it prepared. It drops that by itself too.
+async fn discard_checkpoint(state: &AppState, run: &AutomationRunRecord, base: i64) {
+    let machine = &run.execution_machine_id;
+    let _ =
+        commit_machine_checkpoint(state, machine, &run.automation_id, &run.id, base, false).await;
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn resolve_provider_and_quota(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
@@ -290,7 +321,7 @@ async fn resolve_provider_and_quota(
 
 async fn should_proceed_after_preflight(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
     run: &AutomationRunRecord,
@@ -351,7 +382,7 @@ enum HandoffBlock {
 
 async fn revalidate_handoff(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     policy: ServicePolicy,
     _now: i64,
@@ -490,7 +521,7 @@ async fn verify_machine_fingerprints_strict(
 }
 
 async fn verify_live_workspace_enrollment(
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
 ) -> Result<(), (&'static str, String)> {
     let machines = store
@@ -560,7 +591,7 @@ pub(crate) enum ProviderBlock {
 
 async fn resolve_signed_provider(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     revision: &AutomationRevisionRecord,
     profile: AutomationRuntimeProfile,
@@ -677,7 +708,7 @@ enum PrepareBlock {
 }
 
 async fn still_executable(state: &AppState, revision: &AutomationRevisionRecord) -> bool {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return false;
     };
     match store.executable_automation_revision(&revision.id).await {
@@ -824,7 +855,7 @@ async fn prepare_on_execution_machine(
 #[allow(clippy::too_many_arguments)]
 async fn persist_and_bind_run_session(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     automation: &AutomationRecord,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
@@ -969,117 +1000,189 @@ async fn persist_and_bind_run_session(
     Some(meta)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn launch_and_observe(
-    state: &Arc<AppState>,
-    store: &Store,
-    automation: &AutomationRecord,
-    revision: &AutomationRevisionRecord,
-    spec: &AutomationSpecV1,
-    run: &AutomationRunRecord,
-    generation: &ResolvedProviderGeneration,
-    prepared: &AutomationPreparedV1,
-    runtime_profile: AutomationRuntimeProfile,
-    ids: LaunchIds,
-    policy: ServicePolicy,
-) {
-    let Some(meta) = persist_and_bind_run_session(
-        state,
-        store,
-        automation,
-        revision,
-        spec,
-        run,
-        generation,
-        prepared,
-        runtime_profile,
-        &ids,
-        policy,
-    )
-    .await
-    else {
-        return;
-    };
-
-    if !still_executable(state, revision).await {
-        return;
-    }
-    if !state.hub.project_persisted_session(meta)
-        || Box::pin(crate::server::agents::policy::current(
+impl Launch {
+    /// Check everything again that can have changed while the prompt waited,
+    /// and send it.
+    async fn start(self, state: Arc<AppState>) -> Result<(), &'static str> {
+        let state = &state;
+        let policy = ServicePolicy::from_state(state);
+        let Launch {
+            store,
+            revision,
+            spec,
+            run,
+            prepared,
+            ..
+        } = &self;
+        let now = now_ms();
+        let current = store.get_automation_run(&run.id).await.ok().flatten();
+        if current.is_none_or(|run| run.state != RunState::SessionStarting) {
+            // The scheduler stops what the Machine prepared.
+            state.automations.wake();
+            return Err("the run was stopped");
+        }
+        match revalidate_handoff(state, store, run, policy, now).await {
+            Ok(_) => {}
+            Err(HandoffBlock::Cancelled(code)) => {
+                discard_checkpoint(state, run, prepared.base_state_version).await;
+                let _ = super::settle_cancelled(
+                    state,
+                    store,
+                    run,
+                    Some(spec),
+                    policy.max_consecutive_failures,
+                    code,
+                    StateDisposition::Discarded,
+                    None,
+                    now,
+                )
+                .await;
+                return Err(code);
+            }
+            Err(HandoffBlock::Failed { code, detail, .. }) => {
+                self.fail(state, policy, code, &detail).await;
+                return Err(code);
+            }
+        }
+        let generation = resolve_provider_and_quota(
             state,
-            &ids.session_id,
-        ))
+            store,
+            run,
+            revision,
+            spec,
+            self.runtime_profile,
+            policy,
+            now,
+        )
+        .await;
+        let Some(generation) = generation else {
+            discard_checkpoint(state, run, prepared.base_state_version).await;
+            return Err("the Provider or its quota no longer allows the run");
+        };
+        if generation.digest != self.generation.digest {
+            let detail = "The Provider changed while the run waited to start";
+            self.fail(state, policy, "provider_generation_changed", detail)
+                .await;
+            return Err("the Provider changed");
+        }
+        self.send(state, policy).await
+    }
+
+    async fn fail(&self, state: &AppState, policy: ServicePolicy, code: &str, detail: &str) {
+        discard_and_fail(
+            state,
+            &self.store,
+            &self.revision,
+            &self.spec,
+            &self.run,
+            self.prepared.base_state_version,
+            policy,
+            code,
+            detail,
+        )
+        .await;
+    }
+
+    /// Create the session and send its prompt. A task of its own then follows
+    /// the turn, so that this ends once the prompt is accepted.
+    async fn send(self, state: &Arc<AppState>, policy: ServicePolicy) -> Result<(), &'static str> {
+        const REFUSED: &str = "the run's session could not be created";
+        let Self {
+            store,
+            automation,
+            revision,
+            run,
+            prepared,
+            ids,
+            ..
+        } = &self;
+        let meta = persist_and_bind_run_session(
+            state,
+            store,
+            automation,
+            revision,
+            &self.spec,
+            run,
+            &self.generation,
+            prepared,
+            self.runtime_profile,
+            ids,
+            policy,
+        )
         .await
-        .is_err()
-    {
-        discard_and_fail(
-            state,
-            store,
-            revision,
-            spec,
-            run,
-            prepared.base_state_version,
-            policy,
-            "session_projection_refused",
-            "Automation session projection or policy check failed",
-        )
-        .await;
-        return;
+        .ok_or(REFUSED)?;
+        if !still_executable(state, revision).await {
+            return Err(REFUSED);
+        }
+        if !state.hub.project_persisted_session(meta)
+            || Box::pin(crate::server::agents::policy::current(
+                state,
+                &ids.session_id,
+            ))
+            .await
+            .is_err()
+        {
+            let detail = "Automation session projection or policy check failed";
+            self.fail(state, policy, "session_projection_refused", detail)
+                .await;
+            return Err(REFUSED);
+        }
+
+        // F23: Subscribe BEFORE sending prompt so fast TurnEnds cannot be missed.
+        let events = state.hub.subscribe();
+        let prompt_body =
+            build_run_prompt(automation, revision, run, &ids.turn_id, &prepared.preflight);
+        let blocks = vec![ContentBlock::from(prompt_body)];
+        let content_bytes = serde_json::to_vec(&blocks).unwrap_or_default();
+        let content_digest = sha256_prefixed(&content_bytes);
+
+        // F19: Authorize exact single-use prompt dispatch token at supervisor boundary.
+        state.hub.register_automation_dispatch_token(
+            &ids.session_id,
+            AutomationDispatchToken {
+                run_id: run.id.clone(),
+                turn_id: ids.turn_id.clone(),
+                command_id: ids.command_id.clone(),
+                content_digest,
+            },
+        );
+
+        if let Err(err) = state.supervisor.send(
+            &ids.session_id,
+            AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None),
+        ) {
+            state.hub.clear_automation_dispatch_token(&ids.session_id);
+            self.fail(state, policy, "prompt_dispatch_failed", &err)
+                .await;
+            return Err("the prompt was refused");
+        }
+
+        let Self {
+            mut run,
+            ids,
+            prepared,
+            guard,
+            ..
+        } = self;
+        run.session_id = Some(ids.session_id);
+        run.active_turn_id = Some(ids.turn_id);
+        run.command_id = Some(ids.command_id);
+        run.base_state_version = prepared.base_state_version;
+        run.started_at_ms = Some(now_ms());
+        run.state = RunState::Running;
+        let state = Arc::clone(state);
+        tokio::spawn(async move {
+            let _guard = guard;
+            observe_bound_run(state, run, Some(events)).await;
+        });
+        Ok(())
     }
-
-    // F23: Subscribe BEFORE sending prompt so fast TurnEnds cannot be missed.
-    let events = state.hub.subscribe();
-    let prompt_body =
-        build_run_prompt(automation, revision, run, &ids.turn_id, &prepared.preflight);
-    let blocks = vec![ContentBlock::from(prompt_body)];
-    let content_bytes = serde_json::to_vec(&blocks).unwrap_or_default();
-    let content_digest = sha256_prefixed(&content_bytes);
-
-    // F19: Authorize exact single-use prompt dispatch token at supervisor boundary.
-    state.hub.register_automation_dispatch_token(
-        &ids.session_id,
-        AutomationDispatchToken {
-            run_id: run.id.clone(),
-            turn_id: ids.turn_id.clone(),
-            command_id: ids.command_id.clone(),
-            content_digest,
-        },
-    );
-
-    if let Err(err) = state.supervisor.send(
-        &ids.session_id,
-        AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None),
-    ) {
-        state.hub.clear_automation_dispatch_token(&ids.session_id);
-        discard_and_fail(
-            state,
-            store,
-            revision,
-            spec,
-            run,
-            prepared.base_state_version,
-            policy,
-            "prompt_dispatch_failed",
-            &err,
-        )
-        .await;
-        return;
-    }
-
-    let mut bound = run.clone();
-    bound.session_id = Some(ids.session_id);
-    bound.active_turn_id = Some(ids.turn_id);
-    bound.command_id = Some(ids.command_id);
-    bound.base_state_version = prepared.base_state_version;
-    bound.started_at_ms = Some(now_ms());
-    bound.state = RunState::Running;
-    observe_bound_run(Arc::clone(state), bound, Some(events)).await;
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn settle_preflight_quiet(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
     run: &AutomationRunRecord,
@@ -1111,10 +1214,9 @@ async fn settle_preflight_quiet(
             );
             // Uncertain whether Machine committed; stay in `Settling` for reconciliation.
             let _ = store
-                .transition_automation_run_state(
+                .mark_automation_run_settling(
                     &run.id,
                     &[RunState::PreflightRunning, RunState::Running],
-                    RunState::Settling,
                     now,
                 )
                 .await;
@@ -1187,7 +1289,7 @@ pub(super) enum CheckpointError {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn discard_and_fail(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
     run: &AutomationRunRecord,
@@ -1278,7 +1380,7 @@ pub(super) async fn commit_machine_checkpoint(
 
 async fn defer_run(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: &AutomationSpecV1,
     defer_state: RunState,

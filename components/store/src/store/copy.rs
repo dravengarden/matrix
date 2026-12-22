@@ -924,11 +924,7 @@ mod tests {
                 .agent_ids,
             ["a"]
         );
-        assert!(store.automation_binding("other", "rev").await.is_err());
-        assert_eq!(
-            store.automation_binding("o", "rev").await.unwrap(),
-            store.binding_snapshot("o", "snap").await.unwrap()
-        );
+        assert!(store.binding_snapshot("o", "snap").await.unwrap().is_some());
         assert_eq!(
             store
                 .session_agent_scope("s", 1)
@@ -976,18 +972,12 @@ mod tests {
             .await
             .unwrap();
         assert!(store.agent("o", "a").await.is_err());
-        assert!(
-            store
-                .automation_binding("o", "rev")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(store.binding_snapshot("o", "snap").await.unwrap().is_some());
         store
             .execute_for_test("UPDATE agent_revisions SET schema_version=2")
             .await
             .unwrap();
-        assert!(store.automation_binding("o", "rev").await.is_err());
+        assert!(store.binding_snapshot("o", "snap").await.is_err());
         store
             .execute_for_test("UPDATE agent_revisions SET schema_version=1,payload='{}'")
             .await

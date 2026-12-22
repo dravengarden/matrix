@@ -1,173 +1,141 @@
-//! Automation Web Push v2 delivery drain (`docs/automations.md` §6).
+//! Web Push for ended runs (`docs/automations.md` §6), as effects: one finds
+//! the owner's browsers, and then each browser gets one of its own.
 //!
-//! Sends rollback-safe v2 payloads (`destinationKind: "automation_run"`) using a
-//! single joined eligibility + key-fetch query bound to the exact
-//! `web_push_subscriptions.subscription_generation`, owner, `seen_at_ms IS NULL`,
-//! capability (`max_payload_version >= 2`), preferences, and expiry.
+//! The keys are read by one query together with every condition: the owner's
+//! exact enrollment, its payload version and its preferences.
 
 use std::time::Duration;
 
-use serde_json::json;
+use anyhow::{Context as _, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::super::AppState;
-use crate::store::Store;
-use crate::store::automations::AutomationNotificationDeliveryRecord;
+use super::now_ms;
+use crate::actor_runtime::EffectRequest;
+use crate::server::AppState;
 use crate::web_push::{PushRequest, SubscriptionKeys, push_topic};
 
-const BATCH: i64 = 100;
 const MAX_ATTEMPTS: i64 = 5;
-const FIRST_RETRY_MS: i64 = 5_000;
 
-pub async fn tick(state: &AppState, store: &Store, now_ms: i64) -> anyhow::Result<()> {
-    let due_intents = store
-        .due_automation_notification_intents(now_ms, BATCH)
-        .await?;
-    for intent in due_intents {
-        let _ = store
-            .expand_automation_notification_intent(&intent.dedupe_key, now_ms)
-            .await?;
-    }
-    let deliveries = store
-        .due_automation_notification_deliveries(now_ms, BATCH)
-        .await?;
-    for delivery in deliveries {
-        deliver_one(state, store, &delivery, now_ms).await?;
-    }
-    Ok(())
+#[derive(Deserialize)]
+struct Notice {
+    run_id: String,
+    category: String,
+    headline: String,
+    expires_at_ms: i64,
 }
 
-async fn deliver_one(
-    state: &AppState,
-    store: &Store,
-    delivery: &AutomationNotificationDeliveryRecord,
-    now_ms: i64,
-) -> anyhow::Result<()> {
-    if delivery.expires_at_ms <= now_ms {
-        return store
-            .finish_automation_notification_delivery(
-                &delivery.dedupe_key,
-                &delivery.endpoint_sha256,
-                "dropped",
-            )
-            .await;
+#[derive(Deserialize)]
+struct Target {
+    endpoint_sha256: String,
+    generation: i64,
+}
+
+impl Notice {
+    /// The owner and the automation, while the notice is still news.
+    async fn unseen(&self, state: &AppState) -> Result<Option<(String, String)>> {
+        if self.expires_at_ms <= now_ms() {
+            return Ok(None);
+        }
+        let ledger = state.automations.ledger();
+        let ledger = ledger.context("automations_unavailable")?;
+        let run = ledger.get_automation_run(&self.run_id).await?;
+        let unseen = run.filter(|run| run.seen_at_ms.is_none());
+        Ok(unseen.map(|run| (run.owner_user_id, run.automation_id)))
     }
-    // Single atomic joined eligibility check + subscription key fetch using `now_ms`
-    // so re-enrollment between check and fetch can never encrypt to replacement keys.
-    let Some(target) = store
-        .fetch_eligible_automation_delivery_target(
-            &delivery.dedupe_key,
-            &delivery.run_id,
-            &delivery.endpoint_sha256,
-            delivery.subscription_generation,
-            &delivery.category,
-            now_ms,
-        )
-        .await?
-    else {
-        return store
-            .finish_automation_notification_delivery(
-                &delivery.dedupe_key,
-                &delivery.endpoint_sha256,
-                "dropped",
-            )
-            .await;
+}
+
+/// The browsers that want `payload`'s notice, for the Pack to push to.
+pub(super) async fn targets(state: &AppState, payload: Value) -> Result<Option<Value>> {
+    let notice: Notice = serde_json::from_value(payload)?;
+    let Some((owner, _)) = notice.unseen(state).await? else {
+        return Ok(None);
     };
-    let title = match delivery.category.as_str() {
+    let store = state.store.as_ref().context("no durable storage")?;
+    let targets = store
+        .automation_push_targets(&owner, &notice.category)
+        .await?;
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(
+            |(endpoint, generation)| json!({"endpoint_sha256": endpoint, "generation": generation}),
+        )
+        .collect();
+    Ok(Some(json!({
+        "run_id": notice.run_id, "category": notice.category, "headline": notice.headline,
+        "expires_at_ms": notice.expires_at_ms, "targets": targets,
+    })))
+}
+
+/// Push to one browser. An error means to try again later.
+pub(super) async fn send(
+    state: &AppState,
+    request: &EffectRequest,
+) -> Result<Result<(), &'static str>> {
+    let notice: Notice = serde_json::from_value(request.payload.clone())?;
+    let to: Target = serde_json::from_value(request.payload.clone())?;
+    let Some((owner, automation)) = notice.unseen(state).await? else {
+        return Ok(Err("seen or expired"));
+    };
+    let store = state.store.as_ref().context("no durable storage")?;
+    let target = store
+        .fetch_eligible_automation_delivery_target(
+            &owner,
+            &to.endpoint_sha256,
+            to.generation,
+            &notice.category,
+        )
+        .await?;
+    let Some(target) = target else {
+        return Ok(Err("not wanted any more"));
+    };
+    let title = match notice.category.as_str() {
         "failed" => "Automation failed",
         "needs_attention" => "Automation needs attention",
         _ => "Automation completed",
     };
-    let tag = format!("cowboy-auto-{}", delivery.automation_id);
+    let tag = format!("cowboy-auto-{automation}");
     let payload = json!({
         "version": 2,
         "category": "automation_attention",
         "destinationKind": "automation_run",
-        "automationId": delivery.automation_id,
-        "runId": delivery.run_id,
+        "automationId": automation,
+        "runId": notice.run_id,
         "title": title,
-        "body": delivery.headline.chars().take(140).collect::<String>(),
+        "body": notice.headline.chars().take(140).collect::<String>(),
         "tag": tag,
     })
     .to_string();
-    let ttl = u64::try_from(delivery.expires_at_ms.saturating_sub(now_ms))
+    let ttl = u64::try_from(notice.expires_at_ms.saturating_sub(now_ms()))
         .map_or(Duration::ZERO, Duration::from_millis);
     let keys = SubscriptionKeys {
         p256dh: target.p256dh,
         auth: target.auth,
     };
-    let req = PushRequest {
+    let push = PushRequest {
         payload: payload.as_bytes(),
-        urgent: delivery.category != "completed",
+        urgent: notice.category != "completed",
         ttl,
         topic: &push_topic(&tag),
     };
-    match state.web_push.send(&target.endpoint, &keys, &req).await {
-        Ok(resp) if resp.status.is_success() => {
-            store
-                .finish_automation_notification_delivery(
-                    &delivery.dedupe_key,
-                    &delivery.endpoint_sha256,
-                    "sent",
-                )
-                .await
-        }
-        Ok(resp) if matches!(resp.status.as_u16(), 404 | 410) => {
-            // Generation-guarded deletion so a late 410 never deletes a replacement enrollment.
+    let sent = state.web_push.send(&target.endpoint, &keys, &push).await;
+    let status = sent.map(|response| response.status);
+    match status {
+        Ok(status) if status.is_success() => Ok(Ok(())),
+        Ok(status) if matches!(status.as_u16(), 404 | 410) => {
+            // By generation, so that a late 410 never removes a new enrollment.
             let _ = store
                 .remove_web_push_subscription_if_generation(
-                    &delivery.endpoint_sha256,
+                    &to.endpoint_sha256,
                     target.subscription_generation,
                 )
                 .await;
-            store
-                .finish_automation_notification_delivery(
-                    &delivery.dedupe_key,
-                    &delivery.endpoint_sha256,
-                    "dropped",
-                )
-                .await
+            Ok(Err("the browser unsubscribed"))
         }
-        Ok(resp)
-            if resp.status.is_server_error() || matches!(resp.status.as_u16(), 408 | 425 | 429) =>
-        {
-            retry_or_fail(store, delivery, now_ms).await
+        Ok(status) if !status.is_server_error() && !matches!(status.as_u16(), 408 | 425 | 429) => {
+            Ok(Err("the push service refused"))
         }
-        Ok(_) => {
-            store
-                .finish_automation_notification_delivery(
-                    &delivery.dedupe_key,
-                    &delivery.endpoint_sha256,
-                    "failed",
-                )
-                .await
-        }
-        Err(_) => retry_or_fail(store, delivery, now_ms).await,
-    }
-}
-
-async fn retry_or_fail(
-    store: &Store,
-    delivery: &AutomationNotificationDeliveryRecord,
-    now_ms: i64,
-) -> anyhow::Result<()> {
-    let attempts = delivery.attempts.saturating_add(1);
-    if attempts >= MAX_ATTEMPTS {
-        store
-            .finish_automation_notification_delivery(
-                &delivery.dedupe_key,
-                &delivery.endpoint_sha256,
-                "failed",
-            )
-            .await
-    } else {
-        let backoff = FIRST_RETRY_MS.saturating_mul(1_i64 << (attempts - 1).min(6));
-        store
-            .retry_automation_notification_delivery(
-                &delivery.dedupe_key,
-                &delivery.endpoint_sha256,
-                attempts,
-                now_ms.saturating_add(backoff),
-            )
-            .await
+        _ if request.attempt_generation >= MAX_ATTEMPTS => Ok(Err("the push service failed")),
+        _ => bail!("the push service failed"),
     }
 }

@@ -517,6 +517,7 @@ pub struct Store {
     cardea_v4_subject: Option<std::sync::Arc<str>>,
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
+    agent_use: std::sync::Arc<std::sync::OnceLock<agents::AgentUseCheck>>,
     ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,

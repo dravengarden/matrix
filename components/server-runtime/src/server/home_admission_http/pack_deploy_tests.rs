@@ -589,3 +589,6 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
 
 #[path = "swarm_pack_tests.rs"]
 mod swarm_pack_tests;
+
+#[path = "automation_pack_tests.rs"]
+pub(crate) mod automation_pack_tests;

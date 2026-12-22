@@ -76,7 +76,7 @@ pub(super) async fn enforce_read_scope(
             return Ok(());
         }
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return Err("automation_scope_denied".to_owned());
     };
     let revision = store
@@ -196,10 +196,8 @@ pub(super) async fn read(
     let owner = document_owner(&state.hub, state.store.as_ref(), meta)
         .await
         .map_err(str::to_owned)?;
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| "unavailable".to_owned())?;
+    let ledger = state.automations.ledger();
+    let ledger = ledger.ok_or_else(|| "unavailable".to_owned());
     match op {
         "automations.list" => {
             let include_archived = args
@@ -207,17 +205,19 @@ pub(super) async fn read(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let policy = ServicePolicy::from_state(state);
-            let automations = store
-                .list_automations(&owner, include_archived)
+            let automations = state
+                .automations
+                .rows(&owner, include_archived)
                 .await
                 .map_err(|_| "unavailable".to_owned())?;
             Ok(json!({
                 "enabled": policy.enabled,
                 "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
-                "automations": api::agent_binding::list_rows(store,&owner,automations).await,
+                "automations": automations,
             }))
         }
         "automations.get" => {
+            let store = ledger?;
             let id_or_slug = args
                 .get("id")
                 .or_else(|| args.get("automation"))
@@ -291,6 +291,7 @@ pub(super) async fn read(
             Ok(result)
         }
         "automations.runs" => {
+            let store = ledger?;
             let id_or_slug = args
                 .get("id")
                 .or_else(|| args.get("automation"))
@@ -309,6 +310,7 @@ pub(super) async fn read(
             Ok(json!({ "automation_id": auto.id, "runs": runs }))
         }
         "automations.run_detail" => {
+            let store = ledger?;
             let run_id = args
                 .get("id")
                 .or_else(|| args.get("run_id"))
@@ -324,8 +326,9 @@ pub(super) async fn read(
         }
         "automations.triage" => {
             let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(25);
-            let items = store
-                .list_automation_triage_runs(&owner, true, limit.clamp(1, 50))
+            let items = state
+                .automations
+                .triage(&owner, true, limit.clamp(1, 50))
                 .await
                 .map_err(|_| "unavailable".to_owned())?;
             Ok(json!({ "items": items, "unread_count": items.len() }))
@@ -596,7 +599,7 @@ async fn execute_report_outcome(
     let BindingCheck::Valid(binding) = inspect_automation_binding(meta) else {
         return Err("automation_run_required");
     };
-    let store = state.store.as_ref().ok_or("unavailable")?;
+    let store = state.automations.ledger().ok_or("unavailable")?;
     let run = store
         .get_automation_run(&binding.run_id)
         .await
@@ -664,7 +667,7 @@ pub(super) async fn receipt(
     operation: &str,
 ) -> Result<Value, &'static str> {
     let owner = meta.owner_user_id.as_deref().ok_or("permission_denied")?;
-    let store = state.store.as_ref().ok_or("unavailable")?;
+    let store = state.automations.ledger().ok_or("unavailable")?;
     let scoped_op = format!("mcp:{}:{operation}", meta.id);
     let rec = store
         .get_automation_operation_receipt(owner, &scoped_op)

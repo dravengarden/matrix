@@ -78,6 +78,7 @@ impl Store {
             project_environment_floor: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
+            agent_use: std::sync::Arc::default(),
             observed_storage_metrics: std::sync::Arc::default(),
         })
     }

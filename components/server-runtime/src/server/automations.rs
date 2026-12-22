@@ -7,17 +7,20 @@
 
 pub mod api;
 pub mod auth;
+mod effects;
 pub mod engine;
-pub mod push;
+pub mod ledger;
+mod push;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use super::AppState;
+use super::home_admission_http::HomeAdmissionHttpService;
 use crate::automations::ResolvedPlacementV1;
 use crate::automations::spec::{
     AutomationSpecV1, ExecutionProfile, ValidationPolicy, WorkspaceMode,
@@ -29,7 +32,10 @@ use crate::config::schema::{
     AUTOMATIONS_MAX_PER_OWNER, AUTOMATIONS_MAX_REVISION_STORAGE_BYTES, AUTOMATIONS_MAX_TIMEOUT,
     AUTOMATIONS_MIN_INTERVAL,
 };
-use crate::store::automations::AdmissionLimits;
+use crate::store::automations::{AdmissionLimits, TriageRunItem};
+
+/// The Home Pack component that runs the automation Pack.
+pub const COMPONENT: &str = "automation";
 
 #[derive(Debug, Clone)]
 struct RetryBackoffEntry {
@@ -46,9 +52,82 @@ pub struct Coordinator {
     pub stop_wake: Arc<Notify>,
     pub in_flight_runs: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
     retry_backoff: Arc<parking_lot::Mutex<std::collections::HashMap<String, RetryBackoffEntry>>>,
+    /// Set at startup if the Home runs the Pack; None if it could not open.
+    ledger: Arc<OnceLock<Option<ledger::Ledger>>>,
+    /// Prepared runs that wait for their turn to send a prompt.
+    launches: Arc<parking_lot::Mutex<std::collections::HashMap<String, engine::launch::Start>>>,
+}
+
+/// Offer Automations if `home` runs the Pack. Returns the effects it may ask
+/// for. Without the Pack there are none, and nothing else changes.
+pub async fn install(
+    state: &Arc<AppState>,
+    home: &Arc<HomeAdmissionHttpService>,
+) -> crate::actor_runtime::EffectHandlers {
+    let Some(store) = state.store.clone() else {
+        return Default::default();
+    };
+    if !home.runs_component(COMPONENT).await {
+        return Default::default();
+    }
+    let opened = ledger::Ledger::open(home, store.clone()).await;
+    let ledger = opened
+        .inspect_err(|error| tracing::error!(%error, "Automations could not be opened"))
+        .ok();
+    if ledger.is_none() {
+        // Nobody can say which Agents the automations use.
+        store.set_agent_use(Arc::new(|_, _| {
+            Box::pin(async { anyhow::bail!("automations_unavailable") })
+        }));
+    }
+    let _ = state.automations.ledger.set(ledger);
+    state.automations.wake();
+    effects::handlers(state)
 }
 
 impl Coordinator {
+    #[must_use]
+    pub fn ledger(&self) -> Option<&ledger::Ledger> {
+        self.ledger.get().and_then(Option::as_ref)
+    }
+
+    /// An owner's automations as clients see them. A host without Automations
+    /// has none.
+    pub async fn rows(
+        &self,
+        owner: &str,
+        include_archived: bool,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let Some(ledger) = self.ledger_or_none()? else {
+            return Ok(vec![]);
+        };
+        let found = ledger.list_automations(owner, include_archived).await?;
+        Ok(api::agent_binding::list_rows(ledger, owner, found).await)
+    }
+
+    pub async fn triage(
+        &self,
+        owner: &str,
+        unread_only: bool,
+        limit: i64,
+    ) -> anyhow::Result<Vec<TriageRunItem>> {
+        let Some(ledger) = self.ledger_or_none()? else {
+            return Ok(vec![]);
+        };
+        ledger
+            .list_automation_triage_runs(owner, unread_only, limit)
+            .await
+    }
+
+    /// None if the host does not offer Automations, an error if it should.
+    pub fn ledger_or_none(&self) -> anyhow::Result<Option<&ledger::Ledger>> {
+        match self.ledger.get() {
+            Some(None) => anyhow::bail!("automations_unavailable"),
+            Some(Some(ledger)) => Ok(Some(ledger)),
+            None => Ok(None),
+        }
+    }
+
     pub fn wake(&self) {
         self.wake.notify_one();
     }

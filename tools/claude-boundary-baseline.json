@@ -129,10 +129,11 @@
       }
     },
     "prompt-sources": {
-      "reason": "Swarm moved onto its actor: its prompts now go through the recorded subagent path, tried once and spaced 30 s apart. Effect handlers are recorded too, because an actor can prompt through them.",
+      "reason": "The start of an automation run becomes the effect automation.start_run. It adds no new prompt path: the same engine code sends the same prompt after the same checks, which now run again just before the send. The effect is tried once, one prompt at a time with the scheduler spacing, and what it would send lives only in memory, so a restart or an unknown outcome never sends it again. The placement check that keeps claude-code and antigravity out of automations is unchanged.",
       "entries": {
         "components/server-agent-api/src/server/agent_api/widget_app_messages.rs#owner prompt": 1,
         "components/server-agent-api/src/server/agent_api/widget_interactions.rs#owner prompt": 2,
+        "components/server-runtime/src/server/automations/effects.rs#effect handler": 1,
         "components/server-runtime/src/server/automations/engine/launch.rs#worker prompt": 1,
         "components/server-runtime/src/server/background_commands.rs#automatic prompt": 1,
         "components/server-runtime/src/server/background_jobs/dispatch.rs#hub dispatch": 2,

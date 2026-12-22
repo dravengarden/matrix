@@ -29,6 +29,9 @@ mod deliveries;
 mod epoch_record;
 mod local_actor;
 pub mod startup;
+/// A Home with the real Automation Pack.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use startup::tests::pack_deploy_tests::automation_pack_tests::Automations;
 #[cfg(test)]
 mod tests;
 
