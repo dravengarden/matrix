@@ -1846,6 +1846,11 @@
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
   },
+  "components/store/src/store/transcripts.rs": {
+    "call:begin_with": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:begin_turn_cache_reconcile": 2,
     "sql:insert_into:events": 4
@@ -1875,6 +1880,9 @@
     "sql:update:draft_document_owners": 1,
     "sql:update:draft_document_trash_meta": 1,
     "sql:update:draft_documents": 2
+  },
+  "components/store/src/transcript/import.rs": {
+    "call:mark_transcript": 2
   },
   "src/acp.rs": {
     "call:push_tagged": 2,
