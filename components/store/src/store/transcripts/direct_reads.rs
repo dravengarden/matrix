@@ -22,12 +22,9 @@ const LEFT: &[(&str, usize)] = &[
     ("store/context_start.rs", 3),
     ("store/eval_sources/pre_delete.rs", 1),
     ("store/managed_calls.rs", 1),
-    ("store/managed_calls/notice_delivery.rs", 2),
     ("store/managed_calls/notice_delivery/projection.rs", 3),
-    ("store/managed_calls/notice_delivery/tables.rs", 8),
     ("store/native_conversation_purges/queries.rs", 6),
     ("store/native_conversation_purges/writers.rs", 2),
-    ("store/provider_accounts/legacy_cleanup.rs", 1),
     ("store/restore.rs", 8),
     ("store/session_agents/advance.rs", 1),
     ("store/session_lineage/explore.rs", 8),
@@ -41,7 +38,6 @@ const LEFT: &[(&str, usize)] = &[
     ("store/sqlite/startup.rs", 12),
     ("store/transcript_anchors.rs", 15),
     ("store/turn_cache_facts/queries.rs", 4),
-    ("store/workflows/agent_queries.rs", 1),
 ];
 
 const TABLES: [&str; 2] = ["events", "transcript_anchors"];
