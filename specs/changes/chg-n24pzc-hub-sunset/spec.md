@@ -98,9 +98,9 @@ ownership.
 | Actor | Owns | Runs as |
 | --- | --- | --- |
 | `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, work leases, reservation | Rust |
-| `library` | Folders, order and place of top-level sessions and drafts, Trash and purge operations. One per Home | Rust |
+| `library` | Folders, order and place of top-level sessions, draft documents, Trash and purge operations. One per Home | Rust |
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
-| `doc:<id>`, `project:<id>`, `principal:<user>` | Draft and widget bodies; project defaults; preferences | Rust |
+| `doc:<id>`, `project:<id>`, `principal:<user>` | Widget bodies; project defaults; preferences | Rust |
 | `catalog`, `plugin:<id>`, `agent:<id>`, `ci:<job>`, `signal` | Models, routes, installs, agent definitions, CI jobs, incidents | Rust |
 | `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
@@ -273,8 +273,9 @@ move, the existing protected write does this job
 ### Work across sessions
 
 `library` reserves for one operation at a time in the whole Home, so there is no
-lock order and no deadlock. The next one starts when the first is decided, at
-most 10 s later. Slow work comes after the decision: a purge that waits for an
+lock order and no deadlock. A second one is refused at once with "in progress;
+try again", as today; the first is decided at most 10 s after its start. Slow
+work comes after the decision: a purge that waits for an
 offline Machine blocks only its own members.
 
 1. **Record.** `library` stores the operation, its member list and a deadline of
@@ -338,7 +339,7 @@ its Objects. MCP uses the same functions. No read decides anything.
   emptied input exist only in `evals.sqlite`, so it stays in the backup.
 - **Zion relay** stays in Core. It has no durable state and may fail without
   stopping a turn.
-- **Widgets and drafts** are `doc` actors. The 24 KiB limit and "never
+- **Widgets** are `doc` actors, draft documents belong to `library`. The 24 KiB limit and "never
   executable" stay.
 
 ### Falcon as a second Home
@@ -606,7 +607,7 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: design. No code exists yet.
+Status: switch A is built and does not run yet. B is a design.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -719,8 +720,46 @@ moved. They go with the sessions, so B restarts none of the 451 open purges.
 | `trash_idle_sessions` | Split into Reserve and Decide |
 | `atomic_folder_trash_only`, its undo, and removing a folder | One ledger commit, because places and draft documents are there too. The list of sessions that sit in the folder by project binding comes from the Hub |
 | `draft_transfer_locks` | An open transfer on the document. One session takes part in one transfer at a time |
-| `ordered_folder_change` for agents | An operation that holds folder changes. The transaction of the agent decides. Its receipt tells after a crash if the folder defaults still have to be changed |
+| `ordered_folder_change` for agents | An operation that holds folder changes; see "Agents" below |
 | Order of folder removal and pinned documents | The operation is recorded, the pins are cleared, then it is decided |
+
+**Agents** stay in the main Store until after Stage 8, so B comes first. An
+agent change is decided by the transaction of the agent, and the folder part is
+a step of `library` that can be repeated:
+
+1. `library` records the operation under the operation ID of the agent change:
+   the source agent and, for a replacement, the new agent and each chosen folder
+   with its revision. From here on folders do not change. Its answer names the
+   folders that use the source agent, with their revisions.
+2. The transaction of the agent takes that answer as input where it reads the
+   folder table today. It writes agents, routes and its receipt, and no folder.
+   **It decides.**
+3. `library` asks for the receipt. With a receipt it writes the new agent into
+   the chosen folders and ends the operation in one commit; without one it only
+   ends it. Repeating this changes nothing.
+
+Every start does step 3 for an operation that is still open, before the Hub
+reads the folders. An archived agent has no folder part, so step 3 only ends the
+operation. The agent side provides two things: "is there a receipt for this
+owner and operation", and the folders as input of the replacement and of the
+archive check. The one-time translation of old folder defaults
+(`translate_agent_folder`) becomes a normal folder command.
+
+**What B needs from the session side.** One interface, answered by the Hub now
+and by the session actors later:
+
+| Call | Meaning |
+| --- | --- |
+| `members(roots, reason)` | The sessions an operation covers, with owner, title and cascade root. It applies the exclusions of req-6d2x7c. `reason` is explicit Trash, retirement or failed start; only the first has a cascade |
+| `reserve(operation, members, epoch, checks)` | All or none. It answers "reserved", or the first member that refuses with the reason shown to the user. Repeating it gives the same answer. From "reserved" on, no member starts work or takes a prompt |
+| `release(operation, decision)` | "Final" shows the new state, "aborted" takes it back. Repeating it changes nothing |
+| `reserved()` | At start: each reservation that is left, by operation |
+
+The reservation is one new table of the main Store: `session_reservations
+(session_id PRIMARY KEY, operation_id, reserved_at_ms)`. The sidebar parent stays
+a fact of the session. `library` neither stores nor changes it, and gets the
+result of the parent rules only through `members`. So `session_sidebar_detached`
+stays with the session.
 
 **Drafts between a session and Trash.** `library` first records the transfer,
 which hides the document. The Hub then changes the drafts of the session in one
@@ -740,16 +779,37 @@ Store, and the start reads them from the ledger. A crash can lose the last
 reorder before its write, also as today. All keys move unchanged, dead ones
 too. Removing dead keys is a separate change.
 
+That queue is one line for all sessions: a failing order write would stop the
+writes of every session behind it. In the main Store both fail together, but the
+Home can be closed alone. So an order for the ledger waits at most two seconds.
+After that it stays pending in memory, is tried again every five seconds, and a
+newer order replaces it. Before the Home closes, a stopping server waits up to
+seven seconds for the last orders.
+
+If the ledger cannot be read at a start, the sidebar shows its default order
+until the next start, and no order is written meanwhile. The order in the ledger
+is therefore never replaced by one that started empty.
+
 **Both moves** work like the preferences: a mark closes the old tables, the
 rows are read, and one ledger commit stores and compares them, records counts
 and digest, and marks the format. That commit decides. `position` and
-`folder_id` are columns of `sessions`, which stays open, so there a trigger
-refuses changes to these two columns only.
+`folder_id` are columns of `sessions`, which stays open. One function writes
+each of them, and it refuses when the mark is set. A test names the files that
+may contain such SQL.
 
 **Claude.** Both orders and the places name Claude sessions, so the whole list
 moves at once. Nothing of the session itself moves: no transcript, prompt,
 queue, launch or account. Neither move sends anything to a Machine. Trash of a
 Claude session sends the same single stop to its idle worker as today.
+
+- Verified-by: `test:components/store/src/store/library.rs::only_these_files_name_the_stored_orders`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::both_places_give_the_same_sidebar_over_random_changes_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_killed_move_leaves_the_orders_in_exactly_one_place`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_failed_move_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::an_unreadable_order_is_neither_guessed_nor_replaced`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_library_that_hangs_or_fails_holds_up_no_other_write`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/library.rs::moving_and_reordering_the_sidebar_sends_a_machine_nothing`
 
 ### What the live switch still needs
 
