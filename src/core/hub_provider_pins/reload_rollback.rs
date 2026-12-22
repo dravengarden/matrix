@@ -529,6 +529,12 @@ impl Hub {
     /// restart after the stop leaves can never roll back a reset already
     /// underway and a discarded/quarantined write can never be falsely
     /// confirmed by a FIFO barrier (R2-H1, R3-H10, R3-M14).
+    ///
+    /// The phase is durable once per reload, not once per stop. A Clear (or any
+    /// other reset) that supersedes the reload after its first stop left stages
+    /// a second stop under a new ID; the recorded phase already fences it, so it
+    /// is confirmed without another write. The record keeps the first stop's
+    /// ID, so a refusal of the second stop can never roll the reload back.
     #[cfg(test)]
     pub(crate) async fn persist_reload_stop_attempted(
         &self,
@@ -557,15 +563,15 @@ impl Hub {
                 "Provider reload rollback is already in flight".to_owned(),
             );
         }
+        if rollback.phase == ReloadDispatchPhase::StopAttempted {
+            return StopAttemptOutcome::Confirmed;
+        }
         let existing_ack = {
             let rollbacks = self.inner.provider_reload_rollbacks.lock();
             if let Some(slot) = rollbacks.get(session_id)
                 && slot.rollback.target_version == rollback.target_version
                 && slot.rollback.target_digest == rollback.target_digest
             {
-                if slot.stop_attempt_confirmed.as_deref() == Some(stop_command_id) {
-                    return StopAttemptOutcome::Confirmed;
-                }
                 slot.stop_attempt_ack
                     .as_ref()
                     .filter(|(cmd, _)| cmd == stop_command_id)

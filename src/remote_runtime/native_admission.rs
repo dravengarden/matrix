@@ -2839,6 +2839,14 @@ mod tests {
             crate::core::StopAttemptOutcome::Confirmed
         ));
 
+        // A second reset of the same reload is already fenced by that phase, and
+        // the durable record below keeps the first stop's ID.
+        assert!(matches!(
+            hub1.persist_reload_stop_attempted(&initial.id, "reset-clear", Duration::from_secs(5))
+                .await,
+            crate::core::StopAttemptOutcome::Confirmed
+        ));
+
         let rollback_key = format!(
             "{}{}",
             crate::core::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
