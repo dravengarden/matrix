@@ -388,8 +388,10 @@ import runs. Every domain has a tested import, also those that are empty now.
 
 A backup takes `evals.sqlite`, the main Store, `home.sqlite3`, the CAS and then
 the manifest. No session moves while it runs, so both databases agree on the
-owner. The Hawk backup must include the ledger and CAS, with one tested restore,
-before Stage 6 switches.
+owner. The Hawk backup already includes the ledger and its referenced Objects.
+Before Stage 6 switches, close the gaps listed in
+`specs/changes/chg-zvd8v2-actor-abi-v1/spec.md` (size limits, checkpoints, copy
+order, incomplete sets) and test one full restore.
 
 After a restore, deleted sessions must not come back:
 
