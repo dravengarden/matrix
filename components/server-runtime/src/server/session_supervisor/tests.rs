@@ -319,15 +319,16 @@ fn set_global_switch(state: &AppState, enabled: bool) {
     );
 }
 
-fn supervisor_http_router(
+fn supervisor_http_router_with_role(
     state: Arc<AppState>,
     user_id: &str,
+    role: crate::admin::AdminRole,
     caller: crate::prompt_origin::RequestCaller,
 ) -> Router {
     let principal = crate::product_auth::ProductPrincipal {
         user_id: user_id.to_owned(),
-        username: "owner".into(),
-        role: crate::admin::AdminRole::Operator,
+        username: user_id.to_owned(),
+        role,
     };
     let auth = crate::server::AuthenticatedProductRequest {
         principal,
@@ -343,6 +344,14 @@ fn supervisor_http_router(
         )
         .layer(Extension(auth))
         .with_state(state)
+}
+
+fn supervisor_http_router(
+    state: Arc<AppState>,
+    user_id: &str,
+    caller: crate::prompt_origin::RequestCaller,
+) -> Router {
+    supervisor_http_router_with_role(state, user_id, crate::admin::AdminRole::Operator, caller)
 }
 
 async fn call_http(
@@ -1714,20 +1723,101 @@ async fn finding4_get_requires_exact_owner_and_blocks_other_admin() {
         .await
         .unwrap();
 
-    // Another admin (`AdminRole::Operator`, different user_id) can see the session via
-    // session_is_visible, but GET /supervisor MUST refuse 403 without observing!
-    let other_admin = supervisor_http_router(
+    // 1. A second admin with `AdminRole::Owner` (`sees_every_session() == true`)
+    // passes `session_is_visible`, so BOTH GET and PUT actually reach and trigger
+    // the exact-owner 403 FORBIDDEN check without observing or mutating preferences.
+    let other_owner_principal = crate::product_auth::ProductPrincipal {
+        user_id: "other-admin-owner".to_owned(),
+        username: "other-admin-owner".to_owned(),
+        role: crate::admin::AdminRole::Owner,
+    };
+    assert!(
+        crate::server::session_is_visible(&state.hub, &other_owner_principal, "s-f4"),
+        "AdminRole::Owner must see another owner's session via ProductPrincipal::can_see"
+    );
+    let other_owner_router = supervisor_http_router_with_role(
         Arc::clone(state),
-        "other-admin-user",
+        "other-admin-owner",
+        crate::admin::AdminRole::Owner,
         crate::prompt_origin::RequestCaller::Person,
     );
-    let (code, _) = call_http(&other_admin, "GET", "/api/sessions/s-f4/supervisor", None).await;
-    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (get_code, _) = call_http(
+        &other_owner_router,
+        "GET",
+        "/api/sessions/s-f4/supervisor",
+        None,
+    )
+    .await;
+    assert_eq!(get_code, StatusCode::FORBIDDEN);
+    let (put_code, _) = call_http(
+        &other_owner_router,
+        "PUT",
+        "/api/sessions/s-f4/supervisor",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(put_code, StatusCode::FORBIDDEN);
     assert_eq!(state.session_supervisor.turn_attempts(), 0);
     assert_eq!(
         opened.service.local_state(&actor_id("s-f4")).await.unwrap(),
         None
     );
+    assert!(
+        store
+            .session_supervisor_opt_in(OWNER_ID, "s-f4")
+            .await
+            .unwrap()
+    );
+
+    // 2. A non-owner without `AdminRole::Owner` (`AdminRole::Operator`) cannot
+    // see another owner's session and stops at `session_is_visible` with 404.
+    let other_operator_principal = crate::product_auth::ProductPrincipal {
+        user_id: "other-operator".to_owned(),
+        username: "other-operator".to_owned(),
+        role: crate::admin::AdminRole::Operator,
+    };
+    assert!(!crate::server::session_is_visible(
+        &state.hub,
+        &other_operator_principal,
+        "s-f4"
+    ));
+    let other_operator_router = supervisor_http_router(
+        Arc::clone(state),
+        "other-operator",
+        crate::prompt_origin::RequestCaller::Person,
+    );
+    let (op_get, _) = call_http(
+        &other_operator_router,
+        "GET",
+        "/api/sessions/s-f4/supervisor",
+        None,
+    )
+    .await;
+    assert_eq!(op_get, StatusCode::NOT_FOUND);
+    let (op_put, _) = call_http(
+        &other_operator_router,
+        "PUT",
+        "/api/sessions/s-f4/supervisor",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(op_put, StatusCode::NOT_FOUND);
+    assert_eq!(state.session_supervisor.turn_attempts(), 0);
+    assert_eq!(
+        opened.service.local_state(&actor_id("s-f4")).await.unwrap(),
+        None
+    );
+
+    // 3. The exact session owner succeeds with 200 OK.
+    let owner_router = supervisor_http_router(
+        Arc::clone(state),
+        OWNER_ID,
+        crate::prompt_origin::RequestCaller::Person,
+    );
+    let (owner_code, view) =
+        call_http(&owner_router, "GET", "/api/sessions/s-f4/supervisor", None).await;
+    assert_eq!(owner_code, StatusCode::OK);
+    assert_eq!(view["status"], "blocked");
 
     opened.shutdown().await.unwrap();
 }

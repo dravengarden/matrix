@@ -998,3 +998,139 @@ test("L1+L3 same-tick gap: L1 Claude switch followed by L3 reply for same observ
   assertEquals(res.ok, false);
   if (!res.ok) assertEquals(res.failureCode, "claude_observation_limit_exceeded");
 });
+
+test("Double-counting fix: account with maxAssignmentsPerTick=2 and 1 L1 switch accepts 2nd switch in L3 and refuses 3rd", () => {
+  // Slot 1: clear cheap L1 switch on a non-Claude account with total tick limit 2.
+  const clearScenario = R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-02-routine-20pct-admitted")!;
+  const cappedCand = {
+    ...clearScenario.input.candidates[0]!,
+    agentId: "codex-cap-2",
+    accountId: "acct-codex-cap-2",
+    maxAssignmentsPerTick: 2,
+  };
+  const l1SlotInput = {
+    ...clearScenario.input,
+    source: { ...clearScenario.input.source, sessionId: "sess-cap2-l1" },
+    candidates: [cappedCand],
+  };
+
+  // Slots 2 & 3: warm grey-zone sessions that escalate to L3 with the same capped account.
+  const l3Scenario = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "wb-08-warm-50m-cheap-grey-warm-l3",
+  )!;
+  const l3SlotInputA = {
+    ...l3Scenario.input,
+    source: { ...l3Scenario.input.source, sessionId: "sess-cap2-l3-a" },
+    candidates: [cappedCand],
+  };
+  const l3SlotInputB = {
+    ...l3Scenario.input,
+    source: { ...l3Scenario.input.source, sessionId: "sess-cap2-l3-b" },
+    candidates: [cappedCand],
+  };
+
+  const decisions = evaluateSwitchStrategyBatch([l1SlotInput, l3SlotInputA, l3SlotInputB]);
+  assertEquals(decisions[0]!.outcome.action, "switch");
+  assertEquals(decisions[1]!.outcome.action, "escalate_l3");
+  assertEquals(decisions[2]!.outcome.action, "escalate_l3");
+
+  const l1Accepted = extractAcceptedL1Assignments(
+    [l1SlotInput, l3SlotInputA, l3SlotInputB],
+    decisions,
+  );
+  assertEquals(l1Accepted.length, 1);
+
+  const arbiterSlots: ArbiterSlotInput[] = [
+    {
+      sessionId: l3SlotInputA.source.sessionId,
+      outageId: decisions[1]!.outageId,
+      sourceCauseEpoch: `reset:${l3SlotInputA.source.resetAtMs}`,
+      sourceResetAtMs: l3SlotInputA.source.resetAtMs,
+      rustDifficultyFloor: l3SlotInputA.rustDifficultyFloor,
+      effectiveDifficulty: decisions[1]!.effectiveDifficulty,
+      urgency: l3SlotInputA.source.urgency,
+      waitZone: decisions[1]!.waitZone,
+      contextBucket: "large_warm",
+      switchesSoFar: 0,
+      admissibleCandidates: decisions[1]!.rankedAdmissible,
+    },
+    {
+      sessionId: l3SlotInputB.source.sessionId,
+      outageId: decisions[2]!.outageId,
+      sourceCauseEpoch: `reset:${l3SlotInputB.source.resetAtMs}`,
+      sourceResetAtMs: l3SlotInputB.source.resetAtMs,
+      rustDifficultyFloor: l3SlotInputB.rustDifficultyFloor,
+      effectiveDifficulty: decisions[2]!.effectiveDifficulty,
+      urgency: l3SlotInputB.source.urgency,
+      waitZone: decisions[2]!.waitZone,
+      contextBucket: "large_warm",
+      switchesSoFar: 0,
+      admissibleCandidates: decisions[2]!.rankedAdmissible,
+    },
+  ];
+  const built = buildTopArbiterRequest(arbiterSlots, NOW);
+
+  // 2nd total switch in the tick (1 L1 + 1 L3 = 2 <= limit 2) MUST be ACCEPTED.
+  const secondAccepted = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
+            { slot_token: "slot_02", action: "wait", candidate_token: null },
+          ],
+          reason_code: "second_within_cap",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: l1Accepted,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(
+    secondAccepted.ok,
+    true,
+    "2nd switch under cap 2 must be accepted, not double-counted",
+  );
+  if (secondAccepted.ok) {
+    assertEquals(secondAccepted.acceptedAssignments.length, 2);
+  }
+
+  // 3rd total switch in the tick (1 L1 + 2 L3 = 3 > limit 2) MUST be REFUSED.
+  const thirdRefused = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
+            { slot_token: "slot_02", action: "switch", candidate_token: "cand_01" },
+          ],
+          reason_code: "third_over_cap",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: l1Accepted,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(thirdRefused.ok, false);
+  if (!thirdRefused.ok) {
+    assertEquals(thirdRefused.failureCode, "account_shared_limit_exceeded");
+  }
+});

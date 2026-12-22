@@ -1319,17 +1319,19 @@ export function evaluateSwitchStrategyBatch(
       const claudeObsKey = `${candidate.accountId}:${candidateObservationKey(candidate) ?? "current"}`;
       const claudeExhausted =
         candidate.custodyFamily === "anthropic" && usedClaudeObs.has(claudeObsKey);
-      const remainingTickCap =
-        candidate.maxAssignmentsPerTick !== undefined
-          ? Math.max(0, candidate.maxAssignmentsPerTick - usedCount)
-          : undefined;
-      if (!claudeExhausted && remainingTickCap === candidate.maxAssignmentsPerTick) {
+      // Keep `maxAssignmentsPerTick` as the total tick cap whenever capacity
+      // remains so `RankedCandidate.maxConcurrentAssignments` is never
+      // pre-decremented and double-counted by `validateTopArbiterResponse`.
+      const limitExhausted =
+        candidate.maxAssignmentsPerTick !== undefined &&
+        usedCount >= candidate.maxAssignmentsPerTick;
+      if (!claudeExhausted && !limitExhausted) {
         return candidate;
       }
       return {
         ...candidate,
         ...(claudeExhausted ? { claudeObservationSlotAvailable: false } : {}),
-        ...(remainingTickCap !== undefined ? { maxAssignmentsPerTick: remainingTickCap } : {}),
+        ...(limitExhausted ? { maxAssignmentsPerTick: 0 } : {}),
       };
     });
 

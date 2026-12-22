@@ -338,6 +338,20 @@ test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 
   assertEquals(tightDecisions[0]!.outcome.action, "switch");
   assertEquals(tightDecisions[1]!.outcome.action, "pause_ask");
   assertEquals(tightDecisions[1]!.rejectedReasons["c-20"], "account_shared_limit_exceeded");
+
+  // With limit 2, 1st & 2nd L1 switches succeed and 3rd is rejected; after 1 L1 switch,
+  // an L3 escalation still carries the unreduced total tick cap (2), not a pre-decremented 1.
+  const cap2Cand = { ...codexScenario.input.candidates[0]!, maxAssignmentsPerTick: 2 };
+  const cap2Slots = [1, 2, 3].map((i) => ({
+    ...codexScenario.input,
+    source: { ...codexScenario.input.source, sessionId: `sess-cap2-${i}` },
+    candidates: [cap2Cand],
+  }));
+  const cap2Decisions = evaluateSwitchStrategyBatch(cap2Slots);
+  assertEquals(cap2Decisions[0]!.outcome.action, "switch");
+  assertEquals(cap2Decisions[1]!.outcome.action, "switch");
+  assertEquals(cap2Decisions[2]!.outcome.action, "pause_ask");
+  assertEquals(cap2Decisions[2]!.rejectedReasons["c-20"], "account_shared_limit_exceeded");
 });
 
 test("Finding 9: easy work excludes scarce T3 from admissibleCandidateIds even when scarce T2 escalates to L3", () => {
