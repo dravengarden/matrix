@@ -196,6 +196,18 @@ fn report() -> impl Strategy<Value = Command> {
     ]
 }
 
+#[test]
+fn a_prompt_on_its_way_survives_a_discarded_context() {
+    let mut state = State::default();
+    apply(&mut state, Command::Dispatch).unwrap();
+    let sent = state.clone();
+    apply(&mut state, Command::ContextDiscarded).unwrap();
+    assert_eq!(state, sent);
+    apply(&mut state, Command::HandedOver { epoch: 1 }).unwrap();
+    apply(&mut state, Command::ContextDiscarded).unwrap();
+    assert!(state.free());
+}
+
 proptest! {
     /// Whatever is reported: only a dispatch or a worker takes the slot, only
     /// the matching return frees a prompt that is on its way, and epochs never

@@ -67,6 +67,9 @@ pub enum Command {
     },
     /// The worker stopped cleanly, but an earlier failure stays on record.
     StoppedAfterFailure,
+    /// The native context was given up, and a prompt the worker has with it.
+    /// One still on its way did not reach that context and keeps the slot.
+    ContextDiscarded,
     /// The worker reports that it is idle while `epoch` was in flight.
     WorkerIdle {
         status: Status,
@@ -238,6 +241,7 @@ impl Rules for Flight {
                     events.push(Event::Freed);
                 }
             }
+            Command::ContextDiscarded => next.taken = next.pending.is_some(),
             Command::WorkerIdle { status, epoch } => {
                 if status != Status::Running || next.running() != Some(epoch) {
                     return Err(Refusal::NotCurrent);

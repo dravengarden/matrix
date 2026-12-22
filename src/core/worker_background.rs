@@ -1,94 +1,70 @@
+use super::rule_inputs::{rule_now, rule_status};
 use super::{Hub, Outbound, Session, Status};
+use crate::matrix_session_rules::{Rules, Status as RuleStatus, background, settled};
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
-#[derive(Debug, Default)]
-pub(super) struct WorkerBackground {
-    pub(super) level: Option<u32>,
-    live_worker: bool,
-    reports_pins: bool,
-    pins: Option<u32>,
-    rows: u32,
-    worker_rows: u32,
-    passive_rows: u32,
-    watermark: u64,
+pub(super) type WorkerBackground = background::State;
+
+fn decide(state: &mut WorkerBackground, command: background::Command) {
+    *state = settled(background::Background::decide(state, command, rule_now())).state;
 }
 
-impl WorkerBackground {
-    pub(super) fn restored(worker: Option<&WorkerSnapshot>, meta: &mut super::SessionMeta) -> Self {
-        let mut background = Self::default();
-        if let Some(worker) = worker {
-            background.apply_snapshot(worker);
-        }
-        meta.background_tasks = background.count();
-        meta.passive_background_tasks = background.passive_count();
-        meta.worker_pinned = background.worker_pinned();
-        background
+fn snapshot_command(worker: &WorkerSnapshot) -> background::Command {
+    background::Command::Snapshot {
+        connected: worker.has_connected_owner(),
+        status: match worker.state {
+            WorkerState::Starting => RuleStatus::Starting,
+            WorkerState::Running | WorkerState::Draining => RuleStatus::Running,
+            WorkerState::Busy => RuleStatus::Busy,
+            WorkerState::Exited => RuleStatus::Exited,
+            WorkerState::Crashed => RuleStatus::Crashed,
+        },
+        level: worker.background_tasks,
+        reports_pins: worker.reports_worker_pins,
+        pins: worker.effective_worker_pins(worker.reports_worker_pins),
     }
+}
 
-    fn apply_snapshot(&mut self, worker: &WorkerSnapshot) {
-        self.live_worker = worker.has_connected_owner()
-            && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed);
-        self.reports_pins = worker.reports_worker_pins;
-        self.pins = worker.effective_worker_pins(worker.reports_worker_pins);
-        if worker.state == WorkerState::Exited {
-            self.level = Some(0);
-            self.pins = Some(0);
-        } else if let Some(level) = worker.background_tasks {
-            self.level = Some(level);
-        }
+pub(super) fn restored(
+    worker: Option<&WorkerSnapshot>,
+    meta: &mut super::SessionMeta,
+) -> WorkerBackground {
+    let mut background = WorkerBackground::default();
+    if let Some(worker) = worker {
+        decide(&mut background, snapshot_command(worker));
     }
-
-    pub(super) fn worker_pins(&self) -> Option<u32> {
-        self.pins
-    }
-
-    pub(super) fn worker_pinned(&self) -> bool {
-        self.live_worker && self.pins != Some(0)
-    }
-
-    pub(super) fn set_live_worker(&mut self, live: bool) {
-        self.live_worker = live;
-    }
-
-    fn count(&self) -> u32 {
-        self.rows.saturating_add(
-            self.level
-                .unwrap_or_default()
-                .saturating_sub(self.worker_rows),
-        )
-    }
-
-    fn passive_count(&self) -> u32 {
-        self.passive_rows.min(self.count())
-    }
+    meta.background_tasks = background.count();
+    meta.passive_background_tasks = background.passive();
+    meta.worker_pinned = background.pinned();
+    background
 }
 
 impl Session {
     pub(super) fn reset_worker_background(&mut self, exited: bool) -> bool {
-        self.worker_background.level = Some(0);
-        self.worker_background.pins = exited.then_some(0);
-        if exited {
-            self.worker_background.live_worker = false;
-        }
+        let reset = background::Command::Reset { exited };
+        decide(&mut self.worker_background, reset);
         self.refresh_background_state()
     }
 
+    pub(super) fn set_live_worker(&mut self, live: bool) {
+        let command = background::Command::Live { live };
+        decide(&mut self.worker_background, command);
+    }
+
     pub(super) fn sync_worker_background_for_status(&mut self, status: Status) -> bool {
-        match status {
-            Status::Starting => self.reset_worker_background(false),
-            Status::Exited | Status::Interrupted => self.reset_worker_background(true),
-            Status::Crashed => {
-                self.worker_background.set_live_worker(false);
-                self.refresh_background_state()
-            }
-            Status::Running | Status::Busy => false,
+        let to = rule_status(status);
+        if !WorkerBackground::follows(to) {
+            return false;
         }
+        let changed = background::Command::StatusChanged { to };
+        decide(&mut self.worker_background, changed);
+        self.refresh_background_state()
     }
 
     pub(super) fn refresh_background_state(&mut self) -> bool {
         let count = self.worker_background.count();
-        let passive = self.worker_background.passive_count();
-        let pinned = self.worker_background.worker_pinned();
+        let passive = self.worker_background.passive();
+        let pinned = self.worker_background.pinned();
         let count_changed = std::mem::replace(&mut self.meta.background_tasks, count) != count;
         let passive_changed =
             std::mem::replace(&mut self.meta.passive_background_tasks, passive) != passive;
@@ -106,7 +82,7 @@ impl Hub {
             .lock()
             .get(session_id)?
             .worker_background
-            .worker_pins()
+            .pins()
     }
 
     /// The level from a retained worker may include entities represented in the
@@ -131,20 +107,12 @@ impl Hub {
         count: u32,
         reported_pins: Option<Option<u32>>,
     ) {
-        self.mutate_background(session_id, |background| {
-            background.level = Some(count);
-            background.pins = if background.reports_pins {
-                reported_pins.flatten()
-            } else {
-                Some(count)
-            };
-        });
+        let pins = reported_pins.flatten();
+        self.mutate_background(session_id, background::Command::Level { count, pins });
     }
 
     pub fn observe_worker_background_snapshot(&self, snapshot: &WorkerSnapshot) {
-        self.mutate_background(&snapshot.session_id, |background| {
-            background.apply_snapshot(snapshot);
-        });
+        self.mutate_background(&snapshot.session_id, snapshot_command(snapshot));
     }
 
     #[must_use]
@@ -169,14 +137,14 @@ impl Hub {
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
             };
-            let background = &mut session.worker_background;
-            background.rows = rows;
-            background.worker_rows = worker_rows;
-            background.passive_rows = passive_rows;
-            if changed {
-                background.watermark = background.watermark.saturating_add(1);
-            }
-            let watermark = background.watermark;
+            let rows = background::Rows {
+                all: rows,
+                of_worker: worker_rows,
+                passive: passive_rows,
+            };
+            let counted = background::Command::Rows { rows, changed };
+            decide(&mut session.worker_background, counted);
+            let watermark = session.worker_background.watermark;
             (watermark, session.refresh_background_state())
         };
         if meta_changed {
@@ -206,14 +174,14 @@ impl Hub {
         });
     }
 
-    fn mutate_background(&self, session_id: &str, update: impl FnOnce(&mut WorkerBackground)) {
+    fn mutate_background(&self, session_id: &str, command: background::Command) {
         let changed = self
             .inner
             .sessions
             .lock()
             .get_mut(session_id)
             .is_some_and(|session| {
-                update(&mut session.worker_background);
+                decide(&mut session.worker_background, command);
                 session.refresh_background_state()
             });
         if changed {
@@ -244,21 +212,9 @@ mod tests {
         meta.background_tasks = 2;
         meta.passive_background_tasks = 1;
 
-        let background = WorkerBackground::restored(Some(&snapshot), &mut meta);
+        let background = restored(Some(&snapshot), &mut meta);
         assert_eq!(meta.background_tasks, 2);
         assert_eq!(meta.passive_background_tasks, 0);
-        assert_eq!(background.passive_count(), 0);
-    }
-
-    #[test]
-    fn worker_background_passive_count_is_bounded_by_total() {
-        let mut background = WorkerBackground {
-            rows: 1,
-            passive_rows: 2,
-            ..WorkerBackground::default()
-        };
-        assert_eq!(background.passive_count(), 1);
-        background.rows = 0;
-        assert_eq!(background.passive_count(), 0);
+        assert_eq!(background.passive(), 0);
     }
 }
