@@ -1,0 +1,245 @@
+//! Today's runtime: the Hub, its dispatcher, scheduler, store writer, account
+//! gate and retry of held prompts, and the runtime connection to one Machine.
+//! The gates are the production ones; nothing here bypasses them.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use super::login::{self, MACHINE};
+use super::machine::Machine;
+use super::{Controller, End};
+use crate::agent_model::Status;
+use crate::core::{
+    DispatchReq, Hub, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
+};
+use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
+use crate::prompt_origin::RequestCaller;
+use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
+use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+use crate::server::{
+    background_jobs, peer_notices, provider_accounts, restore_hub_from_store, session_maintenance,
+    startup_tasks,
+};
+
+pub(super) struct HubController {
+    fixture: Fixture,
+    machine: Machine,
+    stop: watch::Sender<bool>,
+    stop_writer: watch::Sender<bool>,
+    dispatcher: JoinHandle<()>,
+    scheduler: JoinHandle<()>,
+    writer: JoinHandle<()>,
+}
+
+impl HubController {
+    async fn attach(&self) {
+        let stream = self.machine.connect();
+        let bootstrap = RemoteBootstrap::from_stream("/nonexistent/broker.sock".into(), stream)
+            .await
+            .unwrap();
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        // Connected as `machine_connection` connects an enrolled Machine.
+        let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
+        let runtime = RemoteRuntime::connecting(
+            state.hub.clone(),
+            MACHINE.into(),
+            "/nonexistent/broker.sock".into(),
+            "test-generation".into(),
+            state.provider_auth.clone(),
+            MACHINE_PROTOCOL_VERSION,
+            recipient,
+        );
+        runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
+        runtime.attach_native_admission(MACHINE.into(), store.clone());
+        runtime.set_turn_end_listener(provider_accounts::controls::turn_end_listener(
+            &state.accounts,
+        ));
+        state
+            .runtime_router
+            .install(MACHINE.into(), Arc::clone(&runtime));
+        // The Machine reports its worker slots when it connects.
+        let capacity = MachineCapacity {
+            max_sessions: 100,
+            draining: false,
+        };
+        state
+            .session_maintenance
+            .observe_capacity(MACHINE, capacity);
+        runtime.start(bootstrap);
+        while !runtime.connected() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Controller for HubController {
+    async fn start(directory: &Path, machine: &Machine) -> Self {
+        let database = directory.join("matrix.sqlite");
+        let restarted = database.exists();
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, writes) = StoreSink::channel(1_024, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let (stop, shutdown) = watch::channel(false);
+        let (stop_writer, writer_shutdown) = watch::channel(false);
+        let fixture = Fixture::build_fixture(
+            Arc::new(peer_notices::tests::UnusedAgentApi),
+            hub.clone(),
+            "claude-safety",
+            Some(&url),
+            Some(shutdown.clone()),
+            // Claude runs only on the Machine it is pinned to.
+            &[format!("claude-code={MACHINE}")],
+            // An existing catalog also means the database has its owner already.
+            restarted.then_some(directory),
+        )
+        .await;
+        let state = &fixture.state;
+        let store = state.store.clone().unwrap();
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            writes,
+            health,
+            writer_shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        if !restarted {
+            login::sign_in(&store, directory).await;
+        }
+        restore_hub_from_store(&store, &hub).await.unwrap();
+        let (dispatch, requests) = mpsc::channel::<DispatchReq>(1_024);
+        hub.set_dispatch_tx(dispatch);
+        let scheduler =
+            startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
+        provider_accounts::controls::start(&state.accounts);
+        session_maintenance::start(state);
+        let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
+            Arc::clone(state),
+            requests,
+            shutdown,
+        ));
+        let controller = Self {
+            fixture,
+            machine: machine.clone(),
+            stop,
+            stop_writer,
+            dispatcher,
+            scheduler,
+            writer,
+        };
+        controller.attach().await;
+        hub.finalize_runtime_reconciliation();
+        controller
+    }
+
+    async fn add_session(&self, session: &str) {
+        let state = &self.fixture.state;
+        // As every live session: on a named account, since Claude's default
+        // account is retired, and on the Machine Claude is pinned to.
+        let profile = login::profile(state.store.as_ref().unwrap()).await;
+        state.hub.create_session(SessionRegistration {
+            id: session.into(),
+            provider: "claude-code".into(),
+            provider_version: profile.provider_version,
+            provider_generation_digest: profile.generation_digest,
+            provider_account_id: profile.account_id,
+            provider_auth_generation: Some(profile.generation),
+            provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
+            machine_id: MACHINE.into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tasks/matrix".into(),
+            title: session.into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some(OWNER_ID.into()),
+            owner_username: None,
+        });
+        let meta = state.hub.session_info(session).unwrap().meta;
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .insert_session(&meta)
+            .await
+            .unwrap();
+        // Its first prompt starts the worker, as for any sleeping session.
+        state.hub.set_status(session, Status::Exited, None);
+    }
+
+    async fn submit(&self, session: &str, id: &str, text: &str) {
+        self.fixture.state.hub.submit(
+            session,
+            text.into(),
+            Vec::new(),
+            Some(id.into()),
+            &RequestCaller::Person,
+        );
+    }
+
+    async fn store_overdue_wakeup(&self, session: &str, text: &str) {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        store.upsert_wakeup(session, 1, text).await.unwrap();
+    }
+
+    async fn reconnect(&mut self, machine: &Machine) {
+        machine.drop_connection();
+        self.attach().await;
+    }
+
+    async fn explain(&self) -> String {
+        let hub = &self.fixture.state.hub;
+        let mut lines = Vec::new();
+        for session in hub.session_list().iter().take(3) {
+            let info = hub.session_info(&session.id).unwrap();
+            let log = hub.snapshot(&session.id).map(|(log, _)| log);
+            lines.push(format!(
+                "{} {:?} queued {} drafts {} waits {:?} log {:?}",
+                session.id,
+                info.meta.status,
+                info.queue_count,
+                info.drafts_count,
+                info.meta.resource_wait,
+                log.unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+            ));
+        }
+        // A refused dispatch says why here.
+        let store = self.fixture.state.store.as_ref().unwrap();
+        lines.push(format!("{:?}", store.runtime_incidents(3).await));
+        lines.join("\n")
+    }
+
+    async fn end(self, how: End) {
+        let router = &self.fixture.state.runtime_router;
+        match how {
+            End::Crash => {
+                self.writer.abort();
+                self.dispatcher.abort();
+                self.scheduler.abort();
+                self.machine.drop_connection();
+                // The dead process must not reach the next one's Machine.
+                router.disconnect_all();
+            }
+            End::Release => {
+                self.stop.send_replace(true);
+                router.disconnect_all();
+                self.scheduler.abort();
+                self.dispatcher.await.unwrap();
+                self.stop_writer.send_replace(true);
+                self.writer.await.unwrap();
+                self.machine.drop_connection();
+            }
+        }
+    }
+}
