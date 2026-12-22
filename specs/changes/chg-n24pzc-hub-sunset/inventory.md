@@ -32,7 +32,10 @@ follow in Stage 8.
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
 | `background_commands`, `background_command_notices` | `task` | 9 |
 | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
-| `subagent_definitions`, `skills`, `mcp_servers`, `models`, `offerings`, `providers`, `routes`, `custom_endpoints`, `entitlements`, `policy_profiles` | `catalog` | 10 |
+| `policy_profiles`, `skills`, `mcp_servers`, `routes` | `catalog`, in one step with `agents` | 10 |
+| `providers`, `models`, `offerings`, `custom_endpoints` | `catalog`, after accounts | 10 |
+| `entitlements` | Accounts | 10 |
+| `subagent_definitions` | With `subagent_sessions` | 10 |
 | `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
