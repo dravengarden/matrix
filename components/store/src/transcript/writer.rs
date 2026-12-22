@@ -14,16 +14,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use anyhow::{Context as _, Result, ensure};
 
 use super::position::{Admitted, Arrival, MissingReason, Observation, Position, Positions};
+use super::projection::{Incoming, ProjectionState};
 use super::record::{
-    AppliedOp, Cleared, Commit, DecisionKind, NewDecision, RowWrite, SessionCommit, StoredSession,
+    AppliedOp, Commit, DecisionKind, ForkHold, NewDecision, RowWrite, SessionCommit, StoredSession,
     TranscriptRecord,
 };
-use super::sqlite::RECENT_OPS;
+use super::sqlite::{LARGE_ROW, RECENT_OPS};
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::persistence::blocks::{Input, OpenBlocks, RowChange, Step};
 use crate::persistence::{compact_inbound_event, persisted_event_payload, take_persisted_cmid};
-use crate::transcript_anchors::anchor_key;
+use crate::prompt_origin::DeliveryOrigin;
+use crate::transcript_anchors::{SnapshotMark, anchor_key, mark_of};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WriterPolicy {
@@ -71,19 +73,52 @@ pub enum MachineOutcome {
     },
 }
 
+/// One thing that a worker event says about the transcript.
+#[derive(Debug, Clone)]
+pub enum Observed {
+    Event {
+        event: Event,
+        cmid: Option<String>,
+        /// The turn that a turn end names.
+        turn: Option<String>,
+    },
+    TurnStarted(String),
+}
+
+impl From<Event> for Observed {
+    fn from(event: Event) -> Self {
+        Self::Event {
+            event,
+            cmid: None,
+            turn: None,
+        }
+    }
+}
+
 /// A change by the Controller. It goes through the same writer as worker
 /// output, which gives both one order.
 #[derive(Debug, Clone)]
 pub enum HubChange {
+    /// The row may be dropped, if it repeats what the transcript says.
     Row {
         event: Event,
         cmid: Option<String>,
+        /// Who sent the prompt that this row echoes.
+        origin: Option<DeliveryOrigin>,
     },
-    /// Freeze every row below `before_seq` for a fork. The fork may read the
-    /// prefix once the operation is reported durable.
-    Freeze {
-        before_seq: u64,
+    /// Expect the worker's echo of a prompt. Send the prompt only once the
+    /// operation is durable, or its echo is not recognized after a crash.
+    Dispatch {
+        cmid: String,
+        origin: DeliveryOrigin,
+        blocks: usize,
     },
+    /// The prompt was not sent, or came back.
+    Withdraw { cmid: String },
+    /// Freeze every row below `before_seq` for the session `fork_id`. It may
+    /// read them once the operation is reported durable, and until
+    /// [`super::sqlite::release_fork`].
+    Freeze { before_seq: u64, fork_id: String },
     /// Clear the conversation. Sequences and worker positions go on, and rows
     /// frozen for a fork stay readable to it.
     Clear,
@@ -133,7 +168,10 @@ struct Outstanding {
 #[derive(Default)]
 struct SessionWriter {
     blocks: OpenBlocks,
+    projection: ProjectionState,
     anchors: BTreeMap<String, u64>,
+    /// The last snapshot of each subagent, by anchor key.
+    snapshots: BTreeMap<String, SnapshotMark>,
     positions: Positions,
     next_seq: u64,
     ops: VecDeque<AppliedOp>,
@@ -143,7 +181,10 @@ struct SessionWriter {
     closed: BTreeSet<u64>,
     decisions: Vec<NewDecision>,
     new_ops: Vec<AppliedOp>,
-    cleared: Vec<Cleared>,
+    /// Where the session's own transcript starts.
+    starts_at: u64,
+    cleared: bool,
+    forks: Vec<ForkHold>,
     /// When the oldest unsaved change should be committed.
     due_ms: Option<i64>,
     outstanding: Option<Outstanding>,
@@ -158,6 +199,10 @@ fn strip_nul(event: &mut Event) -> Result<()> {
     crate::store::strip_nul(&mut value);
     *event = serde_json::from_value(value)?;
     Ok(())
+}
+
+fn is_large(row: &Envelope) -> bool {
+    persisted_event_payload(row).is_ok_and(|payload| payload.to_string().len() > LARGE_ROW)
 }
 
 impl SessionWriter {
@@ -178,11 +223,21 @@ impl SessionWriter {
                 },
             ));
         }
+        let (mut anchors, mut snapshots) = (BTreeMap::new(), BTreeMap::new());
+        for anchor in stored.anchors {
+            if let Some(snapshot) = anchor.snapshot {
+                snapshots.insert(anchor.key.clone(), snapshot);
+            }
+            anchors.insert(anchor.key, anchor.seq);
+        }
         Ok(Self {
             blocks: OpenBlocks::hydrate(stored.freeze_floor, open)?,
-            anchors: stored.anchors.into_iter().collect(),
+            projection: stored.projection,
+            anchors,
+            snapshots,
             positions: Positions::hydrate(stored.positions),
             next_seq: stored.next_seq,
+            starts_at: stored.cleared_before,
             ops: stored.ops.into(),
             ..Self::default()
         })
@@ -192,37 +247,50 @@ impl SessionWriter {
         self.due_ms = Some(self.due_ms.map_or(at_ms, |due| due.min(at_ms)));
     }
 
-    /// Append one event. Returns its sequence and what clients see.
+    /// Append one event, unless the projection drops it. Returns what clients
+    /// see.
     fn push(
         &mut self,
         session_id: &str,
-        mut event: Event,
-        cmid: Option<String>,
+        mut incoming: Incoming,
+        dispatched: Option<DeliveryOrigin>,
         source: (String, Option<&Admitted>),
         now_ms: i64,
-    ) -> Live {
-        compact_inbound_event(&mut event);
+    ) -> Option<Live> {
+        compact_inbound_event(&mut incoming.event);
         let (source, admitted) = source;
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        let anchor = match &event {
-            Event::Update { update } => {
-                anchor_key(update).and_then(|key| self.anchors.get(&key).copied())
-            }
+        let key = match &incoming.event {
+            Event::Update { update } => anchor_key(update),
             _ => None,
         };
-        let decision = DecisionKind::of(&event);
+        let snapshot = key.as_ref().and_then(|key| self.snapshots.get(key));
+        let seq = self.next_seq;
+        let projected = self
+            .projection
+            .project(seq, snapshot, dispatched, incoming)
+            .ok()?;
+        self.next_seq += 1;
+        let anchor = key.as_ref().and_then(|key| self.anchors.get(key).copied());
+        if projected.snapshot.is_some()
+            && let (Some(key), Event::Update { update }) = (key, &projected.event)
+        {
+            // Read back from the row, as after a restart.
+            self.snapshots.insert(key, mark_of(update));
+        }
+        let decision = DecisionKind::of(&projected.event);
         let envelope = Envelope {
             session_id: session_id.to_owned(),
             seq,
-            event,
-            cmid,
+            event: projected.event,
+            cmid: projected.cmid,
         };
         let step = self.blocks.step(Input::Event {
             envelope: envelope.clone(),
             anchor,
         });
         let row_seq = self.apply(step, admitted, now_ms);
+        self.projection
+            .applied(&envelope.event, row_seq == Some(seq));
         if let Some(kind) = decision {
             self.decisions.push(NewDecision {
                 source,
@@ -231,13 +299,16 @@ impl SessionWriter {
             });
             self.due_by(now_ms);
         }
-        Live { envelope, row_seq }
+        Some(Live { envelope, row_seq })
     }
 
     /// Note which rows a step changed. A closing block is due at once.
     fn apply(&mut self, step: Step, admitted: Option<&Admitted>, now_ms: i64) -> Option<u64> {
         for row in step.closed {
-            if self.positions.is_unsaved(row.seq) {
+            // A large row moves out of the database when it closes, so it is
+            // written once more.
+            if self.positions.is_unsaved(row.seq) || is_large(&row) {
+                self.positions.touch(row.seq, None);
                 self.settled.insert(row.seq, row);
                 self.due_by(now_ms);
             } else {
@@ -266,15 +337,15 @@ impl SessionWriter {
         let step = self.blocks.step(Input::Clear);
         self.apply(step, None, now_ms);
         self.anchors.clear();
+        self.snapshots.clear();
+        self.projection.clear();
         // What a fork reads may still be unsaved: keep it, drop the rest.
         let floor = self.blocks.freeze_floor();
         self.positions.drop_rows_from(floor);
         self.settled.split_off(&floor);
         self.closed.split_off(&floor);
-        self.cleared.push(Cleared {
-            keep_below: floor,
-            before: self.next_seq,
-        });
+        self.starts_at = self.next_seq;
+        self.cleared = true;
     }
 
     /// Take every unsaved change as one commit.
@@ -317,9 +388,11 @@ impl SessionWriter {
         }
         Some(SessionCommit {
             session_id: session_id.to_owned(),
-            cleared: std::mem::take(&mut self.cleared),
+            cleared_before: std::mem::take(&mut self.cleared).then_some(self.starts_at),
             next_seq: self.next_seq,
             freeze_floor: self.blocks.freeze_floor(),
+            projection: self.projection.clone(),
+            forks: std::mem::take(&mut self.forks),
             rows,
             positions: cut.positions,
             skipped: cut.skipped,
@@ -375,23 +448,34 @@ impl TranscriptWriter {
         idle
     }
 
+    /// Drop a session that is about to be deleted, with everything unsaved.
+    /// Returns `false`, and keeps it, while its commit is in flight.
+    pub fn discard(&mut self, session_id: &str) -> bool {
+        let idle = !self.in_flight.iter().any(|id| id == session_id);
+        if idle {
+            self.sessions.remove(session_id);
+        }
+        idle
+    }
+
     fn session(&mut self, session_id: &str) -> Result<&mut SessionWriter> {
         self.sessions
             .get_mut(session_id)
             .with_context(|| format!("transcript of {session_id} is not open"))
     }
 
-    /// Take one worker event. `project` turns it into transcript events and
-    /// runs only when the event is new; it returns none for an event that has
-    /// no row or that admission discards for good. When it fails, nothing
-    /// changed and the event can be offered again.
+    /// Take one worker event. `read` says what it means for the transcript and
+    /// runs only when the event is new; it returns nothing for an event that
+    /// has no row or that admission discards for good. It must depend on
+    /// nothing but the event, because a replay asks again. When it fails,
+    /// nothing changed and the event can be offered again.
     pub fn machine(
         &mut self,
         session_id: &str,
         (worker_epoch, runtime_seq): (&str, u64),
         arrival: Arrival,
         now_ms: i64,
-        project: impl FnOnce() -> Result<Vec<(Event, Option<String>)>>,
+        read: impl FnOnce() -> Result<Vec<Observed>>,
     ) -> Result<MachineOutcome> {
         let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
         let session = self.session(session_id)?;
@@ -413,18 +497,30 @@ impl TranscriptWriter {
                 return Ok(MachineOutcome::Missing { first, through });
             }
         };
-        let mut events = project()?;
-        for (event, _) in &mut events {
-            strip_nul(event)?;
+        let mut observed = read()?;
+        for item in &mut observed {
+            if let Observed::Event { event, .. } = item {
+                strip_nul(event)?;
+            }
         }
-        let live = events
-            .into_iter()
-            .enumerate()
-            .map(|(index, (event, cmid))| {
-                let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
-                session.push(session_id, event, cmid, (source, Some(&admitted)), now_ms)
-            })
-            .collect();
+        let mut live = Vec::new();
+        for (index, item) in observed.into_iter().enumerate() {
+            let incoming = match item {
+                Observed::Event { event, cmid, turn } => Incoming {
+                    event,
+                    cmid,
+                    from_worker: true,
+                    turn,
+                },
+                Observed::TurnStarted(turn) => {
+                    session.projection.turn_started(&turn);
+                    continue;
+                }
+            };
+            let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
+            let source = (source, Some(&admitted));
+            live.extend(session.push(session_id, incoming, None, source, now_ms));
+        }
         session.positions.consume(admitted);
         session.due_by(checkpoint);
         Ok(MachineOutcome::Applied { live })
@@ -472,20 +568,46 @@ impl TranscriptWriter {
         let mut live = Vec::new();
         let mut seq = session.next_seq;
         match change {
-            HubChange::Row { mut event, cmid } => {
+            HubChange::Row {
+                mut event,
+                cmid,
+                origin,
+            } => {
                 strip_nul(&mut event)?;
+                let incoming = Incoming {
+                    event,
+                    cmid,
+                    from_worker: false,
+                    turn: None,
+                };
                 let source = (format!("h:{op_id}"), None);
-                let pushed = session.push(session_id, event, cmid, source, now_ms);
-                seq = pushed.row_seq.unwrap_or(seq);
-                live.push(pushed);
+                if let Some(pushed) = session.push(session_id, incoming, origin, source, now_ms) {
+                    seq = pushed.row_seq.unwrap_or(seq);
+                    live.push(pushed);
+                }
             }
-            HubChange::Freeze { before_seq } => {
+            HubChange::Dispatch {
+                cmid,
+                origin,
+                blocks,
+            } => session.projection.arm(&cmid, origin, blocks),
+            HubChange::Withdraw { cmid } => session.projection.disarm(&cmid),
+            HubChange::Freeze {
+                before_seq,
+                fork_id,
+            } => {
                 ensure!(
-                    before_seq <= session.next_seq,
+                    (session.starts_at..=session.next_seq).contains(&before_seq),
                     "cannot freeze rows that do not exist"
                 );
+                ensure!(!fork_id.is_empty() && fork_id != session_id, "invalid fork");
                 let step = session.blocks.step(Input::Freeze { before_seq });
                 session.apply(step, None, now_ms);
+                session.forks.push(ForkHold {
+                    fork_id,
+                    from: session.starts_at,
+                    before: before_seq,
+                });
             }
             HubChange::Clear => session.clear(now_ms),
         }

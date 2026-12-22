@@ -7,19 +7,23 @@
 //! would know.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use serde_json::{Value, json};
 
+use super::projection::{HubModel, linked_exchange, origin, prompt, subagent};
 use super::{Fault, TestRecord};
 use crate::agent_model::Event;
-use crate::model::Envelope;
 use crate::persistence::blocks_tests::generator::random_event;
-use crate::persistence::{EventReducer, persisted_event_payload};
 use crate::transcript::position::Arrival;
-use crate::transcript::record::TranscriptRecord as _;
-use crate::transcript::writer::{HubChange, MachineOutcome, TranscriptWriter, WriterPolicy};
+use crate::transcript::record::{Reader, TranscriptRecord as _};
+use crate::transcript::sqlite::{self, LARGE_ROW};
+use crate::transcript::writer::{
+    HubChange, MachineOutcome, Observed, TranscriptWriter, WriterPolicy,
+};
 
-const CASES: u64 = 1_500;
+const CASES: u64 = 400;
 const SESSIONS: [&str; 2] = ["a", "b"];
 
 #[derive(Debug, Clone)]
@@ -27,7 +31,7 @@ enum Entry {
     Machine {
         epoch: String,
         seq: u64,
-        events: Vec<(Event, Option<String>)>,
+        observed: Vec<Observed>,
     },
     Hub {
         op: String,
@@ -35,45 +39,181 @@ enum Entry {
     },
 }
 
-/// One session's history in its only order.
-fn script(rng: &mut StdRng) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    let (mut epoch, mut seq) = (0, 0);
-    // Rows a freeze may cover: at most one for each event so far.
-    let mut rows = 0;
-    for index in 0..rng.gen_range(1..70) {
-        let op = format!("op-{index}");
-        let hub = |change| Entry::Hub { op, change };
-        entries.push(match rng.gen_range(0..100) {
-            0..=1 => hub(HubChange::Clear),
-            2..=4 => hub(HubChange::Freeze {
-                before_seq: rng.gen_range(0..=rows),
-            }),
-            5..=14 => {
-                rows += 1;
-                hub(HubChange::Row {
-                    event: random_event(rng),
-                    cmid: rng.gen_bool(0.5).then(|| format!("c-{index}")),
-                })
-            }
-            roll => {
-                if roll < 18 {
-                    epoch += 1;
-                    seq = 0;
-                }
-                seq += 1;
-                // Most worker events become one transcript event.
-                let count = *[0, 1, 1, 1, 1, 1, 2].get(rng.gen_range(0..7)).unwrap();
-                rows += count;
-                Entry::Machine {
-                    epoch: format!("w{epoch}"),
-                    seq,
-                    events: (0..count).map(|_| (random_event(rng), None)).collect(),
-                }
-            }
+type Rows = BTreeMap<u64, String>;
+
+/// One session's history in its only order, and what today's Hub makes of it.
+struct Script {
+    entries: Vec<Entry>,
+    rows: Rows,
+    /// What each fork saw at the moment it was made.
+    forks: BTreeMap<String, Rows>,
+}
+
+/// Now and then a text or a tool call that is stored as an Object.
+fn event(rng: &mut StdRng) -> Event {
+    match rng.gen_range(0..1000) {
+        0..=984 => random_event(rng),
+        985..=992 => super::text(&"x".repeat(LARGE_ROW + rng.gen_range(0..10))),
+        _ => Event::Update {
+            update: json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+                "status": if rng.gen_bool(0.5) { "completed" } else { "pending" },
+                "title": "x".repeat(LARGE_ROW)}),
+        },
+    }
+}
+
+fn cmid(rng: &mut StdRng) -> String {
+    format!("c{}", rng.gen_range(0..4))
+}
+
+/// What one worker event says. Prompts, turns and repeated reports are frequent
+/// here, because the projection decides them.
+pub fn observed(rng: &mut StdRng) -> Observed {
+    match rng.gen_range(0..100) {
+        0..=14 => Observed::Event {
+            event: prompt(rng),
+            cmid: rng.gen_bool(0.6).then(|| cmid(rng)),
+            turn: None,
+        },
+        15..=19 => Observed::TurnStarted(format!("turn-{}", rng.gen_range(0..3))),
+        20..=24 => Observed::Event {
+            event: super::turn_end(),
+            cmid: None,
+            turn: Some(format!("turn-{}", rng.gen_range(0..3))),
+        },
+        25..=32 => subagent(rng).into(),
+        33..=37 => contract_event(rng).into(),
+        38..=40 => Event::Update {
+            // A card is the Controller's own; a worker cannot send one.
+            update: json!({"sessionUpdate": "notice", "title": "card",
+                "_cowboy": {"doc_card": {"id": 1}, "other": 1}}),
+        }
+        .into(),
+        _ => event(rng).into(),
+    }
+}
+
+/// One of the examples that hold the web protocol to these types: every kind of
+/// event, with all its fields.
+fn contract_event(rng: &mut StdRng) -> Event {
+    static EXAMPLES: LazyLock<Vec<Event>> = LazyLock::new(|| {
+        let examples = include_str!("../../../../../contracts/protocol/event.json");
+        let examples: Vec<Value> = serde_json::from_str(examples).unwrap();
+        let events = examples.into_iter().map(|mut one| one["value"].take());
+        events
+            .map(|one| serde_json::from_value(one).unwrap())
+            .collect()
+    });
+    EXAMPLES[rng.gen_range(0..EXAMPLES.len())].clone()
+}
+
+/// A change by the Controller. A freeze has to name a sequence that exists.
+pub fn change(rng: &mut StdRng, hub: &HubModel, index: usize) -> HubChange {
+    match rng.gen_range(0..20) {
+        0..=1 => HubChange::Clear,
+        2..=4 => HubChange::Freeze {
+            before_seq: rng.gen_range(hub.starts_at..=hub.next_seq),
+            fork_id: format!("fork-{index}"),
+        },
+        5..=9 => HubChange::Dispatch {
+            cmid: cmid(rng),
+            origin: origin(rng),
+            blocks: rng.gen_range(1..4),
+        },
+        10 => HubChange::Withdraw { cmid: cmid(rng) },
+        11..=13 => HubChange::Row {
+            event: prompt(rng),
+            cmid: Some(cmid(rng)),
+            origin: rng.gen_bool(0.5).then(|| origin(rng)),
+        },
+        _ => HubChange::Row {
+            event: event(rng),
+            cmid: rng.gen_bool(0.5).then(|| format!("h-{index}")),
+            origin: None,
+        },
+    }
+}
+
+/// Writes a [`Script`] together with the model of today's Hub.
+#[derive(Default)]
+struct Recorder {
+    hub: HubModel,
+    entries: Vec<Entry>,
+    forks: BTreeMap<String, Rows>,
+}
+
+impl Recorder {
+    fn machine(&mut self, epoch: String, seq: u64, observed: Vec<Observed>) {
+        for item in observed.clone() {
+            self.hub.worker(item);
+        }
+        self.entries.push(Entry::Machine {
+            epoch,
+            seq,
+            observed,
         });
     }
-    entries
+
+    fn change(&mut self, change: HubChange) {
+        self.hub.change(change.clone());
+        if let HubChange::Freeze {
+            before_seq,
+            fork_id,
+        } = &change
+        {
+            let seen = self.hub.rows().into_iter();
+            let seen = seen.filter(|(seq, _)| seq < before_seq);
+            self.forks.insert(fork_id.clone(), seen.collect());
+        }
+        let op = format!("op-{}", self.entries.len());
+        self.entries.push(Entry::Hub { op, change });
+    }
+
+    fn finish(self) -> Script {
+        self.hub.check();
+        Script {
+            entries: self.entries,
+            rows: self.hub.rows(),
+            forks: self.forks,
+        }
+    }
+}
+
+fn script(rng: &mut StdRng) -> Script {
+    let mut script = Recorder::default();
+    let (mut epoch, mut seq) = (0, 0);
+    for index in 0..rng.gen_range(1..70) {
+        let roll = rng.gen_range(0..100);
+        if roll < 20 {
+            let change = change(rng, &script.hub, index);
+            script.change(change);
+            continue;
+        }
+        if roll < 23 {
+            script.change(HubChange::Dispatch {
+                cmid: "c0".to_owned(),
+                origin: origin(rng),
+                blocks: 2,
+            });
+            for (event, cmid) in linked_exchange(rng) {
+                seq += 1;
+                let turn = None;
+                let observed = vec![Observed::Event { event, cmid, turn }];
+                script.machine(format!("w{epoch}"), seq, observed);
+            }
+            continue;
+        }
+        if roll < 26 {
+            epoch += 1;
+            seq = 0;
+        }
+        seq += 1;
+        // Most worker events become one transcript event.
+        let count = *[0, 1, 1, 1, 1, 1, 2].get(rng.gen_range(0..7)).unwrap();
+        let observed = (0..count).map(|_| observed(rng)).collect();
+        script.machine(format!("w{epoch}"), seq, observed);
+    }
+    script.finish()
 }
 
 /// The worker and the callers of one session.
@@ -123,14 +263,18 @@ impl Source {
             return;
         }
         match entry {
-            Entry::Machine { epoch, seq, events } => {
+            Entry::Machine {
+                epoch,
+                seq,
+                observed,
+            } => {
                 let arrival = if self.seen_on_connection.insert(epoch.clone()) {
                     Arrival::First
                 } else {
                     Arrival::Later
                 };
                 let outcome = writer
-                    .machine(session, (&epoch, seq), arrival, now, || Ok(events))
+                    .machine(session, (&epoch, seq), arrival, now, || Ok(observed))
                     .unwrap();
                 assert!(matches!(
                     outcome,
@@ -160,16 +304,30 @@ struct Counts {
     lost_acks: u64,
 }
 
-fn run(
-    scripts: &[Vec<Entry>; 2],
-    rng: &mut StdRng,
-    faulty: bool,
-    counts: &mut Counts,
-) -> TestRecord {
+/// Both ways to store the scripts end in the same record, and it holds what
+/// today's Hub shows.
+fn check(scripts: &[Script; 2], rng: &mut StdRng, counts: &mut Counts) -> TestRecord {
+    let reference = run(scripts, rng, false, counts);
+    let mut crashed = run(scripts, rng, true, counts);
+    // Decisions and operations keep their order within a session.
+    assert_eq!(reference.dump(), crashed.dump());
+    for (session, script) in SESSIONS.iter().zip(scripts) {
+        assert_eq!(
+            crashed.page(session, Reader::Session),
+            script.rows,
+            "today's Hub keeps other rows"
+        );
+    }
+    crashed
+}
+
+fn run(scripts: &[Script; 2], rng: &mut StdRng, faulty: bool, counts: &mut Counts) -> TestRecord {
     let mut record = TestRecord::new();
     let mut writer = TranscriptWriter::new(WriterPolicy::default());
     open_all(&mut writer, &mut record);
-    let mut sources = scripts.clone().map(Source::new);
+    let mut sources = scripts
+        .each_ref()
+        .map(|script| Source::new(script.entries.clone()));
     let mut now = 0;
     loop {
         let index = rng.gen_range(0..2);
@@ -220,6 +378,11 @@ fn run(
             counts.crashes += 1;
             counts.mid_history += u64::from(!done);
             writer = TranscriptWriter::new(WriterPolicy::default());
+            // The writer's memory is what a crash loses; opening the ledger
+            // again costs more and changes less.
+            if rng.gen_bool(0.1) {
+                record.reopen();
+            }
             open_all(&mut writer, &mut record);
             sources.iter_mut().for_each(Source::crash);
         } else if done && writer.next_due_ms().is_none() {
@@ -228,85 +391,48 @@ fn run(
     }
 }
 
-/// The rows of today's store path for the same history.
-fn legacy_rows(session: &str, script: &[Entry]) -> BTreeMap<u64, String> {
-    let mut reducer = EventReducer::default();
-    let mut rows = BTreeMap::new();
-    let mut seq = 0;
-    for entry in script {
-        let events = match entry {
-            Entry::Machine { events, .. } => events.clone(),
-            Entry::Hub { change, .. } => match change {
-                HubChange::Row { event, cmid } => vec![(event.clone(), cmid.clone())],
-                HubChange::Freeze { before_seq } => {
-                    reducer.set_freeze_floor(session, *before_seq);
-                    continue;
-                }
-                HubChange::Clear => {
-                    reducer.clear_session(session);
-                    rows.clear();
-                    continue;
-                }
-            },
-        };
-        for (event, cmid) in events {
-            let row = reducer.reduce(Envelope {
-                session_id: session.to_owned(),
-                seq,
-                event,
-                cmid,
-            });
-            seq += 1;
-            if let Some(row) = row {
-                let payload = persisted_event_payload(&row).unwrap();
-                rows.insert(row.seq, payload.to_string());
-            }
+/// Every fork reads what it saw, also once its parent is deleted, and with the
+/// last fork nothing is left.
+fn check_forks(record: &mut TestRecord, session: &str, forks: &BTreeMap<String, Rows>) {
+    for deleted in [false, true] {
+        if deleted {
+            record.write(|tx| sqlite::delete(tx, session, 1));
+        }
+        for (fork, seen) in forks {
+            assert_eq!(&record.page(session, Reader::Fork(fork)), seen, "{fork}");
         }
     }
-    rows
-}
-
-fn stored_rows(record: &TestRecord, session: &str) -> BTreeMap<u64, String> {
-    let mut query = record
-        .db
-        .prepare(
-            "SELECT seq,payload FROM transcript_rows r JOIN transcript_sessions USING(session_id)
-             WHERE r.session_id=? AND seq>=cleared_before",
-        )
-        .unwrap();
-    query
-        .query_map([session], |row| {
-            Ok((u64::try_from(row.get::<_, i64>(0)?).unwrap(), row.get(1)?))
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
+    let mut left: Vec<_> = forks.iter().collect();
+    while let Some((fork, _)) = left.pop() {
+        record.write(|tx| sqlite::release_fork(tx, session, fork));
+        for (fork, seen) in &left {
+            assert_eq!(&record.page(session, Reader::Fork(fork)), *seen, "{fork}");
+        }
+    }
 }
 
 #[test]
 fn any_split_into_crash_and_resume_stores_the_same_record() {
     let mut counts = Counts::default();
-    let mut entries = 0;
+    let (mut entries, mut objects, mut forks) = (0, 0, 0);
     for seed in 0..CASES {
         let mut rng = StdRng::seed_from_u64(seed);
         let scripts = [script(&mut rng), script(&mut rng)];
-        entries += scripts[0].len() + scripts[1].len();
-        let reference = run(&scripts, &mut rng, false, &mut counts);
-        let crashed = run(&scripts, &mut rng, true, &mut counts);
-        // Decisions and operations keep their order within a session.
-        assert_eq!(reference.dump(), crashed.dump(), "seed {seed}");
+        entries += scripts[0].entries.len() + scripts[1].entries.len();
+        println!("seed {seed}");
+        let mut crashed = check(&scripts, &mut rng, &mut counts);
+        objects += crashed.rows("SELECT 1 FROM core_objects").len();
         for (session, script) in SESSIONS.iter().zip(&scripts) {
-            assert_eq!(
-                stored_rows(&crashed, session),
-                legacy_rows(session, script),
-                "seed {seed}: today's store path keeps other rows"
-            );
+            forks += script.forks.len();
+            check_forks(&mut crashed, session, &script.forks);
         }
+        assert!(crashed.dump().is_empty(), "seed {seed}: something is left");
     }
-    println!("{CASES} cases, {entries} entries, {counts:?}");
+    println!("{CASES} cases, {entries} entries, {objects} objects, {forks} forks, {counts:?}");
     // The run is worthless if the faults it is about never happen.
     assert!(counts.mid_history > CASES, "{counts:?}");
     assert!(counts.failures > CASES / 2, "{counts:?}");
     assert!(counts.lost_replies > CASES / 4, "{counts:?}");
     assert!(counts.lost_acks > CASES / 2, "{counts:?}");
+    assert!(objects > 100 && forks > 600, "{objects} {forks}");
 }

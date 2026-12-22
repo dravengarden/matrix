@@ -5,7 +5,7 @@ use rand::{Rng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 
 use crate::agent_model::{Event, Status};
-use crate::transcript_anchors::{CALL_ANCHOR_UPDATE, SUBAGENT_UPDATE};
+use crate::transcript_anchors::{CALL_ANCHOR_UPDATE, SUBAGENT_UPDATE, WIDGET_ID_POINTER};
 
 fn pick<'a>(rng: &mut StdRng, items: &[&'a str]) -> &'a str {
     items.choose(rng).copied().unwrap_or_default()
@@ -84,6 +84,32 @@ fn anchored(rng: &mut StdRng) -> Value {
     }
 }
 
+/// A notice, usually with the widget whose row it replaces. An invalid widget
+/// id leaves an ordinary notice, which gets a row of its own.
+fn notice(rng: &mut StdRng) -> Value {
+    let mut update = json!({"sessionUpdate": "notice", "level": "info",
+        "title": format!("notice {}", rng.gen_range(0..1000))});
+    if rng.gen_bool(0.15) {
+        return update;
+    }
+    let long = "w".repeat(300);
+    let id = pick(
+        rng,
+        &["w0", "w0", "w0", "w1", "w1", "w2", "", "a\nb", &long],
+    );
+    let (parent, field) = WIDGET_ID_POINTER.rsplit_once('/').unwrap_or_default();
+    let mut nested = json!({field: id, "version": rng.gen_range(1..50),
+        "state": pick(rng, &["open", "answered", "closed"]),
+        "document": {"text": rng.gen_range(0..1000).to_string()}});
+    for name in parent.rsplit('/').filter(|name| !name.is_empty()) {
+        nested = json!({name: nested});
+    }
+    if let (Some(update), Value::Object(nested)) = (update.as_object_mut(), nested) {
+        update.extend(nested);
+    }
+    update
+}
+
 /// Events that keep no row, and rows that never join.
 fn other(rng: &mut StdRng) -> Value {
     match rng.gen_range(0..6) {
@@ -102,9 +128,10 @@ fn other(rng: &mut StdRng) -> Value {
 
 pub fn random_event(rng: &mut StdRng) -> Event {
     let update = match rng.gen_range(0..100) {
-        0..=39 => text_chunk(rng),
-        40..=64 => tool(rng),
-        65..=74 => anchored(rng),
+        0..=34 => text_chunk(rng),
+        35..=52 => tool(rng),
+        53..=59 => anchored(rng),
+        60..=74 => notice(rng),
         75..=86 => other(rng),
         87..=90 => {
             return Event::TurnEnd {

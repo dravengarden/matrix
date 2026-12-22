@@ -894,17 +894,9 @@ pub(super) fn project_turn_ended(
         // Apply the turn-identity fence before mutating active permissions,
         // compaction state, or turn_completions; preserve historical completion
         // metadata through a scoped non-mutating projection (R5-M6).
-        let mut update = serde_json::json!({
-            "sessionUpdate": "historical_turn_end",
-            "turnId": turn_id,
-            "stopReason": stop_reason,
-        });
-        if let Some(usage) = usage
-            && let Ok(val) = serde_json::to_value(usage)
-        {
-            update["usage"] = val;
-        }
-        hub.push(session_id, crate::core::Event::Update { update });
+        let row =
+            matrix_store::transcript::projection::historical_turn_end(turn_id, stop_reason, usage);
+        hub.push(session_id, row);
         return;
     }
     if refused {
