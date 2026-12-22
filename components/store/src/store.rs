@@ -70,6 +70,7 @@ pub mod eval_facts;
 pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
+mod ledger_images;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
@@ -522,6 +523,7 @@ pub struct Store {
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row

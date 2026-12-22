@@ -69,6 +69,7 @@ impl<'a> ReadView<'a> {
             portolan: store.portolan.clone(),
             cardea_v4_subject: store.cardea_v4_subject.clone(),
             project_environment_floor: store.project_environment_floor.clone(),
+            ledger_images: store.ledger_images.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

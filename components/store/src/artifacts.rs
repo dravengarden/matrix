@@ -53,6 +53,14 @@ impl EventPins {
     }
 }
 
+/// The images whose rows are not stored yet.
+pub(crate) fn pinned() -> HashSet<String> {
+    let pins = EVENT_PINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pins.keys().cloned().collect()
+}
+
 impl Drop for EventPins {
     fn drop(&mut self) {
         if self.0.is_empty() {
