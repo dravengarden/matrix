@@ -989,6 +989,12 @@
     "call:settle_provider_update_offer": 1,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_supervisor/http.rs": {
+    "call:set_session_supervisor_opt_in": 1
+  },
+  "components/server-runtime/src/server/session_supervisor/notify.rs": {
+    "call:record_occurrence": 1
+  },
   "components/server-runtime/src/server/session_tasks.rs": {
     "call:project_unified_background_tasks": 2,
     "call:retire_worker_task_incarnation": 1

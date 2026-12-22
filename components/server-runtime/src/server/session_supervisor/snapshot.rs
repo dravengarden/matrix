@@ -1,0 +1,603 @@
+//! Read-only observation snapshot builder for `session-supervisor`.
+//!
+//! Reads ONLY existing Controller state (`Hub`, `account_controls`, cached
+//! usage, `peer_watches`, `Store::agents`, `Store::session_widget_generation`).
+//! Never mutates the Hub, never parses displayed text, and never sends
+//! requests to any provider. Unknown facts remain `unknown`.
+
+use super::DELEGATED_QUOTA_WAIT_MS;
+use crate::agent_model::Status;
+use crate::core::SessionMeta;
+use crate::server::AppState;
+use crate::server::provider_accounts::controls::{self, ConfirmedQuotaHold, QuotaHoldCheck};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+
+/// Cached provider usage older than this is treated as stale (`unknown`).
+pub(crate) const MAX_CACHED_USAGE_AGE_MS: i64 = 15 * 60 * 1_000;
+const MAX_USABLE_AGENTS: usize = 12;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaHoldFact {
+    pub status: String,
+    pub account_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub quota_group: Option<String>,
+    pub cause_id: Option<String>,
+    pub cause_epoch: Option<String>,
+    pub reason: Option<String>,
+    pub reset_at_ms: Option<i64>,
+    pub observed_at_ms: Option<i64>,
+}
+
+impl QuotaHoldFact {
+    pub fn none(observed_at_ms: i64) -> Self {
+        Self {
+            status: "none".into(),
+            account_id: None,
+            provider_id: None,
+            quota_group: None,
+            cause_id: None,
+            cause_epoch: None,
+            reason: None,
+            reset_at_ms: None,
+            observed_at_ms: Some(observed_at_ms),
+        }
+    }
+
+    pub fn unknown(account_id: Option<String>, provider_id: Option<String>) -> Self {
+        Self {
+            status: "unknown".into(),
+            account_id,
+            provider_id,
+            quota_group: None,
+            cause_id: None,
+            cause_epoch: None,
+            reason: None,
+            reset_at_ms: None,
+            observed_at_ms: None,
+        }
+    }
+
+    pub fn confirmed(hold: ConfirmedQuotaHold, observed_at_ms: i64) -> Self {
+        Self {
+            status: "confirmed".into(),
+            account_id: Some(hold.account_id),
+            provider_id: Some(hold.provider_id),
+            quota_group: hold.quota_group,
+            cause_id: Some(hold.cause_id),
+            cause_epoch: Some(hold.cause_epoch),
+            reason: Some(hold.reason),
+            reset_at_ms: hold.reset_at_ms,
+            observed_at_ms: Some(observed_at_ms),
+        }
+    }
+
+    pub fn matches_cause(&self, cause_id: &str, cause_epoch: &str, now_ms: i64) -> bool {
+        self.status == "confirmed"
+            && self.cause_id.as_deref() == Some(cause_id)
+            && self.cause_epoch.as_deref() == Some(cause_epoch)
+            && self.reset_at_ms.is_none_or(|reset| reset > now_ms)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegatedChildWatchFact {
+    pub child_session_id: String,
+    pub child_title: String,
+    pub prompt_id: String,
+    pub task_id: Option<String>,
+    pub started_at_ms: i64,
+    pub prompt_still_queued: bool,
+    pub quota_hold: QuotaHoldFact,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsableAgentFact {
+    pub agent_id: String,
+    pub name: String,
+    pub provider_id: String,
+    pub account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupervisionSnapshot {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub session_id: String,
+    pub incarnation: i64,
+    pub clear_gen: i64,
+    pub session_rev: u64,
+    pub account_control_rev: i64,
+    pub now_ms: i64,
+    pub is_replay: bool,
+    pub has_waiting_work: bool,
+    pub quota_hold: QuotaHoldFact,
+    pub watched_children: Vec<DelegatedChildWatchFact>,
+    pub usable_agents: Vec<UsableAgentFact>,
+}
+
+/// Inspect confirmed quota holds for `meta` from existing Controller state
+/// (account controls first, then fresh cached usage for non-governed providers).
+pub(crate) fn inspect_session_quota_hold(
+    state: &AppState,
+    meta: &SessionMeta,
+    now_ms: i64,
+) -> (QuotaHoldFact, i64) {
+    match controls::inspect_quota_hold(&state.accounts, meta, now_ms) {
+        QuotaHoldCheck::Confirmed(hold) => {
+            let rev = hold.control_revision;
+            (QuotaHoldFact::confirmed(hold, now_ms), rev)
+        }
+        QuotaHoldCheck::None { control_revision } => {
+            (QuotaHoldFact::none(now_ms), control_revision)
+        }
+        QuotaHoldCheck::Unknown => {
+            let fact = inspect_cached_usage_hold(state, meta, now_ms);
+            (fact, 0)
+        }
+    }
+}
+
+fn service_usage_provider(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        "claude-code" | "matrix-pi-anthropic" => Some("anthropic"),
+        "codex" => Some("codex"),
+        "antigravity" => Some("antigravity"),
+        _ => None,
+    }
+}
+
+fn provider_display_name(provider_id: &str) -> &str {
+    match provider_id {
+        "claude-code" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        other => other,
+    }
+}
+
+fn window_display_label(window_minutes: Option<i64>, fallback: &str) -> String {
+    match window_minutes {
+        Some(m) if m >= 10_080 => "weekly".into(),
+        Some(m) if m >= 1_440 => format!("{}d", m / 1_440),
+        Some(m) if m >= 60 => format!("{}h", m / 60),
+        Some(m) if m > 0 => format!("{m}m"),
+        _ => fallback.to_owned(),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn parse_reset_ms(value: &Value) -> Option<i64> {
+    if let Some(secs) = value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 9_007_199_254_740_991.0)
+            .map(|v| v as i64)
+    }) {
+        if secs <= 0 {
+            return None;
+        }
+        // Epoch seconds (< 1e12) vs epoch milliseconds.
+        return Some(if secs < 1_000_000_000_000 {
+            secs.saturating_mul(1_000)
+        } else {
+            secs
+        });
+    }
+    value
+        .as_str()
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| dt.timestamp_millis())
+}
+
+struct ExhaustedWindow {
+    window_id: String,
+    label: String,
+    reset_at_ms: i64,
+}
+
+fn check_bucket_window(
+    window_id: String,
+    fallback_label: &str,
+    obj: &serde_json::Map<String, Value>,
+    now_ms: i64,
+) -> Option<ExhaustedWindow> {
+    let pct = obj
+        .get("usedPercent")
+        .or_else(|| obj.get("utilization"))
+        .and_then(Value::as_f64)?;
+    if !pct.is_finite() || pct < 100.0 {
+        return None;
+    }
+    let reset_at_ms = obj
+        .get("resetsAt")
+        .or_else(|| obj.get("resets_at"))
+        .and_then(parse_reset_ms)?;
+    if reset_at_ms <= now_ms {
+        return None;
+    }
+    let mins = obj.get("windowDurationMins").and_then(Value::as_i64);
+    Some(ExhaustedWindow {
+        window_id,
+        label: window_display_label(mins, fallback_label),
+        reset_at_ms,
+    })
+}
+
+fn extract_exhausted_window(rate_limits: &Value, now_ms: i64) -> Option<ExhaustedWindow> {
+    let root = rate_limits.as_object()?;
+    let mut found: Vec<ExhaustedWindow> = Vec::new();
+    // Direct Claude OAuth collector shape (`five_hour` / `seven_day`).
+    for (key, label) in [("five_hour", "5h"), ("seven_day", "weekly")] {
+        if let Some(obj) = root.get(key).and_then(Value::as_object)
+            && let Some(hit) = check_bucket_window(key.into(), label, obj, now_ms)
+        {
+            found.push(hit);
+        }
+    }
+    // Generic normalized `rateLimits` (`primary` / `secondary` or single `utilization`).
+    if let Some(rl) = root.get("rateLimits").and_then(Value::as_object) {
+        for (slot, fallback) in [("primary", "primary"), ("secondary", "secondary")] {
+            if let Some(obj) = rl.get(slot).and_then(Value::as_object)
+                && let Some(hit) = check_bucket_window(slot.into(), fallback, obj, now_ms)
+            {
+                found.push(hit);
+            }
+        }
+        if let Some(kind) = rl.get("rateLimitType").and_then(Value::as_str)
+            && let Some(hit) = check_bucket_window(kind.into(), kind, rl, now_ms)
+        {
+            found.push(hit);
+        }
+    }
+    // Bucketed `rateLimitsByLimitId`.
+    if let Some(buckets) = root.get("rateLimitsByLimitId").and_then(Value::as_object) {
+        for (bucket_id, bucket_val) in buckets {
+            if let Some(bucket) = bucket_val.as_object() {
+                for (slot, fallback) in [("primary", "primary"), ("secondary", "secondary")] {
+                    if let Some(obj) = bucket.get(slot).and_then(Value::as_object)
+                        && let Some(hit) = check_bucket_window(
+                            format!("{bucket_id}-{slot}"),
+                            fallback,
+                            obj,
+                            now_ms,
+                        )
+                    {
+                        found.push(hit);
+                    }
+                }
+            }
+        }
+    }
+    found.into_iter().max_by_key(|item| item.reset_at_ms)
+}
+
+fn evaluate_cached_usage(
+    provider_id: &str,
+    account_id: &str,
+    usage: &Value,
+    has_error: bool,
+    now_ms: i64,
+) -> QuotaHoldFact {
+    let unknown =
+        || QuotaHoldFact::unknown(Some(account_id.to_owned()), Some(provider_id.to_owned()));
+    if has_error {
+        return unknown();
+    }
+    let stale = usage
+        .get("refresh")
+        .and_then(|r| r.get("stale"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if stale {
+        return unknown();
+    }
+    let Some(observed_at_ms) = usage.get("observed_at_ms").and_then(Value::as_i64) else {
+        return unknown();
+    };
+    if observed_at_ms <= 0
+        || now_ms < observed_at_ms
+        || now_ms.saturating_sub(observed_at_ms) > MAX_CACHED_USAGE_AGE_MS
+    {
+        return unknown();
+    }
+    let Some(rate_limits) = usage.get("rate_limits") else {
+        return unknown();
+    };
+    if let Some(hit) = extract_exhausted_window(rate_limits, now_ms) {
+        return QuotaHoldFact {
+            status: "confirmed".into(),
+            account_id: Some(account_id.to_owned()),
+            provider_id: Some(provider_id.to_owned()),
+            quota_group: Some(hit.window_id.clone()),
+            cause_id: Some(format!(
+                "usage:{provider_id}:{account_id}:{}",
+                hit.window_id
+            )),
+            cause_epoch: Some(format!("reset:{}", hit.reset_at_ms)),
+            reason: Some(format!(
+                "{} {} limit reached",
+                provider_display_name(provider_id),
+                hit.label
+            )),
+            reset_at_ms: Some(hit.reset_at_ms),
+            observed_at_ms: Some(observed_at_ms),
+        };
+    }
+    QuotaHoldFact::none(observed_at_ms)
+}
+
+fn inspect_cached_usage_hold(state: &AppState, meta: &SessionMeta, now_ms: i64) -> QuotaHoldFact {
+    let account_id = meta.provider_account_id.as_str();
+    let unknown =
+        || QuotaHoldFact::unknown(Some(account_id.to_owned()), Some(meta.provider.clone()));
+    if !meta.provider_account_id.is_default() {
+        let Some(owner) = meta.owner_user_id.as_deref() else {
+            return unknown();
+        };
+        let Some(entry) = state.usage.native.peek(owner, account_id) else {
+            return unknown();
+        };
+        let Some(usage) = entry.usage.as_ref() else {
+            return unknown();
+        };
+        return evaluate_cached_usage(
+            &meta.provider,
+            account_id,
+            usage,
+            entry.error.is_some(),
+            now_ms,
+        );
+    }
+    let Some(usage_key) = service_usage_provider(&meta.provider) else {
+        return unknown();
+    };
+    let Some(rows) = state.usage.try_cached_providers() else {
+        return unknown();
+    };
+    let Some(row) = rows.into_iter().find(|item| item.provider == usage_key) else {
+        return unknown();
+    };
+    let stale = row.refresh.as_ref().is_some_and(|r| r.stale);
+    let usage_json = serde_json::json!({
+        "observed_at_ms": row.observed_at_ms,
+        "rate_limits": row.rate_limits,
+        "refresh": { "stale": stale },
+    });
+    evaluate_cached_usage(
+        &meta.provider,
+        account_id,
+        &usage_json,
+        row.error.is_some(),
+        now_ms,
+    )
+}
+
+pub(crate) fn session_has_waiting_work(
+    state: &AppState,
+    meta: &SessionMeta,
+    hold_confirmed: bool,
+) -> bool {
+    let queued = state
+        .hub
+        .queue_and_drafts(&meta.id, |_| true)
+        .is_some_and(|(queue, _)| !queue.is_empty());
+    queued || meta.resource_wait.is_some() || (meta.status == Status::Busy && hold_confirmed)
+}
+
+pub(crate) fn collect_watched_children(
+    state: &AppState,
+    parent: &SessionMeta,
+    now_ms: i64,
+) -> Vec<DelegatedChildWatchFact> {
+    let Some(owner) = parent.owner_user_id.as_deref() else {
+        return Vec::new();
+    };
+    let watches = state
+        .peer_watches
+        .watched_targets_for_sender(&parent.id, owner);
+    let mut out = Vec::with_capacity(watches.len());
+    for watch in watches {
+        let Some(child_info) = state.hub.session_info(&watch.target) else {
+            continue;
+        };
+        let child = &child_info.meta;
+        if child.owner_user_id.as_deref() != Some(owner)
+            || child.closing
+            || child.trashed_at_ms.is_some()
+        {
+            continue;
+        }
+        let prompt_still_queued = state
+            .hub
+            .queued_message(&watch.target, &watch.prompt)
+            .is_some();
+        let (quota_hold, _) = inspect_session_quota_hold(state, child, now_ms);
+        let child_title = if child.title.trim().is_empty() {
+            child.id.clone()
+        } else {
+            child.title.clone()
+        };
+        out.push(DelegatedChildWatchFact {
+            child_session_id: watch.target,
+            child_title,
+            prompt_id: watch.prompt,
+            task_id: watch.task_id,
+            started_at_ms: watch.started_at_ms,
+            prompt_still_queued,
+            quota_hold,
+        });
+    }
+    out
+}
+
+async fn collect_usable_agents(
+    state: &AppState,
+    owner: &str,
+    blocked_accounts: &HashSet<String>,
+    now_ms: i64,
+) -> Vec<UsableAgentFact> {
+    let Some(store) = state.store.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(agents) = store.agents(owner).await else {
+        return Vec::new();
+    };
+    let registry = store.provider_accounts(owner).await.ok();
+    let mut usable = Vec::new();
+    for (agent_id, agent) in agents {
+        if agent.archived {
+            continue;
+        }
+        let account_id = &agent.definition.account_id;
+        if blocked_accounts.contains(account_id) {
+            continue;
+        }
+        if let Some(reg) = registry.as_ref() {
+            let available = reg
+                .accounts
+                .iter()
+                .find(|acct| acct.id.as_str() == account_id)
+                .is_some_and(|acct| acct.available() && !acct.revoking);
+            if !available {
+                continue;
+            }
+        }
+        if controls::account_has_active_issue(&state.accounts, account_id, now_ms) {
+            continue;
+        }
+        let provider_id = agent
+            .definition
+            .backend_id
+            .split('.')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&agent.definition.runtime)
+            .to_owned();
+        if let Some(entry) = state.usage.native.peek(owner, account_id)
+            && let Some(usage) = entry.usage.as_ref()
+            && evaluate_cached_usage(
+                &provider_id,
+                account_id,
+                usage,
+                entry.error.is_some(),
+                now_ms,
+            )
+            .status
+                == "confirmed"
+        {
+            continue;
+        }
+        usable.push(UsableAgentFact {
+            agent_id,
+            name: agent.name,
+            provider_id,
+            account_id: account_id.clone(),
+        });
+    }
+    usable.sort_unstable_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.agent_id.cmp(&right.agent_id))
+    });
+    usable.truncate(MAX_USABLE_AGENTS);
+    usable
+}
+
+pub(crate) async fn build_snapshot(
+    state: &AppState,
+    meta: &SessionMeta,
+    session_rev: u64,
+    now_ms: i64,
+    is_replay: bool,
+) -> SupervisionSnapshot {
+    let clear_gen = match state.store.as_ref() {
+        Some(store) => store
+            .session_widget_generation(&meta.id)
+            .await
+            .unwrap_or(0)
+            .max(0),
+        None => 0,
+    };
+    let (quota_hold, account_control_rev) = inspect_session_quota_hold(state, meta, now_ms);
+    let hold_confirmed = quota_hold.status == "confirmed";
+    let has_waiting_work = session_has_waiting_work(state, meta, hold_confirmed);
+    let watched_children = collect_watched_children(state, meta, now_ms);
+
+    let mut blocked_accounts = HashSet::new();
+    if hold_confirmed && let Some(acct) = quota_hold.account_id.as_ref() {
+        blocked_accounts.insert(acct.clone());
+    }
+    for child in &watched_children {
+        if child.quota_hold.status == "confirmed"
+            && let Some(acct) = child.quota_hold.account_id.as_ref()
+        {
+            blocked_accounts.insert(acct.clone());
+        }
+    }
+    let usable_agents = match meta.owner_user_id.as_deref() {
+        Some(owner) => collect_usable_agents(state, owner, &blocked_accounts, now_ms).await,
+        None => Vec::new(),
+    };
+    let incarnation = meta.created_at_ms.unwrap_or(1).max(0);
+    SupervisionSnapshot {
+        kind: "observe".into(),
+        session_id: meta.id.clone(),
+        incarnation,
+        clear_gen,
+        session_rev,
+        account_control_rev: account_control_rev.max(0),
+        now_ms,
+        is_replay,
+        has_waiting_work,
+        quota_hold,
+        watched_children,
+        usable_agents,
+    }
+}
+
+/// Direct synchronous live verification for `notifications::input_still_waits`
+/// and pre-insert notification checks. Never trusts cached Pack state.
+pub(crate) fn session_waits_for_cause_sync(
+    state: &AppState,
+    session_id: &str,
+    owner: &str,
+    cause_id: &str,
+    cause_epoch: &str,
+    now_ms: i64,
+) -> bool {
+    let Some(info) = state.hub.session_info(session_id) else {
+        return false;
+    };
+    let meta = &info.meta;
+    if meta.owner_user_id.as_deref() != Some(owner)
+        || meta.system
+        || meta.closing
+        || meta.trashed_at_ms.is_some()
+        || state.hub.is_managed_child(&meta.id)
+    {
+        return false;
+    }
+    let (direct_hold, _) = inspect_session_quota_hold(state, meta, now_ms);
+    if direct_hold.matches_cause(cause_id, cause_epoch, now_ms)
+        && session_has_waiting_work(state, meta, true)
+    {
+        return true;
+    }
+    let watched = collect_watched_children(state, meta, now_ms);
+    watched.into_iter().any(|child| {
+        child.prompt_still_queued
+            && child.started_at_ms > 0
+            && now_ms >= child.started_at_ms
+            && now_ms.saturating_sub(child.started_at_ms) >= DELEGATED_QUOTA_WAIT_MS
+            && child
+                .quota_hold
+                .matches_cause(cause_id, cause_epoch, now_ms)
+    })
+}

@@ -582,3 +582,103 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
     http(&opened, path, missing, StatusCode::NOT_FOUND).await;
     opened.shutdown().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_supervisor_pack_deploys_as_second_component_and_survives_restart() -> Result<()> {
+    use crate::server::quota_actor::COMPONENT as QUOTA_COMPONENT;
+    use crate::server::session_supervisor::COMPONENT as SUPERVISOR_COMPONENT;
+    let tmp = tempfile::tempdir()?;
+    let mut quota_pack: Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/actor-sdk-v1/provider-packs/quota-hold.pack.json"
+    ))?;
+    quota_pack["host_id"] = json!("home");
+    let mut sup_pack: Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.pack.json"
+    ))?;
+    assert_eq!(sup_pack["component_id"], SUPERVISOR_COMPONENT);
+    sup_pack["host_id"] = json!("home");
+    let sup_digest = hex_sha256(sup_pack.to_string().as_bytes());
+
+    let mut cfg: Value = serde_json::from_slice(&settings(tmp.path(), &[&quota_pack]))?;
+    cfg["pack_runtime"]["component_id"] = json!(QUOTA_COMPONENT);
+    cfg["pack_runtime"]["components"] = json!([{
+        "component_id": SUPERVISOR_COMPONENT,
+        "max_memory_mb": 64,
+        "first_party_digests": [sup_digest],
+    }]);
+    let bytes = serde_json::to_vec(&cfg)?;
+
+    let opened = start(&bytes).await?;
+    http(&opened, DEPLOY, request(&quota_pack, None), StatusCode::OK).await;
+    let mut sup_deploy = request(&sup_pack, None);
+    sup_deploy["component_id"] = json!(SUPERVISOR_COMPONENT);
+    let deployed = http(&opened, DEPLOY, sup_deploy, StatusCode::OK).await;
+    assert_eq!(deployed["component_id"], SUPERVISOR_COMPONENT);
+    assert!(opened.service.runs_component(SUPERVISOR_COMPONENT).await);
+
+    let now = 1_700_000_000_000i64;
+    let reset = now + 3_600_000;
+    let snap = json!({
+        "type": "observe",
+        "sessionId": "s1",
+        "incarnation": 1_699_000_000_000i64,
+        "clearGen": 0,
+        "sessionRev": 1,
+        "accountControlRev": 1,
+        "nowMs": now,
+        "isReplay": false,
+        "hasWaitingWork": true,
+        "quotaHold": {
+            "status": "confirmed",
+            "accountId": "acct-1",
+            "providerId": "antigravity",
+            "quotaGroup": "gemini",
+            "causeId": "acct:acct-1:gemini",
+            "causeEpoch": format!("until:{reset}"),
+            "reason": "Gemini quota hold active",
+            "resetAtMs": reset,
+            "observedAtMs": now
+        },
+        "watchedChildren": [],
+        "usableAgents": [{"agentId": "ag-1", "name": "Codex", "providerId": "codex", "accountId": "acct-2"}]
+    });
+    opened
+        .service
+        .component_turn(SUPERVISOR_COMPONENT, "supervisor:s1", "obs-1", snap.clone())
+        .await?;
+    let state = opened.service.local_state("supervisor:s1").await?.unwrap();
+    assert_eq!(state["notice"]["caseKind"], "session_quota_hold");
+    assert_eq!(state["pendingNotifications"].as_array().unwrap().len(), 1);
+
+    // Wrong sessionId is rejected cleanly by the Pack.
+    let mut wrong = snap.clone();
+    wrong["sessionId"] = json!("s2");
+    assert!(
+        opened
+            .service
+            .component_turn(SUPERVISOR_COMPONENT, "supervisor:s1", "obs-bad", wrong)
+            .await
+            .is_err()
+    );
+    opened.shutdown().await?;
+    drop(opened);
+
+    // Restart preserves notifiedCauses so replay/re-observe never notifies again.
+    let opened = start(&bytes).await?;
+    let restored = opened.service.local_state("supervisor:s1").await?.unwrap();
+    assert_eq!(restored["notice"]["caseKind"], "session_quota_hold");
+    let mut after_restart = snap;
+    after_restart["sessionRev"] = json!(2);
+    opened
+        .service
+        .component_turn(
+            SUPERVISOR_COMPONENT,
+            "supervisor:s1",
+            "obs-2",
+            after_restart,
+        )
+        .await?;
+    let state2 = opened.service.local_state("supervisor:s1").await?.unwrap();
+    assert_eq!(state2["pendingNotifications"].as_array().unwrap().len(), 0);
+    opened.shutdown().await
+}

@@ -563,6 +563,16 @@ impl UsageService {
         read(&snapshot, &bindings, &refreshing)
     }
 
+    /// Non-blocking read-only copy of cached service-account provider usage
+    /// rows without starting any collection or waiting on an active refresh.
+    #[must_use]
+    pub fn try_cached_providers(&self) -> Option<Vec<ProviderUsage>> {
+        self.snapshot
+            .try_lock()
+            .ok()
+            .map(|snapshot| snapshot.providers.clone())
+    }
+
     /// Wakes on every snapshot or refresh-state change; the Controller fans
     /// the current snapshot out to every connected client.
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {

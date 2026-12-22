@@ -460,7 +460,7 @@ fn describe_rate_limit(scope: Option<&str>) -> String {
 }
 
 /// The visible wait of a dispatch a limit of `scope` holds until `until_ms`.
-fn rate_limit_wait(scope: Option<&str>, until_ms: i64) -> String {
+pub fn rate_limit_wait(scope: Option<&str>, until_ms: i64) -> String {
     format!(
         "{} until {}",
         describe_rate_limit(scope),

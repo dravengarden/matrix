@@ -246,6 +246,11 @@ schema = 1
 # over both `sessions.cache_preserving_options` and Provider manifest metadata.
 # array of at most 128 selectors `<provider>:<option_id>` or `<provider>:<option_id>@<model_glob>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, an option ID (A-Z, a-z, 0-9, ., _, -, 1-64 characters) or `*`, and an optional printable ASCII model glob without whitespace (1-128 characters, supporting `*`); applies live.
 # cache_breaking_options = []
+# Global switch for optional per-session supervision. Individual sessions
+# remain off until explicitly opted in. Setting false disables all session
+# supervisor observation and notifications live.
+# boolean (true or false); applies live.
+# supervisor_enabled = true
 
 [providers.antigravity]
 # Allow best-effort wrap-up steering hints for verified Antigravity sessions.

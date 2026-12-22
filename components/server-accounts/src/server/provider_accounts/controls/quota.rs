@@ -237,3 +237,112 @@ impl Controls {
             })
     }
 }
+
+/// A structured, non-expired quota hold confirmed by the Controller's account
+/// controls or independent quota holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedQuotaHold {
+    pub account_id: String,
+    pub provider_id: String,
+    pub quota_group: Option<String>,
+    pub cause_id: String,
+    pub cause_epoch: String,
+    pub reason: String,
+    pub reset_at_ms: Option<i64>,
+    pub control_revision: i64,
+}
+
+/// Read-only observation of whether a governed session's account has a
+/// confirmed quota hold right now. Unknown stays `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuotaHoldCheck {
+    Confirmed(ConfirmedQuotaHold),
+    None { control_revision: i64 },
+    Unknown,
+}
+
+/// Read-only inspection of confirmed account-control quota holds for `meta`.
+/// Makes no mutations and no external requests.
+pub fn inspect_quota_hold(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    now_ms: i64,
+) -> QuotaHoldCheck {
+    if !governed(meta) {
+        return QuotaHoldCheck::Unknown;
+    }
+    let Some(controls) = of(state) else {
+        return QuotaHoldCheck::Unknown;
+    };
+    if !controls.cache.loaded.load(Ordering::Acquire)
+        || controls.signal_pending(&meta.provider_account_id)
+    {
+        return QuotaHoldCheck::Unknown;
+    }
+    let account = meta.provider_account_id.as_str();
+    let control = controls.cache.control(account);
+    let revision = control.as_ref().map_or(0, |c| c.revision);
+    if control.as_ref().is_some_and(|c| c.state.stops_units()) {
+        return QuotaHoldCheck::None {
+            control_revision: revision,
+        };
+    }
+    let group = controls.dispatch_group(meta);
+    if let Some(holds) = controls.enforced_holds(account, control.as_ref()) {
+        if let Some((scope, until)) = holds.held_by(group, now_ms) {
+            return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
+                account_id: account.to_owned(),
+                provider_id: meta.provider.clone(),
+                quota_group: scope.map(str::to_owned),
+                cause_id: format!("acct:{account}:{}", scope.unwrap_or("all")),
+                cause_epoch: format!("until:{until}"),
+                reason: policy::rate_limit_wait(scope, until),
+                reset_at_ms: Some(until),
+                control_revision: revision,
+            });
+        }
+        return QuotaHoldCheck::None {
+            control_revision: revision,
+        };
+    }
+    if let Some(control) = control.filter(|c| c.state == AccountState::RateLimited)
+        && let Some(until) = control.until_ms.filter(|until| *until > now_ms)
+    {
+        let scope = policy::rate_limit_scope(&control.reason);
+        return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
+            account_id: account.to_owned(),
+            provider_id: meta.provider.clone(),
+            quota_group: scope.map(str::to_owned),
+            cause_id: format!("acct:{account}:{}", scope.unwrap_or("all")),
+            cause_epoch: format!("until:{until}"),
+            reason: policy::rate_limit_wait(scope, until),
+            reset_at_ms: Some(until),
+            control_revision: revision,
+        });
+    }
+    QuotaHoldCheck::None {
+        control_revision: revision,
+    }
+}
+
+/// Whether `account_id` currently has a unit-stopping control state or active
+/// quota hold in the cached account controls.
+pub fn account_has_active_issue(state: &Arc<AppState>, account_id: &str, now_ms: i64) -> bool {
+    let Some(controls) = of(state) else {
+        return false;
+    };
+    if !controls.cache.loaded.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(control) = controls.cache.control(account_id) else {
+        return false;
+    };
+    if control.state.stops_units() {
+        return true;
+    }
+    if controls.quota_held(account_id, &control) {
+        return true;
+    }
+    control.state == AccountState::RateLimited
+        && control.until_ms.is_some_and(|until| until > now_ms)
+}

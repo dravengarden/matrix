@@ -47,6 +47,7 @@ pub mod session_create_replay;
 pub mod session_maintenance;
 pub mod session_provider_updates;
 pub mod session_reclaim;
+pub mod session_supervisor;
 pub mod session_trash;
 pub mod sol_delegation;
 pub mod subagents;
