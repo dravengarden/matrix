@@ -26,6 +26,7 @@ pub mod experiments_api;
 pub mod home_admission_http;
 pub mod model_catalog;
 pub mod pinned_docs;
+pub mod quota_actor;
 pub mod spec_review;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;

@@ -1,9 +1,65 @@
 //! Reports where independent quota holds would decide a dispatch differently
-//! from the enforced account limit. Nothing here changes a decision, waits,
-//! or writes; the holds are lost on restart.
+//! from the enforced account limit, and feeds each change of those holds to
+//! the Provider Pack's actor. Nothing here changes a decision or waits.
 use super::*;
+use policy::quota_hold::{Change, QuotaHolds, Shadow};
+use tokio::sync::mpsc;
+
+/// Changes the actor may lag behind. A dropped one is no loss of evidence:
+/// each carries the holds it started from.
+const PENDING_CHANGES: usize = 256;
+
+/// The shadow's changes in order, once per Controller.
+pub fn quota_changes(state: &AppState) -> Option<mpsc::Receiver<Change>> {
+    let (sender, receiver) = mpsc::channel(PENDING_CHANGES);
+    state.account_controls.quota_changes.set(sender).ok()?;
+    Some(receiver)
+}
+
+/// Accounts in an account-wide limit whose groups only their actors know.
+pub async fn unexplained_quota_limits(state: &Arc<AppState>) -> Vec<String> {
+    let Some(controls) = of(state) else {
+        return Vec::new();
+    };
+    if controls.refresh().await.is_err() {
+        return Vec::new();
+    }
+    let shadow = controls.cache.quota_shadow.lock();
+    let records = controls.cache.controls.read();
+    records
+        .values()
+        .filter(|control| {
+            control.state == AccountState::RateLimited
+                && policy::rate_limit_scope(&control.reason).is_none()
+                && shadow.holds(&control.account_id).is_none()
+        })
+        .map(|control| control.account_id.clone())
+        .collect()
+}
+
+pub fn restore_quota_holds(
+    state: &AppState,
+    account: &str,
+    holds: QuotaHolds,
+    revision: i64,
+) -> bool {
+    let cache = &state.account_controls;
+    let mut shadow = cache.quota_shadow.lock();
+    cache
+        .control(account)
+        .is_some_and(|control| shadow.restore(account, &control, holds, revision))
+}
 
 impl Controls {
+    /// Sent under the shadow's lock, so the actor sees changes in order.
+    pub(super) fn change_quota_shadow(&self, change: impl FnOnce(&mut Shadow) -> Option<Change>) {
+        let mut shadow = self.cache.quota_shadow.lock();
+        if let (Some(change), Some(changes)) = (change(&mut shadow), self.cache.quota_changes.get())
+        {
+            let _ = changes.try_send(change);
+        }
+    }
+
     /// Start observing `account` before a signal changes its control, so the
     /// holds the signal adds to are known.
     pub(super) fn observe_quota_shadow(&self, account: &str) {
@@ -16,15 +72,21 @@ impl Controls {
         }
     }
 
-    /// Record a committed rate-limit signal as a hold of its own group.
-    pub(super) fn record_quota_shadow(&self, account: &str, transition: &policy::Transition) {
+    /// Record a committed rate-limit signal as a hold of its own group, with
+    /// the end the enforced limit was given.
+    pub(super) fn record_quota_shadow(
+        &self,
+        account: &str,
+        transition: &policy::Transition,
+        now_ms: i64,
+        until_ms: Option<i64>,
+    ) {
         if transition.state == AccountState::RateLimited {
-            self.cache.quota_shadow.lock().record(
-                account,
-                policy::rate_limit_scope(&transition.reason),
-                now_ms(),
-                transition.until_ms,
-            );
+            let revision = self.cache.control(account).map_or(0, |c| c.revision);
+            let group = policy::rate_limit_scope(&transition.reason);
+            self.change_quota_shadow(|shadow| {
+                shadow.record(account, group, now_ms, until_ms, revision)
+            });
         }
     }
 

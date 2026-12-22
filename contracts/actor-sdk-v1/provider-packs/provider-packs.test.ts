@@ -18,6 +18,7 @@ import {
   recordAccountWideLimit,
   recordGroupRateLimit,
 } from "../index.ts";
+import { buildQuotaHoldPack, packPath } from "../../../tools/build-quota-hold-pack.ts";
 
 const accountId = "account";
 const t1 = 100;
@@ -275,4 +276,8 @@ test("quota holds match the vectors the Controller's shadow is held to", () => {
       }
     }
   }
+});
+
+test("the committed quota hold Pack is built from its sources", async () => {
+  assertEquals(readFileSync(packPath, "utf8"), await buildQuotaHoldPack());
 });

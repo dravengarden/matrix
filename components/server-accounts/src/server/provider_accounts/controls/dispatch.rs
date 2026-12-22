@@ -88,14 +88,18 @@ impl Controls {
                     }
                     None => (AccountState::Ok, RATE_LIMIT_ENDED, None),
                 };
-                self.enter(&control, next, reason, until, Some(control.revision), false)
+                let written = self
+                    .enter(&control, next, reason, until, Some(control.revision), false)
                     .await
                     .map_err(|_| wait("the account's state changed; send again"))?;
-                self.cache.quota_shadow.lock().settle(
-                    meta.provider_account_id.as_str(),
-                    limits.as_ref(),
-                    now_ms(),
-                );
+                self.change_quota_shadow(|shadow| {
+                    shadow.settle(
+                        meta.provider_account_id.as_str(),
+                        limits.as_ref(),
+                        now_ms(),
+                        written.revision,
+                    )
+                });
                 // The clear awaited a store write: recheck admission, account
                 // state and pending signals before this dispatch proceeds.
                 // A hold that ended again meanwhile is reconciled by the

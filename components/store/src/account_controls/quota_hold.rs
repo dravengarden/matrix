@@ -83,7 +83,13 @@ impl QuotaHolds {
 
     /// Settle every ended hold against one usage observation. An ended
     /// account-wide hold leaves a separate hold per group still used up.
-    pub fn settle_with_usage(&mut self, rate_limits: Option<&serde_json::Value>, now_ms: i64) {
+    /// Returns what it settled, in order.
+    pub fn settle_with_usage(
+        &mut self,
+        rate_limits: Option<&serde_json::Value>,
+        now_ms: i64,
+    ) -> Vec<Settlement> {
+        let mut settled = Vec::new();
         let reset = |group: &str| group_reset_ms(rate_limits?, group, now_ms);
         let mut ended: BTreeSet<String> = self
             .groups
@@ -92,7 +98,7 @@ impl QuotaHolds {
             .map(|(group, _)| group.clone())
             .collect();
         if self.account_wide.is_some_and(|until| until <= now_ms) {
-            self.settle(None, now_ms, None);
+            settled.push(Settlement::default());
             ended.extend(
                 [GEMINI_GROUP, CLAUDE_GPT_GROUP]
                     .into_iter()
@@ -100,10 +106,45 @@ impl QuotaHolds {
                     .map(str::to_owned),
             );
         }
-        for group in ended {
-            self.settle(Some(&group), now_ms, reset(&group).map(Some));
+        settled.extend(ended.into_iter().map(|group| Settlement {
+            reset_ms: reset(&group),
+            group: Some(group),
+        }));
+        for Settlement { group, reset_ms } in &settled {
+            self.settle(group.as_deref(), now_ms, reset_ms.map(Some));
         }
+        settled
     }
+}
+
+/// One ended hold (`None`: account-wide) and the reset that extends it, or
+/// `None` when its quota is back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settlement {
+    pub group: Option<String>,
+    pub reset_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Refused {
+        group: Option<String>,
+        reset_ms: Option<i64>,
+    },
+    Settled(Vec<Settlement>),
+    Cleared,
+}
+
+/// One change of an observed account's holds, for the Provider Pack to repeat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub account: String,
+    pub before: QuotaHolds,
+    pub event: Event,
+    pub after: QuotaHolds,
+    pub now_ms: i64,
+    /// The control revision `after` accounts for.
+    pub revision: i64,
 }
 
 /// How the shadow decision of one dispatch relates to the enforced one.
@@ -140,20 +181,25 @@ type Reported = (String, Option<String>, Outcome, bool);
 #[derive(Debug)]
 struct Entry {
     holds: QuotaHolds,
+    /// The control revision the holds account for.
+    recorded: i64,
+    /// The control revision `reported` belongs to.
     revision: i64,
     reported: BTreeSet<Reported>,
 }
 
 /// The shadow holds of every observed account, in memory only.
 #[derive(Debug, Default)]
-pub struct Shadow(HashMap<String, Entry>);
+pub struct Shadow {
+    accounts: HashMap<String, Entry>,
+}
 
 impl Shadow {
     /// Start observing `account` from its durable control. An account-wide
     /// limit does not say which groups it was widened from, so an account
     /// found in one stays unobserved until that limit is gone.
     pub fn observe(&mut self, account: &str, control: Option<&Control>) {
-        if self.0.contains_key(account) {
+        if self.accounts.contains_key(account) {
             return;
         }
         let mut holds = QuotaHolds::default();
@@ -164,11 +210,36 @@ impl Shadow {
             };
             holds.groups.insert(group.to_owned(), until);
         }
-        self.0.insert(
+        self.insert(account, holds, control.map_or(0, |c| c.revision));
+    }
+
+    /// Observe an account found in an account-wide limit from the holds its
+    /// actor kept. They must account for exactly this control revision: an
+    /// actor that missed a refusal has another one, and stays unobserved.
+    pub fn restore(
+        &mut self,
+        account: &str,
+        control: &Control,
+        holds: QuotaHolds,
+        revision: i64,
+    ) -> bool {
+        let explained = !self.accounts.contains_key(account)
+            && control.state == AccountState::RateLimited
+            && control.revision == revision
+            && !holds.is_empty();
+        if explained {
+            self.insert(account, holds, control.revision);
+        }
+        explained
+    }
+
+    fn insert(&mut self, account: &str, holds: QuotaHolds, revision: i64) {
+        self.accounts.insert(
             account.to_owned(),
             Entry {
                 holds,
-                revision: control.map_or(0, |c| c.revision),
+                recorded: revision,
+                revision,
                 reported: BTreeSet::new(),
             },
         );
@@ -176,7 +247,7 @@ impl Shadow {
 
     #[must_use]
     pub fn holds(&self, account: &str) -> Option<&QuotaHolds> {
-        self.0.get(account).map(|entry| &entry.holds)
+        self.accounts.get(account).map(|entry| &entry.holds)
     }
 
     pub fn record(
@@ -185,21 +256,57 @@ impl Shadow {
         group: Option<&str>,
         now_ms: i64,
         reset_ms: Option<i64>,
-    ) {
-        if let Some(entry) = self.0.get_mut(account) {
-            entry.holds.record(group, now_ms, reset_ms);
-        }
+        revision: i64,
+    ) -> Option<Change> {
+        let entry = self.accounts.get_mut(account)?;
+        entry.recorded = entry.recorded.max(revision);
+        let before = entry.holds.clone();
+        entry.holds.record(group, now_ms, reset_ms);
+        Some(Change {
+            account: account.to_owned(),
+            before,
+            event: Event::Refused {
+                group: group.map(str::to_owned),
+                reset_ms,
+            },
+            after: entry.holds.clone(),
+            now_ms,
+            revision: entry.recorded,
+        })
     }
 
-    pub fn settle(&mut self, account: &str, limits: Option<&serde_json::Value>, now_ms: i64) {
-        if let Some(entry) = self.0.get_mut(account) {
-            entry.holds.settle_with_usage(limits, now_ms);
-        }
+    pub fn settle(
+        &mut self,
+        account: &str,
+        limits: Option<&serde_json::Value>,
+        now_ms: i64,
+        revision: i64,
+    ) -> Option<Change> {
+        let entry = self.accounts.get_mut(account)?;
+        entry.recorded = entry.recorded.max(revision);
+        let before = entry.holds.clone();
+        let settled = entry.holds.settle_with_usage(limits, now_ms);
+        (!settled.is_empty()).then(|| Change {
+            account: account.to_owned(),
+            before,
+            event: Event::Settled(settled),
+            after: entry.holds.clone(),
+            now_ms,
+            revision: entry.recorded,
+        })
     }
 
     /// The owner returned the account to `ok`: nothing is held any more.
-    pub fn reset(&mut self, account: &str) {
-        self.0.remove(account);
+    pub fn reset(&mut self, account: &str, now_ms: i64, revision: i64) -> Option<Change> {
+        let before = self.accounts.remove(account)?.holds;
+        (!before.is_empty()).then(|| Change {
+            account: account.to_owned(),
+            before,
+            event: Event::Cleared,
+            after: QuotaHolds::default(),
+            now_ms,
+            revision,
+        })
     }
 
     /// Compare the enforced decision of an admitted account's dispatch.
@@ -221,7 +328,7 @@ impl Shadow {
             _ => return None,
         };
         self.observe(account, control);
-        let entry = self.0.get_mut(account)?;
+        let entry = self.accounts.get_mut(account)?;
         if !limited && entry.holds.is_empty() {
             return None;
         }

@@ -28,6 +28,11 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
         Box::pin(async { Err(AdmissionError::NotSessionHome.into()) })
     }
 
+    /// The committed state of `actor` in `scope`, if it has any. Blocking.
+    fn actor_state(&self, _actor: &str, _scope: &str) -> anyhow::Result<Option<Value>> {
+        Err(AdmissionError::NotSessionHome.into())
+    }
+
     fn admit_session(
         &self,
         home_id: &str,
@@ -100,6 +105,10 @@ impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRun
 
     fn run_turn<'a>(&'a self, turn: &'a Turn<'a>) -> BoxFuture<'a, anyhow::Result<Receipt>> {
         Box::pin(self.turn(turn))
+    }
+
+    fn actor_state(&self, actor: &str, scope: &str) -> anyhow::Result<Option<Value>> {
+        ActorRuntimeHost::actor_state(self, actor, scope)
     }
 
     fn admit_session(

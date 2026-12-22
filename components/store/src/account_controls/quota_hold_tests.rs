@@ -190,3 +190,24 @@ fn a_widened_limit_found_at_startup_is_not_compared_until_it_is_gone() {
     // A parked session that asks again reports nothing new.
     assert_eq!(compare(&scoped, Some(CLAUDE_GPT_GROUP)), None);
 }
+
+#[test]
+fn an_actors_holds_restore_a_widened_limit_only_at_its_own_revision() {
+    let mut kept = QuotaHolds::default();
+    kept.record(Some(GEMINI_GROUP), 0, Some(2 * HOUR));
+    // The refusal that widened the limit ends earlier, so the enforced end
+    // cannot show that an actor missed it.
+    let widened = control("rate_limited", 2 * HOUR, 2);
+    let mut shadow = Shadow::default();
+    assert!(!shadow.restore("a", &widened, kept.clone(), 1));
+    kept.record(Some(CLAUDE_GPT_GROUP), 0, Some(HOUR));
+    assert!(!shadow.restore("a", &widened, QuotaHolds::default(), 2));
+    assert!(shadow.restore("a", &widened, kept.clone(), 2));
+    assert_eq!(shadow.holds("a"), Some(&kept));
+    let group = Some(CLAUDE_GPT_GROUP);
+    let gate = enforced(Some(&widened), group, HOUR);
+    let compared = shadow.compare("a", "s", Some(&widened), group, &gate, HOUR);
+    let compared = compared.unwrap();
+    assert_eq!(compared.outcome, Outcome::ShadowAdmits);
+    assert!(compared.probe_due);
+}

@@ -932,6 +932,9 @@ async fn serve_axum(
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
     let home = open_home_service(home_config.as_deref(), &state).await?;
+    if let Some(home) = &home {
+        matrix_server_runtime::server::quota_actor::start(&state.accounts, &home.service).await;
+    }
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);

@@ -39,6 +39,7 @@ mod reconcile;
 mod shadow;
 pub use dispatch::{before_dispatch, handoff};
 pub use reconcile::{start, turn_end_listener};
+pub use shadow::{quota_changes, restore_quota_holds, unexplained_quota_limits};
 
 /// The current value of the `model` option in an ACP options list.
 fn model_option(options: &Value) -> Option<Value> {
@@ -400,6 +401,8 @@ pub struct Cache {
     /// Independent quota holds observed beside the enforced limit; they
     /// decide nothing (`policy::quota_hold`).
     quota_shadow: parking_lot::Mutex<policy::quota_hold::Shadow>,
+    /// Where the shadow's changes go to be repeated by the Provider Pack.
+    quota_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<policy::quota_hold::Change>>,
     /// Refresh ordering: a load applies only when no load that started
     /// later already applied, so an older snapshot never replaces a newer
     /// one (a block is never reopened by a slow concurrent refresh).
@@ -827,7 +830,9 @@ impl Controls {
         // An owner action forgets the limit. The first dispatch after a
         // limit ended settles the shadow against usage itself.
         if next == AccountState::Ok && reason != dispatch::RATE_LIMIT_ENDED {
-            self.cache.quota_shadow.lock().reset(&control.account_id);
+            self.change_quota_shadow(|shadow| {
+                shadow.reset(&control.account_id, now_ms(), written.revision)
+            });
         }
         // Refreshed before the lock is released: every reader serialized
         // behind it sees this write.
@@ -854,12 +859,14 @@ impl Controls {
         provider: &str,
         transition: &policy::Transition,
     ) -> Result<bool, &'static str> {
+        let now = now_ms();
         let until = (transition.state == AccountState::RateLimited).then(|| {
             transition
                 .until_ms
-                .unwrap_or_else(|| now_ms().saturating_add(policy::DEFAULT_RATE_LIMIT_MS))
+                .unwrap_or_else(|| now.saturating_add(policy::DEFAULT_RATE_LIMIT_MS))
         });
         let write = self.cache.writes.lock().await;
+        self.observe_quota_shadow(account);
         let machines = if transition.stop_units {
             self.account_machines(account).await?
         } else {
@@ -879,6 +886,8 @@ impl Controls {
             .await
             .map_err(|_| "outcome_unknown")?;
         let _ = self.refresh().await;
+        // Still under the writer lock, so the holds follow commit order.
+        self.record_quota_shadow(account, transition, now, until);
         drop(write);
         if written {
             tracing::info!(

@@ -296,7 +296,12 @@ confers writer authority or acknowledges a durable deletion.
 - Until the takeover the Controller evaluates the same holds in shadow, in
   memory, and logs each distinct difference from the enforced limit. The
   shadow never changes a dispatch. An account found in an account-wide
-  limit at startup is not compared until that limit is gone.
+  limit at startup is not compared until that limit is gone, unless its
+  actor kept holds for exactly that control revision.
+- A Home that runs the `quota-hold` Pack repeats every shadow change in the
+  account's actor and logs whether the committed holds agree. The queue is
+  bounded and never delays a dispatch or signal; an actor that missed a
+  change first takes over the holds the next one started from.
 
 Source: `components/store/src/account_controls.rs`,
 `components/store/src/account_controls/quota_hold.rs`.
@@ -313,6 +318,7 @@ Source: `components/store/src/account_controls.rs`,
 - Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::shadow_holds_match_the_provider_pack_vectors`
 - Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::independent_holds_only_ever_admit_what_widening_parks`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::the_quota_shadow_keeps_groups_apart_without_changing_the_widened_limit`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/pack_deploy_tests.rs::the_quota_hold_pack_repeats_shadow_changes_and_survives_restart`
 
 ### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
 

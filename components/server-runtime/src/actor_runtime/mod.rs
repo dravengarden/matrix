@@ -189,6 +189,21 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         &self.cas
     }
 
+    /// The state `actor`'s last turn committed in `scope`. Blocking.
+    pub fn actor_state(&self, actor: &str, scope: &str) -> Result<Option<Value>> {
+        let checkpoints = self.home.lock().writer.checkpoints().clone();
+        checkpoints.with_reader(|db| {
+            let mut query =
+                db.prepare("SELECT state FROM actors WHERE actor=?1 AND owner_scope=?2")?;
+            let mut rows = query.query((actor, scope))?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            let mut state: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+            Ok(state.get_mut("state").map(Value::take))
+        })
+    }
+
     pub fn diagnostics(&self) -> Result<RuntimeDiagnostics> {
         let home = self.home.lock();
         let checkpoints = home.writer.checkpoints();

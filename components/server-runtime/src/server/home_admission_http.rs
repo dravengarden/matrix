@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod backend;
+mod local_actor;
 pub mod startup;
 #[cfg(test)]
 mod tests;

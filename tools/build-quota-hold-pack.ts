@@ -1,0 +1,40 @@
+// Build the quota hold Pack for Hawk. The host trusts it by the digest of
+// these exact bytes, so a change here needs a new digest in its configuration.
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const directory = new URL("../contracts/actor-sdk-v1/provider-packs/", import.meta.url);
+export const packPath = fileURLToPath(new URL("quota-hold.pack.json", directory));
+
+export async function buildQuotaHoldPack(): Promise<string> {
+  const built = await Bun.build({
+    entrypoints: [fileURLToPath(new URL("quota-hold-worker.ts", directory))],
+    format: "esm",
+    target: "browser",
+    minify: true,
+  });
+  if (!built.success) throw new AggregateError(built.logs, "quota hold Pack build failed");
+  const source = await built.outputs[0].text();
+  const pack = {
+    schema: "dravengarden.matrix.actor-pack/v1",
+    host_id: "hawk",
+    component_id: "quota-hold",
+    generation_id: createHash("sha256").update(source).digest("hex"),
+    origin: "FirstParty",
+    capabilities: ["read"],
+    memory_mb: 64,
+    reader_version: 1,
+    writer_version: 1,
+    module_source: source,
+    skills_manifest: "[]",
+    mcp_bindings: "{}",
+  };
+  return `${JSON.stringify(pack, null, 2)}\n`;
+}
+
+if (import.meta.main) {
+  const pack = await buildQuotaHoldPack();
+  writeFileSync(packPath, pack);
+  console.log(createHash("sha256").update(pack).digest("hex"));
+}

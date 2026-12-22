@@ -367,3 +367,16 @@ async fn the_quota_shadow_settles_with_the_dispatch_that_ends_the_limit() {
     parked(controls.before_dispatch("s1").await, "until");
     assert_eq!(shadow(&controls).unwrap().groups["claude_gpt"], reset);
 }
+
+#[tokio::test]
+async fn a_quota_shadow_change_carries_the_enforced_end_and_revision() {
+    let (fake, controls, _root) = fixture().await;
+    let (sender, mut changes) = tokio::sync::mpsc::channel(8);
+    controls.cache.quota_changes.set(sender).unwrap();
+    // An unknown model names no reset: both sides hold the same default hour.
+    end(&controls, &fake, "s1", &rate_limited()).await;
+    let limited = control(&controls).await;
+    let change = changes.try_recv().unwrap();
+    assert_eq!(change.after.account_wide, limited.until_ms);
+    assert_eq!(change.revision, limited.revision);
+}
