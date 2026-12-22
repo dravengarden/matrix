@@ -218,17 +218,19 @@ rename, reload and last-known-good fallback.
 
 ### ADDED req-ab5307: Host activation distinguishes upgrades from recovery
 
-Install one root-owned activator binary before removing `NOPASSWD sudo`
-and other ambient root-equivalent paths. It spawns its own unit and accepts
-no caller executable or script. Apply the same two predicates across all
+Agent processes must have no ambient path to root. Run them as a separate
+user that cannot become the owner's account, and install one root-owned
+activator binary before moving them. The owner's own account may keep sudo.
+The activator spawns its own unit and accepts no caller executable or script. Apply the same two predicates across all
 entry points. Forward deployment requires writer continuity for installed
 writers. Rollback, recovery and boot require a reader compatible with the
 persisted dataset floor. Advance the release reader floor only after
 trial acceptance. Preserve the immutable portable bootstrap floor under
 req-6d2x7n.
 
-Forward host changes require `cardea-approved`. Rollback to the last
-accepted release requires no new approval. A compatible reader-only
+Forward host changes require `cardea-approved` unless req-ca5302 classifies
+them as `normal`. Rollback of a failing activation to the last accepted
+release requires no new approval. A compatible reader-only
 recovery can start but cannot acknowledge new durable deletions. Preserve
 the installed writer requirement for the next forward release.
 
