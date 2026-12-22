@@ -382,6 +382,7 @@ impl Hub {
         let crate::store::RestoreTail {
             mut events,
             mut reached_start,
+            history: _,
         } = tail;
         session.history_boundary =
             context_rollover::HistoryBoundary::from_log(&events, reached_start);
@@ -496,6 +497,7 @@ mod tests {
             Ok(crate::store::RestoreTail {
                 events: vec![event.clone()],
                 reached_start: true,
+                history: None,
             })
         };
         let (one, two) = tokio::join!(
@@ -546,6 +548,7 @@ mod tests {
         crate::store::RestoreTail {
             events: Vec::new(),
             reached_start: true,
+            history: None,
         }
     }
 

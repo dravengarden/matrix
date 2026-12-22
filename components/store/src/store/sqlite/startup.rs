@@ -243,6 +243,7 @@ impl SqliteStorage {
             mobile_review_state,
             folder_id,
             last_event_at_ms,
+            unavailable: None,
         })
     }
 
@@ -290,6 +291,7 @@ impl SqliteStorage {
         Ok(RestoreTail {
             events,
             reached_start,
+            history: None,
         })
     }
 }

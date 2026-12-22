@@ -143,7 +143,10 @@ mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
 mod retired_ci;
-pub use restore::{AutomationTurnEvidence, RestoreIndexRow, RestoreTail, StartupSession};
+pub use restore::{
+    AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
+    TranscriptUnavailable,
+};
 mod sqlite;
 pub mod task_notifications;
 mod telemetry_bindings;

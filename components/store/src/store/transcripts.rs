@@ -212,7 +212,7 @@ pub enum Within<'a> {
 
 /// One session's rows at one moment.
 pub struct Transcript<'a> {
-    session_id: String,
+    pub(super) session_id: String,
     snapshot: Snapshot<'a>,
     dialect: &'static Dialect,
     /// The rows this reader may see.
@@ -305,6 +305,11 @@ fn decoded((seq, at_ms, text): (u64, i64, String)) -> Result<Row> {
 }
 
 impl Transcript<'_> {
+    /// The sequence after the newest row, when the ledger keeps this session.
+    pub(super) fn moved_to(&self) -> Option<u64> {
+        self.objects.is_some().then(|| u64::try_from(self.visible.end).unwrap_or(0))
+    }
+
     fn range(&self, range: &Range<u64>) -> (i64, i64) {
         (
             bound(range.start).max(self.visible.start),
@@ -493,6 +498,8 @@ struct Home {
     objects: LocalCas,
     /// Whether any session may have moved.
     in_use: AtomicBool,
+    /// Whether the ledger has told what moved, so that `in_use` says it.
+    asked: AtomicBool,
 }
 
 #[derive(Default)]
@@ -601,13 +608,14 @@ macro_rules! main_rows {
 
 impl Store {
     /// Say where the Home's ledger is, before anything reads a transcript.
-    /// Until then a moved session is unavailable.
-    ///
-    /// # Errors
-    /// When the ledger cannot be read. Then no moved session can be, either.
+    /// Until then a moved session is unavailable. It also is while the ledger
+    /// cannot be read; the marks tell which sessions that concerns.
     pub async fn locate_transcripts(&self, home: PathBuf) -> Result<()> {
         let look = home.clone();
-        let in_use = tokio::task::spawn_blocking(move || any_moved(&look)).await??;
+        let found = tokio::task::spawn_blocking(move || any_moved(&look)).await?;
+        if let Err(error) = &found {
+            tracing::error!(error = %format!("{error:#}"), "the ledger cannot be read; sessions that moved to it are unavailable");
+        }
         let options = SqliteConnectOptions::new()
             .filename(home.join("home.sqlite3"))
             .read_only(true)
@@ -616,11 +624,19 @@ impl Store {
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .acquire_timeout(Duration::from_secs(5))
+            // One that failed on a damaged file must not outlive its repair.
+            .before_acquire(|db, _| {
+                Box::pin(async move {
+                    let look = sql::query("SELECT count(*) FROM sqlite_schema");
+                    Ok(look.execute(db).await.is_ok())
+                })
+            })
             .connect_lazy_with(options);
         let home = Home {
             pool,
             objects: LocalCas::reader(&home),
-            in_use: AtomicBool::new(in_use),
+            asked: AtomicBool::new(found.is_ok()),
+            in_use: AtomicBool::new(found.unwrap_or(false)),
         };
         ensure!(
             self.transcripts.0.set(home).is_ok(),
@@ -667,17 +683,13 @@ impl Store {
     /// a transcript. It never removes the mark of a session that had moved, so
     /// one that this ledger lacks stays unavailable.
     pub async fn settle_transcript_marks(&self) -> Result<()> {
-        let (StorageBackend::Sqlite(db), Some(home)) = (&self.backend, self.transcripts.0.get())
+        let (StorageBackend::Sqlite(_), Some(home)) = (&self.backend, self.transcripts.0.get())
         else {
             return Ok(());
         };
-        let marks: Vec<(String, String)> =
-            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
-                .bind(mark_key(""))
-                .fetch_all(&db.pool)
-                .await
-                .context("read the marks of moved transcripts")?;
-        if marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
+        let marks = self.transcript_marks().await?;
+        let asked = home.asked.load(Ordering::Acquire);
+        if asked && marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
             return Ok(());
         }
         let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
@@ -689,8 +701,7 @@ impl Store {
             Vec::new()
         };
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
-        for (key, value) in marks {
-            let id = key[mark_key("").len()..].to_owned();
+        for (id, value) in marks {
             let moved = unsettled.contains(&id);
             if value == MOVED {
                 unsettled.remove(&id);
@@ -701,7 +712,36 @@ impl Store {
         for id in unsettled {
             self.mark_transcript(&id, true).await?;
         }
+        home.asked.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub(super) async fn transcript_marked(&self, session_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(false);
+        };
+        sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
+            .bind(mark_key(session_id))
+            .fetch_one(&db.pool)
+            .await
+            .context("ask where the transcript is")
+    }
+
+    /// The sessions with a mark, and what it says.
+    pub(super) async fn transcript_marks(&self) -> Result<Vec<(String, String)>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        let marks: Vec<(String, String)> =
+            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
+                .bind(mark_key(""))
+                .fetch_all(&db.pool)
+                .await
+                .context("read the marks of moved transcripts")?;
+        let marks = marks.into_iter();
+        Ok(marks
+            .map(|(key, value)| (key[mark_key("").len()..].to_owned(), value))
+            .collect())
     }
 
     /// The rows of `session_id` that its fork `fork` shows as its beginning.
