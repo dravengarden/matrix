@@ -276,6 +276,8 @@
           ./Cargo.lock
           ./components/signal-codes
           ./components/evals-stats
+          # The Controller compiles these sources by path.
+          ./components/session-rules/src
           ./src
           # Generated configuration templates; a unit test proves they match
           # the schema in src/config/schema.rs.
@@ -1142,6 +1144,7 @@
           ./observability/signal-codes.toml
           ./tools/module-edges-baseline.json
           ./tools/session-mutation-inventory.json
+          ./components/session-rules/Cargo.toml
           (pkgs.lib.fileset.fileFilter (file:
             file.hasExt "rs" || file.hasExt "ts" || file.hasExt "tsx"
           ) ./src)
@@ -1169,6 +1172,7 @@
           bun tools/check-structure.ts
           bun tools/check-module-layers.ts
           bun tools/check-session-mutation-inventory.ts
+          bun tools/check-session-rules.ts
           bun tools/check-failure-signals.ts
           touch "$out"
         '';

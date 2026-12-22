@@ -505,9 +505,9 @@ impl Hub {
                 cleared_handoff |=
                     Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
             }
-            let inputs_changed =
-                s.pending_actions.observe(&event) || matches!(event, Event::Lifecycle { .. });
-            let attention = s.pending_actions.summary();
+            let inputs_changed = session_attention::observe(&mut s.pending_actions, &event)
+                || matches!(event, Event::Lifecycle { .. });
+            let attention = session_attention::summary(&s.pending_actions);
             let attention_changed =
                 s.observe_startup_history(&event) || s.meta.attention != attention;
             s.meta.attention = attention;

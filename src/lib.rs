@@ -139,6 +139,12 @@ pub mod machine_control;
 pub mod machine_convergence;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod machine_lanes;
+/// Pure session decisions, a crate of its own that only the Controller calls.
+/// Compiled by path because a dependency would change `Cargo.lock`, which
+/// retained workers pin byte for byte (components/session-rules/README.md).
+#[cfg(feature = "full")]
+#[path = "../components/session-rules/src/lib.rs"]
+pub mod matrix_session_rules;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod supply;
 #[cfg(all(feature = "machine-host", not(feature = "full")))]
