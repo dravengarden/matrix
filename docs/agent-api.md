@@ -2204,9 +2204,9 @@ Routine/design-routine automatic selection never exceeds the routine strength
 ceiling; high risk always requires a reason. The configured high-risk task/child
 limit is 1–3 rounds per owner turn and cannot raise the fixed per-turn/lifetime
 child caps or mandatory clean-stop. Explicit-only entries exclude automatic
-choices, not authorize a restricted explicit model. The caller's own reviewer
-family remains inadmissible even with `avoid_same_family:false`; that
-preference can also avoid same-family automatic analysis. Delegation config is
+choices, not authorize a restricted explicit model. Automatic choice tries other
+vendors before the caller's own; `avoid_same_family` (off by default) also makes
+automatic analysis avoid the caller's model family within a Provider. Delegation config is
 workflow guidance, not a new Controller gate. On a policy, capacity, startup
 or unknown stop, do not switch executors automatically; only confirmed quota,
 rate or preset unavailability permits availability fallback within the existing

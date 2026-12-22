@@ -26,6 +26,8 @@ export interface CallsPolicy {
   images?: boolean;
   /** Image calls may also use the caller's own family. */
   self_images?: boolean;
+  /** False only when a person switched the caller's own family off. */
+  self_calls?: boolean;
 }
 
 /** Effort order inside a family for reviews not declared high risk. */
@@ -63,6 +65,7 @@ export interface SessionToolsOverride {
     review?: Partial<ReviewPreferences>;
     images?: boolean;
     self_images?: boolean;
+    self_calls?: boolean;
   };
 }
 
@@ -208,7 +211,7 @@ export function agentLabel(agent: string): string {
     .join(" ");
 }
 
-/** Agents of one family review alike; an agent never calls its own family
+/** Agents of one family review alike: a call within it is a call to oneself
  * (mirrors `same_family` in components/server/src/server/agent_tools.rs). */
 export function sameFamily(left: string, right: string): boolean {
   const family = (agent: string): string =>
@@ -216,20 +219,26 @@ export function sameFamily(left: string, right: string): boolean {
   return family(left) === family(right);
 }
 
-/** Whether `caller` may configure `target` as an explicit Tools call target.
- * Single-vendor families exclude themselves; Antigravity hosts multiple model
- * families, so Antigravity sessions may opt Antigravity into Auto (unchecked
- * by default, guarded by same_model exclusion). */
-export function targetAllowedForCaller(target: string, caller: string): boolean {
-  return !sameFamily(target, caller) || (target === "antigravity" && caller === "antigravity");
-}
-
-/** The catalog targets an agent of `caller`'s kind may call. */
+/** The catalog targets in the order Auto prefers: `caller`'s own family last. */
 export function callableTargets(
   caller: string,
   catalog: ToolsCatalog,
 ): ToolsCatalog["call_targets"] {
-  return catalog.call_targets.filter((target) => targetAllowedForCaller(target.agent, caller));
+  const own = (target: { agent: string }): number => Number(sameFamily(target.agent, caller));
+  return catalog.call_targets.toSorted((left, right) => own(left) - own(right));
+}
+
+/** Allow or refuse one agent. Refusing the caller's own family is recorded
+ * apart from the list: older settings never name it, though it is allowed. */
+export function allowTarget(
+  calls: CallsPolicy,
+  caller: string,
+  agent: string,
+  allowed: boolean,
+  choice?: TargetChoice,
+): Pick<CallsPolicy, "targets" | "self_calls"> {
+  const targets = withTarget(calls.targets, agent, allowed, choice);
+  return sameFamily(agent, caller) ? { targets, self_calls: allowed } : { targets };
 }
 
 /** Replace, add or remove one agent from a target list, keeping its order. */
@@ -318,6 +327,9 @@ export function overrideFor(defaults: AgentTools, next: AgentTools): SessionTool
   }
   if ((next.calls.self_images ?? false) !== (defaults.calls.self_images ?? false)) {
     calls.self_images = next.calls.self_images ?? false;
+  }
+  if ((next.calls.self_calls ?? true) !== (defaults.calls.self_calls ?? true)) {
+    calls.self_calls = next.calls.self_calls ?? true;
   }
   if (Object.keys(calls).length > 0) override.calls = calls;
   return override;

@@ -21,10 +21,10 @@ import {
   useSessionToolsSaving,
   TURN_LIMIT_CHOICES,
   callableTargets,
-  targetAllowedForCaller,
+  allowTarget,
+  sameFamily,
   type ToolsCatalog,
   useRemoteDocument,
-  withTarget,
 } from "./agentTools";
 import { useProviderLabels } from "./providerDisplayName";
 
@@ -77,7 +77,7 @@ interface AgentToolsEditorProps {
   onNarrow?: (profile: PolicySource, concurrency: number) => void;
   onAdopt?: (agent: PolicySource["affected_agents"][number], profile: PolicySource) => void;
   profiles?: PolicySource[] | null;
-  /** The agent kind these settings belong to; it never calls itself. */
+  /** The agent kind these settings belong to; Auto tries it last. */
   caller: string;
   value: AgentTools;
   catalog: ToolsCatalog;
@@ -105,10 +105,10 @@ export function AgentToolsEditor({
     });
   };
   const targets = callableTargets(caller, catalog);
-  const allowed = calls.targets
-    .map((target) => target.agent)
-    .filter((agent) => targetAllowedForCaller(agent, caller));
-  const names = targets.map((target) => agentLabel(target.agent));
+  const allowed = calls.targets.map((target) => target.agent);
+  const names = targets
+    .filter((target) => !sameFamily(target.agent, caller))
+    .map((target) => agentLabel(target.agent));
   return (
     <Box data-agent-tools-editor sx={{ color: "text.primary" }}>
       <Heading>Agent calls</Heading>
@@ -134,7 +134,7 @@ export function AgentToolsEditor({
         />
       </Row>
       {targets.length > 1 && (
-        <Row label="Default agent" description="Auto tries the allowed agents in order">
+        <Row label="Default agent" description="Auto tries this agent itself last">
           <Select
             size="small"
             value={normalizedDefault(calls)}
@@ -159,21 +159,16 @@ export function AgentToolsEditor({
             <CallTargetCard
               key={agent}
               agent={agent}
+              own={sameFamily(agent, caller)}
               presets={presets}
               options={options}
               allowed={target !== undefined}
               choice={target}
               disabled={disabled || !calls.enabled}
               onAllowed={(allowedNow): void =>
-                setCalls({
-                  targets: withTarget(calls.targets, agent, allowedNow, target),
-                })
+                setCalls(allowTarget(calls, caller, agent, allowedNow, target))
               }
-              onChoice={(choice): void =>
-                setCalls({
-                  targets: withTarget(calls.targets, agent, true, choice),
-                })
-              }
+              onChoice={(choice): void => setCalls(allowTarget(calls, caller, agent, true, choice))}
             />
           );
         })}

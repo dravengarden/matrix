@@ -155,7 +155,7 @@ impl Default for ReviewSkillConfig {
                     c("antigravity", "gemini-helium", "high"),
                 ],
             },
-            avoid_same_family: true,
+            avoid_same_family: false,
             explicit_only: vec![
                 c("codex", "astra", "xhigh"),
                 c("codex", "astra", "max"),

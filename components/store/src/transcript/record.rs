@@ -1,0 +1,190 @@
+//! What the transcript record stores, and the seam to its storage.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use super::position::{Consumed, Position, Skipped};
+use crate::agent_model::{Event, Status};
+use crate::persistence::blocks::OpenKind;
+
+/// One row of a commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowWrite {
+    pub seq: u64,
+    /// The whole persisted event, or `None` when only `open` changed.
+    pub payload: Option<serde_json::Value>,
+    pub open: Option<OpenKind>,
+    pub anchor_key: Option<String>,
+    /// The latest worker events joined into the row.
+    pub consumed: Option<Consumed>,
+}
+
+/// A fact that the session's owner has to act on. It carries what the owner
+/// needs, so a cleared transcript does not lose it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DecisionKind {
+    TurnEnded {
+        stop_reason: String,
+    },
+    PermissionRequested {
+        request_id: String,
+    },
+    PermissionResolved {
+        request_id: String,
+        option_id: Option<String>,
+    },
+    /// The worker crashed, exited or did not survive a restart.
+    WorkerStopped {
+        status: Status,
+        detail: Option<String>,
+    },
+}
+
+impl DecisionKind {
+    #[must_use]
+    pub fn of(event: &Event) -> Option<Self> {
+        match event {
+            Event::TurnEnd { stop_reason, .. } => Some(Self::TurnEnded {
+                stop_reason: stop_reason.clone(),
+            }),
+            Event::PermissionRequest { request_id, .. } => Some(Self::PermissionRequested {
+                request_id: request_id.clone(),
+            }),
+            Event::PermissionResolved {
+                request_id,
+                option_id,
+            } => Some(Self::PermissionResolved {
+                request_id: request_id.clone(),
+                option_id: option_id.clone(),
+            }),
+            Event::Lifecycle {
+                status: status @ (Status::Crashed | Status::Exited | Status::Interrupted),
+                detail,
+            } => Some(Self::WorkerStopped {
+                status: *status,
+                detail: detail.clone(),
+            }),
+            Event::Lifecycle { .. } | Event::Update { .. } => None,
+        }
+    }
+}
+
+/// An inbox entry, stored in the same commit as its row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDecision {
+    /// Unique in the session: the worker event or the Controller operation
+    /// that caused it. A repeated commit adds nothing.
+    pub source: String,
+    pub row_seq: u64,
+    pub kind: DecisionKind,
+}
+
+/// A Controller operation that a repeated request must not apply again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedOp {
+    pub op_id: String,
+    /// The row of the operation, or the next free sequence when it adds none.
+    pub seq: u64,
+}
+
+/// A cleared conversation. Its rows are deleted, except the ones a fork reads:
+/// those stay stored but no longer belong to this session's transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cleared {
+    /// The freeze floor at that moment. Rows below it stay.
+    pub keep_below: u64,
+    /// The next sequence at that moment. The transcript now starts here.
+    pub before: u64,
+}
+
+/// Everything one session changed since its last commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCommit {
+    pub session_id: String,
+    /// Apply these before `rows`.
+    pub cleared: Vec<Cleared>,
+    pub next_seq: u64,
+    pub freeze_floor: u64,
+    pub rows: Vec<RowWrite>,
+    pub positions: Vec<Position>,
+    pub skipped: Vec<Skipped>,
+    pub decisions: Vec<NewDecision>,
+    pub ops: Vec<AppliedOp>,
+}
+
+/// One group commit. Applying it again changes nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub at_ms: i64,
+    pub sessions: Vec<SessionCommit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRow {
+    pub seq: u64,
+    pub payload: serde_json::Value,
+    pub open: OpenKind,
+}
+
+/// What the writer needs to continue a session. Closed rows are not part of
+/// it, so its size does not grow with the transcript.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredSession {
+    pub next_seq: u64,
+    pub freeze_floor: u64,
+    pub open_rows: Vec<StoredRow>,
+    /// The newest row of every anchor key since the last clear.
+    pub anchors: Vec<(String, u64)>,
+    pub positions: Vec<Position>,
+    /// The most recent operations, oldest first.
+    pub ops: Vec<AppliedOp>,
+}
+
+/// Who consumes a session's decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Hub,
+    Actor,
+}
+
+impl Owner {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hub => "hub",
+            Self::Actor => "actor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// Commit order, over all sessions.
+    pub id: i64,
+    pub session_id: String,
+    pub source: String,
+    pub row_seq: u64,
+    pub kind: DecisionKind,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consumption {
+    /// This call consumed it. Commit its effects in the same transaction.
+    First,
+    /// It was consumed before; its effects are already committed.
+    Repeated,
+    /// The session has another owner now, or the entry is gone.
+    Refused,
+}
+
+/// The storage seam. The home ledger implements it; one process holds the
+/// writer lease of a home, which is what fences an older writer.
+pub trait TranscriptRecord {
+    fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>>;
+
+    /// All of it or nothing. An error may also mean that the reply was lost,
+    /// so the writer repeats the identical commit.
+    fn commit(&mut self, commit: &Commit) -> Result<()>;
+}

@@ -6,18 +6,20 @@ use anyhow::{Result, ensure};
 use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
 
 use super::ActorRuntimeHost;
-use crate::actor_ledger::{BackupReader, Checkpoint};
+use crate::actor_ledger::{BackupReader, Checkpoint, Pruned};
 
 #[derive(Debug)]
 pub struct MaintenanceReport {
     pub checkpoint: Checkpoint,
+    pub pruned: Pruned,
     pub orphans_collected: usize,
 }
 
 impl<B, E> ActorRuntimeHost<B, E> {
     pub fn maintain(&self) -> Result<MaintenanceReport> {
-        let home = self.home.lock();
+        let mut home = self.home.lock();
         Ok(MaintenanceReport {
+            pruned: home.writer.prune()?,
             checkpoint: home.writer.checkpoint()?,
             orphans_collected: home.writer.collect_orphans()?,
         })

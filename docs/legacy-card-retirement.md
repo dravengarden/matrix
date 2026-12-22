@@ -282,6 +282,8 @@ identity, which startup cannot read either). The component activator runs
 it for the candidate before stopping anything and for the rollback target.
 It does not check the vault credentials, which need the vault the serving
 Controller owns.
+With `--home-admission-config` the same check also opens the Home ledger; see
+[the ledger format rule](../specs/architecture/platform-releases.md#req-4p2k7j-a-release-reads-a-home-ledger-format-before-any-release-writes-it).
 
 Known gap (follow-up): the envelope is sealed to the enrollment key read
 from the store, but the connection that carries it is not bound to that

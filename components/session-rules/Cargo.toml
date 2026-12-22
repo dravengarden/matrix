@@ -1,0 +1,29 @@
+[package]
+name = "matrix-session-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pure decision rules of a Matrix session: state and command in, new state, events and effects out"
+license = "MIT"
+rust-version = "1.102.0"
+
+# Standalone, and compiled into the Controller by path (src/lib.rs): retained
+# workers pin the root manifest and lock byte for byte, and these rules must
+# not start a new worker generation. README.md says how to undo that.
+[workspace]
+
+# Data formats only. tools/check-session-rules.ts refuses any other dependency.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "allow", priority = -1 }

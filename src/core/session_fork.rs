@@ -3,29 +3,19 @@
 //! `session_fork:<destination>` names the source and, until the destination's
 //! native thread exists, the source thread to fork. It is both the receipt of
 //! the creating operation and the `forked_from` mark of the session list.
+use super::rule_inputs::{rule_now, rule_row, rule_rows};
 use super::{Hub, settings_keys};
-use crate::agent_model::Event;
+use crate::agent_model::{Event, Status};
+pub use crate::matrix_session_rules::fork::State as ForkState;
+use crate::matrix_session_rules::fork::{Command, Fork};
+use crate::matrix_session_rules::transcript;
+pub use crate::matrix_session_rules::transcript::ForkPoint;
+use crate::matrix_session_rules::{Rules, settled};
 use serde::{Deserialize, Serialize};
 
 /// `sessionUpdate` of the first event of a forked session. It counts as
 /// context for the resume rule: the forked native thread holds history.
 pub const FORK_ORIGIN_UPDATE: &str = "cowboy_fork_origin";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ForkState {
-    /// Destination admission is still finishing lineage & settings setup; never launchable yet.
-    Staging,
-    /// The destination's first worker must still run `session/fork`.
-    Pending,
-    /// The forked thread exists; later launches resume it like any other.
-    Forked,
-    /// The fork's context was cleared; it is an ordinary session now.
-    Discarded,
-    /// Creation was admitted but its result could not carry the fork. The
-    /// destination never forks, and its operation reports the refusal.
-    Refused,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkRecord {
@@ -71,40 +61,6 @@ pub(super) fn is_fork_origin(update: &serde_json::Value) -> bool {
         == Some(FORK_ORIGIN_UPDATE)
 }
 
-/// Where a requested fork point stands in the source's loaded transcript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForkPoint {
-    /// The last assistant message of a turn that has ended.
-    Completed,
-    /// The message ends a turn that is still running.
-    Running,
-    /// Another assistant message follows it in the same turn.
-    NotTurnFinal,
-    /// Older than the loaded tail; the adapter validates it.
-    NotLoaded,
-    Missing,
-}
-
-fn update_kind(envelope: &crate::core::Envelope) -> Option<(&str, Option<&str>)> {
-    let Event::Update { update } = &envelope.event else {
-        return None;
-    };
-    let kind = update.get("sessionUpdate")?.as_str()?;
-    // A message steered into the running turn does not end that turn.
-    if kind == "user_message_chunk"
-        && update
-            .pointer("/_meta/cowboyDelivery")
-            .and_then(serde_json::Value::as_str)
-            == Some("current_turn")
-    {
-        return Some(("steering", None));
-    }
-    Some((
-        kind,
-        update.get("messageId").and_then(serde_json::Value::as_str),
-    ))
-}
-
 impl Hub {
     /// Locate a Provider message ID in the source's loaded transcript.
     #[must_use]
@@ -113,36 +69,12 @@ impl Hub {
         let Some(session) = sessions.get(source) else {
             return ForkPoint::Missing;
         };
-        let Some(index) = session.log.iter().rposition(|envelope| {
-            update_kind(envelope) == Some(("agent_message_chunk", Some(message_id)))
-        }) else {
-            return if session.reached_start {
-                ForkPoint::Missing
-            } else {
-                ForkPoint::NotLoaded
-            };
-        };
-        // An answer before a renewal belongs to a native context that is gone.
-        if session.log[index + 1..]
-            .iter()
-            .any(crate::context_rollover::is_context_boundary)
-        {
-            return ForkPoint::Missing;
-        }
-        for envelope in &session.log[index + 1..] {
-            match update_kind(envelope) {
-                Some(("user_message_chunk", _)) => return ForkPoint::Completed,
-                Some(("agent_message_chunk", Some(other))) if other != message_id => {
-                    return ForkPoint::NotTurnFinal;
-                }
-                _ => {}
-            }
-        }
-        if session.meta.status == crate::agent_model::Status::Busy {
-            ForkPoint::Running
-        } else {
-            ForkPoint::Completed
-        }
+        transcript::fork_point(
+            &rule_rows(&session.log),
+            message_id,
+            session.reached_start,
+            session.meta.status == Status::Busy,
+        )
     }
 
     /// The answer that ended the newest finished turn, so a fork can start
@@ -152,23 +84,8 @@ impl Hub {
     pub fn last_completed_answer_id(&self, source: &str) -> Option<String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(source)?;
-        let mut finished = !matches!(
-            session.meta.status,
-            crate::agent_model::Status::Busy | crate::agent_model::Status::Starting
-        );
-        for envelope in session.log.iter().rev() {
-            match update_kind(envelope) {
-                Some(("user_message_chunk", _)) => finished = true,
-                Some(("agent_message_chunk", Some(id))) if finished => {
-                    return Some(id.to_owned());
-                }
-                Some((kind, _)) if crate::context_rollover::is_boundary_update(kind) => {
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        None
+        let running = matches!(session.meta.status, Status::Busy | Status::Starting);
+        transcript::last_answer(session.log.iter().map(rule_row), running).map(str::to_owned)
     }
 
     /// The source's newest answer in its current context, if the agent named it.
@@ -176,16 +93,7 @@ impl Hub {
     pub fn last_answer_id(&self, source: &str) -> Option<String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(source)?;
-        for envelope in session.log.iter().rev() {
-            match update_kind(envelope) {
-                Some(("agent_message_chunk", Some(id))) => return Some(id.to_owned()),
-                Some((kind, _)) if crate::context_rollover::is_boundary_update(kind) => {
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        None
+        transcript::last_answer(session.log.iter().map(rule_row), false).map(str::to_owned)
     }
 
     #[must_use]
@@ -224,7 +132,10 @@ impl Hub {
                 k.strip_prefix(settings_keys::SESSION_FORK_PREFIX)?;
                 let record: ForkRecord = serde_json::from_value(v.clone()).ok()?;
                 let before = record.before_seq.filter(|&seq| seq > 0)?;
-                (record.state == ForkState::Staging).then_some((record.source_session_id, before))
+                record
+                    .state
+                    .holds_launch()
+                    .then_some((record.source_session_id, before))
             })
             .collect()
     }
@@ -237,7 +148,7 @@ impl Hub {
             serde_json::to_value(record).expect("fork record serializes"),
         );
         if let Some(session) = self.inner.sessions.lock().get_mut(destination) {
-            session.native_fork_staging = record.state == ForkState::Staging;
+            session.native_fork_staging = record.state.holds_launch();
         }
     }
 
@@ -285,12 +196,12 @@ impl Hub {
     #[must_use]
     pub fn native_fork_staging(&self, destination: &str) -> bool {
         self.session_fork(destination)
-            .is_some_and(|record| record.state == ForkState::Staging)
+            .is_some_and(|record| record.state.holds_launch())
     }
 
     /// Mark a staging native fork ready for launch once mandatory setup is durable.
     pub fn activate_native_fork(&self, destination: &str) {
-        self.set_fork_state(destination, ForkState::Pending);
+        self.settle_fork(destination, Command::Activate);
         if let Some(session) = self.inner.sessions.lock().get_mut(destination) {
             session.native_fork_staging = false;
         }
@@ -309,28 +220,29 @@ impl Hub {
     }
 
     pub(super) fn discard_native_fork(&self, destination: &str) {
-        self.set_fork_state(destination, ForkState::Discarded);
+        self.settle_fork(destination, Command::Discard);
     }
 
     /// Keep the lineage but never fork this destination.
     pub fn refuse_native_fork(&self, destination: &str) {
-        self.set_fork_state(destination, ForkState::Refused);
+        self.settle_fork(destination, Command::Refuse);
     }
 
-    fn set_fork_state(&self, destination: &str, state: ForkState) {
+    fn settle_fork(&self, destination: &str, command: Command) {
         let Some(mut record) = self.session_fork(destination) else {
             return;
         };
-        let is_staging = state == ForkState::Staging;
-        if record.state != state {
-            record.state = state;
+        let outcome = settled(Fork::decide(&record.state, command, rule_now()));
+        let holds_launch = outcome.state.holds_launch();
+        record.state = outcome.state;
+        if !outcome.events.is_empty() {
             self.set_setting(
                 key(destination),
                 serde_json::to_value(record).expect("fork record serializes"),
             );
         }
         if let Some(session) = self.inner.sessions.lock().get_mut(destination) {
-            session.native_fork_staging = is_staging;
+            session.native_fork_staging = holds_launch;
         }
     }
 
@@ -342,16 +254,14 @@ impl Hub {
         destination: &str,
     ) -> Option<crate::runtime_wire::NativeFork> {
         let record = self.session_fork(destination)?;
-        if record.state != ForkState::Pending {
-            return None;
-        }
         let has_thread = self
             .inner
             .sessions
             .lock()
             .get(destination)
             .is_some_and(|session| session.meta.agent_session_id.is_some());
-        (!has_thread).then_some(crate::runtime_wire::NativeFork {
+        let forks = record.state.forks_on_launch(has_thread);
+        forks.then_some(crate::runtime_wire::NativeFork {
             agent_session_id: record.source_agent_session_id,
             message_id: record.point.or(record.message_id),
         })
@@ -360,7 +270,7 @@ impl Hub {
     /// The destination now has its own thread: later launches resume it.
     pub(super) fn settle_native_fork(&self, destination: &str) {
         if self.native_fork_pending(destination) {
-            self.set_fork_state(destination, ForkState::Forked);
+            self.settle_fork(destination, Command::ThreadCreated);
         }
     }
 
@@ -645,5 +555,24 @@ mod tests {
             hub.staging_fork_freeze_floors(),
             vec![("source".to_owned(), 9)]
         );
+    }
+
+    #[test]
+    fn finishing_setup_never_revives_a_cleared_or_refused_fork() {
+        let hub = Hub::new();
+        session(&hub, "source");
+        for (id, refused) in [("cleared", false), ("refused", true)] {
+            session(&hub, id);
+            let mut staged = record(None);
+            staged.state = ForkState::Staging;
+            hub.stage_fork(id, &staged);
+            if refused {
+                hub.refuse_native_fork(id);
+            } else {
+                hub.prepare_context_reset(id);
+            }
+            hub.activate_native_fork(id);
+            assert_eq!(hub.pending_native_fork(id), None, "{id}");
+        }
     }
 }

@@ -633,18 +633,26 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     )
     .await
     .unwrap();
-    let expected = agent_tools::effective(state, &parent).for_caller(&target.provider);
+    // The Codex executor may call the agents its Claude planner may. Codex is
+    // now itself, so the planner's fixed default and its grant to spend its
+    // own account for images do not carry over.
+    let mut expected = agent_tools::effective(state, &parent);
+    assert!(expected.calls.self_images);
+    assert_eq!(expected.calls.default, "codex");
+    expected.calls.default = agent_tools::AUTO.into();
+    expected.calls.self_images = false;
     assert_eq!(agent_tools::effective(state, &target), expected);
-    assert!(
-        expected.calls.enabled
-            && expected.calls.images
-            && expected.calls.self_images
-            && expected.memory.tools
-    );
+    assert!(expected.calls.enabled && expected.calls.images && expected.memory.tools);
     assert!(!expected.memory.recall);
-    assert_eq!(expected.calls.default, "auto");
-    assert_eq!(expected.calls.targets.len(), 1);
-    assert_eq!(expected.calls.targets[0].agent, "antigravity");
+    assert_eq!(
+        expected
+            .calls
+            .targets
+            .iter()
+            .map(|target| target.agent.as_str())
+            .collect::<Vec<_>>(),
+        ["codex", "antigravity", "claude-code"]
+    );
     let expected = capability_exposure::policy(state, &parent);
     assert_eq!(capability_exposure::policy(state, &target), expected);
     // A legacy enable cannot be carried into a non-Antigravity delegate.

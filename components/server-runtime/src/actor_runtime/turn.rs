@@ -128,6 +128,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
             };
             let home = self.home.clone();
             let committed = self.committed.clone();
+            let input = turn.input.clone();
             return spawn_blocking(move || {
                 // Cancellation cannot retire the generation during a queued commit.
                 let _flight = (lease, count);
@@ -145,7 +146,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                     auth,
                     &context,
                     snapshot,
-                    output,
+                    (&input, output),
                     digest,
                     admitted_now,
                 )?;
