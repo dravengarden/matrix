@@ -983,6 +983,12 @@
     "call:settle_provider_update_offer": 1,
     "setting:SESSION_PROVIDER_AUTO_UPDATE_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_supervisor/http.rs": {
+    "call:set_session_supervisor_opt_in_with_revision": 1
+  },
+  "components/server-runtime/src/server/session_supervisor/notify.rs": {
+    "call:record_occurrence_inserted": 1
+  },
   "components/server-runtime/src/server/session_tasks.rs": {
     "call:project_unified_background_tasks": 2,
     "call:retire_worker_task_incarnation": 1
@@ -1075,6 +1081,7 @@
     "call:set_config_preference": 1,
     "call:set_setting": 1,
     "call:set_subagent_identity": 1,
+    "call:set_swarm_identity": 1,
     "call:stop_target": 2,
     "call:submit_automatic": 3,
     "call:upsert_subagent_definition": 1,
@@ -1082,8 +1089,7 @@
     "call:withdraw_subagent_notices_up_to": 1,
     "ordering:pending_commit_lock": 2,
     "ordering:sessions": 1,
-    "setting:SESSION_CONTEXT_PREFIX": 1,
-    "call:set_swarm_identity": 1
+    "setting:SESSION_CONTEXT_PREFIX": 1
   },
   "components/server-runtime/src/server/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 1,
@@ -1117,6 +1123,9 @@
   },
   "components/server-runtime/src/server/swarms.rs": {
     "call:set_config_preference": 1
+  },
+  "components/server-runtime/src/server/swarms/effects.rs": {
+    "call:stop_target": 1
   },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
@@ -1258,6 +1267,7 @@
     "call:insert_user": 1,
     "call:mark_session_dirty": 1,
     "call:put_fork_setting_pg": 1,
+    "call:remove_session_opt_in_pg": 1,
     "call:set_sessions_trashed_with_cascade": 1,
     "call:update_pending_with_notice_ops": 1,
     "call:upsert_event_batch_with_anchors": 1,
@@ -1498,6 +1508,8 @@
   },
   "components/store/src/store/plugin_operations.rs": {
     "call:begin_plugin_uninstall_inner": 2,
+    "call:remove_session_opt_in_pg": 1,
+    "call:remove_session_opt_in_sqlite": 1,
     "sql:update:session_agents": 1,
     "sql:update:sessions": 2
   },
@@ -1525,10 +1537,31 @@
     "sql:insert_into:settings": 2
   },
   "components/store/src/store/preferences.rs": {
+    "call:update_in_home": 1,
     "call:update_preferences_as": 1
+  },
+  "components/store/src/store/preferences/home_write.rs": {
+    "call:move_preferences_as": 2,
+    "call:set_preference_mark": 3,
+    "call:settle_preferences": 1,
+    "call:write_with_main": 1
   },
   "components/store/src/store/preferences/portable.rs": {
     "call:trash_retention_days": 1
+  },
+  "components/store/src/store/preferences/sequence.rs": {
+    "call:insert_user": 1,
+    "call:update_preferences": 1,
+    "call:update_preferences_as": 2
+  },
+  "components/store/src/store/preferences/session_supervisor.rs": {
+    "call:edit_opt_ins": 3,
+    "call:set_session_supervisor_opt_in_with_revision": 1
+  },
+  "components/store/src/store/preferences/source.rs": {
+    "call:move_preferences": 1,
+    "call:set_preference_mark": 2,
+    "call:settle_preferences": 2
   },
   "components/store/src/store/prompt_dispatches.rs": {
     "call:record_prompt_dispatch_inserted": 2,
@@ -1789,6 +1822,7 @@
     "call:insert_session_idempotent": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:put_fork_setting_sqlite": 1,
+    "call:remove_session_opt_in_sqlite": 1,
     "call:upsert_event_row_sqlite": 2,
     "call:write_event_rows": 1,
     "setting:SESSION_FORK_PREFIX": 2,
@@ -1829,6 +1863,9 @@
     "sql:insert_into:provider_accounts": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:provider_accounts": 1
+  },
+  "components/store/src/store/task_notifications.rs": {
+    "call:record_occurrence_inserted": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
@@ -1974,7 +2011,7 @@
   },
   "src/core/context_rollover.rs": {
     "call:settle_context_usage": 2,
-    "ordering:sessions": 15,
+    "ordering:sessions": 14,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
     "store_write:UpdateSessionUsage": 1
   },
@@ -2433,10 +2470,10 @@
     "call:arm_startup_cleanup": 2,
     "call:settle_startup": 3,
     "ordering:sessions": 5,
-    "ordering:settings": 6,
+    "ordering:settings": 4,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
-    "setting:SESSION_STARTUP_HISTORY_PREFIX": 2,
-    "store_write:PutSetting": 3
+    "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
+    "store_write:PutSetting": 1
   },
   "src/core/worker_background.rs": {
     "call:apply_snapshot": 2,
@@ -2648,8 +2685,5 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
-  },
-  "components/server-runtime/src/server/swarms/effects.rs": {
-    "call:stop_target": 1
   }
 }

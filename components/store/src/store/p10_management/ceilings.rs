@@ -54,52 +54,52 @@ fn parse_user_ceiling_caps(limits: Option<&str>) -> Result<UserCeilingCaps> {
     let mut max_slots = PLATFORM_MAX_SLOTS;
 
     if let Some(raw) = limits {
-            let val: serde_json::Value = match serde_json::from_str(raw) {
-                Ok(v) => v,
-                Err(error) => {
-                    tracing::warn!(%error, "malformed p10_ceilings user preference");
-                    bail!("ceiling_unavailable");
-                }
-            };
-            let Some(root) = val.as_object() else {
+        let val: serde_json::Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(error) => {
+                tracing::warn!(%error, "malformed p10_ceilings user preference");
                 bail!("ceiling_unavailable");
-            };
-            let rev = match root.get("revision") {
-                None => 1_u64,
-                Some(v) => match v.as_u64() {
-                    Some(n) => n,
-                    None => bail!("ceiling_unavailable"),
-                },
-            };
-            user_revision = user_revision.saturating_add(rev);
-            let caps = match root.get("values") {
-                Some(v) => match v.as_object() {
-                    Some(obj) => obj,
-                    None => bail!("ceiling_unavailable"),
-                },
-                None => root,
-            };
-            if let Some(v) = parse_u64_cap(caps, "max_depth")? {
-                max_depth = max_depth.min(v);
             }
-            if let Some(v) = parse_u64_cap(caps, "design_rounds")? {
-                design_rounds = design_rounds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "implementation_rounds")? {
-                implementation_rounds = implementation_rounds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_age_seconds")? {
-                max_age_seconds = max_age_seconds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_cpu_millis")? {
-                max_cpu_millis = max_cpu_millis.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_memory_mib")? {
-                max_memory_mib = max_memory_mib.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_slots")? {
-                max_slots = max_slots.min(v);
-            }
+        };
+        let Some(root) = val.as_object() else {
+            bail!("ceiling_unavailable");
+        };
+        let rev = match root.get("revision") {
+            None => 1_u64,
+            Some(v) => match v.as_u64() {
+                Some(n) => n,
+                None => bail!("ceiling_unavailable"),
+            },
+        };
+        user_revision = user_revision.saturating_add(rev);
+        let caps = match root.get("values") {
+            Some(v) => match v.as_object() {
+                Some(obj) => obj,
+                None => bail!("ceiling_unavailable"),
+            },
+            None => root,
+        };
+        if let Some(v) = parse_u64_cap(caps, "max_depth")? {
+            max_depth = max_depth.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "design_rounds")? {
+            design_rounds = design_rounds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "implementation_rounds")? {
+            implementation_rounds = implementation_rounds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_age_seconds")? {
+            max_age_seconds = max_age_seconds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_cpu_millis")? {
+            max_cpu_millis = max_cpu_millis.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_memory_mib")? {
+            max_memory_mib = max_memory_mib.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_slots")? {
+            max_slots = max_slots.min(v);
+        }
     }
     Ok(UserCeilingCaps {
         user_revision,

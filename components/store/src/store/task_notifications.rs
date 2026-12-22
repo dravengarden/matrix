@@ -67,7 +67,18 @@ pub(super) const INSERT_INTENT: &str = "INSERT INTO notification_intents(dedupe_
 impl Store {
     /// Record an occurrence once. A system or unowned session writes nothing.
     pub async fn record_occurrence(&self, occurrence: &Occurrence, now_ms: i64) -> Result<()> {
-        dispatch!(self, record_occurrence(occurrence, now_ms))
+        let _ = self.record_occurrence_inserted(occurrence, now_ms).await?;
+        Ok(())
+    }
+
+    /// Record an occurrence idempotently and return `true` iff a new intent
+    /// row was inserted (`false` when already recorded or session ineligible).
+    pub async fn record_occurrence_inserted(
+        &self,
+        occurrence: &Occurrence,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(self, record_occurrence_inserted(occurrence, now_ms))
     }
 
     pub async fn due_intents(&self, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {
@@ -230,9 +241,13 @@ const SUBSCRIPTION_COLUMNS: &str =
 macro_rules! implementation {
     ($backend:ty) => {
         impl $backend {
-            async fn record_occurrence(&self, occurrence: &Occurrence, now_ms: i64) -> Result<()> {
+            async fn record_occurrence_inserted(
+                &self,
+                occurrence: &Occurrence,
+                now_ms: i64,
+            ) -> Result<bool> {
                 let category = occurrence.category;
-                sql::query(INSERT_INTENT)
+                let res = sql::query(INSERT_INTENT)
                     .bind(&occurrence.dedupe_key)
                     .bind(category.code())
                     .bind(&occurrence.destination)
@@ -244,7 +259,7 @@ macro_rules! implementation {
                     .execute(&self.pool)
                     .await
                     .context("INSERT notification intent")?;
-                Ok(())
+                Ok(res.rows_affected() > 0)
             }
 
             async fn due_intents(&self, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {

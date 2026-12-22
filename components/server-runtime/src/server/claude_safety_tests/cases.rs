@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
-use super::machine::{Delivered, Machine};
+use super::machine::{Delivered, Machine, Reported};
 use super::{Controller, End};
 
 const SESSIONS: usize = 40;
@@ -170,4 +171,245 @@ pub(super) async fn an_overdue_wakeup_fires_once<C: Controller>() {
     controller.end(End::Crash).await;
     let _controller = C::start(directory.path(), &machine).await;
     assert_eq!(machine.settled().await.len(), 1);
+}
+
+const HELD: [&str; 4] = ["claude-0", "claude-1", "claude-2", "claude-3"];
+const UNCERTAIN: &str = "claude-uncertain";
+/// Prompts sent before a hold: one per session above and the unanswered one.
+const SENT: usize = HELD.len() + 1;
+/// Longer than the time between two released sessions.
+const RELEASES_OVER: Duration = Duration::from_secs(17);
+
+/// The three refusals, as the worker reports them.
+fn refusals() -> [String; 3] {
+    let login = crate::provider::provider_auth_required_detail("claude-code", true);
+    let code = |code: &str| {
+        format!(
+            "Internal error: Claude cannot reply right now.: {{\n  \"errorKind\": \"{code}\"\n}}"
+        )
+    };
+    [
+        format!("{login}: \"Authentication required\""),
+        code("verification_required"),
+        code("account_on_hold"),
+    ]
+}
+
+/// One session's prompt was never answered. Four more of the same account run
+/// a turn and hold one more message each.
+async fn account_in_use<C: Controller>(directory: &Path, machine: &Machine) -> C {
+    let controller = C::start(directory, machine).await;
+    controller.add_session(UNCERTAIN).await;
+    machine.set_silent(true);
+    controller.submit(UNCERTAIN, "first", "run it once").await;
+    reached(&controller, machine, 1).await;
+    machine.set_silent(false);
+    for session in HELD {
+        controller.add_session(session).await;
+        controller.submit(session, "first", "first").await;
+    }
+    reached(&controller, machine, SENT).await;
+    for session in HELD {
+        controller.submit(session, "second", "second").await;
+    }
+    assert_eq!(machine.settled().await.len(), SENT);
+    controller
+}
+
+/// The turn of the first fails with `error`, two end normally and the last
+/// one keeps running.
+fn end_turns(machine: &Machine, error: &str) {
+    machine.fail(HELD[0], error);
+    machine.finish(HELD[1]);
+    machine.finish(HELD[2]);
+}
+
+async fn one_fails<C: Controller>(directory: &Path, machine: &Machine, error: &str) -> C {
+    let controller = account_in_use(directory, machine).await;
+    end_turns(machine, error);
+    controller
+}
+
+/// Held, and still held by the next Controller process.
+async fn held<C: Controller>(directory: &Path, machine: &Machine, error: &str) -> C {
+    let controller: C = one_fails(directory, machine, error).await;
+    assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+    assert_eq!(machine.running(), 1, "the hold ended a running turn");
+    controller.end(End::Crash).await;
+    let controller = C::start(directory, machine).await;
+    assert_eq!(machine.settled().await.len(), SENT, "a restart sent");
+    controller
+}
+
+/// The hold is over. `waiting` sessions get their kept message, one by one;
+/// the failed and the unanswered prompt are not sent again.
+async fn released<C: Controller>(controller: &C, machine: &Machine, waiting: usize) {
+    reached(controller, machine, SENT + waiting).await;
+    tokio::time::sleep(RELEASES_OVER).await;
+    let delivered = machine.settled().await;
+    assert_eq!(delivered.len(), SENT + waiting, "{delivered:?}");
+    assert!(delivered[SENT..].iter().all(|prompt| prompt.id == "second"));
+    assert!(
+        per_message(&delivered).values().all(|count| *count == 1),
+        "{delivered:?}"
+    );
+    assert_eq!(machine.overlapping(), 0);
+}
+
+pub(super) async fn a_rejected_sign_in_holds_the_account_until_the_next_one<C: Controller>() {
+    let [error, ..] = refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = held(directory.path(), &machine, &error).await;
+    controller.sign_in_again().await;
+    reached(&controller, &machine, SENT + 1).await;
+    assert_eq!(machine.settled().await.len(), SENT + 1, "one burst");
+    // A worker of the replaced sign-in reports late: no new hold.
+    machine.fail(HELD[3], &error);
+    released(&controller, &machine, 2).await;
+}
+
+pub(super) async fn a_requested_verification_holds_until_a_person_releases_it<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = held(directory.path(), &machine, error).await;
+    machine.finish(HELD[3]);
+    controller.sign_in_again().await;
+    assert_eq!(
+        machine.settled().await.len(),
+        SENT,
+        "a sign-in ended a hold only a person may end"
+    );
+    controller.release_account().await;
+    reached(&controller, &machine, SENT + 1).await;
+    assert_eq!(machine.settled().await.len(), SENT + 1, "one burst");
+    released(&controller, &machine, 3).await;
+}
+
+/// A message for a running turn is not sent into it; it stays queued.
+pub(super) async fn steering_waits_for_the_hold_in_the_queue<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = one_fails(directory.path(), &machine, error).await;
+    assert_eq!(machine.settled().await.len(), SENT);
+    controller.steer(HELD[3], "second").await;
+    machine.settled().await;
+    assert_eq!(machine.steered(), 0, "sent into the running turn");
+    machine.finish(HELD[3]);
+    assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+    controller.release_account().await;
+    released(&controller, &machine, 3).await;
+}
+
+/// A prompt and a launch passed the account's gates and then waited for a
+/// sign-in. The refusal of another session keeps both with the Controller,
+/// also when that sign-in completes; after the release they go out in turn.
+pub(super) async fn a_command_past_the_account_gate_still_waits_for_the_hold<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = C::start(directory.path(), &machine).await;
+    let [refused, used, unused, _] = HELD;
+    for session in [refused, used] {
+        controller.add_session(session).await;
+        controller.submit(session, "first", "first").await;
+    }
+    reached(&controller, &machine, 2).await;
+    machine.finish(used);
+    controller.add_session(unused).await;
+    let login = controller.begin_sign_in().await;
+    for session in [used, unused] {
+        controller.submit(session, "late", "late").await;
+    }
+    let waiting = machine.settled().await;
+    assert_eq!((waiting.len(), machine.launches()), (2, 2), "not waiting");
+    machine.fail(refused, error);
+    machine.settled().await;
+    controller.finish_sign_in(login).await;
+    // Longer than the heartbeat that retries what waits for the transport.
+    tokio::time::sleep(RELEASES_OVER).await;
+    let held = machine.settled().await;
+    assert_eq!((held.len(), machine.launches()), (2, 2), "sent while held");
+    controller.release_account().await;
+    reached(&controller, &machine, 3).await;
+    assert_eq!(machine.settled().await.len(), 3, "one burst");
+    reached(&controller, &machine, 4).await;
+    let delivered = machine.settled().await;
+    assert!(delivered[2..].iter().all(|prompt| prompt.id == "late"));
+    assert!(per_message(&delivered).values().all(|count| *count == 1));
+}
+
+/// The Controller dies after it received the refusal and before the store
+/// took the hold. The Machine still has the refusal for the next one.
+pub(super) async fn a_crash_before_the_hold_is_stored_loses_no_refusal<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = account_in_use(directory.path(), &machine).await;
+    // Kept to the end: a dead process stores nothing later either.
+    let _stalled = controller.stall_account_writes().await;
+    end_turns(&machine, error);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    controller.end(End::Crash).await;
+    let controller = C::start(directory.path(), &machine).await;
+    assert_eq!(machine.settled().await.len(), SENT, "the hold was lost");
+    controller.release_account().await;
+    released(&controller, &machine, 2).await;
+}
+
+/// No turn ends when the worker is refused before it is ready.
+pub(super) async fn a_worker_refused_while_it_starts_holds_the_account<C: Controller>() {
+    let [waiting, starting, ..] = HELD;
+    for error in refusals() {
+        for how in [Reported::ByWorker, Reported::BySnapshot] {
+            let directory = tempfile::tempdir().unwrap();
+            let machine = Machine::default();
+            let controller = C::start(directory.path(), &machine).await;
+            for session in [waiting, starting] {
+                controller.add_session(session).await;
+            }
+            controller.submit(waiting, "first", "first").await;
+            reached(&controller, &machine, 1).await;
+            controller.submit(waiting, "second", "second").await;
+            let detail = format!("acp connection: {error}");
+            machine.refuse_start(starting, how, &detail);
+            controller.submit(starting, "first", "first").await;
+            machine.settled().await;
+            assert_eq!(machine.launches(), 2, "{how:?} {error}: not started");
+            let sent = machine.delivered().len();
+            machine.finish(waiting);
+            assert_eq!(machine.settled().await.len(), sent, "{how:?} {error}");
+        }
+    }
+}
+
+/// The spacing belongs to the release, not to the reason a session shows.
+pub(super) async fn released_sessions_start_in_turn_whatever_they_wait_for<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = one_fails(directory.path(), &machine, error).await;
+    assert_eq!(machine.settled().await.len(), SENT);
+    controller.run_short_of_memory().await;
+    controller.release_account().await;
+    controller.run_short_of_memory().await;
+    reached(&controller, &machine, SENT + 1).await;
+    assert_eq!(machine.settled().await.len(), SENT + 1, "one burst");
+    released(&controller, &machine, 2).await;
+}
+
+/// A quota refusal, a server error or text that quotes a code stops one
+/// session at most, as today.
+pub(super) async fn an_ordinary_failure_holds_no_other_session<C: Controller>() {
+    for error in [
+        "Internal error: limit: {\"errorKind\": \"rate_limit\"}",
+        "Internal error: it said {\"errorKind\": \"verification_required\"}: {\"errorKind\": \"server_error\"}",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let controller: C = one_fails(directory.path(), &machine, error).await;
+        reached(&controller, &machine, SENT + 2).await;
+    }
 }

@@ -5,14 +5,17 @@ use serde_json::{Value, json};
 use super::*;
 use crate::server::{
     capability_exposure::test_support::{OWNER_ID, register},
-    cowboy_skills, doc_translation,
+    doc_translation,
     home_admission_http::startup::{OpenedHomeAdmission, netmap_fixture, open_from_config_json},
     peer_notices,
     session_context::rollover,
     session_trash, superagent,
 };
 use crate::store::preferences::{
-    PreferenceChange, PreferenceResult, faults::failing_at, sequence::{self, Sequence},
+    PreferenceChange, PreferenceResult,
+    faults::failing_at,
+    sequence::{self, Sequence},
+    skills::SkillsPreferences,
 };
 
 const OWNER_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg";
@@ -84,15 +87,24 @@ fn old_rows(dir: &Path) -> [Vec<Vec<String>>; 2] {
     let path = dir.join("main.sqlite");
     [
         rows(&path, "SELECT * FROM user_preferences ORDER BY 1,2"),
-        rows(&path, "SELECT * FROM user_preference_operations ORDER BY 1,2"),
+        rows(
+            &path,
+            "SELECT * FROM user_preference_operations ORDER BY 1,2",
+        ),
     ]
 }
 
 fn ledger_rows(dir: &Path) -> [Vec<Vec<String>>; 2] {
     let path = state(dir).join("home.sqlite3");
     [
-        rows(&path, "SELECT * FROM core_preferences_documents ORDER BY 1,2"),
-        rows(&path, "SELECT * FROM core_preferences_operations ORDER BY 1,2"),
+        rows(
+            &path,
+            "SELECT * FROM core_preferences_documents ORDER BY 1,2",
+        ),
+        rows(
+            &path,
+            "SELECT * FROM core_preferences_operations ORDER BY 1,2",
+        ),
     ]
 }
 
@@ -158,9 +170,16 @@ async fn the_actor_answers_like_the_tables_over_random_changes() {
             sequence::contents(&old).await.unwrap(),
             sequence::contents(&new).await.unwrap()
         );
-        stored += found.iter().filter(|line| line.contains(": applied")).count();
+        stored += found
+            .iter()
+            .filter(|line| line.contains(": applied"))
+            .count();
         assert_eq!(old_rows(old_dir.path()), ledger_rows(new_dir.path()));
-        assert_eq!(old_rows(new_dir.path()), frozen, "the old rows are untouched");
+        assert_eq!(
+            old_rows(new_dir.path()),
+            frozen,
+            "the old rows are untouched"
+        );
         assert_eq!(owed(new_dir.path()), 0);
     }
     assert!(stored > 200, "only {stored} changes");
@@ -272,14 +291,24 @@ async fn a_moved_domain_is_read_before_the_home_opens_and_written_after() {
     assert!(next.preferences(OWNER_ID, "about").await.is_err());
     assert!(next.superagent_owners().await.is_err());
     assert!(next.preference_receipt(OWNER_ID, "edit").await.is_err());
-    assert!(next.update_preferences(OWNER_ID, "edit", &edit).await.is_err());
+    assert!(
+        next.update_preferences(OWNER_ID, "edit", &edit)
+            .await
+            .is_err()
+    );
     locate(&next, dir).await;
     assert_eq!(sequence::contents(&next).await.unwrap(), before);
     let more = change("about", 1, json!({"usage_order":["b"]}));
-    assert!(next.update_preferences(OWNER_ID, "more", &more).await.is_err());
+    assert!(
+        next.update_preferences(OWNER_ID, "more", &more)
+            .await
+            .is_err()
+    );
     // A receipt needs no write.
     assert_eq!(
-        next.update_preferences(OWNER_ID, "edit", &edit).await.unwrap(),
+        next.update_preferences(OWNER_ID, "edit", &edit)
+            .await
+            .unwrap(),
         applied
     );
     let home = open(dir).await;
@@ -387,7 +416,10 @@ async fn a_dropped_request_leaves_no_half_change() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let current = store.preferences(owner, "about").await.unwrap().unwrap();
     let last = change("about", current.revision, json!({"usage_order":["z"]}));
-    let last = store.update_preferences(owner, "last", &last).await.unwrap();
+    let last = store
+        .update_preferences(owner, "last", &last)
+        .await
+        .unwrap();
     assert!(matches!(last, PreferenceResult::Applied(_)));
     assert_eq!(owed(dir), 0);
     let changes = rows(
@@ -409,6 +441,78 @@ async fn a_dropped_request_leaves_no_half_change() {
     assert!(approvals.iter().all(|approval| changes.contains(approval)));
 }
 
+/// The Session supervisor writes without receipts, and forgets sessions.
+#[tokio::test(flavor = "multi_thread")]
+async fn supervisor_choices_are_the_same_in_both_places() {
+    let (old_dir, new_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (old, new) = (store(old_dir.path()).await, store(new_dir.path()).await);
+    let owner = sequence::OWNERS[0];
+    locate(&new, new_dir.path()).await;
+    let home = open(new_dir.path()).await;
+    let mut answers = Vec::new();
+    for store in [&old, &new] {
+        sequence::seed(store, true).await.unwrap();
+        for id in ["kept", "deleted", "gone"] {
+            store
+                .execute_for_test(&format!(
+                    "INSERT INTO sessions(id,provider,machine_id,cwd,title,status,origin,owner_user_id)
+                     VALUES ('{id}','codex','hawk','/tmp','{id}','idle','web','{owner}')"
+                ))
+                .await
+                .unwrap();
+        }
+        store
+            .set_session_supervisor_opt_in(owner, "kept", true)
+            .await
+            .unwrap();
+        if std::ptr::eq(store, &new) {
+            move_to(store, &home, new_dir.path()).await.unwrap();
+        }
+        let mut found = Vec::new();
+        for (session, enabled) in [
+            ("deleted", true),
+            ("gone", true),
+            ("orphan", true),
+            ("kept", true),
+            ("gone", false),
+            ("gone", true),
+            ("not/valid", true),
+        ] {
+            let answer = store
+                .set_session_supervisor_opt_in_with_revision(owner, session, enabled)
+                .await
+                .map_err(|error| error.to_string());
+            found.push(format!("{answer:?}"));
+        }
+        let all = store.all_session_supervisor_opt_ins_with_revisions();
+        found.push(format!("{:?}", all.await.unwrap()));
+        store.delete_session("deleted").await.unwrap();
+        let all = store.all_session_supervisor_opt_ins_with_revisions();
+        found.push(format!("{:?}", all.await.unwrap()));
+        for _ in 0..2 {
+            let pruned = store.prune_orphaned_session_supervisor_opt_ins().await;
+            found.push(format!("{:?}", pruned.unwrap()));
+        }
+        for count in 0..512 {
+            let filled = store
+                .set_session_supervisor_opt_in(owner, &format!("s-{count}"), true)
+                .await;
+            if let Err(error) = filled {
+                found.push(format!("{count} {error}"));
+            }
+        }
+        found.extend(sequence::contents(store).await.unwrap());
+        found.push(format!(
+            "{:?}",
+            store.preferences(owner, "session_supervisor").await
+        ));
+        answers.push(found);
+    }
+    assert!(answers[0].iter().any(|answer| answer.contains("_limit")));
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(old_rows(old_dir.path())[0], ledger_rows(new_dir.path())[0]);
+}
+
 /// Everything a preference decides about agent work, Claude's included.
 async fn decisions(state: &Arc<crate::server::AppState>) -> Vec<(&'static str, Value)> {
     let store = state.store.as_ref().unwrap();
@@ -421,7 +525,10 @@ async fn decisions(state: &Arc<crate::server::AppState>) -> Vec<(&'static str, V
             json!(rollover::effective_policy(state, &meta).await),
         ));
     }
-    let skills = cowboy_skills::read_owner(state, OWNER_ID).await;
+    let skills = match store.preferences(OWNER_ID, "skills").await {
+        Ok(stored) => SkillsPreferences::decode(&stored.unwrap()),
+        Err(error) => Err(error),
+    };
     found.push((
         "skills.review",
         json!(skills.as_ref().ok().map(|skills| &skills.review)),
@@ -436,12 +543,22 @@ async fn decisions(state: &Arc<crate::server::AppState>) -> Vec<(&'static str, V
     ));
     found.push((
         "superagent.restricted",
-        json!(superagent::restricted(state, &session_meta(state)).await.ok()),
+        json!(
+            superagent::restricted(state, &session_meta(state))
+                .await
+                .ok()
+        ),
     ));
     found.push((
         "superagent.owners",
         json!(store.superagent_owners().await.ok()),
     ));
+    let opted_in = store
+        .session_supervisor_opt_in(OWNER_ID, "coordinator")
+        .await;
+    let all_opted_in = store.all_session_supervisor_opt_ins().await;
+    found.push(("supervisor.session", json!(opted_in.ok())));
+    found.push(("supervisor.sessions", json!(all_opted_in.ok())));
     let ceilings = store.p10_authoritative_ceilings(OWNER_ID).await;
     found.push((
         "p10_ceilings",
@@ -505,7 +622,12 @@ async fn each_preference_decides_the_same_and_closes_when_unreadable() {
             json!({"enabled":true,"min_context_tokens":80_000,"idle_minutes":{"claude-code":null}}),
             "context_rollover",
         ),
-        ("review models", "skills", json!({"review":review}), "skills.review"),
+        (
+            "review models",
+            "skills",
+            json!({"review":review}),
+            "skills.review",
+        ),
         (
             "delegation models",
             "skills",
@@ -529,6 +651,18 @@ async fn each_preference_decides_the_same_and_closes_when_unreadable() {
             "superagent",
             binding["values"].clone(),
             "superagent.owners",
+        ),
+        (
+            "supervised session",
+            "session_supervisor",
+            json!({"sessions":{"coordinator":true}}),
+            "supervisor.session",
+        ),
+        (
+            "supervised sessions",
+            "session_supervisor",
+            json!({"sessions":{"coordinator":true,"other":false}}),
+            "supervisor.sessions",
         ),
         (
             "admission limits",
@@ -595,7 +729,12 @@ async fn each_preference_decides_the_same_and_closes_when_unreadable() {
             assert_eq!(value, Value::Null, "{name}: {key} must close");
         }
         let edit = change("about", 0, json!({"usage_order":["a"]}));
-        assert!(store.update_preferences(OWNER_ID, "lost", &edit).await.is_err());
+        assert!(
+            store
+                .update_preferences(OWNER_ID, "lost", &edit)
+                .await
+                .is_err()
+        );
     }
 }
 

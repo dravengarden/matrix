@@ -50,11 +50,12 @@ pub async fn seed(store: &Store, damaged: bool) -> Result<()> {
             })
             .await?;
     }
-    let about = json!({"scope":"about","revision":4,"values":{"usage_order":["codex"],"machine_order":[]}});
+    let about =
+        json!({"scope":"about","revision":4,"values":{"usage_order":["codex"],"machine_order":[]}});
     let subscriptions =
         json!({"scope":"subscriptions","revision":4,"values":{"legacy_labels":{"codex":"Old"}}});
     let retired = json!({"scope":DELEGATION_SCOPE,"revision":1,"values":{"prefer_sol_for_new_sessions":true}});
-    let ceilings = 
+    let ceilings =
         json!({"scope":"p10_ceilings","revision":7,"values":{"max_depth":3,"max_slots":2}});
     for (owner, scope, value) in [
         (OWNERS[0], "about", about.to_string()),

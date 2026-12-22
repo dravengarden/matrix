@@ -437,6 +437,30 @@ fn extract_preference_model(config_preferences: Option<&Value>) -> Option<String
         .filter(|value| !value.is_empty())
 }
 
+fn strip_context_suffix(model: &str) -> &str {
+    model
+        .strip_suffix("[1m]")
+        .or_else(|| model.strip_suffix("[1M]"))
+        .unwrap_or(model)
+}
+
+/// Match Claude Code's built-in non-versioned model aliases (`default`, `opus`,
+/// `sonnet`, `haiku`, with optional `[1m]`) against concrete Claude billing
+/// model IDs when the provider did not attach an explicit equivalence class.
+/// Intentionally excludes `fable` so per-version Fable equivalence classes stay
+/// strictly provider-declared.
+fn matches_claude_builtin_alias(selected: &str, observed: &str) -> bool {
+    let alias = strip_context_suffix(selected).to_ascii_lowercase();
+    let concrete = strip_context_suffix(observed).to_ascii_lowercase();
+    match alias.as_str() {
+        "default" => concrete.starts_with("claude-"),
+        "opus" => concrete.starts_with("claude-opus-"),
+        "sonnet" => concrete.starts_with("claude-sonnet-"),
+        "haiku" => concrete.starts_with("claude-haiku-"),
+        _ => false,
+    }
+}
+
 fn matches_selected_model(
     selected: &str,
     observed: &str,
@@ -448,17 +472,36 @@ fn matches_selected_model(
             .any(|candidate| candidate.eq_ignore_ascii_case(observed))
 }
 
+fn matches_observed_usage_model(
+    selected: &str,
+    observed: &str,
+    declared_equivalences: &[String],
+) -> bool {
+    matches_selected_model(selected, observed, declared_equivalences)
+        || (declared_equivalences.is_empty() && matches_claude_builtin_alias(selected, observed))
+}
+
+fn extract_claude_meta_model(last_usage: Option<&Value>) -> Option<String> {
+    last_usage?
+        .pointer("/raw/_meta/_claude~1model")
+        .and_then(Value::as_str)
+        .map(|value| sanitize_text(value, MAX_MODEL_BYTES))
+        .filter(|value| !value.is_empty())
+}
+
 /// Extract the best unambiguous worker-confirmed live turn-time model
 /// identifier from session metadata.
 ///
-/// Uses worker-confirmed `last_usage.raw._cowboy.modelUsage` and
-/// `config_options` (`id == "model"`), matching strictly by exact identifier
-/// or the active `"model"` option's provider-declared
-/// `cowboy.dev/configuration-equivalence` metadata (never fuzzy substrings).
-/// Never falls back to unconfirmed user `config_preferences` when worker model
-/// evidence is absent, and returns `None` (`unknown`) whenever a pending user
-/// preference switch conflicts with the worker-confirmed option or cumulative
-/// usage so a real model switch can never be misclassified as vendor cache loss.
+/// Uses worker-confirmed `last_usage.raw._meta["_claude/model"]`,
+/// `last_usage.raw._cowboy.modelUsage`, and `config_options` (`id == "model"`),
+/// matching strictly by exact identifier, the active `"model"` option's
+/// provider-declared `cowboy.dev/configuration-equivalence` metadata, or
+/// built-in Claude family aliases (`default`/`opus`/`sonnet`/`haiku`) when no
+/// explicit equivalence class is declared. Never falls back to unconfirmed user
+/// `config_preferences` when worker model evidence is absent, and returns
+/// `None` (`unknown`) whenever a pending user preference switch conflicts with
+/// the worker-confirmed option or usage so a real model switch can never be
+/// misclassified as vendor cache loss.
 #[must_use]
 pub fn extract_session_model(
     last_usage: Option<&Value>,
@@ -471,6 +514,34 @@ pub fn extract_session_model(
         .as_deref()
         .and_then(|wm| active_model_option(config_options).map(|opt| (opt, wm)))
         .map_or_default(|(opt, wm)| provider_declared_equivalences(opt, wm));
+
+    // R3-F12: Validate any pending user preference against the worker-confirmed
+    // model and its declared equivalence set BEFORE inspecting usage rows so
+    // `worker_model`'s alias list can never hide a conflicting preference.
+    if let (Some(wm), Some(pm)) = (worker_model.as_deref(), pref_model.as_deref())
+        && !matches_selected_model(wm, pm, &equivalences)
+    {
+        return None;
+    }
+
+    // Per-turn worker-confirmed concrete billing model emitted by claude-agent-acp
+    // on `usage_update._meta["_claude/model"]`. Unlike cumulative `modelUsage`,
+    // this reflects the current turn directly even when subagents ran on Haiku.
+    if let Some(meta_model) = extract_claude_meta_model(last_usage) {
+        if let Some(wm) = worker_model.as_deref() {
+            if matches_observed_usage_model(wm, &meta_model, &equivalences) {
+                return Some(meta_model);
+            }
+            return None;
+        }
+        if let Some(pm) = pref_model.as_deref()
+            && !pm.eq_ignore_ascii_case(&meta_model)
+            && !matches_claude_builtin_alias(pm, &meta_model)
+        {
+            return None;
+        }
+        return Some(meta_model);
+    }
 
     let usage_models: Vec<String> = last_usage
         .and_then(|value| value.pointer("/raw/_cowboy/modelUsage"))
@@ -486,24 +557,16 @@ pub fn extract_session_model(
                 .collect()
         });
 
-    // R3-F12: Validate any pending user preference against the worker-confirmed
-    // model and its declared equivalence set BEFORE inspecting usage rows so
-    // `worker_model`'s alias list can never hide a conflicting preference.
-    if let (Some(wm), Some(pm)) = (worker_model.as_deref(), pref_model.as_deref())
-        && !matches_selected_model(wm, pm, &equivalences)
-    {
-        return None;
-    }
-
     match usage_models.as_slice() {
         [] => worker_model,
         [only] => {
             if let Some(wm) = worker_model.as_deref() {
-                if !matches_selected_model(wm, only, &equivalences) {
+                if !matches_observed_usage_model(wm, only, &equivalences) {
                     return None;
                 }
             } else if let Some(pm) = pref_model.as_deref()
                 && !pm.eq_ignore_ascii_case(only)
+                && !matches_claude_builtin_alias(pm, only)
             {
                 return None;
             }
@@ -513,7 +576,7 @@ pub fn extract_session_model(
             let wm = worker_model.as_deref()?;
             let mut matches = many
                 .iter()
-                .filter(|observed| matches_selected_model(wm, observed, &equivalences));
+                .filter(|observed| matches_observed_usage_model(wm, observed, &equivalences));
             let first = matches.next()?;
             if matches.next().is_some() {
                 return None;

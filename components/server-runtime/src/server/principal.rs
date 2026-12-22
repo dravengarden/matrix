@@ -17,6 +17,7 @@ use crate::store::Store;
 use crate::store::preferences::{
     rows::{self, Command, Facts, PreferenceTables, Reply},
     rules::{Decided, decide},
+    session_supervisor::{SESSION_SUPERVISOR_SCOPE, edited},
     source::PreferenceCommands,
 };
 
@@ -48,7 +49,11 @@ impl RustActor for PrincipalActor {
     ) -> Result<Option<Facts>> {
         match input {
             ActorInput::Command(Command::Write(write)) => {
-                rows::facts(db, owner(call)?, write).map(Some)
+                let operation = Some(write.operation.as_str());
+                rows::facts(db, owner(call)?, &write.change.scope, operation).map(Some)
+            }
+            ActorInput::Command(Command::OptIn(_)) => {
+                rows::facts(db, owner(call)?, SESSION_SUPERVISOR_SCOPE, None).map(Some)
             }
             _ => Ok(None),
         }
@@ -62,7 +67,22 @@ impl RustActor for PrincipalActor {
         facts: Option<Facts>,
     ) -> Result<Decision<Principal, Reply>> {
         let owner = owner(call)?.to_owned();
+        let writes = state.unwrap_or_default().writes + 1;
         let write = match input {
+            ActorInput::Command(Command::OptIn(edit)) => {
+                let facts = facts.context("missing facts")?;
+                let Some(next) = edited(facts.document.as_deref(), &edit)? else {
+                    return Ok(Decision::keep(Reply::Unchanged));
+                };
+                let encoded = serde_json::to_string(&next)?;
+                let mut decision = Decision::change(Principal { writes }, Reply::Stored(next));
+                decision.rows = Some(Box::new(move |home, _| {
+                    home.core::<PreferenceTables, _>(|tx| {
+                        rows::store_document(tx, &owner, SESSION_SUPERVISOR_SCOPE, &encoded)
+                    })
+                }));
+                return Ok(decision);
+            }
             ActorInput::Command(Command::Write(write)) => write,
             ActorInput::Command(Command::Settled { operation }) => {
                 let mut decision = Decision::keep(Reply::Settled);
@@ -85,11 +105,14 @@ impl RustActor for PrincipalActor {
             return Ok(Decision::keep(Reply::Stale));
         };
         anyhow::ensure!(
-            !privileged || write.owed.as_ref().is_some_and(|owed| owed.approval.is_some()),
+            !privileged
+                || write
+                    .owed
+                    .as_ref()
+                    .is_some_and(|owed| owed.approval.is_some()),
             "a privileged change needs its approval"
         );
         let encoded = serde_json::to_string(&next)?;
-        let writes = state.unwrap_or_default().writes + 1;
         let mut decision = Decision::change(Principal { writes }, Reply::Stored(next));
         decision.rows = Some(Box::new(move |home, _| {
             home.core::<PreferenceTables, _>(|tx| rows::store(tx, &owner, &write, &encoded))
@@ -140,7 +163,10 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) 
         return;
     };
     if let Err(error) = store.connect_preferences(&ledger, commands(home)).await {
-        tracing::error!(error = format!("{error:#}"), "preferences not connected to the Home");
+        tracing::error!(
+            error = format!("{error:#}"),
+            "preferences not connected to the Home"
+        );
     }
 }
 

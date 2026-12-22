@@ -15,10 +15,12 @@ pub mod rows;
 pub mod rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sequence;
+pub mod session_supervisor;
 pub mod skills;
 pub mod source;
 mod superagent;
 pub use doc_translation::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
+pub use session_supervisor::SESSION_SUPERVISOR_SCOPE;
 pub use skills::SKILLS_SCOPE;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -73,6 +75,7 @@ pub fn defaults(scope: &str) -> Option<Preferences> {
         SKILLS_SCOPE => json!({}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
         DOC_TRANSLATION_SCOPE => doc_translation::default_values(),
+        SESSION_SUPERVISOR_SCOPE => session_supervisor::default_values(),
         crate::superagent::SCOPE => json!({"configuration":crate::superagent::Settings::default()}),
         crate::context_rollover::PREFERENCE_SCOPE => crate::context_rollover::default_preferences(),
         _ => return None,
@@ -109,6 +112,7 @@ pub fn schema() -> Value {
         "fields":{"retention_days":{"type":"integer","min":1,"max":365,"default":30}},
         "semantics":"Days a session or folder stays in Trash before the Controller deletes it permanently. Applies to items already in Trash: each deadline is trashed_at + retention_days. Move items with sessions.trash, bring them back with sessions.restore."},
         "doc_translation":doc_translation::schema_entry(),
+        "session_supervisor":session_supervisor::schema_entry(),
         "about":{"storage":"database","ownership":"current_user",
         "fields":{"usage_order":{"type":"unique_id_array","default":[]},
                   "machine_order":{"type":"unique_id_array","default":[]},
@@ -123,7 +127,7 @@ pub fn schema() -> Value {
 pub fn person_only_scope(scope: &str) -> bool {
     matches!(
         scope,
-        DELEGATION_SCOPE | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
+        DELEGATION_SCOPE | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE | SESSION_SUPERVISOR_SCOPE
     )
 }
 
@@ -155,6 +159,9 @@ pub fn valid(change: &PreferenceChange) -> bool {
                     }
                     if change.scope == DOC_TRANSLATION_SCOPE {
                         return doc_translation::valid_field(key, value);
+                    }
+                    if change.scope == SESSION_SUPERVISOR_SCOPE {
+                        return session_supervisor::valid_field(key, value);
                     }
                     if key == "usage_windows" && !valid_windows(value) {
                         return false;

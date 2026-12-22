@@ -74,9 +74,7 @@ impl Part {
     const fn sqlite(self) -> &'static str {
         match self {
             Self::Value => "p.value",
-            Self::SuperagentProjects => {
-                "json_extract(p.value, '$.values.configuration.projects')"
-            }
+            Self::SuperagentProjects => "json_extract(p.value, '$.values.configuration.projects')",
         }
     }
     const fn postgres(self) -> &'static str {
@@ -200,6 +198,11 @@ impl Place {
         self.source.read().await.clone()
     }
 
+    /// While held, the preferences do not move.
+    pub(super) async fn stay(&self) -> tokio::sync::RwLockReadGuard<'_, Source> {
+        self.source.read().await
+    }
+
     pub(super) async fn set(&self, source: Source) {
         *self.source.write().await = source;
     }
@@ -235,7 +238,7 @@ impl Store {
         part: Part,
     ) -> Result<Option<Option<String>>> {
         // Held while reading, so a move waits for this answer.
-        match &*self.place().source.read().await {
+        match &*self.place().stay().await {
             Source::Main => {
                 let column = match &self.backend {
                     StorageBackend::Postgres(_) => part.postgres(),
@@ -268,7 +271,7 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<(String, String)>> {
-        match &*self.place().source.read().await {
+        match &*self.place().stay().await {
             Source::Main => {
                 type Row = (Option<String>, Option<String>, Option<i64>);
                 let query = format!(
@@ -299,7 +302,7 @@ impl Store {
     /// # Errors
     /// When the preferences cannot be read.
     pub async fn preference_documents(&self, scope: Option<&str>) -> Result<Vec<(String, String)>> {
-        match &*self.place().source.read().await {
+        match &*self.place().stay().await {
             Source::Main => {
                 let rows = main!(
                     self,
@@ -330,7 +333,7 @@ impl Store {
 
     /// The owners that have a document of `scope`.
     pub(super) async fn preference_owners(&self, scope: &str) -> Result<Vec<String>> {
-        match &*self.place().source.read().await {
+        match &*self.place().stay().await {
             Source::Main => {
                 let owners = main!(
                     self,
@@ -511,6 +514,7 @@ mod tests {
                 "preferences.rs",
                 "preferences/home_write.rs",
                 "preferences/sequence.rs",
+                "preferences/session_supervisor.rs",
                 "preferences/skills.rs",
                 "preferences/source.rs",
                 "preferences/superagent_tests.rs",

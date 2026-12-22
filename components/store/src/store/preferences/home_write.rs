@@ -34,13 +34,13 @@ pub(super) struct Request<'a> {
 
 impl Request<'_> {
     fn write(&self, owed: Option<Owed>) -> Command {
-        Command::Write(Write {
+        Command::Write(Box::new(Write {
             operation: self.operation.into(),
             request_hash: self.hash.into(),
             change: self.change.clone(),
             authority: self.authority,
             owed,
-        })
+        }))
     }
 }
 
@@ -107,7 +107,9 @@ impl Store {
                     return Ok(PreferenceResult::Applied(stored));
                 }
                 Reply::Stale => {}
-                Reply::Settled => bail!("unexpected answer of the preference actor"),
+                Reply::Settled | Reply::Unchanged => {
+                    bail!("unexpected answer of the preference actor")
+                }
             }
         }
         bail!("the preferences keep changing")
@@ -276,6 +278,8 @@ impl Store {
     }
 
     /// Whether this release and this host allow the move at all.
+    // Always false while nothing is written.
+    #[allow(clippy::absurd_extreme_comparisons)]
     pub(super) fn preferences_can_move(floor: &Path) -> bool {
         ledger_format::WRITER >= ledger_format::PREFERENCES
             && ledger_format::reader_floor(floor) >= ledger_format::PREFERENCES

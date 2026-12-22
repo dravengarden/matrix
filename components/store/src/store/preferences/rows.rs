@@ -1,6 +1,6 @@
 //! The preferences of all owners in the Home ledger: rows that only an
 //! owner's actor writes, in the commit of its own turn.
-use super::{PreferenceChange, Preferences, rules::Authority};
+use super::{PreferenceChange, Preferences, rules::Authority, session_supervisor::OptIn};
 use crate::actor_ledger::{Connection, CoreTables, CoreTx};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
@@ -74,7 +74,9 @@ pub struct Audit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Write(Write),
+    Write(Box<Write>),
+    /// Choices for the Session supervisor, without a receipt.
+    OptIn(OptIn),
     /// The main Store has what this operation owed it.
     Settled {
         operation: String,
@@ -97,6 +99,8 @@ pub struct Write {
 pub enum Reply {
     Stored(Preferences),
     Settled,
+    /// There was nothing to change.
+    Unchanged,
     /// The stored preferences are not what the caller decided on. Nothing was
     /// written; read them again.
     Stale,
@@ -110,7 +114,7 @@ pub struct Facts {
 
 /// # Errors
 /// When the ledger cannot be read, or does not have the preferences.
-pub fn facts(db: &Connection, owner: &str, write: &Write) -> Result<Facts> {
+pub fn facts(db: &Connection, owner: &str, scope: &str, operation: Option<&str>) -> Result<Facts> {
     let moved: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_preferences_moved)",
         [],
@@ -120,17 +124,33 @@ pub fn facts(db: &Connection, owner: &str, write: &Write) -> Result<Facts> {
     Ok(Facts {
         known_operation: db.query_row(
             "SELECT EXISTS(SELECT 1 FROM core_preferences_operations WHERE owner=? AND operation=?)",
-            [owner, &write.operation],
+            params![owner, operation],
             |row| row.get(0),
         )?,
         document: db
             .query_row(
                 "SELECT value FROM core_preferences_documents WHERE owner=? AND scope=?",
-                [owner, &write.change.scope],
+                [owner, scope],
                 |row| row.get(0),
             )
             .optional()?,
     })
+}
+
+/// # Errors
+/// When the row cannot be written.
+pub fn store_document(
+    tx: &CoreTx<'_, PreferenceTables>,
+    owner: &str,
+    scope: &str,
+    encoded: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO core_preferences_documents VALUES(?,?,?)
+         ON CONFLICT(owner, scope) DO UPDATE SET value=excluded.value",
+        [owner, scope, encoded],
+    )?;
+    Ok(())
 }
 
 /// Store the outcome of `write`. A known operation fails the whole turn.
@@ -143,11 +163,7 @@ pub fn store(
     write: &Write,
     encoded: &str,
 ) -> Result<()> {
-    tx.execute(
-        "INSERT INTO core_preferences_documents VALUES(?,?,?)
-         ON CONFLICT(owner, scope) DO UPDATE SET value=excluded.value",
-        params![owner, write.change.scope, encoded],
-    )?;
+    store_document(tx, owner, &write.change.scope, encoded)?;
     tx.execute(
         "INSERT INTO core_preferences_operations VALUES(?,?,?,?)",
         params![owner, write.operation, write.request_hash, encoded],

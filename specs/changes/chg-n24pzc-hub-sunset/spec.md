@@ -507,9 +507,9 @@ Preferences move as one domain, for all owners at once. Three tables of the main
 Store move: `user_preferences`, `user_preference_operations` (receipts, kept for
 ever) and `user_preference_owners` (only the owner's write lock today).
 
-**Writers.** There is one: `Store::update_preferences_as`. HTTP, MCP and the
-Portolan import all end there. It holds the configuration barrier of the process,
-so preference writes already run one after the other. `store/copy.rs` copies the
+**Writers.** HTTP, MCP and the Portolan import all end in
+`Store::update_preferences_as`. The Session supervisor has its own, below. The first holds the configuration
+barrier of the process, so these writes already run one after the other. `store/copy.rs` copies the
 tables to another database.
 
 **Readers.**
@@ -519,8 +519,9 @@ tables to another database.
 | Context renewal (`session_context/rollover.rs`) | **Hot:** before each dispatch | No renewal |
 | Superagent projects (`superagent.rs`) | **Hot:** each routine MCP authorization; reads one JSON path of a document of 90 KB | The call is refused |
 | Superagent settings and owners | Wake scan, editing, supervision | No wake, or refused |
-| Skill settings (`cowboy_skills.rs`, `agents/migration.rs`) | Review and delegation routing | `preferences_unavailable` |
+| Skill settings | Review and delegation routing | `preferences_unavailable` |
 | Admission ceilings and budgets (`p10_management`) | Admission of agent work | Refused |
+| Session supervisor choices | Every observer round; opening a session | No supervision |
 | Trash retention, document translation | Sweep; translation of a page | Nothing deleted; translation off |
 | Portolan baseline | Start, before the Home opens | Start fails |
 | Retired card labels, receipts, HTTP and MCP reads, step-up | On request | Unavailable |
@@ -571,16 +572,21 @@ A restore of only one database is closed too: main tables marked as moved withou
 the domain in the ledger are **lost**, and preferences stay unavailable until the
 matching ledger is restored.
 
-**The Supervisor scope.** `session_supervisor` is one more scope for the same
-rules. Its branch writes the table with its own SQL and reads all owners. After
-the merge its writer has to call `update_preferences`, and its reader
-`preference_documents(Some(scope))`. A direct write after the move would only
-reach the rows left behind; a test names the files that may contain such SQL.
+**The Supervisor scope.** `session_supervisor` holds one owner's choices per
+session. It is written without a receipt, and an entry goes away with its
+session. Both places use the same function for it
+(`session_supervisor.rs::edited`). In the main Store the entry leaves in the
+transaction that deletes the session. In the ledger the owner's actor removes it
+right after; if that fails, the cleanup at the next start does it.
+
+A direct write after the move would only reach the rows left behind. A test names
+the files that may contain such SQL.
 
 - Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
 - Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::nothing_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_moved_domain_is_read_before_the_home_opens_and_written_after`

@@ -1859,7 +1859,9 @@ impl Store {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        dispatch_storage!(self, delete_session(session_id))
+        dispatch_storage!(self, delete_session(session_id))?;
+        self.forget_deleted_session(session_id).await;
+        Ok(())
     }
 
     /// Hand free database pages back to the filesystem after a purge. Only
@@ -6162,6 +6164,7 @@ impl PostgresStorage {
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
         let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
+        preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
         sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(session_id)
             .execute(&mut *tx)

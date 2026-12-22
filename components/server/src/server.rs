@@ -932,10 +932,18 @@ async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
 ) {
+    // Before anything that edits them once they are in the Home.
+    if let Some(home) = home {
+        principal::start(state.store.as_ref(), &home.service).await;
+    }
+    matrix_server_runtime::server::session_supervisor::start(
+        state,
+        home.map(|opened| &opened.service),
+    )
+    .await;
     let Some(home) = home else {
         return;
     };
-    principal::start(state.store.as_ref(), &home.service).await;
     quota_actor::start(&state.accounts, &home.service).await;
     let effects = swarms::install(state, &home.service).await;
     home.service

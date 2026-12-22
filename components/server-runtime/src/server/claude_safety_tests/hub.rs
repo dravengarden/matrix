@@ -12,17 +12,18 @@ use tokio::task::JoinHandle;
 use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
+use crate::account_controls::AccountState;
 use crate::agent_model::Status;
 use crate::core::{
-    DispatchReq, Hub, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
+    DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
 };
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::{
-    background_jobs, peer_notices, provider_accounts, restore_hub_from_store, session_maintenance,
-    startup_tasks,
+    background_jobs, peer_notices, provider_accounts, restore_hub_from_store, send_delivery,
+    session_maintenance, startup_tasks,
 };
 
 pub(super) struct HubController {
@@ -59,6 +60,10 @@ impl HubController {
         runtime.set_turn_end_listener(provider_accounts::controls::turn_end_listener(
             &state.accounts,
         ));
+        runtime.set_account_gate(
+            provider_accounts::controls::send_gate(&state.accounts),
+            provider_accounts::controls::refusal_recorder(&state.accounts),
+        );
         state
             .runtime_router
             .install(MACHINE.into(), Arc::clone(&runtime));
@@ -189,6 +194,74 @@ impl Controller for HubController {
         store.upsert_wakeup(session, 1, text).await.unwrap();
     }
 
+    async fn sign_in_again(&self) {
+        login::sign_in_again(self.fixture.state.store.as_ref().unwrap()).await;
+    }
+
+    async fn begin_sign_in(&self) -> login::Started {
+        login::begin_again(self.fixture.state.store.as_ref().unwrap()).await
+    }
+
+    async fn finish_sign_in(&self, started: login::Started) {
+        login::finish(self.fixture.state.store.as_ref().unwrap(), started).await;
+    }
+
+    async fn steer(&self, session: &str, id: &str) {
+        let state = &self.fixture.state;
+        let Some(Outbound::SyncPatch { value, .. }) = state.hub.queue_resync(session) else {
+            panic!("no queue of {session}");
+        };
+        let queue = value["queue"].as_array().unwrap();
+        let row = queue.iter().find(|row| row["cmid"] == id);
+        let row = row.expect("the message is queued");
+        let request = serde_json::json!({
+            "text": row["text"], "delivery": "current_turn", "operation": "steer-queued",
+            "consume_source": {"kind": "queued", "id": row["id"]},
+        });
+        let _ = send_delivery::submit(
+            Arc::clone(state),
+            session.into(),
+            RequestCaller::Person,
+            serde_json::from_value(request).unwrap(),
+        )
+        .await;
+    }
+
+    async fn stall_account_writes(&self) -> Box<dyn std::any::Any> {
+        let accounts = &self.fixture.state.accounts;
+        Box::new(provider_accounts::controls::stall_writes(accounts).await)
+    }
+
+    async fn run_short_of_memory(&self) {
+        let hub = &self.fixture.state.hub;
+        for session in hub.session_list() {
+            if session.resource_wait.is_some() {
+                session_maintenance::wait(hub, &session.id, "waiting for memory");
+            }
+        }
+    }
+
+    async fn release_account(&self) {
+        // What the owner's `clear` writes.
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let held = store.account_control(account.as_str()).await.unwrap();
+        let held = held.expect("the account has a control record");
+        provider_accounts::controls::of(&state.accounts)
+            .unwrap()
+            .enter(
+                &held,
+                AccountState::Ok,
+                "owner_clear",
+                None,
+                Some(held.revision),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
     async fn reconnect(&mut self, machine: &Machine) {
         machine.drop_connection();
         self.attach().await;
@@ -197,7 +270,7 @@ impl Controller for HubController {
     async fn explain(&self) -> String {
         let hub = &self.fixture.state.hub;
         let mut lines = Vec::new();
-        for session in hub.session_list().iter().take(3) {
+        for session in hub.session_list().iter().take(5) {
             let info = hub.session_info(&session.id).unwrap();
             let log = hub.snapshot(&session.id).map(|(log, _)| log);
             lines.push(format!(

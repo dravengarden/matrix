@@ -97,6 +97,21 @@ export type { ContentChunk, RenderItem } from "../derive";
 // Provider-Level Data-Driven Surfaces & Widgets
 export { ProviderQuotaStatusRow } from "../ProviderQuotaStatusRow";
 export {
+  SessionSupervisorNoticeView,
+  type SessionSupervisorNoticeViewProps,
+} from "../supervisor/SessionSupervisorNoticeView";
+export {
+  SessionSupervisorToggleView,
+  type SessionSupervisorToggleViewProps,
+} from "../supervisor/SessionSupervisorToggleView";
+export type {
+  SupervisorDelegatedBlock,
+  SupervisorNoticeData,
+  SupervisorToggleState,
+  SupervisorUsableAgent,
+  SupervisorViewStatus,
+} from "../supervisor/format";
+export {
   ProviderMark,
   ProviderMarkStack,
   ProviderSurface,

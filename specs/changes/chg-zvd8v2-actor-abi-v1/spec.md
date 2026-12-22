@@ -557,8 +557,8 @@ Core rows while a backup runs. A turn commits within 10 ms at the median and
 50 ms at the 99th percentile, an append within 25 ms at the 99th percentile.
 
 **The median meets the budget. The 99th percentile follows the sync latency of
-the disk and misses it under build load.** Every run of 2026-12-22 on Hawk was on fast0
-(XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
+the disk: fast0 misses it under build load, the root disk met it in one short
+run.** The runs in this table are of 2026-12-22 on Hawk, on fast0 (XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
 the second minute. All values are milliseconds, p50 / p99.
 
 | Run | Load average | Turn, no backup | Turn, backups | Append, no backup | Append, backups |
@@ -586,6 +586,13 @@ sync every 10 ms:
 | Root, `fdatasync` | 7–18 | 0.06 | 0.28 | 9.5 | 26 | 0 |
 | fast0, `fsync` | 7–18 | 0.22 | 9.7 | 74.6 | 264 | 106 of 27623 |
 | fast0, `fdatasync` | 7–18 | 0.07 | 18.0 | 28.5 | 36 | 0 |
+
+One short run of the load on the root disk met the budget: load 9–12, a 64 MiB
+ledger, 20 s for each half and three backups. A turn took 4.8 / 9.8 without
+backups and 4.3 / 14.9 with them, an append 4.7 / 7.7 and 4.5 / 9.5. The same
+run on fast0 a minute earlier took 3.9 / 192 for a turn and 5.8 / 193 for an
+append with backups. The root disk has not carried a 512 MiB ledger or a longer
+load.
 
 The bundled SQLite calls `fsync`. Do not tune the writer any further against the
 host's disk, and do not move the ledger to fast0.

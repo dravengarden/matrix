@@ -370,7 +370,7 @@ impl Store {
         // No writer runs before this barrier opens.
         let prefs = self.preference_documents(None).await?;
         both!(self, db, {
-            db.baseline(prefs, defaults_owner, reconcile).await?
+            db.baseline(prefs, defaults_owner, reconcile).await?;
         });
         guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
