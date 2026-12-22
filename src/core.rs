@@ -26,9 +26,11 @@ mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
+use context_rollover::BoundaryEvents as _;
 mod experiments;
 mod mcp_launch;
 mod review_defaults;
+mod rule_inputs;
 pub use review_defaults::LanguageServerTrust;
 mod btw;
 pub mod session_continuation;
@@ -540,7 +542,7 @@ struct Session {
     trash_pending: bool,
     /// Monotonic proof that no turn has begun in this session lifetime.
     startup_history_only: bool,
-    pending_actions: session_attention::PendingActions,
+    pending_actions: crate::matrix_session_rules::attention::State,
     meta: SessionMeta,
     usage_evidence: Option<context_rollover::UsageEvidence>,
     compaction_usage: context_rollover::CompactionUsage,
@@ -2387,9 +2389,7 @@ impl Hub {
                         ),
                         trash_pending: false,
                         startup_history_only,
-                        pending_actions: session_attention::PendingActions::restored(
-                            &log, runtime, &mut meta,
-                        ),
+                        pending_actions: session_attention::restored(&log, runtime, &mut meta),
                         meta,
                         code_incarnation: code_scope::CodeIncarnation::default(),
                         usage_evidence: None,
@@ -3056,7 +3056,7 @@ impl Hub {
                     worker_background: Default::default(),
                     trash_pending: false,
                     startup_history_only: !startup_failure::turn_status(meta.status),
-                    pending_actions: session_attention::PendingActions::default(),
+                    pending_actions: Default::default(),
                     meta: meta.clone(),
                     code_incarnation: code_scope::CodeIncarnation::default(),
                     usage_evidence: None,

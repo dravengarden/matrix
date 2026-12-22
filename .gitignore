@@ -3,6 +3,7 @@
 /plugins/zed/adapter/target
 /plugins/claude-code/relay/target
 /plugins/antigravity/relay/target
+/components/session-rules/target
 /packaging/account-sandbox/target
 
 # Frontend

@@ -818,6 +818,13 @@ claude-remote-relay:
     MATRIX_MCP_RELAY="$PWD/plugins/claude-code/relay/target/release/cowboy-mcp-relay" node --test tools/claude-mcp-relay.test.mjs
     bun x --no-install biome format tools/claude-mcp-relay.test.mjs
 
+# The session rules are a Cargo workspace of their own (their README says why).
+# This run also proves that they build without the Controller around them.
+session-rules-check:
+    cargo fmt --manifest-path components/session-rules/Cargo.toml -- --check
+    cargo clippy --locked --manifest-path components/session-rules/Cargo.toml --all-targets -- -D warnings
+    cargo test --locked --manifest-path components/session-rules/Cargo.toml
+
 antigravity-remote-relay:
     cargo fmt --manifest-path plugins/antigravity/relay/Cargo.toml -- --check
     cargo clippy --locked --manifest-path plugins/antigravity/relay/Cargo.toml --all-targets
@@ -966,6 +973,7 @@ fmt-write:
     cd plugins/zed/adapter && cargo fmt
     cd plugins/claude-code/relay && cargo fmt
     cd plugins/antigravity/relay && cargo fmt
+    cd components/session-rules && cargo fmt
 
 lint: clippy zed-lint lint-plugins
 
@@ -1022,6 +1030,7 @@ dependencies:
     (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
     (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
     (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
+    (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
@@ -1056,6 +1065,9 @@ structure-check:
     bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
     bun test tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
+    bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
+    bun test tools/check-session-rules_test.ts
+    bun tools/check-session-rules.ts
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
@@ -1331,6 +1343,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
+    background session-rules-check "$cargo_js"
     just namespace-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap

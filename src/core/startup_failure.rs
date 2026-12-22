@@ -1,120 +1,168 @@
-//! Distinguish failed first launches from crashes that cut off real work.
-//! The proof is monotonic within a session lifetime (even across Clear).
+//! Feeds [`crate::matrix_session_rules::startup`]: which first launches failed before
+//! any work, and which of those may be retired to Trash.
+use super::rule_inputs::{rule_now, rule_status};
 use super::{Envelope, Event, Hub, Session, SessionMeta, Status, StoreWrite, settings_keys};
+use crate::matrix_session_rules::startup::{
+    self, CleanupIntent, Command, Evidence, Sender, Startup,
+};
+use crate::matrix_session_rules::{Outcome, Rules, settled};
 use crate::prompt_origin::DeliveryOrigin;
+use crate::runtime_wire::delegation_goal::is_creation_prompt;
+use serde_json::Value;
+use std::collections::HashMap;
 
 pub(super) fn turn_status(status: Status) -> bool {
-    matches!(status, Status::Busy | Status::Interrupted)
+    startup::turn_status(rule_status(status))
 }
 
-fn turn_event(event: &Event) -> bool {
-    // ACP capabilities/configuration can arrive during the handshake without
-    // a turn. Busy and Interrupted lifecycle edges, on the other hand, prove
-    // work began even if a provider died before echoing its prompt.
+fn evidence(event: &Event) -> Evidence {
     match event {
-        Event::Lifecycle { status, .. } => turn_status(*status),
-        other => super::counts_as_activity(other),
+        Event::Lifecycle { status, .. } => Evidence::Lifecycle(rule_status(*status)),
+        other if super::counts_as_activity(other) => Evidence::Activity,
+        _ => Evidence::Metadata,
+    }
+}
+
+fn decide(
+    state: &startup::State,
+    command: Command,
+) -> Outcome<startup::State, startup::Event, crate::matrix_session_rules::Never> {
+    settled(Startup::decide(state, command, rule_now()))
+}
+
+fn sender(origin: Option<&DeliveryOrigin>) -> Sender<'_> {
+    match origin {
+        // Historical queue rows did not carry typed delivery provenance.
+        None => Sender::Unrecorded,
+        Some(DeliveryOrigin::Peer { from_session }) => Sender::Session(from_session),
+        Some(_) => Sender::Other,
     }
 }
 
 impl Session {
-    pub(super) fn startup_failed(&self) -> bool {
-        self.startup_history_only
-            && self.meta.status == Status::Crashed
-            && self.meta.parent_session_id.is_some()
-            && self.meta.forked_from.is_none()
-            && self.meta.continued_from.is_none()
-            && !self.meta.is_orchestrated_child()
-            && !self.meta.system
-            && self.meta.trigger.is_none()
-            && self.meta.execution_binding.as_ref().is_none_or(|binding| {
-                binding.managed().is_none() && binding.automation_run().is_none()
-            })
+    fn launch(&self) -> startup::Launch<'_> {
+        let meta = &self.meta;
+        startup::Launch {
+            status: rule_status(meta.status),
+            parent: meta.parent_session_id.as_deref(),
+            inherits_history: meta.forked_from.is_some() || meta.continued_from.is_some(),
+            owned_elsewhere: meta.is_orchestrated_child()
+                || meta.system
+                || meta.trigger.is_some()
+                || meta.execution_binding.as_ref().is_some_and(|binding| {
+                    binding.managed().is_some() || binding.automation_run().is_some()
+                }),
+        }
     }
 
-    /// Only an untouched initial delegation may be left in the queue. Keep
-    /// the prompt frozen in Trash, like any other trashed session's queue, so
-    /// Restore can retry it and the original peer watch can still report why
-    /// it never ran. Do not drop even a seemingly redundant owner edit.
+    pub(super) fn startup_failed(&self) -> bool {
+        self.launch().failed(self.startup_history_only)
+    }
+
     pub(super) fn can_auto_trash_startup_failure(&self) -> bool {
-        let Some(parent) = self.meta.parent_session_id.as_deref() else {
+        // The common case, before any prompt is described.
+        if !self.startup_failed() {
             return false;
+        }
+        let creation = |cmid: Option<&str>| is_creation_prompt(&self.meta.id, cmid);
+        let queue: Vec<_> = self
+            .queue
+            .iter()
+            .map(|row| startup::Prompt {
+                creation: creation(row.cmid.as_deref()),
+                senders: [sender(row.origin.as_ref()), sender(row.initiator.as_ref())],
+                customized: row.schedule.is_some() || row.explicit.is_some(),
+            })
+            .collect();
+        let dispatched: Vec<_> = self
+            .dispatched_cmids
+            .iter()
+            .map(|row| startup::Prompt {
+                creation: creation(Some(&row.cmid)),
+                senders: [Sender::Unrecorded; 2],
+                customized: false,
+            })
+            .chain(
+                self.dispatched_origins
+                    .values()
+                    .map(|record| startup::Prompt {
+                        creation: creation(Some(&record.cmid)),
+                        senders: [sender(Some(&record.origin)), sender(Some(&record.trigger))],
+                        customized: false,
+                    }),
+            )
+            .collect();
+        let holdings = startup::Holdings {
+            leaving: self.meta.closing || self.meta.trashed_at_ms.is_some() || self.trash_pending,
+            engaged: self.worker_background.worker_pinned()
+                || self.in_flight
+                || self.active_turn_id.is_some()
+                || self.dispatch_pending.is_some()
+                || self.durable_handoff_head.is_some()
+                || self.delivery_hold.is_some()
+                || self.clear_pending
+                || self.handoff_fences.blocks_dispatch()
+                || self.native_fork_staging
+                || self.editing.is_some()
+                || !self.steer_reservations.is_empty()
+                || !self.reserved_recovery_cmids.is_empty()
+                || !self.in_flight_dispatch_cmids.is_empty(),
+            drafts: self.drafts.len(),
+            queue: &queue,
+            dispatched: &dispatched,
         };
-        let from_parent = |origin: Option<&DeliveryOrigin>| match origin {
-            // Historical queue rows did not carry typed delivery provenance.
-            None => true,
-            Some(DeliveryOrigin::Peer { from_session }) => from_session == parent,
-            _ => false,
-        };
-        self.startup_failed()
-            && !self.meta.closing
-            && self.meta.trashed_at_ms.is_none()
-            && !self.trash_pending
-            && !self.worker_background.worker_pinned()
-            && !self.in_flight
-            && self.active_turn_id.is_none()
-            && self.dispatch_pending.is_none()
-            && self.durable_handoff_head.is_none()
-            && self.delivery_hold.is_none()
-            && !self.clear_pending
-            && !self.handoff_fences.blocks_dispatch()
-            && !self.native_fork_staging
-            && self.editing.is_none()
-            && self.steer_reservations.is_empty()
-            && self.reserved_recovery_cmids.is_empty()
-            && self.in_flight_dispatch_cmids.is_empty()
-            && self.dispatched_cmids.iter().all(|row| {
-                crate::runtime_wire::delegation_goal::is_creation_prompt(
-                    &self.meta.id,
-                    Some(&row.cmid),
-                )
-            })
-            && self.dispatched_origins.values().all(|record| {
-                crate::runtime_wire::delegation_goal::is_creation_prompt(
-                    &self.meta.id,
-                    Some(&record.cmid),
-                ) && from_parent(Some(&record.origin))
-                    && from_parent(Some(&record.trigger))
-            })
-            && self.drafts.is_empty()
-            && self.queue.len() <= 1
-            && self.queue.iter().all(|row| {
-                crate::runtime_wire::delegation_goal::is_creation_prompt(
-                    &self.meta.id,
-                    row.cmid.as_deref(),
-                ) && from_parent(row.origin.as_ref())
-                    && from_parent(row.initiator.as_ref())
-                    && row.schedule.is_none()
-                    && row.explicit.is_none()
-            })
+        startup::may_retire(self.startup_history_only, self.launch(), holdings)
     }
 
     /// Called on raw events, before the history reducer can omit or coalesce
     /// a delta. Report a changed projection even if status/attention did not
     /// change (e.g. a late worker echo after a crash).
     pub(super) fn observe_startup_history(&mut self, event: &Event) -> bool {
+        if !self.startup_history_only {
+            return false;
+        }
         let before = self.startup_failed();
-        self.startup_history_only &= !turn_event(event);
+        let state = startup::State {
+            unused: true,
+            ..Default::default()
+        };
+        let evidence = evidence(event);
+        self.startup_history_only = decide(&state, Command::Observe { evidence }).state.unused;
         before != self.startup_failed()
+    }
+
+    fn attempt(&self) -> startup::Attempt<'_> {
+        startup::Attempt {
+            id: &self.meta.id,
+            parent: self.meta.parent_session_id.as_deref(),
+            owner: self.meta.owner_user_id.as_deref(),
+            task: self.meta.delegation_task_id.as_deref(),
+            created_at_ms: self.meta.created_at_ms,
+        }
     }
 }
 
-/// A complete sequence suffix proves absence of work; a cleared transcript,
-/// missing/corrupt row or a cut hot prefix without a checkpoint does not.
-/// The watermark advances even for canonicalized-away raw events.
-fn only_startup_since(log: &[Envelope], after: u64, next_seq: u64) -> bool {
-    if after > next_seq {
-        return false;
+fn checkpoint_key(id: &str) -> String {
+    format!("{}{id}", settings_keys::SESSION_STARTUP_HISTORY_PREFIX)
+}
+
+fn cleanup_key(id: &str) -> String {
+    format!("{}{id}", settings_keys::SESSION_STARTUP_CLEANUP_PREFIX)
+}
+
+fn cleanup_intent(settings: &HashMap<String, Value>, id: &str) -> Option<CleanupIntent> {
+    serde_json::from_value(settings.get(&cleanup_key(id))?.clone()).ok()
+}
+
+/// The family's state, whose durable parts the Hub keeps in its settings.
+fn state(session: &Session, settings: &HashMap<String, Value>) -> startup::State {
+    startup::State {
+        unused: session.startup_history_only,
+        checkpoint: settings
+            .get(&checkpoint_key(&session.meta.id))
+            .and_then(Value::as_u64),
+        cleanup: cleanup_intent(settings, &session.meta.id),
     }
-    let suffix = log.iter().filter(|entry| entry.seq >= after);
-    let mut next = after;
-    for entry in suffix {
-        if entry.seq != next || turn_event(&entry.event) {
-            return false;
-        }
-        next = next.saturating_add(1);
-    }
-    next == next_seq
 }
 
 impl Hub {
@@ -126,22 +174,19 @@ impl Hub {
         reached_start: bool,
         next_seq: u64,
     ) -> bool {
-        if turn_status(meta.status) || log.iter().any(|entry| turn_event(&entry.event)) {
-            return false;
-        }
-        // Old rows have no checkpoint. Their already-loaded, bounded lifetime
-        // log suffices when complete. Unknown older history fails closed.
-        if reached_start && event_count == log.len() as u64 && only_startup_since(log, 0, next_seq)
-        {
-            return true;
-        }
-        self.setting(&format!(
-            "{}{id}",
-            settings_keys::SESSION_STARTUP_HISTORY_PREFIX,
-            id = meta.id
-        ))
-        .and_then(|value| value.as_u64())
-        .is_some_and(|through| only_startup_since(log, through, next_seq))
+        let rows: Vec<_> = log
+            .iter()
+            .map(|entry| (entry.seq, evidence(&entry.event)))
+            .collect();
+        startup::restored_unused(startup::Restored {
+            status: rule_status(meta.status),
+            rows: &rows,
+            complete: reached_start && event_count == log.len() as u64,
+            next_seq,
+            checkpoint: self
+                .setting(&checkpoint_key(&meta.id))
+                .and_then(|value| value.as_u64()),
+        })
     }
 
     /// A failed launch is rare: checkpoint its proven prefix once, after the
@@ -153,39 +198,35 @@ impl Hub {
         if !session.startup_failed() {
             return;
         }
-        let key = format!(
-            "{}{id}",
-            settings_keys::SESSION_STARTUP_HISTORY_PREFIX,
-            id = session.meta.id
-        );
-        let value = serde_json::json!(session.next_seq);
-        if self
-            .inner
-            .settings
-            .lock()
-            .insert(key.clone(), value.clone())
-            .as_ref()
-            == Some(&value)
-        {
-            return;
-        }
+        let next_seq = session.next_seq;
+        self.settle_startup(session, Command::Checkpoint { next_seq });
+    }
+
+    /// Decide against the settings under their lock, then store what changed.
+    fn settle_startup(&self, session: &Session, command: Command) -> bool {
+        let mut settings = self.inner.settings.lock();
+        let outcome = decide(&state(session, &settings), command);
+        let Some(event) = outcome.events.first() else {
+            return false;
+        };
+        let (key, value) = match event {
+            startup::Event::WorkBegan => return true,
+            startup::Event::CheckpointMoved => (
+                checkpoint_key(&session.meta.id),
+                serde_json::to_value(outcome.state.checkpoint),
+            ),
+            startup::Event::CleanupChanged => (
+                cleanup_key(&session.meta.id),
+                serde_json::to_value(outcome.state.cleanup),
+            ),
+        };
+        let value = value.expect("startup rule state serializes");
+        settings.insert(key.clone(), value.clone());
         if let Some(tx) = &self.inner.store_tx {
             let _ = tx.send(StoreWrite::PutSetting { key, value });
         }
+        true
     }
-}
-
-/// A persisted, one-shot reason to retire this exact failed launch. A notice
-/// is armed before enqueue, but is not a cleanup authorization until its
-/// recipient has echoed it and completed a turn. A superseding creation or a
-/// confirmed inline completion already supplies that authorization.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct CleanupIntent {
-    parent: String,
-    next_seq: u64,
-    notice_cmid: Option<String>,
-    #[serde(default)]
-    restored: bool,
 }
 
 /// A candidate for the existing reversible Trash transaction.
@@ -195,14 +236,6 @@ pub struct StartupFailureCleanup {
     pub owner_user_id: Option<String>,
     pub next_seq: u64,
     pub notice_cmid: Option<String>,
-}
-
-fn cleanup_key(id: &str) -> String {
-    format!("{}{id}", settings_keys::SESSION_STARTUP_CLEANUP_PREFIX)
-}
-
-fn cleanup_intent(value: Option<&serde_json::Value>) -> Option<CleanupIntent> {
-    serde_json::from_value(value?.clone()).ok()
 }
 
 impl Hub {
@@ -266,14 +299,6 @@ impl Hub {
         let Some(new) = sessions.get(replacement) else {
             return false;
         };
-        let Some(task) = new
-            .meta
-            .delegation_task_id
-            .as_deref()
-            .filter(|task| !task.trim().is_empty())
-        else {
-            return false;
-        };
         if new.meta.parent_session_id.as_deref() != Some(parent)
             || new.meta.trashed_at_ms.is_some()
             || new.meta.closing
@@ -283,13 +308,10 @@ impl Hub {
         {
             return false;
         }
+        let replacement = new.attempt();
         let mut armed = false;
         for session in sessions.values() {
-            if session.meta.id != replacement
-                && session.meta.parent_session_id.as_deref() == Some(parent)
-                && session.meta.owner_user_id == new.meta.owner_user_id
-                && session.meta.delegation_task_id.as_deref() == Some(task)
-                && session.meta.created_at_ms <= new.meta.created_at_ms
+            if replacement.supersedes(&session.attempt())
                 && session.can_auto_trash_startup_failure()
             {
                 armed |= self.arm_startup_cleanup(session, parent, None);
@@ -304,28 +326,14 @@ impl Hub {
         parent: &str,
         notice_cmid: Option<&str>,
     ) -> bool {
-        let key = cleanup_key(&session.meta.id);
-        let mut settings = self.inner.settings.lock();
-        if let Some(prior) = cleanup_intent(settings.get(&key))
-            && prior.next_seq == session.next_seq
-            && (prior.restored
-                || prior.notice_cmid.is_none()
-                || prior.notice_cmid.as_deref() == notice_cmid)
-        {
-            return false;
-        }
-        let value = serde_json::to_value(CleanupIntent {
-            parent: parent.to_owned(),
-            next_seq: session.next_seq,
-            notice_cmid: notice_cmid.map(str::to_owned),
-            restored: false,
-        })
-        .expect("cleanup intent serializes");
-        settings.insert(key.clone(), value.clone());
-        if let Some(tx) = &self.inner.store_tx {
-            let _ = tx.send(StoreWrite::PutSetting { key, value });
-        }
-        true
+        self.settle_startup(
+            session,
+            Command::ArmCleanup {
+                parent: parent.to_owned(),
+                next_seq: session.next_seq,
+                notice_cmid: notice_cmid.map(str::to_owned),
+            },
+        )
     }
 
     /// An explicit Restore wins over the old failure notice and superseding
@@ -335,33 +343,19 @@ impl Hub {
         if !session.startup_failed() {
             return;
         }
-        let key = cleanup_key(&session.meta.id);
-        let value = serde_json::to_value(CleanupIntent {
-            parent: session
-                .meta
-                .parent_session_id
-                .clone()
-                .expect("startup-failed child"),
-            next_seq: session.next_seq,
-            notice_cmid: None,
-            restored: true,
-        })
-        .expect("cleanup intent serializes");
-        self.inner
-            .settings
-            .lock()
-            .insert(key.clone(), value.clone());
-        if let Some(tx) = &self.inner.store_tx {
-            let _ = tx.send(StoreWrite::PutSetting { key, value });
-        }
+        let parent = session.meta.parent_session_id.clone();
+        self.settle_startup(
+            session,
+            Command::KeepRestored {
+                parent: parent.expect("startup-failed child"),
+                next_seq: session.next_seq,
+            },
+        );
     }
 
     pub(super) fn startup_cleanup_is_current(&self, session: &Session, next_seq: u64) -> bool {
-        let settings = self.inner.settings.lock();
-        cleanup_intent(settings.get(&cleanup_key(&session.meta.id))).is_some_and(|intent| {
-            !intent.restored
-                && intent.next_seq == next_seq
-                && session.meta.parent_session_id.as_deref() == Some(intent.parent.as_str())
+        cleanup_intent(&self.inner.settings.lock(), &session.meta.id).is_some_and(|intent| {
+            intent.covers(session.meta.parent_session_id.as_deref(), next_seq)
         })
     }
 
@@ -381,10 +375,8 @@ impl Hub {
                 {
                     return None;
                 }
-                let intent = cleanup_intent(settings.get(&cleanup_key(&session.meta.id)))?;
-                if intent.restored
-                    || intent.next_seq != session.next_seq
-                    || session.meta.parent_session_id.as_deref() != Some(intent.parent.as_str())
+                let intent = cleanup_intent(&settings, &session.meta.id)?;
+                if !intent.covers(session.meta.parent_session_id.as_deref(), session.next_seq)
                     || !sessions
                         .get(&intent.parent)
                         .is_some_and(|p| p.meta.owner_user_id == session.meta.owner_user_id)
@@ -407,18 +399,14 @@ impl Hub {
     /// Even a late worker snapshot changing Crashed to Exited cannot hide
     /// its failure from the parent.
     pub(super) fn initial_prompt_auto_trashed(&self, session: &Session, cmid: &str) -> bool {
-        if !session.startup_history_only
-            || session.meta.trashed_at_ms.is_none()
-            || !crate::runtime_wire::delegation_goal::is_creation_prompt(
-                &session.meta.id,
-                Some(cmid),
-            )
-        {
+        let trashed = session.meta.trashed_at_ms.is_some();
+        let creation = is_creation_prompt(&session.meta.id, Some(cmid));
+        // Peer progress asks this for every queued prompt it watches.
+        if !(session.startup_history_only && trashed && creation) {
             return false;
         }
-        let settings = self.inner.settings.lock();
-        cleanup_intent(settings.get(&cleanup_key(&session.meta.id)))
-            .is_some_and(|intent| !intent.restored)
+        let state = state(session, &self.inner.settings.lock());
+        startup::retired_prompt(&state, trashed, creation)
     }
 
     /// Has this actual peer notice been echoed and has its recipient finished
