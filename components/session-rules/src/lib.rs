@@ -12,10 +12,14 @@
 //! See `README.md` for the families that have moved and those that remain.
 
 pub mod attention;
+pub mod configuration;
 pub mod context;
 pub mod fork;
 mod kernel;
 pub mod lineage;
+pub mod parent;
+pub mod release;
+pub mod reload;
 pub mod snapshot;
 pub mod startup;
 pub mod transcript;
