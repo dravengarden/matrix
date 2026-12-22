@@ -29,7 +29,31 @@ pub use snapshot::{DelegatedChildWatchFact, QuotaHoldFact, SupervisionSnapshot, 
 pub const COMPONENT: &str = "session-supervisor";
 /// Delegated executor quota-hold wait threshold (10 minutes).
 pub const DELEGATED_QUOTA_WAIT_MS: i64 = 10 * 60 * 1_000;
+/// Initial retry backoff after a failed Pack turn (15 s, > 5 s poll interval).
+pub(crate) const INITIAL_FAILURE_BACKOFF_MS: i64 = 15_000;
+/// Maximum retry backoff after repeated failed Pack turns (5 minutes).
+pub(crate) const MAX_FAILURE_BACKOFF_MS: i64 = 5 * 60 * 1_000;
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(5);
+
+pub(crate) fn failure_backoff_ms(consecutive_failures: u32) -> i64 {
+    let shift = consecutive_failures.saturating_sub(1).min(10);
+    INITIAL_FAILURE_BACKOFF_MS
+        .saturating_mul(1_i64 << shift)
+        .min(MAX_FAILURE_BACKOFF_MS)
+}
+
+#[derive(Clone, Debug)]
+struct CachedObservation {
+    fact_digest: String,
+    notice: Option<SupervisorNotice>,
+    next_due_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FailureBackoff {
+    consecutive_failures: u32,
+    retry_after_ms: i64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,8 +130,12 @@ pub enum ObserveOutcome {
 pub struct Runtime {
     home: parking_lot::RwLock<Option<Arc<HomeAdmissionHttpService>>>,
     opted_in: parking_lot::RwLock<HashMap<String, BTreeSet<String>>>,
-    views: parking_lot::RwLock<HashMap<String, SupervisorNotice>>,
+    observations: parking_lot::RwLock<HashMap<String, CachedObservation>>,
+    backoffs: parking_lot::RwLock<HashMap<String, FailureBackoff>>,
+    session_locks: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     session_rev: AtomicU64,
+    #[cfg(test)]
+    turn_attempts: AtomicU64,
     degraded: parking_lot::RwLock<Option<String>>,
     wake: Notify,
 }
@@ -115,11 +143,16 @@ pub struct Runtime {
 impl Runtime {
     pub fn attach_home(&self, home: Arc<HomeAdmissionHttpService>) {
         *self.home.write() = Some(home);
+        self.observations.write().clear();
+        self.backoffs.write().clear();
+        self.clear_degraded();
     }
 
     #[cfg(test)]
     pub(crate) fn detach_home(&self) {
         *self.home.write() = None;
+        self.observations.write().clear();
+        self.backoffs.write().clear();
     }
 
     pub fn home(&self) -> Option<Arc<HomeAdmissionHttpService>> {
@@ -152,7 +185,24 @@ impl Runtime {
     }
 
     pub fn clear_view(&self, session_id: &str) {
-        self.views.write().remove(session_id);
+        self.observations.write().remove(session_id);
+        self.backoffs.write().remove(session_id);
+        let mut locks = self.session_locks.lock();
+        if locks
+            .get(session_id)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            locks.remove(session_id);
+        }
+    }
+
+    fn session_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.session_locks.lock();
+        Arc::clone(
+            locks
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     pub fn replace_opt_ins(&self, entries: Vec<(String, BTreeSet<String>)>) {
@@ -196,10 +246,115 @@ impl Runtime {
         *self.degraded.write() = None;
     }
 
+    fn cached_if_unchanged(
+        &self,
+        session_id: &str,
+        fact_digest: &str,
+        next_due_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Option<Option<Box<SupervisorNotice>>> {
+        if self.backoffs.read().contains_key(session_id) {
+            return None;
+        }
+        let mut observations = self.observations.write();
+        let entry = observations.get_mut(session_id)?;
+        let threshold_due = entry.next_due_at_ms.is_some_and(|due| now_ms >= due);
+        if entry.fact_digest != fact_digest || threshold_due {
+            return None;
+        }
+        // Slide future stale deadline forward if cached usage refreshed with
+        // unchanged facts; fixed thresholds (delegated wait, reset) stay equal.
+        entry.next_due_at_ms = next_due_at_ms;
+        Some(refresh_cached_notice(entry.notice.as_ref(), now_ms))
+    }
+
+    fn is_backed_off(&self, session_id: &str, now_ms: i64) -> bool {
+        self.backoffs
+            .read()
+            .get(session_id)
+            .is_some_and(|backoff| now_ms < backoff.retry_after_ms)
+    }
+
+    fn record_failure(&self, session_id: &str, now_ms: i64, reason: String) {
+        self.mark_degraded(reason);
+        let mut backoffs = self.backoffs.write();
+        let failures = backoffs
+            .get(session_id)
+            .map_or(1, |prev| prev.consecutive_failures.saturating_add(1));
+        let delay_ms = failure_backoff_ms(failures);
+        backoffs.insert(
+            session_id.to_owned(),
+            FailureBackoff {
+                consecutive_failures: failures,
+                retry_after_ms: now_ms.saturating_add(delay_ms),
+            },
+        );
+    }
+
+    fn record_success(&self, session_id: &str, observation: CachedObservation) {
+        self.clear_degraded();
+        self.backoffs.write().remove(session_id);
+        self.observations
+            .write()
+            .insert(session_id.to_owned(), observation);
+    }
+
     #[cfg(test)]
     pub(crate) fn cached_notice(&self, session_id: &str) -> Option<SupervisorNotice> {
-        self.views.read().get(session_id).cloned()
+        self.observations
+            .read()
+            .get(session_id)
+            .and_then(|entry| entry.notice.clone())
     }
+
+    #[cfg(test)]
+    pub(crate) fn turn_attempts(&self) -> u64 {
+        self.turn_attempts.load(Ordering::Acquire)
+    }
+}
+
+fn refresh_cached_notice(
+    notice: Option<&SupervisorNotice>,
+    now_ms: i64,
+) -> Option<Box<SupervisorNotice>> {
+    let mut cloned = notice?.clone();
+    for child in &mut cloned.delegated_children {
+        child.waiting_ms = now_ms.saturating_sub(child.started_at_ms).max(0);
+    }
+    Some(Box::new(cloned))
+}
+
+async fn run_pack_turn(
+    state: &AppState,
+    home: &HomeAdmissionHttpService,
+    meta: &crate::core::SessionMeta,
+    mut snap: SupervisionSnapshot,
+) -> Result<SupervisorActorState, String> {
+    let rev = state.session_supervisor.next_session_rev();
+    snap.session_rev = rev;
+    let input = serde_json::to_value(&snap)
+        .map_err(|error| format!("snapshot serialization failed: {error}"))?;
+    let actor = actor_id(&meta.id);
+    let op_id = format!("sup-{}-{rev}-{:016x}", meta.id, rand::random::<u64>());
+    #[cfg(test)]
+    state
+        .session_supervisor
+        .turn_attempts
+        .fetch_add(1, Ordering::AcqRel);
+    home.component_turn(COMPONENT, &actor, &op_id, input)
+        .await
+        .map_err(|error| format!("component_turn failed: {error}"))?;
+    let raw_state = home
+        .local_state(&actor)
+        .await
+        .map_err(|error| format!("actor state unreadable: {error}"))?
+        .ok_or_else(|| "actor state missing after turn".to_owned())?;
+    let actor_state = serde_json::from_value::<SupervisorActorState>(raw_state)
+        .map_err(|error| format!("actor state malformed: {error}"))?;
+    if actor_state.session_id != meta.id {
+        return Err("actor state sessionId mismatch".to_owned());
+    }
+    Ok(actor_state)
 }
 
 pub fn actor_id(session_id: &str) -> String {
@@ -208,7 +363,9 @@ pub fn actor_id(session_id: &str) -> String {
 
 /// Observe one session once through the `session-supervisor` Pack, using an
 /// explicit `now_ms`. Creates no actor when globally disabled, opted out,
-/// deleted/ineligible, or when the Pack is unavailable.
+/// deleted/ineligible, or when the Pack is unavailable. Skips the ledger turn
+/// and serves the cached view whenever non-volatile facts are unchanged and no
+/// time threshold is due.
 pub async fn observe_session_at(
     state: &AppState,
     session_id: &str,
@@ -258,59 +415,41 @@ pub async fn observe_session_at(
             .mark_degraded("component not configured on Home".into());
         return ObserveOutcome::PackUnavailable;
     }
-    let rev = state.session_supervisor.next_session_rev();
-    let snap = snapshot::build_snapshot(state, &meta, rev, now_ms, is_replay).await;
-    let Ok(input) = serde_json::to_value(&snap) else {
-        return ObserveOutcome::PackUnavailable;
-    };
-    let actor = actor_id(&meta.id);
-    let op_id = format!("sup-{}-{rev}-{:016x}", meta.id, rand::random::<u64>());
-    if let Err(error) = home.component_turn(COMPONENT, &actor, &op_id, input).await {
-        state
-            .session_supervisor
-            .mark_degraded(format!("component_turn failed: {error}"));
+    let lock = state.session_supervisor.session_lock(&meta.id);
+    let _guard = lock.lock().await;
+
+    let built = snapshot::build_snapshot(state, &meta, 0, now_ms, is_replay).await;
+    if let Some(cached_notice) = state.session_supervisor.cached_if_unchanged(
+        &meta.id,
+        &built.fact_digest,
+        built.next_due_at_ms,
+        now_ms,
+    ) {
+        return ObserveOutcome::Observed {
+            notice: cached_notice,
+            notified: 0,
+        };
+    }
+    if state.session_supervisor.is_backed_off(&meta.id, now_ms) {
         return ObserveOutcome::PackUnavailable;
     }
-    let raw_state = match home.local_state(&actor).await {
-        Ok(Some(value)) => value,
-        Ok(None) => {
+    let actor_state = match run_pack_turn(state, &home, &meta, built.snapshot).await {
+        Ok(parsed) => parsed,
+        Err(reason) => {
             state
                 .session_supervisor
-                .mark_degraded("actor state missing after turn".into());
-            return ObserveOutcome::PackUnavailable;
-        }
-        Err(error) => {
-            state
-                .session_supervisor
-                .mark_degraded(format!("actor state unreadable: {error}"));
+                .record_failure(&meta.id, now_ms, reason);
             return ObserveOutcome::PackUnavailable;
         }
     };
-    let actor_state = match serde_json::from_value::<SupervisorActorState>(raw_state) {
-        Ok(parsed) if parsed.session_id == meta.id => parsed,
-        Ok(_) => {
-            state
-                .session_supervisor
-                .mark_degraded("actor state sessionId mismatch".into());
-            return ObserveOutcome::PackUnavailable;
-        }
-        Err(error) => {
-            state
-                .session_supervisor
-                .mark_degraded(format!("actor state malformed: {error}"));
-            return ObserveOutcome::PackUnavailable;
-        }
-    };
-    state.session_supervisor.clear_degraded();
-    if let Some(notice) = actor_state.notice.as_ref() {
-        state
-            .session_supervisor
-            .views
-            .write()
-            .insert(meta.id.clone(), notice.clone());
-    } else {
-        state.session_supervisor.clear_view(&meta.id);
-    }
+    state.session_supervisor.record_success(
+        &meta.id,
+        CachedObservation {
+            fact_digest: built.fact_digest,
+            notice: actor_state.notice.clone(),
+            next_due_at_ms: built.next_due_at_ms,
+        },
+    );
     let mut notified = 0;
     if !is_replay {
         for proposal in &actor_state.pending_notifications {

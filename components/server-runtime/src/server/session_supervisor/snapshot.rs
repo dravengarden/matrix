@@ -8,6 +8,7 @@
 use super::DELEGATED_QUOTA_WAIT_MS;
 use crate::agent_model::Status;
 use crate::core::SessionMeta;
+use crate::digest::hex_sha256;
 use crate::server::AppState;
 use crate::server::provider_accounts::controls::{self, ConfirmedQuotaHold, QuotaHoldCheck};
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,142 @@ pub struct SupervisionSnapshot {
     pub usable_agents: Vec<UsableAgentFact>,
 }
 
+/// Snapshot bundled with its volatile-free fact digest and earliest future
+/// time threshold (`> now_ms`) that would require a new Pack turn.
+pub(crate) struct BuiltSnapshot {
+    pub snapshot: SupervisionSnapshot,
+    pub fact_digest: String,
+    pub next_due_at_ms: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct StableQuotaHold<'a> {
+    status: &'a str,
+    account_id: Option<&'a str>,
+    provider_id: Option<&'a str>,
+    quota_group: Option<&'a str>,
+    cause_id: Option<&'a str>,
+    cause_epoch: Option<&'a str>,
+    reason: Option<&'a str>,
+    reset_at_ms: Option<i64>,
+}
+
+impl<'a> From<&'a QuotaHoldFact> for StableQuotaHold<'a> {
+    fn from(fact: &'a QuotaHoldFact) -> Self {
+        Self {
+            status: &fact.status,
+            account_id: fact.account_id.as_deref(),
+            provider_id: fact.provider_id.as_deref(),
+            quota_group: fact.quota_group.as_deref(),
+            cause_id: fact.cause_id.as_deref(),
+            cause_epoch: fact.cause_epoch.as_deref(),
+            reason: fact.reason.as_deref(),
+            reset_at_ms: fact.reset_at_ms,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct StableDelegatedChild<'a> {
+    child_session_id: &'a str,
+    child_title: &'a str,
+    prompt_id: &'a str,
+    task_id: Option<&'a str>,
+    started_at_ms: i64,
+    prompt_still_queued: bool,
+    quota_hold: StableQuotaHold<'a>,
+}
+
+#[derive(Serialize)]
+struct StableSnapshotFacts<'a> {
+    session_id: &'a str,
+    incarnation: i64,
+    clear_gen: i64,
+    has_waiting_work: bool,
+    quota_hold: StableQuotaHold<'a>,
+    watched_children: Vec<StableDelegatedChild<'a>>,
+    usable_agents: &'a [UsableAgentFact],
+}
+
+/// Canonical digest of the non-volatile facts in `snapshot`. Excludes
+/// `session_rev`, `account_control_rev`, `now_ms`, `is_replay`, every
+/// `observed_at_ms`, and any derived `waiting_ms`.
+pub(crate) fn stable_fact_digest(snapshot: &SupervisionSnapshot) -> String {
+    let stable = StableSnapshotFacts {
+        session_id: &snapshot.session_id,
+        incarnation: snapshot.incarnation,
+        clear_gen: snapshot.clear_gen,
+        has_waiting_work: snapshot.has_waiting_work,
+        quota_hold: StableQuotaHold::from(&snapshot.quota_hold),
+        watched_children: snapshot
+            .watched_children
+            .iter()
+            .map(|child| StableDelegatedChild {
+                child_session_id: &child.child_session_id,
+                child_title: &child.child_title,
+                prompt_id: &child.prompt_id,
+                task_id: child.task_id.as_deref(),
+                started_at_ms: child.started_at_ms,
+                prompt_still_queued: child.prompt_still_queued,
+                quota_hold: StableQuotaHold::from(&child.quota_hold),
+            })
+            .collect(),
+        usable_agents: &snapshot.usable_agents,
+    };
+    let bytes = serde_json::to_vec(&stable).expect("stable supervisor snapshot serializes");
+    hex_sha256(&bytes)
+}
+
+fn push_future_due(earliest: &mut Option<i64>, candidate_ms: i64, now_ms: i64) {
+    if candidate_ms > now_ms {
+        *earliest = Some(earliest.map_or(candidate_ms, |cur| cur.min(candidate_ms)));
+    }
+}
+
+fn cached_usage_stale_at(fact: &QuotaHoldFact) -> Option<i64> {
+    if fact.status == "unknown" {
+        return None;
+    }
+    fact.observed_at_ms
+        .filter(|&ts| ts > 0)
+        .map(|ts| ts.saturating_add(MAX_CACHED_USAGE_AGE_MS).saturating_add(1))
+}
+
+fn inspect_session_quota_hold_with_stale(
+    state: &AppState,
+    meta: &SessionMeta,
+    now_ms: i64,
+) -> (QuotaHoldFact, i64, Option<i64>) {
+    match controls::inspect_quota_hold(&state.accounts, meta, now_ms) {
+        QuotaHoldCheck::Confirmed(hold) => {
+            let rev = hold.control_revision;
+            (QuotaHoldFact::confirmed(hold, now_ms), rev, None)
+        }
+        QuotaHoldCheck::None { control_revision } => {
+            // Governed accounts without an account_controls hold (such as named
+            // Claude accounts today) may still have a confirmed cached-usage hold,
+            // unless the account is stopped by a higher-severity control state.
+            if !controls::account_has_active_issue(
+                &state.accounts,
+                meta.provider_account_id.as_str(),
+                now_ms,
+            ) {
+                let cached = inspect_cached_usage_hold(state, meta, now_ms);
+                if cached.status == "confirmed" {
+                    let stale_at = cached_usage_stale_at(&cached);
+                    return (cached, control_revision, stale_at);
+                }
+            }
+            (QuotaHoldFact::none(now_ms), control_revision, None)
+        }
+        QuotaHoldCheck::Unknown => {
+            let fact = inspect_cached_usage_hold(state, meta, now_ms);
+            let stale_at = cached_usage_stale_at(&fact);
+            (fact, 0, stale_at)
+        }
+    }
+}
+
 /// Inspect confirmed quota holds for `meta` from existing Controller state
 /// (account controls first, then fresh cached usage for non-governed providers).
 pub(crate) fn inspect_session_quota_hold(
@@ -129,19 +266,8 @@ pub(crate) fn inspect_session_quota_hold(
     meta: &SessionMeta,
     now_ms: i64,
 ) -> (QuotaHoldFact, i64) {
-    match controls::inspect_quota_hold(&state.accounts, meta, now_ms) {
-        QuotaHoldCheck::Confirmed(hold) => {
-            let rev = hold.control_revision;
-            (QuotaHoldFact::confirmed(hold, now_ms), rev)
-        }
-        QuotaHoldCheck::None { control_revision } => {
-            (QuotaHoldFact::none(now_ms), control_revision)
-        }
-        QuotaHoldCheck::Unknown => {
-            let fact = inspect_cached_usage_hold(state, meta, now_ms);
-            (fact, 0)
-        }
-    }
+    let (fact, rev, _) = inspect_session_quota_hold_with_stale(state, meta, now_ms);
+    (fact, rev)
 }
 
 fn service_usage_provider(provider_id: &str) -> Option<&'static str> {
@@ -390,11 +516,11 @@ pub(crate) fn session_has_waiting_work(
     queued || meta.resource_wait.is_some() || (meta.status == Status::Busy && hold_confirmed)
 }
 
-pub(crate) fn collect_watched_children(
+fn collect_watched_children_with_stale(
     state: &AppState,
     parent: &SessionMeta,
     now_ms: i64,
-) -> Vec<DelegatedChildWatchFact> {
+) -> Vec<(DelegatedChildWatchFact, Option<i64>)> {
     let Some(owner) = parent.owner_user_id.as_deref() else {
         return Vec::new();
     };
@@ -417,23 +543,43 @@ pub(crate) fn collect_watched_children(
             .hub
             .queued_message(&watch.target, &watch.prompt)
             .is_some();
-        let (quota_hold, _) = inspect_session_quota_hold(state, child, now_ms);
+        let (quota_hold, _, stale_at) = inspect_session_quota_hold_with_stale(state, child, now_ms);
         let child_title = if child.title.trim().is_empty() {
             child.id.clone()
         } else {
             child.title.clone()
         };
-        out.push(DelegatedChildWatchFact {
-            child_session_id: watch.target,
-            child_title,
-            prompt_id: watch.prompt,
-            task_id: watch.task_id,
-            started_at_ms: watch.started_at_ms,
-            prompt_still_queued,
-            quota_hold,
-        });
+        out.push((
+            DelegatedChildWatchFact {
+                child_session_id: watch.target,
+                child_title,
+                prompt_id: watch.prompt,
+                task_id: watch.task_id,
+                started_at_ms: watch.started_at_ms,
+                prompt_still_queued,
+                quota_hold,
+            },
+            stale_at,
+        ));
     }
+    out.sort_unstable_by(|(left, _), (right, _)| {
+        left.started_at_ms
+            .cmp(&right.started_at_ms)
+            .then_with(|| left.child_session_id.cmp(&right.child_session_id))
+            .then_with(|| left.prompt_id.cmp(&right.prompt_id))
+    });
     out
+}
+
+pub(crate) fn collect_watched_children(
+    state: &AppState,
+    parent: &SessionMeta,
+    now_ms: i64,
+) -> Vec<DelegatedChildWatchFact> {
+    collect_watched_children_with_stale(state, parent, now_ms)
+        .into_iter()
+        .map(|(fact, _)| fact)
+        .collect()
 }
 
 async fn collect_usable_agents(
@@ -515,7 +661,7 @@ pub(crate) async fn build_snapshot(
     session_rev: u64,
     now_ms: i64,
     is_replay: bool,
-) -> SupervisionSnapshot {
+) -> BuiltSnapshot {
     let clear_gen = match state.store.as_ref() {
         Some(store) => store
             .session_widget_generation(&meta.id)
@@ -524,28 +670,52 @@ pub(crate) async fn build_snapshot(
             .max(0),
         None => 0,
     };
-    let (quota_hold, account_control_rev) = inspect_session_quota_hold(state, meta, now_ms);
+    let (quota_hold, account_control_rev, direct_stale_at) =
+        inspect_session_quota_hold_with_stale(state, meta, now_ms);
     let hold_confirmed = quota_hold.status == "confirmed";
     let has_waiting_work = session_has_waiting_work(state, meta, hold_confirmed);
-    let watched_children = collect_watched_children(state, meta, now_ms);
+    let watched_with_stale = collect_watched_children_with_stale(state, meta, now_ms);
+
+    let mut next_due_at_ms = None;
+    if hold_confirmed && let Some(reset_at) = quota_hold.reset_at_ms {
+        push_future_due(&mut next_due_at_ms, reset_at, now_ms);
+    }
+    if let Some(stale_at) = direct_stale_at {
+        push_future_due(&mut next_due_at_ms, stale_at, now_ms);
+    }
 
     let mut blocked_accounts = HashSet::new();
     if hold_confirmed && let Some(acct) = quota_hold.account_id.as_ref() {
         blocked_accounts.insert(acct.clone());
     }
-    for child in &watched_children {
-        if child.quota_hold.status == "confirmed"
-            && let Some(acct) = child.quota_hold.account_id.as_ref()
-        {
-            blocked_accounts.insert(acct.clone());
+    let mut watched_children = Vec::with_capacity(watched_with_stale.len());
+    for (child, child_stale_at) in watched_with_stale {
+        if child.quota_hold.status == "confirmed" {
+            if let Some(acct) = child.quota_hold.account_id.as_ref() {
+                blocked_accounts.insert(acct.clone());
+            }
+            if child.prompt_still_queued && child.started_at_ms > 0 {
+                push_future_due(
+                    &mut next_due_at_ms,
+                    child.started_at_ms.saturating_add(DELEGATED_QUOTA_WAIT_MS),
+                    now_ms,
+                );
+            }
+            if let Some(reset_at) = child.quota_hold.reset_at_ms {
+                push_future_due(&mut next_due_at_ms, reset_at, now_ms);
+            }
         }
+        if let Some(stale_at) = child_stale_at {
+            push_future_due(&mut next_due_at_ms, stale_at, now_ms);
+        }
+        watched_children.push(child);
     }
     let usable_agents = match meta.owner_user_id.as_deref() {
         Some(owner) => collect_usable_agents(state, owner, &blocked_accounts, now_ms).await,
         None => Vec::new(),
     };
     let incarnation = meta.created_at_ms.unwrap_or(1).max(0);
-    SupervisionSnapshot {
+    let snapshot = SupervisionSnapshot {
         kind: "observe".into(),
         session_id: meta.id.clone(),
         incarnation,
@@ -558,6 +728,12 @@ pub(crate) async fn build_snapshot(
         quota_hold,
         watched_children,
         usable_agents,
+    };
+    let fact_digest = stable_fact_digest(&snapshot);
+    BuiltSnapshot {
+        snapshot,
+        fact_digest,
+        next_due_at_ms,
     }
 }
 

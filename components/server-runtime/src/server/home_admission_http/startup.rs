@@ -86,6 +86,13 @@ impl<B: PoolBackend, E: ActorPackExecutor> OpenedHomeAdmission<B, E> {
             .context("Home runtime closed")
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn ledger_scalar(&self, sql: &str) -> i64 {
+        self.checkpoints
+            .with_reader(|db| Ok(db.query_row(sql, [], |row| row.get(0))?))
+            .expect("query home ledger scalar")
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         if let Some(DrainOutcome::ForcedAfterTimeout { remaining_leases }) =
             self.service.shutdown().await?

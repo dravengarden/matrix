@@ -948,3 +948,326 @@ async fn deleted_cleared_and_forked_sessions_behave_safely_and_http_is_owner_onl
 
     opened.shutdown().await.unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unchanged_observations_and_get_commit_once_and_fact_change_commits_one_more() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let reset = now + 3_600_000;
+    let acct = "88888888-8888-4888-8888-888888888888";
+    seed_session(
+        &fixture,
+        "s-steady",
+        "antigravity",
+        acct,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-steady", true)
+        .await
+        .unwrap();
+
+    // 100 observations of an unchanged session with advancing timestamps and
+    // replay flag flips produce exactly ONE ledger turn (`seen_ops` & `log`).
+    for i in 0..100_i64 {
+        let outcome = observe_session_at(state, "s-steady", now + i * 5_000, i == 0).await;
+        assert_eq!(
+            outcome,
+            ObserveOutcome::Observed {
+                notice: None,
+                notified: 0,
+            }
+        );
+    }
+    assert_eq!(state.session_supervisor.turn_attempts(), 1);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 1);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM log"), 1);
+
+    // Repeated HTTP GETs when nothing changed must never commit to the ledger.
+    let router = supervisor_http_router(
+        Arc::clone(state),
+        OWNER_ID,
+        crate::prompt_origin::RequestCaller::Person,
+    );
+    for _ in 0..5 {
+        let (code, view) =
+            call_http(&router, "GET", "/api/sessions/s-steady/supervisor", None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(view["status"], "watching");
+    }
+    assert_eq!(state.session_supervisor.turn_attempts(), 1);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 1);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM log"), 1);
+
+    // A real fact change (confirmed rate limit appears) commits exactly one more turn.
+    let change_at = now + 600_000;
+    seed_confirmed_rate_limit(state, acct, reset, change_at).await;
+    match observe_session_at(state, "s-steady", change_at, false).await {
+        ObserveOutcome::Observed {
+            notice: Some(n),
+            notified: 1,
+        } => {
+            assert_eq!(n.case_kind, "session_quota_hold");
+            assert_eq!(n.reset_at_ms, Some(reset));
+        }
+        other => panic!("expected Case 1 notice after fact change, got {other:?}"),
+    }
+    assert_eq!(state.session_supervisor.turn_attempts(), 2);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 2);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM log"), 2);
+
+    // Subsequent unchanged observations and GETs serve the cached notice with 0 ledger writes.
+    for i in 1..=20_i64 {
+        match observe_session_at(state, "s-steady", change_at + i * 5_000, false).await {
+            ObserveOutcome::Observed {
+                notice: Some(n),
+                notified: 0,
+            } => assert_eq!(n.case_kind, "session_quota_hold"),
+            other => panic!("expected cached Case 1 notice, got {other:?}"),
+        }
+    }
+    let (code, view) = call_http(&router, "GET", "/api/sessions/s-steady/supervisor", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(view["status"], "blocked");
+    assert_eq!(view["notice"]["caseKind"], "session_quota_hold");
+    assert_eq!(state.session_supervisor.turn_attempts(), 2);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 2);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM log"), 2);
+
+    // Passing the reset-time threshold triggers one turn and clears the expired notice.
+    assert_eq!(
+        observe_session_at(state, "s-steady", reset, false).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert_eq!(state.session_supervisor.turn_attempts(), 3);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 3);
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ten_minute_delegated_threshold_and_usage_staleness_fire_without_fact_change() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let reset = now + 3_600_000;
+    let child_acct = "99999999-9999-4999-8999-999999999999";
+    let parent_acct = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    seed_session(
+        &fixture,
+        "parent-timer",
+        "codex",
+        parent_acct,
+        None,
+        Status::Running,
+    )
+    .await;
+    seed_session(
+        &fixture,
+        "child-timer",
+        "antigravity",
+        child_acct,
+        Some("q-child"),
+        Status::Running,
+    )
+    .await;
+    seed_confirmed_rate_limit(state, child_acct, reset, now).await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "parent-timer", true)
+        .await
+        .unwrap();
+
+    // Child watch started 9 minutes before `now`.
+    let started_at = now - 9 * 60_000;
+    state.peer_watches.insert_watch_for_test(
+        "parent-timer",
+        OWNER_ID,
+        "child-timer",
+        "q-child",
+        Some("task-timer"),
+        started_at,
+    );
+
+    // Every 5 s from 9m 00s to 9m 55s -> still exactly ONE ledger turn.
+    for tick in 0..12_i64 {
+        assert_eq!(
+            observe_session_at(state, "parent-timer", now + tick * 5_000, false).await,
+            ObserveOutcome::Observed {
+                notice: None,
+                notified: 0,
+            }
+        );
+    }
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 1);
+
+    // At exactly 10m 00s with ZERO fact changes -> threshold fires on time!
+    let at_10m = started_at + DELEGATED_QUOTA_WAIT_MS;
+    match observe_session_at(state, "parent-timer", at_10m, false).await {
+        ObserveOutcome::Observed {
+            notice: Some(n),
+            notified: 1,
+        } => {
+            assert_eq!(n.case_kind, "delegated_quota_hold");
+            assert_eq!(n.delegated_children[0].waiting_ms, DELEGATED_QUOTA_WAIT_MS);
+        }
+        other => panic!("expected Case 2 notice at 10m threshold, got {other:?}"),
+    }
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 2);
+
+    // Further 5 s polls after 10m stay cached (0 ledger turns) while refreshing waiting_ms in memory.
+    for tick in 1..=6_i64 {
+        let t = at_10m + tick * 5_000;
+        match observe_session_at(state, "parent-timer", t, false).await {
+            ObserveOutcome::Observed {
+                notice: Some(n),
+                notified: 0,
+            } => {
+                assert_eq!(n.delegated_children[0].waiting_ms, t - started_at);
+            }
+            other => panic!("expected cached Case 2 notice after 10m, got {other:?}"),
+        }
+    }
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 2);
+
+    // Cached usage: refreshing observed_at_ms with identical quota facts commits 0 turns,
+    // while crossing MAX_CACHED_USAGE_AGE_MS triggers 1 turn and clears the stale notice.
+    let claude_acct = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    seed_session(
+        &fixture,
+        "s-usage-stale",
+        "claude-code",
+        claude_acct,
+        Some("q1"),
+        Status::Busy,
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-usage-stale", true)
+        .await
+        .unwrap();
+    let set_usage = |observed_at_ms: i64| {
+        let slot = state.usage.native.entry(OWNER_ID, claude_acct);
+        let mut entry = slot.data.lock();
+        entry.usage = Some(json!({
+            "observed_at_ms": observed_at_ms,
+            "rate_limits": {
+                "five_hour": {
+                    "utilization": 100.0,
+                    "resets_at": chrono::DateTime::from_timestamp_millis(reset).unwrap().to_rfc3339()
+                }
+            }
+        }));
+    };
+    set_usage(now);
+    assert!(matches!(
+        observe_session_at(state, "s-usage-stale", now, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 1,
+        }
+    ));
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 3);
+
+    // Collector refreshes observed_at_ms 5 m later with same 100% exhaustion -> 0 extra turns.
+    set_usage(now + 5 * 60_000);
+    assert!(matches!(
+        observe_session_at(state, "s-usage-stale", now + 5 * 60_000 + 5_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 0,
+        }
+    ));
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 3);
+
+    // 15 m after the refreshed observation, usage goes stale -> 1 turn clears the notice.
+    let stale_at = now + 5 * 60_000 + snapshot::MAX_CACHED_USAGE_AGE_MS + 1;
+    assert_eq!(
+        observe_session_at(state, "s-usage-stale", stale_at, false).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 4);
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_turn_retries_with_bounded_exponential_backoff_not_every_5s() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let broken = broken_supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&broken)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    seed_session(
+        &fixture,
+        "s-backoff",
+        "antigravity",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-backoff", true)
+        .await
+        .unwrap();
+
+    // Poll every 5 s for 20 minutes (241 ticks) against a broken Pack.
+    // Expected retry offsets from t=0:
+    //   #1 at 0s (backoff 15s)
+    //   #2 at 15s (backoff 30s -> 45s)
+    //   #3 at 45s (backoff 60s -> 105s)
+    //   #4 at 105s (backoff 120s -> 225s)
+    //   #5 at 225s (backoff 240s -> 465s)
+    //   #6 at 465s (backoff capped 300s -> 765s)
+    //   #7 at 765s (backoff capped 300s -> 1065s)
+    //   #8 at 1065s (backoff capped 300s -> 1365s > 1200s)
+    let mut attempt_offsets_secs = Vec::new();
+    let mut prev_attempts = state.session_supervisor.turn_attempts();
+    for tick in 0..=240_i64 {
+        let offset_s = tick * 5;
+        assert_eq!(
+            observe_session_at(state, "s-backoff", now + offset_s * 1_000, false).await,
+            ObserveOutcome::PackUnavailable
+        );
+        let cur = state.session_supervisor.turn_attempts();
+        if cur > prev_attempts {
+            attempt_offsets_secs.push(offset_s);
+            prev_attempts = cur;
+        }
+    }
+    assert_eq!(
+        attempt_offsets_secs,
+        vec![0, 15, 45, 105, 225, 465, 765, 1065]
+    );
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 0);
+
+    opened.shutdown().await.unwrap();
+}
