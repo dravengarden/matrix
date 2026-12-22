@@ -2953,6 +2953,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_clear_after_the_update_stop_left_still_sends_its_own_stop() {
+        // 2026-12-22, sess-ts61k0pp: the owner cleared the conversation while a
+        // Provider update was replacing its worker. The Clear's stop was
+        // withheld forever because the update's stop already owned the durable
+        // phase, so the replacement never owned its execution environment and
+        // the session crashed after the 240-second resume timeout.
+        let id = "clear-mid-update";
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(
+            32,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(sink));
+        hub.create_local_session(
+            id.into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.set_status(id, Status::Running, None);
+        let mut worker = super::super::tests::snapshot(id);
+        worker.state = WorkerState::Running;
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+        runtime.connect_for_test();
+
+        let acks = hub.store_ack_sink();
+        let writer = tokio::spawn(async move {
+            let mut stop_owner = None;
+            while let Some(write) = store_rx.recv().await {
+                match write {
+                    crate::core::StoreWrite::ReloadProviderWithRollback {
+                        ack_id: Some(ack),
+                        ..
+                    } => acks.complete(ack, Ok(true)),
+                    // The store lets one stop own the durable phase.
+                    crate::core::StoreWrite::MarkReloadStopAttempted {
+                        rollback_value,
+                        ack_id: Some(ack),
+                        ..
+                    } => {
+                        let stop = rollback_value["stop_command_id"].clone();
+                        let owner = stop_owner.get_or_insert_with(|| stop.clone());
+                        acks.complete(ack, Ok(*owner == stop));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let before = hub.session_info(id).unwrap().meta;
+        let behavior = crate::provider::legacy_behavior("codex");
+        hub.begin_provider_reload(&before, "3.6.58", "sha256:new", &behavior, false, None)
+            .unwrap();
+        let mut update = worker.launch.clone().unwrap();
+        update.provider_version = "3.6.58".into();
+        update.provider_generation_digest = "sha256:new".into();
+        update.provider_behavior = Some(behavior);
+
+        let mut stops = Vec::new();
+        for clear in [false, true] {
+            if clear {
+                hub.prepare_context_reset(id);
+                update.agent_session_id = None;
+            }
+            runtime.reset(update.clone());
+            let declared = wire(&runtime).await;
+            assert!(
+                declared
+                    .iter()
+                    .any(|command| matches!(command, CoreCommand::EnsureSession { .. })),
+                "{declared:?}"
+            );
+            handle_ensure_command_ack(&runtime.shared, id, None, true, None).await;
+            let sent = wire(&runtime).await;
+            let stop = sent.iter().find(|command| reset_stop(command)).cloned();
+            stops.push(stop.unwrap_or_else(|| panic!("clear={clear} sent no stop: {sent:?}")));
+        }
+        assert_ne!(
+            serde_json::to_value(&stops[0]).unwrap(),
+            serde_json::to_value(&stops[1]).unwrap()
+        );
+
+        drop(runtime);
+        drop(hub);
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn machine_pre_effect_stop_refusal_triggers_guarded_rollback() {
         // R2-M4: after StopAttempted is durably persisted for stop_id, a
         // correlated Machine refusal with RESET_REFUSED_BEFORE_EFFECT_PREFIX
