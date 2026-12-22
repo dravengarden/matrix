@@ -4,6 +4,7 @@ accounts.antigravity_orchestrator_grants
 accounts.machine_browser
 accounts.native_claude_login
 accounts.native_claude_sessions
+accounts.quota_holds
 accounts.revocation_retry_interval
 automations.default_timeout
 automations.enabled

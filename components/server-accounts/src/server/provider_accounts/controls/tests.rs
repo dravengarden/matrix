@@ -29,6 +29,10 @@ struct Fake {
     bump_epoch_before_logout: parking_lot::Mutex<bool>,
     /// Each session's current model.
     models: parking_lot::Mutex<HashMap<String, String>>,
+    /// `accounts.quota_holds` switched off.
+    limit_only: AtomicBool,
+    /// The time the controls see; the real clock when unset.
+    clock: parking_lot::Mutex<Option<i64>>,
     /// The account's last usage observation's `rate_limits`.
     rate_limits: parking_lot::Mutex<Option<Value>>,
     /// Sessions/accounts accepted for M2 Antigravity Orchestrator models.
@@ -66,6 +70,12 @@ impl Env for Fake {
     }
     fn admitted(&self, account: &ProviderAccountId) -> bool {
         self.admitted.lock().contains(account.as_str())
+    }
+    fn quota_holds_enforced(&self) -> bool {
+        !self.limit_only.load(Ordering::Relaxed)
+    }
+    fn now_ms(&self) -> i64 {
+        self.clock.lock().unwrap_or_else(now_ms)
     }
     fn orchestrator_accepted(&self, meta: &SessionMeta) -> bool {
         self.orchestrator_accepted
@@ -760,6 +770,7 @@ async fn the_first_dispatch_after_a_rate_limit_ends_resumes_the_account() {
 }
 
 mod logout_tests;
+mod quota_hold_tests;
 mod rate_limit_tests;
 
 #[tokio::test]

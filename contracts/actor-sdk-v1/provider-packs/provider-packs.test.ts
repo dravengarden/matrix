@@ -254,7 +254,7 @@ type VectorStep = { readonly group: string | null; readonly nowMs: number } & (
   | { readonly op: "dispatch"; readonly heldUntilMs: number | null }
 );
 
-test("quota holds match the vectors the Controller's shadow is held to", () => {
+test("quota holds match the vectors the Controller's holds are held to", () => {
   const vectors: readonly { readonly name: string; readonly steps: readonly VectorStep[] }[] =
     JSON.parse(readFileSync(new URL("./quota-hold-vectors.json", import.meta.url), "utf8"));
   assert(vectors.length > 0);
