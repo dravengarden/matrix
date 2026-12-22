@@ -14,6 +14,7 @@ use crate::agent_model::Event;
 
 mod crash;
 mod images;
+mod import;
 mod inbox;
 mod ledger;
 mod legacy_projection;
@@ -105,7 +106,7 @@ impl TestRecord {
     /// Every table without its timestamps and internal keys.
     fn dump(&self) -> Vec<String> {
         [
-            "SELECT session_id,owner,next_seq,freeze_floor,cleared_before,
+            "SELECT session_id,owner,importing,next_seq,freeze_floor,cleared_before,
                 projection,deleted_at_ms FROM core_transcript_sessions ORDER BY 1",
             "SELECT session_id,seq,open_kind,anchor_key,worker_epoch,first_runtime_seq,
                 last_runtime_seq,payload,object FROM core_transcript_rows ORDER BY 1,2",

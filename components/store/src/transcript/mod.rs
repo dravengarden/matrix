@@ -18,6 +18,7 @@
 //! module yet.
 
 pub mod images;
+pub mod import;
 pub mod position;
 pub mod projection;
 pub mod record;

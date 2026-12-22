@@ -148,6 +148,7 @@ mod sqlite;
 pub mod task_notifications;
 mod telemetry_bindings;
 pub mod transcript_anchors;
+pub mod transcript_source;
 pub mod turn_cache_facts;
 mod usage_execution;
 mod usage_ingest;

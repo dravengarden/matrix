@@ -1,6 +1,8 @@
 CREATE TABLE core_transcript_sessions (
     session_id TEXT PRIMARY KEY,
     owner TEXT NOT NULL DEFAULT 'hub' CHECK(owner IN ('hub','actor')),
+    -- The rows are being copied, and the Hub still keeps the transcript.
+    importing INTEGER NOT NULL DEFAULT 0 CHECK(importing IN (0,1)),
     next_seq INTEGER NOT NULL CHECK(next_seq>=0),
     -- A fork may read the rows below the floor, so they never change.
     freeze_floor INTEGER NOT NULL DEFAULT 0 CHECK(freeze_floor>=0),

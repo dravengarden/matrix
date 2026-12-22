@@ -104,6 +104,17 @@ impl EventReducer {
             .collect()
     }
 
+    /// The rows that later events of the session still change.
+    #[must_use]
+    pub fn open_rows(&self, session_id: &str) -> Vec<(u64, blocks::OpenKind)> {
+        let blocks = self.sessions.get(session_id);
+        blocks
+            .into_iter()
+            .flat_map(OpenBlocks::open_rows)
+            .map(|(kind, row)| (row.seq, kind))
+            .collect()
+    }
+
     /// Whether this reducer already knows the anchor, without counting a hit.
     #[must_use]
     pub fn knows_anchor(&self, session_id: &str, key: &str) -> bool {

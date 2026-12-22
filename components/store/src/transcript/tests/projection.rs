@@ -10,6 +10,7 @@ use super::crash::{change, observed};
 use super::{legacy_projection as legacy, text, turn_end};
 use crate::agent_model::{Event, Status};
 use crate::model::Envelope;
+use crate::persistence::blocks::OpenKind;
 use crate::persistence::blocks_tests::generator::random_event;
 use crate::persistence::{EventReducer, compact_inbound_event, persisted_event_payload};
 use crate::prompt_origin::DeliveryOrigin;
@@ -202,6 +203,20 @@ impl HubModel {
             *blocks = UNKNOWN_ECHO_BLOCKS;
         }
         self.original.pending_echoes.clone_from(&self.armed);
+    }
+
+    /// Bring the Hub to a moment at which a session may move, after `late`
+    /// output that belongs to no turn, and say which rows are still open.
+    pub fn settle(&mut self, late: Vec<Event>) -> Vec<(u64, OpenKind)> {
+        self.armed.clear();
+        self.order.clear();
+        self.original.pending_echoes.clear();
+        self.worker(turn_end().into());
+        for event in late {
+            self.worker(event.into());
+        }
+        assert!(self.active_turn.is_none() && self.echo.is_none());
+        self.reducer.open_rows("s")
     }
 
     /// Both projections hold the same rows and wait for the same echoes.

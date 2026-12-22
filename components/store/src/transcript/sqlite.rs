@@ -33,11 +33,11 @@ pub const CONSUMED_RETENTION_MS: i64 = 7 * 86_400_000;
 
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
-fn sql_int(value: u64) -> Result<i64> {
+pub(super) fn sql_int(value: u64) -> Result<i64> {
     i64::try_from(value).context("sequence exceeds the SQLite range")
 }
 
-fn seq(value: i64) -> Result<u64> {
+pub(super) fn seq(value: i64) -> Result<u64> {
     u64::try_from(value).context("negative stored sequence")
 }
 
@@ -133,7 +133,7 @@ pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
 }
 
 /// What a row's Object is held under.
-fn row_holder(session_id: &str, seq: i64) -> String {
+pub(super) fn row_holder(session_id: &str, seq: i64) -> String {
     format!("{session_id}/{seq}")
 }
 
@@ -159,21 +159,24 @@ struct Limits {
     cleared: i64,
 }
 
-fn apply_session(
+pub(super) fn apply_session(
     tx: &Tx<'_>,
     commit: &SessionCommit,
     staged: &mut Staged,
     at_ms: i64,
 ) -> Result<()> {
     let id = &commit.session_id;
-    let stored: Option<(i64, i64, bool)> = tx
+    let stored: Option<(i64, i64, bool, bool)> = tx
         .prepare_cached(
-            "SELECT freeze_floor,cleared_before,deleted_at_ms IS NOT NULL
+            "SELECT freeze_floor,cleared_before,importing,deleted_at_ms IS NOT NULL
              FROM core_transcript_sessions WHERE session_id=?",
         )?
-        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .query_row([id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .optional()?;
-    let (frozen, cleared, deleted) = stored.unwrap_or_default();
+    let (frozen, cleared, importing, deleted) = stored.unwrap_or_default();
+    ensure!(!importing, "the Hub keeps the transcript of this session");
     ensure!(!deleted, "the session is deleted");
     tx.prepare_cached(
         "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor,cleared_before,
@@ -451,7 +454,12 @@ fn images_in(content: &[serde_json::Value]) -> HashSet<String> {
 }
 
 /// Record which images a row names, so that the collector keeps them.
-fn keep_images(tx: &Tx<'_>, session_id: &str, seq: i64, content: &serde_json::Value) -> Result<()> {
+pub(super) fn keep_images(
+    tx: &Tx<'_>,
+    session_id: &str,
+    seq: i64,
+    content: &serde_json::Value,
+) -> Result<()> {
     for name in images_in(std::slice::from_ref(content)) {
         tx.prepare_cached("INSERT INTO core_transcript_images VALUES(?,?,?)")?
             .execute(params![session_id, seq, name])?;
@@ -459,9 +467,16 @@ fn keep_images(tx: &Tx<'_>, session_id: &str, seq: i64, content: &serde_json::Va
     Ok(())
 }
 
-/// The images that any stored row or decision names. The collector has to keep them, and
-/// must not run when this fails.
+/// The images that any stored row or decision names. The collector has to keep
+/// them, and must not run when this fails. It fails while an import is
+/// unfinished, because the ledger then holds only a part of a transcript.
 pub fn images(db: &Connection) -> Result<HashSet<String>> {
+    let importing: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(!importing, "an import is unfinished");
     let mut query = db.prepare(
         "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
     )?;
@@ -529,9 +544,10 @@ fn content(cas: &LocalCas, row: &rusqlite::Row<'_>, payload: usize) -> Result<se
 
 /// The state a writer resumes from.
 pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<StoredSession>> {
-    let stored: Option<(i64, i64, i64, String, bool)> = db
+    let stored: Option<(i64, i64, i64, String, bool, bool)> = db
         .query_row(
-            "SELECT next_seq,freeze_floor,cleared_before,projection,deleted_at_ms IS NOT NULL
+            "SELECT next_seq,freeze_floor,cleared_before,projection,importing,
+                 deleted_at_ms IS NOT NULL
              FROM core_transcript_sessions WHERE session_id=?",
             [session_id],
             |row| {
@@ -541,14 +557,17 @@ pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((next_seq, freeze_floor, cleared_before, projection, deleted)) = stored else {
+    let Some((next_seq, freeze_floor, cleared_before, projection, importing, deleted)) = stored
+    else {
         return Ok(None);
     };
     ensure!(!deleted, "the session {session_id} is deleted");
+    ensure!(!importing, "the Hub keeps the transcript of {session_id}");
     let mut stored = StoredSession {
         next_seq: seq(next_seq)?,
         freeze_floor: seq(freeze_floor)?,
@@ -628,7 +647,7 @@ pub fn page(
         Reader::Session => db
             .query_row(
                 "SELECT cleared_before,next_seq FROM core_transcript_sessions
-                 WHERE session_id=? AND deleted_at_ms IS NULL",
+                 WHERE session_id=? AND deleted_at_ms IS NULL AND NOT importing",
                 [session_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -677,7 +696,8 @@ pub fn release_fork(tx: &Tx<'_>, session_id: &str, fork_id: &str) -> Result<()> 
     reclaim(tx, session_id)
 }
 
-/// Delete a session's transcript with its positions and inbox. Rows that a
+/// Delete a session's transcript with its positions and inbox, or what an
+/// unfinished import copied. Rows that a
 /// fork reads stay until the last such fork gives them up or is deleted.
 /// Take the session out of the writer first: a later commit would start it
 /// again.
