@@ -38,6 +38,13 @@ pub const RATE_LIMIT_SCOPE_PREFIX: &str = "rate_limited:";
 pub const GEMINI_GROUP: &str = "gemini";
 /// The quota group of third-party (Claude and GPT) models.
 pub const CLAUDE_GPT_GROUP: &str = "claude_gpt";
+/// The separate quota group of Antigravity Argon models.
+pub const ARGON_GROUP: &str = "argon";
+/// Bucket size used to quantize outage reset timestamps into a canonical epoch.
+pub const OUTAGE_RESET_BUCKET_MS: i64 = 5 * 60 * 1_000;
+/// Maximum reset-time delta across evidence sources (cached usage vs account
+/// controls) that still reconciles to one physical outage (±10 minutes).
+pub const OUTAGE_RECONCILE_TOLERANCE_MS: i64 = 10 * 60 * 1_000;
 
 /// Whether a session's native conversation may survive a re-login of the
 /// same account: a named-only Provider's account sandbox keeps one
@@ -349,6 +356,190 @@ fn bucket_group(limit_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a rate limit or quota hold of `scope` (`None`: account-wide)
+/// applies to a session drawing on `quota_group` (`None`: unknown group,
+/// which conservatively matches every hold).
+#[must_use]
+pub fn rate_limit_applies(scope: Option<&str>, quota_group: Option<&str>) -> bool {
+    !scope
+        .zip(quota_group)
+        .is_some_and(|(scope, group)| scope != group)
+}
+
+/// The quota group a cached usage bucket meters (`None`: account-wide).
+/// Only Antigravity meters separate model quota groups inside one account;
+/// other providers' windows apply account-wide.
+#[must_use]
+pub fn usage_bucket_scope(
+    provider_id: &str,
+    bucket_id: &str,
+    limit_name: Option<&str>,
+) -> Option<&'static str> {
+    if provider_id != "antigravity" {
+        return None;
+    }
+    let classify = |raw: &str| {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            None
+        } else if lower.contains("argon") {
+            Some(ARGON_GROUP)
+        } else if let Some(group) = bucket_group(&lower) {
+            Some(group)
+        } else if lower.contains("gemini") {
+            Some(GEMINI_GROUP)
+        } else if lower.contains("claude_gpt") || lower.starts_with("3p") {
+            Some(CLAUDE_GPT_GROUP)
+        } else {
+            None
+        }
+    };
+    limit_name
+        .and_then(classify)
+        .or_else(|| classify(bucket_id))
+}
+
+/// Closed custody family identifier matching the Supervisor switching policy.
+#[must_use]
+pub fn custody_family(provider_id: &str) -> &'static str {
+    match provider_id.trim() {
+        "claude-code" | "matrix-pi-anthropic" | "anthropic" => "anthropic",
+        "antigravity" => "antigravity",
+        "codex" | "openai" => "openai",
+        "openai-api" | "openai_api" | "matrix-pi-openai" => "openai-api",
+        "deepseek" | "deepseek-harness" | "matrix-pi-deepseek" | "claude-deepseek"
+        | "codex-deepseek" => "deepseek",
+        "google-api" | "google_api" | "gemini-api" | "matrix-pi-gemini" => "google-api",
+        "xai" | "grok" => "xai",
+        _ => "other",
+    }
+}
+
+/// Normalize a quota-group or window label into one canonical group token so
+/// cached usage and account-control holds collapse to one outage identity.
+#[must_use]
+pub fn normalize_quota_group(raw: Option<&str>) -> String {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "all".to_owned();
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("argon") {
+        return ARGON_GROUP.to_owned();
+    }
+    if lower.contains("gemini") {
+        return GEMINI_GROUP.to_owned();
+    }
+    if lower.contains("claude_gpt")
+        || lower.starts_with("3p")
+        || (lower.contains("claude") && lower.contains("gpt"))
+    {
+        return CLAUDE_GPT_GROUP.to_owned();
+    }
+    if lower.contains("five_hour")
+        || lower == "5h"
+        || lower == "primary"
+        || lower.ends_with("-primary")
+    {
+        return "short".to_owned();
+    }
+    if lower.contains("seven_day")
+        || lower.contains("weekly")
+        || lower == "secondary"
+        || lower.ends_with("-secondary")
+    {
+        return "weekly".to_owned();
+    }
+    lower
+}
+
+/// Canonical durable outage cause key shared by cached usage and enforced
+/// account controls: `outage:<custody_family>:<account_id>:<normalized_group>`.
+#[must_use]
+pub fn canonical_outage_cause_id(
+    provider_id: &str,
+    account_id: &str,
+    quota_group: Option<&str>,
+) -> String {
+    format!(
+        "outage:{}:{account_id}:{}",
+        custody_family(provider_id),
+        normalize_quota_group(quota_group)
+    )
+}
+
+/// Canonical outage epoch quantized to 5-minute reset buckets (`r<ms>`), or
+/// `runknown` when no reset time is known.
+#[must_use]
+pub fn canonical_outage_epoch(reset_at_ms: Option<i64>) -> String {
+    match reset_at_ms.filter(|&ts| ts > 0) {
+        Some(ts) => {
+            let bucket = ts.saturating_add(OUTAGE_RESET_BUCKET_MS / 2) / OUTAGE_RESET_BUCKET_MS
+                * OUTAGE_RESET_BUCKET_MS;
+            format!("r{bucket}")
+        }
+        None => "runknown".to_owned(),
+    }
+}
+
+/// Parse `outage:<custody_family>:<account_id>:<normalized_group>`.
+#[must_use]
+pub fn parse_outage_cause_id(cause_id: &str) -> Option<(&str, &str, &str)> {
+    let rest = cause_id.strip_prefix("outage:")?;
+    let (family, after_family) = rest.split_once(':')?;
+    let (account_id, group) = after_family.rsplit_once(':')?;
+    (!family.is_empty() && !account_id.is_empty() && !group.is_empty())
+        .then_some((family, account_id, group))
+}
+
+/// Parse a bucketed epoch `r<ms>` into its timestamp; `None` for `runknown`.
+#[must_use]
+pub fn parse_outage_epoch_ms(epoch: &str) -> Option<i64> {
+    epoch
+        .strip_prefix('r')
+        .and_then(|digits| digits.parse::<i64>().ok())
+        .filter(|&ts| ts > 0)
+}
+
+/// Whether two normalized quota groups describe the same physical outage on
+/// `family`. Single-group providers reconcile `"all"` with `"short"`/`"weekly"`,
+/// while Antigravity keeps `"gemini"` and `"claude_gpt"` strictly distinct.
+#[must_use]
+pub fn outage_groups_compatible(family: &str, left: &str, right: &str) -> bool {
+    left == right || (family != "antigravity" && (left == "all" || right == "all"))
+}
+
+/// Whether two `(cause_id, cause_epoch, reset_at_ms)` tuples describe the same
+/// active physical outage (exact match, or same `(family, account, compatible
+/// group)` with resets within ±10 minutes or unknown on either side).
+#[must_use]
+pub fn outage_keys_reconcile(
+    left_cause_id: &str,
+    left_epoch: &str,
+    left_reset_ms: Option<i64>,
+    right_cause_id: &str,
+    right_epoch: &str,
+    right_reset_ms: Option<i64>,
+) -> bool {
+    if left_cause_id == right_cause_id && left_epoch == right_epoch {
+        return true;
+    }
+    let Some((l_fam, l_acct, l_group)) = parse_outage_cause_id(left_cause_id) else {
+        return false;
+    };
+    let Some((r_fam, r_acct, r_group)) = parse_outage_cause_id(right_cause_id) else {
+        return false;
+    };
+    if l_fam != r_fam || l_acct != r_acct || !outage_groups_compatible(l_fam, l_group, r_group) {
+        return false;
+    }
+    let l_ts = left_reset_ms.or_else(|| parse_outage_epoch_ms(left_epoch));
+    let r_ts = right_reset_ms.or_else(|| parse_outage_epoch_ms(right_epoch));
+    match (l_ts, r_ts) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= OUTAGE_RECONCILE_TOLERANCE_MS.unsigned_abs(),
+        _ => true,
+    }
+}
+
 /// The quota group a rate limit's reason holds for; `None` account-wide.
 #[must_use]
 pub fn rate_limit_scope(reason: &str) -> Option<&str> {
@@ -461,7 +652,7 @@ fn describe_rate_limit(scope: Option<&str>) -> String {
 }
 
 /// The visible wait of a dispatch a limit of `scope` holds until `until_ms`.
-fn rate_limit_wait(scope: Option<&str>, until_ms: i64) -> String {
+pub fn rate_limit_wait(scope: Option<&str>, until_ms: i64) -> String {
     format!(
         "{} until {}",
         describe_rate_limit(scope),
@@ -514,10 +705,7 @@ pub fn gate(input: &GateInput<'_>) -> Gate {
                     // that group; another group's session proceeds and leaves
                     // the running limit in place.
                     let scope = rate_limit_scope(&control.reason);
-                    let other_group = scope
-                        .zip(input.quota_group)
-                        .is_some_and(|(scope, group)| scope != group);
-                    if !other_group {
+                    if rate_limit_applies(scope, input.quota_group) {
                         return Gate::Park(rate_limit_wait(scope, until));
                     }
                 }

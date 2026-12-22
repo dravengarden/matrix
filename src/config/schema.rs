@@ -104,6 +104,8 @@ pub const SESSIONS_CACHE_PRESERVING_OPTIONS: Key<Vec<String>> =
     Key::new(Scope::Service, "sessions.cache_preserving_options");
 pub const SESSIONS_CACHE_BREAKING_OPTIONS: Key<Vec<String>> =
     Key::new(Scope::Service, "sessions.cache_breaking_options");
+pub const SESSIONS_SUPERVISOR_ENABLED: Key<bool> =
+    Key::new(Scope::Service, "sessions.supervisor_enabled");
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
@@ -580,6 +582,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Live session configuration options forced to warn as prompt-cache-breaking\nwhen changed mid-session. Uses the same `<provider>:<option_id>[@<model_glob>]`\nselector syntax as `sessions.cache_preserving_options` and takes precedence\nover both `sessions.cache_preserving_options` and Provider manifest metadata.",
+    },
+    Field {
+        key: "sessions.supervisor_enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Global switch for optional per-session supervision. Individual sessions\nremain off until explicitly opted in. Setting false disables all session\nsupervisor observation and notifications live.",
     },
     Field {
         key: "providers.antigravity.wrap_up_steering",

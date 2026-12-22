@@ -5019,6 +5019,8 @@ impl SqliteStorage {
         let now = now_ms();
         let mut tx = sql::immediate(&self.pool, "sessions::delete_session").await?;
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
+        super::preferences::session_supervisor::remove_session_opt_in_sqlite(&mut tx, session_id)
+            .await?;
         sql::query(
             "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
         )

@@ -26,7 +26,8 @@ use crate::core::Event;
 use crate::store::Store;
 use crate::store::task_notifications::{Delivery, Intent, StoredSubscription};
 use crate::task_notifications::{
-    APPROVAL_PREFIX, Category, Occurrence, PERMISSION_PREFIX, subagent_outcome,
+    APPROVAL_PREFIX, Category, Occurrence, PERMISSION_PREFIX, SUPERVISOR_QUOTA_PREFIX,
+    subagent_outcome,
 };
 use crate::transcript_anchors::SUBAGENT_UPDATE;
 use crate::web_push::{
@@ -180,6 +181,9 @@ async fn deliverable(state: &AppState, store: &Store, intent: &Intent) -> anyhow
 
 fn input_still_waits(state: &AppState, intent: &Intent) -> bool {
     let key = &intent.dedupe_key;
+    if let Some(rest) = key.strip_prefix(SUPERVISOR_QUOTA_PREFIX) {
+        return super::session_supervisor::notification_still_waits(state, intent, rest);
+    }
     if key.starts_with("peer-offline:") {
         return super::peer_notices::machine_offline(state, &intent.session_id);
     }
@@ -425,7 +429,12 @@ fn payload(group: &[Delivery], show_names: bool, session_title: &str) -> (Value,
         ),
     };
     let incident = first.dedupe_key.starts_with("incident:");
-    let (title, generic) = if first.dedupe_key.starts_with("peer-offline:") {
+    let (title, generic) = if first.dedupe_key.starts_with(SUPERVISOR_QUOTA_PREFIX) {
+        (
+            "Session waiting on provider quota".into(),
+            "Open the session for details.",
+        )
+    } else if first.dedupe_key.starts_with("peer-offline:") {
         (
             "Executor Machine is offline".into(),
             "Open the session for details.",

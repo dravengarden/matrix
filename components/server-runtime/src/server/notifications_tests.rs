@@ -69,6 +69,22 @@ fn input_tags_are_per_occurrence_and_a_single_task_links_to_it() {
     );
     assert_eq!(message["task"], "subagent:c");
     assert!(message["body"].as_str().unwrap().starts_with("Title"));
+
+    let (sup_msg, sup_tag) = payload(
+        &[delivery(
+            "supervisor-quota:owner|acct:a:gemini|until:999",
+            "s",
+            Category::Input,
+            "",
+        )],
+        false,
+        "Secret session title",
+    );
+    assert_eq!(sup_msg["title"], "Session waiting on provider quota");
+    assert_eq!(sup_msg["body"], "Open the session for details.");
+    assert_eq!(sup_msg["category"], "permission");
+    assert!(!sup_msg.to_string().contains("Secret session title"));
+    assert!(!sup_tag.is_empty());
 }
 
 #[test]
