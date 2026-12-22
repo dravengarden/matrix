@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { afterEach, test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import type { Attachment } from "./attachments.ts";
 
@@ -87,10 +87,13 @@ function fakeDatabase() {
 }
 
 let generation = 0;
+const pages: Store[] = [];
 async function loadPage(storage: Storage): Promise<Store> {
   (globalThis as { localStorage?: Storage }).localStorage = storage;
   generation += 1;
-  return (await import("./pendingEditStore.ts?page=" + String(generation))) as Store;
+  const page = (await import("./pendingEditStore.ts?page=" + String(generation))) as Store;
+  pages.push(page);
+  return page;
 }
 
 /**
@@ -104,6 +107,12 @@ const settle = async (): Promise<void> => {
     quiet = inFlight === 0 ? quiet + 1 : 0;
   }
 };
+/** A page's debounced write would otherwise land in the next test's storage. */
+afterEach(async () => {
+  for (const page of pages.splice(0)) page.flushPendingEdits();
+  await settle();
+});
+
 const edit = (session: string, text = TEXT, attachments = [image("a1")]) => ({
   sessionId: session,
   kind: "draft" as const,
