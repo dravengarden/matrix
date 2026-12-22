@@ -193,6 +193,35 @@ fn a_cancelled_prompt_that_may_have_arrived_is_reported_as_uncertain() {
     }
 }
 
+/// A row being steered into the running turn cannot be withdrawn. The client is
+/// told that it is too late, and hears of a cancel only if the steer proves
+/// that nothing was delivered.
+#[test]
+fn a_cancel_of_a_steered_row_is_too_late_until_the_steer_fails() {
+    for delivered in [true, false] {
+        let (hub, mut rx, _req) = on_its_way();
+        let id = hub.queue_and_drafts(S, |_| true).unwrap().0[0].id.clone();
+        let kind = SteerSourceKind::Queued;
+        let source = SteerSource { kind, id };
+        hub.reserve_steer_source(S, "op", &source, "b", &[])
+            .unwrap();
+        assert!(matches!(cancel(&hub, "b"), OwnerQueueMutation::TooLate));
+        assert_eq!(queued(&hub), ["b"]);
+        assert!(told(&hub).is_empty(), "never as cancelled");
+        if delivered {
+            hub.commit_steer_reservation(S, "op");
+            assert!(told(&hub).is_empty());
+        } else {
+            hub.release_steer_reservation(S, "op");
+            assert_eq!(told(&hub), [(CANCELLED.to_owned(), "b".to_owned())]);
+        }
+        assert!(queued(&hub).is_empty() && !hub.holds_cancels(S));
+        hub.set_status(S, Status::Busy, None);
+        hub.set_status(S, Status::Running, None);
+        assert_eq!(next(&mut rx), None);
+    }
+}
+
 #[test]
 fn remembered_cancels_are_bounded() {
     let (hub, _rx, _req) = on_its_way();

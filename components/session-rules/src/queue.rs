@@ -299,10 +299,9 @@ impl Edit {
         let (trash, returning, steered) = match self {
             Self::Remove | Self::Reorder => (true, true, false),
             Self::Cancel => (false, true, true),
-            Self::Withdraw => (false, false, false),
             Self::Rewrite | Self::ClearAll => (true, true, true),
             Self::Promote | Self::MoveToDrafts => (true, false, true),
-            Self::Hold => (false, false, true),
+            Self::Hold | Self::Withdraw => (false, false, true),
         };
         Respects {
             trash,

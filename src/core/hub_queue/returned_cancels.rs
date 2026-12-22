@@ -92,6 +92,43 @@ impl Hub {
         LateCancel::Remembered
     }
 
+    /// Whether the cancelled prompt is being steered into the running turn,
+    /// where it can be neither withdrawn nor called withdrawn. The cancel is
+    /// noted in case the steer proves that it delivered nothing.
+    pub(in crate::core) fn cancel_steered(
+        &self,
+        session_id: &str,
+        s: &Session,
+        cmid: &str,
+    ) -> bool {
+        let row = s.queue.iter().find(|row| row.cmid.as_deref() == Some(cmid));
+        let steered = row.is_some_and(|row| Self::steered(s, row));
+        if steered && Self::is_client_cmid(cmid) {
+            self.note_cancel(session_id, cmid);
+        }
+        steered
+    }
+
+    fn steered(s: &Session, row: &QueuedMessage) -> bool {
+        s.steer_reservations.values().any(|r| r.row_id == row.id)
+    }
+
+    /// The steer of `row_id` delivered nothing: a cancelled row goes now, and
+    /// its message id is returned for [`Self::finish_cancel`].
+    pub(in crate::core) fn drop_unsteered(&self, s: &mut Session, row_id: &str) -> Option<String> {
+        let index = s.queue.iter().position(|row| row.id == row_id)?;
+        let cmid = s.queue[index].cmid.clone()?;
+        if !self.is_cancelled(&s.meta.id, Some(&cmid)) {
+            return None;
+        }
+        s.queue.remove(index);
+        if s.editing.as_deref() == Some(row_id) {
+            s.editing = None;
+            s.editing_token = None;
+        }
+        Some(cmid)
+    }
+
     fn note_cancel(&self, session_id: &str, cmid: &str) {
         let mut cmids = self.cancelled_prompts(session_id);
         if cmids.iter().any(|known| known == cmid) {
@@ -158,13 +195,13 @@ impl Hub {
     /// Settle what a restart interrupted, once the sessions are restored. A
     /// cancelled prompt that never left, or that was returned, is dropped. One
     /// that was handed over is uncertain; its cancel stays noted while its
-    /// worker may still return it.
+    /// worker may still return it, or its steer may turn out undelivered.
     pub(in crate::core) fn settle_restored_cancels(&self, session_id: &str) {
         let cancelled = self.cancelled_prompts(session_id);
         if cancelled.is_empty() {
             return;
         }
-        let (dropped, parked): (Vec<QueuedMessage>, Vec<String>) = {
+        let (dropped, parked, steered): (Vec<QueuedMessage>, Vec<String>, Vec<String>) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -174,9 +211,16 @@ impl Hub {
                     .as_ref()
                     .is_some_and(|cmid| cancelled.contains(cmid))
             };
-            let dropped = s.queue.extract_if(.., |row| holds(row)).collect();
-            let parked = s.drafts.iter().filter(|row| holds(row));
-            (dropped, parked.filter_map(|row| row.cmid.clone()).collect())
+            let named = |rows: &[QueuedMessage]| {
+                let rows = rows.iter().filter(|row| holds(row));
+                rows.filter_map(|row| row.cmid.clone()).collect()
+            };
+            let steers = &s.steer_reservations;
+            let unsent = |row: &mut QueuedMessage| {
+                holds(row) && !steers.values().any(|r| r.row_id == row.id)
+            };
+            let dropped = s.queue.extract_if(.., unsent).collect();
+            (dropped, named(&s.drafts), named(&s.queue))
         };
         self.emit_pending(session_id);
         for row in &dropped {
@@ -187,7 +231,7 @@ impl Hub {
             if parked || handed_over {
                 self.report_uncertain_cancel(session_id, cmid);
             }
-            if parked || !handed_over {
+            if parked || !(handed_over || steered.contains(cmid)) {
                 self.forget_cancel(session_id, cmid);
             }
         }

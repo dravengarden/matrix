@@ -543,7 +543,8 @@ impl Hub {
 
     /// Owner cancellation of a still-queued prompt by `cmid`. If the removed
     /// row was a completion notice, records `owner_withdrawn` atomically with
-    /// the queue update so startup recovery does not replay it.
+    /// the queue update so startup recovery does not replay it. A row being
+    /// steered into the running turn stays: it may already be delivered.
     pub fn withdraw_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
         let (removed, settled) = {
             let mut sessions = self.inner.sessions.lock();
@@ -552,8 +553,9 @@ impl Hub {
             };
             let before = s.queue.len();
             let mut settled = Vec::new();
+            let steered = &s.steer_reservations;
             s.queue.retain(|m| {
-                if m.cmid.as_deref() == Some(cmid) {
+                if m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id) {
                     if crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
                         settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
                     }

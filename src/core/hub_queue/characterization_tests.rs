@@ -535,9 +535,8 @@ fn a_row_being_steered_is_neither_sent_nor_edited() {
     nothing_sent(&mut rx);
     assert!(!hub.edit_queued(S, &source.id, "x".into(), vec![], &RequestCaller::Person));
     assert!(!hub.remove_queued_by_cmid(S, "a"));
-    // Known gap: the client's cancel does not look at the reservation and
-    // reports a prompt as withdrawn while the steer delivers it.
-    assert!(hub.withdraw_queued_by_cmid(S, "a"));
+    assert!(!hub.withdraw_queued_by_cmid(S, "a"));
+    assert_eq!(queued(&hub), ["a"]);
 }
 
 // After an outage.

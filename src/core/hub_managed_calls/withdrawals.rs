@@ -176,6 +176,11 @@ impl Hub {
             {
                 return OwnerQueueMutation::AppliedSync(false);
             }
+            if let OwnerNoticeWithdrawalOp::CancelSubmitted { cmid } = op
+                && self.cancel_steered(session_id, s, cmid)
+            {
+                return OwnerQueueMutation::TooLate;
+            }
             let clear_ids = if matches!(op, OwnerNoticeWithdrawalOp::ClearQueue) {
                 s.queue.iter().map(|m| m.id.clone()).collect()
             } else {

@@ -1127,8 +1127,10 @@ impl Hub {
                     let settled = pos
                         .map(|i| submit::extract_notice_settlements(std::iter::once(&s.queue[i])))
                         .unwrap_or_default();
-                    if let Some(i) = pos {
-                        s.queue.remove(i);
+                    if let Some(i) = pos
+                        && let Some(cmid) = s.queue.remove(i).cmid
+                    {
+                        self.forget_cancel(session_id, &cmid);
                     }
                     if s.editing.as_deref() == Some(res.row_id.as_str()) {
                         s.editing = None;
@@ -1157,7 +1159,7 @@ impl Hub {
     /// Release a steer reservation after a definitive non-delivered outcome so
     /// the untouched source row resumes normal queue/timer eligibility.
     pub fn release_steer_reservation(&self, session_id: &str, operation: &str) {
-        let (was_queued, deferred_due) = {
+        let (was_queued, deferred_due, cancelled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -1165,11 +1167,16 @@ impl Hub {
             let Some(res) = s.steer_reservations.remove(operation) else {
                 return;
             };
+            let cancelled = self.drop_unsteered(s, &res.row_id);
             let keep = s.editing.clone();
             let due = Self::take_due_deferred_drafts(s, keep.as_deref());
-            (res.kind == SteerSourceKind::Queued, due)
+            (res.kind == SteerSourceKind::Queued, due, cancelled)
         };
         self.persist_steer_reservations(session_id);
+        if cancelled.is_some() {
+            self.emit_pending(session_id);
+            self.finish_cancel(session_id, cancelled.as_deref());
+        }
         if was_queued {
             self.try_drain(session_id);
         }

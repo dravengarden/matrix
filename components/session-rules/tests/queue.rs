@@ -172,7 +172,7 @@ fn a_change_respects_what_it_always_did() {
         (respects.trash, respects.returning, respects.steered)
     };
     assert_eq!(table(Edit::Rewrite), (true, true, true));
-    assert_eq!(table(Edit::Withdraw), (false, false, false));
+    assert_eq!(table(Edit::Withdraw), (false, false, true));
     assert_eq!(table(Edit::Cancel), (false, true, true));
 }
 
