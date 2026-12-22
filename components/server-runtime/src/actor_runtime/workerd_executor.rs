@@ -30,8 +30,22 @@ impl WorkerdActorPackExecutor {
     }
 }
 
+/// The Pack's process is gone, so nothing evaluated the turn.
+#[derive(Debug)]
+pub struct WorkerUnreachable(std::io::Error);
+
+impl std::fmt::Display for WorkerUnreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pack worker unreachable: {}", self.0)
+    }
+}
+
+impl std::error::Error for WorkerUnreachable {}
+
 #[derive(serde::Serialize)]
 struct TransitionRequest<'a> {
+    /// The host's clock. Not part of the operation's identity.
+    now_ms: i64,
     snapshot: &'a ActorSnapshot,
     op_id: &'a str,
     input: &'a Value,
@@ -47,11 +61,16 @@ impl ActorPackExecutor for WorkerdActorPackExecutor {
     ) -> Result<Value> {
         timeout(self.deadline, async {
             let body = serde_json::to_vec(&TransitionRequest {
+                now_ms: super::now_ms(),
                 snapshot,
                 op_id,
                 input,
             })?;
-            let mut stream = self.spawner.connect_instance(instance).await?;
+            let mut stream = self
+                .spawner
+                .connect_instance(instance)
+                .await
+                .map_err(WorkerUnreachable)?;
             let head = format!(
                 "POST /transition HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n",

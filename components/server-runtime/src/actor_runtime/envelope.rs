@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{CrashPoint, Turn, now_ms, turn::TurnContext};
 use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, LocalCas, Message, ObjectRef, Receipt,
-    Transition, Wake,
+    Transition, TurnMeta, Wake,
 };
 
 #[derive(Deserialize)]
@@ -249,7 +249,7 @@ pub(super) fn commit(
         objects.push(writer.cas().stage(&bytes)?);
     }
     CrashPoint::BeforeCommit.hit();
-    let receipt = writer.commit(&Transition {
+    let transition = Transition {
         priority: turn.priority,
         authority: auth,
         actor: &turn.actor,
@@ -263,7 +263,14 @@ pub(super) fn commit(
         wakes: &wakes,
         effects: &effects,
         objects: &objects,
-    })?;
+    };
+    let receipt = writer.commit_turn(
+        &transition,
+        TurnMeta {
+            component: Some(&turn.component),
+            delivery: turn.delivery,
+        },
+    )?;
     CrashPoint::AfterCommit.hit();
     if !receipt.replay {
         home.activate(&turn.actor, turn.home_epoch, &t.resources, admitted_now)?;

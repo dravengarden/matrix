@@ -201,6 +201,19 @@ struct PackRuntimeStartupConfig {
     policy_revision: String,
     #[serde(default)]
     first_party_digests: Vec<String>,
+    /// Components beside the first, each with its own release and memory.
+    #[serde(default)]
+    components: Vec<PackComponentConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct PackComponentConfig {
+    component_id: String,
+    max_memory_mb: u32,
+    #[serde(default)]
+    first_party_digests: Vec<String>,
 }
 
 const RP_ID: &str = "cardea.stormbird.xyz";
@@ -878,25 +891,33 @@ async fn open_config<C: DeployConsumeClient + 'static>(
         );
         let handle = tokio::runtime::Handle::current();
         let home_id = config.home_id.clone();
-        let (opened, deployer) = tokio::task::spawn_blocking(move || {
+        let (opened, deployers) = tokio::task::spawn_blocking(move || {
             let dir = config.state_dir.clone();
             let parts = open_parts(config, pins, on_disconnect)?;
             cfg.open_live(parts, &dir, probe, handle, (profile, client))
         })
         .await??;
-        let component_id = &deployer.component_id;
-        match deployer
-            .activator
-            .restore_accepted_pack(&home_id, component_id, deployer.pool.clone())
-            .await
-        {
-            Ok(Some(_)) => tracing::info!(%home_id, %component_id, "Restored accepted Home Pack"),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%home_id, %component_id, %error, "Home Pack recovery failed, keeping deployment available")
+        // One component's failed recovery leaves the others running.
+        for deployer in &deployers {
+            let component_id = &deployer.component_id;
+            match deployer
+                .activator
+                .restore_accepted_pack(&home_id, component_id, deployer.pool.clone())
+                .await
+            {
+                Ok(Some(_)) => {
+                    tracing::info!(%home_id, %component_id, "Restored accepted Home Pack");
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%home_id, %component_id, %error, "Home Pack recovery failed, keeping deployment available");
+                }
             }
         }
-        opened.service.home.lock().await.deployer = Some(Arc::new(deployer));
+        opened.service.home.lock().await.deployers = deployers
+            .into_iter()
+            .map(|deployer| Arc::new(deployer) as Arc<dyn super::backend::PackDeployer>)
+            .collect();
         Ok(opened)
     }
 }
@@ -908,36 +929,55 @@ type LiveDeployer = super::backend::LivePackDeployer<
 
 #[cfg(target_os = "linux")]
 impl PackRuntimeStartupConfig {
+    /// Every component's name, memory limit and trusted digests.
+    fn components(&self) -> impl Iterator<Item = (&str, u32, &[String])> {
+        let first = (
+            self.component_id.as_str(),
+            self.max_memory_mb,
+            self.first_party_digests.as_slice(),
+        );
+        std::iter::once(first).chain(self.components.iter().map(|c| {
+            (
+                c.component_id.as_str(),
+                c.max_memory_mb,
+                c.first_party_digests.as_slice(),
+            )
+        }))
+    }
+
     fn validate(mut self, expected_owner_uid: Option<u32>) -> Result<Self> {
-        ensure!(
-            !self.component_id.is_empty()
-                && !matches!(self.component_id.as_str(), "." | "..")
-                && self
-                    .component_id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-            "invalid Pack component"
-        );
-        ensure!(
-            (1..=3584).contains(&self.max_memory_mb),
-            "invalid Pack memory limit"
-        );
         ensure!(
             !self.policy_revision.is_empty()
                 && self.policy_revision.trim() == self.policy_revision
                 && !self.policy_revision.contains(char::is_control),
             "invalid Pack policy revision"
         );
-        let mut seen = BTreeSet::new();
-        for digest in &self.first_party_digests {
+        let mut names = BTreeSet::new();
+        for (component_id, max_memory_mb, digests) in self.components() {
             ensure!(
-                digest.len() == 64
-                    && digest
+                !component_id.is_empty()
+                    && !matches!(component_id, "." | "..")
+                    && component_id
                         .bytes()
-                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && seen.insert(digest),
-                "invalid or duplicate first-party digest"
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    && names.insert(component_id),
+                "invalid or duplicate Pack component"
             );
+            ensure!(
+                (1..=3584).contains(&max_memory_mb),
+                "invalid Pack memory limit"
+            );
+            let mut seen = BTreeSet::new();
+            for digest in digests {
+                ensure!(
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                        && seen.insert(digest),
+                    "invalid or duplicate first-party digest"
+                );
+            }
         }
         ensure!(
             self.workerd_binary.is_absolute()
@@ -984,7 +1024,7 @@ impl PackRuntimeStartupConfig {
         probe: matrix_codeact_runtime::bluegreen_pool::SystemMultithreadProbe,
         handle: tokio::runtime::Handle,
         (profile, client): (ReceiptProfile, impl DeployConsumeClient + 'static),
-    ) -> Result<(OpenedHomeAdmission, LiveDeployer)> {
+    ) -> Result<(OpenedHomeAdmission, Vec<LiveDeployer>)> {
         use crate::{
             actor_runtime::WorkerdActorPackExecutor,
             deploy_activator::{DeployActivator, DeployPool, LocalPackDeployHost, PackProvenance},
@@ -999,14 +1039,21 @@ impl PackRuntimeStartupConfig {
         #[cfg(test)]
         let checkpoints = writer.checkpoints().clone();
         let spawner = Arc::new(SystemWorkerdSpawner::new(probe, Default::default()));
-        let pool = DeployPool::new(spawner.clone(), self.max_memory_mb);
+        let pools: Vec<_> = self
+            .components()
+            .map(|(name, memory, _)| (name, DeployPool::new(spawner.clone(), memory)))
+            .collect();
         let local_host = LocalPackDeployHost::new(
             Arc::new(writer.cas().clone()),
             spawner.clone(),
             handle,
             dir.join("packs"),
             PackProvenance {
-                first_party_digests: self.first_party_digests.into_iter().collect(),
+                // A digest covers the component its artifact names.
+                first_party_digests: self
+                    .components()
+                    .flat_map(|(_, _, digests)| digests.iter().cloned())
+                    .collect(),
             },
         );
         let activator = Arc::new(DeployActivator::open(
@@ -1017,21 +1064,24 @@ impl PackRuntimeStartupConfig {
         )?);
         #[cfg(test)]
         let worker = Some(tests::LiveWorker {
-            pool: pool.clone(),
+            pool: pools[0].1.clone(),
             spawner: spawner.clone(),
         });
-        let runtime = Arc::new(ActorRuntimeHost::with_deploy_pool(
+        let runtime = Arc::new(ActorRuntimeHost::with_deploy_pools(
             writer,
             admission,
-            &pool,
+            pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
             WorkerdActorPackExecutor::new(spawner),
         ));
         let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
-        let deployer = LiveDeployer {
-            component_id: self.component_id,
-            pool,
-            activator,
-        };
+        let deployers = pools
+            .into_iter()
+            .map(|(name, pool)| LiveDeployer {
+                component_id: name.into(),
+                pool,
+                activator: activator.clone(),
+            })
+            .collect();
         let opened = OpenedHomeAdmission {
             runtime: None,
             #[cfg(test)]
@@ -1040,7 +1090,7 @@ impl PackRuntimeStartupConfig {
             worker,
             service: Arc::new(service),
         };
-        Ok((opened, deployer))
+        Ok((opened, deployers))
     }
 }
 

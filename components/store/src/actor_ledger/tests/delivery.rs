@@ -1,0 +1,257 @@
+use super::*;
+
+fn plain(epoch: i64, op_id: &'static str, revision: i64) -> Transition<'static> {
+    Transition {
+        op_id,
+        expected_revision: revision,
+        messages: &[],
+        wakes: &[],
+        effects: &[],
+        ..request(epoch)
+    }
+}
+
+const HANDLED: &[(&str, &str)] = &[("pack", "start")];
+const START: EffectIntent<'static> = EffectIntent {
+    effect_id: "start",
+    class: EffectClass::Unverifiable,
+    payload: br#"{"kind":"start"}"#,
+    reservation: 0,
+};
+
+fn in_pack(delivery: Option<i64>) -> TurnMeta<'static> {
+    TurnMeta {
+        component: Some("pack"),
+        delivery,
+    }
+}
+
+#[test]
+fn a_turn_takes_its_delivery_in_the_same_transaction() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    home.commit_turn(
+        &Transition {
+            effects: &[],
+            ..request(epoch)
+        },
+        in_pack(None),
+    )?;
+    // The wake was due at 1, before the message was even committed.
+    let due = home.due_deliveries(now_ms(), 10)?;
+    let seen: Vec<_> = due
+        .iter()
+        .map(|d| (d.kind, d.actor.as_str(), d.payload.as_slice(), d.at_ms))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (DeliveryKind::Message, "next", &b"go"[..], 0),
+            (DeliveryKind::Wake, "user", &b"run"[..], 1)
+        ]
+    );
+    assert_eq!(due[0].component.as_deref(), Some("pack"));
+    assert_eq!(due[0].op_id, "matrix.message.1.1");
+    assert_eq!(home.due_deliveries(0, 10)?.len(), 1, "the wake is not due");
+
+    // A refused transition leaves the entry queued.
+    let id = due[0].id;
+    let take = |home: &mut HomeWriter, op_id, revision| {
+        home.commit_turn(
+            &Transition {
+                actor: "next",
+                ..plain(epoch, op_id, revision)
+            },
+            in_pack(Some(id)),
+        )
+    };
+    assert!(take(&mut home, "stale", 7).is_err());
+    drop(home);
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let again = home.due_deliveries(now_ms(), 10)?;
+    assert_eq!(again[0].op_id, "matrix.message.1.1", "stable over restart");
+    let taken = Transition {
+        actor: "next",
+        ..plain(epoch, "taken", 0)
+    };
+    home.commit_turn(&taken, in_pack(Some(id)))?;
+    let twice = Transition {
+        actor: "next",
+        ..plain(epoch, "twice", 1)
+    };
+    let error = home.commit_turn(&twice, in_pack(Some(id))).unwrap_err();
+    assert_eq!(error.to_string(), "delivery already taken");
+    assert_eq!(home.delivery_counts()?.pending, 1);
+    Ok(())
+}
+
+#[test]
+fn deliveries_wait_park_and_resolve() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let two = [
+        Message {
+            recipient: "next",
+            payload: b"1",
+        },
+        Message {
+            recipient: "next",
+            payload: b"2",
+        },
+    ];
+    home.commit(&Transition {
+        messages: &two,
+        ..plain(epoch, "op", 0)
+    })?;
+    let first = home.due_deliveries(5, 10)?;
+    assert_eq!(first.len(), 1, "one entry per actor");
+    home.delivery_failed(first[0].id, 1, 100, false, "busy")?;
+    assert_eq!(home.due_deliveries(5, 10)?[0].payload, b"2");
+    assert_eq!(home.next_delivery_at()?, Some(0));
+    home.delivery_failed(first[0].id, 2, 0, true, &"x".repeat(900))?;
+    let parked = home.parked_deliveries(10)?;
+    assert_eq!((parked.len(), parked[0].attempts), (1, 2));
+    assert_eq!(parked[0].error.as_ref().unwrap().len(), 500);
+    assert_eq!(home.due_deliveries(500, 10)?[0].payload, b"2");
+    assert!(home.resolve_parked(first[0].id, true)?);
+    assert!(
+        !home.resolve_parked(first[0].id, false)?,
+        "no longer parked"
+    );
+    assert_eq!(home.due_deliveries(500, 10)?[0].payload, b"1");
+    home.replay_journal(RecoveryEvidence {
+        deleted: &["next"],
+        revoked: &[],
+    })?;
+    assert_eq!(home.delivery_counts()?, DeliveryCounts::default());
+    Ok(())
+}
+
+#[test]
+fn an_actor_keeps_its_component_and_only_handled_effects_are_due() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let effects = [
+        START,
+        EffectIntent {
+            reservation: 0,
+            ..INTENT
+        },
+    ];
+    home.commit_turn(
+        &Transition {
+            effects: &effects,
+            ..plain(epoch, "op", 0)
+        },
+        in_pack(None),
+    )?;
+    let error = home
+        .commit_turn(
+            &plain(epoch, "other", 1),
+            TurnMeta {
+                component: Some("other"),
+                delivery: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "component mismatch");
+    let now = now_ms();
+    assert!(home.due_effects(&[("other", "start")], now, 9)?.is_empty());
+    let due = home.due_effects(HANDLED, now, 9)?;
+    assert_eq!((due.len(), due[0].kind.as_str()), (1, "start"));
+    home.effect_failed("start", now + 5, "later")?;
+    assert!(home.due_effects(HANDLED, now, 9)?.is_empty());
+    let attempt = home.start_attempt(&due[0].attempt)?;
+    home.mark_may_have_sent(&attempt)?;
+    home.worker_lost(&attempt)?;
+    let due = home.due_effects(HANDLED, now + 5, 9)?;
+    assert_eq!(
+        (due[0].execution, due[0].attempts),
+        (ExecutionState::Abandoned, 1)
+    );
+    home.report_abandoned(&due[0].attempt, b"{}")?;
+    assert!(home.due_effects(HANDLED, now + 5, 9)?.is_empty());
+    assert!(home.report_abandoned(&due[0].attempt, b"{}").is_err());
+    assert_eq!(home.due_deliveries(now, 9)?[0].kind, DeliveryKind::Effect);
+    assert_eq!(home.effect(AUTH, "start")?.outcome, EffectOutcome::Unknown);
+    Ok(())
+}
+
+/// What the Controller at debd10a42 runs against a ledger: its schema
+/// version gate, its startup writes and its positional inserts. Frozen, so
+/// that a change to this ledger which would break a rollback fails here.
+fn previous_release(path: &Path, op_id: &str) -> Result<()> {
+    let mut db = Connection::open(path.join("home.sqlite3"))?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+    let tx = db.transaction()?;
+    tx.execute_batch(include_str!("previous_release_schema.sql"))?;
+    tx.execute("INSERT OR IGNORE INTO home VALUES(1,0,10)", [])?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    anyhow::ensure!(version == 1, "unsupported Home schema");
+    tx.execute_batch(
+        "UPDATE home SET epoch=max(epoch,0)+1 WHERE daily_limit=10;
+         UPDATE effects SET execution=CASE WHEN class=3 AND may_have_sent THEN 'Abandoned'
+            ELSE 'WorkerLost' END WHERE charged IS NULL AND execution='Running';
+         UPDATE bindings SET expires_at_ms=1 WHERE expires_at_ms>1;",
+    )?;
+    let revision: i64 = tx.query_row(
+        "SELECT coalesce(max(revision),0)+1 FROM actors WHERE actor='user'",
+        [],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO actors VALUES('user','owner/session',?1,x'31')
+         ON CONFLICT(actor) DO UPDATE SET revision=excluded.revision,state=excluded.state",
+        [revision],
+    )?;
+    let receipt: i64 = tx.query_row(
+        "INSERT INTO log(actor,revision,state) VALUES('user',?,x'31') RETURNING receipt",
+        [revision],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO seen_ops VALUES('owner/session',?,x'01',?,?)",
+        (op_id, now_ms(), receipt),
+    )?;
+    tx.execute(
+        "INSERT INTO messages SELECT ?1,'next',x'6f6c64' WHERE NOT EXISTS
+         (SELECT 1 FROM deleted WHERE actor='next')",
+        [receipt],
+    )?;
+    tx.execute("INSERT INTO wakes VALUES(?,7,x'77')", [receipt])?;
+    tx.execute("INSERT OR IGNORE INTO budget VALUES(1,0,0)", [])?;
+    tx.execute(
+        "INSERT INTO effects(effect_id,receipt,class,payload,day,cost) VALUES(?,?,3,x'31',1,0)",
+        (op_id, receipt),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn the_previous_release_opens_and_extends_the_ledger() -> Result<()> {
+    let dir = tempdir()?;
+    // An upgrade queues what the previous release committed.
+    drop(open(dir.path())?);
+    Connection::open(dir.path().join("home.sqlite3"))?.execute_batch(
+        "DROP TRIGGER deliver_message; DROP TRIGGER deliver_wake; DROP INDEX effects_unsettled;
+         DROP TABLE deliveries; DROP TABLE actor_components; DROP TABLE effect_schedule;",
+    )?;
+    previous_release(dir.path(), "before")?;
+    let home = open(dir.path())?;
+    assert_eq!(home.delivery_counts()?.pending, 2);
+    drop(home);
+    // After a rollback its commits still reach the queue, once each.
+    previous_release(dir.path(), "rolled-back")?;
+    let home = open(dir.path())?;
+    assert_eq!(home.delivery_counts()?.pending, 4);
+    let due = home.due_deliveries(now_ms(), 10)?;
+    assert_eq!(due[0].payload, b"old");
+    assert_eq!(due[1].at_ms, 7);
+    assert_eq!(scalar(&home, "PRAGMA user_version"), 1);
+    Ok(())
+}

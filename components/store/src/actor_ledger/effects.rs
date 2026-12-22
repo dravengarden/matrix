@@ -92,6 +92,26 @@ pub struct Effect {
     pub payload: Vec<u8>,
 }
 
+pub(super) fn class(value: i64) -> rusqlite::Result<EffectClass> {
+    match value {
+        1 => Ok(EffectClass::Idempotent),
+        2 => Ok(EffectClass::Authoritative),
+        3 => Ok(EffectClass::Unverifiable),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+pub(super) fn execution(value: &str) -> rusqlite::Result<ExecutionState> {
+    match value {
+        "Prepared" => Ok(ExecutionState::Prepared),
+        "Running" => Ok(ExecutionState::Running),
+        "Stopped" => Ok(ExecutionState::Stopped),
+        "WorkerLost" => Ok(ExecutionState::WorkerLost),
+        "Abandoned" => Ok(ExecutionState::Abandoned),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
 pub(super) fn recover(tx: &Transaction<'_>, restore: bool) -> Result<()> {
     // Even a snapshot of a prepared attempt cannot prove it was never sent.
     tx.execute(
@@ -177,20 +197,8 @@ impl HomeWriter {
                     home_epoch: r.get(0)?,
                     attempt_generation: r.get(1)?,
                 },
-                class: match r.get::<_, i64>(2)? {
-                    1 => EffectClass::Idempotent,
-                    2 => EffectClass::Authoritative,
-                    3 => EffectClass::Unverifiable,
-                    _ => return Err(InvalidQuery),
-                },
-                execution: match r.get::<_, String>(3)?.as_str() {
-                    "Prepared" => ExecutionState::Prepared,
-                    "Running" => ExecutionState::Running,
-                    "Stopped" => ExecutionState::Stopped,
-                    "WorkerLost" => ExecutionState::WorkerLost,
-                    "Abandoned" => ExecutionState::Abandoned,
-                    _ => return Err(InvalidQuery),
-                },
+                class: class(r.get(2)?)?,
+                execution: execution(&r.get::<_, String>(3)?)?,
                 outcome: match r.get::<_, String>(4)?.as_str() {
                     "NotSent" => EffectOutcome::NotSent,
                     "Applied" => EffectOutcome::Applied,
@@ -308,7 +316,13 @@ impl HomeWriter {
             !evidence_ref.trim().is_empty(),
             "missing settlement evidence"
         );
-        self.settle(attempt, outcome, charge, Settlement::Evidence(evidence_ref))
+        self.settle(
+            attempt,
+            outcome,
+            charge,
+            Settlement::Evidence(evidence_ref),
+            None,
+        )
     }
 
     pub fn complete(
@@ -317,7 +331,24 @@ impl HomeWriter {
         outcome: EffectOutcome,
         charge: i64,
     ) -> Result<()> {
-        self.settle(attempt, outcome, charge, Settlement::Completion)
+        self.settle(attempt, outcome, charge, Settlement::Completion, None)
+    }
+
+    /// Settle and queue `report` for the actor in one transaction.
+    pub fn complete_with_report(
+        &mut self,
+        attempt: &Attempt,
+        outcome: EffectOutcome,
+        charge: i64,
+        report: &[u8],
+    ) -> Result<()> {
+        self.settle(
+            attempt,
+            outcome,
+            charge,
+            Settlement::Completion,
+            Some(report),
+        )
     }
 
     pub fn reconcile_receipt(
@@ -326,7 +357,23 @@ impl HomeWriter {
         outcome: EffectOutcome,
         charge: i64,
     ) -> Result<()> {
-        self.settle(attempt, outcome, charge, Settlement::Reconciliation)
+        self.settle(attempt, outcome, charge, Settlement::Reconciliation, None)
+    }
+
+    pub fn reconcile_with_report(
+        &mut self,
+        attempt: &Attempt,
+        outcome: EffectOutcome,
+        charge: i64,
+        report: &[u8],
+    ) -> Result<()> {
+        self.settle(
+            attempt,
+            outcome,
+            charge,
+            Settlement::Reconciliation,
+            Some(report),
+        )
     }
 
     fn settle(
@@ -335,6 +382,7 @@ impl HomeWriter {
         outcome: EffectOutcome,
         charge: i64,
         source: Settlement<'_>,
+        report: Option<&[u8]>,
     ) -> Result<()> {
         if charge < 0 {
             return Err(NegativeCharge(charge).into());
@@ -378,6 +426,9 @@ impl HomeWriter {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         release(&tx, cost, day, charge)?;
+        if let Some(report) = report {
+            super::delivery::report(&tx, &attempt.effect_id, report)?;
+        }
         #[cfg(test)]
         super::tests::crash_at("before-receipt");
         tx.commit()?;
