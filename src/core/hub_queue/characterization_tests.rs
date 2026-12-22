@@ -676,8 +676,9 @@ fn sending_a_prompt_now_does_not_change_who_wrote_it() {
     assert_eq!(req.dispatch_origin, DeliveryOrigin::peer("peer"));
 }
 
-/// Known gap: with an empty queue an automatic prompt starts a stopped
-/// session, a crashed one included, exactly as the owner's own send does.
+/// With an empty queue an automatic prompt starts a stopped session, a crashed
+/// one included, as the owner's own send does. After a failure a Claude session
+/// allows this once, see `automatic_restart_tests.rs`.
 #[test]
 fn an_automatic_prompt_revives_a_stopped_session_with_an_empty_queue() {
     for status in [Status::Exited, Status::Crashed, Status::Interrupted] {
@@ -934,8 +935,8 @@ fn a_scheduled_draft_fires_once_and_obeys_the_queue() {
     assert_eq!(drafts(&hub), ["draft"]);
 }
 
-/// Known gap: like any automatic prompt, a scheduled draft starts a crashed
-/// session again when nothing is queued.
+/// Like any automatic prompt, a scheduled draft starts a crashed session again
+/// when nothing is queued; a Claude session allows this once.
 #[test]
 fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
     let (hub, mut rx) = wired();

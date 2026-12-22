@@ -443,6 +443,11 @@ impl Hub {
             {
                 return;
             }
+            if let Start::Waits { tell } = self.start_unasked(s, cmid.as_deref(), false) {
+                drop(sessions);
+                self.tell_automatic_hold(session_id, tell);
+                return;
+            }
             let m = s.drafts.remove(pos);
             let front = m
                 .schedule
@@ -473,10 +478,11 @@ impl Hub {
                 initiator: Some(trigger.clone()),
                 explicit: None,
             };
-            let placed = Self::placement(s, wired, front, false, || {
+            let placed = Self::placement(s, wired, front, false, false, || {
                 self.context_allows_dispatch(session_id, row.cmid.as_deref())
             });
             if placed == queue::Placement::Direct {
+                self.start_unasked(s, row.cmid.as_deref(), true);
                 dispatch = Some(self.begin_direct_dispatch(session_id, s, row, false, trigger));
             } else if front {
                 s.queue.insert(0, row);
@@ -1225,7 +1231,8 @@ impl Hub {
             initiator: Some(trigger.clone()),
             explicit: None,
         };
-        let placed = Self::placement(s, wired, front, false, || {
+        let passes = self.passes_notices(s, &dispatch_origin);
+        let placed = Self::placement(s, wired, front, false, passes, || {
             self.context_allows_dispatch(session_id, row.cmid.as_deref())
         });
         let dispatch = if placed == queue::Placement::Direct {
@@ -1235,7 +1242,7 @@ impl Hub {
                 s.queue.insert(0, row);
                 self.settle_explicit_locked(session_id, s);
             } else {
-                s.queue.push(row);
+                Self::queue_row(s, row, false, passes);
             }
             None
         };

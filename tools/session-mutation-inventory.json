@@ -1188,6 +1188,7 @@
     "call:admit_managed_call_in_turn": 1
   },
   "components/store/src/model/settings_keys.rs": {
+    "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 3,
     "setting:SESSION_CAPABILITIES_PREFIX": 3,
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 3,
     "setting:SESSION_CLEARED_WORKER_PREFIX": 3,
@@ -2140,6 +2141,13 @@
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 2,
     "store_write:UpdateSessionOrder": 1
+  },
+  "src/core/hub_queue/automatic_restart.rs": {
+    "call:arm_draft_timer": 1,
+    "call:arm_wakeup_timer": 1,
+    "call:set_setting": 1,
+    "ordering:sessions": 1,
+    "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 2
   },
   "src/core/hub_queue/draft_transfers.rs": {
     "call:cancel_draft_timer": 1,

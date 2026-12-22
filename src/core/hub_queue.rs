@@ -3,6 +3,9 @@
 use super::*;
 use crate::matrix_session_rules::{queue, schedule};
 
+mod automatic_restart;
+pub(in crate::core) use automatic_restart::HELD_DETAIL;
+use automatic_restart::Start;
 mod draft_transfers;
 mod drain_metrics;
 pub use draft_transfers::{DraftTransferReservation, PendingDraftTransferCommit};
@@ -363,6 +366,16 @@ impl Hub {
             if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
                 return;
             }
+            let person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
+            let cmid = s.queue.first().and_then(|head| head.cmid.as_deref());
+            if !manual
+                && !person
+                && let Start::Waits { tell } = self.start_unasked(s, cmid, true)
+            {
+                drop(sessions);
+                self.tell_automatic_hold(session_id, tell);
+                return;
+            }
             let mut head = s.queue.remove(0);
             drain_metrics::record(session_id, &head, &s.queue);
             let effective_trigger = trigger
@@ -406,6 +419,8 @@ impl Hub {
         };
         if req.dispatch_origin.is_owner() {
             self.notify_human_turn(session_id);
+        } else if trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person) {
+            self.lift_automatic_hold(session_id);
         }
         self.emit_pending(session_id);
         self.send_dispatch(req);

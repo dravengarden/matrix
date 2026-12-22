@@ -911,6 +911,9 @@ pub(super) fn project_turn_ended(
         hub.settle_restart_interruption(session_id);
     }
     hub.complete_turn_for(session_id, Some(turn_id));
+    if crate::core::normal_turn_completion(stop_reason) {
+        hub.lift_automatic_hold(session_id);
+    }
 }
 
 pub(super) fn handle_rejected_command_with_provenance(
@@ -952,4 +955,41 @@ pub(super) fn handle_rejected_command_with_provenance(
         }
     }
     hub.broadcast_error(Some(session_id.to_owned()), reason);
+}
+
+#[cfg(test)]
+mod turn_end_tests {
+    use super::project_turn_ended;
+    use crate::core::{Hub, SessionOrigin, Status, settings_keys};
+
+    /// Only a turn that ended normally lets a failed session restart by
+    /// itself again.
+    #[test]
+    fn a_normal_turn_end_allows_another_automatic_restart() {
+        for (reason, cleared) in [
+            ("end_turn", true),
+            ("error: exit 1", false),
+            ("refusal", false),
+        ] {
+            let hub = Hub::new();
+            hub.create_local_session(
+                "s".to_owned(),
+                "claude-code".to_owned(),
+                "/tmp".to_owned(),
+                "t".to_owned(),
+                SessionOrigin::Web,
+                false,
+            );
+            let key = format!("{}s", settings_keys::SESSION_AUTOMATIC_RESTART_PREFIX);
+            hub.set_setting(
+                key.clone(),
+                serde_json::json!({"cmid": "__wake__s-1", "started": true, "held": false}),
+            );
+            hub.set_status("s", Status::Busy, None);
+            hub.note_turn_started("s", "turn-1");
+            project_turn_ended(&hub, "s", "turn-1", reason, None);
+            let left = hub.setting(&key).is_some_and(|value| !value.is_null());
+            assert_eq!(left, !cleared, "{reason}");
+        }
+    }
 }

@@ -300,7 +300,13 @@ impl Hub {
         true
     }
 
-    fn arm_wakeup_timer(&self, session_id: &str, generation: u64, fire_at_ms: i64, prompt: String) {
+    pub(in crate::core) fn arm_wakeup_timer(
+        &self,
+        session_id: &str,
+        generation: u64,
+        fire_at_ms: i64,
+        prompt: String,
+    ) {
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
                 session_id: session_id.to_owned(),
