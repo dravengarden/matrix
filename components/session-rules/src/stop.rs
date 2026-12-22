@@ -75,6 +75,46 @@ impl State {
     }
 }
 
+/// The one start after a failure that no person asked for, kept until an owner
+/// acts or a turn ends normally.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restart {
+    /// The prompt that took it.
+    pub cmid: String,
+    /// The worker began to start for it.
+    pub started: bool,
+    /// Something else had to wait since, and the owner was told.
+    pub held: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unasked {
+    /// It restarts nothing that failed.
+    Free,
+    /// It is the one start after the failure.
+    Counted,
+    Held,
+}
+
+impl State {
+    /// Whether a prompt that no person asked for (a wakeup, a scheduled draft,
+    /// a completion notice) may start the worker. After a failure one may; if
+    /// its worker fails as well, the rest wait. The same prompt goes again
+    /// when it came back before the worker started.
+    #[must_use]
+    pub fn unasked(&self, status: Status, restart: Option<&Restart>, cmid: &str) -> Unasked {
+        if !self.failed || !status.stopped() {
+            return Unasked::Free;
+        }
+        match restart {
+            None => Unasked::Counted,
+            Some(restart) if restart.cmid == cmid && !restart.started => Unasked::Free,
+            Some(_) => Unasked::Held,
+        }
+    }
+}
+
 pub struct Stop;
 
 impl Rules for Stop {

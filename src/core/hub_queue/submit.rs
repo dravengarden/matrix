@@ -199,7 +199,7 @@ impl Hub {
             };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if Self::placement(s, wired, true, true, || context_allows)
+            } else if Self::placement(s, wired, true, true, false, || context_allows)
                 == queue::Placement::Direct
             {
                 dispatch = Some(self.begin_direct_dispatch(session_id, s, row, true, initiator));
@@ -303,19 +303,17 @@ impl Hub {
         wired: bool,
         front: bool,
         forced: bool,
+        passes_notices: bool,
         context_allows: impl FnOnce() -> bool,
     ) -> queue::Placement {
+        let mut facts = Self::queue_facts(s);
+        facts.empty |= passes_notices && Self::only_unasked_rows(s);
         let admission = queue::Admission {
             wired,
             front,
             forced,
         };
-        queue::place(
-            Self::gate(s),
-            Self::queue_facts(s),
-            admission,
-            context_allows,
-        )
+        queue::place(Self::gate(s), facts, admission, context_allows)
     }
 
     /// Refuse an ordinary prompt for a conversation another controller owns:
@@ -359,6 +357,7 @@ impl Hub {
         let owner_turn = dispatch_origin.is_owner();
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
+        let mut tell_hold = false;
         let duplicate;
         let notice_cmid = cmid
             .as_ref()
@@ -403,16 +402,30 @@ impl Hub {
                 initiator: Some(initiator.clone()),
                 explicit: None,
             };
+            let passes = self.passes_notices(s, &dispatch_origin);
+            let mut placed = Self::placement(s, wired, front, false, passes, || {
+                duplicate.is_none() && self.context_allows_dispatch(session_id, row.cmid.as_deref())
+            });
+            let leaves = placed == queue::Placement::Direct;
+            if !managed
+                && duplicate.is_none()
+                && let Start::Waits { tell } = self.start_unasked(s, row.cmid.as_deref(), leaves)
+            {
+                if wakeup.is_some() {
+                    drop(sessions);
+                    self.tell_automatic_hold(session_id, tell);
+                    return PromptAdmission::Rejected;
+                }
+                tell_hold = tell;
+                placed = queue::Placement::Back;
+            }
             let save = PendingSave {
                 consumed_wakeup: wakeup.map(|fired| fired.fire_at_ms),
                 ..PendingSave::default()
             };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if (Self::placement(s, wired, front, false, || {
-                self.context_allows_dispatch(session_id, row.cmid.as_deref())
-            })) == queue::Placement::Direct
-            {
+            } else if placed == queue::Placement::Direct {
                 // Never an owner send (account gates); a prompt Cowboy
                 // submitted by itself (a wakeup, a notice) is no user
                 // request either and never gains a Pause bypass.
@@ -432,11 +445,7 @@ impl Hub {
                     self.save_pending_locked(session_id, s, save);
                 }
             } else {
-                if front {
-                    s.queue.insert(0, row);
-                } else {
-                    s.queue.push(row);
-                }
+                Self::queue_row(s, row, front, passes);
                 self.save_pending_locked(session_id, s, save);
             }
             if duplicate.is_none() && wakeup.is_some() {
@@ -467,6 +476,7 @@ impl Hub {
             Some(req) => self.send_dispatch(req),
             None => self.publish_pending_snapshot(session_id, &[]),
         }
+        self.tell_automatic_hold(session_id, tell_hold);
         PromptAdmission::Accepted { interrupt: false }
     }
 
@@ -493,6 +503,11 @@ impl Hub {
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
             if !queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
+                return false;
+            }
+            if let Start::Waits { tell } = self.start_unasked(s, Some(completion_id), true) {
+                drop(sessions);
+                self.tell_automatic_hold(session_id, tell);
                 return false;
             }
             let mut head = s.queue.remove(0);
