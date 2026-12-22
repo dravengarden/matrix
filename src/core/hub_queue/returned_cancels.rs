@@ -194,14 +194,16 @@ impl Hub {
 
     /// Settle what a restart interrupted, once the sessions are restored. A
     /// cancelled prompt that never left, or that was returned, is dropped. One
-    /// that was handed over is uncertain; its cancel stays noted while its
-    /// worker may still return it, or its steer may turn out undelivered.
+    /// that became a draft is uncertain. One that was handed over gets no answer
+    /// yet: its cancel stays noted until the prompt becomes a draft, is echoed
+    /// or comes back, as does that of a row whose steer is still open.
     pub(in crate::core) fn settle_restored_cancels(&self, session_id: &str) {
         let cancelled = self.cancelled_prompts(session_id);
         if cancelled.is_empty() {
             return;
         }
-        let (dropped, parked, steered): (Vec<QueuedMessage>, Vec<String>, Vec<String>) = {
+        type Named = Vec<String>;
+        let (dropped, parked, echoed, steered): (Vec<QueuedMessage>, Named, Named, Named) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -222,18 +224,30 @@ impl Hub {
                 holds(row) && !steers.values().any(|r| r.row_id == row.id)
             };
             let dropped = s.queue.extract_if(.., unsent).collect();
-            (dropped, named(&s.drafts), named(&s.queue))
+            let mut parked: Named = named(&s.drafts);
+            let mut echoed = Named::new();
+            for cmid in &cancelled {
+                if Self::recovery_park_committed(s, cmid) {
+                    parked.push(cmid.clone());
+                }
+                if s.log.iter().any(|row| row.cmid.as_ref() == Some(cmid)) {
+                    echoed.push(cmid.clone());
+                }
+            }
+            (dropped, parked, echoed, named(&s.queue))
         };
         self.emit_pending(session_id);
         for row in &dropped {
             self.finish_cancel(session_id, row.cmid.as_deref());
         }
         for cmid in &cancelled {
-            let (parked, handed_over) = (parked.contains(cmid), self.handed_over(session_id, cmid));
-            if parked || handed_over {
+            // The echo is an answer of its own.
+            if echoed.contains(cmid) {
+                self.forget_cancel(session_id, cmid);
+            } else if parked.contains(cmid) {
+                self.forget_cancel(session_id, cmid);
                 self.report_uncertain_cancel(session_id, cmid);
-            }
-            if parked || !(handed_over || steered.contains(cmid)) {
+            } else if !(steered.contains(cmid) || self.handed_over(session_id, cmid)) {
                 self.forget_cancel(session_id, cmid);
             }
         }
