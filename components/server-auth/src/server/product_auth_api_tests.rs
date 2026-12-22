@@ -431,11 +431,15 @@ fn cookie_header(set_cookie: &str) -> String {
 }
 
 fn seed_admin(hub: &Hub) -> String {
+    seed_admin_account(hub, "owner")
+}
+
+fn seed_admin_account(hub: &Hub, account: &str) -> String {
     let mut identities = AdminIdentities::default();
     let token = identities
         .bootstrap(
             &AdminCredentials {
-                account: "owner".to_owned(),
+                account: account.to_owned(),
                 password: "Correct-horse-bat1".to_owned(),
             },
             1_900_000_000_000,
@@ -4266,6 +4270,111 @@ fn test_better_auth_provider(
         }))
         .unwrap();
     Arc::new(crate::oidc::OidcProvider::load_plugin_json(&contract_bytes, runtime).unwrap())
+}
+
+#[tokio::test]
+async fn browser_shell_oidc_callback_finishes_after_the_window_disconnects() {
+    install_rustls();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (token_entered, token_release) = (entered.clone(), release.clone());
+    let mock = Router::new().route(
+        "/oauth2/token",
+        post(move || {
+            let (entered, release) = (token_entered.clone(), token_release.clone());
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                StatusCode::BAD_REQUEST
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+    let (store, root) = test_store().await;
+    store.insert_user(&make_owner_user("draven")).await.unwrap();
+    let hub = Hub::new();
+    let _ = seed_admin_account(&hub, "draven");
+    let mut state = auth_state(hub, Some(store));
+    state.product_authentication = Arc::new(
+        crate::auth_plugins::ProductAuthentication::test_default(Some(Arc::new(
+            crate::oidc::OidcProvider::cardea_device_fixture(&issuer),
+        ))),
+    );
+    let (base, handle) = spawn_auth(state).await;
+    let verifier = "v".repeat(64);
+    let handoff_token = "h".repeat(64);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let start = client
+        .get(format!(
+            "{base}/api/auth/oidc/start?client=browser-shell&code_challenge={}&handoff_challenge={}",
+            crate::oidc::pkce_challenge(&verifier).unwrap(),
+            crate::oidc::pkce_challenge(&handoff_token).unwrap(),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let cookie = cookie_header(&set_cookie(&start, crate::oidc::TRANSACTION_COOKIE).unwrap());
+    let location = url::Url::parse(start.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let state_param = location
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let callback = tokio::spawn(
+        client
+            .get(format!(
+                "{base}/api/auth/oidc/callback?code=fixture-code&state={state_param}"
+            ))
+            .header(header::COOKIE, cookie)
+            .send(),
+    );
+    let deadline = std::time::Duration::from_secs(10);
+    tokio::time::timeout(deadline, entered.notified())
+        .await
+        .expect("callback reached the token endpoint");
+
+    // Closing the sign-in window drops the connection during the exchange.
+    callback.abort();
+    assert!(callback.await.unwrap_err().is_cancelled());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    release.notify_one();
+
+    let body = serde_json::json!({
+        "handoff_token": handoff_token,
+        "code_verifier": verifier,
+    });
+    // The waiting client must see this exchange's outcome, never stay pending.
+    let outcome = tokio::time::timeout(deadline, async {
+        loop {
+            let poll = post_json(
+                &format!("{base}/api/auth/oidc/native/poll"),
+                &origin_for(&base),
+                None,
+                body.clone(),
+            )
+            .await;
+            if poll.status() != StatusCode::ACCEPTED {
+                return poll.status();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("handoff stayed pending after the window disconnected");
+    assert_eq!(outcome, StatusCode::GONE);
+
+    handle.abort();
+    mock_server.abort();
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]

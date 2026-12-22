@@ -134,6 +134,8 @@ Source: `src/oidc.rs`,
   PKCE check, so a wrong verifier burns the code.
 - Browser-shell polls need token and verifier, return `Pending` without
   consuming and `Ready` once.
+- Once a browser-shell callback consumes its transaction, the exchange runs to
+  a `Ready` or `Failed` handoff even if the sign-in window disconnects.
 - A back-channel logout records a revocation (512 max) that blocks pending
   native and browser handoffs for that identity.
 
@@ -141,6 +143,7 @@ Source: `src/oidc_handoffs.rs`, `src/oidc.rs`.
 
 - Verified-by: `test:src/oidc.rs::native_handoff_wrong_verifier_fails_closed_and_consumes_code`
 - Verified-by: `test:src/oidc.rs::browser_handoff_is_pending_then_ready_and_single_use`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::browser_shell_oidc_callback_finishes_after_the_window_disconnects`
 - Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::backchannel_logout_blocks_pending_native_and_browser_handoff_redemption`
 
 ### req-a8k3sj: Key-bound device credentials (CR-12)

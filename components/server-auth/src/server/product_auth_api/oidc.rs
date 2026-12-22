@@ -447,14 +447,14 @@ pub async fn api_auth_oidc_callback_inner(
     ) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let provider = provider_for_request(provider, &state.public_origins, peer, &headers);
-    let provider = provider.as_ref();
+    let provider =
+        provider_for_request(provider, &state.public_origins, peer, &headers).into_owned();
     let callback_path = provider.callback_path();
     let cross_site_post = provider.requires_cross_site_post_cookie();
     let Ok(transaction) = consume_transaction(
         &state,
         provider_id,
-        provider,
+        &provider,
         &headers,
         query.state.as_deref(),
     ) else {
@@ -465,6 +465,56 @@ pub async fn api_auth_oidc_callback_inner(
             cross_site_post,
         );
     };
+    let target = transaction.target().clone();
+    let completion = complete_oidc_callback(
+        state.clone(),
+        provider_id.to_owned(),
+        provider,
+        transaction,
+        headers,
+        query,
+        secure,
+    );
+    if !matches!(
+        target,
+        crate::oidc::AuthorizationTarget::BrowserShell { .. }
+    ) {
+        return completion.await;
+    }
+    // The signed-in client waits on the handoff, not on this window. The code
+    // is already single-use here, so closing the window mid-exchange must not
+    // drop the work and leave that client pending until the handoff expires.
+    match tokio::spawn(completion).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, "oidc_browser_handoff_task");
+            oidc_callback_target_error(
+                &state,
+                provider_id,
+                &callback_path,
+                cross_site_post,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                secure,
+                &target,
+            )
+        }
+    }
+}
+
+/// Finish a callback whose transaction has already been consumed.
+async fn complete_oidc_callback(
+    state: ProductAuthState,
+    provider_id: String,
+    provider: crate::oidc::OidcProvider,
+    transaction: crate::oidc::OidcTransaction,
+    headers: HeaderMap,
+    query: OidcCallbackQuery,
+    secure: bool,
+) -> Response {
+    let provider_id = provider_id.as_str();
+    let provider = &provider;
+    let callback_path = provider.callback_path();
+    let cross_site_post = provider.requires_cross_site_post_cookie();
     let target = transaction.target().clone();
     if let Some(returned_issuer) = query.iss.as_deref()
         && !provider.matches_issuer(returned_issuer)
