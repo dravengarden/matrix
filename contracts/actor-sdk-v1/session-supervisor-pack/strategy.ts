@@ -1236,12 +1236,58 @@ export function evaluateSwitchStrategy(
   return base(rawOutcome, poolClass, tieState, winningPool, rejectedReasons);
 }
 
-function candidateObservationKey(candidate: CandidateInput): string {
+/**
+ * One switch assignment already accepted in the current tick (either by L1
+ * deterministic evaluation or an earlier L3 Top Supervisor batch reply).
+ * Passed into subsequent batch validations so shared Claude observation slots
+ * and per-account headroom caps hold across the entire tick.
+ */
+export interface AcceptedTickAssignment {
+  readonly sessionId: string;
+  readonly agentId: string;
+  readonly agentRevision: number;
+  readonly accountId: string;
+  readonly custodyFamily: CustodyFamily;
+  readonly observationKey: string | null;
+  readonly source: "l1" | "l3";
+}
+
+function candidateObservationKey(candidate: CandidateInput): string | null {
   if (candidate.claudeObservationKey) return candidate.claudeObservationKey;
   const firstObserved = candidate.windows.find(
     (w) => !w.notApplicable && w.observedAtMs !== null,
   )?.observedAtMs;
-  return firstObserved !== null && firstObserved !== undefined ? String(firstObserved) : "current";
+  return firstObserved !== null && firstObserved !== undefined ? String(firstObserved) : null;
+}
+
+/**
+ * Extract all accepted L1 switches from one `evaluateSwitchStrategyBatch` run
+ * so the caller can seed `validateTopArbiterResponse`'s `priorAcceptedAssignments`
+ * for any L3 replies in the same tick.
+ */
+export function extractAcceptedL1Assignments(
+  inputs: readonly StrategyInput[],
+  decisions: readonly StrategyDecision[],
+): readonly AcceptedTickAssignment[] {
+  const out: AcceptedTickAssignment[] = [];
+  for (let i = 0; i < decisions.length; i += 1) {
+    const decision = decisions[i]!;
+    const input = inputs[i];
+    if (!input || decision.outcome.action !== "switch") continue;
+    const chosenId = decision.outcome.candidateId;
+    const ranked = decision.rankedAdmissible.find((c) => c.agentId === chosenId);
+    if (!ranked) continue;
+    out.push({
+      sessionId: input.source.sessionId,
+      agentId: ranked.agentId,
+      agentRevision: ranked.agentRevision,
+      accountId: ranked.accountId,
+      custodyFamily: ranked.custodyFamily,
+      observationKey: ranked.observationKey ?? null,
+      source: "l1",
+    });
+  }
+  return out;
 }
 
 /**
@@ -1253,16 +1299,24 @@ function candidateObservationKey(candidate: CandidateInput): string {
 export function evaluateSwitchStrategyBatch(
   inputs: readonly StrategyInput[],
   thresholds: StrategyThresholds = DEFAULT_THRESHOLDS,
+  priorAccepted: readonly AcceptedTickAssignment[] = [],
 ): readonly StrategyDecision[] {
   const usedClaudeObs = new Set<string>();
   const usedPerAccount = new Map<string, number>();
+  for (const prior of priorAccepted) {
+    const acctKey = `${prior.custodyFamily}:${prior.accountId}`;
+    usedPerAccount.set(acctKey, (usedPerAccount.get(acctKey) ?? 0) + 1);
+    if (prior.custodyFamily === "anthropic") {
+      usedClaudeObs.add(`${prior.accountId}:${prior.observationKey ?? "current"}`);
+    }
+  }
   const results: StrategyDecision[] = [];
 
   for (const input of inputs) {
     const adjustedCandidates = input.candidates.map((candidate) => {
       const acctKey = `${candidate.custodyFamily}:${candidate.accountId}`;
       const usedCount = usedPerAccount.get(acctKey) ?? 0;
-      const claudeObsKey = `${candidate.accountId}:${candidateObservationKey(candidate)}`;
+      const claudeObsKey = `${candidate.accountId}:${candidateObservationKey(candidate) ?? "current"}`;
       const claudeExhausted =
         candidate.custodyFamily === "anthropic" && usedClaudeObs.has(claudeObsKey);
       const remainingTickCap =
@@ -1292,7 +1346,7 @@ export function evaluateSwitchStrategyBatch(
         const acctKey = `${chosen.custodyFamily}:${chosen.accountId}`;
         usedPerAccount.set(acctKey, (usedPerAccount.get(acctKey) ?? 0) + 1);
         if (chosen.custodyFamily === "anthropic") {
-          usedClaudeObs.add(`${chosen.accountId}:${candidateObservationKey(chosen)}`);
+          usedClaudeObs.add(`${chosen.accountId}:${candidateObservationKey(chosen) ?? "current"}`);
         }
       }
     }

@@ -213,11 +213,12 @@ validated across alternative cutoffs in R0 replay.
   names; closed `custody_family` allowlist validated before serializing). Each
   slot carries its own Rust-built **`allowedCandidateTokens[]`** (excluding
   below-floor, `T4`, and scarce/paid `T3` for `easy`). The strict response
-  validator requires a live `recheckSlotPolicy` callback (receiving
-  `acceptedSoFar`), enforces cross-slot shared limits (**≤ 1** Claude
-  assignment per `(account, observation)` and per-account headroom caps in one
-  reply — matching sequential reservation on the deterministic L1 path),
-  re-checks `rust_floor` and `easy` scarce-`T3` exclusion, rejects malformed/
+  validator requires a live `recheckSlotPolicy` callback and tick-wide
+  `priorAcceptedAssignments` (seeding counters and `acceptedSoFar` from L1
+  switches and earlier split replies, returning updated `acceptedAssignments`
+  for the next batch), enforces cross-slot/cross-batch shared limits (**≤ 1**
+  Claude assignment per `(account, observation)` and per-account headroom caps
+  across the entire tick), re-checks `rust_floor` and `easy` scarce-`T3` exclusion, rejects malformed/
   empty/whitespace JSON, unknown/duplicate `slotToken`, out-of-set candidates,
   invalid `reason_code` (strictly `[a-z0-9_]{1,64}`) or out-of-range
   `confidence`, and treats **omitted slots** as **`wait`**. Rust revalidates full policy, `rust_floor`, source-hold liveness and L0 gates

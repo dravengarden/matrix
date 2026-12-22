@@ -16,6 +16,7 @@ import {
   computeBoundedL3RetryWakeMs,
   isAllowedCustodyFamily,
   tierForDifficulty,
+  type AcceptedTickAssignment,
   type CandidateScarcity,
   type CapabilityTier,
   type CustodyFamily,
@@ -24,6 +25,8 @@ import {
   type UrgencyLevel,
   type WaitZone,
 } from "./strategy.ts";
+
+export type { AcceptedTickAssignment };
 
 const TIER_RANK: Readonly<Record<CapabilityTier, number>> = { T1: 1, T2: 2, T3: 3 };
 
@@ -182,6 +185,7 @@ export interface ValidatedSlotAssignment {
   readonly agentRevision: number | null;
   readonly accountId: string | null;
   readonly custodyFamily: CustodyFamily | null;
+  readonly observationKey: string | null;
   readonly reasonCode: string;
 }
 
@@ -189,6 +193,8 @@ export type ValidatedArbiterResult =
   | {
       readonly ok: true;
       readonly assignments: readonly ValidatedSlotAssignment[];
+      /** Cumulative accepted switches in this tick (prior L1/L3 + this reply), ready to pass to the next split batch. */
+      readonly acceptedAssignments: readonly AcceptedTickAssignment[];
       readonly reasonCode: string;
       readonly confidence: number;
       readonly shortRationale: string;
@@ -205,8 +211,8 @@ export interface PolicyRecheckInput {
   readonly binding: SlotTokenBinding;
   readonly chosenCandidate: CandidateTokenBinding | null;
   readonly action: "switch" | "wait" | "ask_owner";
-  /** Assignments already accepted earlier in this same reply for shared-limit checks. */
-  readonly acceptedSoFar: readonly ValidatedSlotAssignment[];
+  /** Switches already accepted in this tick (L1 decisions, earlier split replies, and earlier items in this reply). */
+  readonly acceptedSoFar: readonly AcceptedTickAssignment[];
 }
 
 export type PolicyRecheckFn = (check: PolicyRecheckInput) => {
@@ -497,16 +503,77 @@ function extractMessageContent(
   return { ok: true, content: rawBody };
 }
 
+interface SeededTickState {
+  readonly claudeObsCounts: Map<string, number>;
+  readonly accountSlotCounts: Map<string, number>;
+  readonly seenSwitchedSessions: Set<string>;
+  readonly acceptedSoFar: AcceptedTickAssignment[];
+}
+
+function seedTickState(
+  priorAcceptedAssignments: unknown,
+):
+  | { readonly ok: true; readonly state: SeededTickState }
+  | { readonly ok: false; readonly code: string } {
+  if (!Array.isArray(priorAcceptedAssignments)) {
+    return { ok: false, code: "missing_prior_accepted_assignments" };
+  }
+  const claudeObsCounts = new Map<string, number>();
+  const accountSlotCounts = new Map<string, number>();
+  const seenSwitchedSessions = new Set<string>();
+  const acceptedSoFar: AcceptedTickAssignment[] = [];
+
+  for (const raw of priorAcceptedAssignments) {
+    if (!isPlainObject(raw)) return { ok: false, code: "invalid_prior_accepted_assignment" };
+    if (
+      !nonEmptyString(raw.sessionId) ||
+      !nonEmptyString(raw.agentId) ||
+      !nonEmptyString(raw.accountId) ||
+      typeof raw.agentRevision !== "number" ||
+      !Number.isSafeInteger(raw.agentRevision) ||
+      raw.agentRevision < 0 ||
+      !isAllowedCustodyFamily(raw.custodyFamily) ||
+      (raw.observationKey !== null && typeof raw.observationKey !== "string") ||
+      (raw.source !== "l1" && raw.source !== "l3")
+    ) {
+      return { ok: false, code: "invalid_prior_accepted_assignment" };
+    }
+    const entry: AcceptedTickAssignment = {
+      sessionId: raw.sessionId,
+      agentId: raw.agentId,
+      agentRevision: raw.agentRevision,
+      accountId: raw.accountId,
+      custodyFamily: raw.custodyFamily,
+      observationKey: raw.observationKey,
+      source: raw.source,
+    };
+    seenSwitchedSessions.add(entry.sessionId);
+    const acctKey = `${entry.custodyFamily}:${entry.accountId}`;
+    accountSlotCounts.set(acctKey, (accountSlotCounts.get(acctKey) ?? 0) + 1);
+    if (entry.custodyFamily === "anthropic") {
+      const obsKey = `${entry.accountId}:${entry.observationKey ?? "current"}`;
+      claudeObsCounts.set(obsKey, (claudeObsCounts.get(obsKey) ?? 0) + 1);
+    }
+    acceptedSoFar.push(entry);
+  }
+  return {
+    ok: true,
+    state: { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar },
+  };
+}
+
 /**
  * Strictly validate a Top Supervisor response against `tokenMap`.
  *
  * Enforces:
- * - required `recheckSlotPolicy` (both compile-time and runtime)
+ * - required `recheckSlotPolicy` and `priorAcceptedAssignments` (compile-time & runtime)
  * - transport/HTTP/budget failure -> deterministic bounded-wake fallback
  * - strict JSON with `[a-z0-9_]{1,64}` reason_code & confidence in [0, 1]
  * - unknown/duplicate slot_token rejected; unknown/cross-slot candidate rejected
- * - cross-slot shared limits: <= 1 Claude assignment per account+observation
- *   and <= `maxAssignmentsInReply` per account; passes `acceptedSoFar` to recheck
+ * - tick-wide shared limits seeded from L1 & earlier split replies:
+ *   <= 1 Claude assignment per account+observation and <= `maxAssignmentsInReply`
+ *   per account; passes cumulative `acceptedSoFar` to recheck and returns
+ *   updated `acceptedAssignments` for the next split reply
  * - omitted slot deterministically resolves to `wait`
  */
 export function validateTopArbiterResponse(
@@ -516,16 +583,30 @@ export function validateTopArbiterResponse(
     readonly nowMs: number;
     readonly sourceResetAtMs: number | null;
     readonly nextUtcBudgetDayMs: number;
+    /** Required tick-wide accepted switches so far (L1 + earlier split replies). */
+    readonly priorAcceptedAssignments: readonly AcceptedTickAssignment[];
     readonly recheckSlotPolicy: PolicyRecheckFn;
   },
 ): ValidatedArbiterResult {
-  const { nowMs, sourceResetAtMs, nextUtcBudgetDayMs, recheckSlotPolicy } = context;
+  const {
+    nowMs,
+    sourceResetAtMs,
+    nextUtcBudgetDayMs,
+    priorAcceptedAssignments,
+    recheckSlotPolicy,
+  } = context;
   const reject = (code: string) => failClosed(code, nowMs, sourceResetAtMs, nextUtcBudgetDayMs);
 
   // Fix 2b: Mandatory live policy recheck even for untyped callers.
   if (typeof recheckSlotPolicy !== "function") {
     return reject("missing_policy_recheck");
   }
+  // Cross-batch & L1+L3 gap: Mandatory prior tick accepted assignments.
+  const seeded = seedTickState(priorAcceptedAssignments);
+  if (!seeded.ok) {
+    return reject(seeded.code);
+  }
+  const { claudeObsCounts, accountSlotCounts, seenSwitchedSessions, acceptedSoFar } = seeded.state;
 
   switch (outcome.kind) {
     case "timeout":
@@ -569,9 +650,6 @@ export function validateTopArbiterResponse(
     typeof body.short_rationale === "string" ? body.short_rationale.trim().slice(0, 240) : "";
 
   const seenSlots = new Set<string>();
-  const claudeObsCounts = new Map<string, number>();
-  const accountSlotCounts = new Map<string, number>();
-  const acceptedSoFar: ValidatedSlotAssignment[] = [];
   const resolvedBySlot = new Map<string, ValidatedSlotAssignment>();
 
   for (const item of body.assignments) {
@@ -593,6 +671,9 @@ export function validateTopArbiterResponse(
 
     let chosenCandidate: CandidateTokenBinding | null = null;
     if (action === "switch") {
+      if (seenSwitchedSessions.has(slotBinding.sessionId)) {
+        return reject("duplicate_session_switch_in_tick");
+      }
       if (!nonEmptyString(item.candidate_token)) return reject("switch_missing_candidate_token");
       if (!slotBinding.allowedCandidateTokens.has(item.candidate_token)) {
         return reject("candidate_not_allowed_for_slot");
@@ -613,7 +694,7 @@ export function validateTopArbiterResponse(
       }
       chosenCandidate = boundCandidate;
 
-      // Fix 2a: Cross-slot shared limits enforced directly inside the validator.
+      // Cross-slot, cross-batch & L1+L3 shared limits enforced directly inside the validator.
       if (chosenCandidate.custodyFamily === "anthropic") {
         const obsKey = `${chosenCandidate.accountId}:${chosenCandidate.observationKey ?? "current"}`;
         if ((claudeObsCounts.get(obsKey) ?? 0) >= 1) {
@@ -644,17 +725,27 @@ export function validateTopArbiterResponse(
       agentRevision: chosenCandidate?.agentRevision ?? null,
       accountId: chosenCandidate?.accountId ?? null,
       custodyFamily: chosenCandidate?.custodyFamily ?? null,
+      observationKey: chosenCandidate?.observationKey ?? null,
       reasonCode: itemReason,
     };
     if (chosenCandidate) {
+      seenSwitchedSessions.add(slotBinding.sessionId);
       if (chosenCandidate.custodyFamily === "anthropic") {
         const obsKey = `${chosenCandidate.accountId}:${chosenCandidate.observationKey ?? "current"}`;
         claudeObsCounts.set(obsKey, (claudeObsCounts.get(obsKey) ?? 0) + 1);
       }
       const acctKey = `${chosenCandidate.custodyFamily}:${chosenCandidate.accountId}`;
       accountSlotCounts.set(acctKey, (accountSlotCounts.get(acctKey) ?? 0) + 1);
+      acceptedSoFar.push({
+        sessionId: slotBinding.sessionId,
+        agentId: chosenCandidate.agentId,
+        agentRevision: chosenCandidate.agentRevision,
+        accountId: chosenCandidate.accountId,
+        custodyFamily: chosenCandidate.custodyFamily,
+        observationKey: chosenCandidate.observationKey,
+        source: "l3",
+      });
     }
-    acceptedSoFar.push(assignment);
     resolvedBySlot.set(item.slot_token, assignment);
   }
 
@@ -673,6 +764,7 @@ export function validateTopArbiterResponse(
         agentRevision: null,
         accountId: null,
         custodyFamily: null,
+        observationKey: null,
         reasonCode: "omitted_slot_wait",
       });
     }
@@ -681,6 +773,7 @@ export function validateTopArbiterResponse(
   return {
     ok: true,
     assignments,
+    acceptedAssignments: [...acceptedSoFar],
     reasonCode: body.reason_code,
     confidence: body.confidence,
     shortRationale,

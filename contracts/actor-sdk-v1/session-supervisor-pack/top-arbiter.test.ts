@@ -1,6 +1,11 @@
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "../../../tools/test-assert.ts";
-import type { RankedCandidate } from "./strategy.ts";
+import { R0_LABELLED_SCENARIOS } from "./replay-scenarios.ts";
+import {
+  evaluateSwitchStrategyBatch,
+  extractAcceptedL1Assignments,
+  type RankedCandidate,
+} from "./strategy.ts";
 import {
   buildTopArbiterRequest,
   buildTopArbiterRequests,
@@ -103,6 +108,7 @@ test("strict response validation rejects wrong slot, duplicate slot, unknown can
     nowMs: NOW,
     sourceResetAtMs: NOW + 3 * 24 * HOUR,
     nextUtcBudgetDayMs: NEXT_DAY,
+    priorAcceptedAssignments: [],
     recheckSlotPolicy: () => ({ ok: true }),
   };
 
@@ -337,8 +343,9 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
-      recheckSlotPolicy: (check: { readonly acceptedSoFar?: readonly unknown[] }) => {
-        seenAcceptedCounts.push(check.acceptedSoFar?.length ?? -1);
+      priorAcceptedAssignments: [],
+      recheckSlotPolicy: (check) => {
+        seenAcceptedCounts.push(check.acceptedSoFar.length);
         return { ok: true };
       },
     },
@@ -369,6 +376,7 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
       recheckSlotPolicy: () => ({ ok: true }),
     },
   );
@@ -399,8 +407,9 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
-      recheckSlotPolicy: (check: { readonly acceptedSoFar?: readonly unknown[] }) => {
-        seenAcceptedCounts.push(check.acceptedSoFar?.length ?? -1);
+      priorAcceptedAssignments: [],
+      recheckSlotPolicy: (check) => {
+        seenAcceptedCounts.push(check.acceptedSoFar.length);
         return { ok: true };
       },
     },
@@ -432,6 +441,7 @@ test("Fix 2b: omitting recheckSlotPolicy fails closed at runtime as well as comp
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
     },
   );
   assertEquals(res.ok, false);
@@ -526,6 +536,7 @@ test("Fix 2e: reason_code is bounded in length and restricted to [a-z0-9_]", () 
         nowMs: NOW,
         sourceResetAtMs: NOW + 3 * 24 * HOUR,
         nextUtcBudgetDayMs: NEXT_DAY,
+        priorAcceptedAssignments: [],
         recheckSlotPolicy: () => ({ ok: true }),
       },
     );
@@ -556,6 +567,7 @@ test("Fix 2e: reason_code is bounded in length and restricted to [a-z0-9_]", () 
         nowMs: NOW,
         sourceResetAtMs: NOW + 3 * 24 * HOUR,
         nextUtcBudgetDayMs: NEXT_DAY,
+        priorAcceptedAssignments: [],
         recheckSlotPolicy: () => ({ ok: true }),
       },
     );
@@ -646,6 +658,7 @@ test("Finding 9: builder strips scarce T3 from easy slot allowed set and validat
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
       recheckSlotPolicy: () => ({ ok: true }),
     },
   );
@@ -704,6 +717,7 @@ test("Finding 9: builder strips scarce T3 from easy slot allowed set and validat
       nowMs: NOW,
       sourceResetAtMs: NOW + 3 * 24 * HOUR,
       nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
       recheckSlotPolicy: () => ({ ok: true }),
     },
   );
@@ -724,4 +738,263 @@ test("Finding 12: buildTopArbiterRequest refuses non-allowlisted custody_family 
     };
     assertThrows(() => buildTopArbiterRequest([badSlot], NOW));
   }
+});
+
+test("Cross-batch & L1+L3 gap: missing priorAcceptedAssignments fails closed", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const res = (
+    validateTopArbiterResponse as (
+      ...args: unknown[]
+    ) => ReturnType<typeof validateTopArbiterResponse>
+  )(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "ok_switch",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: () => ({ ok: true }),
+      // Intentionally omitting priorAcceptedAssignments.
+    },
+  );
+  assertEquals(res.ok, false);
+  if (!res.ok) assertEquals(res.failureCode, "missing_prior_accepted_assignments");
+});
+
+test("Cross-batch gap: 8 slots split over 2 requests refuse second reply picking same Claude observation or tight 1-slot non-Claude account", () => {
+  const claudeShared: RankedCandidate = {
+    ...CAND_CLAUDE_T3,
+    agentId: "agent-claude-split",
+    accountId: "acct-claude-split",
+    observationKey: "obs-1798000000000",
+  };
+  const codexTight: RankedCandidate = {
+    ...CAND_CODEX_T2,
+    agentId: "agent-codex-tight-split",
+    accountId: "acct-codex-tight-split",
+    tier: "T3",
+    maxConcurrentAssignments: 1,
+  };
+  const codexAmple: RankedCandidate = {
+    ...CAND_CODEX_T2,
+    agentId: "agent-codex-ample-split",
+    accountId: "acct-codex-ample-split",
+    tier: "T3",
+  };
+  const eightSlots: ArbiterSlotInput[] = Array.from({ length: 8 }, (_, i) => ({
+    ...twoSlotInputs()[1]!,
+    sessionId: `sess-split-${i + 1}`,
+    rustDifficultyFloor: "hard",
+    effectiveDifficulty: "hard",
+    admissibleCandidates: [claudeShared, codexTight, codexAmple],
+  }));
+  const batches = buildTopArbiterRequests(eightSlots, NOW);
+  assertEquals(batches.length, 2);
+  assertEquals(batches[0]!.payload.slots.length, 6);
+  assertEquals(batches[1]!.payload.slots.length, 2);
+
+  // 1. Both replies pick the same Claude account + observation -> second reply MUST be refused.
+  const firstClaude = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "batch1_claude",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    batches[0]!.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(firstClaude.ok, true);
+  if (!firstClaude.ok) return;
+  assertEquals(firstClaude.acceptedAssignments.length, 1);
+  assertEquals(firstClaude.acceptedAssignments[0]!.accountId, "acct-claude-split");
+  assertEquals(firstClaude.acceptedAssignments[0]!.observationKey, "obs-1798000000000");
+
+  const secondClaude = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "batch2_same_claude",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    batches[1]!.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: firstClaude.acceptedAssignments,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(secondClaude.ok, false);
+  if (!secondClaude.ok) {
+    assertEquals(secondClaude.failureCode, "claude_observation_limit_exceeded");
+  }
+
+  // Picking a different ample account in batch 2 succeeds, passes batch 1 in acceptedSoFar, and accumulates both.
+  let batch2RecheckSaw = 0;
+  const secondAmpleOk = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_03" }],
+          reason_code: "batch2_other_account",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    batches[1]!.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: firstClaude.acceptedAssignments,
+      recheckSlotPolicy: (check) => {
+        batch2RecheckSaw = check.acceptedSoFar.length;
+        return { ok: true };
+      },
+    },
+  );
+  assertEquals(secondAmpleOk.ok, true);
+  assertEquals(batch2RecheckSaw, 1);
+  if (secondAmpleOk.ok) {
+    assertEquals(secondAmpleOk.acceptedAssignments.length, 2);
+  }
+
+  // 2. Same 2-batch split for a non-Claude account with maxAssignmentsPerTick = 1 -> second refused.
+  const firstTight = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_02" }],
+          reason_code: "batch1_tight",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    batches[0]!.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: [],
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(firstTight.ok, true);
+  if (!firstTight.ok) return;
+  assertEquals(firstTight.acceptedAssignments.length, 1);
+
+  const secondTight = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_02" }],
+          reason_code: "batch2_same_tight",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    batches[1]!.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: firstTight.acceptedAssignments,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(secondTight.ok, false);
+  if (!secondTight.ok) {
+    assertEquals(secondTight.failureCode, "account_shared_limit_exceeded");
+  }
+});
+
+test("L1+L3 same-tick gap: L1 Claude switch followed by L3 reply for same observation is refused", () => {
+  // End-to-end: run evaluateSwitchStrategyBatch on a real Claude L1 switch, extract
+  // accepted L1 assignments, and thread them into validateTopArbiterResponse.
+  const claudeL1Scenario = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
+  )!;
+  const l1Input = {
+    ...claudeL1Scenario.input,
+    source: { ...claudeL1Scenario.input.source, sessionId: "sess-l1-claude" },
+  };
+  const l1Decisions = evaluateSwitchStrategyBatch([l1Input]);
+  assertEquals(l1Decisions[0]!.outcome.action, "switch");
+  const l1Accepted = extractAcceptedL1Assignments([l1Input], l1Decisions);
+  assertEquals(l1Accepted.length, 1);
+  assertEquals(l1Accepted[0]!.custodyFamily, "anthropic");
+  assertEquals(l1Accepted[0]!.accountId, "acct-claude-1");
+  assertEquals(l1Accepted[0]!.source, "l1");
+
+  const l3Claude: RankedCandidate = {
+    ...CAND_CLAUDE_T3,
+    agentId: "claude-ovh-t3",
+    accountId: "acct-claude-1",
+    observationKey: l1Accepted[0]!.observationKey,
+  };
+  const l3Slot: ArbiterSlotInput = {
+    ...twoSlotInputs()[1]!,
+    sessionId: "sess-l3-after-l1",
+    rustDifficultyFloor: "hard",
+    effectiveDifficulty: "hard",
+    admissibleCandidates: [l3Claude],
+  };
+  const built = buildTopArbiterRequest([l3Slot], NOW);
+  const res = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "l3_same_claude_as_l1",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      priorAcceptedAssignments: l1Accepted,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(res.ok, false);
+  if (!res.ok) assertEquals(res.failureCode, "claude_observation_limit_exceeded");
 });
