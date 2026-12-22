@@ -2,8 +2,8 @@
 use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
 use crate::{
-    actor_ledger::{ParkedDelivery, Receipt},
-    actor_runtime::{EffectHandlers, RuntimeDiagnostics},
+    actor_ledger::{Ledger, ParkedDelivery},
+    actor_runtime::{CoreRows, EffectHandlers, RuntimeDiagnostics, TurnOutcome},
 };
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::DrainOutcome;
@@ -29,8 +29,18 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
         Ok(None)
     }
 
-    fn run_turn<'a>(&'a self, _: &'a Turn<'a>) -> BoxFuture<'a, anyhow::Result<Receipt>> {
+    /// Core's `rows` join the turn's commit.
+    fn run_turn<'a>(
+        &'a self,
+        _: &'a Turn<'a>,
+        _rows: Option<CoreRows>,
+    ) -> BoxFuture<'a, anyhow::Result<TurnOutcome>> {
         Box::pin(async { Err(AdmissionError::NotSessionHome.into()) })
+    }
+
+    /// The ledger, if this Home runs actors.
+    fn ledger(&self) -> Option<Ledger> {
+        None
     }
 
     /// The committed state of `actor` in `scope`, if it has any. Blocking.
@@ -143,8 +153,16 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> HomeAdmissionBackend
             .map_err(AdmissionError::Ledger)
     }
 
-    fn run_turn<'a>(&'a self, turn: &'a Turn<'a>) -> BoxFuture<'a, anyhow::Result<Receipt>> {
-        Box::pin(self.turn(turn))
+    fn run_turn<'a>(
+        &'a self,
+        turn: &'a Turn<'a>,
+        rows: Option<CoreRows>,
+    ) -> BoxFuture<'a, anyhow::Result<TurnOutcome>> {
+        Box::pin(self.turn_reply(turn, rows))
+    }
+
+    fn ledger(&self) -> Option<Ledger> {
+        Some(ActorRuntimeHost::ledger(self).clone())
     }
 
     fn actor_state(&self, actor: &str, scope: &str) -> anyhow::Result<Option<Value>> {

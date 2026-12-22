@@ -22,20 +22,18 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
             .unwrap_err();
         assert_eq!(error.to_string(), "actor unavailable");
     }
-    let receipt = {
-        let mut home = host.home.lock();
-        let context = turn::TurnContext::new(&turn, "default", true);
-        let snapshot = envelope::snapshot(&home.writer, &context, AUTH)?;
-        envelope::commit(
-            &mut home,
-            AUTH,
-            &context,
-            snapshot,
-            (&turn.input, turn.input.clone()),
-            envelope::digest(&turn)?,
-            admitted_now,
-        )?
-    };
+    let context = Arc::new(turn::TurnContext::new(&turn, "default", true));
+    let snapshot = envelope::snapshot(&host.ledger, &context, AUTH)?;
+    let receipt = envelope::Admitted::new(
+        host.cas(),
+        context,
+        snapshot,
+        &turn.input,
+        envelope::proposal(turn.input.clone())?,
+        envelope::digest(&turn)?,
+        admitted_now,
+    )?
+    .commit(&host.ledger, host.revoked.clone(), None)?;
     assert_eq!(receipt.revision, 1);
     assert_eq!(
         host.resource("actor", "scope", "short")
@@ -75,7 +73,7 @@ async fn public_maintenance_backup_and_cancellation_release_holds_and_pins() -> 
     };
     let orphan = host.cas().stage(BLOB)?.digest().to_owned();
     age(&orphan)?;
-    let backup = host.backup()?;
+    let mut backup = host.backup()?;
     backup.vacuum_into(&copy.path().join("home.sqlite3"))?;
     let held = host.maintain()?;
     assert!(held.checkpoint.checkpointed_frames > 0);
@@ -262,18 +260,20 @@ async fn live_revocation_fences_k2_and_survives_a_cold_netmap() -> Result<()> {
 // Hold the writer on a blocking worker. The current-thread runtime must
 // remain able to poll the operation and release the writer without a timer.
 async fn while_writer_held(host: &Host, work: impl Future<Output = ()>) -> Result<()> {
-    let home = host.home.clone();
+    let ledger = host.ledger.clone();
     let (held, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let holder = tokio::task::spawn_blocking(move || {
-        let _lock = home.lock();
-        held.send(()).unwrap();
-        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        ledger.write(WriteClass::Control, move |_| {
+            held.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        })
     });
     ready.await?;
     work.await;
     release.send(())?;
-    holder.await?;
+    holder.await??;
     Ok(())
 }
 

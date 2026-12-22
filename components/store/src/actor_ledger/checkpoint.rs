@@ -4,6 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::LocalCas;
 
@@ -52,8 +53,42 @@ pub struct BackupReader {
     _pin: File,
 }
 
+/// A copy at full speed fills the disk's queue, and each commit then waits
+/// tens of milliseconds for its fsync.
+const BACKUP_BYTES_PER_SECOND: u64 = 128 * 1024 * 1024;
+/// Written back at once, so that no burst builds up either.
+const BACKUP_SYNC_BYTES: u64 = 1024 * 1024;
+
+/// Called every few hundred rows of a copy to `target`. Never stops it.
+fn pace(target: PathBuf) -> impl FnMut() -> bool + Send + 'static {
+    let started = Instant::now();
+    let mut synced = 0;
+    move || {
+        let Ok(file) = File::open(&target) else {
+            return false;
+        };
+        let written = file.metadata().map_or(0, |meta| meta.len());
+        if written >= synced + BACKUP_SYNC_BYTES {
+            // Only for the pace. SQLite itself syncs the finished copy.
+            let _ = file.sync_data();
+            synced = written;
+        }
+        let due = Duration::from_millis(written * 1000 / BACKUP_BYTES_PER_SECOND);
+        std::thread::sleep(due.saturating_sub(started.elapsed()));
+        false
+    }
+}
+
 impl BackupReader {
-    pub fn vacuum_into(&self, target: &Path) -> Result<()> {
+    /// Copy the ledger, slowly enough to leave the disk to the writer.
+    pub fn vacuum_into(&mut self, target: &Path) -> Result<()> {
+        self.db.progress_handler(500, Some(pace(target.into())))?;
+        let copied = self.copy_into(target);
+        self.db.progress_handler(0, None::<fn() -> bool>)?;
+        copied
+    }
+
+    pub(super) fn copy_into(&self, target: &Path) -> Result<()> {
         let path = target
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("non-UTF8 backup path"))?;
@@ -114,6 +149,13 @@ impl CheckpointController {
         Ok(())
     }
 
+    /// A connection that copies the WAL beside the writer.
+    pub(super) fn open_checkpointer(&self) -> Result<Connection> {
+        let db = Connection::open(&self.path)?;
+        super::ledger::configure(&db, true)?;
+        Ok(db)
+    }
+
     fn open_reader(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         super::ledger::configure(&db, false)?;
@@ -128,7 +170,7 @@ impl CheckpointController {
         };
         let result = read(&db);
         let mut pool = self.readers.lock();
-        if db.is_autocommit() && pool.len() < 4 {
+        if db.is_autocommit() && pool.len() < 16 {
             pool.push(db);
         }
         result
@@ -156,11 +198,17 @@ impl CheckpointController {
             db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
+        if busy {
+            // Another connection is at it.
+            return Ok(self.status());
+        }
         // SQLite reports -1 when there is no applicable WAL.
         let total = u64::try_from(total)?;
         let done = u64::try_from(done)?;
-        ensure!(!busy && done <= total, "checkpoint unavailable");
+        ensure!(done <= total, "checkpoint unavailable");
         let mut state = self.state.lock();
+        // Beside the writer, frames it added meanwhile are still to be copied.
+        let total = total.max(state.last.total_frames);
         state.last = Checkpoint {
             total_frames: total,
             checkpointed_frames: done,

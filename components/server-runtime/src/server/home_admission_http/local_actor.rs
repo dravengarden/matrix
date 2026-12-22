@@ -1,6 +1,9 @@
 //! Actor access for the Controller itself, with the authority of loopback.
 use super::*;
-use crate::{actor_ledger::Receipt, actor_runtime::EffectHandlers};
+use crate::{
+    actor_ledger::{Ledger, Receipt},
+    actor_runtime::{CoreRows, EffectHandlers, TurnOutcome},
+};
 
 impl HomeAdmissionHttpService {
     /// The first component whose Packs this Home deploys, if it runs any.
@@ -19,7 +22,8 @@ impl HomeAdmissionHttpService {
 
     /// Commit one background turn of `actor` in the first component.
     pub async fn local_turn(&self, actor: &str, op_id: &str, input: Value) -> anyhow::Result<()> {
-        self.commit_local(None, actor, op_id, input, TransitionPriority::Background)
+        let background = TransitionPriority::Background;
+        self.commit_local(None, actor, op_id, input, background, None)
             .await
             .map(|_| ())
     }
@@ -32,9 +36,41 @@ impl HomeAdmissionHttpService {
         op_id: &str,
         input: Value,
     ) -> anyhow::Result<Receipt> {
-        let foreground = TransitionPriority::Foreground;
-        self.commit_local(Some(component), actor, op_id, input, foreground)
+        self.component_turn_with(component, actor, op_id, input, None)
             .await
+    }
+
+    /// Commit one turn of `actor`, and `rows` of Core in the same commit. A
+    /// repeated `op_id` writes neither again.
+    pub async fn component_turn_with(
+        &self,
+        component: &str,
+        actor: &str,
+        op_id: &str,
+        input: Value,
+        rows: Option<CoreRows>,
+    ) -> anyhow::Result<Receipt> {
+        let foreground = TransitionPriority::Foreground;
+        let committed = self.commit_local(Some(component), actor, op_id, input, foreground, rows);
+        Ok(committed.await?.receipt)
+    }
+
+    /// Give a Rust actor one command of a user and return its answer.
+    pub async fn command(
+        &self,
+        component: &str,
+        actor: &str,
+        op_id: &str,
+        command: Value,
+    ) -> anyhow::Result<TurnOutcome> {
+        let foreground = TransitionPriority::Foreground;
+        self.commit_local(Some(component), actor, op_id, command, foreground, None)
+            .await
+    }
+
+    /// Where Core keeps its own rows beside the actors, if this Home has any.
+    pub async fn ledger(&self) -> Option<Ledger> {
+        self.local().await.0.ledger()
     }
 
     async fn commit_local(
@@ -44,32 +80,29 @@ impl HomeAdmissionHttpService {
         op_id: &str,
         input: Value,
         priority: TransitionPriority,
-    ) -> anyhow::Result<Receipt> {
+        rows: Option<CoreRows>,
+    ) -> anyhow::Result<TurnOutcome> {
         let (service, scope) = self.local().await;
-        let epoch = {
-            let service = service.clone();
-            tokio::task::spawn_blocking(move || {
-                let now = || chrono::Utc::now().timestamp_millis();
-                service
-                    .diagnostics(AdmissionOrigin::LocalLoopback, &now)?
-                    .ok_or(AdmissionError::NotSessionHome)
-                    .map(|d| d.epoch)
-            })
-            .await??
-        };
+        let epoch = service
+            .ledger()
+            .ok_or(AdmissionError::NotSessionHome)?
+            .epoch();
         service
-            .run_turn(&Turn {
-                actor,
-                component,
-                delivery: None,
-                owner_scope: &scope,
-                op_id,
-                origin: AdmissionOrigin::LocalLoopback,
-                home_epoch: epoch,
-                created_at_ms: chrono::Utc::now().timestamp_millis(),
-                priority,
-                input,
-            })
+            .run_turn(
+                &Turn {
+                    actor,
+                    component,
+                    delivery: None,
+                    owner_scope: &scope,
+                    op_id,
+                    origin: AdmissionOrigin::LocalLoopback,
+                    home_epoch: epoch,
+                    created_at_ms: chrono::Utc::now().timestamp_millis(),
+                    priority,
+                    input,
+                },
+                rows,
+            )
             .await
     }
 

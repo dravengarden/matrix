@@ -10,7 +10,8 @@ use tokio::{sync::watch, task::spawn_blocking};
 
 use super::{ActorPackExecutor, ActorRuntimeHost, Turn, now_ms};
 use crate::actor_ledger::{
-    BackgroundWritesPaused, Delivery, DeliveryKind, ParkedDelivery, TransitionPriority,
+    BackgroundWritesPaused, Delivery, DeliveryKind, LedgerBusy, LedgerReads, ParkedDelivery,
+    TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionError, AdmissionOrigin};
 
@@ -54,15 +55,9 @@ fn unavailable(error: &anyhow::Error) -> Option<i64> {
         || error.is::<PoolError>()
         || error.is::<AdmissionError>()
         || error.is::<BackgroundWritesPaused>()
+        || error.is::<LedgerBusy>()
         || error.is::<tokio::task::JoinError>()
-        || message_is(
-            error,
-            &[
-                "daily budget exhausted",
-                "reopen Home after K3 failure",
-                "stale Home epoch",
-            ],
-        ))
+        || message_is(error, &["daily budget exhausted", "stale Home epoch"]))
     .then_some(UNAVAILABLE_MS)
 }
 
@@ -100,8 +95,10 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
             })
             .await?;
         if receipt.replay {
-            let (home, id) = (self.home.clone(), delivery.id);
-            spawn_blocking(move || home.lock().writer.delivery_done(id)).await??;
+            let id = delivery.id;
+            self.ledger
+                .write_async(WriteClass::Control, move |home| home.delivery_done(id))
+                .await?;
         }
         Ok(())
     }
@@ -122,28 +119,21 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
             tracing::debug!(op_id = delivery.op_id, actor = delivery.actor, %error,
                 "Actor delivery will be retried");
         }
-        let (home, id) = (self.home.clone(), delivery.id);
-        spawn_blocking(move || {
-            home.lock().writer.delivery_failed(
-                id,
-                attempts,
-                now_ms() + delay,
-                park,
-                &error.to_string(),
-            )
-        })
-        .await?
+        let (id, error) = (delivery.id, error.to_string());
+        self.ledger
+            .write_async(WriteClass::Control, move |home| {
+                home.delivery_failed(id, attempts, now_ms() + delay, park, &error)
+            })
+            .await
     }
 
     /// Deliver one bounded batch, at most one entry per actor. Returns how
     /// many were tried.
     pub async fn deliver_due(&self) -> Result<usize> {
-        let home = self.home.clone();
-        let (epoch, due) = spawn_blocking(move || -> Result<_> {
-            let writer = &home.lock().writer;
-            Ok((writer.epoch()?, writer.due_deliveries(now_ms(), BATCH)?))
-        })
-        .await??;
+        let ledger = self.ledger.clone();
+        let read = move || ledger.read(|db| db.due_deliveries(now_ms(), BATCH));
+        let due = spawn_blocking(read).await??;
+        let epoch = self.ledger.epoch();
         let turns = due.iter().map(|delivery| self.deliver(delivery, epoch));
         for result in futures::future::join_all(turns).await {
             result?;
@@ -152,8 +142,8 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
     }
 
     async fn until_next_delivery(&self) -> Duration {
-        let home = self.home.clone();
-        let next = spawn_blocking(move || home.lock().writer.next_delivery_at()).await;
+        let ledger = self.ledger.clone();
+        let next = spawn_blocking(move || ledger.read(LedgerReads::next_delivery_at)).await;
         match next {
             Ok(Ok(Some(at))) => {
                 Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0)).min(IDLE)
@@ -164,7 +154,7 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
 
     /// Run until `shutdown`. An interrupted turn commits or stays queued.
     pub(crate) async fn run_driver(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let mut committed = self.committed.subscribe();
+        let mut committed = self.ledger.committed();
         loop {
             committed.borrow_and_update();
             let pass = async {
@@ -195,14 +185,14 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> ActorRuntimeHost<B, E> {
 impl<B, E> ActorRuntimeHost<B, E> {
     /// Blocking.
     pub fn parked_deliveries(&self, limit: usize) -> Result<Vec<ParkedDelivery>> {
-        self.home.lock().writer.parked_deliveries(limit)
+        self.ledger.read(|db| db.parked_deliveries(limit))
     }
 
     /// Queue a parked delivery again, or drop it. False if it is not parked.
     /// Blocking.
     pub fn resolve_parked(&self, id: i64, retry: bool) -> Result<bool> {
-        let resolved = self.home.lock().writer.resolve_parked(id, retry)?;
-        self.committed.send_replace(());
-        Ok(resolved)
+        self.ledger.write(WriteClass::Control, move |home| {
+            home.resolve_parked(id, retry)
+        })
     }
 }

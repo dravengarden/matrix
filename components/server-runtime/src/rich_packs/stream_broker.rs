@@ -2,7 +2,7 @@
 use anyhow::{Result, ensure};
 use parking_lot::Mutex;
 
-use crate::actor_ledger::{HomeWriter, LocalCas, ObjectRef, ResourceBinding};
+use crate::actor_ledger::{HomeWriter, LedgerReads, LocalCas, ObjectRef, ResourceBinding};
 use crate::actor_runtime::ActorRuntimeHost;
 
 /// Trusted adapter to the sole Home writer. Cleanup is generation-fenced

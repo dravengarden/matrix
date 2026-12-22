@@ -1,13 +1,15 @@
 //! Actor ABI v1. Trusted ingress chooses scope, origin, epoch and time. A Pack
 //! sees only its input and snapshot and can propose, never dispatch, effects.
-//! Keep the Home writer exclusive and release its lock before every await.
+//! Only the ledger's writer thread writes. Reads, Object work and Packs run beside it.
 
 mod admission;
 mod driver;
 mod effects;
 mod envelope;
+mod lanes;
 mod maintenance;
 mod resources;
+mod rust_actor;
 mod scheduler;
 mod session;
 #[cfg(test)]
@@ -18,10 +20,13 @@ mod workerd_executor;
 #[cfg(target_os = "linux")]
 pub use workerd_executor::{WorkerUnreachable, WorkerdActorPackExecutor};
 
+use admission::RevokedDevices;
 pub use admission::TurnAdmission;
 pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
 pub use envelope::ActorSnapshot;
+use lanes::Lanes;
 pub use maintenance::MaintenanceReport;
+pub use rust_actor::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 
 use anyhow::Result;
@@ -39,7 +44,8 @@ use std::sync::{
 };
 
 use crate::actor_ledger::{
-    DeliveryCounts, HomeWriter, LocalCas, ObjectRef, RecoveryEvidence, TransitionPriority,
+    DeliveryCounts, HomeWriter, Ledger, LedgerReads, LocalCas, ObjectRef, Receipt,
+    RecoveryEvidence, TransitionPriority, WriteClass,
 };
 use crate::home_admission::{AdmissionOrigin, NetmapApplyError};
 
@@ -129,11 +135,16 @@ pub struct RuntimeDiagnostics {
     pub unsettled_effects: u64,
 }
 
-struct Home {
-    resources_fenced: bool,
-    writer: HomeWriter,
-    admission: TurnAdmission,
+/// What a turn committed.
+pub struct TurnOutcome {
+    pub receipt: Receipt,
+    /// The answer of a Rust actor. None for a Pack, and for a replay, whose
+    /// caller reads the actor's state instead.
+    pub reply: Option<Value>,
 }
+
+/// Rows that Core adds to the commit of a turn. Not called for a replay.
+pub type CoreRows = Box<dyn FnOnce(&mut HomeWriter, &Receipt) -> Result<()> + Send>;
 
 struct InFlight(Arc<AtomicUsize>);
 impl Drop for InFlight {
@@ -158,13 +169,16 @@ struct Slot<B> {
 const UNNAMED_COMPONENT: &str = "default";
 
 pub struct ActorRuntimeHost<B, E> {
-    home: Arc<Mutex<Home>>,
-    cas: Arc<LocalCas>,
+    ledger: Ledger,
+    /// Never held while a write is waiting for the ledger, except by a map
+    /// that revokes devices.
+    admission: Arc<Mutex<TurnAdmission>>,
+    revoked: RevokedDevices,
+    lanes: Lanes,
     executor: E,
     /// Never empty. The first evaluates turns that name no component.
     slots: Vec<Slot<B>>,
-    /// Changes whenever a commit can have queued input or an effect.
-    committed: Arc<tokio::sync::watch::Sender<()>>,
+    rust: Vec<rust_actor::RustSlot>,
     managed: bool,
     pins: Arc<tokio::sync::Mutex<GenerationPins>>,
     turns: Arc<AtomicUsize>,
@@ -224,18 +238,16 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         managed: bool,
     ) -> Self {
         Self {
-            cas: Arc::new(writer.cas().clone()),
-            home: Arc::new(Mutex::new(Home {
-                writer,
-                admission,
-                resources_fenced: false,
-            })),
+            ledger: Ledger::start(writer),
+            revoked: admission.revoked(),
+            admission: Arc::new(Mutex::new(admission)),
+            lanes: Lanes::default(),
             executor,
             slots: pools
                 .into_iter()
                 .map(|(component, pool)| Slot { component, pool })
                 .collect(),
-            committed: Arc::new(tokio::sync::watch::Sender::new(())),
+            rust: Vec::new(),
             managed,
             pins: Arc::default(),
             turns: Arc::default(),
@@ -243,7 +255,12 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     }
 
     pub fn cas(&self) -> &LocalCas {
-        &self.cas
+        self.ledger.cas()
+    }
+
+    /// For Core's own rows, which share the ledger with the actors.
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
     }
 
     fn first(&self) -> &Slot<B> {
@@ -263,8 +280,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
 
     /// The state `actor`'s last turn committed in `scope`. Blocking.
     pub fn actor_state(&self, actor: &str, scope: &str) -> Result<Option<Value>> {
-        let checkpoints = self.home.lock().writer.checkpoints().clone();
-        checkpoints.with_reader(|db| {
+        self.ledger.read(|db| {
             let mut query =
                 db.prepare("SELECT state FROM actors WHERE actor=?1 AND owner_scope=?2")?;
             let mut rows = query.query((actor, scope))?;
@@ -277,14 +293,13 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     }
 
     pub fn diagnostics(&self) -> Result<RuntimeDiagnostics> {
-        let home = self.home.lock();
-        let checkpoints = home.writer.checkpoints();
-        let unsettled_effects = checkpoints.with_reader(|db| {
-            Ok(db.query_row(
+        let (unsettled_effects, deliveries) = self.ledger.read(|db| {
+            let unsettled = db.query_row(
                 "SELECT count(*) FROM effects WHERE charged IS NULL",
                 [],
                 |r| r.get(0),
-            )?)
+            )?;
+            Ok((unsettled, db.delivery_counts()?))
         })?;
         let components: Vec<_> = self
             .slots
@@ -305,9 +320,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
             in_flight: self.turns.load(Ordering::SeqCst),
             draining: components[0].draining,
             components,
-            deliveries: home.writer.delivery_counts()?,
-            epoch: home.writer.epoch()?,
-            wal_frames: checkpoints.status().total_frames,
+            deliveries,
+            epoch: self.ledger.epoch(),
+            wal_frames: self.ledger.checkpoints().status().total_frames,
             unsettled_effects,
         })
     }
@@ -324,14 +339,28 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     }
 
     pub fn replay_journal(&self, evidence: RecoveryEvidence<'_>) -> Result<()> {
-        self.home.lock().writer.replay_journal(evidence)
+        let own = |id: &str| id.to_owned();
+        let deleted: Vec<_> = evidence.deleted.iter().map(|id| own(id)).collect();
+        let revoked: Vec<_> = evidence
+            .revoked
+            .iter()
+            .map(|&(id, n)| (own(id), n))
+            .collect();
+        self.ledger.write(WriteClass::Control, move |home| {
+            let deleted: Vec<_> = deleted.iter().map(String::as_str).collect();
+            let revoked: Vec<_> = revoked.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+            home.replay_journal(RecoveryEvidence {
+                deleted: &deleted,
+                revoked: &revoked,
+            })
+        })
     }
 
     /// Only submit an admitted frozen candidate. Keep all three publications
     /// pinned until retirement, including while the previous Pack is LKG.
     pub async fn swap_generation(&self, spec: PoolGenerationSpec) -> Result<SwapOutcome> {
         anyhow::ensure!(!self.managed, "use DeployActivator for managed pools");
-        let cas = self.cas.clone();
+        let cas = self.cas().clone();
         let pool = self.first().pool.clone();
         let pins = self.pins.clone();
         // The supervisor finishes an admitted promotion even on cancellation.

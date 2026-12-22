@@ -22,6 +22,7 @@ mod core_rows;
 mod delivery;
 mod history;
 mod regressions;
+mod writer;
 
 const AUTH: Authority<'static> = Authority {
     owner_scope: "owner/session",
@@ -462,7 +463,7 @@ fn passive_checkpoint_exempts_vacuum_and_drains_after_backup() -> Result<()> {
         }),
     )?;
     let dest = output.clone();
-    let handle = thread::spawn(move || backup.vacuum_into(&dest));
+    let handle = thread::spawn(move || backup.copy_into(&dest));
     wait.recv_timeout(Duration::from_secs(10))?;
     assert!(!home.checkpoints().status().background_writes_paused);
     home.commit(&Transition {

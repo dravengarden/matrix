@@ -118,6 +118,50 @@ actor runs behind `ActorPackExecutor`. Today every slot needs a workerd process
 `swarm-actor`); a slot becomes either a Pack pool or a Rust function. Both
 commit through the same K1, K2 and K3.
 
+#### Interface of a Rust slot
+
+The rules crate knows nothing of the host. A small adapter in the Controller
+implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
+
+| Part | Meaning |
+| --- | --- |
+| `COMPONENT`, `PREFIX` | The component's name, and how all its actors' names start. No other component can create or run an actor with such a name, and this one runs no other |
+| `State`, `Command`, `Reply` | Its own types, stored and sent as JSON |
+| `facts(db, call, input)` | Reads committed data the rules need besides their own state. It can be out of date when the turn commits |
+| `apply(call, state, input, facts)` | Decides, without side effects. An error refuses the input and writes nothing |
+| `Decision` | New state or none, reply, events, messages, wakes, effects, and Core rows |
+
+- A turn takes the actor's lane, reads its state, decides beside the writer and
+  commits like a Pack's turn. `call` holds the actor, scope, operation ID and the
+  only clock.
+- What must still be true at the commit is checked in the rows, which run inside
+  it and can refuse the whole turn.
+- `input` is either a command or something the queue delivered: a message, a
+  wake, an effect's outcome or an undelivered message. A caller cannot claim to
+  be the queue.
+- The reply comes back from the first commit only. A repeated operation ID
+  returns its receipt without a reply, and the caller reads the state.
+- A state that cannot be read is an error, never an empty state. A panic counts
+  as the input's own failure, so a bad message is parked and does not repeat.
+- Only the Controller gives commands. The HTTP turn endpoint reaches Packs only.
+- Effects run through the same handlers and rules as those of a Pack. A prompt
+  is Class 3, goes out once and spaced, and passes the account gates.
+- Rust slots do not appear among the Pack components in the diagnostics, because
+  they have no generations. They work while no Pack is deployed.
+
+Not included until an actor needs them: Objects and resource leases in a
+decision (rows can already hold Objects), and a stored reply.
+
+Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
+
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_command_answers_once_and_its_state_survives_a_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_refusal_a_panic_or_a_failed_row_writes_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_unreadable_state_is_refused_and_kept`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::names_decide_who_evaluates_an_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_message_that_panics_counts_as_failed_and_is_parked`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_effect_of_a_rust_actor_runs_once_and_reports_back`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_rust_actor_needs_no_pack`
+
 Sessions therefore do not depend on workerd. Stop works in Core: it fences the
 worker generation, stops the process and then tells the actor.
 
@@ -134,7 +178,8 @@ Live numbers from Hawk, seven days to 2026-12-22, counted per minute:
 | Turns, dispatches | 2,386 and 2,971 in seven days; at most 7 dispatches per minute |
 
 Benchmark on a scratch ledger. It is one run of a Bun script on a loaded host,
-not the Rust host, so Stage 1 repeats it there:
+not the Rust host. Stage 1 repeated it there. Its figures and what is still open
+are in req-ab5312:
 
 | Step | p50 ms | p99 ms |
 | --- | --- | --- |
