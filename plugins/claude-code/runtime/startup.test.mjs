@@ -649,9 +649,11 @@ test("the startup survey answers every walk as the per-walk queries do", async (
   const count = (calls, method) => calls.filter((call) => call === method).length;
   // Only the broken link and the import are asked about individually.
   assert.ok(count(surveyed.calls, "fs/getMetadata") <= 2);
+  // How often a running process is polled depends on timing.
+  const made = ({ calls }) => calls.length - count(calls, "process/read");
   assert.ok(
-    surveyed.calls.length * 3 < queried.calls.length,
-    `${surveyed.calls.length} calls, per-walk ${queried.calls.length}`,
+    made(surveyed) * 3 < made(queried),
+    `${made(surveyed)} calls, per-walk ${made(queried)}`,
   );
 });
 

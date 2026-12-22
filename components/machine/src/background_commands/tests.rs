@@ -353,6 +353,15 @@ fn state_mask_rejects_unresolvable_symlink_instead_of_skipping_it() {
 }
 
 #[test]
+fn an_unchanged_self_probe_failure_is_reported_once() {
+    let mut reported = None;
+    assert!(super::first_report(&mut reported, "no slice"));
+    assert!(!super::first_report(&mut reported, "no slice"));
+    assert!(super::first_report(&mut reported, "probe timed out"));
+    assert!(super::first_report(&mut reported, "no slice"));
+}
+
+#[test]
 fn self_probe_uses_private_tmp_and_removes_host_files_on_failed_result() {
     let root = tempfile::tempdir().unwrap();
     let cfg = super::ManagerConfig {

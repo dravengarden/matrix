@@ -218,6 +218,18 @@ pub struct Manager {
     events_tx: Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>,
 }
 
+/// Whether a self-probe failure differs from the last one reported. A host that
+/// deliberately has no background slice (a runtime-only Machine) stays not ready
+/// for its whole lifetime, so an unchanged reason is reported once, not on
+/// every retry.
+pub(crate) fn first_report(reported: &mut Option<String>, detail: &str) -> bool {
+    if reported.as_deref() == Some(detail) {
+        return false;
+    }
+    *reported = Some(detail.to_owned());
+    true
+}
+
 impl Manager {
     pub fn new(config: ManagerConfig) -> Result<Arc<Self>> {
         let store =
@@ -419,6 +431,7 @@ impl Manager {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             let mut backoff_secs = 5u64;
+            let mut reported = None;
             loop {
                 let cap = manager.run_self_probe().await;
                 let event = MachineEvent::BackgroundCommandCapability {
@@ -437,11 +450,13 @@ impl Manager {
                     );
                     return;
                 }
-                tracing::warn!(
-                    detail = cap.detail.as_deref().unwrap_or("unknown"),
-                    retry_secs = backoff_secs,
-                    "background-command self-probe not yet ready; retrying"
-                );
+                if first_report(&mut reported, cap.detail.as_deref().unwrap_or("unknown")) {
+                    tracing::warn!(
+                        detail = cap.detail.as_deref().unwrap_or("unknown"),
+                        retry_secs = backoff_secs,
+                        "background-command self-probe not yet ready; retrying"
+                    );
+                }
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                 backoff_secs = (backoff_secs * 2).min(60);
             }

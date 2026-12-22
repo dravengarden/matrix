@@ -266,6 +266,7 @@ impl Manager {
 
     async fn self_probe_loop(self: &Arc<Self>) {
         let mut backoff = Duration::from_secs(2);
+        let mut reported = None;
         loop {
             match self.run_self_probe().await {
                 Ok((py_path, py_ver)) => {
@@ -292,11 +293,13 @@ impl Manager {
                 }
                 Err(err) => {
                     let detail = sanitize_str(&format!("{err:#}"));
-                    tracing::warn!(
-                        error = %detail,
-                        backoff_secs = backoff.as_secs(),
-                        "workflow self-probe failed; retrying"
-                    );
+                    if crate::background_commands::first_report(&mut reported, &detail) {
+                        tracing::warn!(
+                            error = %detail,
+                            backoff_secs = backoff.as_secs(),
+                            "workflow self-probe failed; retrying"
+                        );
+                    }
                     let cap = {
                         let mut guard = self.capability.lock();
                         guard.ready = false;
