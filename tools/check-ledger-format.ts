@@ -21,10 +21,7 @@ export function parseFormats(text: string): Formats {
 }
 
 /** `base` is null when the base predates the declaration and reads nothing. */
-export function formatProblem(
-  base: Formats | null,
-  next: Formats,
-): string | null {
+export function formatProblem(base: Formats | null, next: Formats): string | null {
   const readable = base?.reader ?? 0;
   if (next.writer > next.reader) {
     return `writer ${next.writer} is above this release's own reader ${next.reader}`;
