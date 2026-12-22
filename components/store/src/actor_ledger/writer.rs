@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use parking_lot::{Condvar, Mutex};
 use rusqlite::Connection;
 use tokio::sync::{oneshot, watch};
@@ -374,7 +374,7 @@ impl Ledger {
     ) -> Result<T> {
         let (reply, result) = mpsc::sync_channel(1);
         self.submit(class, work(write, move |value| drop(reply.send(value))))?;
-        result.recv().map_err(|_| anyhow!("ledger write lost"))?
+        result.recv().context("ledger write lost")?
     }
 
     /// `write` for async callers. An accepted write happens even if the
@@ -386,7 +386,7 @@ impl Ledger {
     ) -> Result<T> {
         let (reply, result) = oneshot::channel();
         self.submit(class, work(write, move |value| drop(reply.send(value))))?;
-        result.await.map_err(|_| anyhow!("ledger write lost"))?
+        result.await.context("ledger write lost")?
     }
 
     /// Write Core rows, and any messages to actors, in one commit.
@@ -413,7 +413,7 @@ impl Ledger {
         self.0.queue.push_outside(Box::new(move |writer| {
             let _ = reply.send(writer.checkpoint());
         }))?;
-        result.recv().map_err(|_| anyhow!("ledger closed"))?
+        result.recv().context("ledger closed")?
     }
 
     /// Prune history, what it alone referred to and what deleted actors left,
