@@ -941,11 +941,13 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
+    notifications::connect(state, home.map(|opened| &opened.service)).await;
     let Some(home) = home else {
         return;
     };
     quota_actor::start(&state.accounts, &home.service).await;
     let effects = swarms::install(state, &home.service).await;
+    let effects = notifications::handlers(effects, state);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;

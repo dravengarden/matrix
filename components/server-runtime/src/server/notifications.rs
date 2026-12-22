@@ -20,11 +20,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+mod place;
+pub use place::{Place, connect, handlers};
+
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 use crate::config::schema::NOTIFICATIONS_DELIVERY;
 use crate::core::Event;
 use crate::store::Store;
-use crate::store::task_notifications::{Delivery, Intent, StoredSubscription};
+use crate::store::task_notifications::{
+    Delivery, Intent, StoredSubscription,
+    ledger::{Command, Outcome},
+};
 use crate::task_notifications::{
     APPROVAL_PREFIX, Category, Occurrence, PERMISSION_PREFIX, SUPERVISOR_QUOTA_PREFIX,
     subagent_outcome,
@@ -88,8 +94,10 @@ impl Counters {
 }
 
 /// Short-lived "this account is looking at that session" leases, per device.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Presence {
+    /// Set once, by `connect`.
+    place: watch::Sender<Option<Arc<Place>>>,
     leases: Mutex<HashMap<(String, String), (String, i64)>>,
 }
 
@@ -366,7 +374,7 @@ pub fn occurrence_of(envelope: &crate::core::Envelope) -> Option<Occurrence> {
 }
 
 /// Turn due intents into deliveries with a frozen audience.
-async fn expand(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()> {
+async fn expand(state: &AppState, store: &Store, place: &Place, now: i64) -> anyhow::Result<()> {
     for intent in store.due_intents(now, BATCH).await? {
         if intent.expires_at_ms <= now {
             COUNTERS.expired.fetch_add(1, Ordering::Relaxed);
@@ -387,9 +395,17 @@ async fn expand(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()>
             })
             .map(|subscription| subscription.endpoint_sha256.clone())
             .collect();
-        store
-            .freeze_audience(&intent.dedupe_key, &audience, now)
-            .await?;
+        let key = intent.dedupe_key.clone();
+        let audience = match place {
+            Place::Main => audience,
+            // The occurrence is only marked as taken here. If that fails it is
+            // taken again, which changes nothing.
+            Place::Home(home) => {
+                home.take(intent, audience, now).await?;
+                Vec::new()
+            }
+        };
+        store.freeze_audience(&key, &audience, now).await?;
     }
     Ok(())
 }
@@ -464,52 +480,40 @@ fn payload(group: &[Delivery], show_names: bool, session_title: &str) -> (Value,
     (message, tag)
 }
 
-async fn settle(store: &Store, group: &[Delivery], state: &str) -> anyhow::Result<()> {
-    for delivery in group {
-        store
-            .finish_delivery(
-                &delivery.intent.dedupe_key,
-                &delivery.endpoint_sha256,
-                state,
-            )
-            .await?;
-    }
-    Ok(())
-}
-
 /// Later attempt, or the end of the road for this group.
-async fn retry(
-    store: &Store,
-    group: &[Delivery],
+fn retry(
+    group: Vec<Delivery>,
     retry_after: Option<Duration>,
     now: i64,
-) -> anyhow::Result<()> {
-    for delivery in group {
+) -> Vec<(Delivery, Outcome)> {
+    let requested = retry_after
+        .and_then(|delay| i64::try_from(delay.as_millis()).ok())
+        .unwrap_or(0);
+    let next = |delivery: Delivery| {
         let attempts = delivery.attempts + 1;
         if attempts >= MAX_ATTEMPTS {
             COUNTERS.failed.fetch_add(1, Ordering::Relaxed);
-            store
-                .finish_delivery(
-                    &delivery.intent.dedupe_key,
-                    &delivery.endpoint_sha256,
-                    "failed",
-                )
-                .await?;
-            continue;
+            return (delivery, Outcome::Failed);
         }
         COUNTERS.retried.fetch_add(1, Ordering::Relaxed);
         let backoff = FIRST_RETRY_MS.saturating_mul(1 << (attempts - 1));
-        let requested = retry_after
-            .and_then(|delay| i64::try_from(delay.as_millis()).ok())
-            .unwrap_or(0);
-        store
-            .retry_delivery(
-                &delivery.intent.dedupe_key,
-                &delivery.endpoint_sha256,
-                attempts,
-                now.saturating_add(backoff.max(requested)),
-            )
-            .await?;
+        let at_ms = now.saturating_add(backoff.max(requested));
+        (delivery, Outcome::Again { attempts, at_ms })
+    };
+    group.into_iter().map(next).collect()
+}
+
+/// Record outcomes in the main Store.
+async fn record(store: &Store, outcomes: Vec<(Delivery, Outcome)>) -> anyhow::Result<()> {
+    for (delivery, outcome) in outcomes {
+        let (key, endpoint) = (&delivery.intent.dedupe_key, &delivery.endpoint_sha256);
+        match (outcome.state(), outcome) {
+            (Some(state), _) => store.finish_delivery(key, endpoint, state).await?,
+            (None, Outcome::Again { attempts, at_ms }) => {
+                store.retry_delivery(key, endpoint, attempts, at_ms).await?;
+            }
+            (None, _) => {}
+        }
     }
     Ok(())
 }
@@ -518,22 +522,28 @@ fn retryable(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
 }
 
+/// Ask again whether each delivery is still wanted, then send the rest as one
+/// push. Records nothing: an error before the send leaves all of them due.
 async fn send_group(
     state: &AppState,
     store: &Store,
     endpoint: &str,
     group: Vec<Delivery>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<(Delivery, Outcome)>> {
+    let all = |group: Vec<Delivery>, outcome: Outcome| {
+        let same = |delivery| (delivery, outcome.clone());
+        group.into_iter().map(same).collect::<Vec<_>>()
+    };
     // Sends are sequential: expiry, presence and backoff use this send's time.
     let now = now_ms();
     let Some(subscription) = store.web_push_subscription(endpoint).await? else {
-        return settle(store, &group, "dropped").await;
+        return Ok(all(group, Outcome::Dropped));
     };
     let Some(prefs) = preferences(&subscription) else {
-        return settle(store, &group, "dropped").await;
+        return Ok(all(group, Outcome::Dropped));
     };
     let mut live = Vec::with_capacity(group.len());
-    let mut stale = Vec::new();
+    let mut outcomes = Vec::new();
     for delivery in group {
         let intent = &delivery.intent;
         if intent.expires_at_ms > now
@@ -543,12 +553,11 @@ async fn send_group(
         {
             live.push(delivery);
         } else {
-            stale.push(delivery);
+            outcomes.push((delivery, Outcome::Dropped));
         }
     }
-    settle(store, &stale, "dropped").await?;
     let Some(first) = live.first() else {
-        return Ok(());
+        return Ok(outcomes);
     };
     // Input ignores presence: a request never depends on a row being noticed.
     if first.intent.category != Category::Input
@@ -561,17 +570,17 @@ async fn send_group(
         COUNTERS
             .deferred
             .fetch_add(live.len() as u64, Ordering::Relaxed);
-        for delivery in &live {
-            store
-                .retry_delivery(
-                    &delivery.intent.dedupe_key,
-                    &delivery.endpoint_sha256,
-                    delivery.attempts,
-                    until,
-                )
-                .await?;
-        }
-        return Ok(());
+        outcomes.extend(live.into_iter().map(|delivery| {
+            let attempts = delivery.attempts;
+            (
+                delivery,
+                Outcome::Again {
+                    attempts,
+                    at_ms: until,
+                },
+            )
+        }));
+        return Ok(outcomes);
     }
     let title = state
         .hub
@@ -579,7 +588,8 @@ async fn send_group(
         .map_or_else(|| "Session".to_owned(), |info| info.meta.title);
     let destination = input_destination(state, store, &first.intent).await?;
     if destination == InputDestination::Resolved {
-        return settle(store, &live, "dropped").await;
+        outcomes.extend(all(live, Outcome::Dropped));
+        return Ok(outcomes);
     }
     let (mut message, tag) = payload(&live, prefs.show_session_names, &title);
     destination.apply(&mut message);
@@ -600,7 +610,7 @@ async fn send_group(
         ttl,
         topic: &push_topic(&tag),
     };
-    match state
+    let sent = match state
         .web_push
         .send(&subscription.endpoint, &keys, &request)
         .await
@@ -609,30 +619,32 @@ async fn send_group(
             COUNTERS
                 .sent
                 .fetch_add(live.len() as u64, Ordering::Relaxed);
-            settle(store, &live, "sent").await
+            all(live, Outcome::Sent)
         }
         Ok(response) if matches!(response.status.as_u16(), 404 | 410) => {
             store
                 .remove_web_push_subscription(&subscription.endpoint_sha256)
                 .await?;
-            settle(store, &live, "dropped").await
+            all(live, Outcome::Dropped)
         }
         Ok(response) if retryable(response.status) => {
             tracing::warn!(status = %response.status, "Web Push service asked to retry");
-            retry(store, &live, response.retry_after, now_ms()).await
+            retry(live, response.retry_after, now_ms())
         }
         Ok(response) => {
             tracing::warn!(status = %response.status, "Web Push service rejected notification");
             COUNTERS
                 .failed
                 .fetch_add(live.len() as u64, Ordering::Relaxed);
-            settle(store, &live, "failed").await
+            all(live, Outcome::Failed)
         }
         Err(error) => {
             tracing::warn!(%error, "Web Push delivery failed");
-            retry(store, &live, None, now_ms()).await
+            retry(live, None, now_ms())
         }
-    }
+    };
+    outcomes.extend(sent);
+    Ok(outcomes)
 }
 
 /// Group due deliveries per installation: failures and completions of one
@@ -653,11 +665,31 @@ fn grouped(deliveries: Vec<Delivery>) -> BTreeMap<(String, String), Vec<Delivery
     groups
 }
 
-async fn tick(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()> {
-    expand(state, store, now).await?;
-    let deliveries = store.due_deliveries(now, BATCH).await?;
-    for ((endpoint, _), group) in grouped(deliveries) {
-        send_group(state, store, &endpoint, group).await?;
+async fn tick(state: &AppState, store: &Store, place: &Place, now: i64) -> anyhow::Result<()> {
+    expand(state, store, place, now).await?;
+    match place {
+        Place::Main => {
+            let deliveries = store.due_deliveries(now, BATCH).await?;
+            for ((endpoint, _), group) in grouped(deliveries) {
+                record(store, send_group(state, store, &endpoint, group).await?).await?;
+            }
+        }
+        Place::Home(home) => {
+            let room = home.room().await?;
+            for ((endpoint, _), group) in
+                grouped(home.due(now, BATCH).await?).into_iter().take(room)
+            {
+                let owner = group[0].intent.owner_user_id.clone();
+                let push = Command::Push {
+                    endpoint,
+                    dedupe_keys: group
+                        .into_iter()
+                        .map(|delivery| delivery.intent.dedupe_key)
+                        .collect(),
+                };
+                home.command(&owner, push).await?;
+            }
+        }
     }
     super::automations::push::tick(state, store, now).await?;
     Ok(())
@@ -667,6 +699,12 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let Some(store) = state.store.clone() else {
         return;
     };
+    let mut place = state.notifications.place.subscribe();
+    let place = tokio::select! {
+        known = place.wait_for(Option::is_some) => known.ok().and_then(|place| place.clone()),
+        _ = shutdown.wait_for(|stop| *stop) => return,
+    };
+    let Some(place) = place else { return };
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ticks: u64 = 0;
@@ -681,7 +719,7 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
         ticks = ticks.wrapping_add(1);
         let now = now_ms();
         if state.service_config.get(&NOTIFICATIONS_DELIVERY)
-            && let Err(error) = tick(&state, &store, now).await
+            && let Err(error) = tick(&state, &store, &place, now).await
         {
             tracing::warn!(%error, "task notification tick failed");
         }
@@ -689,6 +727,12 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
             && let Err(error) = store.prune_notifications(now - RETENTION_MS).await
         {
             tracing::warn!(%error, "pruning task notifications failed");
+        }
+        if ticks.is_multiple_of(PRUNE_EVERY_TICKS)
+            && let Place::Home(home) = &*place
+            && let Err(error) = home.prune(now).await
+        {
+            tracing::warn!(%error, "pruning task notifications of the Home failed");
         }
     }
 }

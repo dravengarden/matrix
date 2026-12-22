@@ -24,6 +24,10 @@ use serde::Deserialize;
 /// Store.
 pub const PREFERENCES: u32 = 2;
 
+/// The deliveries of notifications are in the ledger. 3 is for the
+/// transcripts, whose reader ships first; `READER` rises to 4 after that.
+pub const NOTIFICATIONS: u32 = 4;
+
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
 /// The formats this release puts in use. A newer one does not imply an older.
