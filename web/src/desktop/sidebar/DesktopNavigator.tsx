@@ -302,10 +302,13 @@ function renderNavigatorRows({
   rowsCtx,
   rowsLive,
   attention,
-}: ReturnType<typeof useNavigatorState>) {
+}: ReturnType<typeof useNavigatorState>, loading: boolean) {
   const desktopRows = rowsCtx.desktop ? { live: rowsLive, attention } : undefined;
   return ordering.sortable.order.map((rowKey) => {
     const row = state.rowByKey.get(rowKey);
+    // The Browsers section closes the list; above the first sessions it would
+    // travel the whole pane once they load.
+    if (loading && row?.kind === "browser") return null;
     return row ? renderSessionTreeRow(row, rowKey, rowsCtx, desktopRows) : null;
   });
 }
@@ -414,7 +417,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               onChoose={() => state.performMove(null)}
             />
           )}
-          {(view === "workspace" || state.movePicking) && renderNavigatorRows(controller)}
+          {(view === "workspace" || state.movePicking) && renderNavigatorRows(controller, !loaded && sessions.length === 0)}
           {loaded && !state.movePicking && (
             <>
               {view === "automations" && (
@@ -454,16 +457,13 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               <LoadingState compact />
             ))}
         </List>
+        {unifiedHeader && <NavigatorInbox props={props} state={state} />}
         <NavigatorOverlays props={props} state={state} />
       </Stack>
     </>
-        {unifiedHeader && <NavigatorInbox props={props} state={state} />}
   );
 }
 
-function NavigatorOverlays({
-  props,
-  state,
 /** Below the list, so a request elsewhere moves no row. */
 function NavigatorInbox({
   props,
@@ -476,6 +476,9 @@ function NavigatorInbox({
   return <SessionListAttentionInbox sessions={props.sessions} onPick={props.onPick} />;
 }
 
+function NavigatorOverlays({
+  props,
+  state,
 }: {
   props: DesktopNavigatorProps;
   state: ReturnType<typeof useSessionListState>;
