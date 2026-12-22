@@ -542,12 +542,12 @@ connections, which work before the Home opens. Writes need the open Home and
 otherwise fail without an effect. A moved domain that cannot be read is an error
 for every reader. It never falls back to the old rows or to the defaults.
 
-**The move.** With the barrier held, one main transaction sets a mark (the
-reserved owner `matrix.preferences` in `user_preference_owners`: 1 moving, 2
-moved) and reads all rows. One ledger commit then stores the rows unchanged,
+**The move.** With the barrier held and no read running, a mark in the main
+Store closes its tables (the reserved owner `matrix.preferences` in
+`user_preference_owners`: 1 moving, 2 moved). Then all rows are read. One ledger commit then stores the rows unchanged,
 compares them with what was read, records the counts and a digest, and marks the
-ledger as used with its format. **This decides.** Each read of the main tables
-checks the mark in the same statement, each write in the same transaction. A
+ledger as used with its format. **This decides.** A read of the main tables
+fails when the mark is there, and so does a write. A
 failure before the ledger commit removes the mark, and the move can be repeated.
 At start the ledger decides: if it has the domain, the mark is set again; if it
 does not, mark 1 is removed and mark 2 means lost. The old rows stay as they are.
@@ -574,7 +574,18 @@ matching ledger is restored.
 **The Supervisor scope.** `session_supervisor` is one more scope for the same
 rules. Its branch writes the table with its own SQL and reads all owners. After
 the merge its writer has to call `update_preferences`, and its reader
-`preference_documents(scope)`. A direct write would be refused by nothing and lost.
+`preference_documents(Some(scope))`. A direct write after the move would only
+reach the rows left behind; a test names the files that may contain such SQL.
+
+- Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
+- Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_moved_domain_is_read_before_the_home_opens_and_written_after`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_change_cut_off_between_both_databases_is_completed_once`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_dropped_request_leaves_no_half_change`
 
 ### What the live switch still needs
 

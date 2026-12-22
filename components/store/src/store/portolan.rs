@@ -23,6 +23,8 @@ pub(super) struct Barrier {
     state: Mutex<Admission>,
     closing: std::sync::atomic::AtomicBool,
     pub(super) notify: Notify,
+    /// Where the preferences are. It changes only while `state` is held.
+    pub(super) preferences: super::preferences::source::Place,
 }
 #[derive(Default)]
 pub struct Admission {
@@ -223,7 +225,7 @@ macro_rules! journal {
                 }
                 Ok(())
             }
-            async fn baseline(&self,defaults_owner:Option<&str>,reconcile:bool) -> Result<()> {
+            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool) -> Result<()> {
                 let mut tx=sql::begin(&self.pool).await?;
                 let inserted=sql::query("INSERT INTO portolan_watermark(singleton) VALUES(1)
                     ON CONFLICT(singleton) DO NOTHING").execute(&mut *tx).await?;
@@ -232,9 +234,6 @@ macro_rules! journal {
                 sql::query("UPDATE portolan_watermark SET capture_gap=FALSE WHERE singleton=1").execute(&mut *tx).await?;
                 let history:Vec<(String,String)>=sql::query_as("SELECT owner_id,projection FROM portolan_audit ORDER BY revision").fetch_all(&mut *tx).await?;
                 let mut documents=Vec::new();
-                let prefs:Vec<(String,String)>=sql::query_as(
-                    "SELECT owner_user_id,value FROM user_preferences ORDER BY owner_user_id,scope"
-                ).fetch_all(&mut *tx).await?;
                 for (owner,raw) in prefs {
                     if let Some(doc)=project(&serde_json::from_str(&raw)?)? {
                         documents.push((owner,doc));
@@ -368,7 +367,11 @@ impl Store {
         ensure!(!guard.enabled, "capture_already_started");
         VALIDATE.get_or_init(|| validate);
         defaults::RESOLVER.get_or_init(|| resolver);
-        both!(self, db, { db.baseline(defaults_owner, reconcile).await? });
+        // No writer runs before this barrier opens.
+        let prefs = self.preference_documents(None).await?;
+        both!(self, db, {
+            db.baseline(prefs, defaults_owner, reconcile).await?
+        });
         guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
         Ok(())

@@ -30,12 +30,12 @@ const SCOPES: [&str; 11] = [
     "unknown",
 ];
 
-/// Rows as earlier releases left them, damaged ones included. Written with
-/// plain SQL, because no writer accepts them any more.
+/// Rows as earlier releases left them, and one that cannot be read if
+/// `damaged`. Written with plain SQL, because no writer accepts them any more.
 ///
 /// # Errors
 /// When the database refuses a row.
-pub async fn seed(store: &Store) -> Result<()> {
+pub async fn seed(store: &Store, damaged: bool) -> Result<()> {
     let now = 1;
     for owner in OWNERS {
         store
@@ -67,7 +67,6 @@ pub async fn seed(store: &Store) -> Result<()> {
             "trash",
             r#"{ "scope":"trash", "revision":2, "values":{"retention_days":90} }"#.into(),
         ),
-        (OWNERS[1], "context_rollover", "{damaged".into()),
         (
             OWNERS[1],
             SKILLS_SCOPE,
@@ -78,6 +77,14 @@ pub async fn seed(store: &Store) -> Result<()> {
             store,
             "INSERT INTO user_preferences(owner_user_id,scope,value) VALUES($1,$2,$3)",
             &[owner, scope, &value],
+        )
+        .await?;
+    }
+    if damaged {
+        execute(
+            store,
+            "INSERT INTO user_preferences(owner_user_id,scope,value) VALUES($1,$2,$3)",
+            &[OWNERS[1], "context_rollover", "{damaged"],
         )
         .await?;
     }
@@ -189,20 +196,49 @@ fn answer(result: Result<PreferenceResult>) -> String {
     }
 }
 
-/// Run `steps` writes drawn from `seed` and return every answer. The same
-/// store contents and seed always give the same lines.
-///
-/// # Errors
-/// Only when the fixture itself fails; a refused write is a line.
-pub async fn random(store: &Store, seed: u64, steps: usize) -> Result<Vec<String>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut lines = Vec::with_capacity(steps);
-    let mut sent: Vec<(&str, String, PreferenceChange)> =
-        vec![(OWNERS[0], "legacy".into(), legacy())];
-    for step in 0..steps {
-        let mut owner = *OWNERS.choose(&mut rng).unwrap();
+/// Writes drawn from one seed. The same store contents and seed always give
+/// the same answers.
+pub struct Sequence {
+    seed: u64,
+    rng: StdRng,
+    step: usize,
+    sent: Vec<(&'static str, String, PreferenceChange)>,
+}
+
+impl Sequence {
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            rng: StdRng::seed_from_u64(seed),
+            step: 0,
+            sent: vec![(OWNERS[0], "legacy".into(), legacy())],
+        }
+    }
+
+    /// Run the next `steps` writes and return every answer.
+    ///
+    /// # Errors
+    /// Only when the fixture itself fails; a refused write is an answer.
+    pub async fn run(&mut self, store: &Store, steps: usize) -> Result<Vec<String>> {
+        let mut lines = Vec::with_capacity(steps);
+        for _ in 0..steps {
+            lines.push(self.write(store).await?);
+            self.step += 1;
+        }
+        Ok(lines)
+    }
+
+    async fn write(&mut self, store: &Store) -> Result<String> {
+        let Self {
+            seed,
+            rng,
+            step,
+            sent,
+        } = self;
+        let mut owner = *OWNERS.choose(rng).unwrap();
         let written = if rng.gen_bool(0.1) { 9 } else { 6 };
-        let scope = *SCOPES[..written].choose(&mut rng).unwrap();
+        let scope = *SCOPES[..written].choose(rng).unwrap();
         let current = store
             .preferences(owner, scope)
             .await
@@ -217,15 +253,15 @@ pub async fn random(store: &Store, seed: u64, steps: usize) -> Result<Vec<String
                 2 => 0,
                 _ => current,
             },
-            changes: changes(&mut rng, scope),
+            changes: changes(rng, scope),
         };
         let mut operation = format!("op-{seed}-{step}");
         match rng.gen_range(0..12) {
             0 | 1 => {
-                let (by, id, before) = sent.choose(&mut rng).unwrap().clone();
+                let (by, id, before) = sent.choose(rng).unwrap().clone();
                 (owner, operation, change) = (by, id, before);
             }
-            2 => operation = sent.choose(&mut rng).unwrap().1.clone(),
+            2 => operation = sent.choose(rng).unwrap().1.clone(),
             3 => operation = "not valid".into(),
             _ => sent.push((owner, operation.clone(), change.clone())),
         }
@@ -256,13 +292,11 @@ pub async fn random(store: &Store, seed: u64, steps: usize) -> Result<Vec<String
                     .await
             }
         };
-        lines.push(format!(
+        Ok(format!(
             "{step} {owner} {scope} {how} {operation}: {}",
             answer(result)
-        ));
+        ))
     }
-    lines.extend(contents(store).await?);
-    Ok(lines)
 }
 
 /// Everything a reader can see, and what else a write leaves behind.
@@ -367,17 +401,15 @@ mod tests {
             );
             let store = Store::connect(&url, dir.path().into()).await.unwrap();
             store.migrate().await.unwrap();
-            super::seed(&store).await.unwrap();
+            super::seed(&store, !capture).await.unwrap();
             if capture {
-                execute(&store, "DELETE FROM user_preferences WHERE value LIKE $1", &["{damaged%"])
-                    .await
-                    .unwrap();
                 store
                     .start_capture(|_| Ok(()), |_, value| value, None, false)
                     .await
                     .unwrap();
             }
-            let lines = random(&store, seed, 400).await.unwrap();
+            let mut lines = Sequence::new(seed).run(&store, 400).await.unwrap();
+            lines.extend(contents(&store).await.unwrap());
             for kind in ["applied", "conflict", "invalid"] {
                 assert!(lines.iter().any(|line| line.contains(kind)), "{kind}");
             }

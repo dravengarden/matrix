@@ -658,7 +658,7 @@ pub async fn run_retention(state: Arc<AppState>) {
 
 /// The owner's retention, or `None` when it cannot be read now: a failed
 /// read must never shorten retention to the default and delete early.
-async fn retention_days(
+pub(super) async fn retention_days(
     state: &Arc<AppState>,
     cache: &mut HashMap<Option<String>, Option<i64>>,
     owner: Option<&String>,

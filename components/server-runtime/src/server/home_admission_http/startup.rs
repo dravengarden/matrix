@@ -35,6 +35,7 @@ use super::{
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
     epoch_record,
 };
+use crate::server::principal::PrincipalActor;
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
 const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
@@ -746,7 +747,8 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
         backend,
         max_memory_mb,
         executor,
-    ));
+    )
+    .with_rust_actor(PrincipalActor));
     let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     Ok(OpenedHomeAdmission {
         runtime: Some(Arc::downgrade(&runtime)),
@@ -1072,7 +1074,8 @@ impl PackRuntimeStartupConfig {
             admission,
             pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
             WorkerdActorPackExecutor::new(spawner),
-        ));
+        )
+        .with_rust_actor(PrincipalActor));
         let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
         let deployers = pools
             .into_iter()

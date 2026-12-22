@@ -172,9 +172,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         )
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
-        if let (Some(store), Some(floor)) = (&store, &args.project_environment_reader_floor) {
-            store.use_project_environment_floor(floor.clone());
-        }
+        startup_restore::locate_preferences(&args, store.as_ref()).await?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -937,6 +935,7 @@ async fn start_home_actors(
     let Some(home) = home else {
         return;
     };
+    principal::start(state.store.as_ref(), &home.service).await;
     quota_actor::start(&state.accounts, &home.service).await;
     let effects = swarms::install(state, &home.service).await;
     home.service
