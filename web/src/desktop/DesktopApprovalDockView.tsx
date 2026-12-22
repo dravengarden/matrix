@@ -20,6 +20,7 @@ import {
   uiSize,
   useUiTokens,
 } from "../ui";
+import { useArrivalPressGuard } from "../arrivalPressGuard";
 import { type DesktopApprovalChoice } from "./DesktopApprovalCommands";
 import {
   ApprovalChoiceButton,
@@ -68,6 +69,8 @@ export interface DesktopApprovalDockViewProps {
   children?: ReactNode;
   /** Full card in Peek (and non-shell forms). */
   framing?: "dock" | "peek" | "context" | undefined;
+  /** The person opened this card. A dock card never is: it appears by itself. */
+  openedOnPurpose?: boolean | undefined;
   /** The one surface whose letters are actually registered in the hub. */
   commandsActive?: boolean | undefined;
   /** The banner keeps a request's controller mounted before opening Peek. */
@@ -341,10 +344,13 @@ function ApprovalDockFrame({
   children: ReactNode;
 }) {
   const full = props.framing === "peek" || props.framing === "context";
+  const onPurpose = props.openedOnPurpose ?? full;
+  const pressGuard = useArrivalPressGuard(onPurpose ? null : props.promptKey);
   return (
     <Box
       ref={layout.frame}
       data-desktop-approval-framing={props.framing ?? "dock"}
+      {...pressGuard}
       sx={{
         flexShrink: 0,
         minWidth: 0,

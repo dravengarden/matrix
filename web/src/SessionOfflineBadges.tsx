@@ -1,3 +1,4 @@
+import { useHeldWhile } from "./sessions/useHeldWhile";
 import CloudOffOutlined from "@mui/icons-material/CloudOffOutlined";
 import { ButtonBase, CircularProgress, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
@@ -51,7 +52,13 @@ function OfflineCacheGlyph({ sessionId }: { sessionId: string }): React.JSX.Elem
  * The floating pill hides while the drawer is open, so this is the single
  * indicator on that surface. It waits for the same notice gate, so a
  * reconnect blip never flashes it. */
-export function SessionsSyncedCaption(): React.JSX.Element | null {
+export function SessionsSyncedCaption({
+  hold = false,
+}: {
+  /** While someone reads the list below, the caption neither opens nor gives
+   * up its row. */
+  hold?: boolean;
+}): React.JSX.Element | null {
   const status = useSyncStatus();
   const [now, setNow] = useState(() => Date.now());
   const live = status.phase === "live";
@@ -61,7 +68,9 @@ export function SessionsSyncedCaption(): React.JSX.Element | null {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, [live, status.since]);
-  if (syncNoticeDelay(status, now) !== 0) return null;
+  const due = syncNoticeDelay(status, now) === 0;
+  const shown = useHeldWhile(hold, due);
+  if (!(hold ? shown : due)) return null;
   const age = relativeAge(status.lastLiveAt, now);
   const label = syncStatusLabel(status, now) ?? "Reconnecting…";
   const tone = syncStatusTone(status.phase);
@@ -72,6 +81,7 @@ export function SessionsSyncedCaption(): React.JSX.Element | null {
       aria-live="polite"
       onClick={requestSyncSheet}
       sx={{
+        visibility: due ? undefined : "hidden",
         display: "flex",
         width: "100%",
         justifyContent: "flex-start",

@@ -276,6 +276,7 @@ export function SessionList({
     rowKeys: state.rowKeys,
     rowByKey: state.rowByKey,
     sessionFolders: state.sessionFolders,
+    reading: { sessions: state.byId, activeId, held: mobileDrawer && mobileDrawerOpen },
     mobileDrawer,
     listRef,
     revealMovedRow: state.revealMovedRow,
@@ -419,6 +420,7 @@ export function SessionList({
       <SessionListTopBar
         desktop={desktop}
         mobileDrawer={mobileDrawer}
+        mobileDrawerOpen={mobileDrawerOpen}
         allowNewSession={allowNewSession}
         desktopHeaderActions={desktopHeaderActions}
         sessions={sessions}
@@ -451,7 +453,7 @@ export function SessionList({
         data-move-picking={state.movePicking ? "true" : undefined}
         sx={listSx}
       >
-        {mobileDrawer && <SessionsSyncedCaption />}
+        {mobileDrawer && <SessionsSyncedCaption hold={mobileDrawerOpen} />}
         {state.movePicking && (
           <MovePickRootRow
             label={state.moveLabelOf(null)}

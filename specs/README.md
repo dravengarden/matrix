@@ -86,6 +86,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 
 ## specs/ui
 
+- [Matrix design](ui/design.md) — Read before changing any Matrix surface, color, size, motion, notice or visual baseline.
 - [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.
 
 ## specs/ui/web

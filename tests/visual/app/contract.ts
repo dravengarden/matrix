@@ -1,0 +1,49 @@
+/**
+ * What a spec may do to the running app. Every control acts through the
+ * protocol events a real Matrix server would send. Kept free of app imports:
+ * the specs run in Node, the implementation (`controls.ts`) in the page.
+ */
+export interface Controls {
+  /** Drop the socket and refuse new ones until `connect`. */
+  disconnect(): void;
+  connect(): void;
+  /** A gated tool call waits for the user's decision in the open session. */
+  approval(): void;
+  /** The agent asks the user something in the open session. */
+  question(): void;
+  /** Another request takes the place of the approval on screen. */
+  approvalReplaced(): void;
+  /** The agent wants to call another agent. */
+  callApproval(): void;
+  /** A task the open session started asks for permission. */
+  delegatedApproval(): void;
+  /** A gated tool call waits in a session that is not open. */
+  approvalElsewhere(): void;
+  /** Every answer that reached the server, as `<session>:<answer>`. */
+  answers(): readonly string[];
+  /** The server refused something: a transient notice. */
+  toast(message: string): void;
+  /** The open session's Machine leaves; the Controller stays. */
+  machineOffline(): void;
+  queue(count: number): void;
+  drafts(count: number): void;
+  plan(count: number): void;
+  toolCall(): void;
+  runState(state: "idle" | "running" | "error" | "interrupted"): void;
+  /** One streamed piece of a reply in the open session. */
+  stream(text: string): void;
+  endTurn(): void;
+  /** Change a session as another device or its agent would. */
+  session(id: string, patch: Record<string, unknown>): void;
+  /** Another device moved these sessions to the top. */
+  order(ids: string[]): void;
+  /** Another device created a session. */
+  addSession(id: string, title: string): void;
+}
+
+/** Set with an init script before the bundle runs. */
+export interface Boot {
+  readonly scenario?: string;
+  /** Refuse the socket until `Controls.connect`, to watch a load finish. */
+  readonly offline?: boolean;
+}
