@@ -325,8 +325,19 @@ fn account_parked(state: &Arc<AppState>, meta: &crate::core::SessionMeta) -> boo
     reason.is_some()
 }
 
-/// The sessions of a released Claude account start one after another: show
-/// that this one waits for its turn and skip it. `take` takes the turn.
+/// Whether the session waits for a Machine to come back, with others of its
+/// account that would all go on at the same moment.
+fn cut_off(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
+    !runtime_connected(state, &meta.machine_id)
+        || !execution_target_connected(state, meta)
+        || state
+            .supervisor
+            .runtime_evidence_pending(&meta.provider, &meta.machine_id)
+}
+
+/// The sessions of a released or recovering Claude account start one after
+/// another: show that this one waits for its turn and skip it. `take` takes
+/// the turn.
 fn start_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, take: bool) -> bool {
     let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take);
     if let Some(reason) = reason {
@@ -444,6 +455,9 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             continue;
         }
         if retries_wait(meta, retry, explicit) {
+            if cut_off(state, meta) {
+                provider_accounts::controls::cut_off(&state.accounts, meta);
+            }
             if retry_blocked(state, meta, explicit) || start_waits(state, meta, false) {
                 continue;
             }

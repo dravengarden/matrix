@@ -224,7 +224,12 @@ async fn run(
         .await
         .map_err(anyhow::Error::msg)?;
 
-    let inputs = db.replacement_inputs(owner, source, &d.account_id).await?;
+    let ledger = state.automations.ledger_or_none()?;
+    let mut inputs = db.replacement_inputs(owner, source, &d.account_id).await?;
+    if let Some(ledger) = ledger {
+        let targets = ledger.automation_agent_targets(owner, source).await?;
+        inputs.automations = targets.into_iter().collect();
+    }
     ensure!(inputs.revision == req.expected_revision, "agent_conflict");
     let admission = blueprint_admission(state, owner, &d).await?;
     let preview = crate::managed_calls::canonical_digest(&json!([
@@ -279,8 +284,8 @@ async fn run(
             }
         }
     }
-    let receipt = db
-        .replace_agent(Replacement {
+    let save = async |private: Vec<_>, staged: Vec<_>| {
+        db.replace_agent(Replacement {
             owner,
             source,
             id: &id,
@@ -292,9 +297,27 @@ async fn run(
             inputs: &inputs,
             selected: &req.selected,
             definition: &d,
-            plans: &plans,
+            private: &private,
+            staged: &staged,
         })
-        .await?;
+        .await
+    };
+    let receipt = match ledger {
+        Some(ledger) => {
+            let from = Rebind {
+                source,
+                selected: Some(&req.selected.automations),
+                expected: Some(&inputs.automations),
+            };
+            ledger
+                .restage(owner, from, (&id, 1, &d), &plans, save)
+                .await?
+        }
+        None => {
+            ensure!(req.selected.automations.is_empty(), "agent_conflict");
+            save(vec![], vec![]).await?
+        }
+    };
     if !req.selected.folders.is_empty() {
         state.hub.publish_agent_folders(folders);
     }
@@ -304,7 +327,10 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::automations::ledger::tests::decide;
     use crate::server::capability_exposure::test_support::OWNER_ID;
+    use crate::server::home_admission_http::Automations;
+    use crate::store::automations::ChallengeAction;
     use crate::store::provider_accounts::{Change, Mutation, MutationResult};
     use crate::store::reader_floor::{Route, RouteOverlay};
 
@@ -463,10 +489,12 @@ mod tests {
         let db = store(state)?;
         let second = second_account(state, db).await?;
         db.execute_for_test(r#"UPDATE machines SET public_key='fixture-key', inventory='{"workspaces":[{"id":"project","display_name":"Project","canonical_path":"/srv/project"}]}' WHERE id='ovh'"#).await?;
+        let home = Automations::install(state).await;
+        let ledger = state.automations.ledger().unwrap();
         let (moved, prior) = stage_fixture(state, &source, "report").await?;
-        db.execute_for_test(&format!("UPDATE automations SET active_revision_id=pending_revision_id,pending_revision_id=NULL,state='active' WHERE id='{moved}'")).await?;
+        decide(ledger, &moved, ChallengeAction::Approve).await?;
         let kept = stage_fixture(state, &source, "unselected").await?;
-        let original = db.automation_binding(OWNER_ID, &prior).await?.unwrap();
+        let original = ledger.automation_binding(OWNER_ID, &prior).await?.unwrap();
         let mut request = json!({"draft":{"name":"Replacement","runtime":"codex","backend":"codex.openai","account_id":second,"model":null,"effort":null},"expected_revision":1,"operation_id":"replace-automation","selected":{"folders":[],"routes":[],"automations":[moved]}});
         request["preview"] = run(
             state,
@@ -491,14 +519,10 @@ mod tests {
         let revision = staged[0].as_str().unwrap();
         assert_ne!(revision, prior);
         assert_eq!(
-            db.automation_agent_targets(OWNER_ID, &source).await?,
+            ledger.automation_agent_targets(OWNER_ID, &source).await?,
             vec![kept.clone()]
         );
-        db.execute_for_test(&format!(
-            "UPDATE automations SET state='archived' WHERE id='{}'",
-            kept.0
-        ))
-        .await?;
+        decide(ledger, &kept.0, ChallengeAction::Archive).await?;
         db.replace_session_folders(Some(OWNER_ID), &[]).await?;
         let agent = db.agent(OWNER_ID, &source).await?.unwrap();
         assert_eq!(
@@ -509,20 +533,24 @@ mod tests {
             "agent_in_use"
         );
         assert_eq!(
-            db.automation_agent_targets(OWNER_ID, new).await?,
+            ledger.automation_agent_targets(OWNER_ID, new).await?,
             vec![(moved, revision.to_owned())]
         );
         assert_eq!(
-            db.automation_binding(OWNER_ID, &prior)
+            ledger
+                .automation_binding(OWNER_ID, &prior)
                 .await?
                 .unwrap()
                 .payload,
             original.payload
         );
-        let capture = db.automation_binding(OWNER_ID, revision).await?.unwrap();
+        let capture = ledger
+            .automation_binding(OWNER_ID, revision)
+            .await?
+            .unwrap();
         assert_eq!(capture.agent_id, new);
         assert_eq!(
-            db.automation_agent_source(OWNER_ID, revision).await?,
+            ledger.automation_agent_source(OWNER_ID, revision).await?,
             Some((new.to_owned(), 1))
         );
         let projection = db
@@ -531,13 +559,15 @@ mod tests {
             .unwrap();
         assert!(projection.model.is_null() && projection.effort.is_null());
         assert_eq!(
-            db.executable_automation_revision(revision)
+            ledger
+                .executable_automation_revision(revision)
                 .await?
                 .unwrap()
                 .provider_account_id
                 .as_deref(),
             Some(second.as_str())
         );
+        home.close().await;
         Ok(())
     }
 
@@ -564,6 +594,8 @@ mod tests {
             .find(|(_, a)| a.slug.as_deref() == Some("codex-pika"))
             .unwrap();
         db.execute_for_test(r#"UPDATE machines SET public_key='fixture-key', inventory='{"workspaces":[{"id":"project","display_name":"Project","canonical_path":"/srv/project"}]}' WHERE id='ovh'"#).await?;
+        let home = Automations::install(state).await;
+        let ledger = state.automations.ledger().unwrap();
         let kept = stage_fixture(state, source, "offline").await?;
         db.execute_for_test("UPDATE machines SET inventory='{}' WHERE id='ovh'")
             .await?;
@@ -598,9 +630,10 @@ mod tests {
         assert_eq!(receipt["adopted"], true);
         assert_eq!(db.agents(OWNER_ID).await?.len(), heads.len());
         assert_eq!(
-            db.automation_agent_targets(OWNER_ID, source).await?,
+            ledger.automation_agent_targets(OWNER_ID, source).await?,
             vec![kept]
         );
+        home.close().await;
         Ok(())
     }
 

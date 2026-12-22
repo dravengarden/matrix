@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::super::AppState;
+use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, now_ms};
 use super::launch::{CheckpointError, commit_machine_checkpoint, discard_and_fail};
 use super::{NOTIFY_EXPIRY_MS, next_slot_after_completion};
 use crate::automations::spec::{AutomationSpecV1, UnparsedOutcomeDefault};
 use crate::automations::{AutomationOutcomeV1, ReportedOutcomeKind, parse_duration_ms};
 use crate::core::{Envelope, Event, Outbound, Status};
-use crate::store::Store;
 use crate::store::automations::{
     AutomationRevisionRecord, AutomationRunRecord, RunState, SettleRunInput, StateDisposition,
     TriggerSource,
@@ -34,7 +34,7 @@ pub(super) async fn observe_bound_run(
     run: AutomationRunRecord,
     presubscribed: Option<tokio::sync::broadcast::Receiver<Arc<crate::core::FanoutFrame>>>,
 ) {
-    let Some(store) = state.store.clone() else {
+    let Some(store) = state.automations.ledger().cloned() else {
         return;
     };
     let Some(session_id) = run.session_id.clone() else {
@@ -122,7 +122,7 @@ pub(super) async fn observe_bound_run(
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_turn_completion(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run_id: &str,
     session_id: &str,
     command_id: Option<&str>,
@@ -279,7 +279,7 @@ fn turn_end_after(history: &[Envelope], cmid: &str) -> Option<String> {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) async fn finalize_observed_turn(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
     run: &AutomationRunRecord,
@@ -348,7 +348,7 @@ pub(super) async fn finalize_observed_turn(
 #[allow(clippy::too_many_arguments)]
 async fn commit_and_settle_turn(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     revision: &AutomationRevisionRecord,
     spec: &AutomationSpecV1,
     latest: &AutomationRunRecord,
@@ -380,14 +380,13 @@ async fn commit_and_settle_turn(
             // Uncertain whether Machine committed; stay in `Settling` and let
             // the reconciler resolve authoritative checkpoint state on reconnect.
             let _ = store
-                .transition_automation_run_state(
+                .mark_automation_run_settling(
                     &latest.id,
                     &[
                         RunState::Running,
                         RunState::SessionStarting,
                         RunState::PreflightRunning,
                     ],
-                    RunState::Settling,
                     now,
                 )
                 .await;

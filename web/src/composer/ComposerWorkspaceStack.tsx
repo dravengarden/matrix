@@ -12,6 +12,7 @@ import { PermissionOverlay } from "../PermissionOverlay";
 import { PlanDock } from "../PlanDock";
 import type { AvailableCommand, PlanEntry, Status } from "../protocol";
 import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
+import { SessionSupervisorNotice } from "../supervisor/SessionSupervisorNotice";
 import type { SessionContext } from "../sessionContext";
 import type { QueuedMessage } from "../store/types";
 import { TurnStatusOverlay } from "../TurnStatusOverlay";
@@ -241,6 +242,7 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
         status={status}
         desktop={desktop}
       />
+      <SessionSupervisorNotice sessionId={sessionId} desktop={desktop} />
       {/* Turn status remains an ordinary stack slot, not a second absolute
           layer. A pending tool-permission outranks the turn-status pill (a
           blocking decision beats a status), and the two remain mutually

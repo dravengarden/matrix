@@ -2,6 +2,7 @@
 use super::*;
 use crate::automations::capture::CapturedContextBundle;
 use crate::server::agents;
+use crate::server::automations::ledger::{Ledger, Restage};
 use anyhow::Context as _;
 
 type Failure = (StatusCode, &'static str, String);
@@ -81,7 +82,7 @@ fn project_bundle(
 }
 
 pub async fn list_rows(
-    store: &crate::store::Store,
+    store: &Ledger,
     owner: &str,
     automations: Vec<AutomationRecord>,
 ) -> Vec<Value> {
@@ -102,12 +103,7 @@ pub async fn list_rows(
     rows
 }
 
-pub async fn annotate(
-    store: &crate::store::Store,
-    owner: &str,
-    revision: Option<&str>,
-    view: &mut Value,
-) {
+pub async fn annotate(store: &Ledger, owner: &str, revision: Option<&str>, view: &mut Value) {
     let Some(revision) = revision else { return };
     match store.automation_agent_source(owner, revision).await {
         Ok(Some((id, source))) => {
@@ -127,12 +123,12 @@ pub async fn annotate(
 }
 
 /// Rebuild from the exact current capture. No browser challenge is consumed
-/// here. The store compares every head and commits the whole batch atomically.
+/// here. `Ledger::restage` compares every head before it stages any of them.
 pub(in crate::server) async fn restage_plans(
     state: &AppState,
     owner: &str,
     b: &agents::Binding,
-) -> anyhow::Result<Vec<crate::store::automations::Restage>> {
+) -> anyhow::Result<Vec<Restage>> {
     replacement_plans(state, owner, &b.id, b, None).await
 }
 pub(in crate::server) async fn replacement_plans(
@@ -141,9 +137,11 @@ pub(in crate::server) async fn replacement_plans(
     source: &str,
     b: &agents::Binding,
     selected: Option<&[String]>,
-) -> anyhow::Result<Vec<crate::store::automations::Restage>> {
-    let db = state.store.as_ref().context("unavailable")?;
+) -> anyhow::Result<Vec<Restage>> {
     let mut plans = vec![];
+    let Some(db) = state.automations.ledger_or_none()? else {
+        return Ok(plans);
+    };
     for (automation, head) in db.automation_agent_targets(owner, source).await? {
         if selected.is_some_and(|ids| !ids.contains(&automation)) {
             continue;
@@ -172,7 +170,7 @@ pub(in crate::server) async fn replacement_plans(
         let input = prepare_stage(state, owner, &automation, prepared)
             .await
             .map_err(|(_, code, _)| anyhow::anyhow!(code))?;
-        plans.push(crate::store::automations::Restage { head, input });
+        plans.push(Restage { head, input });
     }
     Ok(plans)
 }

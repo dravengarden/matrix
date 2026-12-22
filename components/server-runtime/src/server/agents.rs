@@ -1,4 +1,5 @@
 //! Agent selectors resolve into ordinary Provider inputs before admission.
+use super::automations::ledger::Rebind;
 use super::*;
 use crate::store::{
     provider_accounts::Registry,
@@ -356,10 +357,23 @@ async fn commit_patch(state: &AppState, owner: &str, id: &str, plan: &PatchPlan)
             preset: None,
         };
         let plans = automations::api::agent_binding::restage_plans(state, owner, &binding).await?;
-        staged = Some(
-            db.revise_agent_with_automations(owner, id, expected, &f.name, next, &plans)
-                .await?,
-        );
+        let save = async |private: Vec<_>, ids| {
+            db.revise_bound_agent(owner, id, expected, &f.name, next, &private)
+                .await?;
+            Ok(ids)
+        };
+        staged = Some(match state.automations.ledger_or_none()? {
+            Some(ledger) => {
+                let from = Rebind {
+                    source: id,
+                    selected: None,
+                    expected: None,
+                };
+                let agent = (id, binding.revision, next);
+                ledger.restage(owner, from, agent, &plans, save).await?
+            }
+            None => save(vec![], vec![]).await?,
+        });
     } else {
         db.revise_agent(owner, id, expected, &f.name, next, false)
             .await?;

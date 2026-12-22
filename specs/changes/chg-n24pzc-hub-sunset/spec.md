@@ -501,6 +501,98 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### Moving preferences
+
+Preferences move as one domain, for all owners at once. Three tables of the main
+Store move: `user_preferences`, `user_preference_operations` (receipts, kept for
+ever) and `user_preference_owners` (only the owner's write lock today).
+
+**Writers.** HTTP, MCP and the Portolan import all end in
+`Store::update_preferences_as`. The Session supervisor has its own, below. The first holds the configuration
+barrier of the process, so these writes already run one after the other. `store/copy.rs` copies the
+tables to another database.
+
+**Readers.**
+
+| Reader | When | On an error today |
+| --- | --- | --- |
+| Context renewal (`session_context/rollover.rs`) | **Hot:** before each dispatch | No renewal |
+| Superagent projects (`superagent.rs`) | **Hot:** each routine MCP authorization; reads one JSON path of a document of 90 KB | The call is refused |
+| Superagent settings and owners | Wake scan, editing, supervision | No wake, or refused |
+| Skill settings | Review and delegation routing | `preferences_unavailable` |
+| Admission ceilings and budgets (`p10_management`) | Admission of agent work | Refused |
+| Session supervisor choices | Every observer round; opening a session | No supervision |
+| Trash retention, document translation | Sweep; translation of a page | Nothing deleted; translation off |
+| Portolan baseline | Start, before the Home opens | Start fails |
+| Retired card labels, receipts, HTTP and MCP reads, step-up | On request | Unavailable |
+
+All are asynchronous reads of the Store. No synchronous path and no cache reads
+them. Several run before the Home opens, so the new place must be readable then.
+
+**Shape.** One Rust actor per owner, `principal:<user>`. Its state is only a
+write counter: one document is 90 KB today, above the 64 KiB limit of a state, and a hot
+read needs one document or one path of it. The documents and receipts are Core
+rows (`core_preferences_*`), written by the actor's own transition. The rules are
+one pure function (`store/preferences/rules.rs`) that the SQL path and the actor
+both call, so old and new cannot differ. It stays in the Store crate, because it
+needs the rules of the renewal, skill and superagent documents that live there.
+
+`Store` keeps its interface. It has one source for preferences: the main tables,
+the Home ledger, or **lost**. The ledger is read through its own read-only
+connections, which work before the Home opens. Writes need the open Home and
+otherwise fail without an effect. A moved domain that cannot be read is an error
+for every reader. It never falls back to the old rows or to the defaults.
+
+**The move.** With the barrier held and no read running, a mark in the main
+Store closes its tables (the reserved owner `matrix.preferences` in
+`user_preference_owners`: 1 moving, 2 moved). Then all rows are read. One ledger commit then stores the rows unchanged,
+compares them with what was read, records the counts and a digest, and marks the
+ledger as used with its format. **This decides.** A read of the main tables
+fails when the mark is there, and so does a write. A
+failure before the ledger commit removes the mark, and the move can be repeated.
+At start the ledger decides: if it has the domain, the mark is set again; if it
+does not, mark 1 is removed and mark 2 means lost. The old rows stay as they are.
+
+**Confirmations and Portolan.** An approved change also writes an approval, and
+with Portolan an audit row, in the main Store. The ledger commit decides. It
+carries these rows as an open item. The main transaction commits next and the item
+is closed. After a crash between the two, the item is completed before the next
+preference write and at start. Until then only the approval or the export is late.
+
+**Way back.** The move needs ledger format 2, "preferences are in the ledger".
+A release first ships as a reader of format 2 (`READER` 2, `WRITER` 0) and does
+not move anything. A later release sets `WRITER` 2. The host then records floor 2
+and refuses every release that cannot read format 2; without that floor the move
+is refused. From the move on, the way back is a release that reads format 2. A
+release from before that would show the old rows, so the host does not
+activate it. If one must run, a person has to export the rows first. No such
+export is built.
+
+A restore of only one database is closed too: main tables marked as moved without
+the domain in the ledger are **lost**, and preferences stay unavailable until the
+matching ledger is restored.
+
+**The Supervisor scope.** `session_supervisor` holds one owner's choices per
+session. It is written without a receipt, and an entry goes away with its
+session. Both places use the same function for it
+(`session_supervisor.rs::edited`). In the main Store the entry leaves in the
+transaction that deletes the session. In the ledger the owner's actor removes it
+right after; if that fails, the cleanup at the next start does it.
+
+A direct write after the move would only reach the rows left behind. A test names
+the files that may contain such SQL.
+
+- Verified-by: `test:components/store/src/store/preferences/sequence.rs::the_answers_of_the_sql_tables_are_unchanged`
+- Verified-by: `test:components/store/src/store/preferences/source.rs::only_these_files_name_the_preference_tables`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::the_actor_answers_like_the_tables_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_moved_domain_is_read_before_the_home_opens_and_written_after`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_change_cut_off_between_both_databases_is_completed_once`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_dropped_request_leaves_no_half_change`
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
@@ -585,13 +677,42 @@ before its needs are met; only its switch waits.
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
 | **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider | L | 2, 6 |
-| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
-| **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and remove `session_work` and the old locks | L | 8 |
-| **10. Domains** | Each domain in the ledger | Empty ones first: swarm, workflow, automation, subagent; then preferences, catalog, plugins, agents, experiments, CI; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8 |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6 |
+| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
+| **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
+| **10. Domains** | Each domain in the ledger | Swarm and automation first; then subagent, catalog, plugins, agents, CI; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
 | **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
 | **12. Falcon Home** | Falcon works with Hawk down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
 | **13. Worker limit on OVH** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
+
+Three domains wait, although their tables are empty or small:
+
+- **Workflow moves with calls in Stage 9.** The end of a workflow and the notice
+  to its parent are one SQL transaction today, and the notice uses the delivery
+  of call notices. Capacity and account checks share transactions with
+  subagents and calls, and large bodies need Objects. Moving it earlier would
+  need a bridge that Stage 9 deletes again.
+- **Preferences wait for Rust slots.** The `principal` actor is a Rust slot, and
+  the runtime loads only Packs so far. The Supervisor also reads preferences
+  inside the Controller, so a Pack would put a workerd call on that path.
+
+- **Experiments move with the sessions in Stages 7 and 8.** A session is assigned
+  to its experiment inside the transaction that creates the session, and the
+  native Claude login path uses that transaction too. The assignment refers to
+  the experiment row, and the safety stop is read together with the assignment.
+  Moving experiments earlier would change session creation for Claude before
+  Claude sessions move.
+
+**Automation and agents.** An automation revision copies the agent revision and
+binding it was approved with, so the approval never depends on agent tables
+that change later. One Controller lock covers an agent edit or archive and the
+automations that use the agent. It is always taken before the Store, and never
+held across a prompt or a network call. An agent edit first stages the pending
+revisions, then commits the edit. If the Controller stops between the two, the
+approved revision keeps running, the pending one cannot be approved, and the
+next start or edit marks it "stage again" for the owner.
+If an automation may do less than its agent, the narrower agent revision is
+also saved as a private row in the agent tables, until agents move themselves.
 
 Slices of Stage 2, each a separate change:
 

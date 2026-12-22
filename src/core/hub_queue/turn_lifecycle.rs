@@ -1,132 +1,95 @@
-//! Per-session exit/revive flags (`hibernated`, `clean_recycled`,
-//! `failure_hold`) and active-turn completion fencing.
+//! Feeds [`stop`] and [`flight`]: how the worker last stopped, and the ends of
+//! its turns.
 
 use super::*;
+use crate::matrix_session_rules::{Never, Outcome, Rules};
 
-/// Durable/derived exit-edge flags controlling whether a stopped session may
-/// auto-revive queued work on clean recycle or unpause.
-#[derive(Default, Clone, Copy, Debug)]
-pub(in crate::core) struct ExitFlags {
-    pub(in crate::core) hibernated: bool,
-    pub(in crate::core) clean_recycled: bool,
-    pub(in crate::core) failure_hold: bool,
-}
-
-impl ExitFlags {
-    pub(in crate::core) fn allows_exited_revive(self) -> bool {
-        self.hibernated || self.clean_recycled
+/// Why the worker says it stopped, from the lifecycle detail it reported.
+fn stop_reason(detail: Option<&str>) -> stop::Reason {
+    match detail {
+        Some("hibernated") => stop::Reason::Hibernated,
+        Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL) => stop::Reason::CleanRecycle,
+        _ => stop::Reason::Other,
     }
 }
 
 impl Hub {
-    /// Restore `(hibernated, clean_recycled, failure_hold)` for a persisted
-    /// session before `meta` is moved.
+    /// Restore how the worker last stopped, before `meta` is moved.
     pub(in crate::core) fn restored_exit_flags(
         &self,
         id: &str,
         status: Status,
         log: &[Envelope],
-    ) -> ExitFlags {
-        let hibernated = context_rollover::restored_hibernated(self, id, status, log);
-        let failure_hold = status == Status::Crashed
-            || self
-                .setting(&format!(
-                    "{}{id}",
-                    settings_keys::SESSION_FAILURE_HOLD_PREFIX
-                ))
+    ) -> stop::State {
+        let stored = |prefix: &str| {
+            self.setting(&format!("{prefix}{id}"))
                 .as_ref()
                 .and_then(serde_json::Value::as_bool)
-                == Some(true);
-        let clean_recycled = !failure_hold
-            && status == Status::Exited
-            && log.iter().rev().find_map(|env| match &env.event {
-                Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
-                _ => None,
-            }) == Some((
-                Status::Exited,
-                Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL),
-            ));
-        ExitFlags {
-            hibernated,
-            clean_recycled,
-            failure_hold,
-        }
+                == Some(true)
+        };
+        let last_stop = log.iter().rev().find_map(|env| match &env.event {
+            Event::Lifecycle { status, detail } => {
+                Some((rule_status(*status), stop_reason(detail.as_deref())))
+            }
+            _ => None,
+        });
+        stop::State::restored(
+            rule_status(status),
+            stored(settings_keys::SESSION_HIBERNATED_PREFIX),
+            stored(settings_keys::SESSION_FAILURE_HOLD_PREFIX),
+            last_stop,
+        )
     }
 
-    /// Update `hibernated`, `failure_hold`, and `clean_recycled` flags on a
-    /// status transition and return whether this exit edge is eligible to
-    /// auto-revive unpaused queued work (never reviving out of `Status::Crashed`
-    /// or across a durable failure hold).
-    pub(in crate::core) fn update_exit_revive_flags(
+    /// Decide what a status transition means for reviving queued work.
+    /// `None` when it is a clean stop that must not erase an earlier failure:
+    /// repeated snapshots or Controller restarts never turn a crash into a
+    /// recycle that revives work by itself.
+    pub(in crate::core) fn stop_after(
+        s: &Session,
+        was: Status,
+        status: Status,
+        detail: Option<&str>,
+    ) -> Option<Outcome<stop::State, stop::Event, Never>> {
+        let changed = stop::StatusChanged {
+            from: rule_status(was),
+            to: rule_status(status),
+            reason: stop_reason(detail),
+        };
+        stop::Stop::decide(&s.exit_flags, changed, rule_now()).ok()
+    }
+
+    /// Install and store a decided stop. Returns whether queued work may start
+    /// the worker again.
+    pub(in crate::core) fn settle_stop(
         &self,
         session_id: &str,
         s: &mut Session,
-        was: Status,
-        status: Status,
-        detail: Option<&str>,
+        decided: Outcome<stop::State, stop::Event, Never>,
     ) -> bool {
-        let next_hibernated = status == Status::Exited && detail == Some("hibernated");
-        if s.exit_flags.hibernated != next_hibernated {
-            s.exit_flags.hibernated = next_hibernated;
-            self.set_setting(
-                format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
-                if next_hibernated {
-                    serde_json::Value::Bool(true)
-                } else {
-                    serde_json::Value::Null
-                },
-            );
+        s.exit_flags = decided.state;
+        for event in decided.events {
+            let (prefix, on) = match event {
+                stop::Event::Hibernated(on) => (settings_keys::SESSION_HIBERNATED_PREFIX, on),
+                stop::Event::Failed(on) => (settings_keys::SESSION_FAILURE_HOLD_PREFIX, on),
+            };
+            let value = if on {
+                serde_json::Value::Bool(true)
+            } else {
+                serde_json::Value::Null
+            };
+            self.set_setting(format!("{prefix}{session_id}"), value);
         }
-        let next_failure_hold = match status {
-            Status::Crashed => true,
-            Status::Starting | Status::Busy => false,
-            Status::Running | Status::Exited | Status::Interrupted => s.exit_flags.failure_hold,
-        };
-        if s.exit_flags.failure_hold != next_failure_hold {
-            s.exit_flags.failure_hold = next_failure_hold;
-            self.set_setting(
-                format!("{}{session_id}", settings_keys::SESSION_FAILURE_HOLD_PREFIX),
-                if next_failure_hold {
-                    serde_json::Value::Bool(true)
-                } else {
-                    serde_json::Value::Null
-                },
-            );
-        }
-        let next_clean_recycled = status == Status::Exited
-            && detail == Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
-            && !next_failure_hold
-            && was != Status::Crashed;
-        s.exit_flags.clean_recycled = next_clean_recycled;
-        next_hibernated || next_clean_recycled
+        s.exit_flags.may_revive()
     }
 
-    /// Suppress a clean-recycle `Exited` transition while a failure/refusal
-    /// hold is active so repeated snapshots or Controller restarts never erase
-    /// `Status::Crashed` or emit a clean-recycle marker that auto-revives work.
-    pub(in crate::core) fn suppress_clean_recycle_under_failure_hold(
-        s: &mut Session,
-        was: Status,
-        status: Status,
-        detail: Option<&str>,
-    ) -> Option<bool> {
-        if !(s.exit_flags.failure_hold || was == Status::Crashed)
-            || status != Status::Exited
-            || detail != Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
-        {
-            return None;
-        }
-        if s.dispatch_pending.is_none() {
-            s.in_flight = false;
-            s.dispatch_pending = None;
-            s.active_turn_compacting = false;
-            s.active_turn_id = None;
-            s.turn_completion_latched = true;
-        }
+    /// A clean stop that leaves the earlier failure on record still ends the
+    /// turn. Returns whether anything visible changed.
+    pub(in crate::core) fn stopped_after_failure(s: &mut Session) -> bool {
+        Self::settle_flight(s, flight::Command::StoppedAfterFailure);
         let changed = s.reset_worker_background(true) || s.meta.recoverable_live_worker;
         s.meta.recoverable_live_worker = false;
-        s.exit_flags.clean_recycled = false;
-        Some(changed)
+        changed
     }
 
     /// Adopt an existing worker-owned accepted prompt (e.g. after Controller
@@ -138,33 +101,22 @@ impl Hub {
         let Some(s) = sessions.get_mut(session_id) else {
             return;
         };
-        if !s.in_flight {
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.turn_completion_latched = false;
-        }
+        Self::settle_flight(s, flight::Command::WorkerHoldsPrompt);
     }
 
     /// Record the turn id of a newly started turn and arm its completion latch.
     pub fn note_turn_started(&self, session_id: &str, turn_id: &str) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
-            if s.active_turn_id.as_deref() != Some(turn_id) {
-                // A repeated Busy phase can be coalesced in the transcript,
-                // but a different turn never inherits an echo authorization.
-                s.active_echo = None;
-            }
-            s.active_turn_id = Some(turn_id.to_owned());
-            s.turn_completion_latched = false;
+            let turn = turn_id.to_owned();
+            Self::settle_flight(s, flight::Command::TurnStarted { turn });
         }
     }
 
     /// Synchronize the Hub's tracked active turn id from an authoritative worker snapshot.
     pub fn sync_active_turn_id(&self, session_id: &str, turn_id: Option<&str>) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
-            if s.active_turn_id.as_deref() != turn_id {
-                s.active_echo = None;
-            }
-            s.active_turn_id = turn_id.map(str::to_owned);
+            let turn = turn_id.map(str::to_owned);
+            Self::settle_flight(s, flight::Command::TurnObserved { turn });
         }
     }
 
@@ -192,25 +144,11 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if let Some(tid) = turn_id
-                && let Some(active) = s.active_turn_id.as_deref()
-                && active != tid
-            {
+            let turn = turn_id.map(str::to_owned);
+            let Some(over) = Self::settle_flight(s, flight::Command::TurnEnded { turn }) else {
                 return;
-            }
-            if turn_id.is_none() || s.active_turn_id.as_deref() == turn_id {
-                s.active_turn_id = None;
-            }
-            let cleared_handoff =
-                Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
-            if s.turn_completion_latched || s.dispatch_pending.is_some() {
-                (false, cleared_handoff)
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.turn_completion_latched = true;
-                (true, cleared_handoff)
-            }
+            };
+            (over.freed, over.copy_expired)
         };
         if cleared_handoff {
             self.emit_pending(session_id);
@@ -227,19 +165,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if s.meta.status != Status::Running
-                || !s.in_flight
-                || s.in_flight_epoch != expected_epoch
-                || s.dispatch_pending.is_some()
-            {
-                false
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.active_turn_id = None;
-                s.turn_completion_latched = true;
-                true
-            }
+            let status = rule_status(s.meta.status);
+            let epoch = expected_epoch;
+            Self::settle_flight(s, flight::Command::WorkerIdle { status, epoch }).is_some()
         };
         if released {
             tracing::warn!(

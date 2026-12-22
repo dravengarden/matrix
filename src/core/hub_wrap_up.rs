@@ -446,7 +446,7 @@ impl Hub {
             || s.delivery_hold.is_some()
             || s.editing.is_some()
             || s.active_turn_compacting
-            || !matches!(s.compaction_usage, context_rollover::CompactionUsage::Idle)
+            || s.compaction_usage.in_progress()
             || s.meta.paused
             || s.meta.system
             || s.meta.closing

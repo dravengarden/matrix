@@ -39,9 +39,16 @@ mod logout;
 mod plan;
 mod quota;
 mod reconcile;
-pub use claude::{hold_reason as claude_hold, refusal_recorder, send_gate, start_wait};
+#[cfg(any(test, feature = "test-support"))]
+pub use claude::set_start_gap;
+pub use claude::{
+    cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, send_gate, start_wait,
+};
 pub use dispatch::{before_dispatch, handoff};
-pub use quota::{quota_accounts, quota_changes, restore_quota_holds};
+pub use quota::{
+    ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
+    inspect_quota_hold, quota_accounts, quota_changes, restore_quota_holds,
+};
 pub use reconcile::{start, turn_end_listener};
 
 /// The current value of the `model` option in an ACP options list.
@@ -527,6 +534,12 @@ pub fn of(state: &Arc<AppState>) -> Option<Controls> {
         store: state.store.clone()?,
         cache: Arc::clone(&state.account_controls),
     })
+}
+
+/// The quota group the dispatch gate uses for `meta` (`None` when unknown or on
+/// legacy Antigravity releases).
+pub fn session_dispatch_group(state: &Arc<AppState>, meta: &SessionMeta) -> Option<&'static str> {
+    of(state).and_then(|controls| controls.dispatch_group(meta))
 }
 
 /// Why a governed session's queue stays parked now (cached view).

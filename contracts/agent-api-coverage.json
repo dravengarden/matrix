@@ -266,6 +266,8 @@
     "session_maintenance::configure": "machines.maintenance_set",
     "session_maintenance::inventory": "machines.maintenance",
     "session_provider_updates::configure": "sessions.update_policy",
+    "session_supervisor::http::get": "exception:browser — read-only observation of the session's opt-in supervisor quota notice serves the session UI; agents never self-enable supervision or poll supervisor state.",
+    "session_supervisor::http::set": "exception:human — per-session supervisor opt-in is strictly person-only under owner_only_preference; agents cannot opt sessions in or out of supervision.",
     "sol_delegation::configure_session": "sessions.sol_delegation_set",
     "sol_delegation::session": "sessions.sol_delegation",
     "superagent::activity": "exception:Super-agent owner audit/export \u2014 the GUI collects cross-project historical candidates; coordinator MCP retains scoped catalog/context and its own durable receipts, never an owner-wide evidence channel.",

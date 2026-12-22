@@ -7,11 +7,27 @@ use serde::Deserialize;
 
 use crate::ledger_format::{self, LedgerState};
 use crate::serve_args::ServeArgs;
+use crate::store::Store;
 
 /// The one field this check needs; opening the Home validates the rest.
 #[derive(Deserialize)]
 struct HomeConfig {
     state_dir: std::path::PathBuf,
+}
+
+/// Tell the Store where its preferences are. Before anything reads them.
+pub async fn locate_preferences(args: &ServeArgs, store: Option<&Store>) -> anyhow::Result<()> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    if let Some(floor) = &args.project_environment_reader_floor {
+        store.use_project_environment_floor(floor.clone());
+    }
+    let home = args.home_admission_config.as_deref().map(state_dir);
+    store
+        .locate_preferences(home.transpose()?, args.ledger_reader_floor.clone())
+        .await
+        .context("locating the preferences")
 }
 
 pub(super) struct LedgerCheck {

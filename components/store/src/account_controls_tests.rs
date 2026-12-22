@@ -708,3 +708,75 @@ fn non_refusal_step_failure_is_recognised_without_parking_the_account() {
         assert!(!is_step_failure(&unproven), "{unproven}");
     }
 }
+
+#[test]
+fn rate_limit_scope_matching_and_canonical_outage_reconciliation_match_policy() {
+    assert!(rate_limit_applies(None, Some(GEMINI_GROUP)));
+    assert!(rate_limit_applies(Some(GEMINI_GROUP), Some(GEMINI_GROUP)));
+    assert!(rate_limit_applies(Some(GEMINI_GROUP), None));
+    assert!(!rate_limit_applies(
+        Some(GEMINI_GROUP),
+        Some(CLAUDE_GPT_GROUP)
+    ));
+    assert!(!rate_limit_applies(
+        Some(CLAUDE_GPT_GROUP),
+        Some(GEMINI_GROUP)
+    ));
+
+    assert_eq!(
+        usage_bucket_scope("antigravity", "0000-gemini-models", Some("Gemini Models")),
+        Some(GEMINI_GROUP)
+    );
+    assert_eq!(
+        usage_bucket_scope(
+            "antigravity",
+            "0100-claude-and-gpt-models",
+            Some("Claude and GPT models")
+        ),
+        Some(CLAUDE_GPT_GROUP)
+    );
+    assert_eq!(
+        usage_bucket_scope("antigravity", "0200-argon", Some("Gemini 4 Argon")),
+        Some(ARGON_GROUP)
+    );
+    assert_eq!(
+        usage_bucket_scope("claude-code", "claude-seven_day", None),
+        None
+    );
+
+    let boundary = 1_700_003_700_000_i64;
+    let usage_reset = boundary - 30_000;
+    let ctrl_until = boundary + 30_000;
+    let c_usage = canonical_outage_cause_id("antigravity", "acct-1", Some("0000-gemini-models"));
+    let c_ctrl = canonical_outage_cause_id("antigravity", "acct-1", Some(GEMINI_GROUP));
+    assert_eq!(c_usage, "outage:antigravity:acct-1:gemini");
+    assert_eq!(c_usage, c_ctrl);
+    assert!(outage_keys_reconcile(
+        &c_usage,
+        &canonical_outage_epoch(Some(usage_reset)),
+        Some(usage_reset),
+        &c_ctrl,
+        &canonical_outage_epoch(Some(ctrl_until)),
+        Some(ctrl_until),
+    ));
+    // Distinct Antigravity quota groups never reconcile into one outage.
+    let c_other = canonical_outage_cause_id("antigravity", "acct-1", Some(CLAUDE_GPT_GROUP));
+    assert!(!outage_keys_reconcile(
+        &c_usage,
+        &canonical_outage_epoch(Some(usage_reset)),
+        Some(usage_reset),
+        &c_other,
+        &canonical_outage_epoch(Some(usage_reset)),
+        Some(usage_reset),
+    ));
+    // Resets > 10 minutes apart are distinct outages.
+    let later = usage_reset + 20 * 60 * 1_000;
+    assert!(!outage_keys_reconcile(
+        &c_usage,
+        &canonical_outage_epoch(Some(usage_reset)),
+        Some(usage_reset),
+        &c_ctrl,
+        &canonical_outage_epoch(Some(later)),
+        Some(later),
+    ));
+}

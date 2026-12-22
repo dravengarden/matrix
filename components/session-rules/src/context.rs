@@ -54,7 +54,7 @@ pub struct NativeContext {
 /// `/compact` as an ordinary prompt) leaves its pre-compaction reading, which
 /// the completion then marks as history. A restart in the middle only marks a
 /// reading stale that a later report replaces.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Compaction {
     #[default]
@@ -69,7 +69,21 @@ pub enum Compaction {
     /// reading until the compaction completes, so it applies; it only never
     /// counts as a report of the compacted context.
     Unmeasured,
+    /// The last one completed. Its completion may be reported again.
+    Completed {
+        id: String,
+    },
 }
+
+impl Compaction {
+    #[must_use]
+    pub const fn in_progress(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Unmeasured)
+    }
+}
+
+/// Agents mint an id per compaction. A longer one is not remembered.
+const MAX_COMPACTION_ID_BYTES: usize = 128;
 
 /// The id prefix of a compaction Antigravity's proxy synthesizes.
 const PROMPT_COMPACTION_PREFIX: &str = "agy-compact-";
@@ -80,7 +94,9 @@ pub enum Command {
     CompactionStarted {
         unmeasured: bool,
     },
-    CompactionCompleted,
+    CompactionCompleted {
+        id: Option<String>,
+    },
     /// The compaction failed or was cancelled, or the turn ended.
     CompactionEnded,
     Report {
@@ -111,7 +127,9 @@ impl Command {
                     .as_str()
                     .is_some_and(|id| id.starts_with(PROMPT_COMPACTION_PREFIX)),
             },
-            "completed" => Self::CompactionCompleted,
+            "completed" => Self::CompactionCompleted {
+                id: update["compactionId"].as_str().map(str::to_owned),
+            },
             _ => Self::CompactionEnded,
         })
     }
@@ -128,9 +146,18 @@ impl State {
             .map(|evidence| evidence.used)
     }
 
-    fn complete_compaction(&mut self, now: Now) -> bool {
+    fn complete_compaction(&mut self, id: Option<String>, now: Now) -> bool {
+        // A repeated completion is no second compaction: that one has its own
+        // id, or at least a start.
+        if let (Compaction::Completed { id: last }, Some(id)) = (&self.compaction, &id)
+            && last == id
+        {
+            return false;
+        }
         let measured = self.compaction == (Compaction::Running { reported: true });
-        self.compaction = Compaction::Idle;
+        self.compaction = id
+            .filter(|id| id.len() <= MAX_COMPACTION_ID_BYTES)
+            .map_or(Compaction::Idle, |id| Compaction::Completed { id });
         match &mut self.usage {
             Some(reading) if !measured && reading.compacted_at_ms.is_none() => {
                 reading.compacted_at_ms = Some(now.unix_ms());
@@ -222,10 +249,12 @@ impl Rules for ContextUsage {
                 (false, false)
             }
             Command::CompactionEnded => {
-                next.compaction = Compaction::Idle;
+                if next.compaction.in_progress() {
+                    next.compaction = Compaction::Idle;
+                }
                 (false, false)
             }
-            Command::CompactionCompleted => (false, next.complete_compaction(now)),
+            Command::CompactionCompleted { id } => (false, next.complete_compaction(id, now)),
             Command::Report { reading, context } => next.report(reading, context),
         };
         let mut outcome = Outcome::new(next);

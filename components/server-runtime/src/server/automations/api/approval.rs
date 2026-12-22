@@ -86,7 +86,7 @@ pub async fn create_intent(
             "Viewer role cannot create approval intents",
         );
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -188,7 +188,7 @@ pub async fn get_intent(
             "Interactive browser session required to inspect approval intent",
         );
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -278,7 +278,7 @@ pub async fn create_challenge(
             );
         }
     };
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -406,7 +406,7 @@ pub async fn archive(
 )]
 async fn resolve_action_revision(
     state: &AppState,
-    store: &crate::store::Store,
+    store: &crate::server::automations::ledger::Ledger,
     auto: &crate::store::automations::AutomationRecord,
     action: ChallengeAction,
     requested_revision_id: Option<&str>,
@@ -517,7 +517,7 @@ async fn consume_browser_action(
             "operation_id is required",
         );
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -609,7 +609,7 @@ async fn consume_browser_action(
 )]
 async fn compute_next_schedule_for_action(
     state: &AppState,
-    store: &crate::store::Store,
+    store: &crate::server::automations::ledger::Ledger,
     auto: &crate::store::automations::AutomationRecord,
     action: ChallengeAction,
     requested_rev_id: Option<&str>,

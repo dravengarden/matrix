@@ -16,7 +16,7 @@ pub use cowboy::{
     deepseek_cache, diff_snapshot, digest, durable_state, execution_environment,
     execution_protocol, files, generation_retention, ledger_format, logs, machine_auth,
     machine_control, machine_convergence, machine_lanes, machine_protocol, machine_transport,
-    managed_calls, managed_config, mcp_binding, memory_observability, native_mcp_launch,
+    managed_calls, managed_config, mcp_binding, memory_observability, model, native_mcp_launch,
     observability, oidc, operation_budget, otlp, passkey, persistence, plugin, plugin_activation,
     plugin_catalog, plugin_dir, plugin_host, plugin_host_bundle, plugin_operation, plugin_process,
     plugin_runtime, plugin_runtime_args, plugin_storage, portolan, post_edit_inspect, product_auth,

@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::core::hub_managed_calls::{DeferredPendingFlush, PendingSave, StoreAckRx};
+use crate::matrix_session_rules::Rules;
+use crate::matrix_session_rules::queue::{return_position, uncertain};
 use crate::store::{
     InFlightPromptMutation, InFlightPromptOp, apply_mutation_to_state, apply_op_to_state,
     encode_persisted_in_flight_state, parse_persisted_in_flight_state, persisted_in_flight_key,
@@ -59,7 +61,73 @@ pub enum UndeliveredPromptSalvage {
     Pending(Box<PendingPromptSalvage>, StoreAckRx),
 }
 
+/// What a settled flight command changed for the caller.
+#[derive(Default)]
+pub(super) struct FlightOver {
+    /// The next prompt may be considered.
+    pub(super) freed: bool,
+    /// The queue copy of the dispatch was dropped, so the queue changed.
+    pub(super) copy_expired: bool,
+}
+
 impl Hub {
+    pub(super) fn flight(s: &Session) -> flight::State {
+        flight::State {
+            taken: s.in_flight,
+            epoch: s.in_flight_epoch,
+            pending: s.dispatch_pending,
+            ended: s.turn_completion_latched,
+            turn: s.active_turn_id.clone(),
+        }
+    }
+
+    /// Decide `command` with the flight rules and install the result. `None`
+    /// when it concerns another dispatch or turn than the current one.
+    pub(super) fn settle_flight(s: &mut Session, command: flight::Command) -> Option<FlightOver> {
+        let turn_over = matches!(
+            command,
+            flight::Command::StatusChanged { .. } | flight::Command::StoppedAfterFailure
+        );
+        let whichever = matches!(
+            command,
+            flight::Command::Return {
+                owner: flight::Owner::Current
+            }
+        );
+        let decided = flight::Flight::decide(&Self::flight(s), command, rule_now()).ok()?;
+        let flight::State {
+            taken,
+            epoch,
+            pending,
+            ended,
+            turn,
+        } = decided.state;
+        s.in_flight = taken;
+        s.in_flight_epoch = epoch;
+        s.dispatch_pending = pending;
+        s.turn_completion_latched = ended;
+        s.active_turn_id = turn;
+        let mut over = FlightOver::default();
+        for event in decided.events {
+            match event {
+                flight::Event::Freed => {
+                    over.freed = true;
+                    if turn_over {
+                        s.active_turn_compacting = false;
+                    }
+                }
+                // A repeated Busy phase can be coalesced in the transcript,
+                // but a different turn never inherits an echo authorization.
+                flight::Event::TurnReplaced => s.active_echo = None,
+                flight::Event::CopyExpired => {
+                    let expected = (!whichever).then_some(epoch);
+                    over.copy_expired = Self::clear_durable_handoff_head_if_matching(s, expected);
+                }
+            }
+        }
+        Some(over)
+    }
+
     /// Per-process Controller boot identity for binding in-flight dispatch epochs
     /// so post-restart salvage receipts never clear a new Controller's guard (R5-M7).
     #[must_use]
@@ -88,8 +156,7 @@ impl Hub {
     pub(super) fn durable_queue_with(s: &Session, queue: &[QueuedMessage]) -> Vec<QueuedMessage> {
         let mut queue = queue.to_vec();
         if let Some((epoch, head)) = s.durable_handoff_head.as_ref()
-            && *epoch == s.in_flight_epoch
-            && s.in_flight
+            && Self::flight(s).keeps_copy(*epoch)
             && !head.cmid.as_deref().is_some_and(|cid| {
                 queue
                     .iter()
@@ -97,7 +164,7 @@ impl Hub {
             })
             && !queue.iter().any(|existing| existing.id == head.id)
         {
-            let index = usize::from(s.explicit_head());
+            let index = return_position(s.explicit_head());
             queue.insert(index.min(queue.len()), head.clone());
         }
         queue
@@ -120,9 +187,7 @@ impl Hub {
         row.cmid = Some(dispatch_cmid.clone());
         row.schedule = None;
         row.explicit = None;
-        s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-        s.in_flight = true;
-        s.dispatch_pending = Some(s.in_flight_epoch);
+        Self::settle_flight(s, flight::Command::Dispatch);
         // A completion notice's own delivery ledger brings it back.
         s.durable_handoff_head =
             (!crate::agent_model::is_runtime_ledger_notice_cmid(&dispatch_cmid))
@@ -232,8 +297,10 @@ impl Hub {
         let state = parse_persisted_in_flight_state(self.setting(&key).as_ref());
         let handed_off = |row: &mut QueuedMessage| {
             row.cmid.as_deref().is_some_and(|cmid| {
-                !crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
-                    && Self::records_cmid(&state, cmid)
+                uncertain(
+                    Self::records_cmid(&state, cmid),
+                    crate::agent_model::is_runtime_ledger_notice_cmid(cmid),
+                )
             })
         };
         let before = drafts.len();
@@ -310,30 +377,12 @@ impl Hub {
         cmid: Option<&str>,
         expected_epoch: Option<u64>,
     ) {
-        let owns_current_guard = match expected_epoch {
-            Some(epoch) => s.in_flight_epoch == epoch,
-            None => cmid.is_some_and(|c| {
-                s.dispatched_cmids
-                    .iter()
-                    .any(|seen| seen.cmid == c && seen.epoch == s.in_flight_epoch)
-            }),
-        };
-        if owns_current_guard {
-            s.in_flight = false;
-            s.dispatch_pending = None;
-            Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
-        }
-        if let Some(c) = cmid {
-            s.dispatched_cmids.retain(|seen| {
-                !(seen.cmid == c && expected_epoch.is_none_or(|epoch| seen.epoch == epoch))
-            });
-            let still_dispatched_newer = s
-                .dispatched_cmids
-                .iter()
-                .any(|seen| seen.cmid == c && expected_epoch.is_some_and(|e| seen.epoch != e));
-            if !still_dispatched_newer {
-                hub_dispatch_origin::remove_pending_echo(s, c);
-            }
+        let owner = flight::owner(&s.dispatched_cmids, cmid, expected_epoch, s.in_flight_epoch);
+        Self::settle_flight(s, flight::Command::Return { owner });
+        if let Some(c) = cmid
+            && !flight::forget(&mut s.dispatched_cmids, c, expected_epoch)
+        {
+            hub_dispatch_origin::remove_pending_echo(s, c);
         }
     }
 
@@ -531,7 +580,7 @@ impl Hub {
             s.queue.clone()
         };
         if let Some(msg) = added_message.as_ref() {
-            let index = usize::from(s.explicit_head());
+            let index = return_position(s.explicit_head());
             next_queue.insert(index.min(next_queue.len()), msg.clone());
         }
         let drafts = s.drafts.clone();
@@ -557,7 +606,7 @@ impl Hub {
                 return UndeliveredPromptSalvage::NoStore { applied: false };
             }
             if let Some(msg) = added_message {
-                let index = usize::from(s.explicit_head());
+                let index = return_position(s.explicit_head());
                 s.queue.insert(index.min(s.queue.len()), msg);
             }
             Self::release_matching_in_flight_guard(s, cmid.as_deref(), expected_in_flight_epoch);
@@ -623,7 +672,7 @@ impl Hub {
                     .as_deref()
                     .is_some_and(|c| s.queue.iter().any(|m| m.cmid.as_deref() == Some(c)));
                 if !already {
-                    let index = usize::from(s.explicit_head());
+                    let index = return_position(s.explicit_head());
                     s.queue.insert(index.min(s.queue.len()), msg.clone());
                 }
             }

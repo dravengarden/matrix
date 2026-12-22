@@ -112,7 +112,7 @@ pub async fn flight_scope(
     }
 }
 
-async fn load_preferences(state: &AppState, owner: &str) -> DocTranslationPreferences {
+pub(super) async fn load_preferences(state: &AppState, owner: &str) -> DocTranslationPreferences {
     let Some(store) = state.store.as_ref() else {
         return DocTranslationPreferences::default();
     };

@@ -8,6 +8,7 @@ import { Sheet } from "../Sheet";
 import {
   type AutomationDeepLinkTarget,
   type AutomationIntentResponse,
+  type AutomationRecordDto,
   type AutomationRunDetailResponse,
   automationApi,
   clearAutomationDeepLinkSearch,
@@ -46,6 +47,11 @@ function parseContextFiles(raw: string | undefined): Array<[string, string]> {
   }
 }
 
+function RestageNotice({ automation }: { automation: AutomationRecordDto }) {
+  if (!automation.restage_reason) return null;
+  return <Alert severity="warning">{automation.restage_reason}</Alert>;
+}
+
 function IntentApprovalBody({
   intentData,
   doneMessage,
@@ -62,6 +68,7 @@ function IntentApprovalBody({
   const files = parseContextFiles(intentData.revision?.context_files_json);
   return (
     <>
+      <RestageNotice automation={intentData.automation} />
       {intentData.colocated_trusted_unattended && (
         <Alert severity="warning">
           <strong>Colocated Trusted Unattended Disclosure:</strong> This Automation runs with
@@ -158,6 +165,7 @@ function RunHandoffBody({
 }) {
   return (
     <>
+      <RestageNotice automation={runData.automation} />
       {runData.colocated_trusted_unattended && (
         <Alert severity="warning">
           <strong>Colocated Trusted Unattended:</strong> Executed under host-user authority on a

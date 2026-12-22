@@ -41,6 +41,12 @@ fn report(state: &mut State, reading: Reading) -> Vec<Event> {
     apply(state, Command::Report { reading, context })
 }
 
+fn completed(id: &str) -> Command {
+    Command::CompactionCompleted {
+        id: Some(id.into()),
+    }
+}
+
 fn stale(state: &State) -> bool {
     state.usage.as_ref().unwrap().compacted_at_ms.is_some()
 }
@@ -51,10 +57,7 @@ fn a_compaction_nobody_measured_turns_the_reading_into_history() {
     report(&mut state, live(900, 1));
     assert_eq!(state.verified_usage(&context()), Some(900));
     apply(&mut state, Command::CompactionStarted { unmeasured: false });
-    assert_eq!(
-        apply(&mut state, Command::CompactionCompleted),
-        [Event::ReadingChanged]
-    );
+    assert_eq!(apply(&mut state, completed("c")), [Event::ReadingChanged]);
     assert_eq!(state.usage.as_ref().unwrap().compacted_at_ms, Some(77));
     assert_eq!(state.verified_usage(&context()), None);
     // A reconnecting worker repeats counters; that measures nothing.
@@ -76,7 +79,7 @@ fn only_a_measured_compaction_keeps_its_own_report() {
         apply(&mut state, Command::CompactionStarted { unmeasured });
         report(&mut state, live(50, 2));
         assert!(!stale(&state), "a report applies at once either way");
-        apply(&mut state, Command::CompactionCompleted);
+        apply(&mut state, completed("c"));
         assert_eq!(stale(&state), !still_current);
     }
 }
@@ -85,7 +88,7 @@ fn only_a_measured_compaction_keeps_its_own_report() {
 fn accounting_republished_onto_a_stale_reading_keeps_it_stale() {
     let mut state = State::default();
     report(&mut state, live(900, 5));
-    apply(&mut state, Command::CompactionCompleted);
+    apply(&mut state, completed("c"));
     let enriched = Reading {
         raw: json!({"used": 900, "models": {}}),
         ..live(900, 5)
@@ -137,7 +140,7 @@ fn compaction_updates_are_recognized_by_status_and_origin() {
         step("agy-compact-1", "in_progress"),
         Some(Command::CompactionStarted { unmeasured: true })
     );
-    assert_eq!(step("c", "completed"), Some(Command::CompactionCompleted));
+    assert_eq!(step("c", "completed"), Some(completed("c")));
     assert_eq!(step("c", "failed"), Some(Command::CompactionEnded));
     assert_eq!(
         Command::from_update(&json!({"sessionUpdate": "compaction_update"})),
@@ -299,6 +302,27 @@ fn hibernation_needs_enough_known_context_and_enough_quiet() {
     );
 }
 
+#[test]
+fn a_repeated_completion_is_no_second_compaction() {
+    let mut state = State::default();
+    report(&mut state, live(900, 1));
+    apply(&mut state, Command::CompactionStarted { unmeasured: false });
+    report(&mut state, live(100, 2));
+    apply(&mut state, completed("c-1"));
+    assert!(!stale(&state));
+    apply(&mut state, Command::CompactionEnded);
+    let before = state.clone();
+    assert!(apply(&mut state, completed("c-1")).is_empty());
+    assert_eq!(state, before);
+    // Another id is another compaction, although its start was missed.
+    apply(&mut state, completed("c-2"));
+    assert!(stale(&state));
+    // The reading that replaces the mark survives a late repeat as well.
+    report(&mut state, live(50, 3));
+    apply(&mut state, completed("c-2"));
+    assert!(!stale(&state));
+}
+
 fn report_command() -> impl Strategy<Value = Command> {
     let reading = (0..4u64, 0..3i64, any::<bool>()).prop_map(|(used, at, bare)| Reading {
         raw: if bare {
@@ -317,7 +341,7 @@ fn report_command() -> impl Strategy<Value = Command> {
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
         1 => any::<bool>().prop_map(|unmeasured| Command::CompactionStarted { unmeasured }),
-        1 => Just(Command::CompactionCompleted),
+        1 => proptest::option::of("[ab]").prop_map(|id| Command::CompactionCompleted { id }),
         1 => Just(Command::CompactionEnded),
         3 => report_command(),
     ]

@@ -281,6 +281,7 @@ impl Store {
             ledger_images: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
+            agent_use: std::sync::Arc::default(),
             observed_storage_metrics: Arc::new(StoreObservation {
                 eval_ledger: Some(eval_ledger),
                 ..StoreObservation::default()

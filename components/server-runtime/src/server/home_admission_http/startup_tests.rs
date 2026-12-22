@@ -693,7 +693,7 @@ async fn maintenance_checkpoints_the_serving_ledger_until_shutdown() -> Result<(
 
 #[cfg(target_os = "linux")]
 #[path = "pack_deploy_tests.rs"]
-mod pack_deploy_tests;
+pub(crate) mod pack_deploy_tests;
 
 #[cfg(target_os = "linux")]
 fn pack_config(dir: &Path) -> Value {

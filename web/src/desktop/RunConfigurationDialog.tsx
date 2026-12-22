@@ -9,6 +9,7 @@ import { runConfigPresets } from "../runConfigPresets";
 import { SessionAccountDetails } from "../SessionAccountDetails";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
+import { SessionSupervisorSettings } from "../supervisor/SessionSupervisorSettings";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
 import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { DesktopDelegatedQuestions, useDesktopDelegatedQuestionCount } from "./attention";
@@ -88,6 +89,8 @@ function RunConfigContextBody({
       {liveSession && (
         <Box data-run-config-context-settings sx={runConfigContextSx}>
           <ContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
+          <Divider />
+          <SessionSupervisorSettings sessionId={sessionId} desktop />
         </Box>
       )}
     </>

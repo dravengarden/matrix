@@ -35,6 +35,7 @@ use super::{
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
     epoch_record,
 };
+use crate::server::principal::PrincipalActor;
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
 const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
@@ -84,6 +85,13 @@ impl<B: PoolBackend, E: ActorPackExecutor> OpenedHomeAdmission<B, E> {
             .context("Pack runtime managed by deployer")?
             .upgrade()
             .context("Home runtime closed")
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn ledger_scalar(&self, sql: &str) -> i64 {
+        self.checkpoints
+            .with_reader(|db| Ok(db.query_row(sql, [], |row| row.get(0))?))
+            .expect("query home ledger scalar")
     }
 
     pub async fn shutdown(&self) -> Result<()> {
@@ -740,13 +748,10 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
     } = open_parts(config, pins, on_disconnect)?;
     #[cfg(all(test, target_os = "linux"))]
     let checkpoints = writer.checkpoints().clone();
-    let runtime = Arc::new(ActorRuntimeHost::new(
-        writer,
-        admission,
-        backend,
-        max_memory_mb,
-        executor,
-    ));
+    let runtime = Arc::new(
+        ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor)
+            .with_rust_actor(PrincipalActor),
+    );
     let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     Ok(OpenedHomeAdmission {
         runtime: Some(Arc::downgrade(&runtime)),
@@ -1067,12 +1072,15 @@ impl PackRuntimeStartupConfig {
             pool: pools[0].1.clone(),
             spawner: spawner.clone(),
         });
-        let runtime = Arc::new(ActorRuntimeHost::with_deploy_pools(
-            writer,
-            admission,
-            pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
-            WorkerdActorPackExecutor::new(spawner),
-        ));
+        let runtime = Arc::new(
+            ActorRuntimeHost::with_deploy_pools(
+                writer,
+                admission,
+                pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
+                WorkerdActorPackExecutor::new(spawner),
+            )
+            .with_rust_actor(PrincipalActor),
+        );
         let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
         let deployers = pools
             .into_iter()
@@ -1096,4 +1104,4 @@ impl PackRuntimeStartupConfig {
 
 #[cfg(test)]
 #[path = "startup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

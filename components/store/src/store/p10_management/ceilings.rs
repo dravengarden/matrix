@@ -6,7 +6,7 @@
 //! callers can supply or inflate ceilings.
 
 use super::types::{P10AuthoritativeCeilings, valid_id};
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{StorageBackend, Store, observed_sql as sql, preferences::source::Part};
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -43,7 +43,7 @@ struct UserCeilingCaps {
     max_slots: u64,
 }
 
-fn parse_user_ceiling_caps(prefs: &[(String, String)]) -> Result<UserCeilingCaps> {
+fn parse_user_ceiling_caps(limits: Option<&str>) -> Result<UserCeilingCaps> {
     let mut user_revision = 0_u64;
     let mut max_depth = PLATFORM_MAX_DEPTH;
     let mut design_rounds = PLATFORM_MAX_DESIGN_ROUNDS;
@@ -53,54 +53,52 @@ fn parse_user_ceiling_caps(prefs: &[(String, String)]) -> Result<UserCeilingCaps
     let mut max_memory_mib = PLATFORM_MAX_MEMORY_MIB;
     let mut max_slots = PLATFORM_MAX_SLOTS;
 
-    for (scope, raw) in prefs {
-        if scope == "p10_ceilings" {
-            let val: serde_json::Value = match serde_json::from_str(raw) {
-                Ok(v) => v,
-                Err(error) => {
-                    tracing::warn!(%error, "malformed p10_ceilings user preference");
-                    bail!("ceiling_unavailable");
-                }
-            };
-            let Some(root) = val.as_object() else {
+    if let Some(raw) = limits {
+        let val: serde_json::Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(error) => {
+                tracing::warn!(%error, "malformed p10_ceilings user preference");
                 bail!("ceiling_unavailable");
-            };
-            let rev = match root.get("revision") {
-                None => 1_u64,
-                Some(v) => match v.as_u64() {
-                    Some(n) => n,
-                    None => bail!("ceiling_unavailable"),
-                },
-            };
-            user_revision = user_revision.saturating_add(rev);
-            let caps = match root.get("values") {
-                Some(v) => match v.as_object() {
-                    Some(obj) => obj,
-                    None => bail!("ceiling_unavailable"),
-                },
-                None => root,
-            };
-            if let Some(v) = parse_u64_cap(caps, "max_depth")? {
-                max_depth = max_depth.min(v);
             }
-            if let Some(v) = parse_u64_cap(caps, "design_rounds")? {
-                design_rounds = design_rounds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "implementation_rounds")? {
-                implementation_rounds = implementation_rounds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_age_seconds")? {
-                max_age_seconds = max_age_seconds.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_cpu_millis")? {
-                max_cpu_millis = max_cpu_millis.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_memory_mib")? {
-                max_memory_mib = max_memory_mib.min(v);
-            }
-            if let Some(v) = parse_u64_cap(caps, "max_slots")? {
-                max_slots = max_slots.min(v);
-            }
+        };
+        let Some(root) = val.as_object() else {
+            bail!("ceiling_unavailable");
+        };
+        let rev = match root.get("revision") {
+            None => 1_u64,
+            Some(v) => match v.as_u64() {
+                Some(n) => n,
+                None => bail!("ceiling_unavailable"),
+            },
+        };
+        user_revision = user_revision.saturating_add(rev);
+        let caps = match root.get("values") {
+            Some(v) => match v.as_object() {
+                Some(obj) => obj,
+                None => bail!("ceiling_unavailable"),
+            },
+            None => root,
+        };
+        if let Some(v) = parse_u64_cap(caps, "max_depth")? {
+            max_depth = max_depth.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "design_rounds")? {
+            design_rounds = design_rounds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "implementation_rounds")? {
+            implementation_rounds = implementation_rounds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_age_seconds")? {
+            max_age_seconds = max_age_seconds.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_cpu_millis")? {
+            max_cpu_millis = max_cpu_millis.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_memory_mib")? {
+            max_memory_mib = max_memory_mib.min(v);
+        }
+        if let Some(v) = parse_u64_cap(caps, "max_slots")? {
+            max_slots = max_slots.min(v);
         }
     }
     Ok(UserCeilingCaps {
@@ -147,7 +145,6 @@ struct RawCeilingRows {
     machines: Vec<StableMachineRow>,
     reg_rev: Option<i64>,
     offerings: Vec<(String, i64)>,
-    prefs: Vec<(String, String)>,
 }
 
 macro_rules! fetch_ceilings_backend {
@@ -166,18 +163,10 @@ macro_rules! fetch_ceilings_backend {
         .bind($owner)
         .fetch_all(&$db.pool)
         .await?;
-        let prefs = sql::query_as(
-            "SELECT scope, value FROM user_preferences \
-             WHERE owner_user_id=$1 ORDER BY scope ASC",
-        )
-        .bind($owner)
-        .fetch_all(&$db.pool)
-        .await?;
         RawCeilingRows {
             machines,
             reg_rev,
             offerings,
-            prefs,
         }
     }};
 }
@@ -207,6 +196,10 @@ impl Store {
             ),
         };
 
+        let limits = self
+            .preference_document(owner_user_id, "p10_ceilings", Part::Value)
+            .await?
+            .flatten();
         ensure!(!raw.machines.is_empty(), "host_ceiling_unavailable");
         let host_revision = derive_stable_host_revision(&raw.machines);
         let mut enrolled_machines = BTreeSet::new();
@@ -221,7 +214,7 @@ impl Store {
             owner_revision = owner_revision.saturating_add(u64::try_from(rev.max(0)).unwrap_or(0));
         }
 
-        let caps = parse_user_ceiling_caps(&raw.prefs)?;
+        let caps = parse_user_ceiling_caps(limits.as_deref())?;
 
         Ok(P10AuthoritativeCeilings {
             host_revision,
