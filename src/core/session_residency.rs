@@ -1,5 +1,6 @@
 //! Phase-one bounded-tail admission. Metadata shells retain all existing
 //! identity and queue-repair semantics; only their transcript is deferred.
+use super::context_rollover::BoundaryEvents as _;
 use super::{
     Hub, QueuedMessage, RestoredSession, Session, context_rollover, hub_dispatch_origin,
     restored_owner_turn, session_attention,

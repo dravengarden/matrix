@@ -1,5 +1,7 @@
 # Stage 3: Matrix-Hosted Swarm — Durable Multi-Agent Board, Owner-Paced Wakeup, Worktree Roster & Trusted Launch Policy
 
+> **Superseded in part.** The Controller's swarm tables, coordinator and reconciler are gone. Swarm state now lives in the `swarm` Pack's actor, and a worker is a durable subagent. See `req-e1000r` in [`managed-calls-and-delegation.md`](../specs/domains/execution/managed-calls-and-delegation.md) and `req-sw4rm7` in [`chg-zvd8v2`](../specs/changes/chg-zvd8v2-actor-abi-v1/spec.md). Depth-2 helpers, `fork`, screenshots, coordinator wakeups and the stall watchdog were not carried over. The Machine, worker and MCP facade parts still apply.
+
 **Status**: Design Revision 5 (finalized pre-implementation spec; closes all findings across 3 high-risk design reviews: `call-62588e2aab73521c2b5d19ca`, `call-b4676434d7e5171307eaa238`, and `call-ba1e8a3b72a1a5d2ddbc661b`)
 **Scope**: Stage 3 (`feat/stage3-cowboy-swarm`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, Machine protocol 57) and Stage 2 (`docs/antigravity-m3-complete-subagents.md`, Machine protocol 58, live-accepted on `antigravity 0.2.56`).
 **Out of scope**: Stage 4 (Target-hosted `run_workflow`) and native ACP `session/fork` support in `agy` upstream (handled cleanly via bounded transcript-snapshot handoff today, with forward-compatible hook for future native fork).

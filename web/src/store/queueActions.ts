@@ -16,7 +16,7 @@ import { SessionActionCancelled, type SessionActionOwner, sessionActionSnapshot 
 import { ContextNavigationNotice, contextConfigured, loadSessionContext, requireCurrentAgentContext, sendWithContext, type SendWithContextOptions, stagedNextAgent } from "../sessionContext";
 import { bulkActivatableDrafts, postWrapUpQueued, wrapUpQueueAddOptions } from "../wrapUpDelivery";
 import { type QValue, type QueuedMessage, contentOf, newCmid, sameQueuedContent } from "./types";
-import { currentTurnChains, currentTurnRequests, currentTurns, isConnected, notify, qClients, qFailure, qNativeReceipts, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
+import { currentTurnChains, currentTurnRequests, currentTurns, holdStorePresentation, isConnected, notify, qClients, qFailure, qNativeReceipts, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
 import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
 import { commitQueue, durableQueue, failDelivery, forgetDeliveryFailure, mutateQueueDurably } from "./queueCore";
@@ -69,18 +69,19 @@ async function performCurrentTurn(sessionId: string, id: string, row: QueuedMess
     ));
     if (rt.productSessionAbandoned || !client.pending().some((mutation) => mutation.id === id)) return;
     if (outcome === "injected" || outcome === "submitted" ||
-      (outcome === "not_delivered" && row.nativeConsumeSource !== undefined)) {
+      ((outcome === "not_delivered" || outcome === "turn_unavailable") && row.nativeConsumeSource !== undefined)) {
       // A refused consume_source was never removed by this steer. Retire
       // only the receipt copy; the server owns the original row.
-      await client.confirmDurably([id]);
-      qStatus.delete(id);
-      forgetDeliveryFailure(id);
-      persistHeld(sessionId);
+      await retireCurrentTurn(sessionId, id);
       patchMessage(sessionId, id, (message) => {
         const { status: _status, failure: _failure, ...delivered } = message;
         return delivered;
       });
       void hydrateSession(sessionId);
+    } else if (outcome === "turn_unavailable" && staged !== null) {
+      // Only the page that made the gesture continues it. A receipt first read
+      // after a reload may be hours old and stays the owner's decision.
+      await continueAsNextTurn(sessionId, id, row);
     } else {
       holdCurrentTurn(sessionId, id, row, outcome, terminal);
     }
@@ -93,8 +94,51 @@ async function performCurrentTurn(sessionId: string, id: string, row: QueuedMess
   }
 }
 
+async function retireCurrentTurn(sessionId: string, id: string): Promise<void> {
+  await qClients.get(sessionId)?.confirmDurably([id]);
+  qStatus.delete(id);
+  forgetDeliveryFailure(id);
+  persistHeld(sessionId);
+}
+
+const continuedSends = new Set<string>();
+
+/** The captured turn ended before this message reached it, and the receipt
+ * proves that nothing was delivered. Run the same send next instead of asking
+ * for it again. The replacement is durable before the old row retires. */
+async function continueAsNextTurn(sessionId: string, id: string, row: QueuedMessage): Promise<void> {
+  if (sessionActionSnapshot()) throw new Error("A session action is pending.");
+  // A staged Agent or context change was not part of this send.
+  await requireCurrentAgentContext(sessionId);
+  const session = rt.state.sessionsById.get(sessionId);
+  const queue = (rt.state.queues.get(sessionId) ?? []).filter((item) => !item.currentTurn);
+  const transcript = session?.paused !== true &&
+    shouldUseTranscriptDelivery(sessionDispatchable(sessionId), queue.length === 0);
+  // Several late steers keep the order in which they were sent.
+  const behindEarlier = queue.some((item) => item.cmid !== undefined && continuedSends.has(item.cmid));
+  const cmid = newCmid();
+  continuedSends.add(cmid);
+  // Swap both rows in one frame.
+  const release = holdStorePresentation();
+  try {
+    await qAdd(transcript ? "transcript" : "queue", sessionId, row.text, row.attachments, {
+      cmid,
+      mode: behindEarlier ? "back" : "front",
+      origin: "composer",
+      onSaved: async () => {
+        await retireCurrentTurn(sessionId, id);
+        commitQueue(sessionId);
+        release();
+      },
+    });
+  } finally {
+    release();
+  }
+}
+
 function holdCurrentTurn(sessionId: string, id: string, row: QueuedMessage, outcome: CurrentTurnOutcome, terminal: boolean): void {
-  if (terminal && (outcome === "unknown" || outcome === "not_delivered")) qNativeReceipts.set(id, outcome);
+  if (terminal && outcome === "turn_unavailable") qNativeReceipts.set(id, "not_delivered");
+  else if (terminal && (outcome === "unknown" || outcome === "not_delivered")) qNativeReceipts.set(id, outcome);
   const nativeReceipt = qNativeReceipts.get(id);
   qFailure.set(id, nativeDeliveryReason({ ...row, ...(nativeReceipt !== undefined ? { nativeReceipt } : {}) }) ?? "");
   failDelivery(sessionId, [id]);
@@ -110,12 +154,20 @@ export async function currentTurnPrompt(
   cmid?: string,
 ): Promise<void> {
   const session = rt.state.sessionsById.get(sessionId);
+  // The turn ended while the owner was choosing Steer: the same send runs next.
+  const runNext = (): Promise<void> => consume ? runSourceNext(sessionId, consume)
+    : (session?.paused ? submitPrompt : frontPrompt)(sessionId, text, attachments, cmid);
+  if (isConnected() && session?.status === "running") return runNext();
   if (!isConnected() || session?.status !== "busy" || !session.supports_current_turn) {
     throw new Error("The current turn is unavailable. Queue this message instead.");
   }
   try { await requireCurrentAgentContext(sessionId); } catch (error) { contextSendError(sessionId, error); }
-  const { captureDeliveryTarget } = await import("../currentTurnDelivery");
-  const captured = target ?? await captureDeliveryTarget(sessionId);
+  const { captureDeliveryTarget, TurnEndedError } = await import("../currentTurnDelivery");
+  let captured = target;
+  try { captured ??= await captureDeliveryTarget(sessionId); } catch (error) {
+    if (error instanceof TurnEndedError) return runNext();
+    throw error;
+  }
   cmid ??= newCmid();
   const settled = currentTurns.stage(cmid, captured, nextCheckpoint, consume);
   try {
@@ -129,10 +181,21 @@ export async function currentTurnPrompt(
   }
   if (settled) {
     const outcome = await settled;
+    if (outcome === "turn_unavailable" && consume) return runSourceNext(sessionId, consume);
     if (outcome !== "injected" && outcome !== "submitted") {
       throw new Error(qFailure.get(cmid) ?? "Not delivered to the current turn.");
     }
   }
+}
+
+/** A steered saved row whose turn ended still owns its content: run that row
+ * next rather than reporting a failed send. */
+async function runSourceNext(sessionId: string, source: CurrentTurnConsumeSource): Promise<void> {
+  if (source.kind === "draft") return activateDraft(sessionId, source.id, { front: true });
+  const rows = (rt.state.queues.get(sessionId) ?? []).filter((item) => !item.currentTurn);
+  if (rows[0]?.id === source.id || !rows.some((item) => item.id === source.id)) return;
+  const order = [source.id, ...rows.filter((item) => item.id !== source.id).map((item) => item.id)];
+  rt.ops.send({ type: "reorder_queue", session_id: sessionId, order });
 }
 
 function contextSendError(sessionId: string, error: unknown): never {

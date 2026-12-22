@@ -86,8 +86,6 @@
     "call:delete_session": 4,
     "call:mark_subagent_failed_confirmed": 1,
     "call:mark_subagent_stopping": 2,
-    "call:mark_swarm_closing": 1,
-    "call:mark_swarm_member_stopping": 2,
     "call:mark_workflow_target_cleanup_confirmed": 1,
     "call:mark_workflows_cancelling_for_account": 1,
     "call:record_provider_account_agent_stop": 1,
@@ -199,9 +197,6 @@
   },
   "components/server-agent-api/src/server/agent_api/review_defaults.rs": {
     "call:sync_value": 2
-  },
-  "components/server-agent-api/src/server/agent_api/swarm_actions.rs": {
-    "call:record_swarm_operation": 1
   },
   "components/server-agent-api/src/server/agent_api/widget_app_messages.rs": {
     "call:admit_widget_write": 1,
@@ -636,7 +631,6 @@
     "call:commit_execution_binding": 1,
     "call:delete_session": 7,
     "call:mark_all_subagents_stopping_for_parent": 1,
-    "call:mark_swarm_closing_for_coordinator": 1,
     "call:reserve_execution_maintenance": 2,
     "call:set_closing": 4,
     "call:set_status": 3
@@ -1088,7 +1082,8 @@
     "call:withdraw_subagent_notices_up_to": 1,
     "ordering:pending_commit_lock": 2,
     "ordering:sessions": 1,
-    "setting:SESSION_CONTEXT_PREFIX": 1
+    "setting:SESSION_CONTEXT_PREFIX": 1,
+    "call:set_swarm_identity": 1
   },
   "components/server-runtime/src/server/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 1,
@@ -1121,43 +1116,7 @@
     "ordering:settings": 2
   },
   "components/server-runtime/src/server/swarms.rs": {
-    "call:admit_coordinator_wake": 1,
-    "call:admit_swarm_wake": 2,
-    "call:mark_call_notice_unknown": 1,
-    "call:mark_swarm_closing_for_coordinator": 1,
-    "call:mark_swarm_member_stopping": 1,
-    "call:set_swarm_member_held": 2,
-    "call:set_swarm_plan": 1,
-    "call:set_swarm_title": 1,
-    "call:set_swarm_write_fence": 1,
-    "call:submit_automatic": 1,
-    "call:withdraw_queued_by_cmid": 1,
-    "call:withdraw_unstamped_swarm_notice": 1,
-    "ordering:pending_commit_lock": 2
-  },
-  "components/server-runtime/src/server/swarms/board.rs": {
-    "call:claim_next_swarm_task": 1
-  },
-  "components/server-runtime/src/server/swarms/reconcile.rs": {
-    "call:mark_call_notice_consumed": 1,
-    "call:mark_call_notice_unknown": 2,
-    "call:release_stuck_swarm_notice": 2,
-    "call:settle_swarm_member_turn": 2,
-    "ordering:sessions": 2
-  },
-  "components/server-runtime/src/server/swarms/spawn.rs": {
-    "call:admit_swarm_add": 1,
-    "call:mark_swarm_member_started": 1,
-    "call:mark_swarm_member_stopping": 2,
-    "call:put_setting": 2,
-    "call:set_config_preference": 3,
-    "call:set_setting": 1,
-    "call:set_swarm_identity": 2,
-    "call:update_swarm_member_model": 1,
-    "ordering:sessions": 1,
-    "setting:SESSION_CONTEXT_PREFIX": 1,
-    "setting:SESSION_SWARM_IDENTITY_PREFIX": 1,
-    "setting:SESSION_SWARM_POLICY_PREFIX": 1
+    "call:set_config_preference": 1
   },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
@@ -1774,7 +1733,7 @@
     "call:apply_session_metadata_batch": 2,
     "call:clear_calls_on_transcript_clear_pg": 1,
     "call:clear_conversation_inner": 4,
-    "call:clear_on_transcript_clear_pg": 4,
+    "call:clear_on_transcript_clear_pg": 3,
     "call:clear_transcript_projections_pg": 1,
     "call:enqueue_released_on_clear_pg": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
@@ -1842,7 +1801,7 @@
   },
   "components/store/src/store/sqlite/session_metadata.rs": {
     "call:clear_calls_on_transcript_clear_sqlite": 1,
-    "call:clear_on_transcript_clear_sqlite": 4,
+    "call:clear_on_transcript_clear_sqlite": 3,
     "call:clear_transcript_projections_sqlite": 1,
     "call:enqueue_released_on_clear_sqlite": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
@@ -1870,25 +1829,6 @@
     "sql:insert_into:provider_accounts": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:provider_accounts": 1
-  },
-  "components/store/src/store/swarms/board_queries.rs": {
-    "call:add_channel_to_member_tx": 2,
-    "call:bump_pending_wake_tx": 1,
-    "call:commit_member_wake_tx": 1,
-    "call:insert_swarm_notice_tx": 2,
-    "call:withdraw_fully_covered_coordinator_notice_tx": 1
-  },
-  "components/store/src/store/swarms/lifecycle_queries.rs": {
-    "call:insert_swarm_op_tx": 2,
-    "call:mark_swarm_closing": 1,
-    "sql:update:sessions": 2
-  },
-  "components/store/src/store/swarms/queries.rs": {
-    "call:bump_pending_wake_tx": 1,
-    "call:insert_swarm_notice_tx": 1,
-    "call:insert_swarm_shards_tx": 1,
-    "call:park_started_member_tx": 1,
-    "sql:insert_into:session_widget_clears": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
@@ -2033,9 +1973,10 @@
     "ordering:sessions": 1
   },
   "src/core/context_rollover.rs": {
+    "call:settle_context_usage": 2,
     "ordering:sessions": 15,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
-    "store_write:UpdateSessionUsage": 2
+    "store_write:UpdateSessionUsage": 1
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
@@ -2058,6 +1999,7 @@
     "call:emit_pending": 1,
     "call:finish_pushed_event": 1,
     "call:note_projected_prompt": 1,
+    "call:note_unstored_event": 1,
     "call:observe_compaction": 1,
     "call:observe_startup_history": 1,
     "call:persist_pushed_envelope_locked": 1,
@@ -2261,8 +2203,8 @@
     "setting:SESSION_HIBERNATED_PREFIX": 1
   },
   "src/core/hub_subagents.rs": {
-    "call:set_setting": 6,
-    "ordering:sessions": 12,
+    "call:set_setting": 7,
+    "ordering:sessions": 11,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
     "setting:SESSION_SUBAGENT_POLICY_PREFIX": 1,
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 1,
@@ -2303,7 +2245,7 @@
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 8,
+    "ordering:sessions": 10,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -2428,9 +2370,9 @@
     "ordering:sessions": 6
   },
   "src/core/session_fork.rs": {
-    "call:set_fork_state": 4,
     "call:set_forked_from": 2,
     "call:set_setting": 3,
+    "call:settle_fork": 4,
     "ordering:sessions": 9,
     "ordering:settings": 2,
     "setting:SESSION_FORK_PREFIX": 3
@@ -2439,6 +2381,7 @@
     "ordering:sessions": 1
   },
   "src/core/session_lineage.rs": {
+    "call:release_lineage": 2,
     "call:set_forked_from": 1,
     "ordering:sessions": 7,
     "store_write:FreezeLineagePrefix": 2
@@ -2488,6 +2431,7 @@
   },
   "src/core/startup_failure.rs": {
     "call:arm_startup_cleanup": 2,
+    "call:settle_startup": 3,
     "ordering:sessions": 5,
     "ordering:settings": 6,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
@@ -2704,5 +2648,8 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
+  },
+  "components/server-runtime/src/server/swarms/effects.rs": {
+    "call:stop_target": 1
   }
 }

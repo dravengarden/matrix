@@ -20,6 +20,7 @@ export interface DesktopAttentionRequestCardProps {
   position?: number | undefined;
   commandsActive: boolean;
   framing?: DesktopApprovalDockViewProps["framing"];
+  openedOnPurpose?: boolean | undefined;
   hidden?: boolean | undefined;
   localLetters?: boolean | undefined;
   onLeave?: (() => void) | undefined;
@@ -51,6 +52,7 @@ function commonProps(props: DesktopAttentionRequestCardProps) {
     mark: <AttentionProviderMark request={request} />,
     commandsActive: props.commandsActive,
     framing: props.framing,
+    openedOnPurpose: props.openedOnPurpose,
     hidden: props.hidden,
     localLetters: props.localLetters,
     onLeave: props.onLeave,

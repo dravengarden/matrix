@@ -26,10 +26,17 @@ function request(method: "PUT" | "DELETE", body: Record<string, string>): void {
   }).catch(() => undefined);
 }
 
-/** Start reporting; the returned function reports a change right away. */
-export function startNotificationPresence(current: () => string | null): () => void {
+export interface NotificationPresence {
+  /** Report a change right away. */
+  publish(): void;
+  /** Report focus changes and renew the lease until the result is called. */
+  start(): () => void;
+}
+
+/** Nothing listens or runs before `start`, so importing an owner is harmless. */
+export function createNotificationPresence(current: () => string | null): NotificationPresence {
   if (typeof globalThis.addEventListener !== "function" || typeof globalThis.fetch !== "function") {
-    return () => undefined;
+    return { publish: () => undefined, start: () => () => undefined };
   }
   let held: string | null = null;
   const publish = (): void => {
@@ -41,10 +48,18 @@ export function startNotificationPresence(current: () => string | null): () => v
     }
     held = session;
   };
-  globalThis.addEventListener("focus", publish);
-  globalThis.addEventListener("blur", publish);
-  globalThis.addEventListener("hashchange", publish);
-  globalThis.document?.addEventListener("visibilitychange", publish);
-  globalThis.setInterval(publish, RENEW_MS);
-  return publish;
+  const start = (): (() => void) => {
+    const events = new AbortController();
+    const { signal } = events;
+    globalThis.addEventListener("focus", publish, { signal });
+    globalThis.addEventListener("blur", publish, { signal });
+    globalThis.addEventListener("hashchange", publish, { signal });
+    globalThis.document?.addEventListener("visibilitychange", publish, { signal });
+    const renewal = globalThis.setInterval(publish, RENEW_MS);
+    return () => {
+      events.abort();
+      globalThis.clearInterval(renewal);
+    };
+  };
+  return { publish, start };
 }

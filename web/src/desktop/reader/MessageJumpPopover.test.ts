@@ -155,7 +155,7 @@ test("only Desktop replaces the full-width asleep footer; failure footers remain
   assert.match(indicator, /position:absolute/);
 });
 
-test("the floating control is placed inside the bounded Desktop viewport, before the footer sibling", async () => {
+test("the floating control is placed inside the bounded Desktop viewport, before the footer", async () => {
   const source = await Bun.file(new URL("../../Transcript.tsx", import.meta.url)).text();
   const frame = source.slice(
     source.indexOf("function TranscriptFrame"),
@@ -165,7 +165,7 @@ test("the floating control is placed inside the bounded Desktop viewport, before
   assert.match(frame, /position: "relative",[\s\S]*flex: 1,[\s\S]*minHeight: 0/);
   assert.match(
     frame,
-    /\{children\}\s*\{viewportOverlay\}\s*<\/Box>\s*\) : children\}\s*\{footer\}/,
+    /\{children\}\s*\{viewportOverlay\}\s*<\/Box>\s*\) : children\}\s*\{desktopNavigation && viewportOverlay \? <StatusOverReader>\{footer\}<\/StatusOverReader> : footer\}/,
   );
 });
 

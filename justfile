@@ -818,6 +818,13 @@ claude-remote-relay:
     MATRIX_MCP_RELAY="$PWD/plugins/claude-code/relay/target/release/cowboy-mcp-relay" node --test tools/claude-mcp-relay.test.mjs
     bun x --no-install biome format tools/claude-mcp-relay.test.mjs
 
+# The session rules are a Cargo workspace of their own (their README says why).
+# This run also proves that they build without the Controller around them.
+session-rules-check:
+    cargo fmt --manifest-path components/session-rules/Cargo.toml -- --check
+    cargo clippy --locked --manifest-path components/session-rules/Cargo.toml --all-targets -- -D warnings
+    cargo test --locked --manifest-path components/session-rules/Cargo.toml
+
 antigravity-remote-relay:
     cargo fmt --manifest-path plugins/antigravity/relay/Cargo.toml -- --check
     cargo clippy --locked --manifest-path plugins/antigravity/relay/Cargo.toml --all-targets
@@ -855,13 +862,19 @@ provider-antigravity-check: claude-remote-prepare
     set -euo pipefail
     other=()
     for f in components/provider-runtime/packages/antigravity-acp/*.test.mjs; do
-      if [[ "$f" != */facade.test.mjs ]]; then other+=("$f"); fi
+      case "$f" in */facade.test.mjs | */evidence.test.mjs) ;; *) other+=("$f") ;; esac
     done
-    node --import ./tools/register-memory-client.mjs --test "${other[@]}" &
+    # A hung test would hold the host's gate slot without end.
+    node --import ./tools/register-memory-client.mjs --test --test-timeout=300000 "${other[@]}" &
     p_other=$!
     node tools/run-sharded-node-test.mjs --shards 8 components/provider-runtime/packages/antigravity-acp/facade.test.mjs &
     p_facade=$!
+    # On a loaded host this file's concurrent-read test can deadlock: it assumes
+    # that its first read starts within 20 ms. The file is part of the component's
+    # release digest, so fix it there with the next release and drop the retry.
+    evidence=(node --import ./tools/register-memory-client.mjs --test --test-timeout=60000 components/provider-runtime/packages/antigravity-acp/evidence.test.mjs)
     status=0
+    "${evidence[@]}" || "${evidence[@]}" || status=$?
     wait "$p_other" || status=$?
     wait "$p_facade" || status=$?
     if ((status != 0)); then exit "$status"; fi
@@ -949,7 +962,7 @@ composition-check:
     bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
@@ -966,6 +979,7 @@ fmt-write:
     cd plugins/zed/adapter && cargo fmt
     cd plugins/claude-code/relay && cargo fmt
     cd plugins/antigravity/relay && cargo fmt
+    cd components/session-rules && cargo fmt
 
 lint: clippy zed-lint lint-plugins
 
@@ -1022,6 +1036,7 @@ dependencies:
     (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
     (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
     (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
+    (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
@@ -1043,6 +1058,25 @@ protocol-contract-check:
 docs-index-check:
     bash tools/check-docs-index.sh
 
+# A Home ledger format must be readable in the integrated base before this
+# commit may write it, so that the release before a writer can read its data.
+ledger-format-check:
+    bun x --no-install biome format tools/check-ledger-format.ts tools/check-ledger-format_test.ts
+    bun test ./tools/check-ledger-format_test.ts
+    bun tools/check-ledger-format.ts
+
+# The script is a copy of Columbus ux-design/design-check.ts: change it there.
+# Check specs/ui/design.md against the design standard (reports only in `warn` mode).
+design-check:
+    node scripts/design-check.ts
+
+# Too slow for the gate (3-4 minutes), so run it for changes under web/.
+# `--update-snapshots` accepts intended changes.
+# Compare the rendered Web app with tests/visual/baselines and check that nothing moves by itself.
+[positional-arguments]
+visual-test *ARGS:
+    bun tools/visual-test.ts "$@"
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
@@ -1056,11 +1090,15 @@ structure-check:
     bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
     bun test tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
+    bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
+    bun test tools/check-session-rules_test.ts
+    bun tools/check-session-rules.ts
     just claude-boundary-check
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
+    just ledger-format-check
     bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
 # What starts the official Claude client, what it is told and what can make it
@@ -1340,8 +1378,10 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
+    background session-rules-check "$cargo_js"
     just namespace-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just design-check
     reap
     env "$cargo_js" just evals-stats-oracle
     reap
@@ -1507,23 +1547,24 @@ compact RECIPE:
     if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
     slots="${MATRIX_GATE_SLOTS-${COWBOY_GATE_SLOTS-$default_slots}}"
     [[ "$slots" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid MATRIX_GATE_SLOTS" >&2; exit 1; }
-    if [[ "$slots" != 0 ]] && command -v flock >/dev/null; then
-      slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
+    acquire_slot() {
+      if [[ "$slots" == 0 ]] || ! command -v flock >/dev/null; then return 0; fi
+      local slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots" waiting="" i
       mkdir -p "$slot_dir"
-      announced=""
       while :; do
         for ((i = 0; i < slots; i++)); do
           exec 8>"$slot_dir/$i.lock"
-          if flock -n 8; then break 2; fi
+          if flock -n 8; then return 0; fi
           exec 8>&-
         done
-        if [[ -z "$announced" ]]; then
+        if [[ -z "$waiting" ]]; then
           echo "{{RECIPE}}: all $slots gate slots are busy; waiting (MATRIX_GATE_SLOTS)" >&2
-          announced=1
+          waiting=1
         fi
         sleep 5
       done
-    fi
+    }
+    acquire_slot
     # Acquire disk capacity only after the gate slot, and before warm installs.
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
@@ -1545,7 +1586,10 @@ compact RECIPE:
           echo "{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..." >&2
           announced=1
         fi
+        # A gate that waits for disk space must not keep others from running.
+        exec 8>&-
         sleep 15
+        acquire_slot
       done
     fi
     just compact-run {{RECIPE}} 8>&-

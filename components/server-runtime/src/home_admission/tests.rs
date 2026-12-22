@@ -251,7 +251,7 @@ fn replay_survives_restart_and_binds_every_request_parameter() {
         .checkpoints()
         .with_reader(|db| {
             let (digest, state): (Vec<u8>, Vec<u8>) = db.query_row(
-                "SELECT request_digest,log.state FROM seen_ops JOIN log USING(receipt)
+                "SELECT request_digest,state FROM seen_ops JOIN history USING(receipt)
                  WHERE op_id=? AND receipt=?",
                 (&replay.op_id, replay.receipt_id),
                 |row| Ok((row.get(0)?, row.get(1)?)),

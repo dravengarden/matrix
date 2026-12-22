@@ -251,6 +251,11 @@ pub struct ServeArgs {
     )]
     pub project_environment_reader_floor: Option<PathBuf>,
 
+    /// Receipt of the deployment that every release it may activate reads the
+    /// Home ledger. Without it the ledger is never put in use.
+    #[arg(long, env = "MATRIX_LEDGER_READER_FLOOR", value_name = "PATH")]
+    pub ledger_reader_floor: Option<PathBuf>,
+
     /// Restrict a Provider's sessions, login executor and usage commands to an
     /// enrolled Machine. Repeat provider=machine to permit multiple Machines.
     /// Omitted Providers retain their ordinary placement policy.
@@ -375,6 +380,7 @@ impl ServeArgs {
         args.plugin_host_config = None;
         args.core_security_config = None;
         args.home_admission_config = None;
+        args.ledger_reader_floor = None;
         args.auth_config = None;
         args.cardea_oidc_config = None;
         args.database_url = None;

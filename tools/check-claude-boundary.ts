@@ -130,6 +130,8 @@ const PROMPT_SITES: [string, RegExp][] = [
   ["managed prompt", /\bsubmit_(?:managed_prompt|call_notice)\s*\(/g],
   ["peer notice", /\bsubmit_peer_notice\s*\(/g],
   ["scheduled draft", /\bfire_scheduled_draft(?:_at)?\s*\(/g],
+  // An actor's effect may start or prompt a session through any path above.
+  ["effect handler", /\bimpl\s+EffectHandler\s+for\b/g],
   ["owner prompt", /(?:\bhub\s*\.\s*submit|\bsubmit_(?:context|inner))\s*\(/g],
 ];
 

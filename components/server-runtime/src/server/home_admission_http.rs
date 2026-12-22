@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    actor_ledger::{RecoveryEvidence, Startup, TransitionPriority},
+    actor_ledger::{RecoveryEvidence, Startup, TransitionPriority, is_reserved},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, Turn},
     home_admission::{
         AdmissionError, AdmissionOrigin, HomeAdmissionConfig, HomeAdmissionService,
@@ -388,9 +388,12 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
     if payload.actor.trim().is_empty() || payload.op_id.trim().is_empty() {
         return Err(ApiError::INVALID);
     }
-    // The driver's own operations and input types cannot be claimed.
+    // The host's own names, operations and input types cannot be claimed.
     let input_type = payload.input.get("type").and_then(Value::as_str);
-    if payload.op_id.starts_with(RESERVED) || input_type.is_some_and(|t| t.starts_with(RESERVED)) {
+    if is_reserved(&payload.actor)
+        || payload.op_id.starts_with(RESERVED)
+        || input_type.is_some_and(|t| t.starts_with(RESERVED))
+    {
         return Err(ApiError::INVALID);
     }
     let origin = ingress.1.clone();

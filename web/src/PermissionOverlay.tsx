@@ -18,6 +18,7 @@ import { haptic } from "./haptic";
 import { UI_FONT_FAMILY } from "./ui";
 import { ApprovalChoiceButtons } from "./ApprovalChoiceButtons";
 import { useAnswerKeyboardFocus } from "./answerKeyboardFocus";
+import { useArrivalPressGuard } from "./arrivalPressGuard";
 
 // The pending tool-permission overlay — a sticky frosted surface floating just
 // above the composer, in the SAME slot + material as TurnStatusOverlay (they
@@ -68,10 +69,14 @@ export function PermissionOverlay({
   const sticky = useSticky(sessionId);
   const expanded = sticky || desktop !== undefined;
   const isQuestion = item.requestKind === "question";
+  const RequestIcon = isQuestion ? HelpOutlineRounded : WarningAmberRounded;
   const accent = isQuestion ? "primary.main" : "warning.main";
   const label = isQuestion ? "Answer needed" : "Permission required";
   const response = usePermissionResponse(sessionId, item.requestId);
   const answerKeyboard = useAnswerKeyboardFocus();
+  // The pill gives way to the buttons by itself when the reader reaches the end.
+  const request = `${item.requestId}:${String(item.seq)}`;
+  const pressGuard = useArrivalPressGuard(`${sessionId}:${request}:${String(expanded)}`);
 
   const respond = (optionId: string): void => {
     haptic();
@@ -92,9 +97,10 @@ export function PermissionOverlay({
       data-permission-overlay
       data-approval-session={sessionId}
       data-approval-target={item.subagentId ? `subagent:${item.subagentId}` : `permission:${item.requestId}`}
-      data-approval-request={`${item.requestId}:${String(item.seq)}`}
+      data-approval-request={request}
       data-composer-stack-slot="status"
       {...answerKeyboard.props}
+      {...pressGuard}
       sx={{
         position: "relative",
         display: "flex",
@@ -145,9 +151,7 @@ export function PermissionOverlay({
             alignItems="center"
             sx={{ color: accent, mb: 1, flexShrink: 0 }}
           >
-            {isQuestion
-              ? <HelpOutlineRounded fontSize="small" sx={{ flexShrink: 0 }} />
-              : <WarningAmberRounded fontSize="small" sx={{ flexShrink: 0 }} />}
+            <RequestIcon fontSize="small" sx={{ flexShrink: 0 }} />
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               {label}
             </Typography>
@@ -249,13 +253,7 @@ export function PermissionOverlay({
             ...frostedPill(t, isQuestion ? t.palette.primary.main : t.palette.warning.main),
           })}
         >
-          {isQuestion
-            ? <HelpOutlineRounded sx={{ fontSize: glyphSize(18), color: accent, flexShrink: 0 }} />
-            : (
-              <WarningAmberRounded
-                sx={{ fontSize: glyphSize(18), color: accent, flexShrink: 0 }}
-              />
-            )}
+          <RequestIcon sx={{ fontSize: glyphSize(18), color: accent, flexShrink: 0 }} />
           <Typography
             variant="body2"
             sx={{ fontWeight: 600, color: accent, whiteSpace: "nowrap" }}

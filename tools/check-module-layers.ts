@@ -27,6 +27,7 @@ export const CRATES: Record<string, string> = {
   matrix_cli: "components/cli/src",
   matrix_store: "components/store/src",
   matrix_evals_stats: "components/evals-stats/src",
+  matrix_session_rules: "components/session-rules/src",
   matrix_server_accounts: "components/server-accounts/src",
   matrix_server_auth: "components/server-auth/src",
   matrix_server_code: "components/server-code/src",

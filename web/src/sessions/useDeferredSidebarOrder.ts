@@ -1,16 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { SessionTreeRow } from "../sessionTree";
 
-/** Only defer a permutation of the same tree. Structural changes (fold,
- * insert/delete, reparent) must remain canonical and cannot be painted as an
- * invalid flat tree. Row facts always come from the newest snapshot. */
+/** Only defer a permutation of the same tree, or sessions that just arrived in
+ * it. Other structural changes (fold, delete, reparent) must remain canonical
+ * and cannot be painted as an invalid flat tree. Row facts always come from
+ * the newest snapshot. */
 export function deferSidebarOrder(
   previous: string[],
   incoming: string[],
   interacting: boolean,
+  arrived: (key: string) => boolean = () => false,
 ): string[] {
-  if (!interacting || previous.length !== incoming.length) return incoming;
-  const keys = new Set(incoming);
+  if (!interacting) return incoming;
+  const shown = new Set(previous);
+  const kept = incoming.filter((key) => shown.has(key) || !arrived(key));
+  if (previous.length !== kept.length) return incoming;
+  const keys = new Set(kept);
   return previous.every((key) => keys.has(key)) ? previous : incoming;
 }
 
@@ -24,38 +29,64 @@ function sameTopology(a: SessionTreeRow | undefined, b: SessionTreeRow | undefin
   return !!a && !!b && a.kind === b.kind && a.depth === b.depth && parent(a) === parent(b);
 }
 
+export interface SidebarReading {
+  sessions: ReadonlyMap<string, unknown>;
+  activeId: string | null;
+  /** Someone reads the list for as long as it is open (a drawer). */
+  held: boolean;
+}
+
 /** No row state, geometry reads or work on pointermove. Only release a
  * pending permutation when all interaction owners have left the list. */
 export function useDeferredSidebarOrder(
   incoming: string[],
   rows: ReadonlyMap<string, SessionTreeRow>,
   listRef: React.RefObject<HTMLUListElement | null>,
+  { sessions, activeId, held }: SidebarReading,
 ) {
   const committed = useRef({ order: incoming, rows });
   const deferred = useRef(false);
   const explicit = useRef<string[] | null>(null);
   const interaction = useRef({ hovered: false, pressed: false, scrolling: false, focused: false });
   const [, retry] = useState(0);
-  const engaged = () => Object.values(interaction.current).some(Boolean);
+  const heldRef = useRef(held);
+  heldRef.current = held;
+  const engaged = () => heldRef.current || Object.values(interaction.current).some(Boolean);
+  // Every session listed when the order was last canonical. One that is not in
+  // here was created elsewhere; unfolding or filing a known one is this user's.
+  const known = useRef(sessions);
+  const arrived = (key: string) => {
+    const row = rows.get(key);
+    return (
+      row?.kind === "session" &&
+      known.current.size > 0 &&
+      !known.current.has(row.session.id) &&
+      row.session.id !== activeId
+    );
+  };
   const previous = committed.current;
   const changed =
     incoming.length !== previous.order.length ||
     incoming.some((key, index) => key !== previous.order[index]);
   const interacting = changed && engaged();
   const sameTree =
-    interacting && incoming.every((key) => sameTopology(rows.get(key), previous.rows.get(key)));
+    interacting &&
+    incoming.every(
+      (key) => arrived(key) || sameTopology(rows.get(key), previous.rows.get(key)),
+    );
   const requested = explicit.current;
   const explicitMatch =
     requested?.length === incoming.length &&
     requested.every((key, index) => incoming[index] === key);
   const order = !changed
     ? previous.order
-    : deferSidebarOrder(previous.order, incoming, sameTree && !explicitMatch);
+    : deferSidebarOrder(previous.order, incoming, sameTree && !explicitMatch, arrived);
 
   useLayoutEffect(() => {
     committed.current = { order, rows };
     deferred.current = changed && order === previous.order;
     if (changed) explicit.current = null;
+    if (!deferred.current) known.current = sessions;
   });
 
   useLayoutEffect(() => {

@@ -101,8 +101,7 @@ test("a crash inside a swap goes backward, never forward", () => {
     readFileSync(new URL("./bundleRecovery.ts", import.meta.url), "utf8");
   assert(boundary.includes("rollbackToPreviousBuild"));
   assert(
-    boundary.indexOf("updateSwapInFlight(globalThis.localStorage)") <
-      boundary.indexOf("if (isModuleLoadError(error)) void this.recover(false);"),
+    boundary.includes("if (updateSwapInFlight(globalThis.localStorage)) void this.rollBack();"),
   );
 });
 

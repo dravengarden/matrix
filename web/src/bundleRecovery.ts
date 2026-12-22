@@ -2,6 +2,7 @@ import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
 import { forcedBundleRecoveryUrl, latestBundleRecoveryUrl } from "./moduleRecovery";
 import { readNativeFunction } from "./nativeBridge";
 import { markClientReloadIntent, reportClientLog } from "./observability";
+import { settleUpdateAttempt } from "./updateAttempt";
 import { MAX_AUTOMATIC_RECOVERIES, prepareCleanRestart, readCrashRecovery, recordCrashRecovery, resetCrashedView } from "./crashRecovery";
 
 /** `unavailable`: Matrix cannot be reached, probe again later.
@@ -36,6 +37,7 @@ export async function recoverLatestBundle(
   if (force) {
     const target = forcedBundleRecoveryUrl(globalThis.location.href, () => now);
     recordCrashRecovery("manual");
+    settleUpdateAttempt();
     markClientReloadIntent("module_error_manual_retry");
     globalThis.location.replace(target);
     return "navigating";
@@ -65,6 +67,8 @@ export async function recoverLatestBundle(
     return "unavailable";
   }
   if (!recordCrashRecovery("automatic")) return "exhausted";
+  // This document stopped for a missing chunk, not because its build is bad.
+  settleUpdateAttempt();
   markClientReloadIntent("module_error_automatic_recovery");
   globalThis.location.replace(target);
   return "navigating";

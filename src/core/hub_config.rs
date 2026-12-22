@@ -1,6 +1,12 @@
 //! Agent configuration options per session: the advertised options, persisted preferences, in-flight overlays and their broadcast.
 
+use super::rule_inputs::rule_now;
 use super::*;
+use crate::matrix_session_rules::configuration::{
+    self, Command, Configuration, DormantChoices, Pending, Release, Selection, current_value,
+    set_current_value,
+};
+use crate::matrix_session_rules::{Now, Rules};
 
 /// Display/outbound policy filter applied to projected session `configOptions`
 /// without mutating the underlying agent snapshot stored in Hub/Store.
@@ -16,30 +22,54 @@ fn projected_config_options(
     crate::managed_config::projected_options(&configuration, preferences, options)
 }
 
-fn display_config_options(session: &Session) -> Option<serde_json::Value> {
-    let mut options = stored_config_options(session)?;
-    if session.config_options.is_some()
-        && let Some(dormant) = &session.config_previews.dormant
-        && dormant.applies_to(session)
-    {
-        add_config_choices(&mut options, &dormant.choices);
+fn release(meta: &SessionMeta) -> Release {
+    Release {
+        digest: meta.provider_generation_digest.clone(),
+        login: meta.provider_auth_generation,
     }
-    Some(options)
+}
+
+fn reported_by_current(session: &Session) -> bool {
+    session.config_previews.reported_by.as_ref() == Some(&release(&session.meta))
+}
+
+fn display_config_options(session: &Session) -> Option<serde_json::Value> {
+    let dormant = session.meta.status == Status::Exited && !session.in_flight;
+    session.config_previews.displayed(
+        session.config_options.as_ref(),
+        &session.config_preferences,
+        dormant.then(|| release(&session.meta)).as_ref(),
+    )
 }
 
 /// What the Controller treats as the session's options: the agent's last
 /// snapshot, else the signed preview. Never includes dormant display choices.
 fn stored_config_options(session: &Session) -> Option<serde_json::Value> {
-    if let Some(options) = &session.config_options {
-        return Some(options.clone());
-    }
-    let mut options = session.config_previews.initial.clone()?;
-    if let Some(preferences) = session.config_preferences.as_object() {
-        for (id, value) in preferences {
-            set_config_option_current_value(&mut options, id, value);
-        }
-    }
-    Some(options)
+    session
+        .config_previews
+        .stored(session.config_options.as_ref(), &session.config_preferences)
+}
+
+/// The unanswered selections in the rules' terms. The Hub times them on its
+/// monotonic clock, so a step of the wall clock never expires one.
+fn pending_selections(
+    in_flight: Option<&InFlightConfig>,
+    now: Now,
+) -> std::collections::BTreeMap<String, Pending> {
+    in_flight
+        .into_iter()
+        .flatten()
+        .map(|(id, (value, set_at))| {
+            // Rounded up, so a selection is never kept past its deadline.
+            let age_ms = set_at.elapsed().as_nanos().div_ceil(1_000_000);
+            let age_ms = i64::try_from(age_ms).unwrap_or(i64::MAX);
+            let pending = Pending {
+                value: value.clone(),
+                selected_at: Now::from_unix_ms(now.unix_ms().saturating_sub(age_ms)),
+            };
+            (id.clone(), pending)
+        })
+        .collect()
 }
 
 impl Hub {
@@ -196,13 +226,11 @@ impl Hub {
         }
         let before = display_config_options(session);
         // Every completed lookup replaces the previous one, an empty one too.
-        session.config_previews.dormant = (!choices.is_empty()
-            && !session.config_previews.reported_by_current(&session.meta))
-        .then(|| DormantConfigChoices {
-            generation_digest: session.meta.provider_generation_digest.clone(),
-            auth_generation: session.meta.provider_auth_generation,
-            choices,
-        });
+        session.config_previews.dormant = (!choices.is_empty() && !reported_by_current(session))
+            .then(|| DormantChoices {
+                release: release(&session.meta),
+                choices,
+            });
         let after = display_config_options(session);
         if before == after {
             return false;
@@ -235,7 +263,7 @@ impl Hub {
             .config_previews
             .reported_by
             .as_ref()
-            .map(|_| session.config_previews.reported_by_current(&session.meta))
+            .map(|_| reported_by_current(session))
     }
 
     /// Model choices reported by live workers (Running or Busy) of sessions on
@@ -265,7 +293,7 @@ impl Hub {
                     && p.provider_generation_digest == meta.provider_generation_digest
                     && p.machine_id == meta.machine_id
                     && p.owner_user_id == meta.owner_user_id
-                    && peer.config_previews.reported_by_current(p)
+                    && reported_by_current(peer)
             })
             .filter_map(|peer| peer.config_options.clone())
             .collect::<Vec<_>>();
@@ -332,11 +360,9 @@ impl Hub {
         }
         session
             .config_options
-            .as_ref()?
-            .as_array()?
-            .iter()
-            .find(|option| option.get("id").and_then(serde_json::Value::as_str) == Some(config_id))
-            .and_then(config_current_value)
+            .as_ref()
+            .and_then(|options| configuration::find(options, config_id))
+            .and_then(current_value)
             .cloned()
     }
 
@@ -389,53 +415,38 @@ impl Hub {
         value: serde_json::Value,
         owner_authorized: bool,
     ) -> Result<(), String> {
-        if config_id.is_empty()
-            || config_id.len() > 128
-            || crate::managed_config::is_internal_preference_key(&config_id)
-        {
-            return Err("configuration id is invalid".to_owned());
-        }
-        if !matches!(
-            &value,
-            serde_json::Value::String(_) | serde_json::Value::Bool(_)
-        ) {
-            return Err("configuration values must be a string id or boolean".to_owned());
-        }
-        if config_id == crate::managed_config::CACHE_PROTECTION_ID
-            && value == serde_json::Value::Bool(true)
-            && !owner_authorized
-        {
-            return Err(
-                "enabling paid cache protection requires interactive owner authorization"
-                    .to_owned(),
-            );
-        }
+        let selection = Selection {
+            id: config_id.clone(),
+            value: value.clone(),
+            reserved: crate::managed_config::is_internal_preference_key(&config_id),
+            billable: config_id == crate::managed_config::CACHE_PROTECTION_ID,
+            by_owner: owner_authorized,
+        };
+        // Before the lookup, so a bad selection is reported as such.
+        selection.check().map_err(|refusal| refusal.to_string())?;
         let filter = self.inner.config_option_filter.lock().clone();
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
                 return Err(format!("unknown session {session_id:?}"));
             };
-            if !session.config_preferences.is_object() {
-                session.config_preferences = serde_json::json!({});
-            }
-            let prefs = session
-                .config_preferences
-                .as_object_mut()
-                .expect("config preferences are an object");
-            prefs.insert(config_id.clone(), value.clone());
-            if owner_authorized {
+            let mut in_flight = self.inner.config_in_flight.lock();
+            let now = rule_now();
+            let state = configuration::State {
+                preferences: session.config_preferences.clone(),
+                pending: pending_selections(in_flight.get(session_id), now),
+            };
+            let outcome = Configuration::decide(&state, Command::Select(selection), now)
+                .map_err(|refusal| refusal.to_string())?;
+            session.config_preferences = outcome.state.preferences;
+            if owner_authorized && let Some(prefs) = session.config_preferences.as_object_mut() {
                 crate::managed_config::record_owner_preference(prefs, &config_id);
             }
-            self.inner
-                .config_in_flight
-                .lock()
-                .entry(session_id.to_owned())
-                .or_default()
-                .insert(
-                    config_id.clone(),
-                    (value.clone(), std::time::Instant::now()),
-                );
+            in_flight.entry(session_id.to_owned()).or_default().insert(
+                config_id.clone(),
+                (value.clone(), std::time::Instant::now()),
+            );
+            drop(in_flight);
             let project = |options| {
                 let mut options = projected_config_options(
                     &session.meta.provider,
@@ -444,8 +455,7 @@ impl Hub {
                     options,
                 );
                 options.as_mut().and_then(|options| {
-                    set_config_option_current_value(options, &config_id, &value)
-                        .then(|| options.clone())
+                    set_current_value(options, &config_id, &value).then(|| options.clone())
                 })
             };
             // Persist what the agent reported, never dormant display choices.
@@ -486,57 +496,35 @@ impl Hub {
     }
 
     /// Keep client-set values the agent has not answered yet in an agent
-    /// snapshot. Pending values settle together, only when one snapshot
-    /// reports every one of them: during rapid preset taps a stale answer can
-    /// match one latest value by coincidence while the rest are still queued,
-    /// and settling that one alone let the next stale answer flip it back.
-    /// Values the agent no longer offers are dropped (unless a model change is
-    /// pending, whose old-model snapshots cannot judge the new model's
-    /// options), and everything expires so a lost command cannot pin a value
-    /// the agent never applied.
+    /// snapshot, and forget those it settles. [`Configuration`] decides which.
     pub(super) fn overlay_config_in_flight(
         &self,
         session_id: &str,
-        options: &mut serde_json::Value,
-    ) {
-        const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+        options: serde_json::Value,
+    ) -> serde_json::Value {
         let mut in_flight = self.inner.config_in_flight.lock();
-        let Some(pending) = in_flight.get_mut(session_id) else {
-            return;
+        let Some(waiting) = in_flight.get_mut(session_id) else {
+            return options;
         };
-        let find = |options: &serde_json::Value, config_id: &str| {
-            options.as_array().and_then(|options| {
-                options
-                    .iter()
-                    .find(|option| {
-                        option.get("id").and_then(serde_json::Value::as_str) == Some(config_id)
-                    })
-                    .cloned()
-            })
+        let now = rule_now();
+        let state = configuration::State {
+            preferences: serde_json::Value::Null,
+            pending: pending_selections(Some(waiting), now),
         };
-        let model_pending = pending.iter().any(|(config_id, (value, _))| {
-            find(options, config_id).is_some_and(|option| {
-                option.get("category").and_then(serde_json::Value::as_str) == Some("model")
-                    && config_option_accepts(&option, value)
-            })
-        });
-        pending.retain(|config_id, (value, set_at)| {
-            find(options, config_id).is_some_and(|option| {
-                set_at.elapsed() <= SETTLE_DEADLINE
-                    && (model_pending || config_option_accepts(&option, value))
-            })
-        });
-        let settled = pending.iter().all(|(config_id, (value, _))| {
-            find(options, config_id)
-                .is_some_and(|option| config_current_value(&option) == Some(value))
-        });
-        if settled {
+        let outcome = Configuration::decide(&state, Command::Report { options }, now)
+            .expect("a report is never refused");
+        waiting.retain(|id, _| outcome.state.pending.contains_key(id));
+        if waiting.is_empty() {
             in_flight.remove(session_id);
-            return;
         }
-        for (config_id, (value, _)) in pending.iter() {
-            set_config_option_current_value(options, config_id, value);
-        }
+        outcome
+            .events
+            .into_iter()
+            .find_map(|event| match event {
+                configuration::Event::Shown { options } => Some(options),
+                _ => None,
+            })
+            .expect("a report shows its options")
     }
 
     /// Store the latest agent-advertised config options for a session and
@@ -569,17 +557,13 @@ impl Hub {
                 )
                 .expect("agent config options remain present after projection");
             }
-            self.overlay_config_in_flight(session_id, &mut options);
+            options = self.overlay_config_in_flight(session_id, options);
             s.config_options = Some(options.clone());
             s.config_previews.dormant = None;
             // An exited session's report is a replay of a past worker, which
             // may have run an earlier generation than the one now pinned.
-            s.config_previews.reported_by = (s.meta.status != Status::Exited).then(|| {
-                (
-                    s.meta.provider_generation_digest.clone(),
-                    s.meta.provider_auth_generation,
-                )
-            });
+            s.config_previews.reported_by =
+                (s.meta.status != Status::Exited).then(|| release(&s.meta));
             (
                 s.meta.clone(),
                 options.clone(),
@@ -605,209 +589,4 @@ impl Hub {
             options: fanout_options,
         });
     }
-}
-
-/// Append each addition `{value, name}` to the flat choice list of the option
-/// with the same id when no choice has its value. Grouped choice lists are left
-/// alone: an ungrouped entry would change how the agent's groups render.
-pub(super) fn add_config_choices(
-    snapshot: &mut serde_json::Value,
-    additions: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
-) -> bool {
-    let Some(options) = snapshot.as_array_mut() else {
-        return false;
-    };
-    let mut changed = false;
-    for option in options {
-        let Some(id) = option.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(additions) = additions.get(id) else {
-            continue;
-        };
-        let Some(choices) = option
-            .get_mut("options")
-            .and_then(serde_json::Value::as_array_mut)
-        else {
-            continue;
-        };
-        if choices
-            .iter()
-            .any(|choice| choice.get("options").is_some() || choice.get("value").is_none())
-        {
-            continue;
-        }
-        for addition in additions {
-            let Some(value) = addition.get("value") else {
-                continue;
-            };
-            if !choices
-                .iter()
-                .any(|choice| choice.get("value") == Some(value))
-            {
-                choices.push(addition.clone());
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-/// Option previews shown before, or instead of, a current agent snapshot.
-#[derive(Default)]
-pub(super) struct ConfigPreviews {
-    /// Signed defaults/presets before the first ACP snapshot.
-    pub(super) initial: Option<serde_json::Value>,
-    /// Choices of an exited session's pinned generation that its snapshot,
-    /// reported by an earlier generation, lacks; see
-    /// `Hub::set_dormant_config_choices`.
-    pub(super) dormant: Option<DormantConfigChoices>,
-    /// The generation digest and login of the worker that reported the
-    /// current snapshot, when this Controller saw it.
-    pub(super) reported_by: Option<(String, Option<u64>)>,
-}
-
-impl ConfigPreviews {
-    fn reported_by_current(&self, meta: &SessionMeta) -> bool {
-        self.reported_by.as_ref().is_some_and(|(digest, login)| {
-            *digest == meta.provider_generation_digest && *login == meta.provider_auth_generation
-        })
-    }
-}
-
-/// Display-only choices of an exited session's pinned generation.
-pub(super) struct DormantConfigChoices {
-    generation_digest: String,
-    auth_generation: Option<u64>,
-    pub(super) choices: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
-}
-
-impl DormantConfigChoices {
-    /// Only while the session stays exited on the generation and login the
-    /// choices were gathered for.
-    pub(super) fn applies_to(&self, session: &Session) -> bool {
-        session.meta.status == Status::Exited
-            && !session.in_flight
-            && session.meta.provider_generation_digest == self.generation_digest
-            && session.meta.provider_auth_generation == self.auth_generation
-    }
-}
-
-pub(super) fn set_config_option_current_value(
-    options: &mut serde_json::Value,
-    config_id: &str,
-    value: &serde_json::Value,
-) -> bool {
-    let Some(options) = options.as_array_mut() else {
-        return false;
-    };
-    let Some(option) = options.iter_mut().find_map(|option| {
-        (option.get("id").and_then(serde_json::Value::as_str) == Some(config_id)).then_some(option)
-    }) else {
-        return false;
-    };
-    let Some(option) = option.as_object_mut() else {
-        return false;
-    };
-    let key = if option.contains_key("current_value") && !option.contains_key("currentValue") {
-        "current_value"
-    } else {
-        "currentValue"
-    };
-    option.insert(key.to_owned(), value.clone());
-    true
-}
-
-fn config_current_value(option: &serde_json::Value) -> Option<&serde_json::Value> {
-    option
-        .get("currentValue")
-        .or_else(|| option.get("current_value"))
-}
-
-pub fn config_option_accepts(option: &serde_json::Value, value: &serde_json::Value) -> bool {
-    option
-        .get("options")
-        .is_none_or(|choices| config_value_list_contains(choices, value))
-}
-
-fn config_value_list_contains(options: &serde_json::Value, value: &serde_json::Value) -> bool {
-    match options {
-        serde_json::Value::Array(options) => options
-            .iter()
-            .any(|option| config_value_list_contains(option, value)),
-        serde_json::Value::Object(option) => {
-            option.get("value") == Some(value)
-                || option
-                    .get("options")
-                    .is_some_and(|nested| config_value_list_contains(nested, value))
-        }
-        _ => options == value,
-    }
-}
-
-/// Reconcile durable selections with the provider's authoritative option
-/// snapshot. A selected value may legitimately differ from `currentValue`
-/// while the provider is applying it, but a value that disappeared from the
-/// advertised choices must never be replayed into a recreated worker.
-pub(super) fn reconcile_config_preferences(
-    options: Option<&serde_json::Value>,
-    preferences: &mut serde_json::Value,
-) -> bool {
-    let Some(options) = options.and_then(serde_json::Value::as_array) else {
-        return false;
-    };
-    let Some(preferences) = preferences.as_object_mut() else {
-        return false;
-    };
-    let changing_model = options.iter().any(|option| {
-        option.get("category").and_then(serde_json::Value::as_str) == Some("model")
-            && option
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| {
-                    preferences.get(id).is_some_and(|selected| {
-                        config_current_value(option) != Some(selected)
-                            && config_option_accepts(option, selected)
-                    })
-                })
-    });
-    let mut changed = false;
-    for option in options {
-        // A queued model change can still receive snapshots for the prior
-        // model. Its reasoning limits cannot retire the next model's preset.
-        if changing_model
-            && option.get("category").and_then(serde_json::Value::as_str) == Some("thought_level")
-        {
-            continue;
-        }
-        let Some(config_id) = option.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(selected) = preferences.get(config_id).cloned() else {
-            continue;
-        };
-        if config_option_accepts(option, &selected) {
-            continue;
-        }
-        let replacement = config_current_value(option)
-            .filter(|value| {
-                matches!(
-                    value,
-                    serde_json::Value::String(_) | serde_json::Value::Bool(_)
-                )
-            })
-            .cloned();
-        match replacement {
-            Some(replacement) if replacement != selected => {
-                preferences.insert(config_id.to_owned(), replacement);
-                changed = true;
-            }
-            Some(_) => {}
-            None => {
-                preferences.remove(config_id);
-                changed = true;
-            }
-        }
-    }
-    changed
 }

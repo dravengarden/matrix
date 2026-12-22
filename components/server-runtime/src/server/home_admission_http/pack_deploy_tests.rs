@@ -541,6 +541,10 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
             json!({"actor":"a","component_id":"relay","op_id":op_id,"input":{"type":kind}});
         http(&opened, TURN, forged, StatusCode::BAD_REQUEST).await;
     }
+    for actor in ["matrix.core", "matrix.core/4/test/home", "matrix.other"] {
+        let forged = json!({"actor":actor,"component_id":"relay","op_id":"mine","input":{}});
+        http(&opened, TURN, forged, StatusCode::BAD_REQUEST).await;
+    }
     opened.shutdown().await?;
     drop(opened);
 
@@ -582,3 +586,6 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
     http(&opened, path, missing, StatusCode::NOT_FOUND).await;
     opened.shutdown().await
 }
+
+#[path = "swarm_pack_tests.rs"]
+mod swarm_pack_tests;

@@ -1,0 +1,94 @@
+# Session rules
+
+The decisions of one Matrix session, without anything that runs them. A rule
+family takes its state, a command and the caller's clock, and returns the new
+state, the events that happened and the effects to carry out, all as data:
+
+```rust
+R::decide(&state, command, now) -> Result<Outcome<State, Event, Effect>, Refusal>
+```
+
+The Controller's Hub calls the rules under its session lock and writes its store
+as it always did. Later the same rules run as a session actor on the ledger, and
+the Hub goes away. Until then a rule lives here and nowhere else: moving a family
+deletes the Hub's copy.
+
+## Rules of the crate
+
+- Only `serde` and `serde_json` (tests also use `proptest`). No clock, file,
+  socket, lock, thread or global state. `tools/check-session-rules.ts` checks the
+  manifest and the source; `just session-rules-check` builds and tests the crate
+  alone, so a rule cannot lean on the Controller by accident.
+- Time comes in as `Now` or as a measured duration, IDs come in as values.
+- State, commands, events, effects and refusals serialize. `snapshot` names,
+  versions and bounds a stored state: 8 KiB is the target for a whole session,
+  64 KiB the hard limit. Text that can grow is kept as a reference or under a
+  fixed limit in its family.
+- Paths inside the crate start with `super::`, never `crate::` (next section).
+- Behaviour does not change while a rule moves. A defect gets its own commit with
+  a test that fails first.
+
+## Why it has a workspace of its own
+
+Retained workers pin the root `Cargo.toml` and `Cargo.lock` byte for byte, and
+both are inputs of the worker generation (`flake.nix`). A workspace member or a
+path dependency would change them and ask for new workers, although no worker
+uses these rules. So the crate has its own lock, and `src/lib.rs` compiles its
+sources by path as `crate::matrix_session_rules`.
+
+When a worker pin advances for another reason, turn it into an ordinary
+dependency in that change: delete `[workspace]` and this lock, add the member and
+the dependency, and replace the `#[path]` module with
+`pub use matrix_session_rules;`. No caller changes.
+
+## Moving a family
+
+1. Describe the state in the family's own words; map Hub types in
+   `src/core/rule_inputs.rs` or in the Hub file that remains as the adapter.
+2. Move the decision and its unit tests. Hub tests stay as they are and must pass.
+3. Add property tests where the rule promises an order, idempotency or a limit.
+4. Keep the lock order and the point where the store write is queued.
+
+## Map
+
+| Family | Module | Hub adapter | State |
+| --- | --- | --- | --- |
+| Pending approvals and questions | `attention` | `session_attention.rs` | done |
+| Failed first launch and its retirement | `startup` | `startup_failure.rs` | done; finding the consumed notice in the log is a query and stays |
+| Context reading, compaction, renewal boundary, hibernation admission | `context` | `context_rollover.rs` | done; the digest that opens a renewed context remains |
+| Turn shape: fork points, turn end, renewal still unanswered | `transcript` | `rule_inputs.rs` (`rule_row`) | done |
+| Native fork life | `fork` | `session_fork.rs` | done; staging and lineage storage remain in the Hub |
+| History capture against Clear and unstored rows | `lineage` | `session_lineage.rs` | done; the authorization parent index remains |
+| Selected options, unanswered selections, previews | `configuration` | `hub_config.rs` | done; projecting a Provider's own controls is worker code and stays |
+| Provider pins, repins, auth recovery | `release` | `hub_provider_pins.rs` | done; matching a worker's own snapshot compares wire types and stays |
+| Reload and rollback | `reload` | `hub_provider_pins/reload_rollback.rs` | done; waiting for storage answers and waking the command pump stay |
+| Parents and children in the sidebar | `parent` | `session_parent.rs` | done; which rows are ordinary ones, folder placement and broadcasts stay |
+| Trash and restore | - | `session_trash.rs` | remaining, piece D; membership comes from `parent` |
+| Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
+| Queue, drafts, holds, dispatch | - | `hub_queue.rs`, `hub_queue/`, `hub_in_flight.rs`, `hub_dispatch_origin.rs`, `src/scheduler.rs` | remaining, piece F; accepted prompts became durable first, so it starts from that shape |
+| Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; waits for F, because each of them queues or steers |
+| Managed calls and subagents | - | `hub_managed_calls.rs` and its directory, `hub_subagents.rs`, `hub_superagent.rs` | remaining, piece H; needs F for the prompt outbox |
+| Clear, worker epochs, restart reconciliation, lost execution | - | `clear_conversation.rs`, `runtime_epoch_fence.rs`, `runtime_reconciliation.rs`, `lost_execution.rs`, `session_agent_advance.rs`, `worker_background.rs` | remaining, piece I; Clear also withdraws queue rows, so that part waits for F |
+| Status and lifecycle transitions | - | `hub_events.rs`, `src/core.rs` | remaining, last: every family observes them |
+
+Not rules, and not meant for this crate: broadcast and synchronization
+(`session_broadcast.rs`, `hub_sync.rs`), persistence (`persistence_queue.rs`),
+residency of the hot tail (`session_residency.rs`), and per-process observations
+(`btw.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
+
+## Known behaviour, kept as it was
+
+- `context`: a second "compaction completed" update without a new start marks a
+  correct context reading as outdated until the agent reports again. The Hub
+  always did this; whether an agent ever sends the update twice is not known.
+
+## Splitting the remaining work
+
+Each piece owns its Hub files, one module and one test file here. D, F and I
+(without Clear's queue part) touch disjoint files and can run at the same time.
+After F, pieces E, G and H can run beside each other. Status
+transitions come last.
+
+Files that every piece edits, in one or two lines each: `src/lib.rs` here (one
+`pub mod`), the table above, and `src/core/rule_inputs.rs`. `src/core.rs` is at
+its size limit: replace a field's type there, do not add code.

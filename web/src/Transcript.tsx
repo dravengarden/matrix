@@ -19,6 +19,7 @@ import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
 import type { Envelope, Status } from "./protocol";
 import { readerTopEdge, readerTopInset } from "./readerTopEdge";
 import { useReadingSettings } from "./readingSettings";
+import { StatusOverReader } from "./desktop/reader/ApprovalOverReader";
 import { SessionStatusBar } from "./SessionStatusBar";
 import { glyphSize } from "./surface/desktopSize";
 import { ExploreOpenToolBridge } from "./tasks/MobileSessionActivityButton";
@@ -211,7 +212,7 @@ function TranscriptFrame({
           {viewportOverlay}
         </Box>
       ) : children}
-      {footer}
+      {desktopNavigation && viewportOverlay ? <StatusOverReader>{footer}</StatusOverReader> : footer}
     </Box>
   );
   return frame;

@@ -18,10 +18,16 @@ import { glyphSize } from "./surface/desktopSize";
 
 // Activity rings draw at the settled dot's visual weight, not the full 1rem
 // slot: a 16px ring towers over the 10px dot and the adjacent Provider logo.
-// The horizontal inset keeps the same 1rem inline slot so titles stay aligned.
+// Touch centers them in the settled dot's 1rem slot so titles stay put; a margin
+// would not do, since a Stack resets its children's.
 const RING_PX = 11;
 const ringSize = glyphSize(RING_PX);
-const ringInset = glyphSize((16 - RING_PX) / 2);
+const ringSlot = {
+  display: "inline-flex",
+  justifyContent: "center",
+  width: "1rem",
+  flexShrink: 0,
+} as const;
 
 // Status is shown as a single color-coded activity mark (no text label), so the
 // hue has to carry the whole meaning. The palette tokens are chosen so the
@@ -187,23 +193,21 @@ export function StatusDot({
         />
       </Box>
     ) : active ? (
-      <CircularProgress
-        data-session-activity={shown === "busy" ? "true" : undefined}
-        data-session-starting={shown === "starting" ? "true" : undefined}
-        size={ringSize}
-        thickness={6}
-        disableShrink
-        color="inherit"
-        aria-label={label}
-        sx={[
-          {
+      <Box component="span" sx={[ringSlot, ...extra]}>
+        <CircularProgress
+          data-session-activity={shown === "busy" ? "true" : undefined}
+          data-session-starting={shown === "starting" ? "true" : undefined}
+          size={ringSize}
+          thickness={6}
+          disableShrink
+          color="inherit"
+          aria-label={label}
+          sx={{
             flexShrink: 0,
-            mx: ringInset,
             color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
-          },
-          ...extra,
-        ]}
-      />
+          }}
+        />
+      </Box>
     ) : (
       <Circle
         aria-label={label}
@@ -262,9 +266,9 @@ function ProviderUpdateRing({
             position: "relative",
             display: "inline-flex",
             flexShrink: 0,
-            width: size,
+            width: desktop ? size : "1rem",
             height: size,
-            mx: desktop ? 0 : ringInset,
+            justifyContent: "center",
             color: statusColor("starting"),
           },
           ...extra,
@@ -277,7 +281,7 @@ function ProviderUpdateRing({
           thickness={6}
           color="inherit"
           aria-hidden
-          sx={{ position: "absolute", inset: 0, opacity: 0.25 }}
+          sx={{ position: "absolute", opacity: 0.25 }}
         />
         <CircularProgress
           variant="determinate"
@@ -286,7 +290,7 @@ function ProviderUpdateRing({
           thickness={6}
           color="inherit"
           aria-hidden
-          sx={{ position: "absolute", inset: 0 }}
+          sx={{ position: "absolute" }}
         />
       </Box>
     </TooltipSlot>

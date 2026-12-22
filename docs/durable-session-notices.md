@@ -138,8 +138,8 @@ re-checked against committed events before settlement.
 
 ### 3.2 Triggers
 
-- The post-commit `TurnEnd` hook in `store_writer.rs` (next to the swarm and
-  workflow hooks) checks open watches on that session.
+- The post-commit `TurnEnd` hook in `store_writer.rs` (next to the
+  workflow hook) checks open watches on that session.
 - A 15 s reconcile pass, also run at startup, re-evaluates every open watch from
   committed evidence. It replaces the per-watch 2 s polling task.
 
@@ -165,8 +165,8 @@ late `TurnEnd`); `stopped` requires the flush and liveness conditions above.
 
 ## 4. Durable notices
 
-The notice becomes a tracked kind on the shared delivery, as call, subagent,
-swarm and workflow notices are:
+The notice becomes a tracked kind on the shared delivery, as call, subagent
+and workflow notices are:
 
 - `NoticeKind::Session`, prefix `session-notice:` (the existing
   `PEER_NOTICE_PREFIX`), client message id `session-notice:<target>:<cmid>`
