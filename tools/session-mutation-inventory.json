@@ -1848,6 +1848,7 @@
   },
   "components/store/src/store/transcripts.rs": {
     "call:begin_with": 1,
+    "call:mark_transcript": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
