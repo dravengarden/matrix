@@ -512,7 +512,7 @@ fn refresh_cached_notice(
 
 enum SeedResult {
     NoPending,
-    HasPending(Option<SupervisorNotice>),
+    HasPending(Option<Box<SupervisorNotice>>),
 }
 
 async fn seed_from_persisted_state(
@@ -542,7 +542,7 @@ async fn seed_from_persisted_state(
             &parsed.pending_notifications,
             now_ms,
         );
-        return Ok(SeedResult::HasPending(parsed.notice));
+        return Ok(SeedResult::HasPending(parsed.notice.map(Box::new)));
     }
     Ok(SeedResult::NoPending)
 }
@@ -718,7 +718,7 @@ pub async fn observe_session_at(
                 if still_retrying {
                     // Preserve persisted pendingNotifications in the ledger until delivery succeeds.
                     return ObserveOutcome::Observed {
-                        notice: persisted_notice.map(Box::new),
+                        notice: persisted_notice,
                         notified: recovered_notified,
                     };
                 }
