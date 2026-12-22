@@ -84,8 +84,8 @@ mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    SteerSource, SteerSourceKind, TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait,
-    wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
+    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -2466,6 +2466,7 @@ impl Hub {
         // Persist repaired pending lists so a retired continuation cannot return
         // after another restart and healed ids remain globally unique.
         for id in pending_dirty {
+            self.settle_restored_cancels(&id);
             self.emit_pending(&id);
         }
         self.persist_restored_config_preferences(config_preferences_dirty);

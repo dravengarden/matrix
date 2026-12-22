@@ -489,20 +489,6 @@ fn a_cancel_that_lost_the_race_reports_it_and_changes_nothing() {
     assert_eq!(sent(&mut rx).text, "b");
 }
 
-/// Known gap: a cancel that finds the prompt on its way to the worker is not
-/// remembered, so a dispatcher that then returns the prompt queues it again.
-#[test]
-fn a_prompt_returned_after_its_cancel_is_queued_again() {
-    let (hub, mut rx) = wired();
-    hub.set_status(S, Status::Running, None);
-    send(&hub, "a");
-    let req = sent(&mut rx);
-    assert!(!hub.withdraw_queued_by_cmid(S, "a"));
-    hub.requeue_prompt(S, "a".into(), vec![], req.cmid.clone(), None, None);
-    drop(req);
-    assert_eq!(queued(&hub), ["a"]);
-}
-
 #[test]
 fn a_late_return_leaves_a_newer_turn_alone() {
     let (hub, mut rx) = wired();

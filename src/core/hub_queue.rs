@@ -16,6 +16,9 @@ pub use drafts::{
 };
 mod explicit_intent;
 mod retry;
+mod returned_cancels;
+pub(in crate::core) use returned_cancels::LateCancel;
+pub use returned_cancels::{PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED};
 mod submit;
 pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
@@ -644,6 +647,7 @@ impl Hub {
         } else {
             text
         };
+        let mut cancelled = false;
         let (inserted, released_parked) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -676,7 +680,11 @@ impl Hub {
                         expected_in_flight_epoch,
                     );
                 }
-                if let Some(index) = cmid
+                cancelled = self.is_cancelled(session_id, cmid.as_deref());
+                if cancelled {
+                    s.queue.retain(|m| m.cmid != cmid);
+                    (true, false)
+                } else if let Some(index) = cmid
                     .as_deref()
                     .and_then(|c| s.queue.iter().position(|m| m.cmid.as_deref() == Some(c)))
                 {
@@ -686,21 +694,20 @@ impl Hub {
                 } else {
                     let index = queue::return_position(s.explicit_head());
                     let id = self.next_qid();
-                    let restored = cmid.clone();
                     s.queue.insert(
                         index,
                         QueuedMessage {
                             id,
                             text,
                             content,
-                            cmid,
+                            cmid: cmid.clone(),
                             schedule: None,
                             origin,
                             initiator,
                             explicit: None,
                         },
                     );
-                    s.restore_dispatch_intent(index, restored.as_deref(), explicit);
+                    s.restore_dispatch_intent(index, cmid.as_deref(), explicit);
                     (true, false)
                 }
             }
@@ -708,7 +715,10 @@ impl Hub {
         if inserted || !released_claims.is_empty() {
             self.emit_pending_with_notice_ops(session_id, Vec::new(), released_claims);
         }
-        if released_parked {
+        if cancelled {
+            self.finish_cancel(session_id, cmid.as_deref());
+        }
+        if released_parked || cancelled {
             self.try_drain(session_id);
         }
     }

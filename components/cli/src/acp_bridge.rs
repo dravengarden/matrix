@@ -46,6 +46,9 @@ use crate::serve_args::ServeAcpArgs;
 #[path = "acp_bridge_auth.rs"]
 mod auth;
 use auth::*;
+#[path = "acp_bridge_cancels.rs"]
+mod cancels;
+use cancels::*;
 #[path = "acp_bridge_subagents.rs"]
 mod subagents;
 
@@ -200,13 +203,6 @@ impl CachedSession {
         self.events = events;
         self.reached_start = reached_start;
     }
-}
-
-struct PendingPrompt {
-    cmid: String,
-    started: bool,
-    cancel_requested: bool,
-    completion: oneshot::Sender<PromptOutcome>,
 }
 
 enum PromptOutcome {
@@ -457,19 +453,26 @@ impl BridgeState {
             return (None, false);
         };
         if let Event::Update { update } = &envelope.event
-            && update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-                == Some("cowboy_prompt_cancelled")
-            && let Some(cmid) = update.get("cmid").and_then(serde_json::Value::as_str)
-            && let Some(index) = prompts.iter().position(|prompt| prompt.cmid == cmid)
+            && let Some(pending) = take_cancelled(prompts, update)
         {
-            let pending = prompts.remove(index).expect("index came from queue");
             prompt_outcome = Some((
                 pending.completion,
                 PromptOutcome::Stopped(StopReason::Cancelled),
             ));
         }
+        let ends_turn = match &envelope.event {
+            Event::TurnEnd { .. } => true,
+            Event::Lifecycle { status, .. } => idle_stop_reason(*status).is_some(),
+            Event::Update { update } => {
+                mark_uncertain(prompts, update)
+                    && self
+                        .sessions
+                        .get(&envelope.session_id)
+                        .and_then(|session| session.meta.as_ref())
+                        .is_some_and(|meta| idle_stop_reason(meta.status).is_some())
+            }
+            _ => false,
+        };
         if let Event::TurnEnd { stop_reason, .. } = &envelope.event {
             if let Some(index) = prompts.iter().position(|prompt| prompt.started) {
                 let pending = prompts.remove(index).expect("index came from queue");
@@ -492,6 +495,9 @@ impl BridgeState {
                 let pending = prompts.remove(index).expect("index came from queue");
                 prompt_outcome = Some((pending.completion, PromptOutcome::Stopped(reason)));
             }
+        }
+        if ends_turn && prompt_outcome.is_none() {
+            prompt_outcome = take_uncertain(prompts);
         }
         (prompt_outcome, cancel_active)
     }
@@ -1256,6 +1262,7 @@ impl Bridge {
                 cmid: cmid.clone(),
                 started: false,
                 cancel_requested: false,
+                uncertain: false,
                 completion: tx,
             });
         (cmid, rx)
@@ -3062,6 +3069,57 @@ mod tests {
         echo.cmid = Some(cmid.clone());
         assert!(bridge.state.lock().correlate_prompt(&echo).0.is_none());
         (cmid, completion)
+    }
+
+    /// A cancel that came too late ends the request as failed, not as
+    /// cancelled, and only when the message can no longer show up.
+    #[tokio::test]
+    async fn an_uncertain_cancel_waits_for_the_turn_and_is_not_called_cancelled() {
+        let uncertain = |cmid: &str| {
+            let update = serde_json::json!({
+                "sessionUpdate": crate::core::PROMPT_CANCEL_UNCERTAIN, "cmid": cmid,
+            });
+            envelope(2, Event::Update { update })
+        };
+        let (bridge, _commands) = fixture_bridge();
+        listed(&bridge, true);
+        let status = |status| {
+            let mut state = bridge.state.lock();
+            let session = state.sessions.get_mut("sess-1").unwrap();
+            session.meta.as_mut().unwrap().status = status;
+        };
+        // Busy: the message may still appear, and then its turn is cancelled.
+        status(Status::Busy);
+        let (cmid, _completion) = bridge.register_prompt("sess-1");
+        bridge.cancel_prompts("sess-1");
+        let mut state = bridge.state.lock();
+        assert!(state.correlate_prompt(&uncertain(&cmid)).0.is_none());
+        let mut echo = envelope(3, text_update("prompt"));
+        echo.cmid = Some(cmid);
+        assert!(state.correlate_prompt(&echo).1, "the cancel is routed");
+        state.pending_prompts.clear();
+        drop(state);
+        // It never appears: the turn's end settles the request.
+        let (cmid, _completion) = bridge.register_prompt("sess-1");
+        let idle = envelope(
+            4,
+            Event::Lifecycle {
+                status: Status::Exited,
+                detail: None,
+            },
+        );
+        let failed = |settled: Option<(_, PromptOutcome)>| {
+            matches!(settled, Some((_, PromptOutcome::Failed(_))))
+        };
+        let mut state = bridge.state.lock();
+        assert!(state.correlate_prompt(&uncertain(&cmid)).0.is_none());
+        assert!(failed(state.correlate_prompt(&idle).0));
+        drop(state);
+        // Already idle: at once.
+        status(Status::Exited);
+        let (cmid, _completion) = bridge.register_prompt("sess-1");
+        let settled = bridge.state.lock().correlate_prompt(&uncertain(&cmid)).0;
+        assert!(failed(settled));
     }
 
     #[tokio::test]

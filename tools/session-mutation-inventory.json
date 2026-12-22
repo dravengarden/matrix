@@ -522,7 +522,6 @@
     "call:commit_owner_notice_withdrawal": 1,
     "call:commit_recovery_draft_activation": 1,
     "call:drain_now": 1,
-    "call:push": 1,
     "call:record_prompt_dispatch": 1,
     "call:release_queue_editing_if_epoch": 1,
     "call:reserve_recovery_draft_activation": 1,
@@ -547,7 +546,6 @@
     "call:clear_queue": 1,
     "call:edit_draft": 1,
     "call:move_draft": 1,
-    "call:push": 1,
     "call:release_queue_editing_if_epoch": 1,
     "call:remove_draft": 1,
     "call:remove_queued": 1,
@@ -1042,6 +1040,7 @@
     "call:withdraw_unclaimed_peer_reminder": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
@@ -1190,6 +1189,7 @@
   },
   "components/store/src/model/settings_keys.rs": {
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 3,
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 3,
     "setting:SESSION_CAPABILITIES_PREFIX": 3,
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 3,
     "setting:SESSION_CLEARED_WORKER_PREFIX": 3,
@@ -1934,6 +1934,7 @@
     "call:set_setting": 3,
     "call:set_status_if_revision": 1,
     "call:settle_flight": 2,
+    "call:settle_restored_cancels": 1,
     "call:settle_stop": 1,
     "call:stop_after": 1,
     "call:submit_automatic": 1,
@@ -2032,6 +2033,8 @@
   "src/core/hub_in_flight.rs": {
     "call:clear_durable_handoff_head_if_matching": 1,
     "call:commit_lock_held": 1,
+    "call:emit_pending": 1,
+    "call:finish_cancel": 2,
     "call:finish_in_flight_pending_commit": 3,
     "call:note_dispatched": 1,
     "call:note_pending_save": 1,
@@ -2062,6 +2065,7 @@
     "store_write:UpdatePending": 2
   },
   "src/core/hub_managed_calls/withdrawals.rs": {
+    "call:cancel_late": 1,
     "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
     "call:finish_committed_recovery_park": 2,
@@ -2123,6 +2127,7 @@
     "call:edit_resource_wait": 1,
     "call:emit_pending": 7,
     "call:emit_pending_with_notice_ops": 7,
+    "call:finish_cancel": 1,
     "call:fire_scheduled_draft_at": 3,
     "call:note_dispatched": 2,
     "call:persist_steer_reservations": 4,
@@ -2199,6 +2204,15 @@
     "call:restore_externalized_images": 1,
     "call:set_status": 1,
     "ordering:sessions": 1
+  },
+  "src/core/hub_queue/returned_cancels.rs": {
+    "call:emit_pending": 2,
+    "call:finish_cancel": 2,
+    "call:note_cancel": 1,
+    "call:release_matching_in_flight_guard": 1,
+    "call:set_setting": 1,
+    "ordering:sessions": 2,
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1
   },
   "src/core/hub_queue/submit.rs": {
     "call:begin_direct_dispatch": 3,
@@ -2567,6 +2581,7 @@
     "call:push_turn_end_if_current": 1,
     "call:record_session_error": 2,
     "call:set_status": 1,
+    "call:settle_cancelled_return": 2,
     "call:settle_restart_interruption": 1,
     "call:take_pending_echo_for_undelivered": 2,
     "ordering:pending_commit_lock": 1

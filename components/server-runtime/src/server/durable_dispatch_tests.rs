@@ -288,6 +288,75 @@ async fn a_dispatch_returned_to_the_queue_leaves_one_row() {
     assert_eq!(first.crash().await.rows(), ["gated"]);
 }
 
+use crate::core::{PROMPT_CANCEL_UNCERTAIN as UNCERTAIN, PROMPT_CANCELLED as CANCELLED};
+
+impl Controller {
+    fn cancel(&self, cmid: &str) {
+        let op = crate::core::OwnerNoticeWithdrawalOp::CancelSubmitted { cmid };
+        assert!(matches!(
+            self.hub
+                .apply_or_preview_owner_notice_withdrawal(SESSION, &op),
+            crate::core::OwnerQueueMutation::AppliedSync(false)
+        ));
+    }
+
+    /// What the client was told about its cancels, as the transcript keeps it.
+    fn told(&self) -> Vec<String> {
+        let (events, _) = self.hub.snapshot(SESSION).unwrap();
+        let kinds = events.into_iter().filter_map(|row| match row.event {
+            Event::Update { update } => update["sessionUpdate"].as_str().map(str::to_owned),
+            _ => None,
+        });
+        kinds
+            .filter(|kind| [CANCELLED, UNCERTAIN].contains(&kind.as_str()))
+            .collect()
+    }
+}
+
+/// The cancel came while the prompt was with the dispatcher; the Controller
+/// stopped before the prompt came back. It is not queued again.
+#[tokio::test]
+async fn a_crash_between_a_cancel_and_the_return_drops_the_prompt() {
+    let mut first = Controller::start_with("claude-code").await;
+    first.submit("cancelled");
+    let _held = first.dispatched().await;
+    first.submit("behind");
+    first.cancel("cancelled");
+    let mut next = first.crash().await;
+    assert_eq!(next.rows(), ["behind"]);
+    assert_eq!(next.told(), [CANCELLED]);
+    assert!(
+        next.dispatches.try_recv().is_err(),
+        "a restore sends nothing"
+    );
+    // Settled for good: another restart finds nothing to report.
+    let key = format!(
+        "{}{SESSION}",
+        crate::core::settings_keys::SESSION_CANCELLED_PROMPTS_PREFIX
+    );
+    let last = next.crash().await;
+    assert_eq!(last.rows(), ["behind"]);
+    assert!(last.hub.setting(&key).is_none_or(|value| value.is_null()));
+}
+
+/// The prompt was handed to the Machine: it may have run, so the restart
+/// neither sends it nor calls it cancelled. A worker that proves it never ran
+/// settles the cancel later.
+#[tokio::test]
+async fn a_crash_after_the_handoff_reports_a_cancel_as_uncertain() {
+    let mut first = Controller::start_with("claude-code").await;
+    first.submit("cancelled");
+    let req = first.dispatched().await;
+    first.hand_off(&req).await;
+    first.cancel("cancelled");
+    let next = first.crash().await;
+    assert!(next.rows().is_empty());
+    assert_eq!(next.told(), [UNCERTAIN]);
+    assert!(next.hub.settle_cancelled_return(SESSION, "cancelled"));
+    assert!(next.rows().is_empty());
+    assert_eq!(next.told().last().unwrap(), CANCELLED);
+}
+
 /// Owner rule for provider accounts: a prompt that may have reached a Claude
 /// session is never sent again by a restart, while one that provably never
 /// left the Controller is dispatched once, by the ordinary gated drain.

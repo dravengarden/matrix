@@ -83,6 +83,8 @@ impl Drop for PendingUndeliveredRequeue {
 pub enum OwnerQueueMutation {
     /// No queued completion notice was affected; ordinary mutation applied synchronously.
     AppliedSync(bool),
+    /// Nothing was withdrawn: the prompt may have reached the agent.
+    TooLate,
     /// One or more queued completion notices are affected; await `StoreAckRx` and commit/abort.
     CommitPending(Box<PendingNoticeWithdrawal>, StoreAckRx),
     /// A queued completion notice was affected but durable store admission failed.
