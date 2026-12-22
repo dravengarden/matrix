@@ -116,7 +116,7 @@ pub(super) fn install(tx: &Connection) -> Result<()> {
 
 /// Why no turn can take a message to `recipient`, if none can.
 fn unreachable(tx: &Connection, recipient: &str) -> Result<Option<&'static str>> {
-    if core_rows::is_core(recipient) {
+    if core_rows::is_reserved(recipient) {
         return Ok(Some("recipient takes no messages"));
     }
     let deleted: bool = tx

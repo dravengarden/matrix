@@ -138,7 +138,7 @@ fn core_messages_respect_scope_deletion_and_reserved_senders() -> Result<()> {
     };
     assert!(home.core::<Notes, _>(|tx| tx.send(&foreign)).is_err());
     home.core::<Notes, _>(|tx| tx.send(&message("user")))?;
-    let core = "matrix.core/pack/owner/session";
+    let core = "matrix.core/4/pack/owner/session";
     assert_eq!(
         scalar(
             &home,
@@ -147,16 +147,18 @@ fn core_messages_respect_scope_deletion_and_reserved_senders() -> Result<()> {
         1
     );
     // No Pack can run as Core, and a reply to Core comes back.
-    let error = home
-        .commit(&Transition {
-            actor: core,
-            op_id: "forged",
-            expected_revision: 1,
-            effects: &[],
-            ..request(1)
-        })
-        .unwrap_err();
-    assert_eq!(error.to_string(), "actor unavailable");
+    for (actor, expected_revision) in [(core, 1), ("matrix.core", 0), ("matrix.other", 0)] {
+        let error = home
+            .commit(&Transition {
+                actor,
+                op_id: "forged",
+                expected_revision,
+                effects: &[],
+                ..request(1)
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "actor unavailable");
+    }
     home.commit(&Transition {
         op_id: "reply",
         expected_revision: 1,
@@ -196,10 +198,81 @@ fn core_rows_hold_and_release_objects() -> Result<()> {
     assert_eq!(home.collect_orphans()?, 0);
     assert_eq!(scalar(&home, "SELECT refcount FROM objects"), 1);
     home.core::<Notes, _>(|tx| tx.release("s/1"))?;
-    assert_eq!(scalar(&home, "SELECT count(*) FROM objects"), 0);
+    home.prune()?;
     assert_eq!(home.collect_orphans()?, 0, "grace starts at the release");
     home.db.execute("UPDATE released_objects SET at_ms=0", [])?;
+    home.prune()?;
+    assert_eq!(scalar(&home, "SELECT count(*) FROM objects"), 0);
     assert_eq!(home.collect_orphans()?, 1);
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn each_scope_and_component_has_a_core_sender_of_its_own() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.install_core::<Notes>()?;
+    // Joined with a slash, these two pairs would read the same.
+    let pairs = [("first", "a/b", "c"), ("second", "a", "b/c")];
+    let to = |(recipient, component, owner_scope)| CoreMessage {
+        owner_scope,
+        component,
+        recipient,
+        payload: b"1",
+    };
+    for pair in pairs {
+        assert!(home.core::<Notes, _>(|tx| tx.send(&to(pair)))?);
+    }
+    let due = home.due_deliveries(now_ms(), 10)?;
+    let seen: Vec<_> = due
+        .iter()
+        .map(|d| {
+            let component = d.component.as_deref().unwrap();
+            (d.actor.as_str(), component, d.owner_scope.as_str())
+        })
+        .collect();
+    assert_eq!(seen, pairs);
+    // A sender row that says something else is not used.
+    for (change, back) in [
+        (
+            "UPDATE actor_components SET component='x' WHERE component='a'",
+            "UPDATE actor_components SET component='a' WHERE component='x'",
+        ),
+        (
+            "UPDATE actors SET owner_scope='x' WHERE owner_scope='b/c'",
+            "UPDATE actors SET owner_scope='b/c' WHERE owner_scope='x'",
+        ),
+    ] {
+        assert_eq!(home.db.execute(change, [])?, 1);
+        assert!(home.core::<Notes, _>(|tx| tx.send(&to(pairs[1]))).is_err());
+        home.db.execute(back, [])?;
+    }
+    assert!(home.core::<Notes, _>(|tx| tx.send(&to(pairs[1])))?);
+    Ok(())
+}
+
+#[test]
+fn a_panic_leaves_no_transaction_open() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let object = home.cas().stage(b"pinned")?;
+    let path = dir.path().join("objects").join(object.digest());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        home.atomically(|home| -> Result<()> {
+            home.commit(&request(1))?;
+            home.keep(vec![object]);
+            panic!("a caller's bug")
+        })
+    }));
+    assert!(panicked.is_err());
+    age(&path, 30)?;
+    assert_eq!(home.collect_orphans()?, 1, "no longer pinned");
+    // The next commit is durable, not a part of the abandoned one.
+    assert!(!home.commit(&request(1))?.replay);
+    drop(home);
+    let mut home = open(dir.path())?;
+    assert_eq!(scalar(&home, "SELECT count(*) FROM log"), 1);
+    assert!(home.commit(&request(2))?.replay);
     Ok(())
 }

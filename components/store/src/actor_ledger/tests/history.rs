@@ -1,4 +1,5 @@
 use super::*;
+use crate::actor_ledger::history as ledger_history;
 
 fn step(revision: i64) -> Transition<'static> {
     Transition {
@@ -28,7 +29,8 @@ fn check_references(home: &HomeWriter) {
             home,
             "SELECT count(*) FROM objects o WHERE refcount<>
              (SELECT count(*) FROM log_objects l WHERE l.digest=o.digest)
-             +(SELECT count(*) FROM core_objects c WHERE c.digest=o.digest)"
+             +(SELECT count(*) FROM core_objects c WHERE c.digest=o.digest)
+             +(SELECT count(*) FROM released_objects r WHERE r.digest=o.digest)"
         ),
         0
     );
@@ -120,7 +122,6 @@ fn replaced_objects_are_collected_after_grace_and_kept_ones_are_not() -> Result<
     age(&path(&kept), 30)?;
     age(&path(&replaced), 30)?;
     assert_eq!(home.prune()?.references, 1);
-    assert_eq!(scalar(&home, "SELECT count(*) FROM objects"), 1);
     check_references(&home);
     // Published a month ago, but unreferenced only since now.
     assert_eq!(home.collect_orphans()?, 0);
@@ -128,6 +129,8 @@ fn replaced_objects_are_collected_after_grace_and_kept_ones_are_not() -> Result<
         "UPDATE released_objects SET at_ms=at_ms-?",
         [7 * DAY + 1000],
     )?;
+    home.prune()?;
+    assert_eq!(scalar(&home, "SELECT count(*) FROM objects"), 1);
     assert_eq!(home.collect_orphans()?, 1);
     assert!(!path(&replaced).exists());
     assert_eq!(home.cas().read(&kept)?, b"kept");
@@ -137,7 +140,73 @@ fn replaced_objects_are_collected_after_grace_and_kept_ones_are_not() -> Result<
         recorded(&mut home, &step(revision))?;
     }
     assert_eq!(home.prune()?.references, 1);
-    assert_eq!(scalar(&home, "SELECT count(*) FROM objects"), 0);
+    assert_eq!(scalar(&home, "SELECT count(*) FROM log_objects"), 0);
+    check_references(&home);
+    Ok(())
+}
+
+#[test]
+fn an_earlier_release_keeps_a_released_object_for_its_grace() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let object = home.cas().stage(b"released")?;
+    let digest = object.digest().to_owned();
+    drop(object);
+    age(&dir.path().join("objects").join(&digest), 30)?;
+    // The only thing the earlier collector asks about a file this old.
+    let kept = |home: &HomeWriter| {
+        scalar(
+            home,
+            &format!("SELECT count(*) FROM objects WHERE digest='{digest}' AND refcount>0"),
+        )
+    };
+    let age_release = |home: &HomeWriter| {
+        home.db
+            .execute("UPDATE released_objects SET at_ms=at_ms-?", [6 * DAY])
+    };
+    ledger_history::refer(&home.db, &digest)?;
+    ledger_history::unrefer(&home.db, &digest)?;
+    assert_eq!(kept(&home), 1);
+    // Taken up by two and dropped again: the grace starts over.
+    age_release(&home)?;
+    for step in [ledger_history::refer, ledger_history::refer] {
+        step(&home.db, &digest)?;
+    }
+    ledger_history::unrefer(&home.db, &digest)?;
+    assert_eq!(scalar(&home, "SELECT refcount FROM objects"), 2);
+    ledger_history::unrefer(&home.db, &digest)?;
+    assert_eq!(scalar(&home, "SELECT refcount FROM objects"), 1);
+    age_release(&home)?;
+    home.prune()?;
+    assert_eq!((kept(&home), home.collect_orphans()?), (1, 0));
+    age_release(&home)?;
+    home.prune()?;
+    assert_eq!((kept(&home), home.collect_orphans()?), (0, 1));
+    Ok(())
+}
+
+#[test]
+fn expired_releases_go_in_bounded_steps() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    home.db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<600)
+            INSERT INTO released_objects SELECT printf('%064d',i),0 FROM n;
+         INSERT INTO objects SELECT digest,1 FROM released_objects;",
+    )?;
+    let left = |home: &HomeWriter| scalar(home, "SELECT count(*) FROM objects");
+    // Expired releases alone are reason enough to prune.
+    let plan = ledger_history::plan(&home.db)?.expect("something to prune");
+    home.apply_prune(&plan)?;
+    assert_eq!(left(&home), 600 - 256);
+    home.prune()?;
+    assert_eq!(left(&home), 0);
+    let search: String = home.db.query_row(
+        "EXPLAIN QUERY PLAN SELECT rowid FROM released_objects WHERE at_ms<5 LIMIT 256",
+        [],
+        |row| row.get(3),
+    )?;
+    assert!(search.contains("released_objects_at"), "{search}");
     Ok(())
 }
 

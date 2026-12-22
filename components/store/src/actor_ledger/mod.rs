@@ -11,7 +11,7 @@ mod local_cas;
 mod resources;
 
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
-pub use core_rows::{CoreMessage, CoreTables, CoreTx};
+pub use core_rows::{CoreMessage, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
     Delivery, DeliveryCounts, DeliveryKind, ParkedDelivery, ScheduledEffect, TurnMeta, component_of,
 };

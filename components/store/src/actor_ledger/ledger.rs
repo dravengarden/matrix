@@ -167,6 +167,21 @@ pub struct HomeWriter {
     _lease: WriterLease,
 }
 
+/// An open transaction of several writes. However it ends, also by a panic,
+/// nothing stays open: a later write would join it and never become durable.
+struct Batch<'a>(&'a mut HomeWriter);
+
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        if !self.0.db.is_autocommit()
+            && let Err(error) = self.0.db.execute_batch("ROLLBACK")
+        {
+            tracing::error!(%error, "could not roll the ledger back");
+        }
+        self.0.pins.clear();
+    }
+}
+
 pub(super) fn configure(db: &Connection, writer: bool) -> Result<()> {
     if writer {
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -385,15 +400,10 @@ impl HomeWriter {
     pub fn atomically<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         ensure!(self.db.is_autocommit(), "nested commit");
         self.db.execute_batch("BEGIN IMMEDIATE")?;
-        let result = write(self).and_then(|value| {
-            self.db.execute_batch("COMMIT")?;
-            Ok(value)
-        });
-        if !self.db.is_autocommit() {
-            self.db.execute_batch("ROLLBACK")?;
-        }
-        self.pins.clear();
-        result
+        let batch = Batch(self);
+        let value = write(batch.0)?;
+        batch.0.db.execute_batch("COMMIT")?;
+        Ok(value)
     }
 
     pub fn commit(&mut self, t: &Transition<'_>) -> Result<Receipt> {
@@ -424,7 +434,7 @@ impl HomeWriter {
         check_epoch(&tx, t.home_epoch)?;
         authorize(&tx, t.authority)?;
         let scope = t.authority.owner_scope;
-        ensure!(!core_rows::is_core(t.actor), "actor unavailable");
+        ensure!(!core_rows::is_reserved(t.actor), "actor unavailable");
         ensure!(
             !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)

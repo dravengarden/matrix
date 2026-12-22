@@ -309,7 +309,9 @@ handler still sends through the normal dispatch path and its account gates.
 
 The ledger schema only grows, and its version stays at the one the previous
 release accepts. After a rollback that release opens the ledger, and what it
-commits is queued for the next release.
+commits is queued for the next release. That release does not know
+`matrix.undelivered`. An answer still queued at a rollback reaches the Pack as
+a `matrix.message` from the actor itself, with the answer as its payload.
 
 Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 `components/server-runtime/src/actor_runtime/scheduler.rs`,
@@ -340,8 +342,9 @@ the last one and prunes the rest every five minutes, in small transactions.
   must therefore keep the digest itself in its state, and an actor that takes
   over a digest from a message must reference the Object in its own turn.
 - `refcount` always equals the number of references. The seven days of grace
-  start when the last one ends, or at publication if that is later. Pins and
-  backups protect bytes as in req-ab5305.
+  start when the last one ends, or at publication if that is later. Until they
+  are over the Object stays counted, so the previous release keeps it too. Pins
+  and backups protect bytes as in req-ab5305.
 - A settled effect keeps its identity for good. Its payload goes once its
   operation can no longer be repeated.
 - A deleted actor keeps no history.
@@ -355,6 +358,8 @@ Source: `components/store/src/actor_ledger/history.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::pruning_keeps_two_snapshots_receipts_and_outstanding_work`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::replaced_objects_are_collected_after_grace_and_kept_ones_are_not`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_object_in_undelivered_work_survives_pruning`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_earlier_release_keeps_a_released_object_for_its_grace`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::expired_releases_go_in_bounded_steps`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_leaves_no_history`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_message_to_a_deleted_actor_answers_the_sender`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
@@ -365,7 +370,9 @@ Rust Core can keep its own tables in the ledger, named `core_<domain>_*`. A
 domain declares them as an ordered list of additive steps. Core rows, messages
 to actors and Object references of one write commit together or not at all, and
 can also join an actor's transition. A recipient sees an ordinary
-`matrix.message` from `matrix.core`. No Pack can run or send as that sender. A
+`matrix.message` from `matrix.core`. Actor names that start with `matrix.` are
+reserved, at admission and in the ledger, so no Pack can run or send as that
+sender. Each scope and component has a Core sender of its own. A
 message to a deleted actor is not queued, Core is told, and the rows still
 commit.
 
@@ -374,6 +381,8 @@ Source: `components/store/src/actor_ledger/core_rows.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_commit_with_their_message_or_not_at_all`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_transition_and_core_rows_share_one_commit`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_messages_respect_scope_deletion_and_reserved_senders`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::each_scope_and_component_has_a_core_sender_of_its_own`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_panic_leaves_no_transaction_open`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_hold_and_release_objects`
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
 use crate::digest::hex_sha256;
@@ -163,11 +163,9 @@ impl LocalCas {
             if old
                 && file.try_lock().is_ok()
                 && !db.query_row(
-                    // The file dates from publication. Grace also counts from
-                    // the moment the last reference went away.
-                    "SELECT EXISTS(SELECT 1 FROM objects WHERE digest=?1 AND refcount>0)
-                     OR EXISTS(SELECT 1 FROM released_objects WHERE digest=?1 AND at_ms>?2)",
-                    params![name, super::ledger::now_ms() - GRACE_MS],
+                    // A released Object stays counted for its own grace period.
+                    "SELECT EXISTS(SELECT 1 FROM objects WHERE digest=? AND refcount>0)",
+                    [name],
                     |row| row.get::<_, bool>(0),
                 )?
             {
