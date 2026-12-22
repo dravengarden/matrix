@@ -6,6 +6,8 @@ use crate::prompt_origin::RequestCaller;
 use crate::scheduler::{WAKEUP_PREFIX, run_scheduler};
 use std::time::Duration;
 
+mod lost_handoffs;
+
 const SESSION: &str = "durable-dispatch";
 const PERSON: &RequestCaller = &RequestCaller::Person;
 

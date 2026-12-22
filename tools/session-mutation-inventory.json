@@ -1061,8 +1061,11 @@
     "call:drain_teardown_requeues": 1,
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
-    "call:set_scheduler_tx": 1,
-    "call:settle_lost_handoffs": 1
+    "call:set_scheduler_tx": 1
+  },
+  "components/server-runtime/src/server/startup_tasks/lost_handoffs.rs": {
+    "call:park_lost_handoff": 1,
+    "call:retire_lost_handoff": 1
   },
   "components/server-runtime/src/server/state.rs": {
     "call:set_config_option_filter": 1
@@ -2320,9 +2323,9 @@
   },
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
-    "call:park_lost_handoff": 1,
     "call:park_recovery_draft": 1,
-    "call:remove_draft_if_unchanged": 1
+    "call:remove_draft_if_unchanged": 1,
+    "call:retire_lost_handoff": 1
   },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,

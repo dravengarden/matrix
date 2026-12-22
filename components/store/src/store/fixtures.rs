@@ -182,6 +182,16 @@ impl Store {
             StorageBackend::Sqlite(db) => TestPool::Sqlite(&db.pool),
         }
     }
+
+    /// Take the transcript of `id` away to a ledger this process does not
+    /// have, or bring it back.
+    pub async fn hide_transcript(&self, id: &str, hidden: bool) -> anyhow::Result<()> {
+        if hidden {
+            self.mark_transcript(id, true).await
+        } else {
+            self.unmark_transcript(id).await
+        }
+    }
 }
 
 /// Advance a dormant fixture using the R1 journal and confirmed synthetic
