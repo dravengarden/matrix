@@ -2488,6 +2488,7 @@
   },
   "src/core/startup_failure.rs": {
     "call:arm_startup_cleanup": 2,
+    "call:settle_startup": 3,
     "ordering:sessions": 5,
     "ordering:settings": 6,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,

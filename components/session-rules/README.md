@@ -54,7 +54,7 @@ the dependency, and replace the `#[path]` module with
 | Family | Module | Hub adapter | State |
 | --- | --- | --- | --- |
 | Pending approvals and questions | `attention` | `session_attention.rs` | done |
-| Failed first launch and its retirement | - | `startup_failure.rs` | moving next, on this branch |
+| Failed first launch and its retirement | `startup` | `startup_failure.rs` | done; finding the consumed notice in the log is a query and stays |
 | Context reading, compaction, renewal boundary, hibernation admission | - | `context_rollover.rs` | moving next, on this branch |
 | Turn shape: fork points, turn end, renewal still unanswered | - | `rule_inputs.rs` (`rule_row`) | moving next, on this branch |
 | Native fork life | - | `session_fork.rs` | moving next, on this branch |

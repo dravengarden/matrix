@@ -279,6 +279,17 @@ no prior inventory count is reduced.
 | `components/store/src/store/plugin_operations.rs` | `call:begin_plugin_uninstall_inner` (0 → 2) | D | F6/F11, review A/G: checked writer and test-only compatibility adapter share the uninstall transaction | typed Plugin transaction reservation; retain fixture adapter |
 | `src/supervisor/session_agent_advance.rs` | `call:set_status` (0 → 1) | L | F11/F13, review D: moved recovery replacement status publication to agent-checked handoff owner | typed lifecycle receipt projection |
 
+### Session rule extraction edges
+
+Moving a rule family to `components/session-rules` leaves one place in the Hub
+that applies the family's decision. These helpers gather writes that already
+existed in the same file under the same lock; none adds a field, a store write
+or a caller from outside. Scope codes are those of the S1 table.
+
+| Source | Counted edge | Scope | What it gathers | Retirement at shared executor |
+| --- | --- | --- | --- | --- |
+| `src/core/startup_failure.rs` | `call:settle_startup` (0 → 3) | S | startup checkpoint, cleanup intent and restored mark | startup rule transition |
+
 ## Ordering and admission
 
 Each logical Session has an ordered command position for diagnostics,

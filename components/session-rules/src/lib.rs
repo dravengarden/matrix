@@ -14,5 +14,6 @@
 pub mod attention;
 mod kernel;
 pub mod snapshot;
+pub mod startup;
 
 pub use kernel::{Never, Now, Outcome, Rules, Status, settled};
