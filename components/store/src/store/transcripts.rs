@@ -23,6 +23,7 @@ use crate::actor_ledger::LocalCas;
 
 #[cfg(test)]
 mod direct_reads;
+mod pages;
 
 /// What a row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
