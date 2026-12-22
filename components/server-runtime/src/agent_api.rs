@@ -1038,12 +1038,11 @@ const SWARM_TYPES: &str = r#"
 // Read-only (side-effect-free): matrix.swarm.status(), matrix.swarm.models(), matrix.swarm.read({channel?,since?,limit?}).
 // Actions via matrix_execute:
 // - swarm.read (no operation): {channel?,since?,limit?,peek?} -> advances read cursors contiguously unless peek:true.
-// - swarm.add (operation): {name,brief,workspace?:"inherit"|"share"|"branch",n?,tasks?,model?,fork?,channel?,enable_write_tools?,enable_mcp_tools?}.
-// - swarm.post (operation): {channel?,body,mentions?,screenshot?}.
+// - swarm.add (operation): {name,brief,workspace?:"inherit"|"share"|"branch",n?,tasks?,model?,channel?,read_only?,enable_write_tools?,enable_mcp_tools?}. inherit is a read-only copy of your worktree. Workers start in the background, one by one; swarm.status() shows each.
+// - swarm.post (operation): {channel?,body,mentions?}. Naming a worker (@name) wakes it once it is idle.
 // - swarm.claim (no operation): {channel?}.
 // - swarm.complete_task (no operation): {task_id,summary?}.
-// - swarm.model (operation): {name?,model}.
-// - swarm.kill (operation): {name}.
+// - swarm.model / swarm.kill (operation, coordinator only): {name,model} / {name}.
 // - swarm.stop / swarm.resume (operation, coordinator only): {name}.
 // - swarm.title / swarm.plan / swarm.close (operation, coordinator only).
 "#;

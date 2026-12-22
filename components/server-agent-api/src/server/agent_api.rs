@@ -540,7 +540,7 @@ impl Host for SessionHost<'_> {
                 "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
                 "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
                 "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
-                "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
+                "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args),
                 "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
                 "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
                 "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,

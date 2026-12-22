@@ -443,16 +443,6 @@ impl PendingEventBatch {
     }
 
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> BatchFlushOutcome {
-        let turn_ends: Vec<(String, String)> = self
-            .events
-            .values()
-            .filter_map(|env| match &env.event {
-                crate::agent_model::Event::TurnEnd { stop_reason, .. } => {
-                    Some((env.session_id.clone(), stop_reason.clone()))
-                }
-                _ => None,
-            })
-            .collect();
         let workflow_turn_ends: Vec<(String, u64, String)> = self
             .events
             .values()
@@ -494,9 +484,8 @@ impl PendingEventBatch {
                     workflow_prompt_echoes,
                 );
             }
-            if !turn_ends.is_empty() {
+            if !workflow_turn_ends.is_empty() {
                 super::super::workflows::reconcile::notify_turn_ends_committed(workflow_turn_ends);
-                super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
             }
         }
         if self.events.is_empty() {

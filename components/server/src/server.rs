@@ -937,9 +937,10 @@ async fn start_home_actors(
     let Some(home) = home else {
         return;
     };
-    matrix_server_runtime::server::quota_actor::start(&state.accounts, &home.service).await;
+    quota_actor::start(&state.accounts, &home.service).await;
+    let effects = swarms::install(state, &home.service).await;
     home.service
-        .start_actors(Default::default(), state.shutdown.clone())
+        .start_actors(effects, state.shutdown.clone())
         .await;
 }
 
@@ -1126,12 +1127,6 @@ fn spawn_background_tasks(
         )),
         tokio::spawn(
             matrix_server_runtime::server::subagents::reconcile::run_reconciler(
-                Arc::clone(state),
-                state.shutdown.clone(),
-            ),
-        ),
-        tokio::spawn(
-            matrix_server_runtime::server::swarms::reconcile::run_reconciler(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),

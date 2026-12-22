@@ -30,29 +30,6 @@ struct PersistedSwarmIdentity {
     member_name: String,
 }
 
-/// RAII lease held across an in-flight Stage 3 Swarm worker start so cleanup,
-/// kill, Clear, revocation, and reconciler sweeps cannot prematurely confirm
-/// cleanup before the start driver finishes or aborts.
-pub struct SwarmStartLease {
-    hub: Weak<HubInner>,
-    worker_session_id: String,
-}
-
-impl Drop for SwarmStartLease {
-    fn drop(&mut self) {
-        if let Some(inner) = self.hub.upgrade() {
-            let mut leases = inner.swarm_start_leases.lock();
-            if let Some(count) = leases.get_mut(&self.worker_session_id) {
-                if *count <= 1 {
-                    leases.remove(&self.worker_session_id);
-                } else {
-                    *count -= 1;
-                }
-            }
-        }
-    }
-}
-
 /// RAII lease held across an in-flight Tier B `start_subagent` so cleanup,
 /// kill, Clear, revocation, and reconciler sweeps cannot prematurely confirm
 /// cleanup before the start driver finishes or aborts.
@@ -105,27 +82,6 @@ impl Hub {
             .lock()
             .get(session_id)
             .is_some_and(|s| s.meta.subagent_parent_id.is_some())
-    }
-
-    #[must_use]
-    pub fn acquire_swarm_start_lease(&self, worker_session_id: &str) -> SwarmStartLease {
-        let mut leases = self.inner.swarm_start_leases.lock();
-        *leases.entry(worker_session_id.to_owned()).or_insert(0) += 1;
-        SwarmStartLease {
-            hub: Arc::downgrade(&self.inner),
-            worker_session_id: worker_session_id.to_owned(),
-        }
-    }
-
-    #[must_use]
-    pub fn has_swarm_start_in_flight(&self, worker_session_id: &str) -> bool {
-        self.inner
-            .swarm_start_leases
-            .lock()
-            .get(worker_session_id)
-            .copied()
-            .unwrap_or(0)
-            > 0
     }
 
     /// Notify viewers of `coordinator_session_id` that its Swarm state changed.
@@ -311,7 +267,8 @@ impl Hub {
 
     /// Persist and project Stage 3 Swarm worker identity & trusted launch
     /// policy onto `session_id` (must be called before registering/launching the
-    /// worker). Never call this on a Swarm Coordinator session!
+    /// worker). Never call this on a Swarm Coordinator session! The worker is
+    /// also a durable subagent of its Coordinator.
     pub fn set_swarm_identity(&self, session_id: &str, policy: SwarmLaunchPolicy) {
         let ident = PersistedSwarmIdentity {
             swarm_id: policy.swarm_id.clone(),
@@ -327,8 +284,13 @@ impl Hub {
             format!("{SESSION_SWARM_POLICY_PREFIX}{session_id}"),
             serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
         );
+        self.set_setting(
+            format!("{SESSION_SUBAGENT_PARENT_PREFIX}{session_id}"),
+            serde_json::json!(&policy.coordinator_session_id),
+        );
         let mut sessions = self.inner.sessions.lock();
         if let Some(s) = sessions.get_mut(session_id) {
+            s.meta.subagent_parent_id = Some(policy.coordinator_session_id.clone());
             s.meta.swarm_id = Some(ident.swarm_id);
             s.meta.swarm_coordinator_id = Some(ident.coordinator_session_id);
             s.meta.swarm_member_id = Some(ident.member_id);
@@ -361,35 +323,6 @@ impl Hub {
                 s.meta.swarm_member_id = Some(ident.member_id);
                 s.meta.swarm_member_name = Some(ident.member_name);
                 s.meta.swarm_policy = policy;
-            }
-        }
-    }
-
-    /// Reconcile restored Hub sessions against authoritative durable `swarm_members`
-    /// rows at startup (fail-closed):
-    /// - Any session present in `durable` receives the DB-authoritative `swarm_*`
-    ///   identity and `SwarmLaunchPolicy` even if async settings lagged.
-    /// - Any restored session claiming `swarm_member_id` that is NOT in `durable`
-    ///   has `swarm_policy` stripped to `None` so it cannot launch or act as a worker.
-    pub fn reconcile_swarm_identities(&self, durable: &[(String, SwarmLaunchPolicy)]) {
-        let map: std::collections::HashMap<&str, &SwarmLaunchPolicy> = durable
-            .iter()
-            .map(|(sid, policy)| (sid.as_str(), policy))
-            .collect();
-        let mut guard = self.inner.sessions.lock();
-        for session in guard.values_mut() {
-            if let Some(&policy) = map.get(session.meta.id.as_str()) {
-                session.meta.swarm_id = Some(policy.swarm_id.clone());
-                session.meta.swarm_coordinator_id = Some(policy.coordinator_session_id.clone());
-                session.meta.swarm_member_id = Some(policy.member_id.clone());
-                session.meta.swarm_member_name = Some(policy.member_name.clone());
-                session.meta.swarm_policy = Some(policy.clone());
-            } else if session.meta.swarm_member_id.is_some() {
-                // Fail closed: strip swarm_policy AND mark closing so BOTH
-                // require_runtime_launch (supervisor/execution) and Agent API
-                // refuse to run or authorize an orphaned worker session.
-                session.meta.swarm_policy = None;
-                session.meta.closing = true;
             }
         }
     }
@@ -464,19 +397,6 @@ mod tests {
         assert!(!hub.has_subagent_start_in_flight("child-1"));
     }
 
-    #[test]
-    fn swarm_start_lease_is_reference_counted_for_concurrent_callers() {
-        let hub = Hub::new();
-        assert!(!hub.has_swarm_start_in_flight("worker-1"));
-        let l1 = hub.acquire_swarm_start_lease("worker-1");
-        let l2 = hub.acquire_swarm_start_lease("worker-1");
-        assert!(hub.has_swarm_start_in_flight("worker-1"));
-        drop(l2);
-        assert!(hub.has_swarm_start_in_flight("worker-1"));
-        drop(l1);
-        assert!(!hub.has_swarm_start_in_flight("worker-1"));
-    }
-
     /// Ratchet test: forbids raw `is_subagent_child(` or `subagent_parent_id.is_some()` /
     /// `subagent_parent_id.is_none()` child-gate checks outside `is_orchestrated_child` and
     /// Stage 2 subagent-specific modules so Stage 2 and Stage 3 child gates can never drift.
@@ -544,8 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_swarm_identities_fails_closed_and_preseeded_identity_suppresses_sidebar_broadcast()
-    {
+    fn a_swarm_worker_registers_hidden_and_needs_its_policy_to_launch() {
         use crate::core::{Hub, SessionOrigin, SessionRegistration};
         use crate::runtime_wire::SwarmLaunchPolicy;
         let hub = Hub::new();
@@ -593,15 +512,12 @@ mod tests {
             "swarm child must stay hidden from client root session list"
         );
 
-        // Reconciling against empty durable swarm_members must strip swarm_policy,
-        // mark closing=true, and cause require_runtime_launch() to fail closed!
-        hub.reconcile_swarm_identities(&[]);
-        let info = hub.session_info("sess-ghost").expect("session present");
-        assert!(info.meta.closing);
-        assert!(info.meta.swarm_policy.is_none());
-        assert!(
-            info.meta.require_runtime_launch().is_err(),
-            "orphaned swarm worker missing durable policy must be refused at launch"
-        );
+        let mut meta = hub
+            .session_info("sess-ghost")
+            .expect("session present")
+            .meta;
+        assert_eq!(meta.subagent_parent_id.as_deref(), Some("coord-1"));
+        meta.swarm_policy = None;
+        assert!(meta.require_runtime_launch().is_err());
     }
 }

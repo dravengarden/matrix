@@ -34,8 +34,6 @@ pub struct Report {
     #[serde(skip)]
     subagents_stopped: bool,
     #[serde(skip)]
-    swarms_stopped: bool,
-    #[serde(skip)]
     workflows_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
@@ -56,20 +54,16 @@ impl Report {
         self.subagents_stopped
     }
 
-    pub fn swarms_stopped(&self) -> bool {
-        self.swarms_stopped
-    }
-
     pub fn workflows_stopped(&self) -> bool {
         self.workflows_stopped
     }
 }
 
-/// The caller supplies its owner-authorized login canceller, subagent stopper,
-/// swarm stopper, and workflow stopper. Each stage still performs its own
+/// The caller supplies its owner-authorized login canceller, subagent stopper
+/// and workflow stopper. Each stage still performs its own
 /// admission checks; this initial snapshot is not authority.
 #[allow(clippy::too_many_arguments)]
-pub async fn run<F, Fut, S, SubFut, W, SwarmFut, WF, WfFut>(
+pub async fn run<F, Fut, S, SubFut, WF, WfFut>(
     store: &Store,
     router: &RuntimeRouter,
     machine_control: &crate::machine_control::MachineControl,
@@ -78,7 +72,6 @@ pub async fn run<F, Fut, S, SubFut, W, SwarmFut, WF, WfFut>(
     operation: &str,
     cancel_login: F,
     stop_subagents: S,
-    stop_swarms: W,
     stop_workflows: WF,
 ) -> Result<Report>
 where
@@ -86,8 +79,6 @@ where
     Fut: Future<Output = Result<()>>,
     S: FnOnce(String) -> SubFut,
     SubFut: Future<Output = bool>,
-    W: FnOnce(String) -> SwarmFut,
-    SwarmFut: Future<Output = bool>,
     WF: FnOnce(String) -> WfFut,
     WfFut: Future<Output = bool>,
 {
@@ -141,7 +132,7 @@ where
             },
         }
     });
-    let (logins, sessions, bg_stopped, subagents_stopped, swarms_stopped, workflows_stopped) = tokio::join!(
+    let (logins, sessions, bg_stopped, subagents_stopped, workflows_stopped) = tokio::join!(
         logins,
         batch::stop_sessions(store, router, owner, operation),
         crate::machine_control::background_command::stop_account_background_commands(
@@ -151,7 +142,6 @@ where
             "account_revoking",
         ),
         stop_subagents(receipt.account_id.as_str().to_owned()),
-        stop_swarms(receipt.account_id.as_str().to_owned()),
         stop_workflows(receipt.account_id.as_str().to_owned())
     );
     let sessions: Vec<_> = sessions?
@@ -167,13 +157,12 @@ where
         })
         .collect();
     // Do not erase central grant material while a planned session, any Target
-    // Machine background command, any durable subagent, any Swarm worker, or
+    // Machine background command, any durable subagent, or
     // any Target-hosted workflow / workflow child agent for this account may
     // still be active or unconfirmed.
     let ready = sessions.iter().all(|target| target.state == State::Stopped)
         && bg_stopped
         && subagents_stopped
-        && swarms_stopped
         && workflows_stopped;
     let local_grants =
         revoke_local_grants_step(store, vault, owner, operation, plan, ready).await?;
@@ -183,7 +172,6 @@ where
         sessions,
         background_commands_stopped: bg_stopped,
         subagents_stopped,
-        swarms_stopped,
         workflows_stopped,
         local_grants,
         native_logout: State::Pending,

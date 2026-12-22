@@ -8,7 +8,7 @@
 //! session rollover.
 
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
-use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, ensure};
@@ -552,7 +552,6 @@ macro_rules! notice_impl {
         $p_update:literal,
         $p_delivery:literal,
         $stop_reason:literal,
-        $advance_swarm_delivered_fn:path,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -967,41 +966,6 @@ macro_rules! notice_impl {
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
                 let key = notice_key(completion_id);
-                if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
-                    && reason == "turn_completed"
-                {
-                    let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::mark_call_notice_consumed").await?;
-                    let sql = format!(
-                        "UPDATE {table} \
-                         SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
-                             reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                         WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed' \
-                         RETURNING swarm_id, target_participant_id, covered_cursors_json",
-                        $max_fn
-                    );
-                    let updated: Option<(String, String, String)> = sql::query_as(&sql)
-                        .bind(parent)
-                        .bind(completion_id)
-                        .bind(echo_seq)
-                        .bind(reason)
-                        .bind(now_ms)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                    if let Some((swarm_id, participant_id, covered_json)) = updated {
-                        $advance_swarm_delivered_fn(
-                            &mut tx,
-                            &swarm_id,
-                            &participant_id,
-                            &covered_json,
-                            now_ms,
-                        )
-                        .await?;
-                        sql::commit(tx).await?;
-                        return Ok(true);
-                    }
-                    sql::commit(tx).await?;
-                    return Ok(false);
-                }
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1330,7 +1294,6 @@ notice_impl!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "(e.payload ->> 'stop_reason')",
-    crate::store::swarms::advance_delivered_seq_from_covered_pg,
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1352,7 +1315,6 @@ notice_impl!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "json_extract(e.payload, '$.stop_reason')",
-    crate::store::swarms::advance_delivered_seq_from_covered_sqlite,
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",

@@ -144,11 +144,6 @@ pub async fn recover_session_agent_advances(state: Arc<AppState>) {
 }
 
 async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()> {
-    let swarm_policies = store
-        .all_swarm_member_policies()
-        .await
-        .context("loading durable swarm member launch policies")?;
-    hub.reconcile_swarm_identities(&swarm_policies);
     hub.restore_workflow_agent_identities();
     let workflow_agents = store
         .non_confirmed_workflow_agents()

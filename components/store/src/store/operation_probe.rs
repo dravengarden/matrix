@@ -28,21 +28,4 @@ impl Store {
         });
         Ok(found.is_some())
     }
-
-    pub async fn swarm_member_operation_exists(
-        &self,
-        swarm: &str,
-        operation: &str,
-    ) -> Result<bool> {
-        let found: Option<String> = both!(self, db, {
-            sql::query_scalar(
-                "SELECT member_id FROM swarm_members WHERE swarm_id = $1 AND operation_id = $2 LIMIT 1",
-            )
-            .bind(swarm)
-            .bind(operation)
-            .fetch_optional(&db.pool)
-            .await?
-        });
-        Ok(found.is_some())
-    }
 }
