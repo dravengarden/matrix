@@ -205,6 +205,15 @@ Timers that come due while the Controller runs are not spaced. The limit of
 100 consecutive wakeups without an owner turn survives a restart: the count
 is read from the session's recorded dispatches.
 
+A failed session may be started again by a wakeup, a scheduled draft or a
+completion notice. For `claude-code` this happens once: if that worker fails
+too, all three wait, and the timeline says so once. Wakeups and drafts keep
+their schedule, notices stay queued and undelivered. A message, a retry or a
+cancel by the owner, or a turn that ends normally, starts the count again. The
+owner's message goes first; the notices follow one per turn, and overdue timers
+fire in turn. The count is stored with the session and survives a restart. An
+older Controller ignores it. Other providers have no such limit.
+
 The prompt API answers 202 only after the Store commit. If the commit is
 not confirmed within five seconds it answers 503 `prompt_save_unconfirmed`,
 an unknown outcome: the prompt may still run, and a retry with the same
@@ -230,6 +239,9 @@ Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::timers_due_while_running_do_not_wait_for_each_other`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::an_overdue_wakeup_waits_for_its_machine`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::a_restart_keeps_the_consecutive_wakeup_count`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_failed_claude_session_restarts_once_for_everything_nobody_asked_for`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_message_of_the_owner_goes_first_and_the_rest_follows`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::the_count_survives_a_restart_and_an_older_controller_ignores_it`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handed_off_prompt_is_not_restored_to_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_restart_never_resends_a_claude_prompt_that_may_have_been_sent`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_claude_handoff_during_another_queue_commit_is_not_sent_again`

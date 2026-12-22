@@ -7,7 +7,7 @@ use crate::agent_model::Event;
 use crate::transcript::position::Arrival;
 use crate::transcript::record::{Reader, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, LARGE_ROW, RECENT_OPS};
-use crate::transcript::writer::{HubChange, TranscriptWriter, WriterPolicy};
+use crate::transcript::writer::{HubChange, Reading, TranscriptWriter, WriterPolicy};
 
 struct Setup {
     writer: TranscriptWriter,
@@ -25,7 +25,7 @@ impl Setup {
     }
 
     fn send(&mut self, epoch: &str, seq: u64, event: Event, now: i64) {
-        let project = || Ok(vec![event.into()]);
+        let project = || Ok(Reading::Observed(vec![event.into()]));
         self.writer
             .machine("s", (epoch, seq), Arrival::First, now, project)
             .unwrap();

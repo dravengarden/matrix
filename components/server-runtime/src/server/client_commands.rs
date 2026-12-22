@@ -1468,6 +1468,9 @@ pub fn retry_turn_command(
     }
     state.supervisor.prepare_session(session_id).map(|_| {
         state.hub.retry_turn(session_id, caller, resolved_original);
+        if caller.is_person() {
+            state.hub.lift_automatic_hold(session_id);
+        }
     })
 }
 
@@ -1548,6 +1551,50 @@ mod residency_trash_tests {
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].cmid.as_deref(), Some("local-op"));
         assert!(!fixture.state.hub.session_is_cold(id));
+    }
+
+    /// A person who stops a session is there to see its next failure; another
+    /// agent that does is not.
+    #[tokio::test]
+    async fn only_the_owners_cancel_allows_another_automatic_restart() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let hub = &fixture.state.hub;
+        let id = "cancelled";
+        let owner = fixture
+            .add(id, "claude-code", false)
+            .await
+            .owner_user_id
+            .unwrap();
+        let principal = ProductPrincipal {
+            user_id: owner,
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let key = format!(
+            "{}{id}",
+            crate::core::settings_keys::SESSION_AUTOMATIC_RESTART_PREFIX
+        );
+        hub.set_setting(
+            key.clone(),
+            serde_json::json!({"cmid": "__wake__cancelled-1", "started": true, "held": false}),
+        );
+        let command = serde_json::json!({"type": "cancel", "session_id": id}).to_string();
+        for (caller, left) in [
+            (crate::prompt_origin::RequestCaller::agent("other"), true),
+            (crate::prompt_origin::RequestCaller::Person, false),
+        ] {
+            crate::server::client_ws::handle_command(
+                &fixture.state,
+                &principal,
+                &caller,
+                &command,
+                &mut Default::default(),
+                None,
+            )
+            .await;
+            let stored = hub.setting(&key).is_some_and(|value| !value.is_null());
+            assert_eq!(stored, left, "{caller:?}");
+        }
     }
 
     #[tokio::test]

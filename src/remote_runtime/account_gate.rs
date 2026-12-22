@@ -191,3 +191,63 @@ async fn record(
         anyhow::anyhow!("the account refusal of {session} is not stored yet: {error}")
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_account::ProviderAccountId;
+
+    /// The options of a worker that is not there wait with its launch, rather
+    /// than reaching the Machine alone.
+    #[tokio::test]
+    async fn options_wait_with_the_launch_of_a_held_account() {
+        let hub = crate::core::Hub::new();
+        let account = ProviderAccountId::try_from(uuid::Uuid::new_v4().to_string()).unwrap();
+        hub.create_session(crate::core::SessionRegistration {
+            id: "waiting".into(),
+            provider: "claude-code".into(),
+            provider_version: "1".into(),
+            provider_generation_digest: "sha256:provider".into(),
+            provider_account_id: account,
+            provider_auth_generation: Some(1),
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "test".into(),
+            origin: crate::model::SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some("owner".into()),
+            owner_username: None,
+        });
+        let session: crate::runtime_wire::StartSession =
+            serde_json::from_value(serde_json::json!({
+                "session_id": "waiting", "provider": "claude-code", "cwd": "/tmp",
+                "agent_session_id": null, "system": false, "generation": "gen-1",
+            }))
+            .unwrap();
+        let launch = CoreCommand::EnsureSession { session };
+        let option = CoreCommand::SetConfigOption {
+            session_id: "waiting".into(),
+            command_id: "option".into(),
+            config_id: "effort".into(),
+            value: "high".into(),
+        };
+        for (admission, goes) in [(Admission::Held, false), (Admission::Open, true)] {
+            let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            let gate: Gate = Arc::new(move |_, _| admission);
+            runtime.set_account_gate(gate, Arc::new(|_| None));
+            let mut unlaunched = std::collections::HashSet::new();
+            // One pass over the pending commands, the launch first.
+            for (key, command) in [("ensure:waiting", &launch), ("option", &option)] {
+                let shared = &runtime.shared;
+                let admitted =
+                    super::super::account_admits(shared, key, 1, command, &mut unlaunched);
+                assert_eq!(admitted.await.unwrap(), goes, "{key} {admission:?}");
+            }
+        }
+    }
+}

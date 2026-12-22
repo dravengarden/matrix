@@ -698,6 +698,9 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
         if *status != Status::Crashed {
             return None;
         }
+        if detail.as_deref() == Some(hub_queue::HELD_DETAIL) {
+            continue;
+        }
         if let Some(detail) = detail.as_deref() {
             return (!seen_detail_less_crash
                 || !matrix_store::account_controls::is_step_failure(detail))
@@ -2089,6 +2092,7 @@ impl Hub {
     /// Tell the scheduler a human turn arrived for a session, resetting its
     /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
     pub fn notify_human_turn(&self, session_id: &str) {
+        self.lift_automatic_hold(session_id);
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::HumanTurn {
                 session_id: session_id.to_owned(),

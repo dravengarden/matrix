@@ -1,5 +1,5 @@
 use crate::transcript::position::{
-    Arrival, Consumed, Cut, MissingReason, Observation, Position, Positions, Skipped,
+    Arrival, Consumed, Cut, Observation, Position, Positions, SkipReason, Skipped,
 };
 
 fn at(epoch: &str, durable: u64) -> Position {
@@ -26,7 +26,7 @@ fn apply(positions: &mut Positions, epoch: &str, seq: u64, rows: &[u64]) {
 }
 
 fn commit(positions: &mut Positions) -> Cut {
-    let cut = positions.begin_cut().expect("no cut is outstanding");
+    let cut = positions.begin_cut();
     positions.settle_cut();
     cut
 }
@@ -48,16 +48,16 @@ fn durable_moves_only_when_the_cut_is_settled() {
     assert_eq!(positions.durable("e"), 0);
     assert!(positions.acks_due().is_empty());
 
-    let cut = positions.begin_cut().unwrap();
+    let cut = positions.begin_cut();
     assert_eq!(cut.positions, [at("e", 3)]);
     // Input goes on while the commit is written, and stays out of it.
     apply(&mut positions, "e", 4, &[10]);
-    assert_eq!(positions.begin_cut(), None, "D cannot pass an open cut");
+    assert_eq!(positions.begin_cut().positions, [at("e", 4)]);
     assert!(positions.acks_due().is_empty());
 
     positions.settle_cut();
-    assert_eq!(positions.acks_due(), [at("e", 3)]);
-    assert_eq!(commit(&mut positions).positions, [at("e", 4)]);
+    assert_eq!(positions.acks_due(), [at("e", 3)], "D stops at each cut");
+    positions.settle_cut();
     assert_eq!(positions.acks_due(), [at("e", 4)], "one cumulative ACK");
 }
 
@@ -131,7 +131,7 @@ fn a_gap_on_a_live_connection_asks_for_a_replay() {
 
 #[test]
 fn a_first_sequence_above_one_is_held_until_somebody_names_the_reason() {
-    use MissingReason::{Handover, OwnerAccepted};
+    use SkipReason::{Handover, OwnerAccepted};
     let mut positions = Positions::default();
     let missing = |first, through| Observation::Missing { first, through };
     // Every reconnect reports it again; nothing is applied or acknowledged.

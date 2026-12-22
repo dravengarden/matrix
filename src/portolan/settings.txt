@@ -51,6 +51,7 @@ session_subagent_parent:
 session_subagent_policy:
 session_swarm_identity:
 session_swarm_policy:
+session_timer_restart:
 session_tools:
 session_trashed_with:
 session_trigger:

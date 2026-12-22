@@ -105,7 +105,8 @@ Changing one is a decision of its own.
 - `wakes_for_notice` does not look at a Clear, a move or a fork in progress, and
   `interrupts` does not look at the Trash.
 - An automatic prompt (wakeup, scheduled draft) starts a crashed session again
-  when the queue is empty, as the owner's own send does.
+  when the queue is empty, as the owner's own send does. For `claude-code` it
+  does so once (`State::unasked` in `stop`); other providers have no limit.
 - One prompt per turn is a limit per session. After an outage, sessions of one
   account that still have a worker hand their heads to the dispatcher together.
   For a named Claude account the dispatcher lets them start in turn; other

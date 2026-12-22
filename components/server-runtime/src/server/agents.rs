@@ -578,7 +578,7 @@ pub mod tests_support;
 
 #[cfg(test)]
 #[path = "agents_tests.rs"]
-mod tests;
+pub(in crate::server) mod tests;
 
 #[cfg(test)]
 #[path = "agents_conformance.rs"]

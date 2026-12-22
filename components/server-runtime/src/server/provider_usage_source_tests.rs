@@ -152,3 +152,45 @@ fn inactive_plugin_cannot_publish_usage_events() {
         "future-agent",
     ));
 }
+
+/// The events Hawk kept from 2026-12-10 on: Matrix Pi shares one adapter slot
+/// between its Providers, and its gateway names the Provider instead.
+#[test]
+fn a_shared_gateway_reports_for_the_agent_its_package_names() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap();
+    let plugins = std::sync::Arc::new(plugins);
+    let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
+    let source = include_str!("../../../../plugins/matrix-pi-deepseek/provider.json");
+    let (version, digest) = super::agents::tests::install_source(&catalog, source).unwrap();
+    let mut consumer = activated(
+        "matrix-pi-deepseek",
+        include_str!("../../../../plugins/matrix-pi-deepseek/host.json"),
+    );
+    consumer.plugin_version = Some(version.clone());
+    consumer.artifact_digest = Some(digest.clone());
+    let mut plugin = installed("matrix-pi-deepseek", PluginInstallationState::Active);
+    plugin.plugin_version = version;
+    plugin.generation_digest = digest;
+    let plugins = [plugin];
+    let runtime = crate::plugin_runtime::PluginRuntime::from_default_hosts(vec![
+        consumer,
+        activated(
+            "claude-deepseek",
+            include_str!("../../../../plugins/claude-deepseek/host.json"),
+        ),
+    ]);
+    let shared = super::provider_usage_shared_gateways(&plugins, &runtime, &catalog);
+    let allowed = |agent: &str| {
+        provider_usage_source_is_authorized(
+            &plugins,
+            &runtime,
+            &shared,
+            "claude-deepseek",
+            "deepseek",
+            agent,
+        )
+    };
+    assert!(allowed("matrix-pi-deepseek"));
+    assert!(!allowed("matrix-pi") && !allowed("deepseek-harness"));
+}

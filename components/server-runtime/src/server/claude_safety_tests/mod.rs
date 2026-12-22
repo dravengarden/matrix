@@ -39,6 +39,10 @@ trait Controller: Sized {
     async fn finish_sign_in(&self, started: login::Started);
     /// Send a queued message into the turn that runs now.
     async fn steer(&self, session: &str, id: &str);
+    /// Cancel the turn that runs now and send this instead.
+    async fn interrupt(&self, session: &str, text: &str);
+    /// Ask something beside the turn that runs now.
+    async fn ask_aside(&self, session: &str, question: &str);
     /// The store takes no change of an account until the result is dropped.
     async fn stall_account_writes(&self) -> Box<dyn std::any::Any>;
     /// Every waiting session waits for memory now, whatever it waited for.
@@ -93,6 +97,15 @@ macro_rules! suite {
             #[tokio::test]
             async fn a_command_past_the_account_gate_still_waits_for_the_hold() {
                 cases::a_command_past_the_account_gate_still_waits_for_the_hold::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_live_worker_is_not_interrupted_or_asked_aside_while_held() {
+                cases::a_live_worker_is_not_interrupted_or_asked_aside_while_held::<Subject>()
+                    .await;
+            }
+            #[tokio::test]
+            async fn a_refusal_found_on_reconnect_comes_before_waiting_work() {
+                cases::a_refusal_found_on_reconnect_comes_before_waiting_work::<Subject>().await;
             }
             #[tokio::test]
             async fn a_crash_before_the_hold_is_stored_loses_no_refusal() {

@@ -10,6 +10,24 @@ use super::{
 };
 
 impl Store {
+    /// Newest usage event format this build reads.
+    pub const USAGE_SCHEMA_VERSION: u16 = 4;
+
+    /// Why `event` can never be stored. An event of a newer format is not
+    /// judged: a newer Controller may read it.
+    #[must_use]
+    pub fn invalid_provider_usage_event(
+        producer_id: &str,
+        event: &crate::machine_protocol::ProviderUsageEvent,
+    ) -> Option<String> {
+        if event.schema_version > Self::USAGE_SCHEMA_VERSION {
+            return None;
+        }
+        validate_provider_usage_event(producer_id, event)
+            .err()
+            .map(|error| format!("{error:#}"))
+    }
+
     pub async fn ingest_provider_usage(
         &self,
         machine_id: &str,
