@@ -1271,3 +1271,829 @@ async fn failed_turn_retries_with_bounded_exponential_backoff_not_every_5s() {
 
     opened.shutdown().await.unwrap();
 }
+
+fn slow_supervisor_pack_value(delay_ms: u64) -> Value {
+    let mut pack = supervisor_pack_value();
+    let source = format!(
+        r#"export default {{ async fetch(request) {{
+            const path = new URL(request.url).pathname;
+            if (path === '/healthz') return new Response('ok');
+            const body = await request.json();
+            await new Promise((resolve) => setTimeout(resolve, {delay_ms}));
+            const snap = body.input;
+            const state = {{
+                sessionId: snap.sessionId,
+                incarnation: snap.incarnation,
+                clearGen: snap.clearGen,
+                lastSessionRev: snap.sessionRev,
+                lastAccountId: snap.accountId ?? null,
+                lastAccountControlRev: snap.accountControlRev,
+                lastObservedAtMs: snap.nowMs,
+                lastObservationApplied: true,
+                notice: null,
+                notifiedCauses: [],
+                pendingNotifications: [],
+            }};
+            return new Response(JSON.stringify({{
+                actorId: body.snapshot.actorId,
+                expectedVersion: body.snapshot.version,
+                opId: body.op_id,
+                state,
+                events: [],
+                messages: [],
+                wakes: [],
+                effects: [],
+                reservations: [],
+                resources: [],
+                objects: [],
+            }}));
+        }}}}"#
+    );
+    pack["generation_id"] = json!(hex_sha256(format!("slow-supervisor-{delay_ms}").as_bytes()));
+    pack["module_source"] = json!(source);
+    pack
+}
+
+async fn seed_scoped_session(
+    fixture: &Fixture,
+    id: &str,
+    provider: &str,
+    account_id: &str,
+    model: &str,
+    provider_version: &str,
+    queued_prompt_id: Option<&str>,
+) {
+    fixture.add(id, provider, false).await;
+    let store = fixture.state.store.as_ref().unwrap();
+    let mut loaded = store
+        .load_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.meta.id == id)
+        .unwrap();
+    loaded.meta.provider_account_id = ProviderAccountId::try_from(account_id.to_owned()).unwrap();
+    loaded.meta.provider_version = provider_version.to_owned();
+    loaded.meta.status = Status::Running;
+    loaded.meta.created_at_ms = Some(1_699_000_000_000);
+    loaded.config_preferences = json!({ "model": model });
+    if let Some(qid) = queued_prompt_id {
+        loaded.queue.push(QueuedMessage {
+            id: qid.into(),
+            text: "continue work".into(),
+            content: Vec::new(),
+            cmid: None,
+            schedule: None,
+            origin: None,
+            initiator: None,
+            explicit: None,
+        });
+    }
+    peer_fixtures::restore_loaded(&fixture.state.hub, loaded);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding1_controller_restart_keeps_monotonic_revision_and_never_caches_unapplied_notice() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let reset = now + 3_600_000;
+    let acct_a = "11111111-1111-4111-8111-000000000001";
+    let acct_b = "11111111-1111-4111-8111-000000000002";
+    seed_session(
+        &fixture,
+        "s-f1",
+        "antigravity",
+        acct_a,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f1", true)
+        .await
+        .unwrap();
+
+    // Advance session_rev to 3 in the Pack ledger (clear -> hold -> hold cleared -> hold).
+    assert!(matches!(
+        observe_session_at(state, "s-f1", now, false).await,
+        ObserveOutcome::Observed { notice: None, .. }
+    ));
+    seed_confirmed_rate_limit(state, acct_a, reset, now + 1_000).await;
+    assert!(matches!(
+        observe_session_at(state, "s-f1", now + 2_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            ..
+        }
+    ));
+    // Bump acct_a control revision higher than acct_b's will be.
+    seed_confirmed_rate_limit(state, acct_a, reset + 60_000, now + 3_000).await;
+    assert!(matches!(
+        observe_session_at(state, "s-f1", now + 4_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            ..
+        }
+    ));
+
+    // Simulate a Controller restart: reset Runtime's in-memory revision counter and caches
+    // while keeping the durable Home ledger and Store intact.
+    state
+        .session_supervisor
+        .session_rev
+        .store(0, Ordering::Release);
+    state.session_supervisor.detach_home();
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    // Now clear the hold and observe: MUST apply new cleared facts instead of hitting
+    // `ignored_stale_revision` and caching the stale pre-restart notice!
+    clear_account_rate_limit(state, acct_a, now + 5_000).await;
+    assert_eq!(
+        observe_session_at(state, "s-f1", now + 6_000, true).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert_eq!(state.session_supervisor.cached_notice("s-f1"), None);
+
+    // Switch session to acct_b whose account_control revision (1) is lower than acct_a's (3).
+    seed_confirmed_rate_limit(state, acct_b, reset + 120_000, now + 7_000).await;
+    let mut loaded = store
+        .load_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.meta.id == "s-f1")
+        .unwrap();
+    loaded.meta.provider_account_id = ProviderAccountId::try_from(acct_b.to_owned()).unwrap();
+    loaded.meta.created_at_ms = Some(1_699_000_000_000);
+    loaded.queue.push(QueuedMessage {
+        id: "q1".into(),
+        text: "continue work".into(),
+        content: Vec::new(),
+        cmid: None,
+        schedule: None,
+        origin: None,
+        initiator: None,
+        explicit: None,
+    });
+    peer_fixtures::restore_loaded(&state.hub, loaded);
+    match observe_session_at(state, "s-f1", now + 8_000, false).await {
+        ObserveOutcome::Observed {
+            notice: Some(n), ..
+        } => {
+            assert_eq!(n.account_id.as_deref(), Some(acct_b));
+        }
+        other => panic!("expected acct_b notice after account switch, got {other:?}"),
+    }
+
+    // If the actor ledger advances out-of-band (so the next turn is ignored as
+    // stale), Rust MUST NOT cache the stale notice against the new cleared facts,
+    // and raising the rev floor lets the subsequent observation apply cleanly.
+    let meta = state.hub.session_info("s-f1").unwrap().meta;
+    let out_of_band = snapshot::build_snapshot(state, &meta, 50, now + 9_000, false)
+        .await
+        .snapshot;
+    opened
+        .service
+        .component_turn(
+            COMPONENT,
+            &actor_id("s-f1"),
+            "oob-rev-50",
+            serde_json::to_value(&out_of_band).unwrap(),
+        )
+        .await
+        .unwrap();
+    clear_account_rate_limit(state, acct_b, now + 10_000).await;
+    // First observation sends rev < 50 -> Pack returns ignored_stale_revision (lastObservationApplied = false).
+    // Rust must NOT cache the stale notice against the cleared fact digest!
+    let stale_outcome = observe_session_at(state, "s-f1", now + 11_000, false).await;
+    assert!(matches!(
+        stale_outcome,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            ..
+        }
+    ));
+    // Next observation with the SAME cleared facts MUST NOT hit a poisoned cache:
+    // it runs with rev = 51 and cleanly clears the notice!
+    assert_eq!(
+        observe_session_at(state, "s-f1", now + 12_000, false).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert_eq!(state.session_supervisor.cached_notice("s-f1"), None);
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding2_failed_insert_and_crash_before_insert_retry_independently_of_cache_and_replay() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let reset = now + 3_600_000;
+    let acct = "22222222-2222-4222-8222-000000000001";
+    seed_session(
+        &fixture,
+        "s-f2-db",
+        "antigravity",
+        acct,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    seed_confirmed_rate_limit(state, acct, reset, now).await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f2-db", true)
+        .await
+        .unwrap();
+
+    // Part A: simulate transient DB failure on notification_intents insert.
+    store
+        .execute_for_test(
+            "CREATE TRIGGER fail_notify_insert BEFORE INSERT ON notification_intents \
+             BEGIN SELECT RAISE(ABORT, 'simulated_insert_failure'); END",
+        )
+        .await
+        .unwrap();
+
+    match observe_session_at(state, "s-f2-db", now, false).await {
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 0,
+        } => {}
+        other => panic!("expected notice with 0 notified during DB outage, got {other:?}"),
+    }
+    assert!(store.due_intents(i64::MAX, 50).await.unwrap().is_empty());
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 1);
+
+    // Recover DB; before backoff (now + 5s) does not retry yet; at backoff (now + 15s)
+    // retries and succeeds EVEN THOUGH facts are unchanged and Pack ledger gets 0 new turns!
+    store
+        .execute_for_test("DROP TRIGGER fail_notify_insert;")
+        .await
+        .unwrap();
+    assert!(matches!(
+        observe_session_at(state, "s-f2-db", now + 5_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 0,
+        }
+    ));
+    assert!(store.due_intents(i64::MAX, 50).await.unwrap().is_empty());
+    assert!(matches!(
+        observe_session_at(state, "s-f2-db", now + INITIAL_FAILURE_BACKOFF_MS, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 1,
+        }
+    ));
+    assert_eq!(store.due_intents(i64::MAX, 50).await.unwrap().len(), 1);
+    assert_eq!(opened.ledger_scalar("SELECT count(*) FROM seen_ops"), 1);
+
+    // Part B: simulate crash AFTER Pack turn committed pendingNotifications, BEFORE DB insert.
+    let acct_crash = "22222222-2222-4222-8222-000000000002";
+    seed_session(
+        &fixture,
+        "s-f2-crash",
+        "antigravity",
+        acct_crash,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    seed_confirmed_rate_limit(state, acct_crash, reset, now).await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f2-crash", true)
+        .await
+        .unwrap();
+    let meta = state.hub.session_info("s-f2-crash").unwrap().meta;
+    let pre_crash_snap = snapshot::build_snapshot(state, &meta, 1, now, false)
+        .await
+        .snapshot;
+    opened
+        .service
+        .component_turn(
+            COMPONENT,
+            &actor_id("s-f2-crash"),
+            "pre-crash-turn",
+            serde_json::to_value(&pre_crash_snap).unwrap(),
+        )
+        .await
+        .unwrap();
+    // No DB intent exists yet because we crashed before insert.
+    assert_eq!(store.due_intents(i64::MAX, 50).await.unwrap().len(), 1);
+
+    // Controller restarts and replays with is_replay = true -> must recover and insert!
+    state
+        .session_supervisor
+        .session_rev
+        .store(0, Ordering::Release);
+    state.session_supervisor.detach_home();
+    state.session_supervisor.attach_home(opened.service.clone());
+    assert!(matches!(
+        observe_session_at(state, "s-f2-crash", now + 20_000, true).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 1,
+        }
+    ));
+    assert_eq!(store.due_intents(i64::MAX, 50).await.unwrap().len(), 2);
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding3_start_does_not_block_controller_readiness_on_slow_pack() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let slow_pack = slow_supervisor_pack_value(600);
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&slow_pack)).await;
+
+    for i in 0..6 {
+        let sid = format!("s-f3-{i}");
+        seed_session(
+            &fixture,
+            &sid,
+            "antigravity",
+            "33333333-3333-4333-8333-000000000001",
+            None,
+            Status::Running,
+        )
+        .await;
+        store
+            .set_session_supervisor_opt_in(OWNER_ID, &sid, true)
+            .await
+            .unwrap();
+    }
+
+    let started = std::time::Instant::now();
+    start(state, Some(&opened.service)).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "start() blocked Controller readiness for {elapsed:?}"
+    );
+
+    // Background replay finishes all 6 sessions asynchronously.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut ready = 0;
+        for i in 0..6 {
+            if opened
+                .service
+                .local_state(&actor_id(&format!("s-f3-{i}")))
+                .await
+                .unwrap()
+                .is_some()
+            {
+                ready += 1;
+            }
+        }
+        if ready == 6 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background replay only completed {ready}/6 sessions"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    state.session_supervisor.detach_home();
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding4_get_requires_exact_owner_and_blocks_other_admin() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let acct = "44444444-4444-4444-8444-000000000001";
+    seed_session(
+        &fixture,
+        "s-f4",
+        "antigravity",
+        acct,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    seed_confirmed_rate_limit(state, acct, now + 3_600_000, now).await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f4", true)
+        .await
+        .unwrap();
+
+    // Another admin (`AdminRole::Operator`, different user_id) can see the session via
+    // session_is_visible, but GET /supervisor MUST refuse 403 without observing!
+    let other_admin = supervisor_http_router(
+        Arc::clone(state),
+        "other-admin-user",
+        crate::prompt_origin::RequestCaller::Person,
+    );
+    let (code, _) = call_http(&other_admin, "GET", "/api/sessions/s-f4/supervisor", None).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(state.session_supervisor.turn_attempts(), 0);
+    assert_eq!(
+        opened.service.local_state(&actor_id("s-f4")).await.unwrap(),
+        None
+    );
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding5_scoped_rate_limit_fallback_and_cached_usage_respect_quota_group() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    // Disable accounts.quota_holds so inspect_quota_hold uses the durable RateLimited fallback.
+    let raw =
+        "schema = 1\n[accounts]\nquota_holds = false\n[sessions]\nsupervisor_enabled = true\n";
+    let report = crate::config::check_text(crate::config::Scope::Service, raw, None);
+    assert!(report.is_valid(), "{}", report.render_text());
+    let _ = state.service_config.reload(&report);
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let reset = now + 3_600_000;
+    let acct = "55555555-5555-4555-8555-000000000001";
+    seed_scoped_session(
+        &fixture,
+        "s-f5-cg",
+        "antigravity",
+        acct,
+        "claude-opus-5-5",
+        "0.2.54",
+        Some("q1"),
+    )
+    .await;
+    seed_scoped_session(
+        &fixture,
+        "s-f5-gem",
+        "antigravity",
+        acct,
+        "gemini-4-neon",
+        "0.2.54",
+        Some("q1"),
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f5-cg", true)
+        .await
+        .unwrap();
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f5-gem", true)
+        .await
+        .unwrap();
+
+    // 1. Durable RateLimited scoped ONLY to gemini must NOT mark claude_gpt as held.
+    seed_confirmed_rate_limit(state, acct, reset, now).await;
+    assert_eq!(
+        observe_session_at(state, "s-f5-cg", now, false).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert!(matches!(
+        observe_session_at(state, "s-f5-gem", now, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 1,
+        }
+    ));
+
+    // 2. Cached usage with ONLY Gemini Models at 100% must NOT mark claude_gpt as held.
+    clear_account_rate_limit(state, acct, now + 5_000).await;
+    {
+        let slot = state.usage.native.entry(OWNER_ID, acct);
+        let mut entry = slot.data.lock();
+        entry.usage = Some(json!({
+            "observed_at_ms": now + 5_000,
+            "rate_limits": {
+                "rateLimitsByLimitId": {
+                    "0000-gemini-models": {
+                        "limitName": "Gemini Models",
+                        "primary": { "usedPercent": 100.0, "resetsAt": (reset / 1_000) }
+                    },
+                    "0100-claude-and-gpt-models": {
+                        "limitName": "Claude and GPT models",
+                        "primary": { "usedPercent": 12.0, "resetsAt": (reset / 1_000) }
+                    }
+                }
+            }
+        }));
+    }
+    assert_eq!(
+        observe_session_at(state, "s-f5-cg", now + 10_000, false).await,
+        ObserveOutcome::Observed {
+            notice: None,
+            notified: 0,
+        }
+    );
+    assert!(matches!(
+        observe_session_at(state, "s-f5-gem", now + 10_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            ..
+        }
+    ));
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding6_usage_and_control_holds_for_one_outage_emit_one_notification_and_recheck() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    // Pick a reset pair straddling a 5-minute rounding midpoint (1 minute apart,
+    // rounding into two different 5m buckets yet within the +-10m tolerance).
+    let midpoint = ((now + 3_600_000) / 300_000) * 300_000 + 150_000;
+    let usage_reset = midpoint - 30_000;
+    let control_until = midpoint + 30_000;
+    let acct = "66666666-6666-4666-8666-000000000001";
+    seed_scoped_session(
+        &fixture,
+        "s-f6",
+        "antigravity",
+        acct,
+        "gemini-4-neon",
+        "0.2.54",
+        Some("q1"),
+    )
+    .await;
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f6", true)
+        .await
+        .unwrap();
+
+    // First observed via cached usage.
+    {
+        let slot = state.usage.native.entry(OWNER_ID, acct);
+        let mut entry = slot.data.lock();
+        entry.usage = Some(json!({
+            "observed_at_ms": now,
+            "rate_limits": {
+                "rateLimitsByLimitId": {
+                    "0000-gemini-models": {
+                        "limitName": "Gemini Models",
+                        "primary": { "usedPercent": 100.0, "resetsAt": (usage_reset / 1_000) }
+                    }
+                }
+            }
+        }));
+    }
+    assert!(matches!(
+        observe_session_at(state, "s-f6", now, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 1,
+        }
+    ));
+    let intents = store.due_intents(i64::MAX, 50).await.unwrap();
+    assert_eq!(intents.len(), 1);
+    let intent = intents[0].clone();
+    let rest = intent
+        .dedupe_key
+        .strip_prefix(SUPERVISOR_QUOTA_PREFIX)
+        .unwrap();
+    assert!(notification_still_waits(state, &intent, rest));
+
+    // Enforced account control arrives for the same outage with 1-minute reset skew.
+    seed_confirmed_rate_limit(state, acct, control_until, now + 5_000).await;
+    assert!(matches!(
+        observe_session_at(state, "s-f6", now + 10_000, false).await,
+        ObserveOutcome::Observed {
+            notice: Some(_),
+            notified: 0,
+        }
+    ));
+    // Must STILL be exactly ONE notification intent, and live recheck must pass
+    // both in-process and after clearing in-memory active_outages (restart)!
+    assert_eq!(store.due_intents(i64::MAX, 50).await.unwrap().len(), 1);
+    assert!(notification_still_waits(state, &intent, rest));
+    state.session_supervisor.clear_active_outages_for_test();
+    assert!(notification_still_waits(state, &intent, rest));
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding7_stale_observer_cannot_restore_opt_in_after_put_disable() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let pack = supervisor_pack_value();
+    let (opened, _) = open_home_with_packs(home_dir.path(), Some(&pack)).await;
+    state.session_supervisor.attach_home(opened.service.clone());
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let acct = "77777777-7777-4777-8777-000000000001";
+    seed_session(
+        &fixture,
+        "s-f7",
+        "antigravity",
+        acct,
+        Some("q1"),
+        Status::Running,
+    )
+    .await;
+    seed_confirmed_rate_limit(state, acct, now + 3_600_000, now).await;
+
+    let router = supervisor_http_router(
+        Arc::clone(state),
+        OWNER_ID,
+        crate::prompt_origin::RequestCaller::Person,
+    );
+    let (code, _) = call_http(
+        &router,
+        "PUT",
+        "/api/sessions/s-f7/supervisor",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let intent = store.due_intents(i64::MAX, 50).await.unwrap().remove(0);
+    let rest = intent
+        .dedupe_key
+        .strip_prefix(SUPERVISOR_QUOTA_PREFIX)
+        .unwrap();
+    assert!(notification_still_waits(state, &intent, rest));
+
+    // Observer snapshots opt-ins (with preference revisions) BEFORE PUT disables it.
+    let stale_snapshot = store
+        .all_session_supervisor_opt_ins_with_revisions()
+        .await
+        .unwrap();
+    let stale_rev = stale_snapshot
+        .iter()
+        .find(|(owner, _, _)| owner == OWNER_ID)
+        .unwrap()
+        .1;
+
+    // Owner disables supervision via PUT.
+    let (code, _) = call_http(
+        &router,
+        "PUT",
+        "/api/sessions/s-f7/supervisor",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(
+        !state
+            .session_supervisor
+            .opted_in_sessions_for(OWNER_ID)
+            .contains(&"s-f7".to_owned())
+    );
+
+    // Stale observer applies its older snapshot and older single-session read -> MUST NOT put s-f7 back!
+    state
+        .session_supervisor
+        .replace_opt_ins_with_revisions(stale_snapshot);
+    assert!(
+        !state
+            .session_supervisor
+            .set_cached_opt_in_at_rev(OWNER_ID, "s-f7", true, stale_rev)
+    );
+    assert!(
+        !state
+            .session_supervisor
+            .opted_in_sessions_for(OWNER_ID)
+            .contains(&"s-f7".to_owned()),
+        "stale observer restored opt-in after PUT disabled it"
+    );
+    assert!(!notification_still_waits(state, &intent, rest));
+
+    opened.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finding8_deleting_session_removes_opt_in_and_cleans_orphans() {
+    let fixture = peer_fixtures::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let acct = "88888888-8888-4888-8888-000000000001";
+    seed_session(
+        &fixture,
+        "s-f8-keep",
+        "antigravity",
+        acct,
+        None,
+        Status::Running,
+    )
+    .await;
+    seed_session(
+        &fixture,
+        "s-f8-del",
+        "antigravity",
+        acct,
+        None,
+        Status::Running,
+    )
+    .await;
+
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f8-keep", true)
+        .await
+        .unwrap();
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f8-del", true)
+        .await
+        .unwrap();
+    store
+        .set_session_supervisor_opt_in(OWNER_ID, "s-f8-orphan", true)
+        .await
+        .unwrap();
+
+    // Deleting a session must remove its opt-in immediately in the store.
+    store.delete_session("s-f8-del").await.unwrap();
+    assert!(
+        !store
+            .session_supervisor_opt_in(OWNER_ID, "s-f8-del")
+            .await
+            .unwrap(),
+        "deleting session left opt-in behind"
+    );
+    assert!(
+        store
+            .session_supervisor_opt_in(OWNER_ID, "s-f8-keep")
+            .await
+            .unwrap()
+    );
+
+    // One-time orphan cleanup prunes pre-existing orphans and is idempotent.
+    assert_eq!(
+        store
+            .prune_orphaned_session_supervisor_opt_ins()
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        !store
+            .session_supervisor_opt_in(OWNER_ID, "s-f8-orphan")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .session_supervisor_opt_in(OWNER_ID, "s-f8-keep")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .prune_orphaned_session_supervisor_opt_ins()
+            .await
+            .unwrap(),
+        0
+    );
+}

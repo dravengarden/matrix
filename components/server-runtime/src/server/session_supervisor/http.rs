@@ -50,20 +50,38 @@ pub async fn get(
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
     let meta = info.meta;
+    let Some(owner) = meta.owner_user_id.as_deref() else {
+        return (
+            StatusCode::FORBIDDEN,
+            "only the session owner may view supervision",
+        )
+            .into_response();
+    };
+    if owner != auth.principal.user_id {
+        return (
+            StatusCode::FORBIDDEN,
+            "only the session owner may view supervision",
+        )
+            .into_response();
+    }
     let global_enabled = state.service_config.get(&SESSIONS_SUPERVISOR_ENABLED);
     let eligible = session_eligible(&state, &meta);
-    let enabled = match (meta.owner_user_id.as_deref(), state.store.as_ref()) {
-        (Some(owner), Some(store)) if eligible => store
-            .session_supervisor_opt_in(owner, &id)
+    let enabled = if eligible && let Some(store) = state.store.as_ref() {
+        match store
+            .session_supervisor_opt_in_with_revision(owner, &id)
             .await
-            .unwrap_or(false),
-        _ => false,
+        {
+            Ok((flag, rev)) => state
+                .session_supervisor
+                .set_cached_opt_in_at_rev(owner, &id, flag, rev),
+            Err(error) => {
+                tracing::warn!(session = %id, %error, "failed to load session supervisor opt-in");
+                return (StatusCode::SERVICE_UNAVAILABLE, "failed to load opt-in").into_response();
+            }
+        }
+    } else {
+        false
     };
-    if let Some(owner) = meta.owner_user_id.as_deref() {
-        state
-            .session_supervisor
-            .set_cached_opt_in(owner, &id, enabled);
-    }
     if !global_enabled {
         return Json(SupervisorResponse {
             global_enabled: false,
@@ -147,17 +165,22 @@ pub async fn set(
     let Some(store) = state.store.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "store unavailable").into_response();
     };
-    if let Err(error) = store
-        .set_session_supervisor_opt_in(owner, &id, body.enabled)
+    let rev = match store
+        .set_session_supervisor_opt_in_with_revision(owner, &id, body.enabled)
         .await
     {
-        tracing::warn!(session = %id, %error, "failed to persist session supervisor opt-in");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "failed to save opt-in").into_response();
-    }
+        Ok((_, rev)) => rev,
+        Err(error) => {
+            tracing::warn!(session = %id, %error, "failed to persist session supervisor opt-in");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "failed to save opt-in").into_response();
+        }
+    };
     state
         .session_supervisor
-        .set_cached_opt_in(owner, &id, body.enabled);
+        .set_cached_opt_in_at_rev(owner, &id, body.enabled, rev);
     if !body.enabled {
+        let lock = state.session_supervisor.session_lock(&id);
+        let _guard = lock.lock().await;
         state.session_supervisor.clear_view(&id);
     }
     get(State(state), Extension(auth), Path(id)).await

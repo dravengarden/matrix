@@ -12,6 +12,15 @@ use crate::server::AppState;
 use crate::store::task_notifications::Intent;
 use crate::task_notifications::{Occurrence, parse_supervisor_quota_key};
 
+/// Result of attempting to record one pending shared-cause notification.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DeliveryOutcome {
+    Inserted,
+    AlreadyRecorded,
+    NoLongerWaiting,
+    RetryableFailure(String),
+}
+
 /// Record one shared-cause owner notification if and only if live Controller
 /// state still confirms the global switch, opt-in, hold, and waiting work.
 pub(super) async fn record_if_still_waiting(
@@ -19,22 +28,36 @@ pub(super) async fn record_if_still_waiting(
     meta: &SessionMeta,
     proposal: &NotificationProposal,
     now_ms: i64,
-) -> bool {
+) -> DeliveryOutcome {
     if !state.service_config.get(&SESSIONS_SUPERVISOR_ENABLED) {
-        return false;
+        return DeliveryOutcome::NoLongerWaiting;
     }
     let Some(owner) = meta.owner_user_id.as_deref() else {
-        return false;
+        return DeliveryOutcome::NoLongerWaiting;
     };
     let Some(store) = state.store.as_ref() else {
-        return false;
+        return DeliveryOutcome::RetryableFailure("store unavailable".into());
     };
-    if !store
-        .session_supervisor_opt_in(owner, &meta.id)
+    let (opted_in_db, pref_rev) = match store
+        .session_supervisor_opt_in_with_revision(owner, &meta.id)
         .await
-        .unwrap_or(false)
     {
-        return false;
+        Ok(pair) => pair,
+        Err(error) => {
+            tracing::warn!(
+                session = %meta.id,
+                cause_id = %proposal.cause_id,
+                %error,
+                "failed to verify session supervisor opt-in before notifying"
+            );
+            return DeliveryOutcome::RetryableFailure(error.to_string());
+        }
+    };
+    if !state
+        .session_supervisor
+        .set_cached_opt_in_at_rev(owner, &meta.id, opted_in_db, pref_rev)
+    {
+        return DeliveryOutcome::NoLongerWaiting;
     }
     if !session_waits_for_cause_sync(
         state,
@@ -44,12 +67,13 @@ pub(super) async fn record_if_still_waiting(
         &proposal.cause_epoch,
         now_ms,
     ) {
-        return false;
+        return DeliveryOutcome::NoLongerWaiting;
     }
     let occurrence =
         Occurrence::supervisor_quota(&meta.id, owner, &proposal.cause_id, &proposal.cause_epoch);
-    match store.record_occurrence(&occurrence, now_ms).await {
-        Ok(()) => true,
+    match store.record_occurrence_inserted(&occurrence, now_ms).await {
+        Ok(true) => DeliveryOutcome::Inserted,
+        Ok(false) => DeliveryOutcome::AlreadyRecorded,
         Err(error) => {
             tracing::warn!(
                 session = %meta.id,
@@ -57,7 +81,7 @@ pub(super) async fn record_if_still_waiting(
                 %error,
                 "session supervisor notification could not be recorded"
             );
-            false
+            DeliveryOutcome::RetryableFailure(error.to_string())
         }
     }
 }

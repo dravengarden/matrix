@@ -6,6 +6,7 @@
 //! requests to any provider. Unknown facts remain `unknown`.
 
 use super::DELEGATED_QUOTA_WAIT_MS;
+use crate::account_controls;
 use crate::agent_model::Status;
 use crate::core::SessionMeta;
 use crate::digest::hex_sha256;
@@ -78,9 +79,21 @@ impl QuotaHoldFact {
 
     pub fn matches_cause(&self, cause_id: &str, cause_epoch: &str, now_ms: i64) -> bool {
         self.status == "confirmed"
-            && self.cause_id.as_deref() == Some(cause_id)
-            && self.cause_epoch.as_deref() == Some(cause_epoch)
             && self.reset_at_ms.is_none_or(|reset| reset > now_ms)
+            && self
+                .cause_id
+                .as_deref()
+                .zip(self.cause_epoch.as_deref())
+                .is_some_and(|(self_id, self_epoch)| {
+                    account_controls::outage_keys_reconcile(
+                        self_id,
+                        self_epoch,
+                        self.reset_at_ms,
+                        cause_id,
+                        cause_epoch,
+                        None,
+                    )
+                })
     }
 }
 
@@ -111,6 +124,7 @@ pub struct SupervisionSnapshot {
     #[serde(rename = "type")]
     pub kind: String,
     pub session_id: String,
+    pub account_id: Option<String>,
     pub incarnation: i64,
     pub clear_gen: i64,
     pub session_rev: u64,
@@ -172,6 +186,7 @@ struct StableDelegatedChild<'a> {
 #[derive(Serialize)]
 struct StableSnapshotFacts<'a> {
     session_id: &'a str,
+    account_id: Option<&'a str>,
     incarnation: i64,
     clear_gen: i64,
     has_waiting_work: bool,
@@ -186,6 +201,7 @@ struct StableSnapshotFacts<'a> {
 pub(crate) fn stable_fact_digest(snapshot: &SupervisionSnapshot) -> String {
     let stable = StableSnapshotFacts {
         session_id: &snapshot.session_id,
+        account_id: snapshot.account_id.as_deref(),
         incarnation: snapshot.incarnation,
         clear_gen: snapshot.clear_gen,
         has_waiting_work: snapshot.has_waiting_work,
@@ -235,14 +251,11 @@ fn inspect_session_quota_hold_with_stale(
             (QuotaHoldFact::confirmed(hold, now_ms), rev, None)
         }
         QuotaHoldCheck::None { control_revision } => {
-            // Governed accounts without an account_controls hold (such as named
-            // Claude accounts today) may still have a confirmed cached-usage hold,
-            // unless the account is stopped by a higher-severity control state.
-            if !controls::account_has_active_issue(
-                &state.accounts,
-                meta.provider_account_id.as_str(),
-                now_ms,
-            ) {
+            // Governed accounts without an applicable account_controls hold
+            // (such as named Claude accounts today or a sibling Antigravity
+            // quota group) may still have a confirmed cached-usage hold, unless
+            // the account is stopped by a higher-severity control state.
+            if !controls::account_is_stopped(&state.accounts, meta.provider_account_id.as_str()) {
                 let cached = inspect_cached_usage_hold(state, meta, now_ms);
                 if cached.status == "confirmed" {
                     let stale_at = cached_usage_stale_at(&cached);
@@ -323,6 +336,7 @@ fn parse_reset_ms(value: &Value) -> Option<i64> {
 
 struct ExhaustedWindow {
     window_id: String,
+    quota_group: Option<String>,
     label: String,
     reset_at_ms: i64,
 }
@@ -349,13 +363,19 @@ fn check_bucket_window(
     }
     let mins = obj.get("windowDurationMins").and_then(Value::as_i64);
     Some(ExhaustedWindow {
+        quota_group: Some(window_id.clone()),
         window_id,
         label: window_display_label(mins, fallback_label),
         reset_at_ms,
     })
 }
 
-fn extract_exhausted_window(rate_limits: &Value, now_ms: i64) -> Option<ExhaustedWindow> {
+fn extract_exhausted_window(
+    provider_id: &str,
+    session_group: Option<&str>,
+    rate_limits: &Value,
+    now_ms: i64,
+) -> Option<ExhaustedWindow> {
     let root = rate_limits.as_object()?;
     let mut found: Vec<ExhaustedWindow> = Vec::new();
     // Direct Claude OAuth collector shape (`five_hour` / `seven_day`).
@@ -381,19 +401,29 @@ fn extract_exhausted_window(rate_limits: &Value, now_ms: i64) -> Option<Exhauste
             found.push(hit);
         }
     }
-    // Bucketed `rateLimitsByLimitId`.
+    // Bucketed `rateLimitsByLimitId`, filtered by the same quota-group scope
+    // check as the dispatch gate so a Gemini-only bucket never holds a
+    // Claude/GPT session (and vice versa).
     if let Some(buckets) = root.get("rateLimitsByLimitId").and_then(Value::as_object) {
         for (bucket_id, bucket_val) in buckets {
             if let Some(bucket) = bucket_val.as_object() {
+                let limit_name = bucket.get("limitName").and_then(Value::as_str);
+                let bucket_scope =
+                    account_controls::usage_bucket_scope(provider_id, bucket_id, limit_name);
+                if !account_controls::rate_limit_applies(bucket_scope, session_group) {
+                    continue;
+                }
+                let group_name = bucket_scope.map_or_else(|| bucket_id.clone(), str::to_owned);
                 for (slot, fallback) in [("primary", "primary"), ("secondary", "secondary")] {
                     if let Some(obj) = bucket.get(slot).and_then(Value::as_object)
-                        && let Some(hit) = check_bucket_window(
+                        && let Some(mut hit) = check_bucket_window(
                             format!("{bucket_id}-{slot}"),
                             fallback,
                             obj,
                             now_ms,
                         )
                     {
+                        hit.quota_group = Some(group_name.clone());
                         found.push(hit);
                     }
                 }
@@ -406,6 +436,7 @@ fn extract_exhausted_window(rate_limits: &Value, now_ms: i64) -> Option<Exhauste
 fn evaluate_cached_usage(
     provider_id: &str,
     account_id: &str,
+    session_group: Option<&str>,
     usage: &Value,
     has_error: bool,
     now_ms: i64,
@@ -435,17 +466,23 @@ fn evaluate_cached_usage(
     let Some(rate_limits) = usage.get("rate_limits") else {
         return unknown();
     };
-    if let Some(hit) = extract_exhausted_window(rate_limits, now_ms) {
+    if let Some(hit) = extract_exhausted_window(provider_id, session_group, rate_limits, now_ms) {
+        let normalized_group = account_controls::normalize_quota_group(
+            hit.quota_group.as_deref().or(Some(&hit.window_id)),
+        );
+        let cause_id = account_controls::canonical_outage_cause_id(
+            provider_id,
+            account_id,
+            Some(&normalized_group),
+        );
+        let cause_epoch = account_controls::canonical_outage_epoch(Some(hit.reset_at_ms));
         return QuotaHoldFact {
             status: "confirmed".into(),
             account_id: Some(account_id.to_owned()),
             provider_id: Some(provider_id.to_owned()),
-            quota_group: Some(hit.window_id.clone()),
-            cause_id: Some(format!(
-                "usage:{provider_id}:{account_id}:{}",
-                hit.window_id
-            )),
-            cause_epoch: Some(format!("reset:{}", hit.reset_at_ms)),
+            quota_group: Some(normalized_group),
+            cause_id: Some(cause_id),
+            cause_epoch: Some(cause_epoch),
             reason: Some(format!(
                 "{} {} limit reached",
                 provider_display_name(provider_id),
@@ -460,6 +497,7 @@ fn evaluate_cached_usage(
 
 fn inspect_cached_usage_hold(state: &AppState, meta: &SessionMeta, now_ms: i64) -> QuotaHoldFact {
     let account_id = meta.provider_account_id.as_str();
+    let session_group = controls::session_dispatch_group(&state.accounts, meta);
     let unknown =
         || QuotaHoldFact::unknown(Some(account_id.to_owned()), Some(meta.provider.clone()));
     if !meta.provider_account_id.is_default() {
@@ -475,6 +513,7 @@ fn inspect_cached_usage_hold(state: &AppState, meta: &SessionMeta, now_ms: i64) 
         return evaluate_cached_usage(
             &meta.provider,
             account_id,
+            session_group,
             usage,
             entry.error.is_some(),
             now_ms,
@@ -498,6 +537,7 @@ fn inspect_cached_usage_hold(state: &AppState, meta: &SessionMeta, now_ms: i64) 
     evaluate_cached_usage(
         &meta.provider,
         account_id,
+        session_group,
         &usage_json,
         row.error.is_some(),
         now_ms,
@@ -625,11 +665,21 @@ async fn collect_usable_agents(
             .filter(|s| !s.is_empty())
             .unwrap_or(&agent.definition.runtime)
             .to_owned();
+        let agent_group = (provider_id == "antigravity")
+            .then(|| {
+                agent
+                    .definition
+                    .model
+                    .as_str()
+                    .and_then(account_controls::quota_group)
+            })
+            .flatten();
         if let Some(entry) = state.usage.native.peek(owner, account_id)
             && let Some(usage) = entry.usage.as_ref()
             && evaluate_cached_usage(
                 &provider_id,
                 account_id,
+                agent_group,
                 usage,
                 entry.error.is_some(),
                 now_ms,
@@ -670,8 +720,11 @@ pub(crate) async fn build_snapshot(
             .max(0),
         None => 0,
     };
-    let (quota_hold, account_control_rev, direct_stale_at) =
+    let (mut quota_hold, account_control_rev, direct_stale_at) =
         inspect_session_quota_hold_with_stale(state, meta, now_ms);
+    state
+        .session_supervisor
+        .reconcile_hold_outage(&mut quota_hold, now_ms);
     let hold_confirmed = quota_hold.status == "confirmed";
     let has_waiting_work = session_has_waiting_work(state, meta, hold_confirmed);
     let watched_with_stale = collect_watched_children_with_stale(state, meta, now_ms);
@@ -689,7 +742,10 @@ pub(crate) async fn build_snapshot(
         blocked_accounts.insert(acct.clone());
     }
     let mut watched_children = Vec::with_capacity(watched_with_stale.len());
-    for (child, child_stale_at) in watched_with_stale {
+    for (mut child, child_stale_at) in watched_with_stale {
+        state
+            .session_supervisor
+            .reconcile_hold_outage(&mut child.quota_hold, now_ms);
         if child.quota_hold.status == "confirmed" {
             if let Some(acct) = child.quota_hold.account_id.as_ref() {
                 blocked_accounts.insert(acct.clone());
@@ -718,6 +774,7 @@ pub(crate) async fn build_snapshot(
     let snapshot = SupervisionSnapshot {
         kind: "observe".into(),
         session_id: meta.id.clone(),
+        account_id: Some(meta.provider_account_id.as_str().to_owned()),
         incarnation,
         clear_gen,
         session_rev,
