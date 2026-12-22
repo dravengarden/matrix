@@ -71,9 +71,10 @@ returning the original call whatever the policy says now):
    - explicitly, or by continuing that image conversation;
    - for `auto`, as the last candidate, only when `calls.default` is `auto`. A fixed
      default stays fixed.
-   Everything else keeps `same_agent`. `calls.enabled` and explicit target
+   Other calls treat the family as an ordinary target
+   ([managed calls](managed-agent-calls.md)). `calls.enabled` and explicit target
    restrictions still apply, and a self-call with calls off is refused without a
-   prompt, because Allow once cannot grant a family target.
+   prompt.
 
 A self-call is not recursion: the image profile has no Matrix tools. It counts
 against the same parent session limits, which remain soft, advisory count-then-insert
