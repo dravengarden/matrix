@@ -150,7 +150,12 @@ fn an_interrupt_needs_its_own_hold() {
         status: Status::Exited,
         ..held
     };
+    let trashed = Gate {
+        trashed: true,
+        ..held
+    };
     assert!(!interrupts(exited, true, || true));
+    assert!(!interrupts(trashed, true, || true));
 }
 
 #[test]

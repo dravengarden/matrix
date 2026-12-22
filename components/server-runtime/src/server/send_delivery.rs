@@ -345,6 +345,10 @@ async fn interrupt_once(
     {
         return refuse(&reason);
     }
+    // Nor may a turn be cancelled for a message the Trash then refuses.
+    if state.hub.trash_refuses_interrupt(session, operation) {
+        return refuse(session_trash::TRASHED_REFUSAL);
+    }
     if state.supervisor.delivery_target(session).as_ref() != Some(target) {
         return refuse("the captured turn has changed");
     }
@@ -424,26 +428,45 @@ async fn interrupt_once(
             }
         }
     }
+    send_replacement(state, session, operation, caller, request).await
+}
+
+/// Send the message that interrupted the turn, now that the turn has ended.
+async fn send_replacement(
+    state: &AppState,
+    session: &str,
+    operation: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+    request: &SessionPromptRequest,
+) -> serde_json::Value {
     let _guard = POLICY_WRITES.lock().await;
-    let fences = state.plugin_lifecycle_fences.read();
-    if provider_fence_key_for_session(&state.hub, session)
-        .as_ref()
-        .and_then(|key| fences.get(key))
-        .and_then(|fence| provider_fence_refusal(*fence))
-        .is_some()
     {
-        return serde_json::json!({"status":"unknown","error":"Provider maintenance began after cancellation; queue held."});
+        let fences = state.plugin_lifecycle_fences.read();
+        if provider_fence_key_for_session(&state.hub, session)
+            .as_ref()
+            .and_then(|key| fences.get(key))
+            .and_then(|fence| provider_fence_refusal(*fence))
+            .is_some()
+        {
+            return serde_json::json!({"status":"unknown","error":"Provider maintenance began after cancellation; queue held."});
+        }
+        if state.hub.dispatch_interrupt_once(
+            session,
+            operation,
+            request.text.clone(),
+            request.content.clone(),
+            caller,
+        ) {
+            return serde_json::json!({"status":"submitted"});
+        }
     }
-    if !state.hub.dispatch_interrupt_once(
-        session,
-        operation,
-        request.text.clone(),
-        request.content.clone(),
-        caller,
-    ) {
-        return serde_json::json!({"status":"unknown","error":"Replacement admission is unresolved; queue held."});
+    // Certain, unlike the other refusals: the session went to the Trash while
+    // its turn was being cancelled, and the message was not sent.
+    if state.hub.trash_refuses_interrupt(session, operation) {
+        release_hold(state, session, operation).await;
+        return serde_json::json!({"status":"not_delivered","error":session_trash::TRASHED_REFUSAL});
     }
-    serde_json::json!({"status":"submitted"})
+    serde_json::json!({"status":"unknown","error":"Replacement admission is unresolved; queue held."})
 }
 
 pub(crate) fn interrupt_turn_settle_grace(state: &AppState, session: &str) -> Duration {
@@ -1422,6 +1445,51 @@ mod tests {
         }
         assert!(runtime.pending_for_test().is_empty());
         runtime.disconnect();
+    }
+
+    /// The turn was cancelled and the session went to the Trash meanwhile: the
+    /// message is certainly not sent, and its hold must not outlive it.
+    #[tokio::test]
+    async fn a_replacement_for_a_trashed_session_is_refused_and_releases_its_hold() {
+        let fixture = fixture().await;
+        let id = "trashed-replacement";
+        fixture.add(id, "test-native", false).await;
+        let state = &fixture.state;
+        state.hub.set_status(id, Status::Running, None);
+        let key = format!(
+            "{}{id}",
+            crate::core::settings_keys::SESSION_DELIVERY_HOLD_PREFIX
+        );
+        let store = state.store.as_ref().unwrap();
+        store.put_setting(&key, &json!("op")).await.unwrap();
+        state.hub.publish_delivery_hold(id, Some("op".into()));
+        let trash = state
+            .hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let request: SessionPromptRequest = serde_json::from_value(json!({
+            "text": "now", "delivery": "interrupt", "operation": "op",
+            "target": {"worker_epoch": "test-epoch", "turn_id": "turn-1"},
+        }))
+        .unwrap();
+        let refused = json!({
+            "status": "not_delivered", "error": session_trash::TRASHED_REFUSAL,
+        });
+        // Before the turn is cancelled, and after it.
+        assert_eq!(interrupt_once(state, id, &caller, &request).await, refused);
+        assert_eq!(state.hub.delivery_hold(id).as_deref(), Some("op"));
+        assert_eq!(
+            send_replacement(state, id, "op", &caller, &request).await,
+            refused
+        );
+        assert_eq!(state.hub.delivery_hold(id), None);
+        drop(trash);
     }
 
     #[tokio::test]

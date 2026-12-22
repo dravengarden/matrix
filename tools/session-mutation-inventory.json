@@ -868,6 +868,7 @@
     "call:release_steer_reservation": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
     "call:reserve_steer_source": 1,
+    "call:trash_refuses_interrupt": 2,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 2,
     "setting:SESSION_DELIVERY_POLICY_PREFIX": 1
   },
@@ -2140,7 +2141,7 @@
     "call:take_due_deferred_drafts": 3,
     "call:take_requeue_claim_release": 1,
     "ordering:DispatchOwnership": 2,
-    "ordering:sessions": 22,
+    "ordering:sessions": 23,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 2,
     "store_write:UpdateSessionOrder": 1

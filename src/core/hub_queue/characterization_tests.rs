@@ -971,7 +971,7 @@ fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
     assert_eq!((req.text.as_str(), req.explicit), ("d", false));
 }
 
-// Two checks that look at less than a drain does.
+// An operation that owns the conversation, and the Trash.
 
 /// A completion notice starts no worker while a Clear, a move or a fork owns
 /// the conversation. It is held in the queue and asks once when that ends.
@@ -1031,17 +1031,32 @@ fn the_end_of_a_clear_wakes_only_for_a_notice_it_held_back() {
     }
 }
 
-/// Known gap: an interrupting prompt is sent into a session in the Trash.
+/// An interrupting prompt is not sent into a session in the Trash or on its
+/// way there, and the refusal is certain. A replay of one that was sent before
+/// is not called undelivered.
 #[test]
-fn an_interrupting_prompt_does_not_look_at_the_trash() {
-    let (hub, mut rx) = wired();
-    hub.set_status(S, Status::Running, None);
-    hub.publish_delivery_hold(S, Some("op".into()));
-    {
-        let mut sessions = hub.inner.sessions.lock();
-        sessions.get_mut(S).unwrap().meta.trashed_at_ms = Some(1);
+fn an_interrupting_prompt_respects_the_trash() {
+    type Set = fn(&mut Session, bool);
+    let trashes: [Set; 2] = [
+        |s, on| s.meta.trashed_at_ms = on.then_some(1),
+        |s, on| s.trash_pending = on,
+    ];
+    for set in trashes {
+        let (hub, mut rx) = wired();
+        hub.set_status(S, Status::Running, None);
+        hub.publish_delivery_hold(S, Some("op".into()));
+        let trashed = |on| set(hub.inner.sessions.lock().get_mut(S).unwrap(), on);
+        let person = RequestCaller::Person;
+        let interrupt = || hub.dispatch_interrupt_once(S, "op", "now".into(), vec![], &person);
+        trashed(true);
+        assert!(!interrupt());
+        assert!(hub.trash_refuses_interrupt(S, "op"));
+        nothing_sent(&mut rx);
+        trashed(false);
+        assert!(!hub.trash_refuses_interrupt(S, "op"));
+        assert!(interrupt());
+        assert_eq!(sent(&mut rx).text, "now");
+        trashed(true);
+        assert!(!hub.trash_refuses_interrupt(S, "op"), "it was sent");
     }
-    let person = RequestCaller::Person;
-    assert!(hub.dispatch_interrupt_once(S, "op", "now".into(), vec![], &person));
-    assert_eq!(sent(&mut rx).text, "now");
 }

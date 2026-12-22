@@ -235,6 +235,16 @@ impl Hub {
         true
     }
 
+    /// Whether the Trash alone is why [`Self::dispatch_interrupt_once`] refused
+    /// `operation`: nothing was sent, and nothing will be.
+    pub fn trash_refuses_interrupt(&self, session_id: &str, operation: &str) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .is_some_and(|s| Self::gate(s).trashed && !Self::prompt_already_accepted(s, operation))
+    }
+
     /// What stands between the session and its next prompt.
     pub(super) fn gate(s: &Session) -> queue::Gate {
         queue::Gate {

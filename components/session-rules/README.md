@@ -102,7 +102,6 @@ Changing one is a decision of its own.
   delivered.
 - A cancel that finds the prompt on its way to the worker is not remembered. If
   the dispatcher then returns the prompt, it is queued again.
-- `interrupts` does not look at the Trash.
 - An automatic prompt (wakeup, scheduled draft) starts a crashed session again
   when the queue is empty, as the owner's own send does. For `claude-code` it
   does so once (`State::unasked` in `stop`); other providers have no limit.

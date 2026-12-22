@@ -254,12 +254,9 @@ pub fn wakes_for_notice(
 
 /// Whether the prompt that interrupted a turn may take the next one. `owns`
 /// tells that the delivery hold is its own.
-///
-/// It does not look at the Trash: the hold alone keeps its place.
 pub fn interrupts(gate: Gate, owns: bool, context_allows: impl FnOnce() -> bool) -> bool {
     let unheld = Gate {
         delivery_hold: false,
-        trashed: false,
         ..gate
     };
     owns && unheld.ready(false) && context_allows()
