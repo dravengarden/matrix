@@ -2033,9 +2033,10 @@
     "ordering:sessions": 1
   },
   "src/core/context_rollover.rs": {
+    "call:settle_context_usage": 2,
     "ordering:sessions": 15,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
-    "store_write:UpdateSessionUsage": 2
+    "store_write:UpdateSessionUsage": 1
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1

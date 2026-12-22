@@ -26,6 +26,7 @@ mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
+use context_rollover::BoundaryEvents as _;
 mod experiments;
 mod mcp_launch;
 mod review_defaults;

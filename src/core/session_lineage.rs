@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use super::context_rollover::HistoryBoundary;
 use super::hub_managed_calls::StoreAckRx;
 use super::{Hub, HubInner, Session, StoreWrite};
 use crate::agent_model::Event;
@@ -117,11 +116,7 @@ impl Hub {
     }
 
     pub(super) fn session_context_generation(session: &Session) -> Option<u64> {
-        match session.history_boundary {
-            HistoryBoundary::Known(Some(boundary)) => Some(boundary),
-            HistoryBoundary::Known(None) => Some(0),
-            HistoryBoundary::Unknown => None,
-        }
+        session.history_boundary.generation()
     }
 
     /// Three-state authorization parent lookup distinguishing a positively

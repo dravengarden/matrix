@@ -289,6 +289,7 @@ or a caller from outside. Scope codes are those of the S1 table.
 | Source | Counted edge | Scope | What it gathers | Retirement at shared executor |
 | --- | --- | --- | --- | --- |
 | `src/core/startup_failure.rs` | `call:settle_startup` (0 → 3) | S | startup checkpoint, cleanup intent and restored mark | startup rule transition |
+| `src/core/context_rollover.rs` | `call:settle_context_usage` (0 → 2) | L | usage report and compaction; `store_write:UpdateSessionUsage` falls from 2 to 1 | context rule transition |
 
 ## Ordering and admission
 
