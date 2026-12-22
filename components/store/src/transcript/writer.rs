@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::position::{Admitted, Arrival, MissingReason, Observation, Position, Positions};
+use super::position::{Admitted, Arrival, Observation, Position, Positions, SkipReason};
 use super::projection::{Incoming, ProjectionState};
 use super::record::{
     AppliedOp, Commit, DecisionKind, ForkHold, NewDecision, RowWrite, SessionCommit, StoredSession,
@@ -89,6 +89,26 @@ pub enum Observed {
     },
     /// Something the session's owner has to know that is no transcript event.
     Decision(DecisionKind),
+}
+
+/// What a new worker event means.
+#[derive(Debug, Clone)]
+pub enum Reading {
+    /// Nothing for an event that has no row.
+    Observed(Vec<Observed>),
+    /// The event is refused for good. It gets no row and is not projected.
+    Discarded {
+        reason: SkipReason,
+        /// What the owner has to know all the same: a returned prompt must not
+        /// vanish with the event that returned it.
+        decisions: Vec<DecisionKind>,
+    },
+}
+
+impl From<Vec<Observed>> for Reading {
+    fn from(observed: Vec<Observed>) -> Self {
+        Self::Observed(observed)
+    }
 }
 
 impl From<Event> for Observed {
@@ -580,17 +600,16 @@ impl TranscriptWriter {
     }
 
     /// Take one worker event. `read` says what it means for the transcript and
-    /// runs only when the event is new; it returns nothing for an event that
-    /// has no row or that admission discards for good. It must depend on
-    /// nothing but the event, because a replay asks again. When it fails,
-    /// nothing changed and the event can be offered again.
+    /// runs only when the event is new. What it observes must depend on nothing
+    /// but the event, because a replay asks again. When it fails, nothing
+    /// changed and the event can be offered again.
     pub fn machine(
         &mut self,
         session_id: &str,
         (worker_epoch, runtime_seq): (&str, u64),
         arrival: Arrival,
         now_ms: i64,
-        read: impl FnOnce() -> Result<Vec<Observed>>,
+        read: impl FnOnce() -> Result<Reading>,
     ) -> Result<MachineOutcome> {
         let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
         let limit = self.policy.commit_bytes;
@@ -613,7 +632,27 @@ impl TranscriptWriter {
                 return Ok(MachineOutcome::Missing { first, through });
             }
         };
-        let mut observed = read()?;
+        let mut observed = match read()? {
+            Reading::Observed(observed) => observed,
+            Reading::Discarded { reason, decisions } => {
+                for (index, kind) in decisions.into_iter().enumerate() {
+                    let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
+                    session.decide(source, session.next_seq, kind, now_ms);
+                }
+                tracing::warn!(
+                    session_id,
+                    worker_epoch,
+                    runtime_seq,
+                    reason = reason.as_str(),
+                    "a worker event is discarded for good"
+                );
+                session.positions.discard(admitted, reason);
+                session.unsaved_bytes += ENTRY_BYTES;
+                session.due_by(checkpoint);
+                session.cut_if_full(session_id, limit, now_ms);
+                return Ok(MachineOutcome::Applied { live: Vec::new() });
+            }
+        };
         for item in &mut observed {
             if let Observed::Event { event, .. } = item {
                 strip_nul(event)?;
@@ -653,7 +692,7 @@ impl TranscriptWriter {
         session_id: &str,
         worker_epoch: &str,
         through: u64,
-        reason: MissingReason,
+        reason: SkipReason,
         now_ms: i64,
     ) -> Result<()> {
         let session = self.session(session_id)?;

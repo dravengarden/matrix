@@ -13,7 +13,7 @@ use crate::transcript::record::{
     StoredSession, TranscriptRecord,
 };
 use crate::transcript::sqlite::{self, TranscriptTables};
-use crate::transcript::writer::{Observed, TranscriptWriter, WriterPolicy};
+use crate::transcript::writer::{Observed, Reading, TranscriptWriter, WriterPolicy};
 
 fn row(seq: u64, payload: Option<Event>, open: Option<OpenKind>) -> RowWrite {
     RowWrite {
@@ -185,7 +185,7 @@ fn a_frozen_row_can_close_but_never_change() {
 }
 
 fn observe(writer: &mut TranscriptWriter, seq: u64, item: Observed) {
-    let read = || Ok(vec![item]);
+    let read = || Ok(Reading::Observed(vec![item]));
     writer
         .machine("s", ("e", seq), Arrival::Later, 0, read)
         .unwrap();

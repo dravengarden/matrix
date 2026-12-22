@@ -47,7 +47,8 @@ CREATE TABLE core_transcript_skipped (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
     worker_epoch TEXT NOT NULL,
     first_seq INTEGER NOT NULL, through_seq INTEGER NOT NULL CHECK(through_seq>=first_seq),
-    reason TEXT NOT NULL CHECK(reason IN ('handover','owner_accepted')),
+    reason TEXT NOT NULL
+        CHECK(reason IN ('handover','owner_accepted','refused','retries_exhausted')),
     recorded_at_ms INTEGER NOT NULL,
     PRIMARY KEY(session_id,worker_epoch,first_seq)
 ) STRICT, WITHOUT ROWID;

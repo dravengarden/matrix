@@ -87,7 +87,9 @@ fn store(ledger: &Ledger, session: &str, item: Observed) {
     let mut writer = TranscriptWriter::new(WriterPolicy::default());
     writer.open(session, StoredSession::default()).unwrap();
     writer
-        .machine(session, ("e", 1), Arrival::First, 0, || Ok(vec![item]))
+        .machine(session, ("e", 1), Arrival::First, 0, || {
+            Ok(vec![item].into())
+        })
         .unwrap();
     writer.flush();
     let report = writer.write_due(&mut ledger.clone(), 0);

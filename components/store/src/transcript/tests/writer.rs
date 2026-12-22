@@ -7,11 +7,11 @@ use super::{Fault, TestRecord, text, tool, turn_end};
 use crate::agent_model::Event;
 use crate::artifacts::ArtifactStore;
 use crate::transcript::images;
-use crate::transcript::position::{Arrival, MissingReason};
-use crate::transcript::record::{Owner, StoredSession, TranscriptRecord as _};
+use crate::transcript::position::{Arrival, SkipReason};
+use crate::transcript::record::{DecisionKind, Owner, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite;
 use crate::transcript::writer::{
-    HubChange, HubOutcome, Live, MachineOutcome, TranscriptWriter, WriterPolicy,
+    HubChange, HubOutcome, Live, MachineOutcome, Reading, TranscriptWriter, WriterPolicy,
 };
 use crate::transcript_anchors::CALL_ANCHOR_UPDATE;
 
@@ -32,7 +32,7 @@ fn send(
     event: Event,
     now: i64,
 ) -> Vec<Live> {
-    let project = || Ok(vec![event.into()]);
+    let project = || Ok(Reading::Observed(vec![event.into()]));
     match writer
         .machine(session, (EPOCH, seq), Arrival::Later, now, project)
         .unwrap()
@@ -177,14 +177,61 @@ fn a_failed_projection_changes_nothing() {
 }
 
 #[test]
-fn a_discarded_event_moves_the_position_without_a_row() {
+fn an_event_without_a_row_moves_the_position() {
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    let nothing = || Ok(Reading::Observed(Vec::new()));
     writer
-        .machine("s", (EPOCH, 1), Arrival::First, 0, || Ok(Vec::new()))
+        .machine("s", (EPOCH, 1), Arrival::First, 0, nothing)
         .unwrap();
     writer.write_due(&mut record, 1_500);
     assert_eq!(record.durable("s", EPOCH), 1);
     assert_eq!(record.rows("SELECT * FROM core_transcript_rows").len(), 0);
+    assert!(sqlite::skipped(&record.db, "s").unwrap().is_empty());
+}
+
+#[test]
+fn a_discarded_event_is_recorded_and_never_comes_back() {
+    use SkipReason::{Refused, RetriesExhausted};
+    let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    let returned = DecisionKind::PromptUndelivered {
+        command_id: "c".to_owned(),
+        cmid: None,
+        content: vec![json!({"type": "text", "text": "hi"})],
+        error: "refused".to_owned(),
+    };
+    let discard = |writer: &mut TranscriptWriter, seq, reason, decisions| {
+        let read = || Ok(Reading::Discarded { reason, decisions });
+        writer
+            .machine("s", (EPOCH, seq), Arrival::Later, 0, read)
+            .unwrap();
+    };
+    discard(&mut writer, 1, Refused, Vec::new());
+    discard(&mut writer, 2, Refused, vec![returned.clone()]);
+    let commit = writer.prepare(0).unwrap();
+    record.commit(&commit).unwrap();
+    writer.settled();
+    // The next one extends the stored range; another reason starts its own.
+    discard(&mut writer, 3, Refused, Vec::new());
+    discard(&mut writer, 4, RetriesExhausted, Vec::new());
+    let commit = writer.prepare(1_500).unwrap();
+    record.commit(&commit).unwrap();
+    record.commit(&commit).unwrap();
+    let skipped = sqlite::skipped(&record.db, "s").unwrap();
+    let skipped: Vec<_> = skipped
+        .iter()
+        .map(|range| (range.first, range.through, range.reason))
+        .collect();
+    assert_eq!(skipped, [(1, 3, Refused), (4, 4, RetriesExhausted)]);
+    assert_eq!(record.pending(Owner::Hub)[0].kind, returned);
+    assert_eq!(record.rows("SELECT * FROM core_transcript_rows").len(), 0);
+
+    // After a restart a replay is a repeat, whatever admission says now.
+    let mut restarted = TranscriptWriter::new(WriterPolicy::default());
+    let stored = record.load("s").unwrap().unwrap();
+    restarted.open("s", stored).unwrap();
+    let read = || -> Result<_> { panic!("a discarded event is not read again") };
+    let replayed = restarted.machine("s", (EPOCH, 4), Arrival::First, 0, read);
+    assert!(matches!(replayed.unwrap(), MachineOutcome::Repeated));
 }
 
 #[test]
@@ -197,7 +244,7 @@ fn missing_events_hold_the_output_until_they_are_accepted() {
     };
     assert_eq!(writer.next_due_ms(), None);
     let accept = |writer: &mut TranscriptWriter, through| {
-        writer.accept_missing("s", EPOCH, through, MissingReason::Handover, 0)
+        writer.accept_missing("s", EPOCH, through, SkipReason::Handover, 0)
     };
     assert!(accept(&mut writer, 40).is_err());
     accept(&mut writer, through).unwrap();

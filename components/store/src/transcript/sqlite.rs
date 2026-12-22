@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::position::Position;
+use super::position::{Position, SkipReason, Skipped};
 use super::record::{
     AppliedOp, Body, Commit, Consumption, Decision, DecisionKind, NewDecision, Owner, PageRow,
     Reader, RowWrite, SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
@@ -219,17 +219,7 @@ fn apply_session(
         ])?;
     }
     for skipped in &commit.skipped {
-        tx.execute(
-            "INSERT INTO core_transcript_skipped VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-            params![
-                id,
-                skipped.worker_epoch,
-                sql_int(skipped.first)?,
-                sql_int(skipped.through)?,
-                skipped.reason.as_str(),
-                at_ms
-            ],
-        )?;
+        apply_skipped(tx, id, skipped, at_ms)?;
     }
     for decision in &commit.decisions {
         let holder = decision_holder(id, &decision.source);
@@ -240,6 +230,68 @@ fn apply_session(
         reclaim(tx, id)?;
     }
     Ok(())
+}
+
+/// A range that goes on from a stored one extends it: a refused account can
+/// lose thousands of events, one commit after the other.
+fn apply_skipped(tx: &Tx<'_>, session_id: &str, skipped: &Skipped, at_ms: i64) -> Result<()> {
+    let (first, through) = (sql_int(skipped.first)?, sql_int(skipped.through)?);
+    let reason = skipped.reason.as_str();
+    let stored: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_transcript_skipped WHERE session_id=? AND worker_epoch=?
+             AND first_seq<=? AND through_seq>=?)",
+        params![session_id, skipped.worker_epoch, first, through],
+        |row| row.get(0),
+    )?;
+    if stored {
+        return Ok(());
+    }
+    let extended = tx.execute(
+        "UPDATE core_transcript_skipped SET through_seq=?,recorded_at_ms=?
+         WHERE session_id=? AND worker_epoch=? AND through_seq=? AND reason=?",
+        params![
+            through,
+            at_ms,
+            session_id,
+            skipped.worker_epoch,
+            first - 1,
+            reason
+        ],
+    )?;
+    if extended == 0 {
+        tx.execute(
+            "INSERT INTO core_transcript_skipped VALUES(?,?,?,?,?,?)",
+            params![
+                session_id,
+                skipped.worker_epoch,
+                first,
+                through,
+                reason,
+                at_ms
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The worker events that the session's transcript passed without storing
+/// them, and why.
+pub fn skipped(db: &Connection, session_id: &str) -> Result<Vec<Skipped>> {
+    let mut query = db.prepare_cached(
+        "SELECT worker_epoch,first_seq,through_seq,reason FROM core_transcript_skipped
+         WHERE session_id=? ORDER BY recorded_at_ms,worker_epoch,first_seq",
+    )?;
+    let mut rows = query.query([session_id])?;
+    let mut skipped = Vec::new();
+    while let Some(row) = rows.next()? {
+        skipped.push(Skipped {
+            worker_epoch: row.get(0)?,
+            first: seq(row.get(1)?)?,
+            through: seq(row.get(2)?)?,
+            reason: SkipReason::parse(row.get_ref(3)?.as_str()?).context("unknown skip reason")?,
+        });
+    }
+    Ok(skipped)
 }
 
 fn apply_decision(

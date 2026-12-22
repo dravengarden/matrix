@@ -8,7 +8,7 @@ use crate::agent_model::Event;
 use crate::transcript::position::Arrival;
 use crate::transcript::record::{Commit, Reader, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, LARGE_OPEN_ROW, LARGE_ROW};
-use crate::transcript::writer::{TranscriptWriter, WriterPolicy};
+use crate::transcript::writer::{Reading, TranscriptWriter, WriterPolicy};
 
 const LIMIT: usize = 1024 * 1024;
 
@@ -21,7 +21,7 @@ fn writer(sessions: &[&str]) -> TranscriptWriter {
 }
 
 fn send(writer: &mut TranscriptWriter, session: &str, seq: u64, event: Event) {
-    let read = || Ok(vec![event.into()]);
+    let read = || Ok(Reading::Observed(vec![event.into()]));
     writer
         .machine(session, ("e", seq), Arrival::Later, 0, read)
         .unwrap();

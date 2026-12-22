@@ -1,5 +1,5 @@
 use crate::transcript::position::{
-    Arrival, Consumed, Cut, MissingReason, Observation, Position, Positions, Skipped,
+    Arrival, Consumed, Cut, Observation, Position, Positions, SkipReason, Skipped,
 };
 
 fn at(epoch: &str, durable: u64) -> Position {
@@ -131,7 +131,7 @@ fn a_gap_on_a_live_connection_asks_for_a_replay() {
 
 #[test]
 fn a_first_sequence_above_one_is_held_until_somebody_names_the_reason() {
-    use MissingReason::{Handover, OwnerAccepted};
+    use SkipReason::{Handover, OwnerAccepted};
     let mut positions = Positions::default();
     let missing = |first, through| Observation::Missing { first, through };
     // Every reconnect reports it again; nothing is applied or acknowledged.
