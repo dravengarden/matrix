@@ -144,7 +144,12 @@ pub async fn apply(
                 Action::Unblock => OwnerAction::Unblock,
                 _ => OwnerAction::Block,
             };
-            let next = policy::owner_transition(owner_action, control.state)?;
+            // A quota hold may outlast the durable limit, so an `ok` account
+            // that still holds a group can be cleared too.
+            let next = policy::owner_transition(owner_action, control.state)?.or_else(|| {
+                (request.action == Action::Clear && controls.quota_held(account, &control))
+                    .then_some(AccountState::Ok)
+            });
             if request.action == Action::Block && !request.confirm {
                 return Err("confirmation_required");
             }

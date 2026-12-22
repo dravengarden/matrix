@@ -50,6 +50,7 @@ pub const ACCOUNT_ANTIGRAVITY_ADMITTED: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_admitted");
 pub const ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_orchestrator_grants");
+pub const ACCOUNT_QUOTA_HOLDS: Key<bool> = Key::new(Scope::Service, "accounts.quota_holds");
 pub const ACCOUNT_MACHINE_BROWSER: Key<bool> = Key::new(Scope::Service, "accounts.machine_browser");
 pub const BROWSERS_DEFAULT_MACHINE: Key<String> =
     Key::new(Scope::Service, "browsers.default_machine");
@@ -375,6 +376,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.54. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
+    },
+    Field {
+        key: "accounts.quota_holds",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Hold each refused quota group of an Antigravity account by itself.\nOff, a second group's refusal parks the whole account until the later reset.\nSwitching either way needs no repair; the account-wide limit is always recorded.",
     },
     Field {
         key: "accounts.antigravity_admission",

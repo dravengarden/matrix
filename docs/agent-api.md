@@ -1241,8 +1241,9 @@ Machine.
 
 Antigravity accounts carry account controls in `accounts.list().account_controls`
 (`{loaded, accounts:[{account_id, provider_id, admitted, state, reason,
-until_ms, revision, fences, stop_confirmed, uncertain_effects, logout,
-plan}]}`; any number of sessions may run one account concurrently; `plan` is `{id, name, observed_at_ms}` or `null`, the newest
+until_ms, revision, quota_holds, fences, stop_confirmed, uncertain_effects, logout,
+plan}]}`; any number of sessions may run one account concurrently;
+`quota_holds` is `{groups: {gemini?, claude_gpt?}, account_wide_until_ms}`, the running holds that decide dispatches, or `null` when `state`, `reason` and `until_ms` decide (`accounts.quota_holds` off, or holds not known); `plan` is `{id, name, observed_at_ms}` or `null`, the newest
 plan among the current usage readings of the account's sessions pinned to
 Antigravity 0.2.1 or later (informational, never queried, never gating
 anything; it may be absent after a worker reconnect until the next reading). `id` is a lowercase

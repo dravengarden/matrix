@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../tools/test-assert.ts";
 import {
-  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, acknowledgementTarget, acknowledgeUncertainEffect, anyOrchestratorPresetAccepted, controlActions, controlRequest, isOrchestratorModel, logoutStatus,
+  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, acknowledgementTarget, acknowledgeUncertainEffect, anyOrchestratorPresetAccepted, controlActions, controlRequest, controlTime, isOrchestratorModel, logoutStatus,
   orchestratorPresetAccepted, pickerUnavailableReason, postAccountControl, quotaGroup, rateLimitScope, sessionParkedReason, sessionPlanKey, signInObservation, validAccountControls, withoutNamedOnly,
 } from "./accountControls";
 import { AccountControlsPanel } from "./AccountControlsPanel";
@@ -182,6 +182,36 @@ test("a rate limit of one quota group leaves the other group's sessions and new 
   // A new session may still choose the account; an account-wide limit refuses it.
   assertEquals(pickerUnavailableReason(claude, undefined, until - 1), undefined);
   assertStringIncludes(pickerUnavailableReason(control({ state: "rate_limited", reason: "rate_limited", until_ms: until }), undefined, until - 1)!, "Rate limited until");
+});
+
+test("known quota holds explain each group's own wait instead of the widened limit", () => {
+  const soon = Date.UTC(2026, 11, 24, 6, 31);
+  const late = soon + 3 * 3_600_000;
+  const now = soon - 1000;
+  const widened = { state: "rate_limited", reason: "rate_limited", until_ms: late };
+  const both = control({ ...widened, quota_holds: { groups: { gemini: soon, claude_gpt: late }, account_wide_until_ms: null } });
+  const badge = accountStateBadge(both, "signed_in", now);
+  assertEquals(badge.label, `Gemini rate limited until ${controlTime(soon)} · Claude/GPT rate limited until ${controlTime(late)}`);
+  assertEquals(badge.detail, "Each model group resumes at its own time");
+  assertEquals(sessionParkedReason(both, "s1", "x", now, "gemini-4-neon")?.text, `Gemini rate limited until ${controlTime(soon)}`);
+  // An unknown model waits for the last hold.
+  assertEquals(sessionParkedReason(both, "s1", "x", now)?.text, `Claude/GPT rate limited until ${controlTime(late)}`);
+  assertStringIncludes(pickerUnavailableReason(both, undefined, now)!, "Gemini rate limited until");
+  // Gemini's hold ended while the widened limit runs on.
+  assertEquals(sessionParkedReason(both, "s1", undefined, soon, "gemini-4-neon"), undefined);
+  assertEquals(accountStateBadge(both, "signed_in", soon).detail, "Claude and GPT models of this account · Gemini models still run");
+  assertEquals(pickerUnavailableReason(both, undefined, soon), undefined);
+  // A hold may outlast the limit; the owner can still clear it.
+  const outlasting = control({ quota_holds: { groups: { gemini: late } } });
+  assertStringIncludes(sessionParkedReason(outlasting, "s1", undefined, now, "gemini-4-neon")!.text, "Gemini rate limited until");
+  assertEquals(controlActions(outlasting, now).clear, true);
+  assertEquals(controlActions(outlasting, late).clear, false);
+  const wide = control({ ...widened, quota_holds: { groups: { gemini: late }, account_wide_until_ms: soon } });
+  assertEquals(accountStateBadge(wide, "signed_in", now).detail, "All models of this account");
+  assertStringIncludes(pickerUnavailableReason(wide, undefined, now)!, "Rate limited until");
+  // Another state, or unknown holds, leave the account's own state in charge.
+  assertEquals(accountStateBadge(control({ state: "blocked", quota_holds: both.quota_holds }), undefined, now).label, "Blocked");
+  assertStringIncludes(sessionParkedReason(control({ ...widened, quota_holds: null }), "s1", "x", now, "gemini-4-neon")!.text, "Rate limited until");
 });
 
 test("acknowledging posts exactly the current sequence; a refusal is explained", async () => {

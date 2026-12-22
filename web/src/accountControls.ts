@@ -33,6 +33,9 @@ export interface AccountControl {
   state: AccountControlState | string;
   reason?: string | null;
   until_ms?: number | null;
+  /** The quota groups that wait now, each until its own end. Null or absent:
+   * the account-wide `state`, `reason` and `until_ms` decide. */
+  quota_holds?: QuotaHolds | null;
   revision: number;
   fences: AccountControlFence[];
   stop_confirmed: boolean;
@@ -41,6 +44,7 @@ export interface AccountControl {
   plan?: AccountPlan | null;
   orchestrator_accepted_generations?: string[];
 }
+export interface QuotaHolds { groups: Record<string, number>; account_wide_until_ms?: number | null }
 export interface AccountControls { loaded: boolean; accounts: AccountControl[] }
 
 type Record_ = Record<string, unknown>;
@@ -58,6 +62,8 @@ function validControl(value: unknown): value is AccountControl {
     optional(value.requires_admission, (v) => typeof v === "boolean") &&
     optional(value.supports_logout, (v) => typeof v === "boolean") &&
     text(value.state) && optional(value.reason, (reason) => typeof reason === "string") &&
+    optional(value.quota_holds, (holds) => record(holds) && record(holds.groups) && Object.values(holds.groups).every(number) &&
+      optional(holds.account_wide_until_ms, number)) &&
     optional(value.until_ms, number) && number(value.revision) && typeof value.stop_confirmed === "boolean" &&
     Array.isArray(value.fences) && value.fences.every((fence) => record(fence) && text(fence.machine_id) && text(fence.action) && text(fence.state)) &&
     Array.isArray(value.uncertain_effects) && value.uncertain_effects.every((effect) =>
@@ -200,6 +206,33 @@ export function rateLimitScope(reason: string | null | undefined): string | unde
   return reason?.startsWith(RATE_LIMIT_SCOPE_PREFIX) ? reason.slice(RATE_LIMIT_SCOPE_PREFIX.length) || undefined : undefined;
 }
 
+/** The account seen through each of its running quota holds, as the scoped
+ * rate limit that hold is; undefined when the account-wide limit decides. An
+ * account-wide hold comes first, then the group that waits longest. */
+function heldLimits(control: AccountControl, now: number): AccountControl[] | undefined {
+  const holds = control.quota_holds;
+  if (!holds || (control.state !== "ok" && control.state !== "rate_limited")) return undefined;
+  const limit = (reason: string, until: number): AccountControl => ({
+    ...control, quota_holds: null, state: "rate_limited", reason, until_ms: until,
+  });
+  const wide = holds.account_wide_until_ms ?? 0;
+  if (wide > now) return [limit("rate_limited", wide)];
+  return Object.entries(holds.groups).filter(([, until]) => until > now).sort((a, b) => b[1] - a[1])
+    .map(([group, until]) => limit(`${RATE_LIMIT_SCOPE_PREFIX}${group}`, until));
+}
+
+/** The limit a session of `model` waits for: with known holds the one of its
+ * own group (an unknown model waits for all), otherwise the account's state. */
+function applicableLimit(control: AccountControl, model: string | undefined, now: number): AccountControl | undefined {
+  const held = heldLimits(control, now);
+  if (!held) return control.state === "ok" || rateLimitNotApplicable(control, model, now) ? undefined : control;
+  const group = quotaGroup(model);
+  return held.find((limit) => {
+    const scope = rateLimitScope(limit.reason);
+    return scope === undefined || group === undefined || scope === group;
+  });
+}
+
 /** Whether the account's rate limit is no reason for a session of `model`
  * to wait: it ended (the queue's own wait then says why it waits), or it
  * holds for another quota group (the Controller's dispatch gate decides the
@@ -240,6 +273,13 @@ export interface StateBadge { label: string; tone: BadgeTone; detail?: string | 
  * `signed_in`, `not_signed_in`, `pending` or unknown (undefined). Only an
  * affirmative observation shows "Signed in"; unknown or loading is neutral. */
 export function accountStateBadge(control: AccountControl, signIn: "signed_in" | "not_signed_in" | "pending" | undefined, now = Date.now()): StateBadge {
+  const held = heldLimits(control, now);
+  const [longest, ...others] = held ?? [];
+  if (longest && others.length > 0) {
+    const label = [longest, ...others].reverse().map((limit) => accountStateBadge(limit, signIn, now).label).join(" · ");
+    return { label, tone: "warning", detail: "Each model group resumes at its own time" };
+  }
+  if (longest) return accountStateBadge(longest, signIn, now);
   const detail = controlReasonText(control.reason);
   if (control.state === "ok") {
     if (signIn === "signed_in") return { label: "Signed in", tone: "success" };
@@ -248,7 +288,8 @@ export function accountStateBadge(control: AccountControl, signIn: "signed_in" |
     return { label: "Sign-in unknown", tone: "default" };
   }
   if (control.state === "rate_limited") {
-    const until = control.until_ms ?? undefined;
+    // Known holds that all ended outrank a later end of the limit.
+    const until = held ? undefined : control.until_ms ?? undefined;
     const scope = rateLimitScope(control.reason);
     const subject = scope ? `${QUOTA_GROUP_LABELS[scope] ?? scope} rate limited` : "Rate limited";
     return until !== undefined && until > now
@@ -275,13 +316,13 @@ export function controlSupportsLogout(control: Pick<AccountControl, "requires_ad
 }
 
 /** Which owner actions the card offers now (the Controller rechecks each). */
-export function controlActions(control: AccountControl): ControlActions {
+export function controlActions(control: AccountControl, now = Date.now()): ControlActions {
   const blocked = control.state === "blocked";
   const logout = control.logout;
   const loggedOutThisBlock = logout !== undefined && logout !== null && logout.revision === control.revision &&
     ["pending", "signed_out", "not_signed_in"].includes(logout.state);
   return {
-    clear: control.state !== "ok" && !blocked,
+    clear: (control.state !== "ok" && !blocked) || (heldLimits(control, now)?.length ?? 0) > 0,
     block: !blocked,
     unblock: blocked,
     logout: controlSupportsLogout(control) && blocked && control.stop_confirmed && !loggedOutThisBlock,
@@ -311,6 +352,13 @@ export function logoutStatus(logout: AccountLogout | null | undefined): string |
 export function pickerUnavailableReason(control: AccountControl | undefined, loginReason: string | undefined, now = Date.now()): string | undefined {
   if (!control) return "Account state not loaded";
   if (!control.admitted) return "Not admitted for sessions";
+  const held = heldLimits(control, now);
+  if (held) {
+    // The account stays usable while one of its quota groups runs.
+    const usable = !held.some((limit) => rateLimitScope(limit.reason) === undefined) && held.length < Object.keys(QUOTA_GROUP_LABELS).length;
+    const badge = accountStateBadge(control, undefined, now);
+    return usable ? loginReason : [badge.label, badge.detail].filter(Boolean).join(" · ");
+  }
   // A rate limit of one quota group leaves the account usable for the other.
   if (control.state === "rate_limited" && rateLimitScope(control.reason) !== undefined) return loginReason;
   if (control.state !== "ok") {
@@ -356,9 +404,12 @@ export function sessionParkedReason(
     return { text: `The outcome of ${what} (${uncertain.method}) is unknown. ${check} Then acknowledge it to resume.`, uncertain };
   }
   if (control && !control.admitted) return { text: "This account is not admitted for sessions." };
-  if (control && control.state !== "ok" && !rateLimitNotApplicable(control, model, now)) {
-    const badge = accountStateBadge(control, undefined, now);
-    return { text: badge.detail ? `${badge.label} · ${badge.detail}` : badge.label };
+  const limit = control && applicableLimit(control, model, now);
+  if (limit) {
+    const badge = accountStateBadge(limit, undefined, now);
+    // The detail says the other group still runs: not while it is held too.
+    const detail = (heldLimits(control, now)?.length ?? 0) > 1 ? undefined : badge.detail;
+    return { text: detail ? `${badge.label} · ${detail}` : badge.label };
   }
   if (wait) return { text: wait.startsWith(WAIT_PREFIX) ? wait.slice(WAIT_PREFIX.length) : wait };
   return undefined;
