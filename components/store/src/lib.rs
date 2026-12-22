@@ -100,6 +100,8 @@ pub mod task_notifications;
 #[cfg(feature = "full")]
 pub mod telemetry_binding;
 #[cfg(feature = "full")]
+pub mod transcript;
+#[cfg(feature = "full")]
 pub mod transcript_anchors;
 
 // Wire modules re-exported at the root, matching the base crate, so
