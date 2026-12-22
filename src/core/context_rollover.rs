@@ -11,14 +11,14 @@ pub struct KeepaliveInactiveProof {
     pub last_activity: std::time::Instant,
     pub worker_epoch: String,
 }
-use super::rule_inputs::{rule_now, rule_status};
+use super::rule_inputs::{rule_now, rule_row, rule_status};
 use crate::agent_model::SessionUsage;
 use crate::context_rollover::{Digest, MARKER};
 use crate::matrix_session_rules::context::{self, Command, ContextUsage, NativeContext, Reading};
 pub(super) use crate::matrix_session_rules::context::{
     Boundary as HistoryBoundary, Compaction as CompactionUsage, UsageEvidence,
 };
-use crate::matrix_session_rules::{Rules, settled};
+use crate::matrix_session_rules::{Rules, settled, transcript};
 
 /// How transcript events move a [`HistoryBoundary`].
 pub(super) trait BoundaryEvents: Sized {
@@ -212,25 +212,8 @@ impl Hub {
         let Some(session) = sessions.get(session_id) else {
             return false;
         };
-        for envelope in session.log.iter().rev() {
-            let Event::Update { update } = &envelope.event else {
-                continue;
-            };
-            match update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some(MARKER) => {
-                    return update.get("before").and_then(serde_json::Value::as_u64)
-                        == Some(before);
-                }
-                Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => return false,
-                Some(kind) if crate::context_rollover::is_boundary_update(kind) => return false,
-                _ => {}
-            }
-        }
-        // The marker fell out of the held tail with no answer after it.
-        !session.reached_start
+        let rows = session.log.iter().map(rule_row);
+        transcript::renewal_pending(rows, session.reached_start, before)
     }
 
     /// Whether the current native context has received a user turn; a

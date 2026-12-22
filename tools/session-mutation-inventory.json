@@ -2059,6 +2059,7 @@
     "call:emit_pending": 1,
     "call:finish_pushed_event": 1,
     "call:note_projected_prompt": 1,
+    "call:note_unstored_event": 1,
     "call:observe_compaction": 1,
     "call:observe_startup_history": 1,
     "call:persist_pushed_envelope_locked": 1,
@@ -2429,9 +2430,9 @@
     "ordering:sessions": 6
   },
   "src/core/session_fork.rs": {
-    "call:set_fork_state": 4,
     "call:set_forked_from": 2,
     "call:set_setting": 3,
+    "call:settle_fork": 4,
     "ordering:sessions": 9,
     "ordering:settings": 2,
     "setting:SESSION_FORK_PREFIX": 3
@@ -2440,6 +2441,7 @@
     "ordering:sessions": 1
   },
   "src/core/session_lineage.rs": {
+    "call:release_lineage": 2,
     "call:set_forked_from": 1,
     "ordering:sessions": 7,
     "store_write:FreezeLineagePrefix": 2

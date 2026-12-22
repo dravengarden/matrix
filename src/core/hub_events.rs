@@ -606,10 +606,7 @@ impl Hub {
             return;
         };
         if !tx.send(StoreWrite::AppendEvent(envelope.clone())) {
-            s.unpersisted_min_seq = Some(
-                s.unpersisted_min_seq
-                    .map_or(seq, |existing| existing.min(seq)),
-            );
+            s.note_unstored_event(seq);
         }
         if matches!(
             envelope.event,

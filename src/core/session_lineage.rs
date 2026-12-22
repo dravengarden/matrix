@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use super::hub_managed_calls::StoreAckRx;
+use super::rule_inputs::{rule_now, rule_row, rule_rows};
 use super::{Hub, HubInner, Session, StoreWrite};
 use crate::agent_model::Event;
+use crate::matrix_session_rules::lineage::{self, Command, Lineage};
+use crate::matrix_session_rules::{Outcome, Rules, transcript};
 
 /// Durable `child -> parent` entry held in `HubInner::auth_parents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +40,35 @@ pub struct LineageCaptureGuard {
 impl Drop for LineageCaptureGuard {
     fn drop(&mut self) {
         if let Some(session) = self.inner.sessions.lock().get_mut(&self.session_id) {
-            session.lineage_pins = session.lineage_pins.saturating_sub(1);
+            session.release_lineage();
         }
+    }
+}
+
+impl Session {
+    fn decide_lineage(
+        &mut self,
+        command: Command,
+    ) -> Result<Outcome<lineage::State, lineage::Event, lineage::Effect>, lineage::Refusal> {
+        let state = lineage::State {
+            captures: self.lineage_pins,
+            clearing: self.clear_pending,
+            next_seq: self.next_seq,
+            unstored_from: self.unpersisted_min_seq,
+        };
+        let outcome = Lineage::decide(&state, command, rule_now())?;
+        self.lineage_pins = outcome.state.captures;
+        self.unpersisted_min_seq = outcome.state.unstored_from;
+        Ok(outcome)
+    }
+
+    fn release_lineage(&mut self) {
+        let _released = self.decide_lineage(Command::Release);
+    }
+
+    /// The store queue refused this event's row.
+    pub(super) fn note_unstored_event(&mut self, seq: u64) {
+        let _noted = self.decide_lineage(Command::StorageRefused { seq });
     }
 }
 
@@ -185,25 +215,14 @@ impl Hub {
             let session = sessions
                 .get_mut(source_session_id)
                 .ok_or("Source session no longer exists")?;
-            if session.clear_pending {
-                return Err(
-                    "This session is clearing its conversation; retry once Clear finishes".into(),
-                );
-            }
-            let before_seq = match requested_before {
-                Some(explicit) => explicit.min(session.next_seq),
-                None => session.next_seq,
+            let outcome = session
+                .decide_lineage(Command::Capture {
+                    before: requested_before,
+                })
+                .map_err(|refusal| refusal.to_string())?;
+            let [lineage::Event::Captured { before: before_seq }] = outcome.events[..] else {
+                return Err("Source history was not captured".into());
             };
-            if session
-                .unpersisted_min_seq
-                .is_some_and(|dropped| dropped < before_seq)
-            {
-                return Err(
-                    "Recent transcript events could not be queued durably; wait or refresh before forking"
-                        .into(),
-                );
-            }
-            session.lineage_pins = session.lineage_pins.saturating_add(1);
             if before_seq > 0 {
                 self.inner
                     .history_reducer
@@ -222,7 +241,7 @@ impl Hub {
                     Some(rx)
                 } else {
                     self.inner.store_acks.cancel(ack_id);
-                    session.lineage_pins = session.lineage_pins.saturating_sub(1);
+                    session.release_lineage();
                     return Err("Durable store queue is unavailable; retry shortly".into());
                 }
             } else {
@@ -341,35 +360,10 @@ impl Hub {
     pub fn fork_turn_before_seq(&self, source: &str, message_id: &str) -> Option<u64> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(source)?;
-        let index = session.log.iter().rposition(|envelope| {
-            let Event::Update { update } = &envelope.event else {
-                return false;
-            };
-            update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-                == Some("agent_message_chunk")
-                && update.get("messageId").and_then(serde_json::Value::as_str) == Some(message_id)
-        })?;
-        for envelope in &session.log[index + 1..] {
-            match &envelope.event {
-                Event::TurnEnd { .. } => return Some(envelope.seq.saturating_add(1)),
-                Event::Update { update }
-                    if update
-                        .get("sessionUpdate")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("user_message_chunk")
-                        && update
-                            .pointer("/_meta/cowboyDelivery")
-                            .and_then(serde_json::Value::as_str)
-                            != Some("current_turn") =>
-                {
-                    return Some(envelope.seq);
-                }
-                _ => {}
-            }
+        match transcript::turn_cut(&rule_rows(&session.log), message_id)? {
+            transcript::Cut::After(end) => Some(session.log[end].seq.saturating_add(1)),
+            transcript::Cut::Before(next) => Some(session.log[next].seq),
         }
-        None
     }
 
     /// Atomically extract `(message_id, before_seq, context_generation)` under
@@ -380,38 +374,12 @@ impl Hub {
         turn_end_seq: u64,
     ) -> Option<crate::store::TurnCompletion> {
         let context_generation = Self::session_context_generation(session)?;
-        let mut message_id = None;
-        for envelope in session.log.iter().rev() {
-            if envelope.seq >= turn_end_seq {
-                continue;
-            }
-            if matches!(envelope.event, Event::TurnEnd { .. }) {
-                break;
-            }
-            let Event::Update { update } = &envelope.event else {
-                continue;
-            };
-            match update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some("agent_message_chunk") => {
-                    if let Some(id) = update.get("messageId").and_then(serde_json::Value::as_str)
-                        && !id.is_empty()
-                    {
-                        message_id = Some(id.to_owned());
-                        break;
-                    }
-                }
-                Some("user_message_chunk") => break,
-                Some(kind) if crate::context_rollover::is_boundary_update(kind) => break,
-                _ => {}
-            }
-        }
+        let held = session.log.iter().filter(|row| row.seq < turn_end_seq);
+        let message_id = transcript::ending_answer(held.map(rule_row))?.to_owned();
         Some(crate::store::TurnCompletion {
             session_id: session_id.to_owned(),
             context_generation,
-            message_id: message_id?,
+            message_id,
             before_seq: turn_end_seq.saturating_add(1),
             completed_at_ms: chrono::Utc::now().timestamp_millis(),
         })

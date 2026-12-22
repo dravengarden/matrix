@@ -13,8 +13,11 @@
 
 pub mod attention;
 pub mod context;
+pub mod fork;
 mod kernel;
+pub mod lineage;
 pub mod snapshot;
 pub mod startup;
+pub mod transcript;
 
 pub use kernel::{Never, Now, Outcome, Rules, Status, settled};

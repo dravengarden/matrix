@@ -290,6 +290,9 @@ or a caller from outside. Scope codes are those of the S1 table.
 | --- | --- | --- | --- | --- |
 | `src/core/startup_failure.rs` | `call:settle_startup` (0 → 3) | S | startup checkpoint, cleanup intent and restored mark | startup rule transition |
 | `src/core/context_rollover.rs` | `call:settle_context_usage` (0 → 2) | L | usage report and compaction; `store_write:UpdateSessionUsage` falls from 2 to 1 | context rule transition |
+| `src/core/session_fork.rs` | `call:settle_fork` (0 → 4) | S | replaces `call:set_fork_state` (4 → 0) | fork rule transition |
+| `src/core/session_lineage.rs` | `call:release_lineage` (0 → 2) | L | the two places that released a capture pin | lineage rule transition |
+| `src/core/hub_events.rs` | `call:note_unstored_event` (0 → 1) | L | the first unstored sequence, written in place before | lineage rule transition |
 
 ## Ordering and admission
 

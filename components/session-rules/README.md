@@ -56,9 +56,9 @@ the dependency, and replace the `#[path]` module with
 | Pending approvals and questions | `attention` | `session_attention.rs` | done |
 | Failed first launch and its retirement | `startup` | `startup_failure.rs` | done; finding the consumed notice in the log is a query and stays |
 | Context reading, compaction, renewal boundary, hibernation admission | `context` | `context_rollover.rs` | done; the digest that opens a renewed context remains |
-| Turn shape: fork points, turn end, renewal still unanswered | - | `rule_inputs.rs` (`rule_row`) | moving next, on this branch |
-| Native fork life | - | `session_fork.rs` | moving next, on this branch |
-| History capture against Clear and unstored rows | - | `session_lineage.rs` | moving next, on this branch |
+| Turn shape: fork points, turn end, renewal still unanswered | `transcript` | `rule_inputs.rs` (`rule_row`) | done |
+| Native fork life | `fork` | `session_fork.rs` | done; staging and lineage storage remain in the Hub |
+| History capture against Clear and unstored rows | `lineage` | `session_lineage.rs` | done; the authorization parent index remains |
 | Configuration | - | `hub_config.rs` | remaining, piece A |
 | Provider pins, repins, auth recovery | - | `hub_provider_pins.rs` | remaining, piece B |
 | Reload and rollback | - | `hub_provider_pins/reload_rollback.rs` | remaining, piece B |
