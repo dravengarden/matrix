@@ -47,6 +47,8 @@ pub mod digest;
 pub mod execution_target_environment;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod first_party_sources;
+#[cfg(feature = "full")]
+pub mod ledger_format;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod managed_calls;
 #[cfg(feature = "full")]

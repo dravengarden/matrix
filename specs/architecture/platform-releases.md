@@ -51,6 +51,32 @@ machine-release-matrix).
 
 - Verified-by: `check:retained-worker-interface-check`
 
+### req-4p2k7j: A release reads a Home ledger format before any release writes it
+
+A Controller release declares in `source.json`, under `actorLedger`, the newest
+Home ledger format it reads (`readerSchema`) and the newest one it puts in use
+(`writerSchema`, 0 for none). Both come from
+`components/store/src/ledger_format.json`.
+
+- The writer is never above the reader, and never above the reader of the
+  integrated base. A format is never withdrawn. The host checks the same rule on
+  the accepted and the rollback release before it activates a writer.
+- The ledger is in use once its `ledger_use` row exists. The row names the
+  oldest reader that can serve it and only rises. A release writes it only when
+  the host's reader floor (`MATRIX_LEDGER_READER_FLOOR`) covers the format.
+- `serve --check-startup-admission` opens the configured ledger read-only and
+  creates or changes nothing. It refuses a ledger that needs a newer reader. It
+  refuses an unreadable or lost ledger once the host has recorded a floor;
+  before that it only reports the problem.
+- An actual start refuses a ledger that needs a newer reader before it migrates
+  or writes anything.
+
+- Verified-by: `test:tools/check-ledger-format_test.ts::a_format_is_readable_in_the_base_before_it_is_written`
+- Verified-by: `test:components/store/src/ledger_format_tests.rs::release_metadata_declares_these_formats`
+- Verified-by: `test:components/store/src/ledger_format_tests.rs::a_mark_waits_for_the_floor_and_refuses_older_readers`
+- Verified-by: `test:components/store/src/ledger_format_tests.rs::a_serving_ledger_is_read_without_changing_it`
+- Verified-by: `test:components/server-runtime/src/server/startup_restore/ledger.rs::a_ledger_problem_refuses_only_when_it_matters`
+
 ### req-4p2k7h: Reboot convergence is a product invariant
 
 After a successful host boot, the Controller and Machines must converge

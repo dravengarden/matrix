@@ -1,246 +1,85 @@
 //! Live requests are independent of the bounded transcript and read/unread state.
+//! The rules live in [`crate::matrix_session_rules::attention`]; this file feeds them
+//! transcript events and publishes what they decide.
+use super::rule_inputs::rule_now;
 use super::{Event, Hub, Status};
+use crate::matrix_session_rules::attention::{Attention, Command, State, Summary, describe};
+use crate::matrix_session_rules::{Rules, settled};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
 
 pub use crate::model::SessionAttention;
 
-const MAX_CACHED_INPUTS: usize = 8;
-const MAX_INPUT_BYTES: usize = 4 * 1024;
-
-#[derive(Default)]
-pub(super) struct PendingActions {
-    requests: BTreeMap<String, Request>,
-    // Only a bounded presentation copy survives hot-tail eviction. The live
-    // ids above, not this cache or a transcript row, determine what waits.
-    metadata: VecDeque<(String, Value)>,
-}
-
-struct Request {
-    question: Option<bool>,
-    child: bool,
-    subagent_id: Option<String>,
-    tool: Option<String>,
-}
-
-impl PendingActions {
-    pub(super) fn restored(
-        log: &[super::Envelope],
-        runtime: Option<&super::WorkerSnapshot>,
-        meta: &mut super::SessionMeta,
-    ) -> Self {
-        let mut pending = Self::default();
-        if let Some(worker) = runtime {
-            for envelope in log {
-                pending.observe(&envelope.event);
-            }
-            if !matches!(
-                worker.state,
-                super::WorkerState::Exited | super::WorkerState::Crashed
-            ) {
-                pending.reconcile(&worker.pending_permissions);
-            } else {
-                pending.requests.clear();
-                pending.metadata.clear();
-            }
-        }
-        meta.attention = pending.summary();
-        pending
-    }
-    /// Whether the pending input projection changed, even if the summary
-    /// counts are unchanged (a request id may be reused with new details).
-    pub(super) fn observe(&mut self, event: &Event) -> bool {
-        let count = self.requests.len();
-        match event {
-            Event::PermissionRequest {
-                request_id,
-                tool_call,
-                options,
-            } => {
-                let input = &tool_call["rawInput"];
-                let question = tool_call.pointer("/_cowboy/elicitation").is_some()
-                    || (input["question"].is_string() && input["options"].is_array());
-                self.requests.insert(
-                    request_id.clone(),
-                    Request {
-                        question: Some(question),
-                        child: tool_call
-                            .pointer("/_cowboy/subagent")
-                            .is_some_and(serde_json::Value::is_object),
-                        subagent_id: tool_call
-                            .pointer("/_cowboy/subagent/sessionId")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned),
-                        tool: tool_call["toolCallId"].as_str().map(str::to_owned),
-                    },
-                );
-                self.cache_metadata(request_id, input_metadata(tool_call, options, question));
-            }
-            Event::PermissionResolved { request_id, .. } => {
-                self.requests.remove(request_id);
-            }
-            Event::TurnEnd { .. } => self.requests.retain(|_, request| request.child),
-            Event::Lifecycle {
-                status: Status::Exited | Status::Crashed | Status::Interrupted,
-                ..
-            } => self.requests.clear(),
-            Event::Update { update } => {
-                if update["sessionUpdate"] == "tool_call_update"
-                    && matches!(update["status"].as_str(), Some("completed" | "failed"))
-                    && let Some(tool) = update["toolCallId"].as_str()
-                {
-                    let update_child = update
-                        .pointer("/_cowboy/subagent")
-                        .is_some_and(serde_json::Value::is_object);
-                    let update_subagent_id = update
-                        .pointer("/_cowboy/subagent/sessionId")
-                        .and_then(serde_json::Value::as_str);
-                    self.requests.retain(|_, request| {
-                        if request.tool.as_deref() != Some(tool) {
-                            return true;
-                        }
-                        match (request.child, update_child) {
-                            (false, false) => false,
-                            (true, true) => {
-                                match (request.subagent_id.as_deref(), update_subagent_id) {
-                                    (Some(a), Some(b)) => a != b,
-                                    _ => true,
-                                }
-                            }
-                            _ => true,
-                        }
-                    });
-                }
-                if update["sessionUpdate"] == crate::context_rollover::CLEAR_UPDATE {
-                    self.requests.clear();
-                }
-            }
-            _ => {}
-        }
-        self.metadata
-            .retain(|(id, _)| self.requests.contains_key(id));
-        self.requests.len() != count || matches!(event, Event::PermissionRequest { .. })
-    }
-
-    fn cache_metadata(&mut self, id: &str, metadata: Value) {
-        // Reused request ids must not inherit the old prompt's details. An
-        // oversized prompt is available from the hot log, not partially
-        // cached (in particular, never truncate an option id or form schema).
-        self.metadata.retain(|(cached, _)| cached != id);
-        if serde_json::to_vec(&metadata)
-            .is_ok_and(|bytes| bytes.len().saturating_add(id.len()) <= MAX_INPUT_BYTES)
+fn command(event: &Event) -> Option<Command> {
+    match event {
+        Event::PermissionRequest {
+            request_id,
+            tool_call,
+            options,
+        } => Some(Command::request(request_id, tool_call, options)),
+        Event::PermissionResolved { request_id, .. } => Some(Command::Resolve {
+            id: request_id.clone(),
+        }),
+        Event::TurnEnd { .. } => Some(Command::TurnEnded),
+        Event::Lifecycle {
+            status: Status::Exited | Status::Crashed | Status::Interrupted,
+            ..
+        } => Some(Command::AllGone),
+        Event::Update { update }
+            if update["sessionUpdate"] == crate::context_rollover::CLEAR_UPDATE =>
         {
-            if self.metadata.len() == MAX_CACHED_INPUTS {
-                self.metadata.pop_front();
-            }
-            self.metadata.push_back((id.to_owned(), metadata));
+            Some(Command::AllGone)
         }
-    }
-
-    pub(super) fn reconcile(&mut self, ids: &[String]) -> bool {
-        let count = self.requests.len();
-        self.requests.retain(|id, _| ids.contains(id));
-        let removed = self.requests.len() != count;
-        self.metadata
-            .retain(|(id, _)| self.requests.contains_key(id));
-        for id in ids {
-            self.requests.entry(id.clone()).or_insert(Request {
-                question: None,
-                child: true,
-                subagent_id: None,
-                tool: None,
-            });
-        }
-        removed || self.requests.len() != count
-    }
-
-    pub(super) fn summary(&self) -> SessionAttention {
-        let questions = self
-            .requests
-            .values()
-            .filter(|request| request.question == Some(true))
-            .count();
-        let other = self
-            .requests
-            .values()
-            .filter(|request| request.question.is_none())
-            .count();
-        SessionAttention {
-            approvals: self.requests.len() - questions - other,
-            questions,
-            other,
-        }
+        Event::Update { update } => Command::from_update(update),
+        _ => None,
     }
 }
 
-fn first_line(text: &str, max_chars: usize) -> String {
-    text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(max_chars)
-        .collect()
+/// Apply one command; reports whether the pending inputs changed.
+fn apply(state: &mut State, command: Command) -> bool {
+    let outcome = settled(Attention::decide(state, command, rule_now()));
+    *state = outcome.state;
+    !outcome.events.is_empty()
 }
 
-fn input_metadata(tool_call: &Value, options: &Value, question: bool) -> Value {
-    let default_title = if question {
-        "Question"
-    } else {
-        "Permission requested"
-    };
-    let title = first_line(tool_call["title"].as_str().unwrap_or(default_title), 120);
-    let mut summary = title.clone();
-    if let Some((field, value)) = tool_call["rawInput"]
-        .as_object()
-        .and_then(|input| input.iter().next())
+/// Whether the pending input projection changed, even if the summary
+/// counts are unchanged (a request id may be reused with new details).
+pub(super) fn observe(state: &mut State, event: &Event) -> bool {
+    command(event).is_some_and(|command| apply(state, command))
+}
+
+pub(super) fn summary(state: &State) -> SessionAttention {
+    let Summary {
+        approvals,
+        questions,
+        other,
+    } = state.summary();
+    SessionAttention {
+        approvals,
+        questions,
+        other,
+    }
+}
+
+pub(super) fn restored(
+    log: &[super::Envelope],
+    runtime: Option<&super::WorkerSnapshot>,
+    meta: &mut super::SessionMeta,
+) -> State {
+    let mut pending = State::default();
+    if let Some(worker) = runtime
+        && !matches!(
+            worker.state,
+            super::WorkerState::Exited | super::WorkerState::Crashed
+        )
     {
-        // The first argument's name is useful even for arbitrary tools. Only
-        // show values for known display arguments: never copy file contents,
-        // edit bodies, arbitrary objects, patches, or tool output into a row.
-        let line = if matches!(
-            field.as_str(),
-            "command"
-                | "cmd"
-                | "description"
-                | "path"
-                | "file_path"
-                | "filePath"
-                | "cwd"
-                | "directory"
-                | "query"
-                | "pattern"
-                | "question"
-                | "action"
-                | "operation"
-        ) && let Some(value) = value.as_str()
-        {
-            format!("{}: {}", first_line(field, 120), first_line(value, 120))
-        } else {
-            first_line(field, 120)
-        };
-        if !line.is_empty() {
-            summary.push('\n');
-            summary.extend(line.chars().take(239 - title.chars().count()));
+        for envelope in log {
+            observe(&mut pending, &envelope.event);
         }
+        let ids = worker.pending_permissions.clone();
+        apply(&mut pending, Command::Reconcile { ids });
     }
-    let options: Vec<_> = options
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|option| {
-            Some(json!({
-                "id": option["optionId"].as_str()?,
-                "label": option["name"].as_str()?,
-                "kind": option["kind"].as_str()?,
-            }))
-        })
-        .collect();
-    let mut metadata = json!({"title": title, "summary": summary, "options": options});
-    if question && let Some(elicitation) = tool_call.pointer("/_cowboy/elicitation") {
-        metadata["elicitation"] = elicitation.clone();
-    }
-    metadata
+    meta.attention = summary(&pending);
+    pending
 }
 
 impl Hub {
@@ -253,11 +92,11 @@ impl Hub {
         let session = sessions.get(session_id)?;
         let mut approvals = Vec::new();
         let mut questions = Vec::new();
-        for (id, request) in &session.pending_actions.requests {
-            if request.question == Some(true) {
-                questions.push(id.clone());
+        for (id, question) in session.pending_actions.requests() {
+            if question {
+                questions.push(id.to_owned());
             } else {
-                approvals.push(id.clone());
+                approvals.push(id.to_owned());
             }
         }
         Some((approvals, questions))
@@ -280,28 +119,22 @@ impl Hub {
         }
         let pending = &session.pending_actions;
         pending
-            .requests
-            .iter()
-            .map(|(id, request)| {
-                let question = request.question == Some(true);
+            .requests()
+            .map(|(id, question)| {
                 let mut input = pending
-                    .metadata
-                    .iter()
-                    .find(|(cached, _)| cached == id)
-                    .map(|(_, metadata)| metadata.clone())
+                    .input(id)
+                    .cloned()
                     .or_else(|| {
                         session.log.iter().rev().find_map(|row| match &row.event {
                             Event::PermissionRequest {
                                 request_id,
                                 tool_call,
                                 options,
-                            } if request_id == id => {
-                                Some(input_metadata(tool_call, options, question))
-                            }
+                            } if request_id == id => Some(describe(tool_call, options, question)),
                             _ => None,
                         })
                     })
-                    .unwrap_or_else(|| input_metadata(&Value::Null, &Value::Null, question));
+                    .unwrap_or_else(|| describe(&Value::Null, &Value::Null, question));
                 input["kind"] = json!(if question { "question" } else { "permission" });
                 input["child"] = json!(session_id);
                 input["request_id"] = json!(id);
@@ -335,7 +168,7 @@ impl Hub {
             },
             Err(_) => durable_id?,
         };
-        if !session.pending_actions.requests.contains_key(id)
+        if !session.pending_actions.contains(id)
             || session.log.iter().rev().any(|row| row.seq > seq &&
                 matches!(&row.event, Event::PermissionRequest { request_id, .. } if request_id == id))
         {
@@ -358,13 +191,16 @@ impl Hub {
             for envelope in session.log.iter().rev() {
                 if let Event::PermissionRequest { request_id, .. } = &envelope.event
                     && ids.contains(request_id)
-                    && !session.pending_actions.requests.contains_key(request_id)
+                    && !session.pending_actions.contains(request_id)
                 {
-                    inputs_changed |= session.pending_actions.observe(&envelope.event);
+                    inputs_changed |= observe(&mut session.pending_actions, &envelope.event);
                 }
             }
-            inputs_changed |= session.pending_actions.reconcile(ids);
-            let summary = session.pending_actions.summary();
+            inputs_changed |= apply(
+                &mut session.pending_actions,
+                Command::Reconcile { ids: ids.to_vec() },
+            );
+            let summary = summary(&session.pending_actions);
             let changed = session.meta.attention != summary;
             session.meta.attention = summary;
             (changed, inputs_changed)
@@ -409,139 +245,6 @@ mod tests {
             tool_call: tool,
             options: json!([]),
         }
-    }
-
-    #[test]
-    fn session_attention_resolves_once_and_allows_reused_ids() {
-        let mut pending = PendingActions::default();
-        let ask = request("1", json!({"title":"Shell"}));
-        pending.observe(&ask);
-        pending.observe(&ask);
-        assert_eq!(pending.summary().approvals, 1);
-        let answer = Event::PermissionResolved {
-            request_id: "1".into(),
-            option_id: None,
-        };
-        pending.observe(&answer);
-        pending.observe(&answer);
-        assert!(pending.summary().is_empty());
-        pending.observe(&ask);
-        assert_eq!(pending.summary().approvals, 1);
-    }
-
-    #[test]
-    fn session_attention_retains_child_questions_until_answer_or_worker_exit() {
-        let mut pending = PendingActions::default();
-        pending.observe(&request("parent", json!({})));
-        pending.observe(&request(
-            "child",
-            json!({"_cowboy":{"subagent":{},"elicitation":{"mode":"form"}}}),
-        ));
-        pending.observe(
-            &serde_json::from_value(json!({"kind":"turn_end","stop_reason":"end_turn"})).unwrap(),
-        );
-        assert_eq!(
-            pending.summary(),
-            SessionAttention {
-                approvals: 0,
-                questions: 1,
-                other: 0,
-            }
-        );
-        pending.observe(&Event::Lifecycle {
-            status: Status::Exited,
-            detail: None,
-        });
-        assert!(pending.summary().is_empty());
-    }
-
-    #[test]
-    fn session_attention_parent_tool_completion_keeps_child_form() {
-        let mut pending = PendingActions::default();
-        pending.observe(&request(
-            "child-q",
-            json!({
-                "toolCallId": "call_1",
-                "_cowboy": {
-                    "subagent": {"sessionId": "child-1", "title": "Helper"},
-                    "elicitation": {"mode": "form"}
-                }
-            }),
-        ));
-        pending.observe(&request(
-            "child-q2",
-            json!({
-                "toolCallId": "call_1",
-                "_cowboy": {
-                    "subagent": {"sessionId": "child-2", "title": "Other Helper"},
-                    "elicitation": {"mode": "form"}
-                }
-            }),
-        ));
-        pending.observe(&request(
-            "parent-p",
-            json!({"toolCallId": "call_1", "title": "Parent tool"}),
-        ));
-        assert_eq!(
-            pending.summary(),
-            SessionAttention {
-                approvals: 1,
-                questions: 2,
-                other: 0,
-            }
-        );
-        // Parent tool completion with the same session-local toolCallId clears
-        // only the parent's request and keeps both child forms pending.
-        pending.observe(&Event::Update {
-            update: json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}),
-        });
-        assert_eq!(
-            pending.summary(),
-            SessionAttention {
-                approvals: 0,
-                questions: 2,
-                other: 0,
-            }
-        );
-        // A child-scoped completion clears only that matching child.
-        pending.observe(&Event::Update {
-            update: json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "call_1",
-                "status": "completed",
-                "_cowboy": {"subagent": {"sessionId": "child-1"}}
-            }),
-        });
-        assert_eq!(
-            pending.summary(),
-            SessionAttention {
-                approvals: 0,
-                questions: 1,
-                other: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn session_attention_tool_completion_and_native_reconciliation() {
-        let mut pending = PendingActions::default();
-        pending.observe(&request(
-            "q",
-            json!({"toolCallId":"t", "rawInput":{"question":"Which?", "options":[]}}),
-        ));
-        pending.reconcile(&["q".into(), "outside-tail".into()]);
-        assert_eq!(
-            pending.summary(),
-            SessionAttention {
-                approvals: 0,
-                questions: 1,
-                other: 1,
-            }
-        );
-        pending.observe(&Event::Update { update: json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}) });
-        assert_eq!(pending.summary().questions, 0);
-        pending.reconcile(&[]);
-        assert!(pending.summary().is_empty());
     }
 
     #[test]
@@ -664,44 +367,6 @@ mod tests {
             },
         );
         assert_eq!(hub.pending_attention_inputs("s").len(), 1);
-
-        let mut pending = PendingActions::default();
-        for n in 0..10 {
-            pending.observe(&request(
-                &n.to_string(),
-                json!({"title":format!("Request {n}")}),
-            ));
-        }
-        assert_eq!(pending.summary().approvals, 10);
-        assert_eq!(pending.metadata.len(), MAX_CACHED_INPUTS);
-        assert_eq!(pending.metadata.front().unwrap().0, "2");
-        // An oversized *replacement* must not inherit the earlier metadata.
-        pending.observe(&request(
-            "9",
-            json!({
-                "_cowboy":{"elicitation":{"mode":"form","message":"x".repeat(MAX_INPUT_BYTES)}}
-            }),
-        ));
-        assert!(pending.metadata.iter().all(|(id, data)| {
-            id != "9" && serde_json::to_vec(data).unwrap().len() + id.len() <= MAX_INPUT_BYTES
-        }));
-        pending.reconcile(&[]);
-        assert!(pending.metadata.is_empty());
-    }
-
-    #[test]
-    fn delegated_input_summary_limits_unicode_and_newlines() {
-        let metadata = input_metadata(
-            &json!({"title":format!("{}\nother", "界".repeat(150)),
-                "rawInput":{"command":format!("{}\rdiscard", "🚀".repeat(200))}}),
-            &json!([]),
-            false,
-        );
-        let summary = metadata["summary"].as_str().unwrap();
-        assert_eq!(summary.chars().count(), 240);
-        assert_eq!(summary.lines().count(), 2);
-        assert!(!summary.contains("other") && !summary.contains("discard"));
-        assert!(summary.lines().nth(1).unwrap().starts_with("command: "));
     }
 
     #[test]

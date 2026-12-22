@@ -2033,9 +2033,10 @@
     "ordering:sessions": 1
   },
   "src/core/context_rollover.rs": {
+    "call:settle_context_usage": 2,
     "ordering:sessions": 15,
     "setting:SESSION_HIBERNATED_PREFIX": 1,
-    "store_write:UpdateSessionUsage": 2
+    "store_write:UpdateSessionUsage": 1
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
@@ -2058,6 +2059,7 @@
     "call:emit_pending": 1,
     "call:finish_pushed_event": 1,
     "call:note_projected_prompt": 1,
+    "call:note_unstored_event": 1,
     "call:observe_compaction": 1,
     "call:observe_startup_history": 1,
     "call:persist_pushed_envelope_locked": 1,
@@ -2303,7 +2305,7 @@
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 8,
+    "ordering:sessions": 10,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -2428,9 +2430,9 @@
     "ordering:sessions": 6
   },
   "src/core/session_fork.rs": {
-    "call:set_fork_state": 4,
     "call:set_forked_from": 2,
     "call:set_setting": 3,
+    "call:settle_fork": 4,
     "ordering:sessions": 9,
     "ordering:settings": 2,
     "setting:SESSION_FORK_PREFIX": 3
@@ -2439,6 +2441,7 @@
     "ordering:sessions": 1
   },
   "src/core/session_lineage.rs": {
+    "call:release_lineage": 2,
     "call:set_forked_from": 1,
     "ordering:sessions": 7,
     "store_write:FreezeLineagePrefix": 2
@@ -2488,6 +2491,7 @@
   },
   "src/core/startup_failure.rs": {
     "call:arm_startup_cleanup": 2,
+    "call:settle_startup": 3,
     "ordering:sessions": 5,
     "ordering:settings": 6,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
