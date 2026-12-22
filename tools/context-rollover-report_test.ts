@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { assertEquals } from "./test-assert.ts";
 import {
@@ -206,6 +206,9 @@ test("report query keeps prior-turn gates across the date cutoff and non-human t
     const rows = aggregateRolloverReport(readRolloverTurns(db, 20));
     assertEquals(rows[0]?.turns, 5);
     assertEquals(rows[0]?.break_segments, { tools: 1 });
+    db.exec("CREATE TABLE settings (key TEXT, value TEXT)");
+    db.exec("INSERT INTO settings VALUES ('transcript_ledger:session:a', '\"moved\"')");
+    expect(() => readRolloverTurns(db, 20)).toThrow("transcript_unavailable");
   } finally {
     db.close();
   }
