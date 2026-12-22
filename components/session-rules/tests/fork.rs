@@ -35,14 +35,15 @@ fn stored_states_keep_their_names() {
 
 proptest! {
     /// After a Clear or a refusal, a native thread that shows up late
-    /// never turns the session back into a fork, and only the operation
-    /// that set it up can launch one.
+    /// never turns the session back into a fork, and neither does the setup
+    /// that was still finishing.
     #[test]
     fn a_discarded_or_refused_fork_never_settles(
         refused in any::<bool>(),
         commands in proptest::collection::vec(
             prop_oneof![
-                Just(Command::ThreadCreated), Just(Command::Discard), Just(Command::Refuse),
+                Just(Command::Activate), Just(Command::ThreadCreated),
+                Just(Command::Discard), Just(Command::Refuse),
             ],
             0..12,
         ),

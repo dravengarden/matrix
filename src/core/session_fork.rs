@@ -556,4 +556,23 @@ mod tests {
             vec![("source".to_owned(), 9)]
         );
     }
+
+    #[test]
+    fn finishing_setup_never_revives_a_cleared_or_refused_fork() {
+        let hub = Hub::new();
+        session(&hub, "source");
+        for (id, refused) in [("cleared", false), ("refused", true)] {
+            session(&hub, id);
+            let mut staged = record(None);
+            staged.state = ForkState::Staging;
+            hub.stage_fork(id, &staged);
+            if refused {
+                hub.refuse_native_fork(id);
+            } else {
+                hub.prepare_context_reset(id);
+            }
+            hub.activate_native_fork(id);
+            assert_eq!(hub.pending_native_fork(id), None, "{id}");
+        }
+    }
 }

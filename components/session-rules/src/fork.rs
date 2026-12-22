@@ -24,7 +24,8 @@ pub enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    /// The mandatory setup is durable.
+    /// The mandatory setup is durable. Only a staged fork waits for it: one that
+    /// was cleared or refused meanwhile stays that way.
     Activate,
     /// The destination's worker reported its native thread.
     ThreadCreated,
@@ -73,11 +74,11 @@ impl Rules for Fork {
         _now: Now,
     ) -> Result<Outcome<State, Event, Never>, Never> {
         let next = match command {
-            Command::Activate => State::Pending,
+            Command::Activate if *state == State::Staging => State::Pending,
             Command::Discard => State::Discarded,
             Command::Refuse => State::Refused,
             Command::ThreadCreated if *state == State::Pending => State::Forked,
-            Command::ThreadCreated => state.clone(),
+            Command::Activate | Command::ThreadCreated => state.clone(),
         };
         let changed = next != *state;
         let outcome = Outcome::new(next);
