@@ -111,9 +111,6 @@ Changing one is a decision of its own.
   account that still have a worker hand their heads to the dispatcher together.
   For a named Claude account the dispatcher lets them start in turn; other
   providers get them at once, and only overdue timers are spaced.
-- A turn end reported again after the next prompt left drops the stored copy of
-  that prompt. A crash before the worker has it loses the prompt. It is never
-  sent twice.
 - Receipts are bounded by 25 hours and 4096 entries, far more than a session
   snapshot may hold. They need a record of their own on the ledger, as they have
   a setting of their own now.

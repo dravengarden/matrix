@@ -421,15 +421,21 @@ fn a_prompt_still_on_its_way_blocks_the_next_one() {
     assert_eq!(sent(&mut rx).text, "b");
 }
 
-/// Known gap: when the end of a turn is reported a second time, after the next
-/// prompt already left, it drops the stored copy of that next prompt. A crash
-/// before the worker has it would lose it. It is never sent twice.
+/// The end of a turn may be reported again after the next prompt left. That
+/// prompt keeps its stored copy until the worker has it, so a crash before
+/// that does not lose it.
 #[test]
-fn a_repeated_turn_end_drops_the_stored_copy_of_the_next_prompt() {
+fn a_repeated_turn_end_keeps_the_stored_copy_of_the_next_prompt() {
     let stored = |hub: &Hub| -> Vec<String> {
         let sessions = hub.inner.sessions.lock();
         let queue = Hub::durable_queue_snapshot(sessions.get(S).unwrap());
         queue.into_iter().map(|row| row.text).collect()
+    };
+    let again = |hub: &Hub| {
+        hub.complete_turn(S);
+        let stop_reason = "end_turn".to_owned();
+        let usage = None;
+        hub.push(S, Event::TurnEnd { stop_reason, usage });
     };
     let (hub, mut rx) = wired();
     hub.set_status(S, Status::Running, None);
@@ -437,11 +443,17 @@ fn a_repeated_turn_end_drops_the_stored_copy_of_the_next_prompt() {
     send(&hub, "b");
     let first = sent(&mut rx);
     finish_turn(&hub, first);
-    let _on_its_way = sent(&mut rx);
-    assert_eq!(stored(&hub), ["b"]);
+    let on_its_way = sent(&mut rx);
+    again(&hub);
+    assert_eq!(stored(&hub), ["b"], "still with the dispatcher");
+    drop(on_its_way);
+    again(&hub);
+    assert_eq!(stored(&hub), ["b"], "with the transport, not yet sent");
+    nothing_sent(&mut rx);
+    // Its own turn has the prompt.
+    hub.set_status(S, Status::Busy, None);
     hub.complete_turn(S);
     assert!(stored(&hub).is_empty());
-    nothing_sent(&mut rx);
 }
 
 // Cancel and withdraw against dispatch.

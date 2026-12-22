@@ -508,8 +508,10 @@ impl Hub {
             let mut cleared_handoff = false;
             if matches!(event, Event::TurnEnd { .. }) {
                 s.active_turn_compacting = false;
-                cleared_handoff |=
-                    Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
+                if Self::flight(s).awaits_end() {
+                    cleared_handoff |=
+                        Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
+                }
             }
             let inputs_changed = session_attention::observe(&mut s.pending_actions, &event)
                 || matches!(event, Event::Lifecycle { .. });
