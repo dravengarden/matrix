@@ -126,7 +126,6 @@ macro_rules! workflow_agent_queries_impl {
         $begin_tx:literal,
         $for_update:literal,
         $max_fn:literal,
-        $payload_text_col:literal,
         $lock_runtime_fn:path,
         $check_account_fn:path,
         $check_caps_fn:path,
@@ -1363,30 +1362,6 @@ macro_rules! workflow_agent_queries_impl {
                     .await?;
                 Ok(res.rows_affected() == 1)
             }
-
-            pub(super) async fn durable_session_events_after(
-                &self,
-                session_id: &str,
-                after_seq: i64,
-                limit: i64,
-            ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
-                let sql = format!(
-                    "SELECT seq, {} FROM events \
-                     WHERE session_id = $1 AND seq > $2 \
-                     ORDER BY seq ASC LIMIT $3",
-                    $payload_text_col
-                );
-                let rows: Vec<(i64, String)> = sql::query_as(&sql)
-                    .bind(session_id)
-                    .bind(after_seq)
-                    .bind(limit)
-                    .fetch_all(&self.pool)
-                    .await?;
-                Ok(rows
-                    .into_iter()
-                    .map(|(seq, raw)| (seq, serde_json::from_str::<serde_json::Value>(&raw).ok()))
-                    .collect())
-            }
         }
     };
 }
@@ -1397,7 +1372,6 @@ workflow_agent_queries_impl!(
     "BEGIN",
     " FOR UPDATE",
     "GREATEST",
-    "payload::text",
     lock_runtime_machine_cap_pg,
     check_account_active_pg,
     check_machine_child_caps_pg,
@@ -1410,7 +1384,6 @@ workflow_agent_queries_impl!(
     "BEGIN IMMEDIATE",
     "",
     "MAX",
-    "payload",
     lock_runtime_machine_cap_sqlite,
     check_account_active_sqlite,
     check_machine_child_caps_sqlite,

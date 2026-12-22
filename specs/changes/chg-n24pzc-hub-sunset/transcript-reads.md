@@ -100,9 +100,15 @@ transaction. It belongs to the effects above, so half (a) takes it.
 
 ### Outside the Store
 
-These open the database file themselves and would miss moved sessions without an
-error: `tools/context-rollover-report.ts`, `tools/claude_permission_replay.py`,
-`.agents/skills/model-intel/scripts/cache-telemetry.ts`. They belong to half (b).
+These open the database file themselves, so they cannot use the interface. They
+stop with `transcript_unavailable` when a session that they would read has moved:
+
+- `tools/context-rollover-report.ts`
+- `.agents/skills/model-intel/scripts/cache-telemetry.ts`, where it reads
+  `events` because the cache facts are not complete
+- `tools/claude_permission_replay.py`. Open for Stage 8: it reads only sessions
+  of `claude-code`, which move then, and needs a reader of the ledger by that time.
+
 `tools/background-tasks-live-repro.ts` writes `events` of its own test database.
 
 There is no full-text search over `events`.

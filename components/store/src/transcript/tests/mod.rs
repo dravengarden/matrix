@@ -21,6 +21,7 @@ mod legacy_projection;
 mod lifetime;
 mod position;
 mod projection;
+mod readers;
 mod reads;
 mod writer;
 

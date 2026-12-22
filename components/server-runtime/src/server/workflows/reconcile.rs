@@ -321,29 +321,25 @@ async fn reconcile_once_with_sweep(state: &Arc<AppState>, full_manifest_sweep: b
     purge_confirmed_target_workflows(state, store, now).await;
 }
 
+/// Whether the transcript shows the notice, `None` when it cannot be read.
 async fn notice_already_echoed_durably(
     store: &crate::store::Store,
     parent_session_id: &str,
     notice_text: &str,
-) -> bool {
+) -> Option<bool> {
     const PAGE_SIZE: i64 = 500;
     let mut cursor = 0i64;
     loop {
-        let Ok(rows) = store
+        let rows = store
             .durable_session_events_after(parent_session_id, cursor, PAGE_SIZE)
             .await
-        else {
-            return false;
-        };
+            .ok()?;
         let count = i64::try_from(rows.len()).unwrap_or(0);
         if rows.is_empty() {
-            return false;
+            return Some(false);
         }
         for (seq, payload) in rows {
             cursor = seq;
-            let Some(payload) = payload else {
-                continue;
-            };
             if payload.get("kind").and_then(serde_json::Value::as_str) == Some("update")
                 && payload
                     .pointer("/update/sessionUpdate")
@@ -354,11 +350,11 @@ async fn notice_already_echoed_durably(
                     .and_then(serde_json::Value::as_str)
                     == Some(notice_text)
             {
-                return true;
+                return Some(true);
             }
         }
         if count < PAGE_SIZE {
-            return false;
+            return Some(false);
         }
     }
 }
@@ -422,12 +418,13 @@ async fn reconcile_notices_and_agents(
                         !info.meta.closing && !matches!(info.meta.status, Status::Busy)
                     });
                 if parent_idle
-                    && !notice_already_echoed_durably(
+                    && notice_already_echoed_durably(
                         store,
                         &notice.parent_session_id,
                         &notice.notice_text,
                     )
                     .await
+                        == Some(false)
                     && matches!(
                         store
                             .release_stale_workflow_notice_claim(&notice.completion_id, now)

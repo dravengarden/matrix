@@ -11,6 +11,7 @@ pub mod types;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
+use super::transcripts::Find;
 use super::{StorageBackend, Store};
 pub use types::{
     AdmitWorkflow, AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
@@ -584,10 +585,15 @@ impl Store {
         session_id: &str,
         after_seq: i64,
         limit: i64,
-    ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
-        dispatch!(
-            self,
-            durable_session_events_after(session_id, after_seq, limit)
-        )
+    ) -> Result<Vec<(i64, serde_json::Value)>> {
+        let page = Find {
+            range: u64::try_from(after_seq.saturating_add(1)).unwrap_or(0)..u64::MAX,
+            limit: usize::try_from(limit)?,
+            ..Find::default()
+        };
+        let rows = self.transcript(session_id).await?.find(&page).await?;
+        rows.into_iter()
+            .map(|row| Ok((i64::try_from(row.seq)?, row.payload)))
+            .collect()
     }
 }

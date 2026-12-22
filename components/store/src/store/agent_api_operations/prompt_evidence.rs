@@ -2,8 +2,10 @@
 //! echo has left the Controller's bounded transcript.
 use super::{StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::transcripts::{Find, Kind, Order, Row, Transcript};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::ops::{ControlFlow, Range};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DurablePromptBoundary {
@@ -94,165 +96,68 @@ impl FinalAssistantText {
     }
 }
 
-const PAGE_ROWS: i64 = 256;
-
-// Keep the two backends' boundary and summary predicates in lockstep. The
-// read transaction gives all pages and the count the same transcript snapshot
-// (including when Clear commits concurrently).
-macro_rules! read_evidence {
-    ($name:ident, $finished:ident, $pool:ty, $db:ty, $begin:literal, $cmid:literal, $update:literal,
-        $kind:literal, $delivery:literal, $tool_id:literal) => {
-        async fn $name(
-            pool: &$pool,
-            session_id: &str,
-            cmid: &str,
-        ) -> Result<Option<DurablePromptEvidence>> {
-            let mut tx = sql::begin_with(pool, $begin).await?;
-            let echo: Option<i64> = sql::query_scalar(concat!(
-                "SELECT MAX(seq) FROM events WHERE session_id = $1 AND ",
-                $cmid,
-                " = $2 AND ",
-                $update,
-                " = 'user_message_chunk'"
-            ))
-            .bind(session_id)
-            .bind(cmid)
-            .fetch_one(&mut *tx)
-            .await?;
-            let Some(echo) = echo else {
-                sql::commit(tx).await?;
-                return Ok(None);
-            };
-            let boundary: Option<(i64, Value)> = sql::query_as(concat!(
-                "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 AND (",
-                $kind,
-                " = 'turn_end' OR (",
-                $update,
-                " = 'user_message_chunk' AND ",
-                $cmid,
-                " IS NOT NULL AND ",
-                $cmid,
-                " <> $3 AND COALESCE(",
-                $delivery,
-                ", '') <> 'current_turn')) ORDER BY seq ASC LIMIT 1"
-            ))
-            .bind(session_id)
-            .bind(echo)
-            .bind(cmid)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let boundary = match boundary {
-                None => DurablePromptBoundary::Open,
-                Some((_, payload)) if payload["kind"] != "turn_end" => {
-                    DurablePromptBoundary::Interrupted
-                }
-                Some((end, payload)) => $finished(&mut tx, session_id, echo, end, &payload).await?,
-            };
-            sql::commit(tx).await?;
-            Ok(Some(DurablePromptEvidence {
-                echo_seq: u64::try_from(echo)?,
-                boundary,
-            }))
-        }
-
-        async fn $finished(
-            tx: &mut sqlx::Transaction<'_, $db>,
-            session_id: &str,
-            echo: i64,
-            end: i64,
-            payload: &Value,
-        ) -> Result<DurablePromptBoundary> {
-            let stop_reason = payload["stop_reason"]
-                .as_str()
-                .context("missing durable prompt stop reason")?
-                .to_owned();
-            let tool_calls: i64 = sql::query_scalar(concat!(
-                "SELECT COUNT(DISTINCT NULLIF(",
-                $tool_id,
-                ", '')) + ",
-                "COUNT(CASE WHEN ",
-                $update,
-                " = 'tool_call' AND COALESCE(",
-                $tool_id,
-                ", '') = '' THEN 1 END) FROM events ",
-                "WHERE session_id = $1 AND seq > $2 AND seq < $3 AND ",
-                $update,
-                " IN ('tool_call', 'tool_call_update')"
-            ))
-            .bind(session_id)
-            .bind(echo)
-            .bind(end)
-            .fetch_one(&mut **tx)
-            .await?;
-            let (provider, version): (String, String) =
-                sql::query_as("SELECT provider, provider_version FROM sessions WHERE id = $1")
-                    .bind(session_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-            let mut answer = FinalAssistantText::new(&provider, &version);
-            let mut cursor = end;
-            'pages: loop {
-                let rows: Vec<(i64, Value)> = sql::query_as(
-                    "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 \
-                     AND seq < $3 ORDER BY seq DESC LIMIT $4",
-                )
-                .bind(session_id)
-                .bind(echo)
-                .bind(cursor)
-                .bind(PAGE_ROWS)
-                .fetch_all(&mut **tx)
-                .await?;
-                let Some((first_seq, _)) = rows.last() else {
-                    break;
-                };
-                cursor = *first_seq;
-                for (_, payload) in &rows {
-                    if let Some(update) = payload.get("update")
-                        && !answer.push(update)
-                    {
-                        break 'pages;
-                    }
-                }
-            }
-            Ok(DurablePromptBoundary::Finished {
-                stop_reason,
-                end_seq: u64::try_from(end)?,
-                final_text: answer.finish(),
-                tool_calls: u32::try_from(tool_calls).unwrap_or(u32::MAX),
-                usage: payload
-                    .get("usage")
-                    .filter(|value| !value.is_null())
-                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
-            })
-        }
-    };
+/// How many tools a turn called. Updates of a call without an ID belong to it.
+#[derive(Default)]
+struct ToolCalls {
+    named: std::collections::HashSet<String>,
+    unnamed: usize,
 }
 
-read_evidence!(
-    read_postgres,
-    read_finished_postgres,
-    sqlx::PgPool,
-    sqlx::Postgres,
-    "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
-    "payload->>'cmid'",
-    "payload->'update'->>'sessionUpdate'",
-    "payload->>'kind'",
-    "payload->'update'->'_meta'->>'cowboyDelivery'",
-    "payload->'update'->>'toolCallId'"
-);
+impl ToolCalls {
+    fn push(&mut self, row: &Row) {
+        match row.text("/update/toolCallId") {
+            Some(id) if !id.is_empty() => {
+                self.named.insert(id.to_owned());
+            }
+            _ if row.text("/update/sessionUpdate") == Some("tool_call") => self.unnamed += 1,
+            _ => {}
+        }
+    }
 
-read_evidence!(
-    read_sqlite,
-    read_finished_sqlite,
-    sqlx::SqlitePool,
-    sqlx::Sqlite,
-    "BEGIN",
-    "json_extract(payload, '$.cmid')",
-    "json_extract(payload, '$.update.sessionUpdate')",
-    "json_extract(payload, '$.kind')",
-    "json_extract(payload, '$.update._meta.cowboyDelivery')",
-    "json_extract(payload, '$.update.toolCallId')"
-);
+    fn count(&self) -> u32 {
+        u32::try_from(self.named.len() + self.unnamed).unwrap_or(u32::MAX)
+    }
+}
+
+async fn finished(
+    rows: &mut Transcript<'_>,
+    turn: Range<u64>,
+    end: &Row,
+    mut answer: FinalAssistantText,
+) -> Result<DurablePromptBoundary> {
+    let stop_reason = end
+        .text("/stop_reason")
+        .context("missing durable prompt stop reason")?;
+    let mut tools = ToolCalls::default();
+    let calls = Find {
+        range: turn.clone(),
+        kinds: &[Kind::Update("tool_call"), Kind::Update("tool_call_update")],
+        ..Find::default()
+    };
+    rows.each(calls, |row| {
+        tools.push(row);
+        ControlFlow::Continue(())
+    })
+    .await?;
+    let newest = Find {
+        range: turn,
+        order: Order::Newest,
+        ..Find::default()
+    };
+    rows.each(newest, |row| match row.payload.get("update") {
+        Some(update) if !answer.push(update) => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .await?;
+    let usage = end.payload.get("usage").filter(|value| !value.is_null());
+    Ok(DurablePromptBoundary::Finished {
+        stop_reason: stop_reason.to_owned(),
+        end_seq: end.seq,
+        final_text: answer.finish(),
+        tool_calls: tools.count(),
+        usage: usage.and_then(|value| serde_json::from_value(value.clone()).ok()),
+    })
+}
 
 impl Store {
     pub async fn prompt_turn_evidence(
@@ -260,10 +165,35 @@ impl Store {
         session_id: &str,
         cmid: &str,
     ) -> Result<Option<DurablePromptEvidence>> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => read_postgres(&db.pool, session_id, cmid).await,
-            StorageBackend::Sqlite(db) => read_sqlite(&db.pool, session_id, cmid).await,
-        }
+        let provider: Option<(String, String)> = {
+            let query = "SELECT provider, provider_version FROM sessions WHERE id = $1";
+            macro_rules! read {
+                ($db:expr) => {
+                    sql::query_as(query)
+                        .bind(session_id)
+                        .fetch_optional(&$db.pool)
+                        .await?
+                };
+            }
+            match &self.backend {
+                StorageBackend::Postgres(db) => read!(db),
+                StorageBackend::Sqlite(db) => read!(db),
+            }
+        };
+        let mut rows = self.transcript(session_id).await?;
+        let Some(echo_seq) = rows.latest_echo(cmid).await? else {
+            return Ok(None);
+        };
+        let boundary = match rows.turn_boundary(echo_seq, cmid).await? {
+            None => DurablePromptBoundary::Open,
+            Some(end) if end.payload["kind"] == "turn_end" => {
+                let (provider, version) = provider.context("session of a durable prompt")?;
+                let answer = FinalAssistantText::new(&provider, &version);
+                finished(&mut rows, echo_seq + 1..end.seq, &end, answer).await?
+            }
+            Some(_) => DurablePromptBoundary::Interrupted,
+        };
+        Ok(Some(DurablePromptEvidence { echo_seq, boundary }))
     }
 
     pub async fn has_unretired_prompt_dispatch(
