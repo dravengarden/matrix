@@ -172,13 +172,12 @@ fn window_display_label(window_minutes: Option<i64>, fallback: &str) -> String {
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn parse_reset_ms(value: &Value) -> Option<i64> {
     if let Some(secs) = value.as_i64().or_else(|| {
         value
             .as_f64()
             .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 9_007_199_254_740_991.0)
-            .map(|v| v as i64)
+            .and_then(|v| format!("{:.0}", v.trunc()).parse::<i64>().ok())
     }) {
         if secs <= 0 {
             return None;
