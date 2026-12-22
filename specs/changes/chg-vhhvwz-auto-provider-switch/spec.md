@@ -196,8 +196,9 @@ validated across alternative cutoffs in R0 replay.
    work `2/10 m`, `3` cumulative) override `switch` → `pause_ask(flap_cap)`.
    Optional switches require `min_stay` (`≥ 15 m` or `≥ 2` turns `[ASSUMPTION]`);
    returning `B → A` requires `pair_cooldown` (`≥ 30 m` `[ASSUMPTION]` +
-   `observed_at_ms > reset_at_ms`). Switch-back is evaluated **at most once**
-   per `outageId` at a dormant turn boundary (default **`manual`** chip; opt-in
+   `reset_A < observed_at_ms ≤ now_ms`, refusing unknown `reset_A` or any
+   future observation). Switch-back is evaluated **at most once** per
+   `outageId` at a dormant turn boundary (default **`manual`** chip; opt-in
    `auto_when_better` returns once when `min_stay` passed, destination is cold/
    paid-API/lower-preference and original passes fresh admission).
 
@@ -209,15 +210,17 @@ validated across alternative cutoffs in R0 replay.
   **≤ 4 KiB/request** — larger outages split across sequential requests and
   never silently drop slots; `max_tokens` scales with slot count and is priced
   into the budget; **zero** prompts, code, transcripts, credentials or account
-  names). Each slot carries its own Rust-built **`allowedCandidateTokens[]`**.
-  The strict response validator requires a live `recheckSlotPolicy` callback
-  (receiving `acceptedSoFar`), enforces cross-slot shared limits (**≤ 1**
-  Claude assignment per `(account, observation)` and per-account headroom caps
-  in one reply — matching sequential reservation on the deterministic L1 path),
-  rejects malformed/empty/whitespace JSON, unknown/duplicate `slotToken`,
-  out-of-set candidates, invalid `reason_code` (strictly `[a-z0-9_]{1,64}`) or
-  out-of-range `confidence`, and treats **omitted slots** as **`wait`**. Rust
-  revalidates full policy, `rust_floor`, source-hold liveness and L0 gates
+  names; closed `custody_family` allowlist validated before serializing). Each
+  slot carries its own Rust-built **`allowedCandidateTokens[]`** (excluding
+  below-floor, `T4`, and scarce/paid `T3` for `easy`). The strict response
+  validator requires a live `recheckSlotPolicy` callback (receiving
+  `acceptedSoFar`), enforces cross-slot shared limits (**≤ 1** Claude
+  assignment per `(account, observation)` and per-account headroom caps in one
+  reply — matching sequential reservation on the deterministic L1 path),
+  re-checks `rust_floor` and `easy` scarce-`T3` exclusion, rejects malformed/
+  empty/whitespace JSON, unknown/duplicate `slotToken`, out-of-set candidates,
+  invalid `reason_code` (strictly `[a-z0-9_]{1,64}`) or out-of-range
+  `confidence`, and treats **omitted slots** as **`wait`**. Rust revalidates full policy, `rust_floor`, source-hold liveness and L0 gates
   before every reservation. L3 has zero write tools, cannot alter policy/
   budget/gates, enforces Rust caps (`$0.02/day` host, `2 calls/day/session`),
   and records immutable receipts (owner Cancel, Switch Back & Pin, manual
