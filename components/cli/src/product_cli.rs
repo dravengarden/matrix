@@ -19,8 +19,6 @@ use crate::core::{Inbound, Outbound, SessionMeta};
 
 pub mod accounts;
 pub mod automations;
-pub mod changes;
-pub mod ci_worker;
 mod dir_config;
 pub mod experiments;
 pub mod fleet;

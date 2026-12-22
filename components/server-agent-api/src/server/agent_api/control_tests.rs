@@ -137,25 +137,16 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
         "../../../../../contracts/agent-api-coverage.json"
     ))
     .unwrap();
-    for (handler, operation) in [
-        ("agent_api::query::product_query", "matrix.query"),
-        ("list", "ci.fleet_state"),
-        ("status", "ci.fleet_state"),
-        ("fleet", "ci.fleet_state"),
-        ("submit", "ci.change_submit"),
-        ("revise", "ci.change_revise"),
-        ("withdraw", "ci.change_withdraw"),
-        ("bundle", "ci.bundle_submit"),
-    ] {
-        assert!(
-            coverage["http"]
-                .as_object_mut()
-                .unwrap()
-                .insert(handler.into(), json!(operation))
-                .is_none()
-        );
-    }
-    coverage["merged_routers"]["ci_routes::routes"] = json!("ci.fleet_state");
+    assert!(
+        coverage["http"]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "agent_api::query::product_query".into(),
+                json!("matrix.query")
+            )
+            .is_none()
+    );
     // Portolan reviews are bound to the interactive owner's browser. The
     // Controller cannot substitute an Agent session for that confirmation.
     assert!(
@@ -186,12 +177,11 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
     // The route table is split across domain crates so Axum monomorphization
     // compiles off the critical path; serve_axum merges them with layers.
     let server = &format!(
-        "{}{}{}{}{}{}{app}",
+        "{}{}{}{}{}{app}",
         include_str!("../../../../server-routes/src/lib.rs"),
         include_str!("../../../../server-accounts/src/server/routes.rs"),
         include_str!("../../../../server-code/src/server/routes.rs"),
         include_str!("../../../../server-plugins/src/server/routes.rs"),
-        include_str!("../ci_routes.rs"),
         include_str!("../routes.rs"),
     );
     let pattern =
@@ -265,7 +255,6 @@ fn adapter_paths_retain_the_product_route_and_permission_policy() {
         include_str!("../../../../server-accounts/src/server/routes.rs"),
         include_str!("../../../../server-code/src/server/routes.rs"),
         include_str!("../../../../server-plugins/src/server/routes.rs"),
-        include_str!("../ci_routes.rs"),
         include_str!("../routes.rs")
     );
     let parameters = regex::Regex::new(r"\{[a-z_]+\}").unwrap();
@@ -2477,121 +2466,6 @@ async fn agent_mutations_are_person_only() {
         )
         .await;
     }
-}
-
-#[tokio::test]
-async fn ci_control_and_http_share_registry_and_permissions() {
-    let (fixture, parent) = owner_fixture(&[]).await;
-    let state = &fixture.state;
-    let auth = identity(state, &parent, true).await.unwrap();
-    let mut viewer = auth.clone();
-    viewer.principal.role = AdminRole::Viewer;
-    let app = web::ci_routes::routes().with_state(state.store.clone());
-    let submit =
-        json!({"repo":"demo","change_id":"first","intent":"one","revision_oid":"a".repeat(40)});
-    assert!(!permitted("ci.change_submit", &viewer.principal));
-    let request = product_request(
-        "POST",
-        "/api/ci/changes",
-        "ci.change_submit",
-        &json!({"body":submit}),
-        &viewer,
-        None,
-    )
-    .unwrap();
-    assert_eq!(app.clone().oneshot(request).await.unwrap().status(), 403);
-    let args = json!({"name":"ci.change_submit","input":{"body":submit}});
-    for _ in 0..2 {
-        let result = apply(state, &parent, args.clone(), "ci-submit", (0, false))
-            .await
-            .map_err(|e| e.code)
-            .unwrap();
-        assert_eq!(result["status"], "accepted", "{result}");
-    }
-    let call = async |method: &str, path: &str, body: Value| {
-        let request =
-            product_request(method, path, "", &json!({"body":body}), &auth, None).unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        response_value(response, false).await
-    };
-    let first = call("GET", "/api/ci/changes/first", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(first["owner_session_id"], parent.id);
-    assert_eq!(first["state"], "Queued");
-    let revision = call(
-        "POST",
-        "/api/ci/changes/first/revise",
-        json!({"revision_oid":"b".repeat(40)}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(revision["current_revision"], 2);
-    let second=call("POST","/api/ci/changes",json!({"repo":"demo","change_id":"second","intent":"two","depends_on":["first"],"revision_oid":"c".repeat(40),"risk_tier":"high"})).await.unwrap();
-    assert_eq!(second["state"], "Holding");
-    let mut bundle = json!({"bundle_id":"pair","planner_session_id":parent.id,"repo":"demo","target_branch":"main","change_ids":["second"]});
-    assert!(
-        call("POST", "/api/ci/bundles", bundle.clone())
-            .await
-            .is_err()
-    );
-    bundle["change_ids"] = json!(["second", "first"]);
-    assert_eq!(
-        call("POST", "/api/ci/bundles", bundle).await.unwrap()["change_ids"],
-        json!(["first", "second"])
-    );
-    let filtered = call(
-        "GET",
-        "/api/ci/changes?repo=demo&state=holding",
-        Value::Null,
-    )
-    .await
-    .unwrap();
-    assert_eq!(filtered["changes"], json!([second]));
-    let fleet = call("GET", "/api/ci/fleet/state?repo=demo", Value::Null)
-        .await
-        .unwrap();
-    let snapshot = read(
-        state,
-        &parent,
-        "control.read",
-        json!({"name":"ci.fleet_state","input":{"query":{"repo":"demo"}}}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        snapshot["revision"],
-        crate::managed_calls::canonical_digest(&fleet)
-    );
-    assert_eq!(fleet["changes"].as_array().unwrap().len(), 2);
-    for field in ["jobs", "workers", "hosts", "train"] {
-        assert_eq!(fleet[field], json!([]));
-    }
-    assert_eq!(
-        call("GET", "/api/ci/fleet/state?repo=demo", Value::Null)
-            .await
-            .unwrap(),
-        fleet
-    );
-    let empty = call("GET", "/api/ci/fleet/state?repo=other", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(empty["changes"], json!([]));
-    assert_eq!(
-        call("POST", "/api/ci/changes/first/withdraw", json!({}))
-            .await
-            .unwrap()["state"],
-        "Withdrawn"
-    );
-    assert!(
-        call(
-            "POST",
-            "/api/ci/changes/first/revise",
-            json!({"revision_oid":"d".repeat(40)})
-        )
-        .await
-        .is_err()
-    );
 }
 
 #[tokio::test]

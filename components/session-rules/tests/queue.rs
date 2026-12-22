@@ -2,8 +2,8 @@
 
 use matrix_session_rules::Status;
 use matrix_session_rules::queue::{
-    Admission, Decision, Drain, Edit, Editing, Gate, Placement, Queue, drain, interrupts, place,
-    return_position, uncertain, wakes_for_notice,
+    Admission, Decision, Drain, Edit, Editing, Gate, Placement, Queue, Wake, drain, interrupts,
+    place, return_position, uncertain, wakes_for_notice,
 };
 use proptest::prelude::*;
 
@@ -100,15 +100,41 @@ fn a_notice_wakes_only_what_stopped_by_itself() {
         ..OPEN
     };
     let wakes = |gate, queue| wakes_for_notice(gate, queue, false, || true);
-    assert!(wakes(exited, ONE));
-    assert!(!wakes(OPEN, ONE));
-    assert!(!wakes_for_notice(exited, ONE, true, || true));
-    assert!(!wakes_for_notice(exited, ONE, false, || false));
+    assert_eq!(wakes(exited, ONE), Wake::Now);
+    assert_eq!(wakes(OPEN, ONE), Wake::No);
+    assert_eq!(wakes_for_notice(exited, ONE, true, || true), Wake::No);
+    assert_eq!(wakes_for_notice(exited, ONE, false, || false), Wake::No);
     let editing = Queue {
         editing: Editing::Draft,
         ..ONE
     };
-    assert!(!wakes(exited, editing));
+    assert_eq!(wakes(exited, editing), Wake::No);
+}
+
+#[test]
+fn a_notice_waits_for_the_operation_that_owns_the_conversation() {
+    let exited = Gate {
+        status: Status::Exited,
+        ..OPEN
+    };
+    let clearing = Gate {
+        clearing: true,
+        ..exited
+    };
+    let moving = Gate {
+        moving: true,
+        ..exited
+    };
+    let staging = Gate {
+        fork_staging: true,
+        ..exited
+    };
+    for gate in [clearing, moving, staging] {
+        let wake = |closing, leads| wakes_for_notice(gate, ONE, closing, || leads);
+        assert_eq!(wake(false, true), Wake::Later);
+        assert_eq!(wake(false, false), Wake::No, "it would not have led");
+        assert_eq!(wake(true, true), Wake::No);
+    }
 }
 
 #[test]
@@ -124,7 +150,12 @@ fn an_interrupt_needs_its_own_hold() {
         status: Status::Exited,
         ..held
     };
+    let trashed = Gate {
+        trashed: true,
+        ..held
+    };
     assert!(!interrupts(exited, true, || true));
+    assert!(!interrupts(trashed, true, || true));
 }
 
 #[test]
@@ -141,7 +172,7 @@ fn a_change_respects_what_it_always_did() {
         (respects.trash, respects.returning, respects.steered)
     };
     assert_eq!(table(Edit::Rewrite), (true, true, true));
-    assert_eq!(table(Edit::Withdraw), (false, false, false));
+    assert_eq!(table(Edit::Withdraw), (false, false, true));
     assert_eq!(table(Edit::Cancel), (false, true, true));
 }
 

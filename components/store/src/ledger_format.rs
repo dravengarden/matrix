@@ -32,6 +32,10 @@ pub const TRANSCRIPTS: u32 = 3;
 /// 4 belongs to the notification deliveries.
 pub const LIBRARY_ORDERS: u32 = 5;
 
+/// The deliveries of notifications are in the ledger. 3 is for the
+/// transcripts, whose reader ships first; `READER` rises to 4 after that.
+pub const NOTIFICATIONS: u32 = 4;
+
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
 /// The formats this release puts in use. A newer one does not imply an older.

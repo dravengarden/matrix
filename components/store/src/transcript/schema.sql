@@ -21,12 +21,18 @@ CREATE TABLE core_transcript_rows (
     anchor_key TEXT,
     -- The latest worker events joined into the row.
     worker_epoch TEXT, first_runtime_seq INTEGER, last_runtime_seq INTEGER,
+    -- What readers look for, out of the content: SQL cannot look into Objects.
+    event_kind TEXT NOT NULL, update_kind TEXT, cmid TEXT,
     -- A large row is an Object, named by its digest.
     payload TEXT, object TEXT,
     created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY(session_id,seq),
     CHECK((payload IS NULL)<>(object IS NULL))
 ) STRICT;
+CREATE INDEX core_transcript_kinds
+    ON core_transcript_rows(session_id,event_kind,update_kind,seq);
+CREATE INDEX core_transcript_cmids ON core_transcript_rows(session_id,cmid,seq)
+    WHERE cmid IS NOT NULL;
 CREATE INDEX core_transcript_open_rows ON core_transcript_rows(session_id,seq)
     WHERE open_kind IS NOT NULL;
 CREATE INDEX core_transcript_anchor_rows ON core_transcript_rows(session_id,anchor_key,seq)

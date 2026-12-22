@@ -875,7 +875,7 @@ fn validate_provider_reload_session(
 ) -> Result<(), String> {
     let mut holder = holder(session, expected);
     holder.unchanged &= session.meta.status == expected.status;
-    let worker_free = session.worker_background.worker_pins() == Some(0);
+    let worker_free = session.worker_background.pins() == Some(0);
     release::admit_reload(holder, automatic, worker_free).map_err(|refusal| refusal.to_string())?;
     session
         .meta

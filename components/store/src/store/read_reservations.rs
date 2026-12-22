@@ -64,7 +64,6 @@ impl<'a> ReadView<'a> {
                 database_path: None,
                 _observe_lifeline: Some(reader.lifeline.clone()),
             }),
-            ci: Arc::default(),
             passkey_storage: Arc::clone(&store.passkey_storage),
             portolan: store.portolan.clone(),
             library: store.library.clone(),
@@ -72,6 +71,7 @@ impl<'a> ReadView<'a> {
             cardea_v4_subject: store.cardea_v4_subject.clone(),
             project_environment_floor: store.project_environment_floor.clone(),
             ledger_images: store.ledger_images.clone(),
+            transcripts: store.transcripts.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

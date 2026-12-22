@@ -9,7 +9,9 @@
 //! worker.
 
 use super::hub_managed_calls::StoreAckRx;
-use super::{Hub, StoreWrite};
+use super::rule_inputs::rule_now;
+use super::{Hub, Session, StoreWrite};
+use crate::matrix_session_rules::{Rules, clear};
 
 impl Hub {
     /// Enqueue the combined durable Clear and change nothing else except the
@@ -45,29 +47,17 @@ impl Hub {
             let session = sessions
                 .get_mut(session_id)
                 .ok_or("session no longer exists")?;
-            if self.agent_advance_reserved(session_id)
-                || session.trash_pending
-                || session.meta.trashed_at_ms.is_some()
-                || session.clear_pending
-                || session.cold_tail.is_some()
-            {
-                return Err("session unavailable for Clear".into());
-            }
-            if session.lineage_pins > 0 {
-                return Err(
-                    "A fork or handoff is capturing this session's history; retry Clear in a moment"
-                        .into(),
-                );
-            }
-            session.clear_pending = true;
+            let standing = clear::Standing {
+                unavailable: self.agent_advance_reserved(session_id)
+                    || session.trash_pending
+                    || session.meta.trashed_at_ms.is_some()
+                    || session.cold_tail.is_some(),
+                captures: session.lineage_pins,
+            };
             // Under the sessions lock, with the latch: a widget write
             // admitted before this point sees another epoch under its order.
-            *self
-                .inner
-                .clear_epochs
-                .lock()
-                .entry(session_id.to_owned())
-                .or_default() += 1;
+            self.settle_clear(session_id, session, clear::Command::Begin { standing })
+                .map_err(|refusal| refusal.to_string())?;
             // Decided with the latch: owner prompts wait from here on.
             let turn_lost = Self::owner_turn_lost_of(session_id, session);
             (session.meta.agent_session_id.clone(), turn_lost)
@@ -248,7 +238,7 @@ impl Hub {
     /// worker replacement was requested, and drain what waited.
     pub fn end_clear_conversation(&self, session_id: &str) {
         if let Some(session) = self.inner.sessions.lock().get_mut(session_id) {
-            session.clear_pending = false;
+            let _ended = self.settle_clear(session_id, session, clear::Command::End);
         }
         self.try_drain(session_id);
     }
@@ -263,20 +253,34 @@ impl Hub {
     #[must_use]
     pub fn clear_epoch(&self, session_id: &str) -> Option<ClearEpoch> {
         let sessions = self.inner.sessions.lock();
-        if sessions
-            .get(session_id)
-            .is_none_or(|session| session.clear_pending)
-        {
-            return None;
+        let session = sessions.get(session_id)?;
+        self.clear_state(session_id, session)
+            .epoch()
+            .map(ClearEpoch)
+    }
+
+    fn clear_state(&self, session_id: &str, session: &Session) -> clear::State {
+        let begun = self.inner.clear_epochs.lock().get(session_id).copied();
+        clear::State {
+            clearing: session.clear_pending,
+            begun: begun.unwrap_or_default(),
         }
-        Some(ClearEpoch(
-            self.inner
-                .clear_epochs
-                .lock()
-                .get(session_id)
-                .copied()
-                .unwrap_or_default(),
-        ))
+    }
+
+    fn settle_clear(
+        &self,
+        session_id: &str,
+        session: &mut Session,
+        command: clear::Command,
+    ) -> Result<(), clear::Refusal> {
+        let state = self.clear_state(session_id, session);
+        let next = clear::Clear::decide(&state, command, rule_now())?.state;
+        session.clear_pending = next.clearing;
+        if next.begun != state.begun {
+            let mut begun = self.inner.clear_epochs.lock();
+            begun.insert(session_id.to_owned(), next.begun);
+        }
+        Ok(())
     }
 
     /// A user Clear is committing for this session.
@@ -303,10 +307,6 @@ pub struct ClearCommit {
     cleared_worker: Option<(String, serde_json::Value)>,
 }
 
-/// Discarded worker epochs kept per session; an older one's worker is long
-/// replaced or gone.
-const MAX_CLEARED_WORKERS: usize = 8;
-
 fn cleared_worker_key(session_id: &str) -> String {
     format!(
         "{}{session_id}",
@@ -332,11 +332,7 @@ impl Hub {
         epoch: &str,
     ) -> (String, serde_json::Value) {
         let mut workers = self.cleared_workers(session_id);
-        if !workers.iter().any(|known| known == epoch) {
-            workers.push(epoch.to_owned());
-            let excess = workers.len().saturating_sub(MAX_CLEARED_WORKERS);
-            workers.drain(..excess);
-        }
+        clear::discard(&mut workers, Some(epoch.to_owned()), clear::WORKERS_KEPT);
         (cleared_worker_key(session_id), serde_json::json!(workers))
     }
 }

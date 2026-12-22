@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::json;
@@ -58,6 +58,16 @@ struct State {
     delivered: Vec<Delivered>,
     /// Accept a prompt without telling the Controller.
     silent: bool,
+    /// Lose a prompt on the way to its worker.
+    loses_prompts: bool,
+    /// The command of the last one.
+    lost_prompt: Option<String>,
+    /// Keep every event of a worker from the Controller until it connects anew.
+    holds_events: bool,
+    /// Receive a launch and do nothing, as a Machine that dies over it.
+    loses_launches: bool,
+    /// When each session was asked to start a worker, also a lost one.
+    asked_to_start: Vec<(String, Instant)>,
     overlapping: usize,
     /// Workers started or replaced.
     launches: usize,
@@ -72,6 +82,8 @@ struct State {
     /// The kind of each command and its session.
     commands: Vec<String>,
     connection: Option<mpsc::UnboundedSender<Frame>>,
+    /// Frames of an earlier one are lost with it.
+    connections: usize,
 }
 
 impl State {
@@ -85,6 +97,9 @@ impl State {
         let worker = self.workers.get_mut(session).unwrap();
         worker.last_seq += 1;
         worker.unread.push((worker.last_seq, event.clone()));
+        if self.holds_events {
+            return;
+        }
         let frame = event_frame(session, worker, worker.last_seq, event);
         self.send(frame);
     }
@@ -178,6 +193,42 @@ impl Machine {
     /// a silent one ran.
     pub(super) fn set_silent(&self, silent: bool) {
         self.0.lock().silent = silent;
+    }
+
+    /// Lose (or stop losing) every prompt before a worker has it.
+    pub(super) fn lose_prompts(&self, lose: bool) {
+        self.0.lock().loses_prompts = lose;
+    }
+
+    pub(super) fn lost_prompt(&self) -> Option<String> {
+        self.0.lock().lost_prompt.clone()
+    }
+
+    /// Workers go on, but the Controller hears nothing until it connects anew.
+    pub(super) fn hold_events(&self, hold: bool) {
+        self.0.lock().holds_events = hold;
+    }
+
+    /// The worker of `session` returns a prompt it never ran.
+    pub(super) fn return_prompt(&self, session: &str, command_id: &str, id: &str, text: &str) {
+        self.0.lock().event(
+            session,
+            RuntimeEvent::UndeliveredPrompt {
+                command_id: command_id.into(),
+                cmid: Some(id.into()),
+                content: vec![json!({"type": "text", "text": text})],
+                error: "the worker stopped first".into(),
+            },
+        );
+    }
+
+    /// Lose (or stop losing) every launch: no worker, and no answer.
+    pub(super) fn lose_launches(&self, lose: bool) {
+        self.0.lock().loses_launches = lose;
+    }
+
+    pub(super) fn asked_to_start(&self) -> Vec<(String, Instant)> {
+        self.0.lock().asked_to_start.clone()
     }
 
     pub(super) fn delivered(&self) -> Vec<Delivered> {
@@ -300,7 +351,12 @@ impl Machine {
     pub(super) fn connect(&self) -> UnixStream {
         let (controller, broker) = UnixStream::pair().unwrap();
         let (sender, mut outgoing) = mpsc::unbounded_channel();
-        self.0.lock().connection = Some(sender);
+        let current = {
+            let mut state = self.0.lock();
+            state.connection = Some(sender);
+            state.connections += 1;
+            state.connections
+        };
         let (reader, mut writer) = broker.into_split();
         let machine = self.clone();
         tokio::spawn(async move {
@@ -313,6 +369,7 @@ impl Machine {
                     }
                     frame = reader.next() => {
                         let Ok(Some(frame)) = frame else { return };
+                        if machine.0.lock().connections != current { return }
                         machine.receive(frame);
                     }
                 }
@@ -339,6 +396,9 @@ impl Machine {
                 // The broker has every worker repeat what no Controller has
                 // acknowledged, right after the welcome.
                 for (session, worker) in &state.workers {
+                    if state.holds_events {
+                        break;
+                    }
                     for (seq, event) in &worker.unread {
                         state.send(event_frame(session, worker, *seq, event.clone()));
                     }
@@ -406,6 +466,9 @@ fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
 }
 
 fn acknowledge(state: &State, session_id: String, command_id: String) {
+    if state.holds_events {
+        return;
+    }
     state.send(Frame::CommandAck {
         busy: None,
         session_id,
@@ -420,6 +483,12 @@ fn command_received(state: &mut State, command: CoreCommand) {
         CoreCommand::EnsureSession { session } => {
             let id = session.session_id.clone();
             if !session.adopt_only {
+                if !state.workers.contains_key(&id) {
+                    state.asked_to_start.push((id.clone(), Instant::now()));
+                }
+                if state.loses_launches {
+                    return;
+                }
                 if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
                     state.start(&id, session);
                     if let Some((how, detail)) = state.refused_starts.get(&id).cloned() {
@@ -451,6 +520,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
         CoreCommand::Steer { .. } => state.steered += 1,
         CoreCommand::CancelTurn { .. } => state.cancelled += 1,
         CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
+        CoreCommand::Prompt { command_id, .. } if state.loses_prompts => {
+            state.lost_prompt = Some(command_id);
+        }
         CoreCommand::Prompt {
             session_id,
             command_id,
@@ -466,8 +538,11 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 .join("\n");
             state.delivered.push(Delivered {
                 session: session_id.clone(),
-                id: cmid.unwrap_or_default(),
+                id: cmid.clone().unwrap_or_default(),
                 text,
+            });
+            let echo = json!({
+                "sessionUpdate": "user_message_chunk", "content": content.first(),
             });
             if state.silent {
                 return;
@@ -483,6 +558,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     command_id,
                 },
             );
+            if state.holds_events {
+                state.event(&session_id, RuntimeEvent::Update { update: echo, cmid });
+            }
             state.event(
                 &session_id,
                 RuntimeEvent::Status {

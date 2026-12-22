@@ -16,6 +16,9 @@ pub use drafts::{
 };
 mod explicit_intent;
 mod retry;
+mod returned_cancels;
+pub(in crate::core) use returned_cancels::LateCancel;
+pub use returned_cancels::{PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED};
 mod submit;
 pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
@@ -235,6 +238,16 @@ impl Hub {
         true
     }
 
+    /// Whether the Trash alone is why [`Self::dispatch_interrupt_once`] refused
+    /// `operation`: nothing was sent, and nothing will be.
+    pub fn trash_refuses_interrupt(&self, session_id: &str, operation: &str) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .is_some_and(|s| Self::gate(s).trashed && !Self::prompt_already_accepted(s, operation))
+    }
+
     /// What stands between the session and its next prompt.
     pub(super) fn gate(s: &Session) -> queue::Gate {
         queue::Gate {
@@ -451,6 +464,7 @@ impl Hub {
 
     pub(super) fn try_drain(&self, session_id: &str) {
         self.drain_head(session_id, false, false, None);
+        self.wake_after_change(session_id);
     }
 
     pub fn drain_now(&self, session_id: &str, caller: &crate::prompt_origin::RequestCaller) {
@@ -633,6 +647,7 @@ impl Hub {
         } else {
             text
         };
+        let mut cancelled = false;
         let (inserted, released_parked) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -665,7 +680,11 @@ impl Hub {
                         expected_in_flight_epoch,
                     );
                 }
-                if let Some(index) = cmid
+                cancelled = self.is_cancelled(session_id, cmid.as_deref());
+                if cancelled {
+                    s.queue.retain(|m| m.cmid != cmid);
+                    (true, false)
+                } else if let Some(index) = cmid
                     .as_deref()
                     .and_then(|c| s.queue.iter().position(|m| m.cmid.as_deref() == Some(c)))
                 {
@@ -675,21 +694,20 @@ impl Hub {
                 } else {
                     let index = queue::return_position(s.explicit_head());
                     let id = self.next_qid();
-                    let restored = cmid.clone();
                     s.queue.insert(
                         index,
                         QueuedMessage {
                             id,
                             text,
                             content,
-                            cmid,
+                            cmid: cmid.clone(),
                             schedule: None,
                             origin,
                             initiator,
                             explicit: None,
                         },
                     );
-                    s.restore_dispatch_intent(index, restored.as_deref(), explicit);
+                    s.restore_dispatch_intent(index, cmid.as_deref(), explicit);
                     (true, false)
                 }
             }
@@ -697,7 +715,10 @@ impl Hub {
         if inserted || !released_claims.is_empty() {
             self.emit_pending_with_notice_ops(session_id, Vec::new(), released_claims);
         }
-        if released_parked {
+        if cancelled {
+            self.finish_cancel(session_id, cmid.as_deref());
+        }
+        if released_parked || cancelled {
             self.try_drain(session_id);
         }
     }
@@ -1106,8 +1127,10 @@ impl Hub {
                     let settled = pos
                         .map(|i| submit::extract_notice_settlements(std::iter::once(&s.queue[i])))
                         .unwrap_or_default();
-                    if let Some(i) = pos {
-                        s.queue.remove(i);
+                    if let Some(i) = pos
+                        && let Some(cmid) = s.queue.remove(i).cmid
+                    {
+                        self.forget_cancel(session_id, &cmid);
                     }
                     if s.editing.as_deref() == Some(res.row_id.as_str()) {
                         s.editing = None;
@@ -1136,7 +1159,7 @@ impl Hub {
     /// Release a steer reservation after a definitive non-delivered outcome so
     /// the untouched source row resumes normal queue/timer eligibility.
     pub fn release_steer_reservation(&self, session_id: &str, operation: &str) {
-        let (was_queued, deferred_due) = {
+        let (was_queued, deferred_due, cancelled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -1144,11 +1167,16 @@ impl Hub {
             let Some(res) = s.steer_reservations.remove(operation) else {
                 return;
             };
+            let cancelled = self.drop_unsteered(s, &res.row_id);
             let keep = s.editing.clone();
             let due = Self::take_due_deferred_drafts(s, keep.as_deref());
-            (res.kind == SteerSourceKind::Queued, due)
+            (res.kind == SteerSourceKind::Queued, due, cancelled)
         };
         self.persist_steer_reservations(session_id);
+        if cancelled.is_some() {
+            self.emit_pending(session_id);
+            self.finish_cancel(session_id, cancelled.as_deref());
+        }
         if was_queued {
             self.try_drain(session_id);
         }

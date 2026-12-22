@@ -67,6 +67,9 @@ pub enum Command {
     },
     /// The worker stopped cleanly, but an earlier failure stays on record.
     StoppedAfterFailure,
+    /// The native context was given up, and a prompt the worker has with it.
+    /// One still on its way did not reach that context and keeps the slot.
+    ContextDiscarded,
     /// The worker reports that it is idle while `epoch` was in flight.
     WorkerIdle {
         status: Status,
@@ -102,6 +105,13 @@ impl State {
     #[must_use]
     pub fn free(&self) -> bool {
         !self.taken && self.pending.is_none()
+    }
+
+    /// Whether an end reported now can be that of the current prompt's turn.
+    /// Until that turn starts it is an earlier end, reported again.
+    #[must_use]
+    pub const fn awaits_end(&self) -> bool {
+        !self.ended && self.pending.is_none()
     }
 
     /// Whether the queue copy of the dispatch under `epoch` still has to be
@@ -215,9 +225,9 @@ impl Rules for Flight {
                     return Err(Refusal::NotCurrent);
                 }
                 next.turn = None;
-                events.push(Event::CopyExpired);
-                if !next.ended && next.end() {
-                    events.push(Event::Freed);
+                if next.awaits_end() {
+                    next.end();
+                    events.extend([Event::CopyExpired, Event::Freed]);
                 }
             }
             Command::StatusChanged { from, to } => {
@@ -231,6 +241,7 @@ impl Rules for Flight {
                     events.push(Event::Freed);
                 }
             }
+            Command::ContextDiscarded => next.taken = next.pending.is_some(),
             Command::WorkerIdle { status, epoch } => {
                 if status != Status::Running || next.running() != Some(epoch) {
                     return Err(Refusal::NotCurrent);

@@ -9,11 +9,13 @@ use serde_json::Value;
 
 use super::crash::{change, observed};
 use super::projection::HubModel;
+use super::reads::{answers, labels};
 use super::{directory, open_home, text, tool, turn_end};
 use crate::actor_ledger::{CoreTx, Ledger, WriteClass};
 use crate::ledger_format::{self, LedgerState, PREFERENCES, TRANSCRIPTS};
 use crate::store::Store;
 use crate::store::fixtures::session;
+use crate::store::transcripts::Find;
 use crate::transcript::import::{Gate, Handover, copy, finish, finish_noted, is_moved};
 use crate::transcript::position::{Arrival, Position};
 use crate::transcript::record::{Body, Owner, Reader, StoredSession, TranscriptRecord as _};
@@ -25,7 +27,7 @@ type Rows = BTreeMap<u64, String>;
 
 /// The gate of a release that moves transcripts, on a host that refuses every
 /// release below `reader`.
-fn gate(dir: &Path, reader: u32) -> Gate {
+pub(super) fn gate(dir: &Path, reader: u32) -> Gate {
     let floor = dir.join(format!("floor-{reader}.json"));
     let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
     std::fs::write(&floor, text).unwrap();
@@ -33,15 +35,15 @@ fn gate(dir: &Path, reader: u32) -> Gate {
 }
 
 /// The Hub's Store, with a second connection that plays the Hub.
-struct Old {
-    store: Store,
-    db: Connection,
-    gate: Gate,
+pub(super) struct Old {
+    pub(super) store: Store,
+    pub(super) db: Connection,
+    pub(super) gate: Gate,
     _dir: tempfile::TempDir,
 }
 
 impl Old {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let dir = directory();
         let file = dir.path().join("main.sqlite3");
         let url = format!("sqlite://{}?mode=rwc", file.display());
@@ -185,6 +187,8 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
     let old = Old::new().await;
     let home = directory();
     let mut ledger = Ledger::start(open_home(home.path()));
+    let located = old.store.locate_transcripts(home.path().to_owned());
+    located.await.unwrap();
     let (mut rows, mut again, mut open, mut held) = (0, 0, 0, 0);
     for seed in 0..150 {
         println!("seed {seed}");
@@ -218,7 +222,8 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
         let open_rows = moving.hub.settle(late.collect());
         open += open_rows.len();
         old.save(&id, &moving.hub, &moving.forks);
-        let before = old.dump();
+        let forks: Vec<_> = moving.forks.keys().cloned().collect();
+        let asked = answers(&old.store, &id, &forks).await;
         let handover = Handover {
             positions: vec![Position {
                 worker_epoch: "w".to_owned(),
@@ -230,10 +235,13 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
             .await
             .unwrap();
         let moved = moved.unwrap();
+        // Whatever becomes of the old rows, they answer nothing any more.
+        let spoil = "UPDATE events SET payload='{}' WHERE session_id=?";
+        old.db.execute(spoil, [&id]).unwrap();
+        assert_eq!(answers(&old.store, &id, &forks).await, asked);
         rows += moved.rows;
         again += moved.rows - moved.written;
         assert_eq!(page(&ledger, &id, Reader::Session), moving.hub.rows());
-        assert_eq!(old.dump(), before, "the old rows are only read");
 
         let mut writer = TranscriptWriter::new(WriterPolicy::default());
         writer
@@ -245,6 +253,12 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
         writer.flush();
         assert!(writer.write_due(&mut ledger, 9).errors.is_empty());
         assert_eq!(page(&ledger, &id, Reader::Session), moving.hub.rows());
+        // The writer labels its rows as the import does.
+        let mut now = old.store.transcript(&id).await.unwrap();
+        let shown = now.find(&Find::default()).await.unwrap();
+        assert_eq!(shown.len(), moving.hub.rows().len());
+        let outline = now.outline(&Find::default()).await.unwrap();
+        assert_eq!(outline, shown.iter().map(labels).collect::<Vec<_>>());
         for (fork, (_, seen)) in &moving.forks {
             held += 1;
             assert_eq!(&page(&ledger, &id, Reader::Fork(fork)), seen, "{fork}");
@@ -255,7 +269,7 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
 }
 
 /// One session of three rows and a worker, with its Hub.
-async fn small(old: &Old, id: &str) -> HubModel {
+pub(super) async fn small(old: &Old, id: &str) -> HubModel {
     old.session(id).await;
     let mut hub = HubModel::default();
     hub.worker(text("a").into());
@@ -331,8 +345,10 @@ async fn until_the_last_commit_the_hub_keeps_the_session() {
     assert!(missing.is_err(), "the Hub names a row that is not there");
     assert!(!ledger.read(|db| is_moved(db, "s")).unwrap());
 
+    let before = old.dump();
     let moved = finish(&old.gate, &old.store, &ledger, "s", handover(7), 5).await;
     assert!(moved.unwrap().is_some());
+    assert_eq!(old.dump(), before, "the old rows are only read");
     ledger.read(sqlite::images).unwrap();
     // The reply was lost, and the caller asks again. Nothing copies any more.
     let again = finish(&old.gate, &old.store, &ledger, "s", handover(9), 6).await;
@@ -416,7 +432,7 @@ async fn every_session_of_a_given_store_can_be_imported() {
         let home = directory();
         let mut ledger = Ledger::start(open_home(home.path()));
         let start = std::time::Instant::now();
-        let last = finish_noted(&gate, &store, &ledger, id, Handover::default(), 5).await;
+        let last = finish_noted(&gate, &store, &ledger, id, Handover::default(), 5, false).await;
         match last {
             Ok(copied) => {
                 moved += 1;

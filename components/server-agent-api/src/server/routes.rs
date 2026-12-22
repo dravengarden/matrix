@@ -2,16 +2,13 @@
 
 use super::*;
 
-pub fn product_routes(state: &AppState) -> Router<Arc<AppState>> {
-    let workers = ci_worker_routes::routes().with_state(state.store.clone());
+pub fn product_routes() -> Router<Arc<AppState>> {
     widget_routes()
         .route("/api/cards/query", post(agent_api::query::catalog_query))
         .route(
             "/api/sessions/{id}/cards/query",
             post(agent_api::query::product_query),
         )
-        .merge(ci_routes::routes().with_state(state.store.clone()))
-        .merge(workers)
 }
 
 /// Interactive widget decision and full-DOM app message routes, and the

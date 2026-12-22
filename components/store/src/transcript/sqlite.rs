@@ -18,6 +18,7 @@ use super::record::{
 };
 use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass};
 use crate::artifacts::collect_references;
+use crate::persistence::PERSISTED_CMID_KEY;
 use crate::persistence::blocks::OpenKind;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
@@ -130,6 +131,24 @@ pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
         }
     }
     Ok(staged)
+}
+
+/// What readers look for in a row, as columns.
+pub(super) struct Labels<'a> {
+    pub event: Option<&'a str>,
+    pub update: Option<&'a str>,
+    pub cmid: Option<&'a str>,
+}
+
+impl<'a> Labels<'a> {
+    pub(super) fn of(content: &'a serde_json::Value) -> Self {
+        let text = |value: Option<&'a serde_json::Value>| value.and_then(|value| value.as_str());
+        Self {
+            event: text(content.get("kind")),
+            update: text(content.pointer("/update/sessionUpdate")),
+            cmid: text(content.get(PERSISTED_CMID_KEY)),
+        }
+    }
 }
 
 /// What a row's Object is held under.
@@ -409,14 +428,19 @@ fn apply_row(
             tx.hold(&holder, object)?;
         }
     }
+    let labels = Labels::of(content);
     let consumed = row.consumed.as_ref();
     let first = consumed.map(|range| sql_int(range.first)).transpose()?;
     let last = consumed.map(|range| sql_int(range.last)).transpose()?;
     tx.prepare_cached(
-        "INSERT INTO core_transcript_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
+        "INSERT INTO core_transcript_rows(session_id,seq,open_kind,anchor_key,worker_epoch,
+             first_runtime_seq,last_runtime_seq,payload,object,created_at_ms,updated_at_ms,
+             event_kind,update_kind,cmid)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12,?13)
          ON CONFLICT(session_id,seq) DO UPDATE SET
          open_kind=excluded.open_kind,anchor_key=excluded.anchor_key,payload=excluded.payload,
-         object=excluded.object,
+         object=excluded.object,event_kind=excluded.event_kind,
+         update_kind=excluded.update_kind,cmid=excluded.cmid,
          first_runtime_seq=CASE
              WHEN excluded.worker_epoch IS NULL THEN first_runtime_seq
              WHEN worker_epoch IS excluded.worker_epoch
@@ -436,7 +460,10 @@ fn apply_row(
         last,
         digest.is_none().then_some(payload),
         digest,
-        at_ms
+        at_ms,
+        labels.event,
+        labels.update,
+        labels.cmid
     ])?;
     if existed {
         tx.prepare_cached("DELETE FROM core_transcript_images WHERE session_id=? AND seq=?")?

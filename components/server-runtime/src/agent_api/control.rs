@@ -163,11 +163,6 @@ operations! {
     "documents.undo_copy", true, "{session_id:string,cmid:string,body:{text:string,content:unknown[]}}; removes the draft copy only if unchanged";
     "sync.read", false, "{state:'title'|'order'|'workspace-order'|'folders'|`queue:${string}`|`mobile-review:${string}`}; only owned sessions/folders";
     "sync.apply", true, "{state:string,name:string,args:unknown}; existing typed UI sync mutation and permission checks; operation supplies mutation id. Review: state mobile-review:<session> sets the comparison and bound repositories; describe lists mutations";
-    "ci.fleet_state", false, "{query?:{repo?:string}}; snapshot of changes, jobs, hosts, workers and train counts (up to 500 each)";
-    "ci.change_submit", true, "{body:{change_id?:string,repo:string,target_branch?:string,intent:string,revision_oid:string,depends_on?:string[],vasco_spec?:string,risk_tier?:'routine'|'high'|'critical',owner_session_id?:string}}; owner defaults to caller";
-    "ci.change_revise", true, "{change_id:string,body:{revision_oid:string}}; append immutable revision";
-    "ci.change_withdraw", true, "{change_id:string}; withdraw before integration";
-    "ci.bundle_submit", true, "{body:{bundle_id:string,planner_session_id:string,repo:string,target_branch:string,change_ids:string[]}}; planner must be caller, up to 128 changes";
     "experiments.list", false, "{query?:{state?:string,layer?:string,limit?:number,cursor?:string}}; lists owner experiments, pending proposal counts, and operator policy floors";
     "experiments.read", false, "{experiment_id:string,query?:{revision?:number}}; full experiment header, declarative spec, proposals, audit log, and decision snapshots";
     "experiments.metrics", false, "{experiment_id:string,query?:{mode?:'preregistered'|'exploratory',provider?:string}}; live decision_rule_insitu_v1 metrics report with SRM, bootstrap CIs, proxies, and guardrail health";

@@ -522,7 +522,6 @@
     "call:commit_owner_notice_withdrawal": 1,
     "call:commit_recovery_draft_activation": 1,
     "call:drain_now": 1,
-    "call:push": 1,
     "call:record_prompt_dispatch": 1,
     "call:release_queue_editing_if_epoch": 1,
     "call:reserve_recovery_draft_activation": 1,
@@ -547,7 +546,6 @@
     "call:clear_queue": 1,
     "call:edit_draft": 1,
     "call:move_draft": 1,
-    "call:push": 1,
     "call:release_queue_editing_if_epoch": 1,
     "call:remove_draft": 1,
     "call:remove_queued": 1,
@@ -776,11 +774,14 @@
     "call:settle_native_conversation_purge": 1
   },
   "components/server-runtime/src/server/notifications.rs": {
-    "call:finish_delivery": 2,
+    "call:finish_delivery": 1,
     "call:finish_intent": 2,
     "call:freeze_audience": 1,
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
+  },
+  "components/server-runtime/src/server/notifications/place.rs": {
+    "call:move_notifications": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
@@ -872,6 +873,7 @@
     "call:release_steer_reservation": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
     "call:reserve_steer_source": 1,
+    "call:trash_refuses_interrupt": 2,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 2,
     "setting:SESSION_DELIVERY_POLICY_PREFIX": 1
   },
@@ -967,9 +969,9 @@
     "call:clear_idle_resource_wait": 1,
     "call:clear_resource_wait": 1,
     "call:commit_setting_locked": 1,
-    "call:edit_resource_wait": 3,
+    "call:edit_resource_wait": 2,
     "call:publish_setting": 1,
-    "call:set_resource_wait": 3,
+    "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "components/server-runtime/src/server/session_provider_updates.rs": {
@@ -1045,6 +1047,7 @@
     "call:withdraw_unclaimed_peer_reminder": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
@@ -1063,6 +1066,10 @@
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
     "call:set_scheduler_tx": 1
+  },
+  "components/server-runtime/src/server/startup_tasks/lost_handoffs.rs": {
+    "call:park_lost_handoff": 1,
+    "call:retire_lost_handoff": 1
   },
   "components/server-runtime/src/server/state.rs": {
     "call:set_config_option_filter": 1
@@ -1193,6 +1200,7 @@
   },
   "components/store/src/model/settings_keys.rs": {
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 3,
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 3,
     "setting:SESSION_CAPABILITIES_PREFIX": 3,
     "setting:SESSION_CLEARED_NATIVE_PREFIX": 3,
     "setting:SESSION_CLEARED_WORKER_PREFIX": 3,
@@ -1857,8 +1865,16 @@
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
   },
+  "components/store/src/store/task_notifications/ledger.rs": {
+    "call:move_notifications_as": 2
+  },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
+  },
+  "components/store/src/store/transcripts.rs": {
+    "call:begin_with": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:begin_turn_cache_reconcile": 2,
@@ -1889,6 +1905,9 @@
     "sql:update:draft_document_owners": 1,
     "sql:update:draft_document_trash_meta": 1,
     "sql:update:draft_documents": 2
+  },
+  "components/store/src/transcript/import.rs": {
+    "call:mark_transcript": 2
   },
   "src/acp.rs": {
     "call:push_tagged": 2,
@@ -1946,7 +1965,8 @@
     "call:set_provider_update_when_idle": 1,
     "call:set_setting": 3,
     "call:set_status_if_revision": 1,
-    "call:settle_flight": 2,
+    "call:settle_flight": 3,
+    "call:settle_restored_cancels": 1,
     "call:settle_stop": 1,
     "call:stop_after": 1,
     "call:submit_automatic": 1,
@@ -1984,11 +2004,13 @@
   "src/core/clear_conversation.rs": {
     "call:apply_owner_turn_lost": 1,
     "call:begin_clear_discarding": 1,
+    "call:clear_state": 2,
     "call:clear_transcript_memory": 1,
     "call:commit_setting_locked": 2,
     "call:mark_context_cleared": 1,
     "call:reset_context": 1,
     "call:retire_sol_delegation_context": 1,
+    "call:settle_clear": 2,
     "ordering:sessions": 5,
     "setting:SESSION_CLEARED_WORKER_PREFIX": 1,
     "store_write:ClearAgentSession": 1,
@@ -2005,6 +2027,11 @@
     "call:settle_context_usage": 2,
     "ordering:sessions": 14,
     "store_write:UpdateSessionUsage": 1
+  },
+  "src/core/dispatch_wait.rs": {
+    "call:edit_resource_wait": 1,
+    "call:set_resource_wait": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
@@ -2045,6 +2072,8 @@
   "src/core/hub_in_flight.rs": {
     "call:clear_durable_handoff_head_if_matching": 1,
     "call:commit_lock_held": 1,
+    "call:emit_pending": 1,
+    "call:finish_cancel": 2,
     "call:finish_in_flight_pending_commit": 3,
     "call:note_dispatched": 1,
     "call:note_pending_save": 1,
@@ -2075,6 +2104,8 @@
     "store_write:UpdatePending": 2
   },
   "src/core/hub_managed_calls/withdrawals.rs": {
+    "call:cancel_late": 1,
+    "call:cancel_steered": 1,
     "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
     "call:finish_committed_recovery_park": 2,
@@ -2133,9 +2164,11 @@
     "call:drain_decision": 1,
     "call:drain_head": 4,
     "call:drain_head_inner": 4,
+    "call:drop_unsteered": 1,
     "call:edit_resource_wait": 1,
-    "call:emit_pending": 7,
+    "call:emit_pending": 8,
     "call:emit_pending_with_notice_ops": 7,
+    "call:finish_cancel": 2,
     "call:fire_scheduled_draft_at": 3,
     "call:note_dispatched": 2,
     "call:persist_steer_reservations": 4,
@@ -2154,7 +2187,7 @@
     "call:take_due_deferred_drafts": 3,
     "call:take_requeue_claim_release": 1,
     "ordering:DispatchOwnership": 2,
-    "ordering:sessions": 22,
+    "ordering:sessions": 23,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 2,
     "store_write:UpdateSessionOrder": 1
@@ -2213,6 +2246,15 @@
     "call:set_status": 1,
     "ordering:sessions": 1
   },
+  "src/core/hub_queue/returned_cancels.rs": {
+    "call:emit_pending": 2,
+    "call:finish_cancel": 2,
+    "call:note_cancel": 2,
+    "call:release_matching_in_flight_guard": 1,
+    "call:set_setting": 1,
+    "ordering:sessions": 2,
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1
+  },
   "src/core/hub_queue/submit.rs": {
     "call:begin_direct_dispatch": 3,
     "call:drain_head": 1,
@@ -2222,7 +2264,7 @@
     "call:publish_pending_snapshot": 3,
     "call:submit_inner": 2,
     "call:take_dispatch_intent": 1,
-    "ordering:sessions": 10
+    "ordering:sessions": 11
   },
   "src/core/hub_queue/turn_lifecycle.rs": {
     "call:emit_pending": 1,
@@ -2233,6 +2275,7 @@
     "call:set_status": 1,
     "call:set_status_if_revision": 3,
     "call:settle_flight": 6,
+    "call:take_restart_interruption": 1,
     "ordering:sessions": 6,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 2,
     "setting:SESSION_HIBERNATED_PREFIX": 2
@@ -2294,6 +2337,12 @@
     "call:settle_explicit_locked": 2,
     "call:stage_regular_draft_activation": 1,
     "ordering:sessions": 12
+  },
+  "src/core/lost_handoffs.rs": {
+    "call:mutate_in_flight_prompts": 1,
+    "call:park_recovery_draft": 1,
+    "call:remove_draft_if_unchanged": 1,
+    "call:retire_lost_handoff": 1
   },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
@@ -2365,7 +2414,8 @@
   "src/core/runtime_reconciliation.rs": {
     "call:record_restart_interruption_at": 1,
     "call:set_status_if_revision": 1,
-    "ordering:sessions": 3
+    "call:settle_restart": 4,
+    "ordering:sessions": 4
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
@@ -2475,11 +2525,8 @@
     "store_write:PutSetting": 1
   },
   "src/core/worker_background.rs": {
-    "call:apply_snapshot": 2,
     "call:mutate_background": 2,
     "call:observe_worker_background_level": 1,
-    "call:reset_worker_background": 2,
-    "call:set_live_worker": 1,
     "ordering:sessions": 5
   },
   "src/local_operator.rs": {
@@ -2580,8 +2627,10 @@
     "call:push_turn_end_if_current": 1,
     "call:record_session_error": 2,
     "call:set_status": 1,
+    "call:settle_cancelled_return": 2,
     "call:settle_restart_interruption": 1,
     "call:take_pending_echo_for_undelivered": 2,
+    "call:withdraw_echoed_draft": 1,
     "ordering:pending_commit_lock": 1
   },
   "src/remote_runtime/protocol_gate.rs": {

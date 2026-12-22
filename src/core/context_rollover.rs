@@ -420,7 +420,7 @@ fn busyness(s: &super::Session) -> context::Busyness {
         in_flight: s.in_flight,
         in_preflight: s.dispatch_pending.is_some(),
         queued: s.queue.len(),
-        worker_free: s.worker_background.worker_pins() == Some(0),
+        worker_free: s.worker_background.pins() == Some(0),
         background_tasks: s.meta.background_tasks > 0,
         excluded_from_dispatch: s.meta.closing || s.meta.system,
     }

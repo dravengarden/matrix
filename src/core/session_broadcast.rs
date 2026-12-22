@@ -30,7 +30,7 @@ fn derive_session_meta(
     now: i64,
 ) -> SessionMeta {
     let mut meta = session.meta.clone();
-    meta.worker_pinned = session.worker_background.worker_pinned();
+    meta.worker_pinned = session.worker_background.pinned();
     meta.startup_failed = session.startup_failed();
     // Surface the soonest scheduled-draft fire so the session-row
     // clock badge can show it, without shipping the drafts here.
@@ -105,7 +105,7 @@ impl Hub {
                         visible_provider_offer(session, offers).is_some_and(|offer| offer.when_idle)
                             && matches!(session.meta.status, Status::Running | Status::Exited)
                             && (session.meta.status == Status::Exited
-                                || session.worker_background.worker_pins() == Some(0))
+                                || session.worker_background.pins() == Some(0))
                             && !session.in_flight
                     })
                 })
@@ -363,9 +363,9 @@ impl Hub {
                     let recoverable_changed =
                         std::mem::replace(&mut s.meta.recoverable_live_worker, live) != live;
                     if live {
-                        s.worker_background.set_live_worker(true);
+                        s.set_live_worker(true);
                     } else if s.meta.status == Status::Crashed {
-                        s.worker_background.set_live_worker(false);
+                        s.set_live_worker(false);
                     }
                     let background_changed = s.refresh_background_state();
                     recoverable_changed || background_changed
@@ -396,7 +396,7 @@ impl Hub {
                     {
                         let recoverable_changed =
                             std::mem::replace(&mut s.meta.recoverable_live_worker, false);
-                        s.worker_background.set_live_worker(false);
+                        s.set_live_worker(false);
                         let background_changed = s.refresh_background_state();
                         (recoverable_changed || background_changed).then(|| id.clone())
                     } else {
