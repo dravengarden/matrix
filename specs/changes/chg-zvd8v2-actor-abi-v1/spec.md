@@ -520,6 +520,11 @@ durable. If the shared commit fails, every caller in it is told so.
 - At most 256 commands, and 1024 background jobs or 16 MiB, wait. Beyond that
   a job is refused with `LedgerBusy` before anything is written. Bookkeeping,
   such as the outcome of an effect or a revocation, is never refused.
+- A stream is output that already exists, such as a transcript. It waits, shares
+  commits and is bounded like background work, but a backup that keeps the WAL
+  at its cap does not stop it. Otherwise the worker would have to keep its
+  output for the rest of the backup. The WAL can grow past the cap by what the
+  streams write until the copy ends.
 - Pack calls, Object staging and reads of a snapshot happen outside the
   writer. A job that was accepted is written even if its caller has gone or
   the Home is closing.
@@ -528,6 +533,24 @@ Turns of one actor run one at a time, so they queue instead of failing on a
 stale revision. A user's turn goes ahead of waiting background turns of the
 same actor. Different actors do not wait for each other. K1 and K3 changes of
 a turn share its commit, so there is no state between them to recover.
+
+**How a transcript commit runs here.** `HomeWriter::commit` of the transcript
+keeps refusing an open commit: it reports success when it returns, and a shared
+commit can still roll back then. The host does its two parts instead:
+
+1. It stages the large rows on a blocking thread with `sqlite::stage` and
+   `Ledger::cas`. Each staged Object holds a lock that the collector respects,
+   until the commit refers to it.
+2. It calls `Ledger::core::<TranscriptTables, _>` with
+   `WriteClass::Stream { bytes }` and runs `sqlite::apply` in it. `Ok` means
+   durable: call `settled`, then acknowledge.
+3. Every error, `LedgerBusy` included, goes to `failed`. The outcome can be
+   unknown, so the retry repeats the same content and stages it again.
+
+One commit is in flight at a time, so a transcript never fills the queue by
+itself. One job of any size is accepted, and a command waits for the job before
+it. The transcript writer therefore has to bound what one commit holds, to about
+1 MiB, when it catches up after a stall.
 
 A Home MUST carry 20 user turns per second beside 300 appends per second of
 Core rows while a backup runs. A turn commits within 10 ms at the median and
@@ -589,6 +612,7 @@ Source: `components/store/src/actor_ledger/writer.rs`,
 - Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_full_queue_refuses_commands_but_never_bookkeeping`
 - Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_lost_transaction_fails_everyone_in_it_and_nobody_after`
 - Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::closing_writes_what_was_accepted_and_frees_the_home`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_stream_is_stored_while_a_backup_stops_background_work`
 - Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::checkpoints_keep_up_and_survive_a_long_reader`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/lanes.rs::commands_pass_background_work_and_abandoned_turns_are_skipped`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::turns_on_one_actor_queue_instead_of_racing`

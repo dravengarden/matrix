@@ -43,6 +43,11 @@ pub enum WriteClass {
     /// is refused while a backup keeps the WAL at its cap. `bytes` is about
     /// what it writes.
     Background { bytes: usize },
+    /// Output that already exists and must be stored, such as a transcript.
+    /// Shares commits like background work, but a backup does not stop it:
+    /// its source would have to keep everything meanwhile. `LedgerBusy` can
+    /// still refuse it, so its caller keeps the input and retries.
+    Stream { bytes: usize },
 }
 
 /// Too much work is waiting. Nothing was written; keep the input and retry.
@@ -103,7 +108,7 @@ impl Queue {
                 waiting.urgent.push_back(Job { work, bytes: 0 });
             }
             WriteClass::Control => waiting.urgent.push_back(Job { work, bytes: 0 }),
-            WriteClass::Background { bytes } => {
+            WriteClass::Background { bytes } | WriteClass::Stream { bytes } => {
                 // One job of any size fits an empty queue.
                 let full = waiting.background.len() >= MAX_BACKGROUND
                     || waiting.background_bytes.saturating_add(bytes) > MAX_BACKGROUND_BYTES;
