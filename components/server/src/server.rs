@@ -172,9 +172,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         )
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
-        if let (Some(store), Some(floor)) = (&store, &args.project_environment_reader_floor) {
-            store.use_project_environment_floor(floor.clone());
-        }
+        startup_restore::locate_preferences(&args, store.as_ref()).await?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -934,6 +932,10 @@ async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
 ) {
+    // Before anything that edits them once they are in the Home.
+    if let Some(home) = home {
+        principal::start(state.store.as_ref(), &home.service).await;
+    }
     matrix_server_runtime::server::session_supervisor::start(
         state,
         home.map(|opened| &opened.service),
@@ -943,7 +945,8 @@ async fn start_home_actors(
         return;
     };
     quota_actor::start(&state.accounts, &home.service).await;
-    let effects = swarms::install(state, &home.service).await;
+    let mut effects = swarms::install(state, &home.service).await;
+    effects.extend(automations::install(state, &home.service).await);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;

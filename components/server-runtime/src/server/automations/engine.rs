@@ -2,7 +2,7 @@
 //! crash recovery, durable admitted-work claiming, CAS schedule advancement,
 //! and atomic settlement (`docs/automations.md` §5).
 
-pub(super) mod launch;
+pub(in crate::server::automations) mod launch;
 #[cfg(test)]
 pub(crate) use launch::{ProviderBlock, admit_account};
 mod observe;
@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use super::super::AppState;
+use super::ledger::Ledger;
 use super::{ServicePolicy, now_ms};
 use crate::automations::parse_duration_ms;
 use crate::automations::schedule::{MisfireDecision, compute_next_slot, evaluate_misfire};
@@ -23,7 +24,6 @@ use crate::machine_protocol::AUTOMATION_EXECUTION_PROTOCOL_VERSION;
 use crate::machine_protocol::execution::{
     Action as ExecAction, Request as ExecRequest, Response as ExecResponse,
 };
-use crate::store::Store;
 use crate::store::automations::{
     AdmitRunOutcome, AdvanceScheduleNeutralInput, AutomationRunRecord, ClaimScheduledSlotInput,
     RunState, SettleRunInput, StateDisposition, TriggerSource,
@@ -51,9 +51,9 @@ pub fn spawn(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
 }
 
 async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
-    let Some(store) = state.store.clone() else {
+    if state.store.is_none() {
         return;
-    };
+    }
     let _signal_digest_lane = tokio::spawn(super::super::signal_digest::run(Arc::clone(&state)));
     let startup_ms = now_ms();
     loop {
@@ -61,32 +61,10 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
             return;
         }
         let now = now_ms();
-        let policy = ServicePolicy::from_state(&state);
-        // Always reconcile fences, stopping runs, and crashed/orphaned active runs
-        // even if scheduling is disabled so slots and checkpoints stay consistent.
-        if let Err(error) = deliver_pending_fences(&state, &store, now).await {
-            tracing::warn!(%error, "delivering pending automation stop fences");
+        if let Some(ledger) = state.automations.ledger().cloned() {
+            tick(&state, &ledger, startup_ms, now).await;
         }
-        if let Err(error) = reconcile_stopping_runs(&state, &store, policy, now).await {
-            tracing::warn!(%error, "reconciling stopping automation runs");
-        }
-        if let Err(error) =
-            reconcile_orphaned_active_runs(&state, &store, policy, startup_ms, now).await
-        {
-            tracing::warn!(%error, "reconciling orphaned active automation runs");
-        }
-        if policy.enabled {
-            if let Err(error) = process_due_automations(&state, &store, policy, now).await {
-                tracing::warn!(%error, "processing due automations");
-            }
-            if let Err(error) = process_due_deferred_runs(&state, &store, policy, now).await {
-                tracing::warn!(%error, "processing due deferred automation runs");
-            }
-            if let Err(error) = dispatch_admitted_runs(&state, &store, policy, now).await {
-                tracing::warn!(%error, "dispatching admitted automation runs");
-            }
-        }
-        let sleep_dur = next_sleep_duration(&state, &store, policy.enabled, now, now_ms()).await;
+        let sleep_dur = next_sleep_duration(&state, now, now_ms());
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
             _ = state.automations.wake.notified() => {}
@@ -99,39 +77,48 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     }
 }
 
-async fn next_sleep_duration(
-    state: &AppState,
-    store: &Store,
-    dispatch_enabled: bool,
-    tick_start_ms: i64,
-    now: i64,
-) -> Duration {
-    let store_wake = store
-        .earliest_automation_wake_ms(dispatch_enabled)
-        .await
-        .ok()
-        .flatten();
-    let local_retry = state.automations.earliest_retry_ms(tick_start_ms);
-    let earliest = match (store_wake, local_retry) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
-    match earliest {
-        Some(wake_ms) => {
-            let delta = wake_ms.saturating_sub(now).clamp(250, MAX_SLEEP_MS);
-            Duration::from_millis(u64::try_from(delta).unwrap_or(1_000))
-        }
-        None => Duration::from_millis(u64::try_from(MAX_SLEEP_MS).unwrap_or(30_000)),
+pub(super) async fn tick(state: &Arc<AppState>, store: &Ledger, startup_ms: i64, now: i64) {
+    let policy = ServicePolicy::from_state(state);
+    // Always reconcile fences, stopping runs, and crashed/orphaned active runs
+    // even if scheduling is disabled so slots and checkpoints stay consistent.
+    if let Err(error) = deliver_pending_fences(state, store, now).await {
+        tracing::warn!(%error, "delivering pending automation stop fences");
     }
+    if let Err(error) = reconcile_stopping_runs(state, store, policy, now).await {
+        tracing::warn!(%error, "reconciling stopping automation runs");
+    }
+    if let Err(error) = reconcile_orphaned_active_runs(state, store, policy, startup_ms, now).await
+    {
+        tracing::warn!(%error, "reconciling orphaned active automation runs");
+    }
+    if policy.enabled {
+        if let Err(error) = process_due_automations(state, store, policy, now).await {
+            tracing::warn!(%error, "processing due automations");
+        }
+        if let Err(error) = process_due_deferred_runs(state, store, policy, now).await {
+            tracing::warn!(%error, "processing due deferred automation runs");
+        }
+        if let Err(error) = dispatch_admitted_runs(state, store, policy, now).await {
+            tracing::warn!(%error, "dispatching admitted automation runs");
+        }
+    }
+}
+
+/// The Pack wakes the loop when a slot or a deferred run is due. The loop
+/// also looks by itself, for Machines that come back and for a lost wake.
+fn next_sleep_duration(state: &AppState, tick_start_ms: i64, now: i64) -> Duration {
+    let retry = state.automations.earliest_retry_ms(tick_start_ms);
+    let delta = retry.map_or(MAX_SLEEP_MS, |at| {
+        at.saturating_sub(now).clamp(250, MAX_SLEEP_MS)
+    });
+    Duration::from_millis(delta.unsigned_abs())
 }
 
 /// Deliver unconfirmed stop fences whose runs are already terminal or missing,
 /// confirming them ONLY after the execution Machine acknowledges quiescence.
 async fn deliver_pending_fences(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     now: i64,
 ) -> anyhow::Result<()> {
     let fences = store.list_pending_automation_fences(None, 32).await?;
@@ -216,7 +203,10 @@ async fn send_machine_stop(state: &AppState, run: &AutomationRunRecord) -> bool 
 /// Returns `true` only when `list_machines` succeeds and `machine_id` is absent
 /// or permanently revoked. Fails closed (`false`) on transient store errors or
 /// for the local Controller Machine.
-pub(super) async fn is_machine_revoked_or_missing(store: &Store, machine_id: &str) -> bool {
+pub(super) async fn is_machine_revoked_or_missing(
+    store: &crate::store::Store,
+    machine_id: &str,
+) -> bool {
     if machine_id == "local" {
         return false;
     }
@@ -228,7 +218,7 @@ pub(super) async fn is_machine_revoked_or_missing(store: &Store, machine_id: &st
 
 async fn settle_revoked_machine_run(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: Option<&AutomationSpecV1>,
     policy: ServicePolicy,
@@ -258,7 +248,7 @@ async fn settle_revoked_machine_run(
 /// (unless the Machine has been permanently revoked or removed).
 async fn reconcile_stopping_runs(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     policy: ServicePolicy,
     now: i64,
 ) -> anyhow::Result<()> {
@@ -376,7 +366,7 @@ async fn reconcile_stopping_runs(
 #[allow(clippy::too_many_arguments)]
 async fn settle_stopped_run(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: Option<&AutomationSpecV1>,
     max_consecutive_failures: i64,
@@ -419,7 +409,7 @@ async fn settle_stopped_run(
 /// uncertainty via `ReconcileAutomationRun`, and inspects true broker liveness.
 async fn reconcile_orphaned_active_runs(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     policy: ServicePolicy,
     startup_ms: i64,
     now: i64,
@@ -450,7 +440,7 @@ async fn reconcile_orphaned_active_runs(
 
 async fn reconcile_settling_run(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     policy: ServicePolicy,
     now: i64,
@@ -593,7 +583,7 @@ async fn reconcile_settling_run(
 #[allow(clippy::too_many_arguments)]
 async fn resolve_settling_checkpoint(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: &AutomationSpecV1,
     policy: ServicePolicy,
@@ -647,7 +637,7 @@ async fn resolve_settling_checkpoint(
 
 async fn reconcile_one_orphaned_run(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     policy: ServicePolicy,
     startup_ms: i64,
@@ -771,7 +761,7 @@ async fn reconcile_one_orphaned_run(
 
 async fn reconcile_orphaned_on_machine(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: Option<&AutomationSpecV1>,
     policy: ServicePolicy,
@@ -870,7 +860,7 @@ async fn reconcile_orphaned_on_machine(
 
 async fn try_finalize_persisted_turn_end(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     policy: ServicePolicy,
 ) -> Result<bool, ()> {
@@ -919,7 +909,7 @@ fn eligible<T>(result: anyhow::Result<Option<T>>) -> anyhow::Result<Option<T>> {
 /// F15/F16: Due scheduled automation evaluation with full CAS snapshot fencing.
 async fn process_due_automations(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     policy: ServicePolicy,
     now: i64,
 ) -> anyhow::Result<()> {
@@ -1037,7 +1027,7 @@ async fn process_due_automations(
 /// `defer_expires_at_ms`) or expire them while advancing `after_completion`.
 async fn process_due_deferred_runs(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     policy: ServicePolicy,
     now: i64,
 ) -> anyhow::Result<()> {
@@ -1103,7 +1093,7 @@ async fn process_due_deferred_runs(
 /// atomically into `PreflightRunning` under capacity locks before spawning.
 async fn dispatch_admitted_runs(
     state: &Arc<AppState>,
-    store: &Store,
+    store: &Ledger,
     policy: ServicePolicy,
     now: i64,
 ) -> anyhow::Result<()> {
@@ -1114,12 +1104,7 @@ async fn dispatch_admitted_runs(
         };
         let claimed = eligible(
             store
-                .claim_admitted_run_for_dispatch(
-                    &run.id,
-                    RunState::PreflightRunning,
-                    policy.admission_limits(),
-                    now,
-                )
+                .claim_admitted_run_for_dispatch(&run.id, policy.admission_limits(), now)
                 .await,
         )?;
         let Some(claimed_run) = claimed else {
@@ -1134,7 +1119,7 @@ async fn dispatch_admitted_runs(
     Ok(())
 }
 
-async fn load_run_spec(store: &Store, revision_id: &str) -> Option<AutomationSpecV1> {
+async fn load_run_spec(store: &Ledger, revision_id: &str) -> Option<AutomationSpecV1> {
     let rev = store
         .executable_automation_revision(revision_id)
         .await
@@ -1161,7 +1146,7 @@ pub(super) fn next_slot_after_completion(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_failed(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: Option<&AutomationSpecV1>,
     max_consecutive_failures: i64,
@@ -1214,7 +1199,7 @@ pub(super) async fn settle_failed(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_cancelled(
     state: &AppState,
-    store: &Store,
+    store: &Ledger,
     run: &AutomationRunRecord,
     spec: Option<&AutomationSpecV1>,
     max_consecutive_failures: i64,
@@ -1267,79 +1252,4 @@ pub fn overlap_policy_str(spec: &AutomationSpecV1) -> &'static str {
         crate::automations::spec::OverlapPolicy::QueueOne => "queue_one",
         crate::automations::spec::OverlapPolicy::CancelPrevious => "cancel_previous",
     }
-}
-
-#[tokio::test]
-async fn refused_bindings_do_not_starve_due_runs() {
-    use crate::store::automations::StageRevisionInput;
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    for n in 0..34 {
-        let staged = store
-            .stage_automation_revision(&StageRevisionInput {
-                owner_user_id: "u-1".into(),
-                operation_id: format!("op-{n}"),
-                request_hash: "h-s1".into(),
-                existing_automation_id: None,
-                slug: format!("job-{n}"),
-                title: "Push Job".into(),
-                description: String::new(),
-                definition_digest: if n == 33 {
-                    "sha256:d1".into()
-                } else {
-                    "v2:sha256:missing".into()
-                },
-                bundle_definition_digest: "sha256:bd1".into(),
-                context_tree_digest: "sha256:t1".into(),
-                bundle_bytes: 256,
-                canonical_config_json: "{}".into(),
-                prompt_text: "hi".into(),
-                context_files_json: "{}".into(),
-                pinned_files_json: "{}".into(),
-                execution_machine_id: "hawk".into(),
-                execution_machine_fingerprint: "sha256:fp-hawk".into(),
-                runtime_machine_id: "hawk".into(),
-                runtime_machine_fingerprint: "sha256:fp-hawk".into(),
-                workspace_id: String::new(),
-                workspace_canonical_path: String::new(),
-                pinned_runtime_id: None,
-                pinned_exec_sha256: None,
-                execution_profile: "read_only_offline".into(),
-                provider_id: "codex".into(),
-                provider_account_id: None,
-                staged_by_session_id: None,
-                caller_placement: None,
-                max_automations_per_owner: 64,
-                max_pending_revisions_per_automation: 5,
-                max_owner_bytes: 32 * 1024 * 1024,
-                now_ms: 1_700_000_000_000,
-            })
-            .await
-            .unwrap();
-
-        store.execute_for_test(&format!("UPDATE automations SET state='active', active_revision_id='{}', pending_revision_id=NULL,next_due_at_ms={n},next_slot_at_ms={n} WHERE id='{}'",staged.revision.id,staged.automation.id)).await.unwrap();
-    }
-    let due = store.due_automations(100, 32).await.unwrap();
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].slug, "job-33");
-    assert_eq!(
-        store.earliest_automation_wake_ms(true).await.unwrap(),
-        Some(33)
-    );
-    store
-        .execute_for_test("UPDATE automation_revisions SET definition_digest='v2:sha256:missing'")
-        .await
-        .unwrap();
-    let now = now_ms();
-    assert!(
-        store
-            .earliest_automation_wake_ms(true)
-            .await
-            .unwrap()
-            .unwrap()
-            >= now + 30000
-    );
 }

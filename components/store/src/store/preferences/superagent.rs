@@ -12,12 +12,8 @@ mod tests;
 impl Store {
     /// Project bindings only: routine MCP authorization never loads Markdown.
     pub async fn superagent_projects(&self, owner: &str) -> Result<Value> {
-        let value: Option<Option<String>> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar("SELECT (value::jsonb #> '{values,configuration,projects}')::text FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
-                .bind(owner).fetch_optional(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_scalar("SELECT json_extract(value, '$.values.configuration.projects') FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
-                .bind(owner).fetch_optional(&db.pool).await?,
-        };
+        let part = super::source::Part::SuperagentProjects;
+        let value = self.preference_document(owner, "superagent", part).await?;
         match value {
             None => Ok(json!({})),
             Some(Some(value)) => Ok(serde_json::from_str(&value)?),
@@ -50,19 +46,7 @@ impl Store {
         })
     }
     pub async fn superagent_owners(&self) -> Result<Vec<String>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_scalar(
-                    "SELECT owner_user_id FROM user_preferences WHERE scope='superagent'",
-                )
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        self.preference_owners("superagent").await
     }
 
     /// Bounded, newest first; pending means unknown and must never be replayed.

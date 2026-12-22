@@ -156,10 +156,6 @@
     "call:mutate_draft_document_with_options": 1,
     "call:sync_value": 1
   },
-  "components/server-agent-api/src/server/agent_api/automation_actions.rs": {
-    "call:mark_automation_run_malformed_outcome": 1,
-    "call:record_automation_run_report": 1
-  },
   "components/server-agent-api/src/server/agent_api/code_reads/diagnostics.rs": {
     "call:observe_language_server_trust": 1
   },
@@ -333,36 +329,28 @@
     "call:publish_agent_folders": 1,
     "call:replace_agent": 1
   },
+  "components/server-runtime/src/server/automations.rs": {
+    "call:set_agent_use": 1
+  },
   "components/server-runtime/src/server/automations/api.rs": {
     "call:add_draft": 1,
-    "call:admit_manual_automation_run": 1,
-    "call:mark_automation_run_seen": 1,
-    "call:stage_automation_revision": 1,
-    "call:stage_bound_automation": 1,
     "call:upsert_automation_push_settings": 1
-  },
-  "components/server-runtime/src/server/automations/api/approval.rs": {
-    "call:create_automation_approval_challenge": 2
   },
   "components/server-runtime/src/server/automations/auth.rs": {
     "call:observe_product_permissions": 1
   },
-  "components/server-runtime/src/server/automations/engine.rs": {
-    "call:claim_admitted_run_for_dispatch": 1,
-    "call:claim_scheduled_automation_slot": 1,
-    "call:settle_automation_run_terminal": 4
-  },
   "components/server-runtime/src/server/automations/engine/launch.rs": {
     "call:clear_automation_dispatch_token": 1,
     "call:project_persisted_session": 1,
-    "call:settle_automation_run_terminal": 1,
     "ordering:sessions": 1
   },
-  "components/server-runtime/src/server/automations/engine/observe.rs": {
-    "call:settle_automation_run_terminal": 1
+  "components/server-runtime/src/server/automations/ledger.rs": {
+    "call:set_agent_use": 1
+  },
+  "components/server-runtime/src/server/automations/ledger/stage.rs": {
+    "call:add_private_revision": 1
   },
   "components/server-runtime/src/server/automations/push.rs": {
-    "call:finish_automation_notification_delivery": 6,
     "call:remove_web_push_subscription_if_generation": 1
   },
   "components/server-runtime/src/server/background_commands.rs": {
@@ -1300,41 +1288,19 @@
     "call:begin_with": 1
   },
   "components/store/src/store/agents.rs": {
+    "call:insert_private_tx": 2,
     "call:project_additions": 1,
     "call:write_agent": 6,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/replacement.rs": {
+    "call:insert_private_tx": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
-  },
-  "components/store/src/store/automations/agent_edit.rs": {
-    "call:stage_revision_tx": 1
-  },
-  "components/store/src/store/automations/queries.rs": {
-    "call:apply_challenge_effect_tx": 1,
-    "call:insert_revision_tx": 1,
-    "call:insert_snapshot_tx": 1,
-    "call:project_snapshot_tx": 1,
-    "call:stage_revision_tx": 1,
-    "call:write_receipt_tx": 2,
-    "sql:update:automation_runs": 2
-  },
-  "components/store/src/store/automations/runs/admission.rs": {
-    "call:admit_under_locked_automation_tx": 2,
-    "call:insert_run_tx": 6,
-    "call:write_receipt_tx": 1,
-    "sql:insert_into:automation_runs": 1,
-    "sql:update:automation_runs": 9
-  },
-  "components/store/src/store/automations/runs/settlement.rs": {
-    "call:insert_notification_intent_tx": 1,
-    "call:update_automation_on_settle_tx": 1,
-    "sql:update:automation_runs": 10
   },
   "components/store/src/store/background_commands/queries.rs": {
     "call:enqueue_notice_tx": 1,
@@ -1540,13 +1506,31 @@
     "sql:insert_into:settings": 2
   },
   "components/store/src/store/preferences.rs": {
+    "call:update_in_home": 1,
     "call:update_preferences_as": 1
+  },
+  "components/store/src/store/preferences/home_write.rs": {
+    "call:move_preferences_as": 2,
+    "call:set_preference_mark": 3,
+    "call:settle_preferences": 1,
+    "call:write_with_main": 1
   },
   "components/store/src/store/preferences/portable.rs": {
     "call:trash_retention_days": 1
   },
+  "components/store/src/store/preferences/sequence.rs": {
+    "call:insert_user": 1,
+    "call:update_preferences": 1,
+    "call:update_preferences_as": 2
+  },
   "components/store/src/store/preferences/session_supervisor.rs": {
+    "call:edit_opt_ins": 3,
     "call:set_session_supervisor_opt_in_with_revision": 1
+  },
+  "components/store/src/store/preferences/source.rs": {
+    "call:move_preferences": 1,
+    "call:set_preference_mark": 2,
+    "call:settle_preferences": 2
   },
   "components/store/src/store/prompt_dispatches.rs": {
     "call:record_prompt_dispatch_inserted": 2,

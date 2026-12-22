@@ -1,7 +1,7 @@
 //! Owner-scoped Agent heads. A committed head always names an immutable revision.
 use super::{
     StorageBackend, Store,
-    automations::Restage,
+    automations::PRIVATE_REVISIONS,
     observed_sql as sql,
     provider_accounts::Account,
     reader_floor::{Agent, AgentRevision},
@@ -16,6 +16,69 @@ macro_rules! both {
         }
     };
 }
+
+/// A revision narrower than its Agent, for one automation's grant.
+pub struct PrivateRevision {
+    pub number: i64,
+    pub definition: AgentRevision,
+}
+
+/// What automations do with an Agent. It stays so while this value lives.
+pub struct AgentUse {
+    /// The newest revision of some automation is bound to it.
+    pub head: bool,
+    /// Some active or pending revision is.
+    pub used: bool,
+    pub lock: Box<dyn std::any::Any + Send>,
+}
+
+pub type AgentUseCheck = std::sync::Arc<
+    dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<AgentUse>> + Send + Sync,
+>;
+
+macro_rules! private_rows {
+    ($storage:ty, $db:ty) => {
+        impl $storage {
+            async fn insert_private_tx(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $db>,
+                owner: &str,
+                id: &str,
+                rows: &[PrivateRevision],
+            ) -> Result<()> {
+                for row in rows {
+                    ensure!(row.number >= PRIVATE_REVISIONS, "revision exhausted");
+                    sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
+                        .bind(owner).bind(id).bind(row.number).bind(serde_json::to_string(&row.definition)?).execute(&mut **tx).await?;
+                    self.index_resources(tx, owner, id, row.number, &row.definition, None).await?;
+                }
+                Ok(())
+            }
+
+            /// Folders and routes that use the Agent keep it from being archived.
+            async fn check_archive_tx(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $db>,
+                owner: &str,
+                id: &str,
+            ) -> Result<()> {
+                let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
+                    .bind(owner).fetch_all(&mut **tx).await?;
+                for raw in folders {
+                    ensure!(serde_json::from_str::<serde_json::Value>(&raw)?["default_agent_id"]!=id,"agent_in_use");
+                }
+                let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
+                    .bind(owner).fetch_all(&mut **tx).await?;
+                for raw in routes {
+                    ensure!(!serde_json::from_str::<Vec<String>>(&raw)?.iter().any(|s|s==id),"agent_in_use");
+                }
+                Ok(())
+            }
+        }
+    };
+}
+private_rows!(super::PostgresStorage, sqlx::Postgres);
+private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
 pub mod replacement;
 pub mod stable;
@@ -34,7 +97,7 @@ enum Write<'a> {
     Stable(String),
     Rename(i64, String),
     Create(Option<&'a str>),
-    Edit(i64, bool, Option<&'a [Restage]>),
+    Edit(i64, bool, &'a [PrivateRevision]),
 }
 
 impl Account {
@@ -72,7 +135,9 @@ fn next_revision(edit: Option<(i64, bool)>) -> Result<i64> {
 struct Prepared<'a> {
     edit: Option<(i64, bool)>,
     source: Option<&'a str>,
-    plans: Option<&'a [Restage]>,
+    private: &'a [PrivateRevision],
+    /// Automations bound to the Agent would have to be staged again.
+    unbound: bool,
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
@@ -82,32 +147,39 @@ impl<'a> Write<'a> {
         let mut blueprint = None;
         let mut selections = None;
         let mut slug = None;
-        let (edit, source, plans) = match self {
+        let mut unbound = false;
+        let mut private: &[PrivateRevision] = &[];
+        let (edit, source) = match self {
             Write::Adopt(expected, set) => {
                 selections = Some(set);
-                (Some((expected, false)), None, None)
+                (Some((expected, false)), None)
             }
             Write::Blueprint(change) => {
                 let expected = change.expected;
                 let archive = change.fields["delete"] == true;
                 blueprint = Some(change);
-                (Some((expected, archive)), None, Some(&[] as &[Restage]))
+                unbound = true;
+                (Some((expected, archive)), None)
             }
             Write::Rename(expected, value) => {
                 slug = Some(value);
-                (Some((expected, false)), None, None)
+                (Some((expected, false)), None)
             }
             Write::Stable(value) => {
                 slug = Some(value);
-                (None, None, None)
+                (None, None)
             }
-            Write::Create(key) => (None, key, None),
-            Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
+            Write::Create(key) => (None, key),
+            Write::Edit(expected, archive, rows) => {
+                private = rows;
+                (Some((expected, archive)), None)
+            }
         };
         Prepared {
             edit,
             source,
-            plans,
+            private,
+            unbound,
             slug,
             blueprint,
             selections,
@@ -168,36 +240,54 @@ impl Store {
         }
         self.project_additions(owner, &mut definition, &previous, set)
             .await?;
-        Ok(self
-            .write_agent(
-                owner,
-                id,
-                &agent.name,
-                &definition,
-                Write::Adopt(expected, set),
-            )
-            .await?
-            .0)
+        let write = Write::Adopt(expected, set);
+        self.write_agent(owner, id, &agent.name, &definition, write)
+            .await
     }
-    pub async fn revise_agent_with_automations(
+    /// Commit an edit together with the private revisions that automations
+    /// staged for it refer to. The caller holds the automations' lock.
+    pub async fn revise_bound_agent(
         &self,
         owner: &str,
         id: &str,
         expected: i64,
         name: &str,
         definition: &AgentRevision,
-        plans: &[Restage],
-    ) -> Result<Vec<String>> {
-        Ok(self
-            .write_agent(
-                owner,
-                id,
-                name,
-                definition,
-                Write::Edit(expected, false, Some(plans)),
-            )
-            .await?
-            .1)
+        private: &[PrivateRevision],
+    ) -> Result<()> {
+        let write = Write::Edit(expected, false, private);
+        self.write_agent(owner, id, name, definition, write).await?;
+        Ok(())
+    }
+
+    /// Tell this Store which automations use an Agent. Set once, when the
+    /// automations open; without them there is nothing to ask.
+    pub fn set_agent_use(&self, check: AgentUseCheck) {
+        let _ = self.agent_use.set(check);
+    }
+
+    /// The number for the next private revision of an Agent.
+    pub async fn next_private_revision(&self, owner: &str, id: &str) -> Result<i64> {
+        let lowest: Option<i64> = both!(self, db, {
+            sql::query_scalar("SELECT MIN(revision) FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision>=$3")
+                .bind(owner).bind(id).bind(PRIVATE_REVISIONS).fetch_one(&db.pool).await?
+        });
+        Ok(lowest.map_or(9_007_199_254_740_991, |number| number - 1))
+    }
+
+    pub async fn add_private_revision(
+        &self,
+        owner: &str,
+        id: &str,
+        row: &PrivateRevision,
+    ) -> Result<()> {
+        both!(self, db, {
+            let mut tx = sql::begin(&db.pool).await?;
+            db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
+                .await?;
+            sql::commit(tx).await?;
+        });
+        Ok(())
     }
 
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
@@ -353,16 +443,8 @@ impl Store {
         definition: &AgentRevision,
         archive: bool,
     ) -> Result<i64> {
-        Ok(self
-            .write_agent(
-                owner,
-                id,
-                name,
-                definition,
-                Write::Edit(expected, archive, None),
-            )
-            .await?
-            .0)
+        let write = Write::Edit(expected, archive, &[]);
+        self.write_agent(owner, id, name, definition, write).await
     }
 
     /// A Blueprint can remove existing tool/skill selections or rename
@@ -431,6 +513,25 @@ impl Store {
         }
         Ok(false)
     }
+    /// Refuse a change that automations do not allow, and keep them from
+    /// changing until the result is dropped. Their lock always comes before a
+    /// transaction here.
+    async fn hold_automations(
+        &self,
+        owner: &str,
+        id: &str,
+        archive: bool,
+        unbound: bool,
+    ) -> Result<Option<AgentUse>> {
+        let Some(check) = self.agent_use.get().filter(|_| archive || unbound) else {
+            return Ok(None);
+        };
+        let held = check(owner.to_owned(), id.to_owned()).await?;
+        ensure!(!archive || !held.used, "agent_in_use");
+        ensure!(archive || !held.head, "agent_conflict");
+        Ok(Some(held))
+    }
+
     async fn write_agent(
         &self,
         owner: &str,
@@ -438,11 +539,12 @@ impl Store {
         name: &str,
         definition: &AgentRevision,
         write: Write<'_>,
-    ) -> Result<(i64, Vec<String>)> {
+    ) -> Result<i64> {
         let Prepared {
             edit,
             source,
-            plans,
+            private,
+            unbound,
             slug,
             selections,
             blueprint,
@@ -459,7 +561,9 @@ impl Store {
         if selections.is_some() && approval.is_some() {
             ensure!(barrier.enabled, "capture required");
         }
-        let staged = both!(self, db, {
+        let archive = edit.is_some_and(|(_, archive)| archive);
+        let _hold = self.hold_automations(owner, id, archive, unbound).await?;
+        both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(request) = &approval {
                 db.confirm_agent_patch(&mut tx, owner, &operation, request, &definition.account_id)
@@ -478,8 +582,6 @@ impl Store {
             }
             if edit.is_some_and(|(_, archive)| archive) {
                 db.check_archive_tx(&mut tx, owner, id).await?;
-            } else if let Some(plans) = plans {
-                db.lock_targets_tx(&mut tx, owner, id, plans, None).await?;
             }
             let changed = if let Some((expected, archive)) = edit {
                 sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5,model_override=$7,slug=COALESCE($8,slug) WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE AND alias_of IS NULL AND NOT ($5 AND EXISTS(SELECT 1 FROM agents a WHERE a.owner_user_id=$1 AND a.alias_of=$2))")
@@ -494,9 +596,7 @@ impl Store {
             let resources = db
                 .index_resources(&mut tx, owner, id, revision, definition, selections)
                 .await?;
-            let staged = db
-                .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
-                .await?;
+            db.insert_private_tx(&mut tx, owner, id, private).await?;
             if barrier.enabled {
                 let projection = if edit.is_some_and(|(_, archive)| archive) {
                     super::portolan::tombstone("agents", id)
@@ -534,9 +634,8 @@ impl Store {
             if barrier.enabled {
                 self.portolan.notify.notify_one();
             }
-            staged
         });
-        Ok((revision, staged))
+        Ok(revision)
     }
 }
 

@@ -6,7 +6,7 @@
 //! totals never double-count.
 
 use super::types::{P10BudgetPoolSummary, P10OwnerAdmissionMetrics, valid_id};
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{StorageBackend, Store, observed_sql as sql, preferences::source::Part};
 use anyhow::{Result, ensure};
 use chrono::DateTime;
 use std::collections::BTreeMap;
@@ -35,7 +35,6 @@ struct MetricsSnapshot {
     decision_counts: (i64, i64, i64),
     freeze_scopes: Vec<(String, String)>,
     live_cutover_count: i64,
-    budget_pref: Option<String>,
 }
 
 macro_rules! read_snapshot_backend {
@@ -265,6 +264,11 @@ impl Store {
         now_ms: i64,
     ) -> Result<P10OwnerAdmissionMetrics> {
         ensure!(valid_id(owner_user_id), "invalid_owner");
+        // Nothing writes this scope, so it needs no common snapshot.
+        let budgets = self
+            .preference_document(owner_user_id, "p10_budgets", Part::Value)
+            .await?
+            .flatten();
         let snap: MetricsSnapshot = read_snapshot_backend!(self, tx, {
             let pool_rows: Vec<PoolSummaryRow> = sql::query_as(
                 "SELECT pool, window_id, kind, \
@@ -335,26 +339,17 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
 
-            let budget_pref: Option<String> = sql::query_scalar(
-                "SELECT value FROM user_preferences \
-                 WHERE owner_user_id = $1 AND scope = 'p10_budgets'",
-            )
-            .bind(owner_user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-
             MetricsSnapshot {
                 pool_rows,
                 distinct_usd,
                 decision_counts,
                 freeze_scopes,
                 live_cutover_count,
-                budget_pref,
             }
         });
 
         let (pools, tightest_remaining_usd_micros) =
-            build_pool_summaries(snap.pool_rows, snap.budget_pref.as_deref(), now_ms);
+            build_pool_summaries(snap.pool_rows, budgets.as_deref(), now_ms);
         let active_freezes = i64::try_from(snap.freeze_scopes.len()).unwrap_or(i64::MAX);
 
         Ok(P10OwnerAdmissionMetrics {

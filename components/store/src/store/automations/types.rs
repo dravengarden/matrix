@@ -3,8 +3,9 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum AutomationState {
     PendingApproval,
     Active,
@@ -37,8 +38,9 @@ impl AutomationState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum ApprovalStatus {
     Pending,
     Approved,
@@ -68,8 +70,9 @@ impl ApprovalStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum TriggerSource {
     Scheduled,
     Manual,
@@ -96,8 +99,9 @@ impl TriggerSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum RunState {
     Admitted,
     DeferredQuota,
@@ -214,8 +218,9 @@ impl RunState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum ChallengeKind {
     Intent,
     Challenge,
@@ -239,8 +244,9 @@ impl ChallengeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum ChallengeAction {
     Approve,
     Reject,
@@ -270,8 +276,9 @@ impl ChallengeAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum StateDisposition {
     Committed,
     Unchanged,
@@ -301,7 +308,7 @@ impl StateDisposition {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AutomationRecord {
     pub id: String,
     pub owner_user_id: String,
@@ -312,6 +319,10 @@ pub struct AutomationRecord {
     pub circuit_open_latched: bool,
     pub active_revision_id: Option<String>,
     pub pending_revision_id: Option<String>,
+    /// Why the pending revision can never be approved and must be staged again.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub restage_reason: Option<String>,
     pub last_run_id: Option<String>,
     pub pause_epoch: i64,
     pub schedule_anchor_ms: Option<i64>,
@@ -327,7 +338,7 @@ pub struct AutomationRecord {
     pub archived_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AutomationRevisionRecord {
     pub id: String,
     pub automation_id: String,
@@ -338,9 +349,13 @@ pub struct AutomationRevisionRecord {
     pub bundle_definition_digest: String,
     pub context_tree_digest: String,
     pub bundle_bytes: i64,
+    #[serde(default)]
     pub canonical_config_json: String,
+    #[serde(default)]
     pub prompt_text: String,
+    #[serde(default)]
     pub context_files_json: String,
+    #[serde(default)]
     pub pinned_files_json: String,
     pub execution_machine_id: String,
     pub execution_machine_fingerprint: String,
@@ -361,7 +376,7 @@ pub struct AutomationRevisionRecord {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AutomationRunRecord {
     pub id: String,
     pub automation_id: String,
@@ -408,7 +423,7 @@ pub struct AutomationRunRecord {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct ApprovalChallengeRecord {
     pub challenge_id: String,
     pub automation_id: String,
@@ -653,7 +668,7 @@ pub struct SettleRunResult {
     pub promoted_followup_run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AutomationMachineFenceRecord {
     pub run_id: String,
     pub machine_id: String,
@@ -661,34 +676,6 @@ pub struct AutomationMachineFenceRecord {
     pub state: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AutomationNotificationIntentRecord {
-    pub dedupe_key: String,
-    pub owner_user_id: String,
-    pub automation_id: String,
-    pub run_id: String,
-    pub category: String,
-    pub headline: String,
-    pub due_at_ms: i64,
-    pub expires_at_ms: i64,
-    pub state: String,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AutomationNotificationDeliveryRecord {
-    pub dedupe_key: String,
-    pub owner_user_id: String,
-    pub automation_id: String,
-    pub run_id: String,
-    pub category: String,
-    pub headline: String,
-    pub expires_at_ms: i64,
-    pub endpoint_sha256: String,
-    pub subscription_generation: i64,
-    pub attempts: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -709,7 +696,7 @@ pub struct AutomationNotificationPrefsRecord {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct OperationReceiptRecord {
     pub owner_user_id: String,
     pub operation_id: String,
@@ -726,4 +713,12 @@ pub struct TriageRunItem {
     pub automation_slug: String,
     pub automation_title: String,
     pub automation_state: AutomationState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkSeenOutcome {
+    Marked,
+    AlreadySeen,
+    NotTerminal,
+    NotFound,
 }

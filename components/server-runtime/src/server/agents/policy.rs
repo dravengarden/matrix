@@ -1139,12 +1139,13 @@ fn automation_preset(config: &Value) -> Result<Option<&str>> {
 /// original provider/account selector for each new run, never an unbound row.
 async fn automation_agent(
     state: &AppState,
-    db: &crate::store::Store,
     meta: &crate::core::SessionMeta,
     revision: &crate::store::automations::AutomationRevisionRecord,
 ) -> Result<(String, i64)> {
     let owner = &revision.owner_user_id;
-    let binding = db.automation_binding(owner, &revision.id).await?;
+    let ledger = state.automations.ledger();
+    let ledger = ledger.context("automations_unavailable")?;
+    let binding = ledger.automation_binding(owner, &revision.id).await?;
     if revision.definition_digest.starts_with("sha256:") {
         ensure!(binding.is_none(), "unexpected automation grant");
         let config: Value = serde_json::from_str(&revision.canonical_config_json)?;
@@ -1178,7 +1179,7 @@ pub(in crate::server) async fn insert_automation(
     use crate::store::policy_profiles::Sandbox;
     use cowboy_provider_sdk::AutomationRuntimeProfile;
     let owner = &revision.owner_user_id;
-    let (agent, number) = automation_agent(state, db, meta, revision).await?;
+    let (agent, number) = automation_agent(state, meta, revision).await?;
     let run = meta
         .execution_binding
         .as_ref()

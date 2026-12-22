@@ -210,12 +210,18 @@ pub(crate) async fn references(
         let preset = folder_defaults::inherited_preset(&provider, &d, false);
         refs.push(Reference::new("folder", &f.id, &provider, None, preset));
     }
-    for a in db.list_automations(owner, false).await? {
+    let ledger = state.automations.ledger_or_none()?;
+    let automations = match ledger {
+        Some(ledger) => ledger.list_automations(owner, false).await?,
+        None => vec![],
+    };
+    for a in automations {
         if a.state != crate::store::automations::AutomationState::Active {
             continue;
         }
         if let Some(id) = a.active_revision_id
-            && let Some(r) = db.get_automation_revision(&id).await?
+            && let Some(ledger) = ledger
+            && let Some(r) = ledger.get_automation_revision(&id).await?
         {
             // The null preset of a bound automation is the R2 launch
             // projection, not a second legacy selector to generate.

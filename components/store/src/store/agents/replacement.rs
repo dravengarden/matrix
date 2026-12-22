@@ -33,7 +33,9 @@ pub struct Replacement<'a> {
     pub inputs: &'a Inputs,
     pub selected: &'a Selection,
     pub definition: &'a AgentRevision,
-    pub plans: &'a [Restage],
+    /// For the automations staged for this Agent, with their revisions' IDs.
+    pub private: &'a [PrivateRevision],
+    pub staged: &'a [String],
 }
 
 macro_rules! snapshot {
@@ -48,11 +50,11 @@ macro_rules! snapshot {
  let raw:Vec<(String,i64,String)>=sql::query_as("SELECT id,revision,agent_ids FROM routes WHERE owner_user_id=$1").bind($owner).fetch_all(&mut *$tx).await?;
  let mut routes=BTreeMap::new();
  for (id,rev,value) in raw {if serde_json::from_str::<Vec<String>>(&value)?.iter().any(|a|a==$source) {routes.insert(id,rev);}}
- let automations:Vec<(String,String)>=sql::query_as(crate::store::automations::AGENT_TARGETS).bind($owner).bind($source).fetch_all(&mut *$tx).await?;
- Inputs{folders,routes,aliases:aliases.into_iter().collect(),automations:automations.into_iter().collect(),registry,identity,revision}
+ Inputs{folders,routes,aliases:aliases.into_iter().collect(),automations:BTreeMap::new(),registry,identity,revision}
  }}
 }
 impl Store {
+    /// The caller adds the automations.
     pub async fn replacement_inputs(
         &self,
         owner: &str,
@@ -121,14 +123,6 @@ impl Store {
             let mut tx = db.policy_write_tx("agents::replace_agent").await?;
             db.confirm_agent_edit(&mut tx, owner, r.operation, r.digest)
                 .await?;
-            db.lock_targets_tx(
-                &mut tx,
-                owner,
-                r.source,
-                r.plans,
-                Some(&r.selected.automations),
-            )
-            .await?;
             sql::query(
                 "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
             )
@@ -144,7 +138,9 @@ impl Store {
             let locked = sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND archived=FALSE")
                 .bind(owner).bind(r.source).bind(r.inputs.revision).execute(&mut *tx).await?;
             ensure!(locked.rows_affected() == 1, "agent_conflict");
-            let current = snapshot!(tx, owner, r.source, &d.account_id);
+            let mut current = snapshot!(tx, owner, r.source, &d.account_id);
+            // The caller holds the automations' lock and checked these.
+            current.automations.clone_from(&r.inputs.automations);
             ensure!(&current == r.inputs, "agent_conflict");
             let mut projections = Vec::new();
             if r.adopt {
@@ -194,13 +190,13 @@ impl Store {
                 sql::query("UPDATE routes SET agent_ids=$3,pinned_revisions=$4 WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(key).bind(serde_json::to_string(&ids)?).bind(pins.as_ref().map(serde_json::to_string).transpose()?).execute(&mut *tx).await?;
                 projections.push(portolan::routes::document(key, &ids, overlay.as_deref())?);
             }
-            // lock_targets_tx already checked this exact selected set and every head.
-            let staged = db.restage_tx(&mut tx, r.id, 1, r.plans).await?;
+            db.insert_private_tx(&mut tx, owner, r.id, r.private)
+                .await?;
             if guard.enabled {
                 db.append_replacement_batch(&mut tx, owner, r.operation, r.digest, projections)
                     .await?;
             }
-            let receipt = json!({"adopted":r.adopt,"id":r.id,"slug":r.slug,"operation_id":r.operation,"selected":r.selected,"staged_automation_revisions":staged});
+            let receipt = json!({"adopted":r.adopt,"id":r.id,"slug":r.slug,"operation_id":r.operation,"selected":r.selected,"staged_automation_revisions":r.staged});
             sql::query("INSERT INTO agent_replacements(owner_user_id,operation_id,digest,receipt) VALUES($1,$2,$3,$4)").bind(owner).bind(r.operation).bind(r.digest).bind(receipt.to_string()).execute(&mut *tx).await?;
             sql::commit(tx).await?;
             receipt

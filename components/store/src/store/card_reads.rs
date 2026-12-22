@@ -27,30 +27,17 @@ impl Store {
         owner: &str,
         kind: &str,
     ) -> Result<Vec<(String, i64, i64)>> {
-        let query = if kind == "automation" {
-            "SELECT id,CAST(0 AS BIGINT),CAST(0 AS BIGINT) FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301".to_owned()
-        } else {
-            let table = resource_table(kind)?;
-            format!("SELECT r.id,r.revision,COUNT(a.id)
+        let table = resource_table(kind)?;
+        let query = format!("SELECT r.id,r.revision,COUNT(a.id)
             FROM {table} r LEFT JOIN agent_{table} b ON b.owner_user_id=r.owner_user_id AND b.resource_id=r.id
             LEFT JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision AND NOT a.archived
             WHERE r.owner_user_id=$1 AND NOT r.archived AND r.schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)
-            GROUP BY r.id,r.revision ORDER BY r.id LIMIT 301")
-        };
+            GROUP BY r.id,r.revision ORDER BY r.id LIMIT 301");
         Ok(both!(self, db, {
             sql::query_as(&query)
                 .bind(owner)
                 .fetch_all(&db.pool)
                 .await?
-        }))
-    }
-    pub async fn card_automation(
-        &self,
-        owner: &str,
-        id: &str,
-    ) -> Result<(String, String, Option<String>, Option<String>)> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT title,state,active_revision_id,pending_revision_id FROM automations WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(id).fetch_one(&db.pool).await?
         }))
     }
     pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
@@ -280,7 +267,7 @@ mod tests {
             .await
             .unwrap();
         db.migrate().await.unwrap();
-        for kind in ["skill", "mcp_server", "policy_profile", "automation"] {
+        for kind in ["skill", "mcp_server", "policy_profile"] {
             assert!(
                 db.card_resource_keys("absent", kind)
                     .await
