@@ -12,8 +12,8 @@ pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
 };
 pub use ledger::{
-    Authority, HomeWriter, Message, Receipt, RecoveryEvidence, Startup, Transition,
-    TransitionPriority, Wake,
+    Authority, HomeWriter, LedgerOrigin, Message, Receipt, RecoveryEvidence, SNAPSHOT_ID, Startup,
+    Transition, TransitionPriority, Wake,
 };
 pub use local_cas::{LocalCas, ObjectRef};
 pub use resources::ResourceBinding;

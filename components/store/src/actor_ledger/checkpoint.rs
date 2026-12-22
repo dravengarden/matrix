@@ -58,6 +58,11 @@ impl BackupReader {
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("non-UTF8 backup path"))?;
         self.db.execute("VACUUM INTO ?1", [path])?;
+        Connection::open(target)?.pragma_update(
+            None,
+            "application_id",
+            super::ledger::SNAPSHOT_ID,
+        )?;
         Ok(())
     }
 }

@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod backend;
+mod epoch_record;
 mod local_actor;
 pub mod startup;
 #[cfg(test)]
@@ -101,6 +102,17 @@ impl HomeAdmissionHttpService {
     ) -> anyhow::Result<Option<matrix_codeact_runtime::bluegreen_pool::DrainOutcome>> {
         let backend = self.home.lock().await.service.clone();
         backend.shutdown().await
+    }
+
+    /// Keep the ledger's WAL and unreferenced Objects bounded while the
+    /// Controller serves. SQLite checkpoints nothing on its own here.
+    pub async fn start_maintenance(
+        &self,
+        interval: std::time::Duration,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
+        let backend = self.home.lock().await.service.clone();
+        backend.spawn_maintenance(interval, shutdown)
     }
 
     /// Call from blocking startup code with the durable anti-rollback floors.

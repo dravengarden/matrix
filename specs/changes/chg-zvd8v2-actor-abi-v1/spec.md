@@ -161,6 +161,20 @@ rebuilt and never participates in admission. Back up sequentially using
 snapshot references from collection through copy. Publish a manifest
 only for a complete set and validate it and referenced bytes on restore.
 
+While it serves, the Controller checkpoints the ledger and collects
+unreferenced Objects every five minutes.
+
+A backup marks its copy of the ledger as a snapshot. It leaves out the
+revocation floors, the epoch record and the Pack deployment store, which stay
+on the host. The epoch record holds the highest epoch the Home has issued and
+is written before that epoch is used. At startup a marked ledger, or one older
+than the record, is recovered as a restore past the recorded epoch. Refuse to
+start a restored ledger without the record, and a recorded Home without its
+ledger.
+
+No production caller deletes a Home actor yet, so startup supplies no deletion
+journal to a restore. The first one that does must supply it here as well.
+
 Preserve reversible Controller Trash, permanent deletion that stops
 execution then soft-deletes, and hard purge. Before reopening a restored
 Home, replay the current Machine terminal deletion journal over the
@@ -175,6 +189,9 @@ revocation floors or prove a Class 3 effect unsent.
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::missing_publication_fences_commit_and_incomplete_restore`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::restore_replays_terminal_journal_revocation_and_unverifiable_intents`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests.rs::cas_digest_before_database_and_pins_across_collection`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/startup_tests.rs::maintenance_checkpoints_the_serving_ledger_until_shutdown`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/startup_tests.rs::a_restored_ledger_is_recovered_past_every_epoch_the_home_issued`
+- Verified-by: `test:components/store/src/actor_ledger/tests/regressions.rs::origin_recovers_a_rollback_journal_left_by_a_crash`
 - Verified-by: manual:Start an isolated Home with SQLite older than 3.54.1 and verify that startup refuses write admission.
 - Verified-by: manual:Hold a live-density Home backup across the WAL cap. Restore the snapshot with the current Machine journal and verify readable references and no resurrection.
 

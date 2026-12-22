@@ -2,7 +2,9 @@ use std::fs::File;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use semver::Version;
 
 use super::{Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef};
@@ -35,6 +37,46 @@ pub enum Startup {
     Restore {
         epoch_floor: i64,
     },
+}
+
+/// Backups set this SQLite `application_id` in their copy of the ledger.
+pub const SNAPSHOT_ID: i64 = 0x4d48_534e;
+
+/// Where a ledger file came from. Read it before opening the writer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LedgerOrigin {
+    pub epoch: i64,
+    pub snapshot: bool,
+}
+
+impl LedgerOrigin {
+    pub fn read(home: &Path) -> Result<Option<Self>> {
+        let path = home.join("home.sqlite3");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        // Writable: a crash while switching to WAL leaves a rollback journal
+        // that a read-only connection cannot recover.
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // A crash during the very first open leaves a file without tables.
+        let initialized: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='home')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Some(Self {
+            epoch: if initialized {
+                db.query_row("SELECT epoch FROM home", [], |row| row.get(0))?
+            } else {
+                0
+            },
+            snapshot: application_id(&db)? == SNAPSHOT_ID,
+        }))
+    }
+}
+
+fn application_id(db: &Connection) -> Result<i64> {
+    Ok(db.pragma_query_value(None, "application_id", |row| row.get(0))?)
 }
 
 pub struct Message<'a> {
@@ -221,7 +263,12 @@ impl HomeWriter {
             for digest in objects.query_map([], |r| r.get::<_, String>(0))? {
                 cas.read(&digest?)?;
             }
+            tx.pragma_update(None, "application_id", 0)?;
         } else {
+            ensure!(
+                application_id(&tx)? != SNAPSHOT_ID,
+                "snapshot needs restore"
+            );
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute("INSERT OR IGNORE INTO home VALUES(1,0,?)", [daily_limit])?;
         }

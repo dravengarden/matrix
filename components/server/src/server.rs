@@ -471,6 +471,8 @@ async fn reconcile_home_service(
     Ok(Some(Arc::new(opened)))
 }
 
+const HOME_MAINTENANCE: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn open_home_service(
     config: Option<&std::path::Path>,
     state: &Arc<AppState>,
@@ -489,7 +491,13 @@ async fn open_home_service(
     )
     .await
     .context("opening Home admission")?;
-    reconcile_home_service(opened).await
+    let home = reconcile_home_service(opened).await?;
+    if let Some(home) = &home {
+        home.service
+            .start_maintenance(HOME_MAINTENANCE, state.shutdown.clone())
+            .await?;
+    }
+    Ok(home)
 }
 
 async fn home_transport(

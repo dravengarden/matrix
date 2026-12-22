@@ -600,6 +600,95 @@ async fn startup_shares_writer_and_shuts_down_without_a_pack() -> Result<()> {
     opened.shutdown().await
 }
 
+fn epoch_of(opened: &OpenedHomeAdmission) -> Result<i64> {
+    Ok(opened.runtime()?.diagnostics()?.epoch)
+}
+
+#[tokio::test]
+async fn a_restored_ledger_is_recovered_past_every_epoch_the_home_issued() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let ledger = state.join("home.sqlite3");
+    let bytes = serde_json::to_vec(&config(tmp.path()))?;
+    // Boxed: a debug build keeps every awaited startup on the test's stack.
+    let start = || Box::pin(open_from_config_json(&bytes, Arc::new(|_| Ok(()))));
+    let marked = tmp.path().join("marked");
+    let raw = tmp.path().join("raw");
+
+    let opened = start().await?;
+    assert_eq!(epoch_of(&opened)?, 1);
+    let backup = opened.runtime()?.backup()?;
+    backup.vacuum_into(&marked)?;
+    drop(backup);
+    drop(opened);
+    // The same ledger without the mark, as a plain file copy would leave it.
+    let mut copy = fs::read(&marked)?;
+    copy[68..72].fill(0); // application_id in SQLite's file header
+    fs::write(&raw, copy)?;
+
+    let restore = |from: &Path| -> Result<()> {
+        for suffix in ["-wal", "-shm"] {
+            let _ = fs::remove_file(state.join(format!("home.sqlite3{suffix}")));
+        }
+        fs::copy(from, &ledger)?;
+        Ok(())
+    };
+    // A snapshot from the epoch still running is recognized by its mark.
+    restore(&marked)?;
+    assert_eq!(epoch_of(&start().await?)?, 2);
+    assert_eq!(epoch_of(&start().await?)?, 3);
+    // An older ledger is recognized by its epoch alone.
+    restore(&raw)?;
+    assert_eq!(epoch_of(&start().await?)?, 4);
+    // Recovery consumed the mark, so the next start is an ordinary one.
+    assert_eq!(epoch_of(&start().await?)?, 5);
+
+    // Without the record nothing says how far the original Home got.
+    let record = state.join("home-epoch.json");
+    let saved = fs::read(&record)?;
+    fs::remove_file(&record)?;
+    restore(&marked)?;
+    assert!(start().await.is_err());
+    // A foreign or damaged record is refused, and so is a missing ledger.
+    for bad in [
+        "{}",
+        "",
+        &String::from_utf8(saved.clone())?.replace("\"home\"", "\"other\""),
+    ] {
+        fs::write(&record, bad)?;
+        assert!(start().await.is_err(), "{bad}");
+    }
+    fs::write(&record, saved)?;
+    fs::remove_file(&ledger)?;
+    assert!(start().await.is_err());
+    assert!(!ledger.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_checkpoints_the_serving_ledger_until_shutdown() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let bytes = serde_json::to_vec(&config(tmp.path()))?;
+    let opened = open_from_config_json(&bytes, Arc::new(|_| Ok(()))).await?;
+    let ledger = tmp.path().join("state/home.sqlite3");
+    let before = fs::metadata(&ledger)?.len();
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let task = opened
+        .service
+        .start_maintenance(std::time::Duration::from_secs(300), shutdown)
+        .await?
+        .context("no ledger to maintain")?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fs::metadata(&ledger).unwrap().len() <= before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    stop.send(true)?;
+    task.await?;
+    opened.shutdown().await
+}
+
 #[cfg(target_os = "linux")]
 #[path = "pack_deploy_tests.rs"]
 mod pack_deploy_tests;

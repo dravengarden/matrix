@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use super::{
     HomeAdmissionConfig, HomeAdmissionHost, HomeAdmissionHttpService, MAX_NETMAP_JWS_LEN,
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
-    Startup,
+    epoch_record,
 };
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
@@ -135,7 +135,7 @@ fn secure_flags() -> Result<i32> {
     }
 }
 
-fn secure_open() -> Result<OpenOptions> {
+pub(super) fn secure_open() -> Result<OpenOptions> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -288,7 +288,7 @@ struct Snapshot {
 
 impl Snapshot {
     // Detect accidental corruption even when a changed digit still parses.
-    // The state directory itself must remain outside backup rollback.
+    // Backups leave this file out, so putting one back cannot lower a floor.
     fn checksum(&self) -> Result<[u8; 32]> {
         let bytes = serde_json::to_vec(&(
             &self.schema,
@@ -318,7 +318,7 @@ struct FileNetmapFloorStore {
     current: Snapshot,
 }
 
-fn create_private(path: &Path) -> Result<File> {
+pub(super) fn create_private(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -678,16 +678,18 @@ fn open_parts(
         daily_budget_cap_minor: config.daily_budget_cap_minor,
         wal_cap_frames: 1024,
     };
+    let startup = epoch_record::startup(&config.state_dir, &settings.home_id)?;
     let writer = HomeWriter::open(
         &config.state_dir,
         settings.daily_budget_cap_minor,
         settings.wal_cap_frames,
-        Startup::Live,
+        startup,
         RecoveryEvidence {
             deleted: &[],
             revoked: &revoked,
         },
     )?;
+    epoch_record::record(&config.state_dir, &settings.home_id, writer.epoch()?)?;
     let host = Arc::new(PinnedHomeAdmissionHost {
         keys,
         floors: Mutex::new(store),

@@ -355,3 +355,40 @@ fn original_home_upgrades_without_losing_a_retry_reservation() -> Result<()> {
     assert_eq!(budget(&home), (0, 7));
     Ok(())
 }
+
+#[test]
+fn origin_recovers_a_rollback_journal_left_by_a_crash() -> Result<()> {
+    let dir = tempdir()?;
+    let crashed = tempdir()?;
+    open(dir.path())?
+        .checkpoints()
+        .backup()?
+        .vacuum_into(&dir.path().join("copy"))?;
+    let db = Connection::open(dir.path().join("copy"))?;
+    // Spill an open transaction to disk, then keep the files as a crash would.
+    db.execute_batch(
+        "PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN;
+        UPDATE home SET epoch=99;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+        INSERT INTO deleted SELECT hex(randomblob(500)) FROM n;",
+    )?;
+    let ledger = crashed.path().join("home.sqlite3");
+    fs::copy(dir.path().join("copy"), &ledger)?;
+    fs::copy(
+        dir.path().join("copy-journal"),
+        crashed.path().join("home.sqlite3-journal"),
+    )?;
+    assert!(
+        Connection::open_with_flags(&ledger, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            .query_row("SELECT epoch FROM home", [], |row| row.get::<_, i64>(0))
+            .is_err()
+    );
+    assert_eq!(
+        LedgerOrigin::read(crashed.path())?,
+        Some(LedgerOrigin {
+            epoch: 1,
+            snapshot: true
+        })
+    );
+    Ok(())
+}

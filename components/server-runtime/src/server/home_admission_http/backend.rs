@@ -5,6 +5,8 @@ use crate::{actor_ledger::Receipt, actor_runtime::RuntimeDiagnostics};
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::DrainOutcome;
 use parking_lot::Mutex;
+use std::time::Duration;
+use tokio::{sync::watch, task::JoinHandle};
 
 pub(super) type HomeAdmissionStatus = (NetmapFloorState, bool);
 
@@ -31,6 +33,15 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
     /// The committed state of `actor` in `scope`, if it has any. Blocking.
     fn actor_state(&self, _actor: &str, _scope: &str) -> anyhow::Result<Option<Value>> {
         Err(AdmissionError::NotSessionHome.into())
+    }
+
+    /// Checkpoint and collect until `shutdown`, if this Home owns a ledger.
+    fn spawn_maintenance(
+        &self,
+        _interval: Duration,
+        _shutdown: watch::Receiver<bool>,
+    ) -> anyhow::Result<Option<JoinHandle<()>>> {
+        Ok(None)
     }
 
     fn admit_session(
@@ -80,7 +91,9 @@ impl HomeAdmissionBackend for Mutex<HomeAdmissionService> {
     }
 }
 
-impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRuntimeHost<B, E>> {
+impl<B: PoolBackend, E: ActorPackExecutor + 'static> HomeAdmissionBackend
+    for Arc<ActorRuntimeHost<B, E>>
+{
     fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<Option<DrainOutcome>>> {
         Box::pin(ActorRuntimeHost::shutdown(self))
     }
@@ -109,6 +122,16 @@ impl<B: PoolBackend, E: ActorPackExecutor> HomeAdmissionBackend for Arc<ActorRun
 
     fn actor_state(&self, actor: &str, scope: &str) -> anyhow::Result<Option<Value>> {
         ActorRuntimeHost::actor_state(self, actor, scope)
+    }
+
+    fn spawn_maintenance(
+        &self,
+        interval: Duration,
+        shutdown: watch::Receiver<bool>,
+    ) -> anyhow::Result<Option<JoinHandle<()>>> {
+        self.clone()
+            .spawn_maintenance_loop(interval, shutdown)
+            .map(Some)
     }
 
     fn admit_session(
