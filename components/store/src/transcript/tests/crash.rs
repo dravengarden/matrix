@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use serde_json::json;
 
 use super::{Fault, TestRecord};
 use crate::agent_model::Event;
@@ -16,12 +17,11 @@ use crate::model::Envelope;
 use crate::persistence::blocks_tests::generator::random_event;
 use crate::persistence::{EventReducer, persisted_event_payload};
 use crate::transcript::position::Arrival;
-use crate::transcript::record::TranscriptRecord as _;
+use crate::transcript::record::{Reader, TranscriptRecord as _};
+use crate::transcript::sqlite::{self, LARGE_ROW};
 use crate::transcript::writer::{HubChange, MachineOutcome, TranscriptWriter, WriterPolicy};
 
-const CASES: u64 = 1_500;
-/// Every commit of a real ledger reaches the disk, so it gets fewer cases.
-const LEDGER_CASES: u64 = 40;
+const CASES: u64 = 800;
 const SESSIONS: [&str; 2] = ["a", "b"];
 
 #[derive(Debug, Clone)]
@@ -37,24 +37,45 @@ enum Entry {
     },
 }
 
+/// Now and then a text or a tool result that is stored as an Object.
+fn event(rng: &mut StdRng) -> Event {
+    if rng.gen_bool(0.985) {
+        return random_event(rng);
+    }
+    let large = "x".repeat(LARGE_ROW + rng.gen_range(0..10));
+    if rng.gen_bool(0.5) {
+        super::text(&large)
+    } else {
+        Event::Update {
+            update: json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+                "status": if rng.gen_bool(0.5) { "completed" } else { "pending" },
+                "title": large}),
+        }
+    }
+}
+
 /// One session's history in its only order.
 fn script(rng: &mut StdRng) -> Vec<Entry> {
     let mut entries = Vec::new();
     let (mut epoch, mut seq) = (0, 0);
-    // Rows a freeze may cover: at most one for each event so far.
-    let mut rows = 0;
+    // The sequence of the next event, and of the first one since a clear.
+    let (mut rows, mut start) = (0, 0);
     for index in 0..rng.gen_range(1..70) {
         let op = format!("op-{index}");
         let hub = |change| Entry::Hub { op, change };
         entries.push(match rng.gen_range(0..100) {
-            0..=1 => hub(HubChange::Clear),
+            0..=1 => {
+                start = rows;
+                hub(HubChange::Clear)
+            }
             2..=4 => hub(HubChange::Freeze {
-                before_seq: rng.gen_range(0..=rows),
+                before_seq: rng.gen_range(start..=rows),
+                fork_id: format!("fork-{index}"),
             }),
             5..=14 => {
                 rows += 1;
                 hub(HubChange::Row {
-                    event: random_event(rng),
+                    event: event(rng),
                     cmid: rng.gen_bool(0.5).then(|| format!("c-{index}")),
                 })
             }
@@ -70,7 +91,7 @@ fn script(rng: &mut StdRng) -> Vec<Entry> {
                 Entry::Machine {
                     epoch: format!("w{epoch}"),
                     seq,
-                    events: (0..count).map(|_| (random_event(rng), None)).collect(),
+                    events: (0..count).map(|_| (event(rng), None)).collect(),
                 }
             }
         });
@@ -163,12 +184,12 @@ struct Counts {
 }
 
 fn run(
-    mut record: TestRecord,
     scripts: &[Vec<Entry>; 2],
     rng: &mut StdRng,
     faulty: bool,
     counts: &mut Counts,
 ) -> TestRecord {
+    let mut record = TestRecord::new();
     let mut writer = TranscriptWriter::new(WriterPolicy::default());
     open_all(&mut writer, &mut record);
     let mut sources = scripts.clone().map(Source::new);
@@ -222,7 +243,11 @@ fn run(
             counts.crashes += 1;
             counts.mid_history += u64::from(!done);
             writer = TranscriptWriter::new(WriterPolicy::default());
-            record.reopen();
+            // The writer's memory is what a crash loses; opening the ledger
+            // again costs more and changes less.
+            if rng.gen_bool(0.1) {
+                record.reopen();
+            }
             open_all(&mut writer, &mut record);
             sources.iter_mut().for_each(Source::crash);
         } else if done && writer.next_due_ms().is_none() {
@@ -231,18 +256,28 @@ fn run(
     }
 }
 
-/// The rows of today's store path for the same history.
-fn legacy_rows(session: &str, script: &[Entry]) -> BTreeMap<u64, String> {
+type Rows = BTreeMap<u64, String>;
+
+/// The rows of today's store path for the same history, and what each fork
+/// saw at the moment it was made.
+fn legacy_rows(session: &str, script: &[Entry]) -> (Rows, BTreeMap<String, Rows>) {
     let mut reducer = EventReducer::default();
-    let mut rows = BTreeMap::new();
+    let mut rows = Rows::new();
+    let mut forks = BTreeMap::new();
     let mut seq = 0;
     for entry in script {
         let events = match entry {
             Entry::Machine { events, .. } => events.clone(),
             Entry::Hub { change, .. } => match change {
                 HubChange::Row { event, cmid } => vec![(event.clone(), cmid.clone())],
-                HubChange::Freeze { before_seq } => {
+                HubChange::Freeze {
+                    before_seq,
+                    fork_id,
+                } => {
                     reducer.set_freeze_floor(session, *before_seq);
+                    let prefix = rows.range(..before_seq);
+                    let prefix = prefix.map(|(seq, row)| (*seq, row.clone())).collect();
+                    forks.insert(fork_id.clone(), prefix);
                     continue;
                 }
                 HubChange::Clear => {
@@ -266,59 +301,63 @@ fn legacy_rows(session: &str, script: &[Entry]) -> BTreeMap<u64, String> {
             }
         }
     }
-    rows
+    (rows, forks)
 }
 
-fn stored_rows(record: &TestRecord, session: &str) -> BTreeMap<u64, String> {
-    let mut query = record
-        .db
-        .prepare(
-            "SELECT seq,payload FROM core_transcript_rows r JOIN core_transcript_sessions USING(session_id)
-             WHERE r.session_id=? AND seq>=cleared_before",
-        )
-        .unwrap();
-    query
-        .query_map([session], |row| {
-            Ok((u64::try_from(row.get::<_, i64>(0)?).unwrap(), row.get(1)?))
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
-fn check(cases: u64, new_record: fn() -> TestRecord) {
-    let mut counts = Counts::default();
-    let mut entries = 0;
-    for seed in 0..cases {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let scripts = [script(&mut rng), script(&mut rng)];
-        entries += scripts[0].len() + scripts[1].len();
-        let reference = run(new_record(), &scripts, &mut rng, false, &mut counts);
-        let crashed = run(new_record(), &scripts, &mut rng, true, &mut counts);
-        // Decisions and operations keep their order within a session.
-        assert_eq!(reference.dump(), crashed.dump(), "seed {seed}");
-        for (session, script) in SESSIONS.iter().zip(&scripts) {
-            assert_eq!(
-                stored_rows(&crashed, session),
-                legacy_rows(session, script),
-                "seed {seed}: today's store path keeps other rows"
-            );
+/// Every fork reads what it saw, also once its parent is deleted, and with the
+/// last fork nothing is left.
+fn check_forks(record: &mut TestRecord, session: &str, forks: &BTreeMap<String, Rows>) {
+    for deleted in [false, true] {
+        if deleted {
+            record.write(|tx| sqlite::delete(tx, session, 1));
+        }
+        for (fork, seen) in forks {
+            assert_eq!(&record.page(session, Reader::Fork(fork)), seen, "{fork}");
         }
     }
-    println!("{cases} cases, {entries} entries, {counts:?}");
-    // The run is worthless if the faults it is about never happen.
-    assert!(counts.mid_history > cases, "{counts:?}");
-    assert!(counts.failures > cases / 2, "{counts:?}");
-    assert!(counts.lost_replies > cases / 4, "{counts:?}");
-    assert!(counts.lost_acks > cases / 2, "{counts:?}");
+    let mut left: Vec<_> = forks.iter().collect();
+    while let Some((fork, _)) = left.pop() {
+        record.write(|tx| sqlite::release_fork(tx, session, fork));
+        for (fork, seen) in &left {
+            assert_eq!(&record.page(session, Reader::Fork(fork)), *seen, "{fork}");
+        }
+    }
 }
 
 #[test]
 fn any_split_into_crash_and_resume_stores_the_same_record() {
-    check(CASES, TestRecord::new);
-}
-
-#[test]
-fn a_home_ledger_stores_the_same_record_over_restarts() {
-    check(LEDGER_CASES, TestRecord::in_ledger);
+    let mut counts = Counts::default();
+    let (mut entries, mut objects, mut forks) = (0, 0, 0);
+    for seed in 0..CASES {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let scripts = [script(&mut rng), script(&mut rng)];
+        entries += scripts[0].len() + scripts[1].len();
+        let reference = run(&scripts, &mut rng, false, &mut counts);
+        let mut crashed = run(&scripts, &mut rng, true, &mut counts);
+        // Decisions and operations keep their order within a session.
+        assert_eq!(reference.dump(), crashed.dump(), "seed {seed}");
+        objects += crashed.rows("SELECT 1 FROM core_objects").len();
+        for (session, script) in SESSIONS.iter().zip(&scripts) {
+            let (rows, prefixes) = legacy_rows(session, script);
+            let own = if script.is_empty() {
+                Rows::new()
+            } else {
+                crashed.page(session, Reader::Session)
+            };
+            assert_eq!(
+                own, rows,
+                "seed {seed}: today's store path keeps other rows"
+            );
+            forks += prefixes.len();
+            check_forks(&mut crashed, session, &prefixes);
+        }
+        assert!(crashed.dump().is_empty(), "seed {seed}: something is left");
+    }
+    println!("{CASES} cases, {entries} entries, {objects} objects, {forks} forks, {counts:?}");
+    // The run is worthless if the faults it is about never happen.
+    assert!(counts.mid_history > CASES, "{counts:?}");
+    assert!(counts.failures > CASES / 2, "{counts:?}");
+    assert!(counts.lost_replies > CASES / 4, "{counts:?}");
+    assert!(counts.lost_acks > CASES / 2, "{counts:?}");
+    assert!(objects > 200 && forks > 1_000, "{objects} {forks}");
 }

@@ -5,7 +5,9 @@ CREATE TABLE core_transcript_sessions (
     -- A fork may read the rows below the floor, so they never change.
     freeze_floor INTEGER NOT NULL DEFAULT 0 CHECK(freeze_floor>=0),
     -- The session's own transcript starts here. Older rows only serve forks.
-    cleared_before INTEGER NOT NULL DEFAULT 0 CHECK(cleared_before>=0)
+    cleared_before INTEGER NOT NULL DEFAULT 0 CHECK(cleared_before>=0),
+    -- A deleted session stays only while a fork reads some of its rows.
+    deleted_at_ms INTEGER
 ) STRICT;
 CREATE TABLE core_transcript_rows (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
@@ -15,9 +17,12 @@ CREATE TABLE core_transcript_rows (
     anchor_key TEXT,
     -- The latest worker events joined into the row.
     worker_epoch TEXT, first_runtime_seq INTEGER, last_runtime_seq INTEGER,
-    payload TEXT NOT NULL,
+    -- A closed row above 64 KiB is an Object, named by its digest.
+    payload TEXT, object TEXT,
     created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
-    PRIMARY KEY(session_id,seq)
+    PRIMARY KEY(session_id,seq),
+    CHECK((payload IS NULL)<>(object IS NULL)),
+    CHECK(object IS NULL OR open_kind IS NULL)
 ) STRICT;
 CREATE INDEX core_transcript_open_rows ON core_transcript_rows(session_id,seq)
     WHERE open_kind IS NOT NULL;
@@ -27,6 +32,7 @@ CREATE TABLE core_transcript_positions (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
     worker_epoch TEXT NOT NULL,
     durable_seq INTEGER NOT NULL CHECK(durable_seq>0),
+    updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY(session_id,worker_epoch)
 ) STRICT, WITHOUT ROWID;
 -- Worker events the position passed without storing them.
@@ -53,3 +59,12 @@ CREATE TABLE core_transcript_inbox (
     UNIQUE(session_id,source)
 ) STRICT;
 CREATE INDEX core_transcript_pending ON core_transcript_inbox(id) WHERE consumed_at_ms IS NULL;
+-- The rows of `session_id` that the session `fork_id` reads. They stay until
+-- the fork gives them up, also when `session_id` is cleared or deleted.
+CREATE TABLE core_transcript_forks (
+    session_id TEXT NOT NULL REFERENCES core_transcript_sessions,
+    fork_id TEXT NOT NULL,
+    from_seq INTEGER NOT NULL, before_seq INTEGER NOT NULL CHECK(before_seq>=from_seq),
+    PRIMARY KEY(session_id,fork_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX core_transcript_fork_reads ON core_transcript_forks(fork_id);

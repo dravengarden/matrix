@@ -42,6 +42,13 @@ fn hub(writer: &mut TranscriptWriter, op: &str, change: HubChange) -> HubOutcome
     writer.hub("s", op, change, 0).unwrap()
 }
 
+fn freeze(before_seq: u64) -> HubChange {
+    HubChange::Freeze {
+        before_seq,
+        fork_id: "fork".to_owned(),
+    }
+}
+
 fn delta(live: &[Live]) -> &str {
     let Event::Update { update } = &live[0].envelope.event else {
         panic!("expected an update");
@@ -208,7 +215,7 @@ fn a_clear_keeps_the_rows_a_fork_reads() {
         if saved {
             writer.write_due(&mut record, 0);
         }
-        hub(&mut writer, "fork", HubChange::Freeze { before_seq: 2 });
+        hub(&mut writer, "fork", freeze(2));
         send(&mut writer, "s", 3, text("gone"), 0);
         hub(&mut writer, "clear", HubChange::Clear);
         assert!(writer.write_due(&mut record, 0).errors.is_empty());
@@ -283,7 +290,7 @@ fn a_freeze_splits_later_updates_into_new_rows() {
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
     send(&mut writer, "s", 1, tool("tool_call", "t", "pending"), 0);
     send(&mut writer, "s", 2, text("a"), 0);
-    hub(&mut writer, "fork", HubChange::Freeze { before_seq: 2 });
+    hub(&mut writer, "fork", freeze(2));
     let report = writer.write_due(&mut record, 0);
     assert_eq!(report.settled[0].ops, ["fork"], "the fork may read now");
     let prefix = record.rows("SELECT seq,payload FROM core_transcript_rows WHERE seq<2");
@@ -312,7 +319,7 @@ fn a_freeze_splits_later_updates_into_new_rows() {
         record.payload("s", 3).unwrap()["update"]["status"],
         "completed"
     );
-    let ahead = HubChange::Freeze { before_seq: 99 };
+    let ahead = freeze(99);
     assert!(writer.hub("s", "ahead", ahead, 0).is_err());
 }
 

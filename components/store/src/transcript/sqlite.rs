@@ -1,23 +1,32 @@
-//! The transcript tables in `home.sqlite3`.
+//! The transcript tables in the home ledger.
 //!
-//! The functions that write take the connection of an open [`CoreTx`] and
-//! refuse any other. They never begin or commit a transaction, so an actor
-//! transition can consume a decision, or add a row, in the commit that acts
-//! on it.
+//! Functions that write take an open [`CoreTx`]. They never begin or commit a
+//! transaction, so an actor transition can consume a decision, or add a row,
+//! in the commit that acts on it.
 
-use anyhow::{Context as _, Result, ensure};
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
+
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::position::Position;
 use super::record::{
-    AppliedOp, Commit, Consumption, Decision, Owner, RowWrite, SessionCommit, StoredRow,
-    StoredSession, TranscriptRecord,
+    AppliedOp, Body, Commit, Consumption, Decision, Owner, PageRow, Reader, RowWrite,
+    SessionCommit, StoredRow, StoredSession, TranscriptRecord,
 };
-use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
+use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter, LocalCas, ObjectRef};
 use crate::persistence::blocks::OpenKind;
 
 /// Operations a restarted writer still recognizes in each session.
 pub const RECENT_OPS: usize = 256;
+/// A closed row with more JSON bytes than this is stored as an Object. An open
+/// row stays inline: every checkpoint would leave another Object behind.
+pub const LARGE_ROW: usize = 64 * 1024;
+/// How long a consumed decision is kept. A commit is repeated within seconds.
+pub const CONSUMED_RETENTION_MS: i64 = 7 * 86_400_000;
+
+type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
 fn sql_int(value: u64) -> Result<i64> {
     i64::try_from(value).context("sequence exceeds the SQLite range")
@@ -45,73 +54,120 @@ impl CoreTables for TranscriptTables {
 
 impl TranscriptRecord for HomeWriter {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        self.core(|tx: &CoreTx<'_, TranscriptTables>| load(tx, session_id))
+        self.core(|tx: &Tx<'_>| load(tx, session_id))
     }
 
     /// Success means durable, and the writer acknowledges worker events on
     /// it. `atomically` refuses to run inside an open commit, which could
     /// still roll back after this returns.
     fn commit(&mut self, commit: &Commit) -> Result<()> {
-        self.atomically(|home| home.core(|tx: &CoreTx<'_, TranscriptTables>| apply(tx, commit)))
+        let staged = stage(self.cas(), commit)?;
+        self.atomically(|home| home.core(|tx: &Tx<'_>| apply(tx, commit, staged)))
     }
 }
 
-fn ensure_open(tx: &Connection) -> Result<()> {
-    ensure!(
-        !tx.is_autocommit(),
-        "transcript write outside a transaction"
-    );
-    Ok(())
+/// The Objects of a commit's large rows, by session and row.
+#[derive(Default)]
+pub struct Staged(HashMap<(String, u64), ObjectRef>);
+
+/// Publish the large rows of a commit. This writes and syncs files, so a host
+/// that shares the ledger calls it before it takes the ledger's lock.
+pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
+    let mut staged = Staged::default();
+    for session in &commit.sessions {
+        for row in session.rows.iter().filter(|row| row.open.is_none()) {
+            let Some(payload) = &row.payload else {
+                continue;
+            };
+            let payload = payload.to_string();
+            if payload.len() > LARGE_ROW {
+                let object = cas.stage(payload.as_bytes())?;
+                staged
+                    .0
+                    .insert((session.session_id.clone(), row.seq), object);
+            }
+        }
+    }
+    Ok(staged)
+}
+
+/// What a row's Object is held under.
+fn holder(session_id: &str, seq: i64) -> String {
+    format!("{session_id}/{seq}")
 }
 
 /// Apply one group commit. Repeating it changes nothing.
-pub fn apply(tx: &Connection, commit: &Commit) -> Result<()> {
-    ensure_open(tx)?;
+pub fn apply(tx: &Tx<'_>, commit: &Commit, mut staged: Staged) -> Result<()> {
     for session in &commit.sessions {
-        apply_session(tx, session, commit.at_ms)
+        apply_session(tx, session, &mut staged, commit.at_ms)
             .with_context(|| format!("transcript commit of {}", session.session_id))?;
     }
     Ok(())
 }
 
-fn apply_session(tx: &Connection, commit: &SessionCommit, at_ms: i64) -> Result<()> {
+/// What the stored session allows a commit to change.
+struct Limits {
+    /// Rows below this are frozen.
+    frozen: i64,
+    /// Rows below this may be gone when a commit is repeated.
+    cleared: i64,
+}
+
+fn apply_session(
+    tx: &Tx<'_>,
+    commit: &SessionCommit,
+    staged: &mut Staged,
+    at_ms: i64,
+) -> Result<()> {
     let id = &commit.session_id;
-    let frozen = tx
-        .query_row(
-            "SELECT freeze_floor FROM core_transcript_sessions WHERE session_id=?",
-            [id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    let floor = sql_int(commit.freeze_floor)?;
-    tx.execute(
-        "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor) VALUES(?1,?2,?3)
+    let stored: Option<(i64, i64, bool)> = tx
+        .prepare_cached(
+            "SELECT freeze_floor,cleared_before,deleted_at_ms IS NOT NULL
+             FROM core_transcript_sessions WHERE session_id=?",
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let (frozen, cleared, deleted) = stored.unwrap_or_default();
+    ensure!(!deleted, "the session is deleted");
+    tx.prepare_cached(
+        "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor,cleared_before)
+         VALUES(?1,?2,?3,?4)
          ON CONFLICT(session_id) DO UPDATE SET next_seq=max(next_seq,excluded.next_seq),
-         freeze_floor=max(freeze_floor,excluded.freeze_floor)",
-        params![id, sql_int(commit.next_seq)?, floor],
-    )?;
-    for cleared in &commit.cleared {
-        let before = sql_int(cleared.before)?;
+         freeze_floor=max(freeze_floor,excluded.freeze_floor),
+         cleared_before=max(cleared_before,excluded.cleared_before)",
+    )?
+    .execute(params![
+        id,
+        sql_int(commit.next_seq)?,
+        sql_int(commit.freeze_floor)?,
+        sql_int(commit.cleared_before.unwrap_or(0))?
+    ])?;
+    for fork in &commit.forks {
         tx.execute(
-            "DELETE FROM core_transcript_rows WHERE session_id=? AND seq>=? AND seq<?",
-            params![id, sql_int(cleared.keep_below)?, before],
-        )?;
-        tx.execute(
-            "UPDATE core_transcript_sessions SET cleared_before=max(cleared_before,?2)
-             WHERE session_id=?1",
-            params![id, before],
+            "INSERT INTO core_transcript_forks VALUES(?,?,?,?)
+             ON CONFLICT DO UPDATE SET from_seq=min(from_seq,excluded.from_seq),
+             before_seq=max(before_seq,excluded.before_seq)",
+            params![id, fork.fork_id, sql_int(fork.from)?, sql_int(fork.before)?],
         )?;
     }
+    let limits = Limits { frozen, cleared };
     for row in &commit.rows {
-        apply_row(tx, id, row, frozen, at_ms).with_context(|| format!("row {}", row.seq))?;
+        let object = staged.0.remove(&(id.clone(), row.seq));
+        apply_row(tx, id, row, object, &limits, at_ms)
+            .with_context(|| format!("row {}", row.seq))?;
     }
     for position in &commit.positions {
-        tx.execute(
-            "INSERT INTO core_transcript_positions VALUES(?,?,?)
-             ON CONFLICT DO UPDATE SET durable_seq=max(durable_seq,excluded.durable_seq)",
-            params![id, position.worker_epoch, sql_int(position.durable)?],
-        )?;
+        tx.prepare_cached(
+            "INSERT INTO core_transcript_positions VALUES(?,?,?,?)
+             ON CONFLICT DO UPDATE SET durable_seq=max(durable_seq,excluded.durable_seq),
+             updated_at_ms=max(updated_at_ms,excluded.updated_at_ms)",
+        )?
+        .execute(params![
+            id,
+            position.worker_epoch,
+            sql_int(position.durable)?,
+            at_ms
+        ])?;
     }
     for skipped in &commit.skipped {
         tx.execute(
@@ -127,69 +183,104 @@ fn apply_session(tx: &Connection, commit: &SessionCommit, at_ms: i64) -> Result<
         )?;
     }
     for decision in &commit.decisions {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO core_transcript_inbox(session_id,source,row_seq,decision,created_at_ms)
              VALUES(?,?,?,?,?) ON CONFLICT(session_id,source) DO NOTHING",
-            params![
-                id,
-                decision.source,
-                sql_int(decision.row_seq)?,
-                serde_json::to_string(&decision.kind)?,
-                at_ms
-            ],
-        )?;
+        )?
+        .execute(params![
+            id,
+            decision.source,
+            sql_int(decision.row_seq)?,
+            serde_json::to_string(&decision.kind)?,
+            at_ms
+        ])?;
     }
-    for op in &commit.ops {
-        tx.execute(
-            "INSERT INTO core_transcript_ops(session_id,op_id,seq) VALUES(?,?,?)
-             ON CONFLICT(session_id,op_id) DO NOTHING",
-            params![id, op.op_id, sql_int(op.seq)?],
-        )?;
+    apply_ops(tx, id, &commit.ops)?;
+    if commit.cleared_before.is_some() {
+        reclaim(tx, id)?;
     }
     Ok(())
 }
 
+fn apply_ops(tx: &Tx<'_>, session_id: &str, ops: &[AppliedOp]) -> Result<()> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    for op in ops {
+        tx.prepare_cached(
+            "INSERT INTO core_transcript_ops(session_id,op_id,seq) VALUES(?,?,?)
+             ON CONFLICT(session_id,op_id) DO NOTHING",
+        )?
+        .execute(params![session_id, op.op_id, sql_int(op.seq)?])?;
+    }
+    // No writer looks further back. This commit's own operations stay, or a
+    // repeated commit would add them again as new ones.
+    tx.prepare_cached(
+        "DELETE FROM core_transcript_ops WHERE session_id=?1 AND id<=
+             (SELECT id FROM core_transcript_ops WHERE session_id=?1
+              ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+    )?
+    .execute(params![session_id, i64::try_from(RECENT_OPS + ops.len())?])?;
+    Ok(())
+}
+
 fn apply_row(
-    tx: &Connection,
+    tx: &Tx<'_>,
     session_id: &str,
     row: &RowWrite,
-    frozen: i64,
+    object: Option<ObjectRef>,
+    limits: &Limits,
     at_ms: i64,
 ) -> Result<()> {
     let at = sql_int(row.seq)?;
     let open = row.open.map(open_name);
-    let Some(payload) = &row.payload else {
-        ensure!(
-            tx.execute(
-                "UPDATE core_transcript_rows SET open_kind=?,updated_at_ms=? WHERE session_id=? AND seq=?",
-                params![open, at_ms, session_id, at],
-            )? == 1,
-            "the row to close is not stored"
-        );
+    let payload = row.payload.as_ref().map(serde_json::Value::to_string);
+    // Whether the inline content is the same, and the Object.
+    let old: Option<(Option<bool>, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT payload=?,object FROM core_transcript_rows WHERE session_id=? AND seq=?",
+        )?
+        .query_row(params![payload, session_id, at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    if old.is_none() && at < limits.cleared {
+        // A repeated commit: its clear already deleted the row.
+        return Ok(());
+    }
+    let Some(payload) = payload else {
+        ensure!(old.is_some(), "the row to close is not stored");
+        tx.prepare_cached(
+            "UPDATE core_transcript_rows SET open_kind=?,updated_at_ms=?
+             WHERE session_id=? AND seq=?",
+        )?
+        .execute(params![open, at_ms, session_id, at])?;
         return Ok(());
     };
-    let payload = serde_json::to_string(payload)?;
-    if at < frozen {
-        // A repeated commit may bring the same content again.
-        let same: Option<bool> = tx
-            .query_row(
-                "SELECT payload=? FROM core_transcript_rows WHERE session_id=? AND seq=?",
-                params![payload, session_id, at],
-                |row| row.get(0),
-            )
-            .optional()?;
-        ensure!(
-            same == Some(true),
-            "the row belongs to a frozen fork prefix"
-        );
+    let digest = object.as_ref().map(|object| object.digest().to_owned());
+    let (same_text, old_object) = old.unwrap_or_default();
+    let same_object = old_object.is_some() && old_object == digest;
+    ensure!(
+        at >= limits.frozen || same_text == Some(true) || same_object,
+        "the row belongs to a frozen fork prefix"
+    );
+    if !same_object {
+        let holder = holder(session_id, at);
+        if old_object.is_some() {
+            tx.release(&holder)?;
+        }
+        if let Some(object) = object {
+            tx.hold(&holder, object)?;
+        }
     }
     let consumed = row.consumed.as_ref();
     let first = consumed.map(|range| sql_int(range.first)).transpose()?;
     let last = consumed.map(|range| sql_int(range.last)).transpose()?;
-    tx.execute(
-        "INSERT INTO core_transcript_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+    tx.prepare_cached(
+        "INSERT INTO core_transcript_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
          ON CONFLICT(session_id,seq) DO UPDATE SET
          open_kind=excluded.open_kind,anchor_key=excluded.anchor_key,payload=excluded.payload,
+         object=excluded.object,
          first_runtime_seq=CASE
              WHEN excluded.worker_epoch IS NULL THEN first_runtime_seq
              WHEN worker_epoch IS excluded.worker_epoch
@@ -198,36 +289,90 @@ fn apply_row(
          last_runtime_seq=coalesce(excluded.last_runtime_seq,last_runtime_seq),
          worker_epoch=coalesce(excluded.worker_epoch,worker_epoch),
          updated_at_ms=excluded.updated_at_ms",
-        params![
-            session_id,
-            at,
-            open,
-            row.anchor_key,
-            consumed.map(|range| &range.worker_epoch),
-            first,
-            last,
-            payload,
-            at_ms
-        ],
-    )?;
+    )?
+    .execute(params![
+        session_id,
+        at,
+        open,
+        row.anchor_key,
+        consumed.map(|range| &range.worker_epoch),
+        first,
+        last,
+        digest.is_none().then_some(payload),
+        digest,
+        at_ms
+    ])?;
+    Ok(())
+}
+
+/// Delete the rows of a session that nobody reads: not the session itself, as
+/// they are cleared or it is deleted, and no fork. A deleted session goes with
+/// its last fork, and then gives up the rows that it read as a fork itself.
+fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
+    let mut sessions = vec![session_id.to_owned()];
+    while let Some(id) = sessions.pop() {
+        let limit: Option<i64> = tx
+            .query_row(
+                "SELECT iif(deleted_at_ms IS NULL,cleared_before,9223372036854775807)
+                 FROM core_transcript_sessions WHERE session_id=?",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let objects: Vec<(i64, bool)> = tx
+            .prepare_cached(
+                "DELETE FROM core_transcript_rows AS r WHERE session_id=? AND seq<?
+                 AND NOT EXISTS(SELECT 1 FROM core_transcript_forks f
+                     WHERE f.session_id=r.session_id AND r.seq>=f.from_seq AND r.seq<f.before_seq)
+                 RETURNING seq,object IS NOT NULL",
+            )?
+            .query_map(params![id, limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (seq, _) in objects.into_iter().filter(|(_, object)| *object) {
+            tx.release(&holder(&id, seq))?;
+        }
+        let gone: bool = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM core_transcript_sessions
+                 WHERE session_id=?1 AND deleted_at_ms IS NULL)
+             AND NOT EXISTS(SELECT 1 FROM core_transcript_forks WHERE session_id=?1)",
+            [&id],
+            |row| row.get(0),
+        )?;
+        if gone {
+            tx.execute(
+                "DELETE FROM core_transcript_sessions WHERE session_id=?",
+                [&id],
+            )?;
+            let parents = tx
+                .prepare_cached(
+                    "DELETE FROM core_transcript_forks WHERE fork_id=? RETURNING session_id",
+                )?
+                .query_map([&id], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            sessions.extend(parents);
+        }
+    }
     Ok(())
 }
 
 /// The state a writer resumes from.
 pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> {
-    let Some((next_seq, freeze_floor)) = db
+    let stored: Option<(i64, i64, i64, bool)> = db
         .query_row(
-            "SELECT next_seq,freeze_floor FROM core_transcript_sessions WHERE session_id=?",
+            "SELECT next_seq,freeze_floor,cleared_before,deleted_at_ms IS NOT NULL
+             FROM core_transcript_sessions WHERE session_id=?",
             [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .optional()?
-    else {
+        .optional()?;
+    let Some((next_seq, freeze_floor, cleared_before, deleted)) = stored else {
         return Ok(None);
     };
+    ensure!(!deleted, "the session {session_id} is deleted");
     let mut stored = StoredSession {
         next_seq: seq(next_seq)?,
         freeze_floor: seq(freeze_floor)?,
+        cleared_before: seq(cleared_before)?,
         ..StoredSession::default()
     };
     let mut open = db.prepare_cached(
@@ -279,22 +424,112 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
     Ok(Some(stored))
 }
 
-/// Delete a session's transcript with its positions and inbox. Refused while
-/// a fork may read some of its rows.
-pub fn delete(tx: &Connection, session_id: &str) -> Result<()> {
-    ensure_open(tx)?;
-    let frozen: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions s JOIN core_transcript_rows r
-         ON r.session_id=s.session_id AND r.seq<s.freeze_floor WHERE s.session_id=?)",
-        [session_id],
-        |row| row.get(0),
+/// The newest `limit` rows in `range` that `reader` may see, newest first.
+pub fn page(
+    db: &Connection,
+    session_id: &str,
+    reader: Reader<'_>,
+    range: Range<u64>,
+    limit: u32,
+) -> Result<Vec<PageRow>> {
+    let visible: Option<(i64, i64)> = match reader {
+        Reader::Session => db
+            .query_row(
+                "SELECT cleared_before,next_seq FROM core_transcript_sessions
+                 WHERE session_id=? AND deleted_at_ms IS NULL",
+                [session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?,
+        Reader::Fork(fork) => db
+            .query_row(
+                "SELECT from_seq,before_seq FROM core_transcript_forks
+                 WHERE session_id=? AND fork_id=?",
+                [session_id, fork],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?,
+    };
+    let Some((from, before)) = visible else {
+        bail!("no transcript of {session_id} for this reader");
+    };
+    let mut query = db.prepare_cached(
+        "SELECT seq,payload,object FROM core_transcript_rows
+         WHERE session_id=? AND seq>=? AND seq<? ORDER BY seq DESC LIMIT ?",
     )?;
-    ensure!(!frozen, "a fork may still read rows of {session_id}");
+    let mut rows = query.query(params![
+        session_id,
+        from.max(sql_int(range.start)?),
+        before.min(i64::try_from(range.end).unwrap_or(i64::MAX)),
+        limit
+    ])?;
+    let mut page = Vec::new();
+    while let Some(row) = rows.next()? {
+        page.push(PageRow {
+            seq: seq(row.get(0)?)?,
+            body: match row.get_ref(1)?.as_str_or_null()? {
+                Some(payload) => Body::Inline(serde_json::from_str(payload)?),
+                None => Body::Object(row.get(2)?),
+            },
+        });
+    }
+    Ok(page)
+}
+
+/// The fork no longer reads any row of `session_id`.
+pub fn release_fork(tx: &Tx<'_>, session_id: &str, fork_id: &str) -> Result<()> {
     tx.execute(
-        "DELETE FROM core_transcript_sessions WHERE session_id=?",
-        [session_id],
+        "DELETE FROM core_transcript_forks WHERE session_id=? AND fork_id=?",
+        [session_id, fork_id],
     )?;
-    Ok(())
+    reclaim(tx, session_id)
+}
+
+/// Delete a session's transcript with its positions and inbox. Rows that a
+/// fork reads stay until the last such fork gives them up or is deleted.
+/// Take the session out of the writer first: a later commit would start it
+/// again.
+pub fn delete(tx: &Tx<'_>, session_id: &str, at_ms: i64) -> Result<()> {
+    for table in ["positions", "skipped", "ops", "inbox"] {
+        tx.execute(
+            &format!("DELETE FROM core_transcript_{table} WHERE session_id=?"),
+            [session_id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE core_transcript_sessions SET deleted_at_ms=?2
+         WHERE session_id=?1 AND deleted_at_ms IS NULL",
+        params![session_id, at_ms],
+    )?;
+    reclaim(tx, session_id)
+}
+
+/// Forget the positions of worker epochs that are over. `reported` names the
+/// epochs that the session's Machine still has, also crashed ones that keep
+/// output; ask a connected Machine, because absence is no proof while it is
+/// away. An epoch that comes back anyway would store its output twice, so
+/// `before_ms` adds time for a late connection.
+pub fn retire_epochs(
+    tx: &Tx<'_>,
+    session_id: &str,
+    reported: &BTreeSet<String>,
+    before_ms: i64,
+) -> Result<usize> {
+    let idle: Vec<String> = tx
+        .prepare_cached(
+            "SELECT worker_epoch FROM core_transcript_positions
+             WHERE session_id=? AND updated_at_ms<?",
+        )?
+        .query_map(params![session_id, before_ms], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut retired = 0;
+    for epoch in idle.iter().filter(|epoch| !reported.contains(*epoch)) {
+        retired += tx.execute(
+            "DELETE FROM core_transcript_positions WHERE session_id=? AND worker_epoch=?",
+            [session_id, epoch],
+        )?;
+    }
+    Ok(retired)
 }
 
 /// The decisions `owner` has not consumed, in commit order after `after`.
@@ -321,8 +556,7 @@ pub fn pending(db: &Connection, owner: Owner, after: i64, limit: u32) -> Result<
 
 /// Mark a decision consumed by `owner`. Only [`Consumption::First`] may act,
 /// and its effects belong in this same transaction.
-pub fn consume(tx: &Connection, id: i64, owner: Owner, at_ms: i64) -> Result<Consumption> {
-    ensure_open(tx)?;
+pub fn consume(tx: &Tx<'_>, id: i64, owner: Owner, at_ms: i64) -> Result<Consumption> {
     let consumed: Option<bool> = tx
         .query_row(
             "SELECT consumed_at_ms IS NOT NULL
@@ -347,8 +581,7 @@ pub fn consume(tx: &Connection, id: i64, owner: Owner, at_ms: i64) -> Result<Con
 
 /// Hand a session's decisions to another owner, including the ones it has not
 /// consumed. Returns whether `to` owns the session afterwards.
-pub fn transfer(tx: &Connection, session_id: &str, from: Owner, to: Owner) -> Result<bool> {
-    ensure_open(tx)?;
+pub fn transfer(tx: &Tx<'_>, session_id: &str, from: Owner, to: Owner) -> Result<bool> {
     tx.execute(
         "UPDATE core_transcript_sessions SET owner=? WHERE session_id=? AND owner=?",
         params![to.as_str(), session_id, from.as_str()],
@@ -363,12 +596,12 @@ pub fn transfer(tx: &Connection, session_id: &str, from: Owner, to: Owner) -> Re
         .unwrap_or(false))
 }
 
-/// Forget consumed decisions. Keep them longer than any commit is repeated,
-/// or a repeated commit would raise them again.
-pub fn prune_consumed(tx: &Connection, before_ms: i64) -> Result<usize> {
-    ensure_open(tx)?;
+/// Forget at most `limit` decisions that were consumed longer ago than
+/// [`CONSUMED_RETENTION_MS`]. Returns how many; call again while it is `limit`.
+pub fn prune_consumed(tx: &Tx<'_>, now_ms: i64, limit: u32) -> Result<usize> {
     Ok(tx.execute(
-        "DELETE FROM core_transcript_inbox WHERE consumed_at_ms<?",
-        [before_ms],
+        "DELETE FROM core_transcript_inbox WHERE id IN
+             (SELECT id FROM core_transcript_inbox WHERE consumed_at_ms<? LIMIT ?)",
+        params![now_ms - CONSUMED_RETENTION_MS, limit],
     )?)
 }

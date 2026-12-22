@@ -15,10 +15,10 @@ use anyhow::{Context as _, Result, ensure};
 
 use super::position::{Admitted, Arrival, MissingReason, Observation, Position, Positions};
 use super::record::{
-    AppliedOp, Cleared, Commit, DecisionKind, NewDecision, RowWrite, SessionCommit, StoredSession,
+    AppliedOp, Commit, DecisionKind, ForkHold, NewDecision, RowWrite, SessionCommit, StoredSession,
     TranscriptRecord,
 };
-use super::sqlite::RECENT_OPS;
+use super::sqlite::{LARGE_ROW, RECENT_OPS};
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::persistence::blocks::{Input, OpenBlocks, RowChange, Step};
@@ -79,10 +79,12 @@ pub enum HubChange {
         event: Event,
         cmid: Option<String>,
     },
-    /// Freeze every row below `before_seq` for a fork. The fork may read the
-    /// prefix once the operation is reported durable.
+    /// Freeze every row below `before_seq` for the session `fork_id`. It may
+    /// read them once the operation is reported durable, and until
+    /// [`super::sqlite::release_fork`].
     Freeze {
         before_seq: u64,
+        fork_id: String,
     },
     /// Clear the conversation. Sequences and worker positions go on, and rows
     /// frozen for a fork stay readable to it.
@@ -143,7 +145,10 @@ struct SessionWriter {
     closed: BTreeSet<u64>,
     decisions: Vec<NewDecision>,
     new_ops: Vec<AppliedOp>,
-    cleared: Vec<Cleared>,
+    /// Where the session's own transcript starts.
+    starts_at: u64,
+    cleared: bool,
+    forks: Vec<ForkHold>,
     /// When the oldest unsaved change should be committed.
     due_ms: Option<i64>,
     outstanding: Option<Outstanding>,
@@ -158,6 +163,10 @@ fn strip_nul(event: &mut Event) -> Result<()> {
     crate::store::strip_nul(&mut value);
     *event = serde_json::from_value(value)?;
     Ok(())
+}
+
+fn is_large(row: &Envelope) -> bool {
+    persisted_event_payload(row).is_ok_and(|payload| payload.to_string().len() > LARGE_ROW)
 }
 
 impl SessionWriter {
@@ -183,6 +192,7 @@ impl SessionWriter {
             anchors: stored.anchors.into_iter().collect(),
             positions: Positions::hydrate(stored.positions),
             next_seq: stored.next_seq,
+            starts_at: stored.cleared_before,
             ops: stored.ops.into(),
             ..Self::default()
         })
@@ -237,7 +247,10 @@ impl SessionWriter {
     /// Note which rows a step changed. A closing block is due at once.
     fn apply(&mut self, step: Step, admitted: Option<&Admitted>, now_ms: i64) -> Option<u64> {
         for row in step.closed {
-            if self.positions.is_unsaved(row.seq) {
+            // A large row moves out of the database when it closes, so it is
+            // written once more.
+            if self.positions.is_unsaved(row.seq) || is_large(&row) {
+                self.positions.touch(row.seq, None);
                 self.settled.insert(row.seq, row);
                 self.due_by(now_ms);
             } else {
@@ -271,10 +284,8 @@ impl SessionWriter {
         self.positions.drop_rows_from(floor);
         self.settled.split_off(&floor);
         self.closed.split_off(&floor);
-        self.cleared.push(Cleared {
-            keep_below: floor,
-            before: self.next_seq,
-        });
+        self.starts_at = self.next_seq;
+        self.cleared = true;
     }
 
     /// Take every unsaved change as one commit.
@@ -317,9 +328,10 @@ impl SessionWriter {
         }
         Some(SessionCommit {
             session_id: session_id.to_owned(),
-            cleared: std::mem::take(&mut self.cleared),
+            cleared_before: std::mem::take(&mut self.cleared).then_some(self.starts_at),
             next_seq: self.next_seq,
             freeze_floor: self.blocks.freeze_floor(),
+            forks: std::mem::take(&mut self.forks),
             rows,
             positions: cut.positions,
             skipped: cut.skipped,
@@ -369,6 +381,16 @@ impl TranscriptWriter {
                 && session.outstanding.is_none()
                 && session.positions.acks_due().is_empty()
         });
+        if idle {
+            self.sessions.remove(session_id);
+        }
+        idle
+    }
+
+    /// Drop a session that is about to be deleted, with everything unsaved.
+    /// Returns `false`, and keeps it, while its commit is in flight.
+    pub fn discard(&mut self, session_id: &str) -> bool {
+        let idle = !self.in_flight.iter().any(|id| id == session_id);
         if idle {
             self.sessions.remove(session_id);
         }
@@ -479,13 +501,22 @@ impl TranscriptWriter {
                 seq = pushed.row_seq.unwrap_or(seq);
                 live.push(pushed);
             }
-            HubChange::Freeze { before_seq } => {
+            HubChange::Freeze {
+                before_seq,
+                fork_id,
+            } => {
                 ensure!(
-                    before_seq <= session.next_seq,
+                    (session.starts_at..=session.next_seq).contains(&before_seq),
                     "cannot freeze rows that do not exist"
                 );
+                ensure!(!fork_id.is_empty() && fork_id != session_id, "invalid fork");
                 let step = session.blocks.step(Input::Freeze { before_seq });
                 session.apply(step, None, now_ms);
+                session.forks.push(ForkHold {
+                    fork_id,
+                    from: session.starts_at,
+                    before: before_seq,
+                });
             }
             HubChange::Clear => session.clear(now_ms),
         }
