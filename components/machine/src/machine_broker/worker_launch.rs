@@ -8,6 +8,8 @@ use crate::machine_plugins::ProviderLaunchContext;
 use cowboy_provider_sdk::{ProviderBehaviorContract, RuntimeNetworkPolicy};
 use std::os::unix::fs::DirBuilderExt as _;
 
+#[cfg(test)]
+mod claude_baseline_tests;
 mod floor;
 
 pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
@@ -1923,12 +1925,17 @@ impl Broker {
     }
 }
 
-/// The Claude worker's whole launch, as the runtime Machine starts it.
+/// The Claude worker's whole launch, as the runtime Machine starts it: the
+/// worker's arguments, its session environment and its unit's network policy.
 #[cfg(test)]
 async fn claude_launch(
     state: &Path,
     binding: &serde_json::Value,
-) -> (Vec<std::ffi::OsString>, Vec<(&'static str, String)>) {
+) -> (
+    Vec<std::ffi::OsString>,
+    Vec<(&'static str, String)>,
+    Vec<std::ffi::OsString>,
+) {
     let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
         "../../../../plugins/claude-code/provider.json"
     ))
@@ -2001,9 +2008,16 @@ async fn claude_launch(
         .unwrap();
     let command = command.as_std();
     assert_eq!(command.get_envs().count(), 0);
+    let mut unit = Command::new("/bin/false");
+    broker
+        .apply_worker_network(&mut unit, &session, package.manifest.runtime.network)
+        .await;
+    let unit = unit.as_std();
+    assert_eq!(unit.get_envs().count(), 0);
     (
         command.get_args().map(ToOwned::to_owned).collect(),
         environment,
+        unit.get_args().map(ToOwned::to_owned).collect(),
     )
 }
 

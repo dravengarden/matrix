@@ -776,8 +776,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         .await;
         // The session's policy decides first; readiness explains the rest.
         let targeted = target.is_some();
-        let reason = context_only::policy_reason(&policy, &meta.provider, provider, targeted)
-            .or(readiness.reason);
+        let reason = context_only::policy_reason(&policy, provider, targeted).or(readiness.reason);
         let available = reason.is_none() && readiness.available;
         let native_capabilities = native_capabilities_of(state, provider, &readiness);
         let context = agent_tools::context_only(provider);

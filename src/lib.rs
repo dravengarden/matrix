@@ -32,6 +32,8 @@ pub mod acp_wrap_up;
 pub mod execution_relay;
 #[cfg(feature = "full")]
 pub use matrix_store::admin;
+#[cfg(feature = "full")]
+pub use matrix_store::ledger_format;
 #[cfg(all(unix, any(feature = "full", feature = "machine-host")))]
 pub mod agent_mcp;
 #[cfg(feature = "full")]

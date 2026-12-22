@@ -864,7 +864,8 @@ provider-antigravity-check: claude-remote-prepare
     for f in components/provider-runtime/packages/antigravity-acp/*.test.mjs; do
       if [[ "$f" != */facade.test.mjs ]]; then other+=("$f"); fi
     done
-    node --import ./tools/register-memory-client.mjs --test "${other[@]}" &
+    # A hung test would hold the host's gate slot without end.
+    node --import ./tools/register-memory-client.mjs --test --test-timeout=300000 "${other[@]}" &
     p_other=$!
     node tools/run-sharded-node-test.mjs --shards 8 components/provider-runtime/packages/antigravity-acp/facade.test.mjs &
     p_facade=$!
@@ -1052,6 +1053,13 @@ protocol-contract-check:
 docs-index-check:
     bash tools/check-docs-index.sh
 
+# A Home ledger format must be readable in the integrated base before this
+# commit may write it, so that the release before a writer can read its data.
+ledger-format-check:
+    bun x --no-install biome format tools/check-ledger-format.ts tools/check-ledger-format_test.ts
+    bun test ./tools/check-ledger-format_test.ts
+    bun tools/check-ledger-format.ts
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
@@ -1068,11 +1076,21 @@ structure-check:
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
     bun test tools/check-session-rules_test.ts
     bun tools/check-session-rules.ts
+    just claude-boundary-check
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
+    just ledger-format-check
     bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
+
+# What starts the official Claude client, what it is told and what can make it
+# send a request (tools/claude-boundary-baseline.json). An intended change is
+# reviewed, then recorded: bun tools/check-claude-boundary.ts --update <group> --reason "..."
+claude-boundary-check:
+    bun x --no-install biome format tools/check-claude-boundary.ts tools/check-claude-boundary_test.ts tools/claude-boundary-baseline.json
+    bun test ./tools/check-claude-boundary_test.ts
+    bun tools/check-claude-boundary.ts
 
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
@@ -1511,23 +1529,24 @@ compact RECIPE:
     if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
     slots="${MATRIX_GATE_SLOTS-${COWBOY_GATE_SLOTS-$default_slots}}"
     [[ "$slots" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid MATRIX_GATE_SLOTS" >&2; exit 1; }
-    if [[ "$slots" != 0 ]] && command -v flock >/dev/null; then
-      slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
+    acquire_slot() {
+      if [[ "$slots" == 0 ]] || ! command -v flock >/dev/null; then return 0; fi
+      local slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots" waiting="" i
       mkdir -p "$slot_dir"
-      announced=""
       while :; do
         for ((i = 0; i < slots; i++)); do
           exec 8>"$slot_dir/$i.lock"
-          if flock -n 8; then break 2; fi
+          if flock -n 8; then return 0; fi
           exec 8>&-
         done
-        if [[ -z "$announced" ]]; then
+        if [[ -z "$waiting" ]]; then
           echo "{{RECIPE}}: all $slots gate slots are busy; waiting (MATRIX_GATE_SLOTS)" >&2
-          announced=1
+          waiting=1
         fi
         sleep 5
       done
-    fi
+    }
+    acquire_slot
     # Acquire disk capacity only after the gate slot, and before warm installs.
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
@@ -1549,7 +1568,10 @@ compact RECIPE:
           echo "{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..." >&2
           announced=1
         fi
+        # A gate that waits for disk space must not keep others from running.
+        exec 8>&-
         sleep 15
+        acquire_slot
       done
     fi
     just compact-run {{RECIPE}} 8>&-

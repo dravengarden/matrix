@@ -31,9 +31,19 @@ const MAX_DELAY_S: i64 = 3600;
 
 /// Safety net: stop firing after this many consecutive wakeup turns with no
 /// human turn in between, so a self-re-arming loop can't burn the token pool
-/// forever. Reset by any human submit (see `Hub::submit`). Generous — a
+/// forever. Reset by any human submit (see `Hub::submit`), not by a restart
+/// (see `Hub::unattended_wakeups`). Generous — a
 /// legitimate long `/loop` rarely runs this many iterations unattended.
 const MAX_CONSECUTIVE_FIRES: u32 = 100;
+
+/// The gap between two overdue timers of one provider account. After a restart
+/// every wakeup and scheduled draft that came due meanwhile is overdue at once;
+/// they leave one at a time so the account sees no burst.
+const OVERDUE_GAP_MS: i64 = 15_000;
+
+/// How soon to look again at an overdue timer whose session still waits for
+/// its Machine to reconnect.
+const RECONCILING_RECHECK_MS: i64 = 1_000;
 
 /// Command to the scheduler task.
 pub enum ScheduleCmd {
@@ -85,9 +95,30 @@ enum Action {
     },
 }
 
-pub struct Pending {
+struct Pending {
     fire_at_ms: i64,
+    /// When to look at it next: its time, or later while it waits its turn.
+    not_before_ms: i64,
+    /// Armed after its time had passed, so it may be one of many.
+    overdue: bool,
     action: Action,
+}
+
+impl Pending {
+    fn new(fire_at_ms: i64, action: Action) -> Self {
+        Self {
+            fire_at_ms,
+            not_before_ms: fire_at_ms,
+            overdue: fire_at_ms <= now_ms(),
+            action,
+        }
+    }
+
+    fn session_id(&self) -> &str {
+        match &self.action {
+            Action::Wakeup { session_id, .. } | Action::Draft { session_id, .. } => session_id,
+        }
+    }
 }
 
 /// Absolute fire time (epoch ms) for a `delaySeconds`, clamped to the tool's
@@ -107,115 +138,210 @@ fn now_ms() -> i64 {
 
 /// Background task: own the pending-wakeup table and fire due ones via
 /// `Hub::submit`. Returns when the command channel closes (Hub dropped).
-pub async fn run_scheduler(hub: Hub, mut rx: mpsc::Receiver<ScheduleCmd>) {
-    let mut pending: HashMap<Key, Pending> = HashMap::new();
-    // Consecutive autonomous wakeup fires since the last human turn, per session.
-    let mut fires: HashMap<String, u32> = HashMap::new();
+pub async fn run_scheduler(hub: Hub, rx: mpsc::Receiver<ScheduleCmd>) {
+    run_scheduler_with_gap(hub, rx, OVERDUE_GAP_MS).await;
+}
+
+/// [`run_scheduler`] with another gap between overdue timers of one account.
+pub async fn run_scheduler_with_gap(
+    hub: Hub,
+    mut rx: mpsc::Receiver<ScheduleCmd>,
+    overdue_gap_ms: i64,
+) {
+    let mut timers = Timers {
+        hub,
+        overdue_gap_ms,
+        pending: HashMap::new(),
+        fires: HashMap::new(),
+        last_fired_ms: HashMap::new(),
+    };
     loop {
-        let now = now_ms();
-        let next_delay = pending
-            .values()
-            .map(|p| (p.fire_at_ms - now).max(0))
-            .min()
-            .map(|ms| std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+        let next_delay = timers.next_delay();
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => return,
-                Some(ScheduleCmd::Arm {
-                    session_id,
-                    generation,
-                    fire_at_ms,
-                    prompt,
-                }) => {
-                    let key = Key::Wakeup(session_id.clone());
-                    let stale = matches!(
-                        pending.get(&key),
-                        Some(Pending {
-                            action: Action::Wakeup {
-                                generation: existing,
-                                ..
-                            },
-                            ..
-                        }) if *existing > generation
-                    );
-                    if !stale {
-                        pending.insert(
-                            key,
-                            Pending {
-                                fire_at_ms,
-                                action: Action::Wakeup {
-                                    session_id,
-                                    generation,
-                                    prompt,
-                                },
-                            },
-                        );
-                    }
-                }
-                Some(ScheduleCmd::HumanTurn { session_id }) => {
-                    fires.remove(&session_id);
-                }
-                Some(ScheduleCmd::ArmDraft { session_id, draft_id, fire_at_ms }) => {
-                    pending.insert(
-                        Key::Draft(session_id.clone(), draft_id.clone()),
-                        Pending { fire_at_ms, action: Action::Draft { session_id, draft_id } },
-                    );
-                }
-                Some(ScheduleCmd::CancelDraft { session_id, draft_id }) => {
-                    pending.remove(&Key::Draft(session_id, draft_id));
-                }
+                Some(cmd) => timers.apply(cmd),
             },
             // Only armed when something is pending; fires the soonest-due batch.
             () = async { tokio::time::sleep(next_delay.unwrap_or_default()).await },
-                if next_delay.is_some() =>
-            {
-                let now = now_ms();
-                let due: Vec<Key> = pending
-                    .iter()
-                    .filter(|(_, p)| p.fire_at_ms <= now)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in due {
-                    let Some(p) = pending.remove(&key) else { continue };
-                    match p.action {
-                        Action::Wakeup {
-                            session_id: sid,
-                            generation,
-                            prompt,
-                        } => {
-                            // The Hub checks that this generation is still
-                            // current, so a stale timer never deletes or fires
-                            // over a newer replacement awaiting its ACK.
-                            let n = fires.get(&sid).copied().unwrap_or(0) + 1;
-                            if n > MAX_CONSECUTIVE_FIRES {
-                                if hub.clear_persisted_wakeup_if_current(&sid, generation) {
-                                    fires.insert(sid.clone(), n);
-                                    tracing::warn!(
-                                        session = %sid, fires = n,
-                                        "scheduler: consecutive-wakeup cap hit; dropping (send a message to resume)",
-                                    );
-                                }
-                                continue;
-                            }
-                            // Own turn: idle → dispatch, busy → queue. The `__wake__`
-                            // cmid tags the echo as a "↻ scheduled wakeup" note.
-                            if hub.fire_wakeup(&sid, generation, prompt) {
-                                fires.insert(sid.clone(), n);
-                                tracing::info!(session = %sid, "scheduler: fired scheduled wakeup");
-                            }
-                        }
-                        Action::Draft { session_id: sid, draft_id } => {
-                            // One-shot: activate the parked draft per its delivery.
-                            // Persistence is the draft itself, which the fire removes;
-                            // no runaway guard (a scheduled draft fires exactly once).
-                            tracing::info!(
-                                session = %sid, draft = %draft_id,
-                                "scheduler: firing scheduled draft",
-                            );
-                            hub.fire_scheduled_draft_at(&sid, &draft_id, Some(p.fire_at_ms));
-                        }
-                    }
+                if next_delay.is_some() => timers.fire_due(),
+        }
+    }
+}
+
+struct Timers {
+    hub: Hub,
+    overdue_gap_ms: i64,
+    pending: HashMap<Key, Pending>,
+    /// Consecutive autonomous wakeup fires since the last human turn, per
+    /// session. A session absent here is counted from its recorded dispatches,
+    /// so a restart does not start the count again.
+    fires: HashMap<String, u32>,
+    /// When a timer last fired, per provider account.
+    last_fired_ms: HashMap<(String, String), i64>,
+}
+
+impl Timers {
+    fn next_delay(&self) -> Option<std::time::Duration> {
+        let now = now_ms();
+        self.pending
+            .values()
+            .map(|p| (p.not_before_ms - now).max(0))
+            .min()
+            .map(|ms| std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0)))
+    }
+
+    fn apply(&mut self, cmd: ScheduleCmd) {
+        match cmd {
+            ScheduleCmd::Arm {
+                session_id,
+                generation,
+                fire_at_ms,
+                prompt,
+            } => {
+                let key = Key::Wakeup(session_id.clone());
+                let stale = matches!(
+                    self.pending.get(&key),
+                    Some(Pending {
+                        action: Action::Wakeup {
+                            generation: existing,
+                            ..
+                        },
+                        ..
+                    }) if *existing > generation
+                );
+                if !stale {
+                    let action = Action::Wakeup {
+                        session_id,
+                        generation,
+                        prompt,
+                    };
+                    self.pending.insert(key, Pending::new(fire_at_ms, action));
                 }
+            }
+            ScheduleCmd::HumanTurn { session_id } => {
+                self.fires.insert(session_id, 0);
+            }
+            ScheduleCmd::ArmDraft {
+                session_id,
+                draft_id,
+                fire_at_ms,
+            } => {
+                self.pending.insert(
+                    Key::Draft(session_id.clone(), draft_id.clone()),
+                    Pending::new(
+                        fire_at_ms,
+                        Action::Draft {
+                            session_id,
+                            draft_id,
+                        },
+                    ),
+                );
+            }
+            ScheduleCmd::CancelDraft {
+                session_id,
+                draft_id,
+            } => {
+                self.pending.remove(&Key::Draft(session_id, draft_id));
+            }
+        }
+    }
+
+    /// Fire what is due, oldest first. An overdue timer waits until its
+    /// account's previous one is a gap away, and until its session's Machine
+    /// is back: prompts queued before that would all leave when it reconnects.
+    fn fire_due(&mut self) {
+        let now = now_ms();
+        let mut due: Vec<(i64, Key)> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.not_before_ms <= now)
+            .map(|(key, p)| (p.fire_at_ms, key.clone()))
+            .collect();
+        due.sort_by_key(|(fire_at_ms, _)| *fire_at_ms);
+        for (_, key) in due {
+            let Some(p) = self.pending.get_mut(&key) else {
+                continue;
+            };
+            let account = self.hub.session_account(p.session_id());
+            if p.overdue {
+                if self
+                    .hub
+                    .session_runtime_reconciliation_pending(p.session_id())
+                {
+                    p.not_before_ms = now + RECONCILING_RECHECK_MS;
+                    continue;
+                }
+                let turn = account
+                    .as_ref()
+                    .and_then(|account| self.last_fired_ms.get(account))
+                    .map_or(now, |last| last + self.overdue_gap_ms);
+                if turn > now {
+                    p.not_before_ms = turn;
+                    continue;
+                }
+            }
+            let Some(p) = self.pending.remove(&key) else {
+                continue;
+            };
+            if self.fire(p)
+                && let Some(account) = account
+            {
+                self.last_fired_ms.insert(account, now);
+            }
+        }
+    }
+
+    /// Fire one timer. Returns whether it may have sent a prompt.
+    fn fire(&mut self, p: Pending) -> bool {
+        match p.action {
+            Action::Wakeup {
+                session_id: sid,
+                generation,
+                prompt,
+            } => {
+                // The Hub checks that this generation is still current, so a
+                // stale timer never deletes or fires over a newer replacement
+                // awaiting its ACK.
+                let n = self
+                    .fires
+                    .get(&sid)
+                    .copied()
+                    .unwrap_or_else(|| self.hub.unattended_wakeups(&sid))
+                    .saturating_add(1);
+                if n > MAX_CONSECUTIVE_FIRES {
+                    if self.hub.clear_persisted_wakeup_if_current(&sid, generation) {
+                        tracing::warn!(
+                            session = %sid, fires = n,
+                            "scheduler: consecutive-wakeup cap hit; dropping (send a message to resume)",
+                        );
+                        self.fires.insert(sid, n);
+                    }
+                    return false;
+                }
+                // Own turn: idle → dispatch, busy → queue. The `__wake__`
+                // cmid tags the echo as a "↻ scheduled wakeup" note.
+                let fired = self.hub.fire_wakeup(&sid, generation, prompt);
+                if fired {
+                    tracing::info!(session = %sid, "scheduler: fired scheduled wakeup");
+                    self.fires.insert(sid, n);
+                }
+                fired
+            }
+            Action::Draft {
+                session_id: sid,
+                draft_id,
+            } => {
+                // One-shot: activate the parked draft per its delivery.
+                // Persistence is the draft itself, which the fire removes;
+                // no runaway guard (a scheduled draft fires exactly once).
+                tracing::info!(
+                    session = %sid, draft = %draft_id,
+                    "scheduler: firing scheduled draft",
+                );
+                self.hub
+                    .fire_scheduled_draft_at(&sid, &draft_id, Some(p.fire_at_ms));
+                true
             }
         }
     }

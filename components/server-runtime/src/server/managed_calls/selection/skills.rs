@@ -105,7 +105,7 @@ fn allowed_reviewers(
     caller: (bool, Option<Option<&str>>),
 ) -> Vec<Value> {
     let mut pool = reviewers(
-        &exclude_caller_model(runnable, caller.0, caller.1),
+        &reviewable(runnable, provider, caller.0, caller.1),
         provider,
         preference,
     );
@@ -162,20 +162,6 @@ pub(in crate::server::managed_calls) fn review_order(
                 preset,
             })
     });
-    if automatic.is_none()
-        && relaxed_first_party_provider(provider)
-        && caller != (false, Some(None))
-    {
-        return review_order(
-            runnable,
-            provider,
-            preference,
-            config,
-            tier,
-            (false, Some(None)),
-            quota,
-        );
-    }
     let priority = automatic.as_ref().map(|a| a.priority);
     if let Some(choice) = automatic {
         allowed.retain(|preset| preset["id"] != choice.preset["id"]);
@@ -574,6 +560,11 @@ mod tests {
     fn skills_analysis_priorities_respect_family_preference_and_exclusions() {
         let mut presets = codex_presets();
         let mut config = ReviewSkillConfig::default();
+        assert!(
+            !config.avoid_same_family,
+            "avoiding it is the owner's choice"
+        );
+        config.avoid_same_family = true;
         let caller = (true, Some(Some("astra")));
         // Codex offers only the caller's family: avoiding it is a preference,
         // so the routed medium preset still wins over the native default.

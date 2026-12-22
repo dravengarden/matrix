@@ -1,0 +1,164 @@
+//! Startup admission of the Home ledger.
+
+use std::path::Path;
+
+use anyhow::Context as _;
+use serde::Deserialize;
+
+use crate::ledger_format::{self, LedgerState};
+use crate::serve_args::ServeArgs;
+
+/// The one field this check needs; opening the Home validates the rest.
+#[derive(Deserialize)]
+struct HomeConfig {
+    state_dir: std::path::PathBuf,
+}
+
+pub(super) struct LedgerCheck {
+    pub report: serde_json::Value,
+    /// Why this release must not start with the ledger.
+    pub refusal: Option<String>,
+}
+
+fn state_dir(config: &Path) -> anyhow::Result<std::path::PathBuf> {
+    let bytes = std::fs::read(config)
+        .with_context(|| format!("reading the Home configuration {}", config.display()))?;
+    let config: HomeConfig =
+        serde_json::from_slice(&bytes).context("decoding the Home configuration")?;
+    Ok(config.state_dir)
+}
+
+/// `None` without a configured Home. A ledger written for a newer release is
+/// always refused. One that cannot be read, or is gone, is refused only once
+/// the host has recorded a reader floor: before that nothing depends on it.
+pub(super) fn check(args: &ServeArgs) -> Option<LedgerCheck> {
+    let config = args.home_admission_config.as_deref()?;
+    let depended_on = args
+        .ledger_reader_floor
+        .as_deref()
+        .is_some_and(ledger_format::floor_recorded);
+    let (state, initialized) = match state_dir(config) {
+        Ok(dir) => (
+            ledger_format::inspect(&dir),
+            dir.join("home-epoch.json").exists(),
+        ),
+        Err(error) => (LedgerState::Unreadable(format!("{error:#}")), false),
+    };
+    let (status, required, problem) = match state {
+        LedgerState::Missing if initialized => (
+            "missing",
+            None,
+            Some("the Home was in use but its ledger is gone".to_owned()),
+        ),
+        LedgerState::Missing => ("absent", None, None),
+        LedgerState::Unused => ("unused", None, None),
+        LedgerState::InUse(required) => ("in_use", Some(required), None),
+        LedgerState::TooNew(reason) => ("too_new", None, Some(reason)),
+        LedgerState::Unreadable(reason) => ("unreadable", None, Some(reason)),
+    };
+    let refused = problem.is_some() && (depended_on || status == "too_new");
+    Some(LedgerCheck {
+        report: serde_json::json!({
+            "status": status,
+            "reader": ledger_format::READER,
+            "writer": ledger_format::WRITER,
+            "required_reader": required,
+            "problem": problem,
+        }),
+        refusal: problem.filter(|_| refused),
+    })
+}
+
+/// The same decision at an actual start, before anything is migrated or
+/// written. Only a newer ledger stops here: the Home recovers what a crash
+/// left behind, and refuses what it cannot open itself.
+pub(super) fn refuse_newer(args: &ServeArgs) -> anyhow::Result<()> {
+    let Some(config) = args.home_admission_config.as_deref() else {
+        return Ok(());
+    };
+    if let Ok(dir) = state_dir(config)
+        && let LedgerState::TooNew(reason) = ledger_format::inspect(&dir)
+    {
+        anyhow::bail!("this release cannot read the Home ledger: {reason}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actor_ledger::{HomeWriter, RecoveryEvidence, Startup};
+
+    #[test]
+    fn a_ledger_problem_refuses_only_when_it_matters() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let config = root.path().join("home.json");
+        std::fs::write(
+            &config,
+            serde_json::json!({"schema": "any", "state_dir": home}).to_string(),
+        )
+        .unwrap();
+        let floor = root.path().join("floor.json");
+        let mut args = ServeArgs::test_plugin_check(root.path());
+        assert!(check(&args).is_none());
+        args.home_admission_config = Some(config.clone());
+        args.ledger_reader_floor = Some(floor.clone());
+        let status = |args: &ServeArgs| {
+            let check = check(args).unwrap();
+            let status = check.report["status"].as_str().unwrap().to_owned();
+            (status, check.refusal.is_some())
+        };
+        let ledger = home.join("home.sqlite3");
+
+        // Without a floor, damage is reported but changes no decision.
+        assert_eq!(status(&args), ("absent".into(), false));
+        std::fs::write(home.join("home-epoch.json"), "{}").unwrap();
+        assert_eq!(status(&args), ("missing".into(), false));
+        std::fs::write(&ledger, b"damaged".repeat(1000)).unwrap();
+        assert_eq!(status(&args), ("unreadable".into(), false));
+        // Also a damaged floor says that something depends on the ledger.
+        std::fs::write(&floor, "{").unwrap();
+        assert_eq!(status(&args), ("unreadable".into(), true));
+        std::fs::remove_file(&ledger).unwrap();
+        assert_eq!(status(&args), ("missing".into(), true));
+        std::fs::write(&config, "{").unwrap();
+        assert_eq!(status(&args), ("unreadable".into(), true));
+        refuse_newer(&args).unwrap();
+    }
+
+    #[test]
+    fn a_newer_ledger_is_refused_with_or_without_a_floor() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("home.json");
+        std::fs::write(
+            &config,
+            serde_json::json!({"state_dir": root.path()}).to_string(),
+        )
+        .unwrap();
+        drop(
+            HomeWriter::open(
+                root.path(),
+                10,
+                1024,
+                Startup::Live,
+                RecoveryEvidence {
+                    deleted: &[],
+                    revoked: &[],
+                },
+            )
+            .unwrap(),
+        );
+        // Raise `user_version`, which SQLite keeps at offset 60 of its header.
+        let path = root.path().join("home.sqlite3");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[60..64].copy_from_slice(&u32::MAX.wrapping_shr(1).to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let mut args = ServeArgs::test_plugin_check(root.path());
+        refuse_newer(&args).unwrap();
+        args.home_admission_config = Some(config);
+        assert!(check(&args).unwrap().refusal.is_some());
+        assert!(refuse_newer(&args).is_err());
+    }
+}

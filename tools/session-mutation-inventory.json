@@ -2305,7 +2305,7 @@
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 8,
+    "ordering:sessions": 10,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },

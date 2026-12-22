@@ -69,6 +69,9 @@ fn unavailable(error: &anyhow::Error) -> Option<i64> {
 /// The stable part of what the Pack sees. HTTP ingress refuses these types.
 fn input(delivery: &Delivery) -> Result<Value> {
     let payload: Value = serde_json::from_slice(&delivery.payload)?;
+    if delivery.undelivered {
+        return Ok(payload);
+    }
     Ok(match delivery.kind {
         DeliveryKind::Message => {
             json!({"type": "matrix.message", "from": delivery.sender, "payload": payload})

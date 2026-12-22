@@ -13,7 +13,8 @@ use tempfile::NamedTempFile;
 
 use crate::digest::hex_sha256;
 
-const GRACE: Duration = Duration::from_secs(7 * 86400);
+pub(super) const GRACE_MS: i64 = 7 * 86_400_000;
+const GRACE: Duration = Duration::from_millis(GRACE_MS.unsigned_abs());
 
 #[derive(Clone)]
 pub struct LocalCas {
@@ -162,6 +163,7 @@ impl LocalCas {
             if old
                 && file.try_lock().is_ok()
                 && !db.query_row(
+                    // A released Object stays counted for its own grace period.
                     "SELECT EXISTS(SELECT 1 FROM objects WHERE digest=? AND refcount>0)",
                     [name],
                     |row| row.get::<_, bool>(0),

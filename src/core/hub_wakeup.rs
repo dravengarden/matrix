@@ -217,6 +217,46 @@ impl Hub {
         }
     }
 
+    /// The provider account a session's prompts count against.
+    #[must_use]
+    pub fn session_account(&self, session_id: &str) -> Option<(String, String)> {
+        let sessions = self.inner.sessions.lock();
+        sessions.get(session_id).map(|session| {
+            (
+                session.meta.provider.clone(),
+                session.meta.provider_account_id.as_str().to_owned(),
+            )
+        })
+    }
+
+    /// Wakeups dispatched since the owner's last turn, from the durable
+    /// dispatch records, for a scheduler that has not counted this session.
+    #[must_use]
+    pub fn unattended_wakeups(&self, session_id: &str) -> u32 {
+        let sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get(session_id) else {
+            return 0;
+        };
+        let records = || {
+            session
+                .dispatched_origins
+                .values()
+                .filter(|record| !record.undelivered_retired)
+        };
+        let order = |record: &crate::prompt_origin::PromptDispatchRecord| {
+            (record.dispatch_seq, record.dispatched_at_ms)
+        };
+        let owner = records()
+            .filter(|record| record.origin.is_owner())
+            .map(order)
+            .max();
+        let count = records()
+            .filter(|record| record.cmid.starts_with(crate::agent_model::WAKEUP_PREFIX))
+            .filter(|record| owner.is_none_or(|owner| order(record) > owner))
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
     /// Whether this wakeup's prompt already left the queue for a worker. Its
     /// id is not a client id, so ordinary submit deduplication ignores that.
     pub(in crate::core) fn wakeup_already_dispatched(
