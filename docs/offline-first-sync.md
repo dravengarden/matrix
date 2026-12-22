@@ -448,9 +448,11 @@ shows a short text preview and attachment count, without internal image tokens:
   save failure stays in the decision and sends nothing new.
 
 For native steering, the receipt action is Check receipt, not Retry send.
-A definitive refusal offers Return to drafts followed by the owner's explicit
+A send whose captured turn ended first (`turn_unavailable`) runs as the next
+turn when the page that made it reads the receipt. Any other definitive refusal,
+or one first read after a reload, offers Return to drafts followed by the owner's explicit
 Next turn choice; unknown content can be preserved in Drafts after the warning
-that the original effect may still arrive. Neither choice automatically sends
+that the original effect may still arrive. Neither of these choices automatically sends
 the old content. A native operation targeting an existing saved source cannot
 clone that source; ignoring its local receipt leaves the original Queue/Draft
 and the Controller reservation alone. Recovery drafts are excluded from bulk

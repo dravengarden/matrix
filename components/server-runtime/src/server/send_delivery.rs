@@ -451,6 +451,8 @@ fn operation_key(operation: &str) -> Option<String> {
     .then(|| format!("send:{operation}"))
 }
 
+const TARGET_CHANGED: &str = "the captured turn has changed";
+
 fn steer_preflight_refusal(
     state: &AppState,
     session: &str,
@@ -469,14 +471,100 @@ fn steer_preflight_refusal(
             return Some("interrupt requires an exact turn target");
         };
         if state.supervisor.delivery_target(session).as_ref() != Some(target) {
-            return Some("the captured turn has changed");
+            return Some(TARGET_CHANGED);
         }
     } else if let Some(target) = request.target.as_ref()
         && state.supervisor.delivery_target(session).as_ref() != Some(target)
     {
-        return Some("the captured turn has changed");
+        return Some(TARGET_CHANGED);
     }
     None
+}
+
+/// How long a steer waits for its named turn to start taking input. Kept below
+/// the Web client's 35-second receipt deadline.
+const TURN_OPENING_WINDOW: Duration = Duration::from_secs(20);
+
+/// The captured turn cannot take this message any more, or never began to, and
+/// nothing reached the agent. The sender may run it as the next turn instead.
+const TURN_UNAVAILABLE: &str = "turn_unavailable";
+
+fn turn_unavailable(mut receipt: serde_json::Value) -> serde_json::Value {
+    receipt["reason"] = serde_json::json!(TURN_UNAVAILABLE);
+    receipt
+}
+
+fn target_is_live(
+    state: &AppState,
+    session: &str,
+    target: &crate::send_delivery::DeliveryTarget,
+) -> bool {
+    state.hub.status(session) == Some(Status::Busy)
+        && state.supervisor.delivery_target(session).as_ref() == Some(target)
+}
+
+/// Deliver into exactly the captured turn. A session is Busy as soon as the
+/// worker hands the prompt over, but an agent takes steering only once it has
+/// opened that turn, seconds later for a cold context. Its refusal proves that
+/// nothing was delivered, so the same message is offered again while the same
+/// turn is still current. An unknown outcome is never repeated.
+async fn steer_into_target(
+    state: &AppState,
+    session: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+    request: &SessionPromptRequest,
+    operation: &str,
+) -> serde_json::Value {
+    let target = request
+        .target
+        .clone()
+        .or_else(|| state.supervisor.delivery_target(session));
+    let cmid = request
+        .operation
+        .clone()
+        .unwrap_or_else(|| operation.to_owned());
+    let deadline = tokio::time::Instant::now() + TURN_OPENING_WINDOW;
+    let mut delay = Duration::from_millis(150);
+    loop {
+        let effect = begin_recorded(
+            state,
+            session,
+            caller,
+            &request.text,
+            &request.content,
+            cmid.clone(),
+            target.as_ref(),
+            request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
+        )
+        .await;
+        let live = || {
+            target
+                .as_ref()
+                .is_some_and(|target| target_is_live(state, session, target))
+        };
+        let outcome = match effect {
+            Ok(effect) => effect.outcome().await,
+            Err(error) => {
+                let receipt = serde_json::json!({"status":"not_delivered","delivery":"current_turn","error":error});
+                return if live() {
+                    receipt
+                } else {
+                    turn_unavailable(receipt)
+                };
+            }
+        };
+        if outcome != "not_delivered" {
+            return result(&outcome);
+        }
+        if !live() || tokio::time::Instant::now() + delay >= deadline {
+            return turn_unavailable(result(&outcome));
+        }
+        tokio::time::sleep(delay).await;
+        if !live() {
+            return turn_unavailable(result(&outcome));
+        }
+        delay = (delay * 2).min(Duration::from_secs(1));
+    }
 }
 
 async fn execute_p10_guarded_steer(
@@ -510,12 +598,17 @@ async fn execute_p10_guarded_steer(
             false,
         )
         .await;
-        return serde_json::json!({
+        let receipt = serde_json::json!({
             "status": "not_delivered",
             "delivery": request.delivery,
             "operation": request.operation,
             "error": refusal,
         });
+        return if refusal == TARGET_CHANGED {
+            turn_unavailable(receipt)
+        } else {
+            receipt
+        };
     }
     if let Err((_, msg)) =
         super::session_create_replay::p10_require_dispatched_now(state, guard.as_ref(), operation)
@@ -531,26 +624,7 @@ async fn execute_p10_guarded_steer(
     let receipt = if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt) {
         interrupt_once(state, session, caller, request).await
     } else {
-        let effect = begin_recorded(
-            state,
-            session,
-            caller,
-            &request.text,
-            &request.content,
-            request
-                .operation
-                .clone()
-                .unwrap_or_else(|| operation.to_owned()),
-            request.target.as_ref(),
-            request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
-        )
-        .await;
-        match effect {
-            Ok(effect) => result(&effect.outcome().await),
-            Err(error) => {
-                serde_json::json!({"status":"not_delivered","delivery":"current_turn","error":error})
-            }
-        }
+        steer_into_target(state, session, caller, request, operation).await
     };
     if let Some(guard) = guard.as_ref() {
         match receipt["status"].as_str() {
@@ -1067,6 +1141,7 @@ mod tests {
             .unwrap();
             // The Machine checks the real worker at handoff, not the
             // Controller's earlier projection used to pick the target.
+            state.hub.set_status(id, Status::Running, None);
             write_frame(
                 &mut peer,
                 &Frame::CommandAck {
@@ -1101,6 +1176,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(body["status"], "not_delivered");
+        assert_eq!(body["reason"], TURN_UNAVAILABLE);
         // Same operation is observation only, never a second injection.
         let response = submit(
             state.clone(),
@@ -1116,6 +1192,102 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
             body
         );
+        assert!(runtime.pending_for_test().is_empty());
+        runtime.disconnect();
+    }
+
+    /// Read the next Steer and answer it as the worker does after the adapter.
+    async fn answer_steer(peer: &mut tokio::net::UnixStream, id: &str, seq: u64, outcome: &str) {
+        let (command_id, cmid, turn_id) = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(Frame::CoreCommand {
+                    command:
+                        crate::runtime_wire::CoreCommand::Steer {
+                            command_id,
+                            cmid,
+                            turn_id,
+                            ..
+                        },
+                }) = read_frame(peer).await.unwrap()
+                {
+                    break (command_id, cmid, turn_id);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(turn_id, "turn-1");
+        write_frame(
+            peer,
+            &Frame::CommandAck {
+                session_id: id.into(),
+                command_id,
+                accepted: true,
+                reason: None,
+                busy: None,
+            },
+        )
+        .await
+        .unwrap();
+        write_frame(
+            peer,
+            &Frame::WorkerEvent {
+                agent_no: None,
+                diagnostics: Vec::new(),
+                session_id: id.into(),
+                worker_epoch: "test-epoch".into(),
+                runtime_seq: seq,
+                event: crate::runtime_wire::RuntimeEvent::Update {
+                    update: json!({
+                        "sessionUpdate": crate::runtime_wire::STEERING_RESULT_UPDATE,
+                        "cmid": cmid,
+                        "outcome": outcome,
+                    }),
+                    cmid: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn steer_waits_for_its_captured_turn_to_open() {
+        let fixture = fixture().await;
+        let id = "opening-turn";
+        fixture.add(id, "test-native", false).await;
+        let mut snapshot = worker(id, "busy");
+        snapshot.current_turn_id = Some("turn-1".into());
+        snapshot.supports_current_turn = true;
+        snapshot.delivery_controls.version = 1;
+        let (runtime, mut peer) = connect_workers(&fixture, vec![snapshot]).await;
+        let state = &fixture.state;
+        let request: SessionPromptRequest = serde_json::from_value(json!({
+            "text": "one more thing",
+            "delivery": "current_turn",
+            "operation": "early-steer",
+            "target": state.supervisor.delivery_target(id).unwrap(),
+        }))
+        .unwrap();
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        // Busy, but the agent has not opened the turn: two proven refusals,
+        // then the same message goes in once.
+        let (receipt, ()) = tokio::join!(
+            steer_into_target(state, id, &caller, &request, "send:early-steer"),
+            async {
+                answer_steer(&mut peer, id, 1, "not_delivered").await;
+                answer_steer(&mut peer, id, 2, "not_delivered").await;
+                answer_steer(&mut peer, id, 3, "injected").await;
+            }
+        );
+        assert_eq!(receipt["status"], "injected");
+        // An unknown outcome may have reached the agent and is never repeated.
+        let (receipt, ()) = tokio::join!(
+            steer_into_target(state, id, &caller, &request, "send:early-steer"),
+            answer_steer(&mut peer, id, 4, "unknown"),
+        );
+        assert_eq!(receipt["status"], "unknown");
+        assert!(receipt.get("reason").is_none());
         assert!(runtime.pending_for_test().is_empty());
         runtime.disconnect();
     }

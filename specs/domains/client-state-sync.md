@@ -104,6 +104,7 @@ authoritative.
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::return to drafts preserves a legacy held steer with attachments without replaying it`
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::failed recovery draft persistence retains the original native delivery outbox`
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::a restored unknown steer is observed once and its terminal receipt stops repeated checks`
+- Verified-by: `test:web/src/store/queueDelivery.test.ts::a steer whose turn ended runs once as the next turn`
 
 ### req-6d3c5e: Hydration is single-flight and lossless
 
