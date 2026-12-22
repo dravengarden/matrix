@@ -38,9 +38,14 @@ impl Gate {
             && self.free
             && !self.trashed
             && !self.delivery_hold
-            && !self.clearing
-            && !self.moving
-            && !self.fork_staging
+            && !self.changing()
+    }
+
+    /// Whether an operation that owns the conversation is still running: a
+    /// Clear, a move to another session, or the staging of a fork.
+    #[must_use]
+    pub const fn changing(self) -> bool {
+        self.clearing || self.moving || self.fork_staging
     }
 }
 
@@ -212,16 +217,25 @@ pub fn return_position(head_requested: bool) -> usize {
     usize::from(head_requested)
 }
 
+/// What a completion notice does to a stopped worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wake {
+    Now,
+    /// Only a Clear, a move or a fork in progress is in the way. The notice
+    /// asks again when that ends.
+    Later,
+    No,
+}
+
 /// Whether a completion notice at the head may wake a cleanly stopped worker.
-///
-/// Unlike a drain it does not look at a Clear, a move or a fork in progress.
 pub fn wakes_for_notice(
     gate: Gate,
     queue: Queue,
     closing: bool,
     leads: impl FnOnce() -> bool,
-) -> bool {
-    gate.status == Status::Exited
+) -> Wake {
+    let wakes = gate.status == Status::Exited
         && gate.free
         && !gate.trashed
         && !gate.delivery_hold
@@ -230,7 +244,12 @@ pub fn wakes_for_notice(
         && queue.editing == Editing::Nothing
         && !queue.awaits_target
         && !queue.head_requested
-        && leads()
+        && leads();
+    match (wakes, gate.changing()) {
+        (true, false) => Wake::Now,
+        (true, true) => Wake::Later,
+        (false, _) => Wake::No,
+    }
 }
 
 /// Whether the prompt that interrupted a turn may take the next one. `owns`

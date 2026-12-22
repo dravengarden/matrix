@@ -2208,7 +2208,7 @@
     "call:publish_pending_snapshot": 3,
     "call:submit_inner": 2,
     "call:take_dispatch_intent": 1,
-    "ordering:sessions": 10
+    "ordering:sessions": 11
   },
   "src/core/hub_queue/turn_lifecycle.rs": {
     "call:emit_pending": 1,

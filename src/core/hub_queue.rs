@@ -451,6 +451,7 @@ impl Hub {
 
     pub(super) fn try_drain(&self, session_id: &str) {
         self.drain_head(session_id, false, false, None);
+        self.wake_after_change(session_id);
     }
 
     pub fn drain_now(&self, session_id: &str, caller: &crate::prompt_origin::RequestCaller) {

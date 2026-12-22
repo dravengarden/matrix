@@ -502,8 +502,13 @@ impl Hub {
                     && self.context_allows_dispatch(session_id, Some(completion_id))
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
-            if !queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
-                return false;
+            match queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
+                queue::Wake::Now => {}
+                queue::Wake::Later => {
+                    s.handoff_fences.waiting_wake = Some(completion_id.to_owned());
+                    return false;
+                }
+                queue::Wake::No => return false,
             }
             if let Start::Waits { tell } = self.start_unasked(s, Some(completion_id), true) {
                 drop(sessions);
@@ -519,6 +524,21 @@ impl Hub {
         self.emit_pending(session_id);
         self.send_dispatch(req);
         true
+    }
+
+    /// Repeat the wake a Clear, a move or a fork held back, once none runs.
+    /// Every such operation ends with a drain, which calls this.
+    pub(super) fn wake_after_change(&self, session_id: &str) {
+        let waiting = {
+            let mut sessions = self.inner.sessions.lock();
+            sessions
+                .get_mut(session_id)
+                .filter(|s| !Self::gate(s).changing())
+                .and_then(|s| s.handoff_fences.waiting_wake.take())
+        };
+        if let Some(completion_id) = waiting {
+            self.wake_queued_call_notice(session_id, &completion_id);
+        }
     }
 
     /// Owner cancellation of a still-queued prompt by `cmid`. If the removed

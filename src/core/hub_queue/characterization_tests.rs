@@ -973,22 +973,62 @@ fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
 
 // Two checks that look at less than a drain does.
 
-/// Known gap: a completion notice starts the worker while a Clear commits.
+/// A completion notice starts no worker while a Clear, a move or a fork owns
+/// the conversation. It is held in the queue and asks once when that ends.
 #[test]
-fn a_notice_wakes_a_session_whose_clear_is_committing() {
-    let (hub, mut rx) = wired();
+fn a_notice_waits_until_a_clear_a_move_or_a_fork_has_ended() {
+    type Set = fn(&mut Session, bool);
+    let operations: [Set; 4] = [
+        |s, on| s.clear_pending = on,
+        |s, on| s.handoff_fences.transfer_pending = on,
+        |s, on| s.handoff_fences.cancel_pending = on,
+        |s, on| s.native_fork_staging = on,
+    ];
     let notice = "call-notice:one";
-    hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
-    hub.set_status(S, Status::Exited, None);
-    let clearing = |on| {
+    for set in operations {
+        let (hub, mut rx) = wired();
+        let running = |on| set(hub.inner.sessions.lock().get_mut(S).unwrap(), on);
+        hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
+        hub.set_status(S, Status::Exited, None);
+        running(true);
+        assert!(!hub.wake_queued_call_notice(S, notice));
+        for _ in 0..2 {
+            hub.context_state_changed(S);
+            nothing_sent(&mut rx);
+            assert_eq!(queued(&hub), ["done"]);
+        }
+        running(false);
+        hub.context_state_changed(S);
+        assert_eq!(sent(&mut rx).cmid.as_deref(), Some(notice));
+        hub.context_state_changed(S);
+        nothing_sent(&mut rx);
+        assert!(queued(&hub).is_empty());
+    }
+}
+
+/// The end of a Clear starts nothing by itself, and a held notice obeys what
+/// the owner did meanwhile.
+#[test]
+fn the_end_of_a_clear_wakes_only_for_a_notice_it_held_back() {
+    let notice = "call-notice:one";
+    for (asked, pause, expected) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (hub, mut rx) = wired();
+        hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
+        hub.set_status(S, Status::Exited, None);
         let mut sessions = hub.inner.sessions.lock();
-        sessions.get_mut(S).unwrap().clear_pending = on;
-    };
-    clearing(true);
-    hub.drain_now(S, &RequestCaller::Person);
-    nothing_sent(&mut rx);
-    assert!(hub.wake_queued_call_notice(S, notice));
-    assert_eq!(sent(&mut rx).text, "done");
+        sessions.get_mut(S).unwrap().clear_pending = true;
+        drop(sessions);
+        if asked {
+            assert!(!hub.wake_queued_call_notice(S, notice));
+        }
+        hub.set_paused(S, pause);
+        hub.end_clear_conversation(S);
+        assert_eq!(rx.try_recv().is_ok(), expected, "asked {asked}, {pause}");
+    }
 }
 
 /// Known gap: an interrupting prompt is sent into a session in the Trash.
