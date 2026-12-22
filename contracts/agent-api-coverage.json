@@ -106,7 +106,6 @@
     "api_usage_refresh": "usage.refresh",
     "api_web_push_config": "exception:streams \u2014 device/browser push registration remains device-owned; use the UI.",
     "api_workspaces": "projects.workspaces",
-    "approve": "exception:operator — CI revision approval belongs to the operator HTTP and CLI surface to keep the submitting agent from approving through MCP.",
     "artifact_browser::file": "exception:native — agents read workspace files with native tools; the browser uses a bounded read-only artifact preview.",
     "artifact_browser::tree": "exception:native — agents list workspace directories with native tools; the browser uses a read-only artifact directory listing.",
     "automations::api::approve": "exception:identity \u2014 approving an Automation revision is strictly restricted to a freshly stepped-up interactive human browser session with a single-use challenge token; agents can never self-approve.",

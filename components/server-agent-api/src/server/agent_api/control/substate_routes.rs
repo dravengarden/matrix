@@ -67,13 +67,6 @@ pub(super) fn resolve_router(
                 .with_state(Arc::clone(&state.accounts)),
         ));
     }
-    if let Some((m, p, h)) = web::ci_routes::adapter(name) {
-        return Some((
-            m,
-            p,
-            Router::new().route(p, h).with_state(state.store.clone()),
-        ));
-    }
     if let Some((m, p, h)) = plugin_route(name) {
         return Some((
             m,
@@ -105,9 +98,6 @@ pub(super) fn route_meta(name: &str) -> Option<(&'static str, &'static str)> {
     if let Some((m, p, _)) =
         browser_routes::browser_route(name).or_else(|| account_routes::account_route(name))
     {
-        return Some((m, p));
-    }
-    if let Some((m, p, _)) = web::ci_routes::adapter(name) {
         return Some((m, p));
     }
     if let Some((m, p, _)) = plugin_route(name) {
