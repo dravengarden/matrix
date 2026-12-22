@@ -1498,23 +1498,24 @@ compact RECIPE:
     if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
     slots="${MATRIX_GATE_SLOTS-${COWBOY_GATE_SLOTS-$default_slots}}"
     [[ "$slots" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid MATRIX_GATE_SLOTS" >&2; exit 1; }
-    if [[ "$slots" != 0 ]] && command -v flock >/dev/null; then
-      slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
+    acquire_slot() {
+      if [[ "$slots" == 0 ]] || ! command -v flock >/dev/null; then return 0; fi
+      local slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots" waiting="" i
       mkdir -p "$slot_dir"
-      announced=""
       while :; do
         for ((i = 0; i < slots; i++)); do
           exec 8>"$slot_dir/$i.lock"
-          if flock -n 8; then break 2; fi
+          if flock -n 8; then return 0; fi
           exec 8>&-
         done
-        if [[ -z "$announced" ]]; then
+        if [[ -z "$waiting" ]]; then
           echo "{{RECIPE}}: all $slots gate slots are busy; waiting (MATRIX_GATE_SLOTS)" >&2
-          announced=1
+          waiting=1
         fi
         sleep 5
       done
-    fi
+    }
+    acquire_slot
     # Acquire disk capacity only after the gate slot, and before warm installs.
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
@@ -1536,7 +1537,10 @@ compact RECIPE:
           echo "{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..." >&2
           announced=1
         fi
+        # A gate that waits for disk space must not keep others from running.
+        exec 8>&-
         sleep 15
+        acquire_slot
       done
     fi
     just compact-run {{RECIPE}} 8>&-
