@@ -8,65 +8,73 @@ Rust Core keeps the ledger, effects, resources, auth, the HTTP and WebSocket
 edge and the Machine connections, as chg-zvd8v2 says. Everything else is an
 actor, or an effect or a projection of one.
 
-**Where we are.** One actor runs in production, `quota:<account>`, in shadow
-(`components/server-runtime/src/server/quota_actor.rs`). Everything else still
-runs on the Hub:
+**Rules for the work.** Go fast and in parallel. A short interruption, such as
+a Controller restart, is fine. A full outage is not. Wait only where the wait
+protects data or accounts. The migration must never raise the risk of a Claude
+account ban; that rule wins over speed (see [Claude accounts](#claude-accounts)).
 
-- `HubInner` (`src/core.rs:1677`) holds all sessions under one lock. `Session`
-  (`src/core.rs:538`) holds queue, drafts, in-flight prompt, holds, wakeup and
-  history.
-- Writes leave through the `StoreWrite` queue (`src/core.rs:1311`) after the
-  state has changed in memory.
-- 381 files outside `src/core` call 584 different Hub methods.
-  `tools/session-mutation-inventory.json` lists 3,293 write edges in 417 files.
+**Where we are.** The Hub still runs everything except one shadow actor.
+
+- `HubInner` (`src/core.rs:1677`) holds all sessions under one lock. Changes
+  reach the main Store later, through a queue of `StoreWrite` messages
+  (`src/core.rs:1311`).
+- Outside `src/core`, about 700 calls in 120 files change Hub state, and about
+  1,900 calls in 280 files only read it (counted by text search).
 - Agent output is acknowledged to the Machine after the Hub has seen it, not
-  after the Store has committed it (`src/remote_runtime/highwaters.rs`). A
-  crash in between can lose the last batch.
+  after it is stored (`src/remote_runtime/highwaters.rs:831`). A crash in
+  between can lose it.
 
-**What this change replaces.** It supersedes the open phases (5a, 2b, 2, 3, 4,
-5b, 6) of `docs/architecture/session-mutation-actor.md`. Phases 1 and 2a stay
-as shipped. The plan keeps that document's command table, timer revisions,
-worker watermarks and Trash scope rules as input for the session actor.
+**What exists to build on.** Branch `matrix/swarm-actor` (`9ed03aaf9`,
+`51331618e`) runs several Pack components per Home, each with its own slot. It
+has a delivery queue for messages, wakes and effect results, and a scheduler
+that runs effects through registered handlers. `matrix/quota-hold-enforce` lets
+quota holds decide dispatch. `matrix/durable-idle-dispatch` keeps accepted
+prompts over a crash.
 
-**What this change needs first.** Three branches are in progress:
-`quota-hold-enforce`, `durable-idle-dispatch` and `swarm-actor`. The last one
-adds several Packs per Home, the message and wake driver and the effect
-scheduler. Stage 1 starts from it.
+**What this replaces.** The open phases of
+`docs/architecture/session-mutation-actor.md`. Its command table, timer
+revisions and Trash scope rules stay valid as input.
 
-The full list of tables, settings, Hub fields, write messages and loops, each
-with its target and the stage that retires it, is in
-[inventory.md](inventory.md).
+[inventory.md](inventory.md) lists every table, setting, file, Hub field,
+coordinator and loop with its target.
 
 ## Options & Trade-offs
 
-### The session as one actor
-
-The idea holds. Queue, draft index, in-flight prompt, holds, notices, wakeup,
-widget index, configuration and lineage become the state of one actor. One K1
-transition then replaces the shared main Store transaction. Moving these parts
-one by one would need a transaction across two database files, so that path is
-rejected.
-
-Four things do not fit and get their own design:
-
-| Does not fit | Reason | Answer |
-| --- | --- | --- |
-| Agent output | Too many events, and no decision is needed for most of them | Rust Core appends it to the Log outside a Pack turn |
-| Work across sessions | One K1 transition covers one actor | Messages with a coordinator actor that owns the decision |
-| Account truth | Today a lock is held around Hub code (`components/store/src/store/provider_accounts/portable.rs:288`) | A generation that Core checks when it claims an effect |
-| Large bodies | Drafts reach 460 KB; a Pack turn body is limited to 64 KiB | Objects, with only the reference in actor state |
-
-### Other choices
+**One session is one actor.** Queue, drafts, in-flight prompt, holds, notices,
+wakeup, configuration and lineage change together today, in one transaction. As
+one actor they still do. Moving them one by one would need a transaction over
+two database files.
 
 | Choice | Decision | Best alternative and why not |
 | --- | --- | --- |
-| Session rules in TypeScript or Rust | TypeScript Pack. A rule change then needs no Controller restart, and there is one way to write an actor. | A native Rust actor behind the same ABI. It is about 1 ms faster and could reuse Hub code. It would add a second executor and tends to keep the Hub alive under a new name. It is the fallback if Stage 1 misses its budget. |
-| Transcript storage | `home.sqlite3`, with closed parts sealed into Objects | A separate `stream.sqlite3`. It removes writer contention, but output and the message to the session actor could no longer commit together. |
-| Several sessions at once | Reserve, decide, commit by message | One K1 transaction over several actors. Simple in one file, but it breaks actor isolation and cannot work across Homes. |
-| Cutover | Per session, with one owner at a time | One switch for all sessions. It needs a maintenance window and has no partial way back. |
-| Caller change | One session port in front of both owners | Change 381 files at cutover. Too large to review or revert. |
+| Session rules | Take the existing rules out of the Hub into a pure Rust crate. The Hub calls it first; the actor calls the same crate later | Rewrite as a TypeScript Pack. That needs a second set of rules, a long comparison, and runs all sessions through one JavaScript thread: 160 ms p99 for 16 sessions against a budget of 50 ms |
+| Way back | A rollback floor: every release that may run understands the ledger | Keep writing the old format all the time. It needs acknowledgements that wait for it, triggers, re-import and an emergency exporter, and each has its own crash cases |
+| Transcript | Its own Core record in `home.sqlite3` | A second file with its own writer. The inbox design below also works there, so this stays the fallback if the shared writer is too slow |
+| Several sessions at once | Reserve, decide, apply, led by one actor | One transaction over several actors. Simple in one file, impossible across Homes |
 
 ## Decision & Invariants
+
+### Claude accounts
+
+Matrix runs Claude Code only on OVH. What Anthropic can see must not change
+because of this migration. "Claude" means every session, account and Plugin of
+the Anthropic vendor, including `matrix-pi-anthropic`.
+
+| Rule | How it is kept |
+| --- | --- |
+| Machine host, worker, Claude Plugin, launch and egress on OVH stay byte for byte the same | No stage deploys to OVH. The desired component and Plugin set for OVH is compared before and after each Controller release and must be equal, because a published automatic component reaches a connected Machine by itself (`docs/machine-component-convergence.md`) |
+| Binary, arguments, environment, unit, instructions and tool schema stay the same | The Controller also supplies instructions and the MCP tool list. The check compares all fields of `PassthroughBaseline` (`components/machine/src/passthrough_policy/equivalence.rs`) for a Claude launch built by the old and the new Controller |
+| Credentials stay where they are | The credential vault files are not moved or rewritten. No login, refresh or renewal is part of any stage |
+| No uncertain Claude prompt is sent again | It ends as "unknown" and waits for the user |
+| No new automatic traffic | No new prompt, probe, poll or keepalive. A handover, start or rollback sends nothing by itself and wakes no worker. The check starts old and new Controller against a fake Claude Machine with the same data and compares every command it receives; the new one may not send more |
+| No higher concurrency per account | All current limits stay. The effect scheduler sends Claude prompts one at a time per account, in queue order, and never runs more turns per account than the recorded peak of today |
+| Quota limits do not get looser | A limit on a Claude account keeps holding the whole account. Holds per model group (`quota-hold-enforce`) are only for Antigravity |
+| Claude moves last | Transcript, sessions and account rows of Claude move only after every other provider has moved and works |
+| Tests never use a live Claude account | Fakes, recordings or other providers only |
+
+If a change on OVH is truly needed, it goes last and alone, after a passed
+comparison of the running launch with the accepted one, and with its own
+approval.
 
 ### Final shape
 
@@ -74,442 +82,525 @@ Four things do not fit and get their own design:
 | --- | --- | --- |
 | `home.sqlite3` | Actors, Log, messages, wakes, effects, transcript, Core records | `HomeWriter` only |
 | CAS | Sealed transcript, attachments, large drafts, widgets, artifacts | Core, bytes before references |
-| `views.sqlite3` | Session list, search, session work, reports | One projector; can be deleted and rebuilt |
-| `evals.sqlite` | Evals facts | Evals projector; can be rebuilt |
-| Memory (K3) | Live output, sockets, Machine links, terminals | Core; lost on restart by design |
+| `evals.sqlite` | Evals and usage facts | Evals projector |
+| Memory | Session list, live output, sockets, Machine links | Rebuilt at start |
 
-A **Core record** is a row in `home.sqlite3` that Rust owns because a Pack must
-never see or decide it: credentials, passkeys, device tokens, Machine
-identity, the deletion journal position. It uses the same writer, operation ID
-and receipt as an actor. New domains may not use Core records without a reason
-from the "why Rust" column below.
+No database for views is needed. The states of all sessions are about 10 MB, so
+the list and the work view are built in memory from committed state.
+
+A **Core record** is a table in `home.sqlite3` that Rust writes without an
+actor. It is allowed only for the transcript, auth, accounts and their browsers,
+Machines and their desired set, push endpoints, Home admission and session
+ownership.
 
 ### Actors
 
-`<home>/` prefixes every actor ID, so a second Home cannot collide.
+| Actor | Owns | Runs as |
+| --- | --- | --- |
+| `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, work leases, reservation | Rust |
+| `library` | Folders, order and place of top-level sessions and drafts, Trash and purge operations. One per Home | Rust |
+| `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
+| `doc:<id>`, `project:<id>`, `principal:<user>` | Draft and widget bodies; project defaults; preferences | Rust |
+| `catalog`, `plugin:<id>`, `agent:<id>`, `ci:<job>`, `signal` | Models, routes, installs, agent definitions, CI jobs, incidents | Rust |
+| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
-| Actor | Owns | Hosted | Why |
-| --- | --- | --- | --- |
-| `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, child list, Trash state | Pack | Product rules |
-| `library:<user>` | Folders, order and place of top-level sessions, Trash and purge operations | Pack | Decides operations over several sessions |
-| `call:<id>` | A managed call: target, approval, budget, result, notice | Pack | Long process with waits |
-| `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Members, tasks, runs, schedule | Pack | Same |
-| `task:<id>` | Background command, subagent, browser or worktree job | Pack | One lifecycle, one notice rule |
-| `quota:<account>` | Quota holds and account controls | Pack | Exists already |
-| `project:<id>` | Drafts, defaults, pinned documents, workspace preparation | Pack | Shared by several sessions |
-| `doc:<id>` | Draft document or widget body | Pack (MutableDoc) | Exists as a rich Pack |
-| `principal:<user>` | Preferences, notification settings, acknowledgements | Pack | Per user |
-| `catalog`, `plugin:<id>`, `agent:<id>` | Models, offerings, routes, releases, installs, agent definitions | Pack | Versioned data with effects |
-| `experiment:<id>` | Revisions, assignment rule, guardrails | Pack | Product rules |
-| `ci:<job>`, `signal` | CI jobs; runtime incidents | Pack | Low rate |
-| Account registry, auth, devices, passkeys | Credentials and grants | **Rust** | Secrets; must work when Packs are down |
-| Machine registry and links | Identity, lanes, epochs, deletion journal | **Rust** | Security boundary and K3 owner |
-| Home admission, Pack deployment | Budget, releases | **Rust** | A Pack cannot admit itself |
+The rule: extract rules that already work in Rust; use a Pack for policy that
+changes often and for domains that are still empty. Managed calls are 29,000
+lines of working Rust, so a rewrite would repeat the risk we avoid for sessions.
 
-Emergency Stop also stays in Rust. Core fences the worker generation and stops
-the process without a Pack turn, then tells the session actor. A broken Pack
-can therefore never keep an agent running.
+A **Rust actor** is a pure function in its own crate:
+`apply(state, input, facts, now) → new state, reply, rows, messages, wakes,
+effects`. The crate has no dependency on tokio, SQL, files, network or the Hub.
+A structure check enforces that, so the Hub cannot return under a new name. The
+actor runs behind `ActorPackExecutor`. Today every slot needs a workerd process
+(`Slot` in `components/server-runtime/src/actor_runtime/mod.rs` on
+`swarm-actor`); a slot becomes either a Pack pool or a Rust function. Both
+commit through the same K1, K2 and K3.
 
-If the Pack pool is down, Core still stores a user's prompt as a Message and
-returns "accepted". The session processes it when the pool returns.
+Sessions therefore do not depend on workerd. Stop works in Core: it fences the
+worker generation, stops the process and then tells the actor.
 
-### Hot path
+### Transcript and live output
 
-Live numbers, Hawk main Store, read-only, seven days to 2026-12-22:
+Live numbers from Hawk, seven days to 2026-12-22, counted per minute:
 
 | Measure | Value |
 | --- | --- |
-| Raw events per active minute | p50 92, p90 385, p99 1,778, max 16,655 (about 278/s) |
-| One session, raw per minute | p50 30, p99 554, max 14,646 |
-| Raw events per stored row (all time) | 6.84 |
+| Raw events per active minute | p50 92, p99 1,778, max 16,655 (about 278/s) |
 | Stored rows per active minute | p50 19, p99 103, max 193 |
 | Active sessions per minute | p50 3, p99 9, max 16 |
-| Stored row size, recent | average 5.7 KB, p50 812 B, p99 94 KB, max 1.53 MB |
-| Turns; dispatches; API operations | 2,386; 2,971; 856 in seven days |
+| Stored row size | average 5.7 KB, p99 94 KB, max 1.53 MB |
+| Turns, dispatches | 2,386 and 2,971 in seven days; at most 7 dispatches per minute |
 
-Rates are counted per minute, so shorter bursts can be higher. Decisions are
-estimated at about 2,000 per day, with a peak near one per second.
-
-Benchmark on a scratch ledger (fast0, workerd 1.20261217.1, SQLite 3.54.1,
-host load about 45 on 24 cores, one run). It is a Bun script that runs the
-ledger SQL and the workerd HTTP call. It does not include the Rust host, so
-Stage 1 must repeat it there.
+Benchmark on a scratch ledger. It is one run of a Bun script on a loaded host,
+not the Rust host, so Stage 1 repeats it there:
 
 | Step | p50 ms | p99 ms |
 | --- | --- | --- |
-| workerd call, 4 / 32 / 128 KiB state, new connection | 0.90 / 1.03 / 2.31 | 4.5 / 8.3 / 7.3 |
-| Same, kept connection | 0.35 / 0.59 / 1.67 | 4.4 / 3.5 / 5.7 |
-| K1 commit with fsync, 4 / 32 / 128 KiB | 0.43 / 0.46 / 1.15 | 6.5 / 3.7 / 7.1 |
-| Whole turn, one at a time | 2.05 / 2.25 / 4.10 | 13 / 30 / 34 |
-| Whole turn, 16 sessions at once, 4 KiB | 10.5 | 160 |
-| Append 1 / 20 / 200 rows of 1.2 KB in one commit | 0.26 / 0.80 / 2.91 | 4.1 / 7.2 / 8.8 |
+| K1 commit with fsync, 4 / 32 / 128 KiB state | 0.43 / 0.46 / 1.15 | 6.5 / 3.7 / 7.1 |
+| Append 1 / 20 / 200 rows of 1.2 KB | 0.26 / 0.80 / 2.91 | 4.1 / 7.2 / 8.8 |
 | Append one 1.5 MB row | 5.8 | 156 |
+| Whole turn through workerd, one / 16 at once | 2.05 / 10.5 | 13 / 160 |
 
-One actor at a time gives about 300 turns per second. The 16-session case
-shares one JavaScript thread and is an upper bound for latency.
+**One writer.** One Core transcript writer owns the sequence number and the
+reducer of each session. Machine output and rows from the session itself, such
+as the user's prompt, both go through it. Two writers on one sequence are not
+possible.
 
-The decision has three tiers:
+**What is stored.** Live deltas go to clients at once and never reach SQLite by
+themselves. The reducer joins them into blocks, as today
+(`components/store/src/persistence.rs:52-64`). A block is stored when it closes.
+A block that stays open is saved at most once per second, and only its new part
+is written, so a long block does not rewrite itself. Rows above 64 KiB go to the
+CAS outside the writer.
 
-1. **Live only (K3).** Text and thinking deltas, tool progress and terminal
-   bytes go from the Machine to Core and to clients. They never reach SQLite.
-2. **Append by Core, no Pack turn.** Core joins deltas into the same stored
-   rows as today and writes them in one group commit for all sessions: every
-   50 ms, or at 256 KiB. The same commit moves `D`, the last durable position
-   for that session and worker epoch. Core acknowledges to the Machine only up
-   to `D`. A row above 64 KiB becomes an Object first.
-3. **Transition.** User commands, turn start and end, permission requests,
-   lifecycle and crash, configuration, native identity, child results, wakes
-   and effect outcomes. Core appends the row and queues one message to the
-   session actor in the same commit.
+**Restart.** The reducer keeps open text, open tools, anchors and freeze floors.
+All four can be read back from the transcript: open parts, open tool rows of the
+last turn, an anchor table and the lineage record. The writer loads them before
+it accepts new output.
 
-Sending every raw event through a transition is rejected. At 278 events per
-second it would use nearly all of the writer, and with 8 KiB of state it would
-copy about 1.5 GB per day into the Log.
+**Acknowledgement.** `D` is the last Machine sequence number of a worker epoch
+whose effect is stored. One commit writes all changed rows and moves `D`.
+The acknowledgement follows later on its own path and never blocks the frame
+reader. New epochs start at 1, so their `D` has no gap. Epochs that were already
+running at the switch keep today's rule until they end.
 
-| Budget, measured in the Rust host on Hawk | Limit |
-| --- | --- |
-| Sustained transitions beside a peak append load | 20/s |
-| User command, receive to commit | p50 10 ms, p99 50 ms |
-| Append commit | p99 25 ms |
-| Added delay for a live delta | None; it never waits for a commit |
-| Session state | Target 8 KiB, hard limit 64 KiB |
-| Hot (not sealed) transcript | 512 MiB |
+**Inbox.** Some Machine events need a decision: turn start and end, permission,
+undelivered prompt, native ID, crash. Their commit also adds an inbox entry. The
+owner of the session reads the inbox in order from its own cursor, and moves the
+cursor with its state. This works the same for the Hub, which keeps the cursor
+in the main Store, and for the actor. After a crash the owner continues at its
+cursor, so nothing is lost or handled twice. The delivery queue alone would not
+do, because it can deliver out of order after a failure.
 
-Output never waits for a Pack turn or an account lock. The flow-control
-problem that blocked phase 5a of the old plan therefore does not arise here.
+**Worker buffer.** The worker keeps output until it is acknowledged, in a map
+without a limit (`src/worker.rs:91`). It gets a limit of 64 MiB, of which 4 MiB
+are reserved for turn and lifecycle events. At the limit the worker stops
+reading from the provider until space is free. The limit is a launch option that
+is off by default, and it is released only to Hawk and Falcon. OVH keeps its
+present worker and the Controller supports both.
 
-### Ledger changes this needs
+**Sealing.** When a turn is over and newer rows exist, Core packs its rows into
+one compressed Object and keeps an index row. A fork refers to the Objects of its
+parent.
+
+### The ledger
 
 | Today | Change |
 | --- | --- |
-| Each commit writes the whole state to `actors` and again to `log` (`components/store/src/actor_ledger/ledger.rs:415-424`); `log` is never pruned | The Log keeps the input and the change. Keep a state snapshot every 64 revisions and prune entries older than the last two snapshots once all readers have passed them |
-| Two turns on one actor race and one fails with "stale revision" (`components/server-runtime/src/actor_runtime/turn.rs:510-573`) | One serial lane per actor. A user command joins the lane ahead of background work |
-| A new TCP connection for each turn (`components/server-runtime/src/actor_runtime/workerd_executor.rs:18-65`) | Kept connections |
-| A turn body is limited to 64 KiB (`components/server-runtime/src/server/home_admission_http.rs:196`) | Text above 4 KiB travels as an Object reference |
-| Only a Pack turn can write | A Core `append` operation, fenced by worker epoch. A transition may also add rows, such as the user's prompt |
-| A restart without a deletion journal is allowed because nothing deletes actors | Startup supplies the Machine deletion journal |
+| The Log keeps a full state copy per revision for ever; messages, wakes, receipts and effects point to it with foreign keys (`components/store/src/actor_ledger/schema.sql`) | Keep the Log row and empty its state after 72 hours. Delete a row only when nothing points to it. Keys stay valid and an earlier release can still read the file |
+| Object reference counts only grow (`ledger.rs`, `objects`) | Emptying a Log row releases its Objects. The newest row always keeps its own. The collector then waits seven days as today |
+| A message to a deleted actor aborts the sender's commit ("recipient deleted") | The commit succeeds, and the sender gets an "undeliverable" message. The same happens to messages that wait when the actor is deleted |
+| Reading, CAS work and commit share one lock; published Objects are read and written again | Reads and CAS work leave the lock. A published Object is only pinned |
+| Two turns on one actor race and one fails | One lane per actor; user commands go first |
+| WAL limit of 1,024 frames (4 MiB) pauses background work during a backup | 64 MiB, with checkpoints by size |
 
-The Log primitive covers the transcript. No seventh primitive is added.
-req-ab5304 keeps stream data off SQLite. This plan reads that as live deltas,
-not the joined rows that make up history. Stage 1 makes that wording explicit
-in chg-zvd8v2.
+| Budget in the Rust host, with peak output and a running backup | Limit |
+| --- | --- |
+| Transitions | 20/s |
+| User command, receive to commit | p50 10 ms, p99 50 ms |
+| Output, receive to `D` | p99 1.5 s; no delay for live deltas |
+| Session state | Target 8 KiB, limit 64 KiB; text above 4 KiB as an Object |
 
-**Sealing.** When a turn has ended and its rows are no longer the newest part,
-Core packs them into one compressed Object and keeps an index row with the
-sequence range and digest. A fork refers to its parent's Objects, which
-replaces `archived_lineage_*`. This keeps the ledger file small, so backups
-and checkpoints stay short. In the benchmark one checkpoint of about 920 MB of
-WAL took 4 s.
+req-ab5304 keeps stream data off SQLite. Stage 1 adds the exact limit there:
+closed blocks, and open blocks at most once per second, are history and may be
+stored. Raw deltas and other stream payloads may not.
 
 ### Sending a prompt
 
-1. Core stores the command under the client's `cmid` and runs the session
-   turn. The turn adds the user row, puts the prompt in flight and proposes one
-   effect. The client gets its receipt after this commit.
-2. Core prepares the effect: account generation, quota hold, Machine, MCP
-   bindings. A refusal here is provably not sent and returns to the actor with
-   its reason. The actor holds the prompt and waits for a wake or a message.
-3. Core commits `MayHaveSent` and sends. The effect ID is the worker command
-   ID.
-4. The effect is class 2 while the worker can report its receipt. If the
-   worker is gone and there is no receipt, the outcome is unknown. Matrix shows
-   that to the user and never sends the prompt again by itself.
+1. The session turn stores the user row, sets the prompt in flight and proposes
+   one effect. The client gets its receipt after this commit.
+2. Core prepares the send. A refusal here is certainly not sent and goes back to
+   the session with its reason.
+3. Core commits `MayHaveSent` and writes the frame.
+4. The worker's receipt settles the effect. Without a receipt the outcome is
+   unknown. The user sees that and decides.
+
+**Revocation.** An account has a generation and a send gate. Steps 2 and 3 hold
+the gate shared: they check the generation in the commit and write the frame.
+A revocation takes the gate alone, raises the generation and lets go. After that
+no old send can start. Sends from before are known as open effects, and the
+revocation reports success only when each has stopped or settled. Until accounts
+move, the existing protected write does this job
+(`src/remote_runtime/native_admission.rs:724-769`).
 
 ### Work across sessions
 
-| Work | Design |
-| --- | --- |
-| Managed call | `call` asks for a child session, sends the prompt and waits for the child's turn-end message. It sends one notice to the parent. All operation IDs derive from the call ID, so a repeat has no effect. |
-| Peer notice and watch | The watched session sends a message at turn end. The receiver stores it in its own queue. This replaces recovery scans. |
-| Trash | `library` sends `reserve(op)` to each root session, and a session asks its children. A working session refuses. When all accept, `library` commits the operation. That single commit is the decision. Then members receive `commit`, or `abort` after any refusal. While reserved, a session queues new work instead of starting it. A wake ends a reservation without a decision by asking `library`, never by guessing. |
-| Restore | The same operation in reverse, with the recorded member list. |
-| Purge | `library` claims the operation. Effects stop the worker, purge the native conversation and write the Machine deletion journal. Then the actor is deleted and leaves a tombstone. Old epochs are fenced. |
-| Draft move between sessions | The source marks the draft "moving" under a transfer ID and sends it. The target stores it and answers. The source then removes it. A crash shows it once, as moving. |
-| Account stop, logout, revoke | Core raises the account's generation in one commit. No later effect can be claimed with the old one. Core then stops effects that were already claimed. Sessions are told by message. This replaces the lock held around Hub code. |
-| Quota hold | `quota` sends its revision to sessions with waiting work. Core checks the current hold again when it claims the effect, so a late message cannot send a parked prompt. |
+`library` reserves for one operation at a time in the whole Home, so there is no
+lock order and no deadlock. The next one starts when the first is decided, at
+most 10 s later. Slow work comes after the decision: a purge that waits for an
+offline Machine blocks only its own members.
 
-The session list treats a session as trashed from the moment `library` commits.
-Clients never see half of a folder moved.
+1. **Record.** `library` stores the operation, its member list and a deadline of
+   10 s before it asks anyone.
+2. **Reserve.** Each session answers yes or no. It says no if it works, holds a
+   work lease or is reserved. The answer names its current children; a missing
+   one is added to the stored list and asked too. A reserved session refuses new
+   prompts with 409 and grants no lease.
+3. **Decide.** All yes: one commit makes the operation final. A no, a deleted
+   member or the deadline: one commit aborts it. Only `library` decides.
+4. **Apply.** Members get the decision, repeated until each has confirmed or is
+   deleted. The list shows the new state from the decision on.
+
+**Work leases.** Before a task, call, subagent, workflow, swarm, automation run
+or wakeup starts for a session, it takes a lease from that session. The lease
+ends with the work. Trash and new work are therefore ordered by one actor. A
+lease whose work was never created ends after its deadline. While sessions are
+still in the main Store, a lease is a row that the `session_work` view also
+reads.
+
+| Promise | Design |
+| --- | --- |
+| Trash keeps everything and accepts no work (req-6d2x7a) | Only a mark on the session. The idle worker hibernates |
+| All or nothing, idle only (req-6d2x7b) | Reserve and decide |
+| Cascade and its exceptions (req-6d2x7c), work follows a continuation (req-6d2x7r) | Rules in the session crate. Member list, root and Trash epoch are stored with the operation. Work of a replaced session moves first |
+| Restore (req-6d2x7d) | An operation on the same members; refused while a purge holds them |
+| Claimed deletion (req-6d2x7e) | `library` claims members by their exact Trash time, children first, and checks handoffs again after the claim. The Machine confirms the stop and stores the ID in its deletion journal. Only then is the session marked deleted |
+| Never early (req-6d2x7f) | A wake at the owner's retention deadline; an unreadable preference means wait. After the mark, another wake at three days, or at a later Plugin deadline. Then the native conversation is purged under its fixed operation ID and the actor is removed. Objects keep seven days of grace |
+
+Moving folders without their sessions, and undoing that, changes only `library`:
+it owns the place of sessions and drafts. It is one commit.
+
+**Moving a draft.** The source hides the row and stops its timer. The target
+stores a hidden copy or refuses. The source then gives the row away in one
+commit; this is the decision. The target shows it and starts the timer with a
+new generation. A refusal, a deleted target or the deadline returns the row to
+the source. The two copies are never visible or due at the same time.
+
+**Managed calls** use fixed operation IDs from the call ID for creating the
+child, sending the prompt and telling the parent.
+
+### Operation IDs
+
+A client's `cmid` is unique only within one session, so the ledger key is
+`user / session / cmid`. The commands that a session has already seen are part of
+its state and move with it. API operations keep their digest and result when
+their domain moves. Between Homes, each sender numbers its messages per
+receiver. The receiver keeps the highest number without a gap, so removing
+repeats does not depend on the 30 day limit.
 
 ### Reads
 
-One projector reads the ledger in commit order. It stores its position in the
-same transaction as its rows, so a crash repeats no work and loses none.
+The Hub's read calls keep working: they return the last committed state from
+memory, whoever owns the session. Session list, folders, open session and
+`session_work` come from there. Transcript pages and search read the ledger and
+its Objects. MCP uses the same functions. No read decides anything.
 
-| Read | Served from | Rebuilt from |
-| --- | --- | --- |
-| Session list, folders, counts | `views.sqlite3`, with an in-memory copy for live clients. Replaces `src/core/session_broadcast.rs:118-192` | Actor state |
-| Open session: queue, drafts, state | The session actor's committed state | It is the source |
-| Transcript page | Ledger rows, then sealed Objects by sequence | It is the source |
-| Live tail | K3 buffer, then ledger from `D` | Machine replay after `D` |
-| Search | Full-text index. Today history pages are scanned backwards (`components/server-agent-api/src/server/agent_api/event_reads.rs:202-262`) | Transcript |
-| `session_work` | View table, same columns as the SQL view | Actors |
-| MCP reads | The same views and actor reads; no second path | — |
-
-A command's receipt carries its commit position. A read that must see its own
-write waits until the projector has passed that position, for at most one
-second, and otherwise reports that the view is behind. No admission decision
-reads a view.
-
-Clients keep today's wire format. After a Controller restart, live positions
-above `D` are not valid any more. The stream generation changes and the client
-takes a new snapshot. This is the existing reconnect path.
-
-### Stream, Evals, Zion and widgets
-
-- **Stream** is K3. The transcript is its durable form.
-- **Evals** is an asynchronous projection. Capture reads the ledger position
-  instead of the in-memory queue that can drop facts
-  (`components/store/src/store/eval_facts/capture.rs`). It never blocks a turn.
-- **Zion relay** stays in Rust Core as a request without durable state, and it
-  may fail without stopping a turn
-  (`components/server-runtime/src/server/memory_relay.rs`). Memory learning
-  after a turn is a class 1 effect of the session.
-- **Widgets and draft documents** are `doc` actors, with the body as an Object.
-  The session holds only the list and order. The 24 KiB widget limit and
-  "typed JSON, never executable" stay.
+- **Stream** is memory only. The transcript is its stored form.
+- **Evals** reads the ledger with a stored cursor instead of a queue that can
+  drop facts. The ledger empties nothing the cursor has not passed. Facts from
+  emptied input exist only in `evals.sqlite`, so it stays in the backup.
+- **Zion relay** stays in Core. It has no durable state and may fail without
+  stopping a turn.
+- **Widgets and drafts** are `doc` actors. The 24 KiB limit and "never
+  executable" stay.
 
 ### Falcon as a second Home
 
-Each Home has its own ledger, actors and views. A session belongs to the Home
-that created it. A message to another Home is an effect there and back: the
-sender retries under one operation ID and the receiver's `seen_ops` removes
-repeats. Each Home keeps its own `quota` actor. The account's own Home sends
-control revisions to the other. A Home that cannot be reached keeps the last
-known control, and a stop from there takes effect when the link returns. The
-client merges the two session lists. Moving a session between Homes uses the
-same export and import as the cutover below.
+Each Home has its own ledger, and a session belongs to the Home that created it.
+Actor IDs carry the Home. An account belongs to one Home. Another Home may use it
+only with a lease that carries the account generation and ends after ten
+minutes without renewal. A stop is complete when the other Home has confirmed it
+or its lease has ended. Without a lease the other Home parks work on that
+account; its own accounts and sessions go on. Claude accounts get no lease for
+other Homes. The client shows both lists together.
 
 ## Migration / Compatibility
 
-### The session port
+### Rollback floor
 
-Stage 2 adds one typed interface: `command(session, op_id, command)`, `read` and
-`subscribe`. At first the Hub is its only implementation. Callers move to it in
-small changes, and a ratchet lets the inventory only shrink. At cutover a router
-behind the port selects the owner. Coordinators such as `call` and `library`
-also use the port, so they can move before sessions do. The Hub side of the port
-stores a Trash reservation in the main Store and applies each `commit` once by
-operation ID, so a coordinator can rely on it after a crash.
+The Controller activator already has what is needed. It rolls back by itself
+when a candidate is not healthy, it checks that the rollback target would start,
+and it keeps a reader floor for project environments
+(`infra/machines/internal/matrixrelease/project_environments.go` in Columbus). A
+floor is written only when the candidate, the running release and the rollback
+target can all read the data. The Controller checks the floor before it writes.
 
-### Moving one session
+The ledger gets the same kind of floor:
 
-The owner of a session is recorded in the ledger as `(session, owner,
-generation)`. No record means Hub.
+1. Release R can read and write everything of a stage, including the way back,
+   but does not start using it.
+2. After R is accepted, the next activation writes the floor. It can follow at
+   once.
+3. Only with the floor in place does the Controller store "in use" in the ledger.
+   From then on every release obeys that mark, also after a rollback.
 
-1. The session is idle: no turn, no open edit, no uncertain effect, no
-   reservation. The router holds new commands for this session.
-2. The Hub flushes its write queue, marks the session "handing over" in the
-   main Store and drops it from memory.
-3. Core reads the session, builds the actor state and moves large bodies to
-   Objects. The command IDs that the Hub already accepted go into `seen_ops`, so
-   a client that repeats a command gets the old receipt.
-4. One ledger commit creates the actor and sets the owner. **This commit is the
-   decision.** Held commands then go to the actor.
-
-After a crash the ledger decides. If the commit exists, the actor owns the
-session. If not, Core removes the mark and the Hub continues. There is never a
-moment with two writers. Commands wait briefly and are not refused. A held
-command has no receipt yet, so a client sends it again after a crash.
-
-A **running turn never moves**. The session moves after the turn ends. New
-sessions move first, because they need no import. Then idle sessions move in
-the background, newest activity last. A session that is never idle at a check
-moves at its next turn end, before the next prompt is taken from the queue.
-Trashed sessions move like idle ones.
-
-Old transcript rows are not part of the handover. A background job seals them
-from the main Store into Objects, checks row count and digest, and then changes
-the index. Until then reads go to the old rows.
-
-**Before the switch: shadow.** The Pack gets a copy of every command and event
-that the Hub handles. It commits to a shadow actor that has no effects and no
-messages. A checker compares queue, draft index, in-flight prompt, holds, turn
-state and configuration at every turn end. It records field names and digests,
-never text.
-
-**No manual steps.** The Controller moves groups by itself: one new session,
-then 1, 10 and 100 percent of new sessions, then idle ones. Each step needs a
-clean comparison and no failed handover in the group before. One mismatch stops
-the rollout and returns that group to the Hub.
-
-### Going back
-
-The **mirror** writes everything that has moved to the old tables, in the old
-format, from the ledger. It starts with the transcript in Stage 3 and stops in
-Stage 8. During this time Core acknowledges
-output to the Machine only when both the ledger and the mirror have it. This
-adds no delay for users, and an old release finds no gap.
+Rules that keep this true: the schema only grows; a new field or command is read
+by one release before another writes it; the startup check also opens the ledger;
+the NixOS bootstrap release is moved past the floor first.
 
 | Situation | Way back |
 | --- | --- |
-| Before a session moves | Turn off the group. Nothing else changes. |
-| Session moved, new release runs | Reverse handover at idle: the actor commits "released" with a new generation, the mirror catches up, the Hub loads the session. |
-| Whole release must go back | Drain the mirror, then activate the old release. It reads the old tables. |
-| New release cannot start | A small exporter in the release finishes the mirror from the ledger, then the old release starts. The activator runs it; no person is needed. |
-| New release returns later | Triggers on the old session tables mark rows that the old release wrote. Marked sessions are imported again with a new generation. |
-| A domain with no old format (new Swarm work) | Its rows wait in the ledger until the new release returns. |
+| A candidate does not start or is not healthy | The activator returns to the previous release, which knows the ledger. No person needed; exists today |
+| A release fails later and restarts again and again | New in Stage 5: after five failed starts the host returns once to the last accepted release above the floor |
+| One session makes the rules fail | That session stops with a clear error, Stop still works, others go on. Its last good states are kept for 72 hours |
+| Something is wrong with the actor path for a group | Its sessions go back to the Hub (below). No release change |
+| Both releases fail | A person selects a repair release, as today |
+| The ledger is damaged | Restore from backup, as for the main Store today |
 
-**The exact point of no return is the first ledger commit after the mirror is
-turned off (Stage 8).** Before it, every state can go back without an export by
-hand. After it, going back needs a full export from ledger to the old schema.
-The code for that export is kept until Stage 9 and is then deleted.
+**What is lost:** from the first floor on, no release from before the ledger can
+run on this data. That is the exact point after which going back that far needs
+an export. No such export is built. The way back to the Hub ends when Stage 11
+deletes the Hub.
 
-### Stages
+### Moving a session
 
-Sizes: S is one reviewable change, M a few, L about ten, XL more than that. Each stage
-can be deployed alone and keeps the old path working. No stage stops a running
-agent.
+The ledger records `(session, owner, generation)`. No record means Hub. A
+session can move when no turn runs and no effect is open. Queue and drafts move
+with it. A running turn never moves; the session moves right after it.
 
-| Stage | Result you can see | Gate | Size | Needs |
+1. The Hub holds new commands and empties its write queue. A fence row for the
+   session goes into the main Store. Triggers on all tables that move with a
+   session refuse every write while the fence exists, whoever writes. The same
+   transaction checks again that the session is idle.
+2. Core loads the state from the fenced rows. It must equal the state in memory.
+   If not, the fence is removed, the Hub goes on and the rollout stops.
+3. One ledger commit creates the actor and sets the owner. **This decides.**
+4. Held commands go to the actor.
+
+After a crash the ledger tells who owns the session, and the fence is removed or
+kept to match. The old row stays behind the fence until Stage 11, because other
+tables still refer to it.
+
+**Back to the Hub** has two phases:
+
+1. The actor stops taking commands and waits until its open effects and
+   deliveries are done. All accepted work is then in its state.
+2. Core writes that state to the main Store in one transaction, with its
+   revision, and reads it back. Only if it is equal does a ledger commit give the
+   session to the Hub, with a new generation.
+
+A crash before the last commit leaves the actor as owner, and the export is
+repeated.
+
+**Order.** One new session, then all new and idle sessions of that provider,
+then the next provider. A clean check is enough to go on; there is no waiting
+period. Claude is last. Sessions that take part in one Trash or draft move may
+have different owners during this time. That works because Hub and actor run the
+same rules. The Hub stores its reservation before it answers.
+
+**Domains.** A domain moves as a whole: fence writes, check, import, compare,
+one ledger commit. "Empty" is checked behind the fence. If rows exist, the
+import runs. Every domain has a tested import, also those that are empty now.
+
+### Backup and restore
+
+A backup takes `evals.sqlite`, the main Store, `home.sqlite3`, the CAS and then
+the manifest. No session moves while it runs, so both databases agree on the
+owner. The Hawk backup must include the ledger and CAS, with one tested restore,
+before Stage 6 switches.
+
+After a restore, deleted sessions must not come back:
+
+- The Controller keeps a list of deleted actor IDs beside `home-epoch.json`,
+  outside the backup, and applies it at start.
+- Machine journals hold plain session IDs
+  (`components/machine/src/machine_broker/deletions.rs:34`). They are translated
+  to full actor IDs. A plain ID would match nothing.
+- Sessions on a remote Machine stay closed until that Machine has connected and
+  told which of them it has deleted. This needs a new question in the Machine
+  protocol, so OVH cannot answer it. There a session stays closed until the user
+  opens it, and the Machine refuses an ID that is in its journal.
+
+### Stages and tracks
+
+Sizes: S is one change, M a few, L about ten, XL more. A stage may be developed
+before its needs are met; only its switch waits.
+
+| Stage | Result | First changes | Size | Switch needs |
 | --- | --- | --- | --- | --- |
-| 0. Finish the open branches | Quota holds decide dispatch; accepted prompts survive a crash; Swarm runs as an actor | Their own gates | — | — |
-| 1. Ledger for volume | Snapshots and pruning, lanes, kept connections, Core append, sealing | Budget table above met in the Rust host under backup and peak append load | L | 0 |
-| 2. Session port | Callers use commands and views, not Hub methods | Direct Hub callers outside the port: zero; behavior tests unchanged | XL | — |
-| 3. Transcript in the ledger | A killed Controller loses no agent output | Kill test at every step between receive and acknowledge; row digests equal to the old table | L | 1 |
-| 4. Views | List, search, session work and MCP reads come from views | Views equal old reads on a copy of the live Store; deleting the file rebuilds it | L | 2, 3 |
-| 5. Coordinators | Calls, notices, Trash, purge and draft moves run as actors through the port | Kill test at every message; Trash is all or nothing; Trash and task admission never both succeed | L | 1, 2 |
-| 6. Sessions | First new, then all sessions are actors; mirror on | 1,000 turns in shadow without an unexplained difference; handover, reverse handover and old-release start tested | XL | 3, 4, 5 |
-| 7. Other domains | Accounts, automations, workflows, tasks, preferences, documents, plugins, catalog, experiments, auth and Machine records | For each domain: shadow equal, switch, mirror, way back tested | XL | 1; session-bound ones need 6 |
-| 8. Close the main Store | Mirror off; main Store opened read-only | All sessions and domains moved; full export and import test on a copy; two later releases ran without using the way back | M | 6, 7 |
-| 9. Delete | Hub, old Store and migration code are gone | The gone-test below | L | 8 |
-| 10. Falcon Home | Sessions can live on Falcon with Hawk down | Two-Home test with a cut link; no operation runs twice | L | 6; chg-24jrxg |
+| **1. Ledger for volume** (`matrix/ledger-volume`) | Budget table met in the Rust host | Empty old Log rows and release Objects; "undeliverable" instead of abort; reads and CAS outside the lock, then lanes and Rust slots | L | `swarm-actor` |
+| **2. Session rules** (`matrix/session-rules`) | Hub calls the crate; behavior the same | Crate, state type and dependency check; queue and dispatch rules; then the slices below | L | — |
+| **3. Transcript reducer** (`matrix/transcript-reducer`) | Reducer with open parts and reload, no I/O | Move `EventReducer` to its own crate; save and load its state; test that a reload at any event gives the same rows | M | — |
+| **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
+| **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
+| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider | L | 2, 6 |
+| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
+| **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and remove `session_work` and the old locks | L | 8 |
+| **10. Domains** | Each domain in the ledger | Empty ones first: swarm, workflow, automation, subagent; then preferences, catalog, plugins, agents, experiments, CI; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8 |
+| **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
+| **12. Falcon Home** | Falcon works with Hawk down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
+| **13. Worker limit on OVH** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
 
-Can run in parallel: 1 with 2; 3 with 5; 4 with 5 once 3 has landed; the domains
-of 7 with each other and, apart from session-bound ones, with 3 to 6; 10 with 7
-to 9. The longest chain is 1, 3, 4, 6, 8, 9.
+Slices of Stage 2, each a separate change:
 
-Swarms, workflows, automations, subagents and session policy intents have no
-rows in the live Store. They move without an import and can go first in
-Stage 7.
+| Slice | From | About |
+| --- | --- | --- |
+| Queue, dispatch, turn end | `hub_queue`, `hub_in_flight`, `hub_dispatch_origin` | 4,500 lines |
+| Drafts, timers, wakeup | `hub_queue/drafts`, `draft_transfers`, `hub_wakeup` | 1,900 |
+| Status, crash, wrap-up | `runtime_reconciliation`, `runtime_epoch_fence`, `startup_failure`, `hub_wrap_up` | 2,700 |
+| Configuration, Provider pins | `hub_config`, `hub_provider_pins` | 3,100 |
+| Context, fork, lineage | `session_continuation`, `clear_conversation`, `session_fork`, `context_rollover` | 6,000 |
+| Trash, parent, notices | Rules for one session from `session_trash`, `session_parent`, `hub_peer_notice`; leases | Part of 7,000 |
+
+This works because most Hub methods already take the lock, change one `Session`
+and send the results afterwards; `drain_decision` is already a pure function
+(`src/core/hub_queue.rs:253`). Each slice also makes its writing calls async, so
+that they can wait for a commit later. That replaces a separate stage to change
+all callers. Existing tests stay and run against the Hub. No second rule set
+exists, so no shadow comparison is needed. One check remains: at idle points the
+Controller loads a session from its rows and compares it with memory. It proves
+the import on live data before anything moves.
+
+**At the same time now:** 1, 2, 3, 4, 5 and the empty domains of 10. **Then:** 6
+beside the rest of 10. **Then:** 7, 8, 9, 11 in order. 12 runs beside 9 to 11.
+Longest chain: 1, 6, 7, 8, 9, 11.
+
+| Track | Owns these files |
+| --- | --- |
+| 1 | `components/store/src/actor_ledger/`, `components/server-runtime/src/actor_runtime/`, `home_admission_http/` |
+| 2 | The session rules crate, `src/core.rs`, `src/core/` except `hub_events.rs` |
+| 3, then 6 | The reducer crate, `components/store/src/persistence.rs`, `src/core/hub_events.rs`, `src/remote_runtime/highwaters.rs`, `src/worker.rs`, a new transcript module |
+| 4 | The Claude check and its fixtures. It reads Machine code and does not change it |
+| 5 | `startup_restore.rs` (startup check), release metadata in `flake.nix`; in Columbus `infra/machines/internal/matrixrelease/` |
+| 10 | One domain directory each, with its Pack or crate |
+
+Two tracks meet in few places. Stage 6 needs `next_seq` and the log out of
+`Session`; track 2 does that as its first change. Track 1 owns the ledger schema,
+and others ask it for tables.
 
 ### Deletion list
 
 | Stage | Goes away |
 | --- | --- |
-| 2 | Public Hub methods without a caller; tests that use Hub fields directly move to the port |
-| 3 | `StoreWrite::AppendEvent` as the durable path; acknowledgement before commit; in-memory `highwaters` as authority |
-| 4 | `session_broadcast.rs` list building, history page scan, `session_work` SQL view, eager and cold history loading, Evals capture queue |
-| 5 | Managed-call coordinator recovery, peer notice recovery and waves, `folder_tx_lock`, `draft_transfer_locks`, the Trash transaction |
-| 6 | Shadow checker after the last group; for moved sessions all of `hub_queue`, `background_jobs` dispatch and startup restore are unused |
-| 7 | Reconciler and retention loops per domain, `with_portable_account`, `external_intake` memory ledger |
-| 8 | The mirror, its triggers and the reverse handover |
-| 9 | `src/core.rs` and `src/core/` (48,311 lines with tests), session writers in `components/store/src/store` (156,340 lines in all; readers that views or actors still use move first), all legacy tables, both migration trees, PostgreSQL support and its 120 test files, the exporter, `tools/session-mutation-inventory.json` |
+| 6, 8 | `StoreWrite::AppendEvent`, acknowledgement before commit, history loading in `session_residency.rs` |
+| 7, 8 | For moved sessions: `StoreWrite`, dispatch loop, scheduler, startup restore |
+| 7 | `folder_tx_lock`, `draft_transfer_locks`, the SQL Trash transaction |
+| 9 | `session_work` view, call and notice recovery loops |
+| 10 | One reconciler and its tables per domain, `with_portable_account`, the Evals capture queue |
+| 11 | `src/core.rs`, `src/core/` (48,300 lines with tests, less the extracted rules), the way back, main Store code, both migration trees, PostgreSQL support, the write inventory |
 
-About 2,400 tests sit in files that use the Hub. A test is deleted only when a
-port, Pack or ledger test covers the same behavior. Each stage records that
-mapping.
+A test is deleted only when a crate or ledger test covers the same behavior.
 
-**Gone-test.** All of these hold, and a check in `just verify` keeps them true:
+**Gone-test.** `just verify` keeps these true after Stage 11:
 
-1. `src/core.rs` and `src/core/` do not exist, and no code names `Hub` or
+1. `src/core.rs` and `src/core/` do not exist. No code names `Hub` or
    `StoreWrite`.
-2. The write inventory is empty and its checker rejects any new entry.
-3. The Controller starts and passes its tests with no main Store file.
-4. On Hawk, no process has the main Store open for writing. The file's digest
-   does not change over a full day of use.
-5. Only the `HomeWriter` module opens `home.sqlite3` for writing.
-6. Deleting `views.sqlite3` and `evals.sqlite` loses nothing except time.
+2. The Controller starts and passes its tests with no main Store file.
+3. On Hawk no process opens the main Store for writing.
+4. Only `HomeWriter` opens `home.sqlite3` for writing.
+5. Every old transcript range is in the ledger or CAS, with equal count and
+   digest, and no read uses the old tables. This is checked before anything is
+   deleted.
 
 ### Living requirements that change
 
-Each stage updates these on its own branch, together with the code.
-
 | Requirement | Change | Stage |
 | --- | --- | --- |
-| req-ab5304 | Live deltas stay off SQLite; joined history rows are allowed | 1 |
-| req-ab5305 | Views file, transcript and journal added to backup and restore | 1, 4 |
-| req-69cxxv, req-9z05jr | Hub residency replaced by actors and views | 6 |
-| req-6d2x7b, req-6d2x7e | Reserve and commit by message; same promise to the user | 5 |
-| req-e1000a, req-e1000b | Uncertain prompt is an effect outcome | 6 |
-| req-6d2w4a to req-6d2w4h | Main Store rules end; ledger rules replace them | 9 |
-| req-v8rdhq, req-rs7tq2 | Read admission and persistence custody move to the ledger | 6, 9 |
+| req-ab5304, req-ab5305, req-ab5309 | History limit, main Store in the backup order, "undeliverable" | 1, 6 |
+| req-ab5307 | Ledger floor and return after failed starts | 5 |
+| req-69cxxv, req-9z05jr | Residency replaced by committed state in memory | 7, 8 |
+| req-6d2x7b, req-6d2x7e | Same promises, by operation instead of SQL transaction | 7 |
+| req-e1000a, req-e1000b | Uncertain prompt is an effect outcome | 7 |
+| req-6d2w4a to req-6d2w4h, req-v8rdhq, req-rs7tq2 | End with the main Store | 11 |
 
 ### Risks
 
 | Risk | Proposed solution |
 | --- | --- |
-| Writer contention or fsync pauses exceed the budget | Group commit, user commands first, Objects above 64 KiB. If Stage 1 still misses: move the transcript to its own file with its own writer, and send the actor message after that commit, repeated from `D` |
-| Session rules in the Pack differ from the Hub | Shared test vectors, as for quota holds; shadow at every turn end; one mismatch stops the rollout |
-| The port hides a caller that depends on Hub lock order | Move callers by command family; race tests for each family before the ratchet drops |
-| Pack pool failure stops all sessions | Core accepts and stores commands; Stop needs no Pack; last known good Pack; 10 s turn deadline |
-| A bad Pack release corrupts state | Versioned state schema; the candidate replays recorded inputs before it gets traffic; snapshots allow a return to an older revision |
-| Ledger grows or backup gets slow | Sealing, pruning, a 512 MiB alarm; background work pauses at the WAL limit as today |
-| Mirror falls behind | Machine acknowledgement waits for it, so the worker keeps the output. Stop moving more sessions when lag passes one second. Worker retention limits are tested in Stage 6 |
-| The Home's daily budget limit parks prompts | Prompt and internal effects reserve zero. Provider spending stays with `quota` |
-| Purged text stays in sealed Objects for the seven-day grace | An Object with one owner is deleted at purge without grace. A shared fork prefix stays while a fork uses it |
-| Session state grows past its limit | Queue and drafts keep only references; the limit gives a clear refusal, never a cut |
-| A stop from Hawk cannot reach Falcon | Falcon keeps the last control and shows that the link is down. The user can stop on Falcon directly |
+| The single writer is too slow under load | Measure in Stage 1 before anything depends on it. Fallback: the transcript in its own file, read through the same inbox |
+| A rule in the Hub depends on two sessions or on lock order | Pass the other session's facts in as input. What cannot be passed stays in the Hub until `library` or `call` takes it |
+| A Controller release changes Claude's tools or instructions by accident | The Claude check blocks the release |
+| Many Controller restarts reach Claude through usage reads or renewals at start | The check counts commands at start. Combine switches into few releases |
+| A write path is missed by the fence | Triggers in the database, not a list of callers |
+| The state of a newer release is not readable after a rollback | One release reads before the next one writes; test with a file written by the newer one |
+| Output fills the worker while the Controller is down | The worker pauses the provider at its limit. On OVH the present behavior stays |
+| The Hawk disk is lost with the list of deleted sessions, and OVH cannot list its own | Copy the list to a second host on every purge. Until then restored OVH sessions are marked "restored, check before use" |
+| Mixed ownership lasts long because of Claude | Stage 8 follows Stage 7 directly |
 
 ### Decisions for the owner
 
-1. **PostgreSQL.** The ledger is SQLite only, and Hawk runs SQLite. The plan
-   ends PostgreSQL support in Stage 9. Recommended: yes.
-2. **Old data.** After Stage 9 the old main Store file (2.9 GB) is an archive
-   that nothing reads. Deleting it cannot be undone. Recommended: keep it until
-   one restore from the new backup has been tested, then delete it.
+1. **PostgreSQL** support ends in Stage 11. The ledger is SQLite only and Hawk
+   runs SQLite. Recommended: yes.
+2. **The old main Store file** (2.9 GB) can be deleted after one restore from the
+   new backup has worked. Deleting cannot be undone. Recommended: yes, then.
 
 ## Delta
 
 ### ADDED req-hs7a01: One owner writes a session at any time
 
-The ledger records which side owns a session, with a generation. A handover
-happens only when the session is idle, and one ledger commit decides it. After
-a crash the ledger alone decides the owner. A writer with an older generation
-changes nothing. A running turn never moves. Users need no action and see no
-refused command.
+The ledger records which side owns a session, with a generation. One ledger
+commit decides a move, and after a crash the ledger alone decides the owner.
+While a session moves, the main Store refuses every write to its rows. A session
+moves only when no turn runs and no effect is open. No accepted command is lost
+or done twice, in either direction.
 
-- Verified-by: manual:Stop the Controller before and after each handover step, in both directions. Check that exactly one side accepts a command and that queue, drafts and the in-flight prompt are unchanged.
+- Verified-by: manual:Stop the Controller after each step of a move in both directions. Check that one side accepts a command and that queue, drafts and receipts are equal.
 
-### ADDED req-hs7a02: Agent output is durable before it is acknowledged
+### ADDED req-hs7a02: Agent output is stored before it is acknowledged
 
-Core acknowledges output to the Machine only after its row and position have
-been committed. Live deltas go to clients without waiting and are never written
-to SQLite. A row that needs a decision commits together with one message to the
-session actor. Rows from an old worker epoch are refused.
+Core acknowledges Machine output only after its rows, its position and its inbox
+entry are committed together. Raw deltas are never written to SQLite. An open
+block is saved at most once per second. The owner of the session handles inbox
+entries in order and once. Acknowledging never blocks other sessions.
 
-- Verified-by: manual:Kill the Controller during a long answer at each step between receive and acknowledge. Check that the transcript has every row once after reconnect.
+- Verified-by: manual:Kill the Controller at each step between receive and acknowledge. Check that every row appears once and that the turn end is handled once.
 
-### ADDED req-hs7a03: A prompt is sent at most once without proof
+### ADDED req-hs7a03: An uncertain prompt is never sent again by Matrix
 
-A prompt is one effect of the session actor with a stable ID. A refusal before
-sending returns the prompt to the queue with a reason. A possible send without
-a receipt is shown as unknown and is never repeated by Matrix.
+A prompt is one effect with a stable ID. A refusal before sending returns it to
+the queue with a reason. A possible send without a receipt is shown as unknown
+and waits for the user. After a revocation has been confirmed, no send with the
+old account generation can start.
 
-- Verified-by: manual:Cut the Machine link before the send, after the send and before the receipt. Check for no second prompt and an unknown state only where a send was possible.
+- Verified-by: manual:Cut the Machine link before the send, after it and before the receipt, and revoke the account at the same points. Check that no second prompt and no late prompt is sent.
 
 ### ADDED req-hs7a04: Work across sessions has one deciding commit
 
-A coordinator actor owns each operation over several sessions. Members reserve,
-the coordinator commits the decision, and members apply it. A refusal or crash
-before the decision changes no member. No client sees a partial result. A
-reserved session starts no new work.
+An operation and its member list are stored before any member is asked. One
+commit decides it. A refusal, a deleted member or the deadline aborts it and
+changes nothing. New work and Trash for a session are ordered by that session,
+so they never both succeed. No client sees a partial result.
 
-- Verified-by: manual:Move a folder with nested sessions to Trash while one member starts a task. Stop the Controller after each message. Check that all members moved or none did.
+- Verified-by: manual:Trash a folder with nested sessions while one starts a task and another is deleted. Stop the Controller after each message. Check that all moved or none did and that no reservation stays.
 
-### ADDED req-hs7a05: Views are rebuilt, never trusted
+### ADDED req-hs7a05: Every release that can run understands the ledger
 
-Views follow the ledger in commit order. No admission decision reads them. A
-deleted or damaged view file is rebuilt from the ledger and Objects while
-sessions keep running. A read reports when its view is behind.
+The host refuses to activate, or roll back to, a Controller release below the
+ledger's reader floor. The Controller uses a new kind of ledger data only when
+the floor covers it. A rollback to any release above the floor keeps all sessions
+usable without an export.
 
-- Verified-by: manual:Delete the view file under load. Check that commands still work and that the rebuilt list, search and session work equal the old ones.
+- Verified-by: manual:On a copy of a Home with moved sessions, activate the oldest release above the floor and one below it. Check that the first serves every session and the second is refused.
 
-### ADDED req-hs7a06: Stop works without a Pack
+### ADDED req-hs7a06: The migration does not change what Claude can observe
 
-Core can fence and stop a session's worker while the Pack pool is down. It
-stores new user commands and runs them when the pool returns.
+No migration stage deploys to a Machine that runs Claude. For an equal session,
+the binary, arguments, environment, unit, instructions, tool schema, credentials
+and egress of a Claude launch stay equal. No start, move or rollback sends a
+Claude prompt, probe or poll that the release before would not have sent. The
+limits per Claude account do not rise. Claude sessions and accounts move after
+all other providers. No test uses a live Claude account. A Controller release of
+this migration is refused if the check fails.
 
-- Verified-by: manual:Stop the Pack pool during a turn. Stop the session, send a prompt, restore the pool and check that the prompt runs once.
+- Verified-by: manual:Run the Claude check of Stage 4 on every release. Compare launch fields, the OVH desired set and all commands sent to a fake Machine at start, handover and rollback with the accepted release.
 
 ### ADDED req-hs7a07: The legacy server stays gone
 
-After Stage 9 the six points of the gone-test hold. The repository check
-rejects a new writer outside the ledger.
+After Stage 11 the gone-test holds. The repository check refuses a new writer
+outside the ledger.
 
-- Verified-by: manual:Run the gone-test on a clean checkout and on Hawk after a full day of use.
+- Verified-by: manual:Run the gone-test on a clean checkout and on Hawk.
+
+### ADDED req-hs7a08: Every durable item has a named target
+
+Each table, settings key, data file, shared in-memory coordinator and background
+loop of the Controller has a row in the inventory with its target. The check
+reads the code registries. A new item without a row fails it.
+
+- Verified-by: manual:Add a table, a settings key, a data file and a shared static in a scratch branch. Check that each one fails the inventory check.
+
+### ADDED req-hs7a09: A restore does not bring deleted sessions back
+
+After a restore, all sessions that were deleted since the backup stay deleted.
+Deletions are matched by full actor ID. Sessions of a remote Machine are not
+opened before that Machine's deletions are known or enforced by the Machine.
+
+- Verified-by: manual:Delete sessions on a local and a remote Machine, restore an older backup and check that neither returns, with the remote Machine first offline.
 
 ## Verification
 
-- Verified-by: manual:Before Stage 6, start the previous release on a copy of a Home with moved sessions and check that every session opens with its queue, drafts and full transcript.
-- Verified-by: manual:Before Stage 8, export a full Home to the old schema and import it again, then compare row counts and digests.
+- Verified-by: manual:Restore the full Hawk backup set to an empty Home before Stage 6 and compare counts and digests.
+- Verified-by: manual:Before Stage 7, load every session from its rows at idle and compare it with memory. Require no difference.
