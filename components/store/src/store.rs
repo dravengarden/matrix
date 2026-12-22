@@ -453,7 +453,7 @@ use crate::digest::hex_sha256;
 /// occasionally carry stray NUL bytes (terminal control noise); they carry no
 /// meaning in our stored text, so we drop them rather than lose the row. Call
 /// this on any value bound to a `jsonb` column.
-fn strip_nul(value: &mut serde_json::Value) {
+pub(crate) fn strip_nul(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) if s.contains('\0') => s.retain(|c| c != '\0'),
         serde_json::Value::Array(arr) => arr.iter_mut().for_each(strip_nul),
