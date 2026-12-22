@@ -3,6 +3,7 @@
 //! the long-running scheduler, reconciliation and dispatcher tasks.
 
 use super::*;
+use crate::core::HandoffOwner;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
 /// read without activating any host.
@@ -240,11 +241,35 @@ pub fn spawn_runtime_reconciliation(
                     "runtime reconciliation settled without detached owners"
                 );
             }
-            if !hub.runtime_reconciliation_pending() {
+            let handoffs_left = settle_lost_handoffs(&hub, &router, |machine_id| {
+                runtime_machine_settled(&machine_control, &router, machine_id, absence_expired)
+            });
+            if !handoffs_left && !hub.runtime_reconciliation_pending() {
                 return;
             }
             wait = MACHINE_RECONNECT_SWEEP_INTERVAL;
         }
+    })
+}
+
+/// Prompts of the process before that nobody would see: whether some are left
+/// for the next look. `settled`: what the Machine reports now is all it has.
+pub(super) fn settle_lost_handoffs(
+    hub: &Hub,
+    router: &crate::runtime_router::RuntimeRouter,
+    settled: impl Fn(&str) -> bool,
+) -> bool {
+    hub.settle_lost_handoffs(|meta| {
+        if !settled(&meta.machine_id) {
+            return HandoffOwner::Unknown;
+        }
+        router
+            .runtime(&meta.machine_id)
+            .filter(|runtime| runtime.connected())
+            .and_then(|runtime| runtime.worker_snapshot(&meta.id))
+            .map_or(HandoffOwner::Gone, |worker| {
+                HandoffOwner::Reported(Box::new(worker))
+            })
     })
 }
 

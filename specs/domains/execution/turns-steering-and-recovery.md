@@ -202,6 +202,17 @@ provider and across a Controller release. A prompt whose transmission had begun
 becomes a recovery draft instead. After a crash of the Controller neither it
 nor the prompts behind it go out until the session is used again.
 
+A crash of the Controller can leave a prompt that was handed over and not yet
+acknowledged. Neither the queue nor the drafts nor the transcript shows it.
+Shortly after the Machine has reported its workers, or after ten minutes
+without the Machine, each such prompt of any provider is visible again. It is
+in the transcript when its worker has it. Otherwise it becomes one recovery
+draft, with a note that its delivery is unknown. While a worker may still show
+that it has the prompt, the prompt waits for that answer. It is never sent by
+itself, and a client that submits it again adds nothing. When the worker shows
+the prompt after the draft was made, the same Controller process removes the
+draft unless the owner changed it. After a further restart the draft stays.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -235,6 +246,7 @@ nothing. A session whose worker is gone shows it as queued until it is sent
 or resumed.
 
 Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
+`src/core/lost_handoffs.rs`, `components/server-runtime/src/server/startup_tasks.rs`,
 `src/remote_runtime/notice_recovery/teardown.rs`, `src/core/hub_queue/submit.rs`,
 `src/core/hub_wakeup.rs`, `src/scheduler.rs`,
 `components/server-runtime/src/server/session_api/prompt_admission.rs`.
@@ -269,6 +281,12 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_go_out_in_turn`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_wait_for_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_whose_transmission_began_stays_a_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_worker_answers_leaves_the_prompt_in_the_transcript`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_after_a_lost_prompt_leaves_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_claude`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
 
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
 

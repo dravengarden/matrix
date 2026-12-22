@@ -756,3 +756,141 @@ pub(super) async fn a_prompt_whose_transmission_began_stays_a_draft<C: Controlle
         assert_eq!(controller.drafts(returned), 0);
     }
 }
+
+/// Whatever happens later, the owner finds the lost prompt in one draft and
+/// nothing sends it: not another restart, not the client that repeats it.
+async fn stays_one_draft<C: Controller>(
+    mut controller: C,
+    directory: &Path,
+    machine: &Machine,
+    (session, id): (&str, &str),
+) {
+    let sent = machine.settled().await.len();
+    for how in [End::Release, End::Crash] {
+        assert_eq!(controller.seen(session, id), (0, 1, 0), "before {how:?}");
+        controller.submit(session, id, id).await;
+        controller.end(how).await;
+        controller = C::start(directory, machine).await;
+        assert!(!controller.settle_handoffs(false).await);
+        controller.submit(session, id, id).await;
+        controller.reconnect(machine).await;
+        assert_eq!(machine.settled().await.len(), sent, "sent after {how:?}");
+        assert_eq!(controller.seen(session, id), (0, 1, 0), "after {how:?}");
+    }
+}
+
+/// The worker lives on and runs it, but the Controller was killed first.
+pub(super) async fn a_crash_before_the_worker_answers_leaves_the_prompt_in_the_transcript<
+    C: Controller,
+>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = C::start(directory.path(), &machine).await;
+    controller.add_session("claude").await;
+    machine.hold_events(true);
+    controller.submit("claude", "prompt", "prompt").await;
+    reached(&controller, &machine, 1).await;
+    assert_eq!(controller.seen("claude", "prompt"), (0, 0, 0));
+    controller.end(End::Crash).await;
+    machine.hold_events(false);
+    let controller = C::start(directory.path(), &machine).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    assert!(!controller.settle_handoffs(false).await);
+    assert_eq!(controller.seen("claude", "prompt"), (0, 0, 1));
+    assert_eq!(controller.drafts("claude"), 0);
+}
+
+/// An idle worker whose next prompt never reached it, and the end of the
+/// Controller that sent it.
+async fn prompt_lost<C: Controller>(directory: &Path, machine: &Machine) -> C {
+    let controller = C::start(directory, machine).await;
+    controller.add_session("claude").await;
+    controller.submit("claude", "before", "before").await;
+    reached(&controller, machine, 1).await;
+    machine.finish("claude");
+    machine.settled().await;
+    machine.lose_prompts(true);
+    controller.submit("claude", "prompt", "prompt").await;
+    machine.settled().await;
+    assert!(machine.lost_prompt().is_some(), "not sent");
+    controller.end(End::Crash).await;
+    machine.lose_prompts(false);
+    C::start(directory, machine).await
+}
+
+pub(super) async fn a_crash_after_a_lost_prompt_leaves_one_draft<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller: C = prompt_lost(directory.path(), &machine).await;
+    controller.reconnect(&machine).await;
+    machine.settled().await;
+    // The Machine has nothing to say about it, however long one waits.
+    assert_eq!(controller.seen("claude", "prompt"), (0, 0, 0));
+    assert!(!controller.settle_handoffs(false).await);
+    let lost = ("claude", "prompt");
+    stays_one_draft(controller, directory.path(), &machine, lost).await;
+}
+
+/// The launch was lost with the prompt behind it.
+pub(super) async fn a_crash_without_a_worker_leaves_one_draft<C: Controller>(of: Option<&str>) {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = launch_lost(directory.path(), &machine, of).await;
+    controller.end(End::Crash).await;
+    machine.lose_launches(false);
+    let mut controller = C::start(directory.path(), &machine).await;
+    controller.reconnect(&machine).await;
+    machine.settled().await;
+    assert_eq!(controller.seen("lost", "first"), (0, 0, 0));
+    assert!(!controller.settle_handoffs(false).await);
+    assert_eq!(controller.seen("lost", "second"), (1, 0, 0));
+    stays_one_draft(controller, directory.path(), &machine, ("lost", "first")).await;
+}
+
+/// The Machine is gone for long. When it comes back its worker returns the
+/// prompt, which the owner has had as a draft since.
+pub(super) async fn a_crash_and_an_absent_machine_leave_one_draft<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller: C = prompt_lost(directory.path(), &machine).await;
+    machine.drop_connection();
+    machine.settled().await;
+    assert!(controller.settle_handoffs(false).await, "decided too early");
+    assert_eq!(controller.seen("claude", "prompt"), (0, 0, 0));
+    assert!(!controller.settle_handoffs(true).await);
+    assert_eq!(controller.seen("claude", "prompt"), (0, 1, 0));
+    let command = machine.lost_prompt().unwrap();
+    machine.return_prompt("claude", &command, "prompt", "prompt");
+    controller.reconnect(&machine).await;
+    let lost = ("claude", "prompt");
+    stays_one_draft(controller, directory.path(), &machine, lost).await;
+}
+
+/// The absent Machine comes back, and its worker had the prompt all along.
+pub(super) async fn a_late_echo_takes_an_unchanged_draft_away<C: Controller>() {
+    for edited in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let controller = C::start(directory.path(), &machine).await;
+        controller.add_session("claude").await;
+        machine.hold_events(true);
+        controller.submit("claude", "prompt", "prompt").await;
+        reached(&controller, &machine, 1).await;
+        controller.end(End::Crash).await;
+        let mut controller = C::start(directory.path(), &machine).await;
+        assert!(controller.settle_handoffs(false).await, "its turn runs");
+        assert_eq!(controller.seen("claude", "prompt"), (0, 0, 0));
+        machine.drop_connection();
+        machine.settled().await;
+        assert!(!controller.settle_handoffs(true).await);
+        assert_eq!(controller.seen("claude", "prompt"), (0, 1, 0));
+        if edited {
+            controller.edit_drafts("claude", "changed");
+        }
+        machine.hold_events(false);
+        controller.reconnect(&machine).await;
+        assert_eq!(machine.settled().await.len(), 1, "sent again");
+        assert_eq!(controller.seen("claude", "prompt"), (0, 0, 1));
+        assert_eq!(controller.drafts("claude"), usize::from(edited));
+    }
+}
