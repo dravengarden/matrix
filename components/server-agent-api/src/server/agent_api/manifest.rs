@@ -620,4 +620,74 @@ mod tests {
             assert!(!validate_receipt_domain(bad), "{bad}");
         }
     }
+
+    /// Everything a session can be told that depends on its capabilities.
+    fn told(state: &Arc<AppState>, meta: &SessionMeta) -> String {
+        let grant = Grant {
+            grant_id: "grant".into(),
+            parent_session_id: meta.id.clone(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let exposure = exposure(state, meta);
+        let mut all = status(state, meta, &grant).to_string();
+        for topic in ["index", "read", "actions", "blitz", "swarm", "swarm.add"] {
+            let help = help(&json!({"topic": topic}), &exposure, meta);
+            all.push_str(&format!("\n{topic}: {help:?}"));
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn swarm_never_changes_what_a_claude_session_is_told() {
+        use crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX;
+        use crate::server::capability_exposure::test_support::Fixture;
+        use crate::server::home_admission_http::startup::{netmap_fixture, open_from_config_json};
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let claude = fixture.add("claude", "claude-code", true).await;
+        let codex = fixture.add("codex", "codex", true).await;
+        let mut machines = Vec::new();
+        for machine in ["ovh", "hawk"] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let control = &state.machine_control;
+            control.install(machine.into(), "epoch".into(), true, u16::MAX, tx);
+            machines.push(rx);
+        }
+        let home = json!({
+            "schema": "dravengarden.matrix.home-admission/v1", "home_id": "home",
+            "daily_budget_cap_minor": 10, "state_dir": fixture._root.path().join("home"),
+            "owner_keys": ["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg"],
+            "netmap_verifier_keys": [netmap_fixture::pin()],
+        });
+        let home = open_from_config_json(home.to_string().as_bytes(), Arc::new(|_| Ok(())))
+            .await
+            .unwrap();
+        let before = [&claude, &codex].map(|meta| told(state, meta));
+
+        crate::server::swarms::offer_for_test(state, &home.service);
+        let selector = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[capabilities]\nswarm = [\"*:*\"]",
+            None,
+        );
+        state.service_config.reload(&selector).unwrap();
+        assert!(exposure(state, &codex).swarm);
+        assert_ne!(told(state, &codex), before[1]);
+        assert_eq!(told(state, &claude), before[0]);
+
+        let none = crate::config::check_text(crate::config::Scope::Service, "schema = 1", None);
+        state.service_config.reload(&none).unwrap();
+        assert_eq!(told(state, &codex), before[1]);
+        for meta in [&claude, &codex] {
+            state.hub.set_setting(
+                format!("{SESSION_CAPABILITIES_PREFIX}{}", meta.id),
+                json!({"schema": 1, "revision": 1, "swarm": true}),
+            );
+        }
+        assert_ne!(told(state, &codex), before[1]);
+        assert_eq!(told(state, &claude), before[0]);
+        home.shutdown().await.unwrap();
+    }
 }

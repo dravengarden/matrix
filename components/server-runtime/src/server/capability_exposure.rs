@@ -58,6 +58,12 @@ pub fn commands_supported(meta: &SessionMeta) -> bool {
     meta.provider == "antigravity" && RunMode::of(meta) == RunMode::Remote
 }
 
+/// Claude sessions are never offered Swarm, whatever a selector or an override
+/// says, so their help, status and help revision do not depend on it.
+fn swarm_supported(meta: &SessionMeta) -> bool {
+    meta.provider != "claude-code"
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostEditMode {
@@ -123,7 +129,7 @@ impl CapabilityPolicy {
             run_mode,
             commands: commands_supported(meta) && enabled(&schema::CAPABILITIES_COMMANDS),
             subagents: enabled(&schema::CAPABILITIES_SUBAGENTS),
-            swarm: enabled(&schema::CAPABILITIES_SWARM),
+            swarm: swarm_supported(meta) && enabled(&schema::CAPABILITIES_SWARM),
             workflows: enabled(&schema::CAPABILITIES_WORKFLOWS),
             code_reads: enabled(&schema::CAPABILITIES_CODE_READS),
             code_extras: enabled(&schema::CAPABILITIES_CODE_EXTRAS),
@@ -142,6 +148,7 @@ impl CapabilityPolicy {
             self.post_edit = update.post_edit.unwrap_or(self.post_edit);
         }
         self.commands &= commands_supported(meta);
+        self.swarm &= swarm_supported(meta);
         if fenced {
             self.commands = false;
             self.subagents = false;
@@ -286,8 +293,10 @@ pub struct Update {
 }
 
 impl Update {
-    fn enables_commands(&self) -> bool {
-        self.values.get("commands") == Some(&Value::Bool(true))
+    fn enables_unsupported(&self, meta: &SessionMeta) -> bool {
+        let enables = |name| self.values.get(name) == Some(&Value::Bool(true));
+        (enables("commands") && !commands_supported(meta))
+            || (enables("swarm") && !swarm_supported(meta))
     }
 
     fn apply(self, current: Option<&Override>) -> Result<Override, &'static str> {
@@ -339,7 +348,11 @@ pub(super) fn inherit_effective(state: &AppState, source: &SessionMeta, target: 
     );
     document.subagents =
         inherited_flag(document.subagents, effective.subagents, defaults.subagents);
-    document.swarm = inherited_flag(document.swarm, effective.swarm, defaults.swarm);
+    document.swarm = inherited_flag(
+        document.swarm,
+        effective.swarm && swarm_supported(target),
+        defaults.swarm,
+    );
     document.workflows =
         inherited_flag(document.workflows, effective.workflows, defaults.workflows);
     document.code_reads = inherited_flag(
@@ -403,11 +416,11 @@ pub fn ensure_narrowing(
 ) -> Result<(), &'static str> {
     let current = decode(state.hub.setting(&key(&meta.id)));
     let revision_matches = revision(current.as_ref()) == update.revision;
-    let unsupported_commands = update.enables_commands() && !commands_supported(meta);
+    let unsupported = update.enables_unsupported(meta);
     let proposed = update.apply(current.as_ref())?;
     let defaults = CapabilityPolicy::defaults(&state.service_config.current(), meta);
     if revision_matches
-        && (unsupported_commands
+        && (unsupported
             || widens(
                 defaults,
                 current.as_ref(),
@@ -514,7 +527,10 @@ async fn save(
     let Some(next_revision) = update.revision.checked_add(1) else {
         return conflict(current.as_ref());
     };
-    let enables_commands = update.enables_commands();
+    let unsupported = state
+        .hub
+        .session_info(session)
+        .is_some_and(|info| update.enables_unsupported(&info.meta));
     let mut proposed = match update.apply(current.as_ref()) {
         Ok(proposed) => proposed,
         Err(code) => {
@@ -549,7 +565,7 @@ async fn save(
     let agent = matches!(auth.caller, RequestCaller::Agent { .. });
     // Preserve existing documents for rollback, but refuse new enables
     // outside the supported cohort (even latent ones on an Agent write).
-    if enables_commands && !commands_supported(&info.meta) {
+    if unsupported {
         let code = if agent {
             WIDENING_DENIED
         } else {
