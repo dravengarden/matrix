@@ -17,6 +17,7 @@ pub mod context;
 pub mod fork;
 mod kernel;
 pub mod lineage;
+pub mod parent;
 pub mod release;
 pub mod reload;
 pub mod snapshot;

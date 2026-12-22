@@ -62,8 +62,8 @@ the dependency, and replace the `#[path]` module with
 | Selected options, unanswered selections, previews | `configuration` | `hub_config.rs` | done; projecting a Provider's own controls is worker code and stays |
 | Provider pins, repins, auth recovery | `release` | `hub_provider_pins.rs` | done; matching a worker's own snapshot compares wire types and stays |
 | Reload and rollback | `reload` | `hub_provider_pins/reload_rollback.rs` | done; waiting for storage answers and waking the command pump stay |
-| Parents and children in the sidebar | - | `session_parent.rs` | remaining, piece C |
-| Trash and restore | - | `session_trash.rs` | remaining, piece D; needs C for membership |
+| Parents and children in the sidebar | `parent` | `session_parent.rs` | done; which rows are ordinary ones, folder placement and broadcasts stay |
+| Trash and restore | - | `session_trash.rs` | remaining, piece D; membership comes from `parent` |
 | Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
 | Queue, drafts, holds, dispatch | - | `hub_queue.rs`, `hub_queue/`, `hub_in_flight.rs`, `hub_dispatch_origin.rs`, `src/scheduler.rs` | remaining, piece F; accepted prompts became durable first, so it starts from that shape |
 | Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; waits for F, because each of them queues or steers |
@@ -76,11 +76,17 @@ Not rules, and not meant for this crate: broadcast and synchronization
 residency of the hot tail (`session_residency.rs`), and per-process observations
 (`btw.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
 
+## Known behaviour, kept as it was
+
+- `context`: a second "compaction completed" update without a new start marks a
+  correct context reading as outdated until the agent reports again. The Hub
+  always did this; whether an agent ever sends the update twice is not known.
+
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. C, F and I
+Each piece owns its Hub files, one module and one test file here. D, F and I
 (without Clear's queue part) touch disjoint files and can run at the same time.
-D follows C. After F, pieces E, G and H can run beside each other. Status
+After F, pieces E, G and H can run beside each other. Status
 transitions come last.
 
 Files that every piece edits, in one or two lines each: `src/lib.rs` here (one

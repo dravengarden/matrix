@@ -51,8 +51,8 @@ pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredP
 mod hub_subagents;
 mod hub_wakeup;
 mod hub_wrap_up;
-pub use hub_config::ConfigOptionFilter;
 use crate::matrix_session_rules::configuration::Previews as ConfigPreviews;
+pub use hub_config::ConfigOptionFilter;
 use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
@@ -1693,7 +1693,8 @@ struct HubInner {
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
-    purged_sidebar_continuations: Mutex<HashMap<String, session_parent::PurgedContinuation>>,
+    purged_sidebar_continuations:
+        Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
