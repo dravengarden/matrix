@@ -457,6 +457,45 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### What the live switch still needs
+
+The writer, its tables and the projection exist and no live path uses them.
+Stage 6 connects them. It needs the following from the other tracks.
+
+**From the ledger** (`matrix/ledger-volume`):
+
+| Need | Why |
+| --- | --- |
+| `Ledger::core` with `sqlite::apply`, `Ledger::read`, `Ledger::install_core` | `prepare` and `settled` stay in the host; only the commit goes to the writer thread. One commit is in flight at a time. `HomeWriter::commit` of today cannot run there, because it refuses an open shared commit |
+| `sqlite::stage` in the caller, before `Ledger::core` | It writes and syncs large rows as Objects and would hold the writer thread. The collector must not remove them in between |
+| A decided write class for transcript commits | `Background` is refused while a backup holds the WAL at its cap. Then `D` stands still, acknowledgements wait and the worker's buffer grows, on OVH without a limit. A refusal must reach `failed`, which keeps the input and tries again |
+| `turn_with` with `CoreRows` | After Stage 7 the actor consumes a decision in the commit of its turn |
+
+**From the queue rules** (`matrix/session-rules-queue`):
+
+| Need | Why |
+| --- | --- |
+| The dispatch rule returns "arm this `cmid`, origin and block count" as an effect before the send, and "withdraw" when the send did not happen | `HubChange::Dispatch` has to be durable before the prompt leaves. Otherwise the echo after a crash shows the owner's prompt as unverified |
+| An uncertain send is a state of its own that neither withdraws nor sends again | Withdraw would disown an echo that still comes; a second send is forbidden |
+| Turn end, permission and worker stop as commands with the decision's `source` as identity, and a repeated command changes nothing | The Hub keeps its cursor in the main Store, so after a crash it can read one decision again |
+| No decision starts more than one dispatch, and decisions read after a restart start none by themselves | A backlog in the inbox must not become a burst of prompts |
+| `next_seq` and the log out of `Session` | The writer assigns the sequence |
+
+**Still open in this track:**
+
+- The inbox has turn end, permission and worker stop. Turn start, undelivered
+  prompt and native ID are listed under **Inbox** above and have no kind yet.
+- The Hub changes a status before the projection (refusal hold, clean recycle,
+  lost sandbox). A replay has to give the same answer, so its inputs must be in
+  the event or in stored state, not in the Hub's memory.
+- Images become artifacts before the projection. The host does that outside the
+  session's order today and must keep one result for each event.
+- Today three failed admissions discard an event for good. The writer needs that
+  as a stored fact, or a replay brings the event back.
+- `Missing` holds a session's output. The owner needs to see it and to accept the
+  gap (`accept_missing`); nothing accepts it automatically.
+- The import, and the comparison of an import with memory.
+
 ### Backup and restore
 
 A backup takes `evals.sqlite`, the main Store, `home.sqlite3`, the CAS and then
