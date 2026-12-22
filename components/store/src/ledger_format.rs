@@ -18,6 +18,8 @@ use serde::Deserialize;
 pub const READER: u32 = 1;
 /// The newest format this release puts in use; 0 while it uses none.
 pub const WRITER: u32 = 0;
+// Always true while nothing is written.
+#[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
 
 /// The newest `user_version` that `HomeWriter::open` accepts.
