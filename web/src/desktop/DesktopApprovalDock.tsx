@@ -12,7 +12,7 @@ import {
 
 export { DesktopApprovalDockView, type DesktopApprovalDockChoice } from "./DesktopApprovalDockView";
 
-/** Fixed below the pane's reader, outside its scroll area. With the stage
+/** Outside the reader's scroll area; ApprovalOverReader places it. With the stage
  * host, the shared projection decides which pane owns a request. The legacy
  * single-session shell remains compatible until T3.1 mounts that host. */
 export function DesktopApprovalDock({

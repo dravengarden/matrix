@@ -56,6 +56,29 @@
       bun = import ./nix/bun.nix { inherit pkgs; };
       vascoPkg = vasco.packages.${system}.default;
       cowboy-nodejs = import ./nix/nodejs.nix { inherit pkgs; };
+      # `just visual-test` renders in these pinned browsers and fonts only, so
+      # its baselines do not depend on the host. The test runner comes from the
+      # same nixpkgs release, so runner and browsers can never disagree and the
+      # web release's node_modules (depsHash) stay free of it.
+      visualBrowsers = pkgs.playwright-driver.browsers.override {
+        withFirefox = false;
+        withFfmpeg = false;
+      };
+      visualFonts = pkgs.makeFontsConf {
+        fontDirectories = [ pkgs.inter pkgs.jetbrains-mono ];
+        impureFontDirectories = [ ];
+        includes = [
+          (pkgs.writeText "60-matrix-visual.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <alias binding="strong"><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
+              <alias binding="strong"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>
+              <alias binding="strong"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
+            </fontconfig>
+          '')
+        ];
+      };
       # A prebuilt jemalloc for the development shell's Cargo builds,
       # configured like tikv-jemalloc-sys's own build of the same release
       # (prefixed, static, no C++, docs or statistics). Otherwise every fresh
@@ -1707,6 +1730,11 @@
         ZION_SOURCE_DEFAULT = "${zion}";
         MATRIX_BUN_VERSION = bun.version;
         MATRIX_NODE_VERSION = cowboy-nodejs.version;
+        # Read by tools/visual-test.ts (see visualBrowsers above).
+        PLAYWRIGHT_BROWSERS_PATH = visualBrowsers;
+        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+        MATRIX_VISUAL_PLAYWRIGHT = "${pkgs.playwright-test}/lib/node_modules";
+        MATRIX_VISUAL_FONTS = visualFonts;
         # tikv-jemalloc-sys links this instead of building jemalloc in every
         # build directory (see cowboy-dev-jemalloc).
         JEMALLOC_OVERRIDE = "${cowboy-dev-jemalloc}/lib/libjemalloc_pic.a";

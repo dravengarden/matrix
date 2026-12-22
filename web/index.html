@@ -404,6 +404,11 @@
       (() => {
         const KEY = "cowboy:update-attempt";
         const TTL_MS = 30 * 60000;
+        window.__matrixSettleUpdateAttempt = () => {
+          try {
+            localStorage.removeItem(KEY);
+          } catch {}
+        };
         let raw = null;
         try {
           raw = localStorage.getItem(KEY);
@@ -416,9 +421,7 @@
         const fresh = attempt && typeof attempt.at === "number" &&
           Date.now() - attempt.at <= TTL_MS && Date.now() >= attempt.at;
         if (!fresh) {
-          try {
-            localStorage.removeItem(KEY);
-          } catch {}
+          window.__matrixSettleUpdateAttempt();
           return;
         }
         if (attempt.phase === "swapping") {
@@ -429,9 +432,7 @@
         }
         if (attempt.phase === "booting") {
           window.__cowboyUpdateBootFailed = attempt;
-          try {
-            localStorage.removeItem(KEY);
-          } catch {}
+          window.__matrixSettleUpdateAttempt();
         }
       })();
     </script>
@@ -698,6 +699,9 @@
           }
           state = { navigations: state.navigations + 1, lastNavigationAt: Date.now() };
           writeState(state);
+          // A missing chunk is not a build that failed to start. Without this
+          // the next document would roll the deployed build back.
+          window.__matrixSettleUpdateAttempt?.();
           const url = new URL(location.href);
           url.searchParams.set(PARAM, `${state.lastNavigationAt}.${state.navigations}`);
           location.replace(url.toString());

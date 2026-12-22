@@ -168,3 +168,11 @@ export function matchesInputTarget(
   return input.request_id === target.request ||
     (input.kind === "call_approval" && input.request_ids.includes(target.request));
 }
+
+/** Names the rows on screen. Any change can slide another row's answers under
+ * a pointer, so the rows are one identity. */
+export function delegatedInputsIdentity(inputs: readonly DelegatedInput[]): string {
+  return JSON.stringify(
+    inputs.map(({ input, key }) => (input.kind === "call_approval" ? [key, input.request_ids] : key)),
+  );
+}

@@ -65,7 +65,7 @@ const FORM = {
   },
 };
 
-function formRequest(sessionId: string, seq: number): Envelope {
+export function formRequest(sessionId: string, seq: number): Envelope {
   return {
     session_id: sessionId,
     seq,

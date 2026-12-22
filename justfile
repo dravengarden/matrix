@@ -1065,6 +1065,18 @@ ledger-format-check:
     bun test ./tools/check-ledger-format_test.ts
     bun tools/check-ledger-format.ts
 
+# The script is a copy of Columbus ux-design/design-check.ts: change it there.
+# Check specs/ui/design.md against the design standard (reports only in `warn` mode).
+design-check:
+    node scripts/design-check.ts
+
+# Too slow for the gate (3-4 minutes), so run it for changes under web/.
+# `--update-snapshots` accepts intended changes.
+# Compare the rendered Web app with tests/visual/baselines and check that nothing moves by itself.
+[positional-arguments]
+visual-test *ARGS:
+    bun tools/visual-test.ts "$@"
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
@@ -1369,6 +1381,7 @@ check-gate: toolchain-check
     background session-rules-check "$cargo_js"
     just namespace-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just design-check
     reap
     env "$cargo_js" just evals-stats-oracle
     reap

@@ -96,13 +96,20 @@ export function markUpdateSwapping(
   }
 }
 
-/** Sign for the swap: this build started and stayed up. */
-export function clearUpdateAttempt(storage: AttemptStorage | undefined): void {
+/** Sign for the swap: this build started and stayed up. Reading a denied
+ *  localStorage throws, so the default is resolved inside the guard. */
+export function clearUpdateAttempt(storage?: AttemptStorage): void {
   try {
-    storage?.removeItem(UPDATE_ATTEMPT_KEY);
+    (storage ?? globalThis.localStorage)?.removeItem(UPDATE_ATTEMPT_KEY);
   } catch {
     // See above.
   }
+}
+
+/** Close the swap before navigating away for a reason other than its build
+ *  failing to start, so the next document does not roll back on its account. */
+export function settleUpdateAttempt(): void {
+  clearUpdateAttempt();
 }
 
 /** Whether a swap is still unsigned, so a crash now belongs to it. */

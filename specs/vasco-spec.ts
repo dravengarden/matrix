@@ -259,6 +259,7 @@ export default defineSpecConfig({
         "site/**",
       ],
       specs: [
+        "specs/ui/design.md",
         "specs/ui/web/background-work-and-navigation.md",
         "specs/ui/web/composer-transcript-and-mobile.md",
         "specs/ui/web/desktop-cockpit-and-shortcuts.md",
