@@ -144,9 +144,10 @@ connections. Keep realtime stream data off SQLite.
 Verify `sqlite_version() >= 3.54.1`, `journal_mode=WAL`,
 `synchronous=FULL` and `foreign_keys=ON` at startup on the relevant
 connections. Refuse write admission on mismatch. Use a read-only pool
-alongside the single writer. The `PASSIVE` checkpoint controller exempts
-backup connections from reader cancellation. Pause background writes at
-the WAL cap instead of cancelling `VACUUM INTO`.
+alongside the single writer of req-ab5312. The `PASSIVE` checkpoint
+controller exempts backup connections from reader cancellation. A backup
+pins the WAL while it runs. The WAL may grow to 256 MiB meanwhile. At that
+cap background writes pause instead of cancelling `VACUUM INTO`.
 
 Keep Plain Local CAS under a UID-isolated `0700` root. For each new blob
 use `write temp → digest → fsync(file) → atomic publish → fsync(dir) →
@@ -161,8 +162,10 @@ rebuilt and never participates in admission. Back up sequentially using
 snapshot references from collection through copy. Publish a manifest
 only for a complete set and validate it and referenced bytes on restore.
 
-While it serves, the Controller checkpoints the ledger and collects
-unreferenced Objects every five minutes.
+A checkpoint starts whenever 16 MiB have gathered in the WAL. It copies them
+beside the writer, which then copies only what came since. The Controller
+also checkpoints the ledger and collects unreferenced Objects every five
+minutes.
 
 A backup marks its copy of the ledger as a snapshot. It leaves out the
 revocation floors, the epoch record and the Pack deployment store, which stay
@@ -347,7 +350,11 @@ the last one and prunes the rest every five minutes, in small transactions.
   and backups protect bytes as in req-ab5305.
 - A settled effect keeps its identity for good. Its payload goes once its
   operation can no longer be repeated.
-- A deleted actor keeps no history.
+- A deleted actor keeps no history. It is fenced in the commit that deletes
+  it. Its queue entries and unsent effects are cleared in the same small steps,
+  and nothing of it runs meanwhile.
+- Pruning runs as background work of req-ab5312. User commands pass it, and it
+  stops for the next pass while a backup keeps the WAL at its cap.
 
 The schema only grows, so the previous release opens the ledger, reads its
 receipts and work, and keeps committing. States it writes to `log` move to the
@@ -360,6 +367,8 @@ Source: `components/store/src/actor_ledger/history.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_object_in_undelivered_work_survives_pruning`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_earlier_release_keeps_a_released_object_for_its_grace`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::expired_releases_go_in_bounded_steps`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_is_fenced_at_once_and_cleared_in_steps`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::pruning_lets_a_command_pass_and_stops_for_a_backup`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_leaves_no_history`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_message_to_a_deleted_actor_answers_the_sender`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
@@ -384,6 +393,46 @@ Source: `components/store/src/actor_ledger/core_rows.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::each_scope_and_component_has_a_core_sender_of_its_own`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_panic_leaves_no_transaction_open`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_hold_and_release_objects`
+
+### ADDED req-ab5312: One thread writes the ledger and shares its commits
+
+One thread per Home owns the writing connection. Turns, effect updates and
+Core rows reach it as jobs. Jobs that wait together share one commit and one
+fsync. Each is a savepoint, so a refused job leaves nothing behind and does
+not affect its neighbours. No caller hears of success before the commit is
+durable. If the shared commit fails, every caller in it is told so.
+
+- User commands and the host's own bookkeeping commit at once, ahead of
+  background work. Background work waits at most 5 ms for company, and one
+  commit takes at most 128 background jobs or 1 MiB of them.
+- At most 256 commands, and 1024 background jobs or 16 MiB, wait. Beyond that
+  a job is refused with `LedgerBusy` before anything is written. Bookkeeping,
+  such as the outcome of an effect or a revocation, is never refused.
+- Pack calls, Object staging and reads of a snapshot happen outside the
+  writer. A job that was accepted is written even if its caller has gone or
+  the Home is closing.
+
+Turns of one actor run one at a time, so they queue instead of failing on a
+stale revision. A user's turn goes ahead of waiting background turns of the
+same actor. Different actors do not wait for each other. K1 and K3 changes of
+a turn share its commit, so there is no state between them to recover.
+
+A Home MUST carry 20 user turns per second beside 300 appends per second of
+Core rows while a backup runs. A turn commits within 10 ms at the median and
+50 ms at the 99th percentile, an append within 25 ms at the 99th percentile.
+
+Source: `components/store/src/actor_ledger/writer.rs`,
+`components/server-runtime/src/actor_runtime/lanes.rs`
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::waiting_jobs_share_one_commit_and_commands_go_first`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_full_queue_refuses_commands_but_never_bookkeeping`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_lost_transaction_fails_everyone_in_it_and_nobody_after`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::closing_writes_what_was_accepted_and_frees_the_home`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::checkpoints_keep_up_and_survive_a_long_reader`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/lanes.rs::commands_pass_background_work_and_abandoned_turns_are_skipped`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::turns_on_one_actor_queue_instead_of_racing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own`
+- Verified-by: manual:Run `home_carries_peak_load_during_a_backup` on the target host and compare its figures with the budget above.
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 
