@@ -115,15 +115,15 @@ Source: `src/acp_subagent_routing.rs`,
 
 ### req-e1000h: Swarm status respects participant visibility
 
-Controller owns swarm membership and board state; worker status must
-redact peer initial prompts and private fields, including plan channels
-not visible to that actor. Stopping or closing is a state transition,
+The swarm's actor holds membership and the board. The Controller redacts what
+a worker sees of it: a peer's session, worktree and errors, the plan, and tasks
+in channels the worker does not see. Stopping or closing is a state transition,
 not permission to expose other members' private data.
 
 Source: `components/server-runtime/src/server/swarms.rs`,
-`components/server-runtime/src/server/swarms/board.rs`.
+`components/server-runtime/src/server/swarms/state.rs`.
 
-- Verified-by: `test:components/server-runtime/src/server/swarms.rs::worker_status_redacts_peer_initial_prompt_and_private_fields`
+- Verified-by: `test:components/server-runtime/src/server/swarms/state.rs::a_worker_sees_no_private_fields_of_its_peers`
 
 ### req-e1000j: Workflow results obey the declared closed schema
 
@@ -150,16 +150,27 @@ Source: `components/store/src/store/workflows/`,
 
 - Verified-by: `test:components/store/src/store/workflows/tests.rs::sqlite_workflows_lifecycle_and_agents`
 
-### req-e1000r: Swarm turn settlement requires a durable turn boundary
+### req-e1000r: Swarm workers settle as durable subagents
 
-Member start records its initial turn notice; accepted delivery and
-persisted turn-end evidence allow the turn to settle. A silent completed
-turn still emits a system note to the board.
+A swarm worker is a durable subagent of its coordinator. The subagent path
+admits, prompts, settles, notifies and cleans it up, so its limits and refusals
+hold for swarms too. The swarm's actor only asks for a start, a wake or a stop.
+A start or wake is a prompt: the Controller tries it once and MUST NOT repeat
+it when its outcome is unknown. Req-ab5309 spaces these prompts out.
 
-Source: `components/server-runtime/src/server/swarms/reconcile.rs`,
-`components/store/src/store/swarms/`.
+- One swarm causes at most 200 prompts. Every start or wake counts as two,
+  because the notice that the turn ended prompts the coordinator.
+- A worker takes at most 30 turns. A swarm has at most 16 live members.
+- Only the swarm prompts its workers. The subagent API refuses to.
+- Without a Home that runs the `swarm` Pack, Swarm reports itself unavailable.
 
-- Verified-by: `test:components/store/src/store/swarms/tests.rs::sqlite_swarms_conformance`
+Source: `contracts/actor-sdk-v1/swarm/swarm.ts`,
+`components/server-runtime/src/server/swarms/effects.rs`,
+`components/server-runtime/src/server/subagents.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/swarm_pack_tests.rs::a_swarm_adds_posts_claims_finishes_and_survives_a_restart`
+- Verified-by: `test:contracts/actor-sdk-v1/swarm/swarm.test.ts::members that keep naming each other run out of prompts`
+- Verified-by: `test:contracts/actor-sdk-v1/swarm/swarm.test.ts::a prompt with an unknown outcome is not proposed again`
 
 ### req-rdx9ea: Watch recovery uses the original prompt and durable turn facts
 

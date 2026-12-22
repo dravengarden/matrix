@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{CrashPoint, Turn, now_ms, turn::TurnContext};
 use crate::actor_ledger::{
     Authority, EffectClass, EffectIntent, HomeWriter, LocalCas, Message, ObjectRef, Receipt,
-    Transition, TurnMeta, Wake,
+    Transition, TurnMeta, Wake, is_reserved,
 };
 
 #[derive(Deserialize)]
@@ -115,6 +115,7 @@ pub(super) fn snapshot(
         !turn.actor.trim().is_empty() && !turn.op_id.trim().is_empty(),
         "missing identity"
     );
+    ensure!(!is_reserved(&turn.actor), "actor unavailable");
     writer.checkpoints().with_reader(|db| {
         let (allowed, version, bytes) = db.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)
@@ -149,12 +150,13 @@ pub(super) fn snapshot(
     })
 }
 
+/// Commit what a Pack made (`output`) of a turn's `input`.
 pub(super) fn commit(
     home: &mut super::Home,
     auth: Authority<'_>,
     turn: &TurnContext,
     snapshot: ActorSnapshot,
-    output: Value,
+    (input, output): (&Value, Value),
     request_digest: [u8; 32],
     admitted_now: i64,
 ) -> Result<Receipt> {
@@ -169,8 +171,10 @@ pub(super) fn commit(
     ensure!(t.expected_version == snapshot.version, "stale revision");
     super::resources::validate(writer, &turn.actor, &t.resources, admitted_now)?;
     let state = serde_json::to_vec(&json!({
-        "state": t.state.unwrap_or(snapshot.state),
-        "resources": t.resources,"events": t.events, "atMs": admitted_now, "opId": t.op_id
+        "state": t.state.unwrap_or(snapshot.state), "atMs": admitted_now, "opId": t.op_id
+    }))?;
+    let record = serde_json::to_vec(&json!({
+        "input": input, "resources": t.resources, "events": t.events, "atMs": admitted_now
     }))?;
     let mut holds = BTreeMap::new();
     for hold in &t.reservations {
@@ -269,6 +273,7 @@ pub(super) fn commit(
         TurnMeta {
             component: Some(&turn.component),
             delivery: turn.delivery,
+            record: Some(&record),
         },
     )?;
     CrashPoint::AfterCommit.hit();

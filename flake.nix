@@ -299,6 +299,8 @@
           ./Cargo.lock
           ./components/signal-codes
           ./components/evals-stats
+          # The Controller compiles these sources by path.
+          ./components/session-rules/src
           ./src
           # Generated configuration templates; a unit test proves they match
           # the schema in src/config/schema.rs.
@@ -312,6 +314,7 @@
           ./contracts/actor-sdk-v1/provider-packs/quota-hold-vectors.json
           ./contracts/actor-sdk-v1/provider-packs/quota-hold.pack.json
           ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.pack.json
+          ./contracts/actor-sdk-v1/swarm/swarm.pack.json
           ./contracts/code-buffer-client.fixture.json
           ./contracts/code-buffer-sync.fixture.json
           ./contracts/code-buffer-sync-budget.fixture.json
@@ -1137,6 +1140,7 @@
       };
 
       release-revision = if self ? rev then self.rev else null;
+      ledger-format = builtins.fromJSON (builtins.readFile ./components/store/src/ledger_format.json);
       release-source = lane: bootstrap: {
         schema = 1;
         component = "cowboy";
@@ -1166,6 +1170,7 @@
           ./observability/signal-codes.toml
           ./tools/module-edges-baseline.json
           ./tools/session-mutation-inventory.json
+          ./components/session-rules/Cargo.toml
           (pkgs.lib.fileset.fileFilter (file:
             file.hasExt "rs" || file.hasExt "ts" || file.hasExt "tsx"
           ) ./src)
@@ -1193,6 +1198,7 @@
           bun tools/check-structure.ts
           bun tools/check-module-layers.ts
           bun tools/check-session-mutation-inventory.ts
+          bun tools/check-session-rules.ts
           bun tools/check-failure-signals.ts
           touch "$out"
         '';
@@ -1249,6 +1255,12 @@
             # writes and refuses any release that does not.
             # Reader 2 adds `host-admin`, `access` and `write`.
             projectEnvironments = { readerSchema = 2; };
+            # The deployment records the ledger formats that every release it
+            # may still activate reads, before a writer of one starts.
+            actorLedger = {
+              readerSchema = ledger-format.reader;
+              writerSchema = ledger-format.writer;
+            };
           })}
           EOF
         '';

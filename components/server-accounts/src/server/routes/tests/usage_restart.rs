@@ -1,0 +1,289 @@
+//! How often a Controller may start the Claude usage collector or spend a
+//! reset, across restarts (specs/changes/chg-zvd8v2-actor-abi-v1, req-ev1a11).
+//!
+//! The production poller and reset timer run against a fake Machine. A restart
+//! is a new process state over a copy of the usage files, as a killed process
+//! leaves them. Time passes by ageing the times in those files.
+use super::usage::signed_in;
+use super::*;
+use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
+use crate::provider_account::ProviderAccountId;
+use crate::usage::UsageService;
+use provider_accounts::usage::{refresh_one, reset::schedule, run};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MINUTE: i64 = 60_000;
+const FILES: [&str; 2] = ["usage-rate-limits.json", "usage-named.json"];
+
+fn usage_service(state: &AccountsState, directory: &Path) -> UsageService {
+    UsageService::with_plugin_catalog(
+        state.store.clone(),
+        Some(directory.join("usage-snapshot.json")),
+        Arc::clone(&state.plugin_catalog),
+        Arc::clone(&state.machine_control),
+    )
+    .with_config(state.service_config.clone())
+}
+
+/// The next process: nothing in memory carries over except what a restart
+/// reads back or reconnects to.
+fn process(state: &AccountsState, directory: &Path) -> Arc<AccountsState> {
+    Arc::new(AccountsState {
+        service_id: state.service_id.clone(),
+        service_config_path: state.service_config_path.clone(),
+        service_config: state.service_config.clone(),
+        hub: state.hub.clone(),
+        store: state.store.clone(),
+        supervisor: Arc::clone(&state.supervisor),
+        shutdown: state.shutdown.clone(),
+        runtime_router: Arc::clone(&state.runtime_router),
+        machine_control: Arc::clone(&state.machine_control),
+        browsers: provider_accounts::browser::coordinator::Coordinator::default(),
+        account_controls: Arc::default(),
+        plugin_catalog: Arc::clone(&state.plugin_catalog),
+        provider_catalog: Arc::clone(&state.provider_catalog),
+        provider_auth: Arc::clone(&state.provider_auth),
+        provider_auth_sync: Arc::new(provider_auth_sync::Coordinator::default()),
+        provider_auth_executors: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        plugin_lifecycle_fences: PluginLifecycleFences::default(),
+        usage: usage_service(state, directory),
+        public_origins: Arc::clone(&state.public_origins),
+        product_auth_enabled: state.product_auth_enabled,
+        device_access: Arc::clone(&state.device_access),
+        product_authentication: Arc::clone(&state.product_authentication),
+    })
+}
+
+/// Move every recorded time into the past.
+fn age(value: &mut Value, by_ms: i64) {
+    match value {
+        Value::Number(number) => {
+            if let Some(at) = number.as_i64().filter(|at| *at > 1_000_000_000_000) {
+                *value = json!(at - by_ms);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| age(item, by_ms)),
+        Value::Object(fields) => fields.values_mut().for_each(|item| age(item, by_ms)),
+        _ => {}
+    }
+}
+
+/// The fake Machine's side of the usage commands.
+#[derive(Default)]
+struct Requests {
+    collections: usize,
+    resets: usize,
+    silent: bool,
+}
+
+struct Scene {
+    root: tempfile::TempDir,
+    state: Arc<AccountsState>,
+    account: ProviderAccountId,
+    requests: Arc<parking_lot::Mutex<Requests>>,
+    restarts: usize,
+}
+
+impl Scene {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
+        store
+            .execute_for_test(
+                "INSERT INTO users(id, username, password_algo, password_hash) \
+                 VALUES ('owner', 'owner', 'fixture', 'unused')",
+            )
+            .await
+            .unwrap();
+        let account = signed_in(&state).await;
+        let requests = Arc::new(parking_lot::Mutex::new(Requests::default()));
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let connection = state.machine_control.install(
+            "ovh".into(),
+            "epoch".into(),
+            false,
+            MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        let (control, seen) = (Arc::clone(&state.machine_control), Arc::clone(&requests));
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                let mut seen = seen.lock();
+                let (request_id, payload) = match command {
+                    MachineCommand::CollectNativeUsage { request_id, .. } => {
+                        seen.collections += 1;
+                        let credits = json!({"credits":[{"id":"grant:1","status":"available"}]});
+                        let limits = json!({"rateLimitResetCredits": credits});
+                        (
+                            request_id,
+                            json!({"status":"available","rate_limits":limits}),
+                        )
+                    }
+                    MachineCommand::ConsumeNativeReset { request_id, .. } => {
+                        seen.resets += 1;
+                        (request_id, json!({"outcome":"reset","credit_id":"grant:1"}))
+                    }
+                    _ => continue,
+                };
+                if seen.silent {
+                    continue;
+                }
+                control.record_remote(
+                    &connection,
+                    MachineEvent::PluginHostResponse {
+                        request_id,
+                        accepted: true,
+                        started: true,
+                        payload: Some(payload),
+                        busy: None,
+                        detail: None,
+                    },
+                );
+            }
+        });
+        let mut scene = Self {
+            state: process(&state, root.path()),
+            root,
+            account,
+            requests,
+            restarts: 0,
+        };
+        // An absent ledger waits out one interval; let it pass.
+        scene.poll().await;
+        assert_eq!(scene.collections(), 0, "no ledger means no collection yet");
+        scene.restart(5 * MINUTE);
+        scene
+    }
+
+    fn collections(&self) -> usize {
+        self.requests.lock().collections
+    }
+
+    fn directory(&self, restart: usize) -> PathBuf {
+        match restart {
+            0 => self.root.path().to_path_buf(),
+            n => self.root.path().join(format!("process-{n}")),
+        }
+    }
+
+    /// Kill the Controller and start the next one `after_ms` later.
+    fn restart(&mut self, after_ms: i64) {
+        let from = self.directory(self.restarts);
+        self.restarts += 1;
+        let to = self.directory(self.restarts);
+        std::fs::create_dir(&to).unwrap();
+        for name in FILES {
+            let Ok(text) = std::fs::read(from.join(name)) else {
+                continue;
+            };
+            let mut value: Value = serde_json::from_slice(&text).unwrap();
+            age(&mut value, after_ms);
+            std::fs::write(to.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        self.state = process(&self.state, &to);
+    }
+
+    /// The periodic poller's first pass, with people pressing Refresh.
+    async fn poll(&self) {
+        let poller = tokio::spawn(run(Arc::clone(&self.state)));
+        for _ in 0..3 {
+            let refresh = refresh_one(&self.state, "owner", &self.account);
+            let _ = tokio::time::timeout(Duration::from_millis(500), refresh).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        poller.abort();
+    }
+
+    /// The reset timer's first look, long enough to claim and dispatch.
+    async fn look_for_resets(&self) {
+        let timer = tokio::spawn(schedule::run(Arc::clone(&self.state)));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        timer.abort();
+    }
+}
+
+/// Restarting every minute collects no more often than never restarting: one
+/// collection per account interval.
+#[tokio::test]
+async fn restarts_and_refreshes_do_not_collect_claude_usage_more_often() {
+    let mut scene = Scene::new().await;
+    for minute in 0..20 {
+        scene.poll().await;
+        assert_eq!(scene.collections(), minute / 5 + 1, "minute {minute}");
+        scene.restart(MINUTE);
+    }
+}
+
+/// A Controller killed while a collection runs does not repeat it early.
+#[tokio::test]
+async fn a_collection_cut_off_by_a_restart_is_not_repeated_early() {
+    let mut scene = Scene::new().await;
+    scene.requests.lock().silent = true;
+    scene.poll().await;
+    assert_eq!(scene.collections(), 1);
+    scene.requests.lock().silent = false;
+    for _ in 0..4 {
+        scene.restart(MINUTE);
+        scene.poll().await;
+        assert_eq!(scene.collections(), 1);
+    }
+    scene.restart(MINUTE);
+    scene.poll().await;
+    assert_eq!(scene.collections(), 2);
+}
+
+/// A scheduled reset is claimed before it is sent, so one whose outcome a
+/// restart lost is never sent again.
+#[tokio::test]
+async fn a_scheduled_claude_reset_is_sent_once_across_restarts() {
+    let mut scene = Scene::new().await;
+    scene.poll().await;
+    // Past the Provider window, with an observation still fresh enough.
+    scene.restart(4 * MINUTE);
+
+    let (auth, _) = account_caller_cases()
+        .into_iter()
+        .find(|(_, person)| *person)
+        .unwrap();
+    let client = AccountTestClient::new(accounts_routes().with_state(scene.state.clone()), auth);
+    let path = format!("{ROOT}/{}/usage/reset/schedule", scene.account.as_str());
+    let fire = now_ms() + 10 * MINUTE;
+    allowed::ok(
+        &client.await,
+        "PUT",
+        &path,
+        json!({"confirm":"confirm","fire_at_ms":fire}),
+    )
+    .await;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().resets, 0, "not due yet");
+    let store = scene.state.store.clone().unwrap();
+    let row = store
+        .account_reset_schedule("owner", scene.account.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    let due = now_ms() - 1;
+    store
+        .upsert_account_reset_schedule(
+            "owner",
+            scene.account.as_str(),
+            due,
+            &row.idempotency_key,
+            &row.authority,
+        )
+        .await
+        .unwrap();
+
+    scene.requests.lock().silent = true;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().resets, 1);
+    scene.requests.lock().silent = false;
+    for _ in 0..3 {
+        scene.restart(10 * MINUTE);
+        scene.look_for_resets().await;
+        scene.poll().await;
+        assert_eq!(scene.requests.lock().resets, 1);
+    }
+}

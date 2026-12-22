@@ -365,8 +365,6 @@ pub async fn on_child_turn_end(
     emit_parent_subagent_update(state, &settled, terminal_seq).await;
     let cid = completion_id_for_subagent_turn(&settled.subagent_id, settled.active_turn_seq);
     submit_subagent_notice_if_enqueued(state, &settled.parent_session_id, &cid).await;
-    // A shared runtime-Machine child slot opened up — drain FIFO deferred Swarm wakes too.
-    super::super::swarms::drain_deferred_swarm_wakes(state, &settled.runtime_machine_id).await;
     if settled.state == SubagentState::Failed {
         let st = Arc::clone(state);
         let sub_id = settled.subagent_id.clone();

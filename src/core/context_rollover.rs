@@ -1,5 +1,5 @@
 //! Hub state behind a context renewal (see [`crate::context_rollover`]).
-use super::{Envelope, Event, Hub, SessionMeta, Status, StoreWrite, configuration_behavior};
+use super::{Envelope, Event, Hub, SessionMeta, StoreWrite, configuration_behavior};
 
 /// Verified evidence from a live gateway `provider-cache-status` check bound
 /// to the exact Machine, gateway configuration, session activity instant, and
@@ -11,76 +11,23 @@ pub struct KeepaliveInactiveProof {
     pub last_activity: std::time::Instant,
     pub worker_epoch: String,
 }
+use super::rule_inputs::{rule_now, rule_row, rule_status};
+use crate::agent_model::SessionUsage;
 use crate::context_rollover::{Digest, MARKER};
+use crate::matrix_session_rules::context::{self, Command, ContextUsage, NativeContext, Reading};
+pub(super) use crate::matrix_session_rules::context::{
+    Boundary as HistoryBoundary, Compaction as CompactionUsage, UsageEvidence,
+};
+use crate::matrix_session_rules::{Rules, settled, transcript};
 
-/// Separate diagnostic sample. A restored unversioned usage value cannot prove
-/// which native context generated it. The production field is still managed
-/// by the original ACP usage path.
-pub(super) struct UsageEvidence {
-    native_id: String,
-    provider_generation: String,
-    used: u64,
+/// How transcript events move a [`HistoryBoundary`].
+pub(super) trait BoundaryEvents: Sized {
+    fn from_log(log: &[Envelope], reached_start: bool) -> Self;
+    fn from_event(event: &Event) -> Option<Self>;
 }
 
-/// Whether the agent reported usage while the current compaction ran. A
-/// Provider that measures the compacted context (Codex recomputes it before
-/// the compaction's completion, Claude Code reports the retained tokens at
-/// its boundary) needs nothing more; one that reports nothing (`agy` runs
-/// `/compact` as an ordinary prompt) leaves its pre-compaction reading, which
-/// the completion then marks as history. Transient: a Controller restart
-/// mid-compaction only marks a reading stale that a later report replaces.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CompactionUsage {
-    Idle,
-    Running {
-        reported: bool,
-    },
-    /// A compaction whose reports during it measure the history being
-    /// summarized: Antigravity's proxy synthesizes these (`agy-compact-`
-    /// IDs) around an ordinary prompt, and a proxy before
-    /// `cowboy-antigravity-acp` 1.0.25 still relays that prompt's usage.
-    /// Such a report is still the current reading (until the compaction
-    /// completes it measures the uncompacted context the session holds), so
-    /// it applies; it only never counts as a report of the compacted context.
-    Unmeasured,
-}
-
-/// The ID prefix of a compaction Antigravity's proxy synthesizes.
-const PROMPT_COMPACTION_PREFIX: &str = "agy-compact-";
-
-/// The lifecycle step a session event takes for [`CompactionUsage`].
-enum CompactionStep {
-    Started { unmeasured: bool },
-    Completed,
-    Ended,
-}
-
-fn compaction_step(event: &Event) -> Option<CompactionStep> {
-    match event {
-        Event::Update { update } if update["sessionUpdate"] == "compaction_update" => {
-            match update["status"].as_str()? {
-                "in_progress" => Some(CompactionStep::Started {
-                    unmeasured: update["compactionId"]
-                        .as_str()
-                        .is_some_and(|id| id.starts_with(PROMPT_COMPACTION_PREFIX)),
-                }),
-                "completed" => Some(CompactionStep::Completed),
-                _ => Some(CompactionStep::Ended),
-            }
-        }
-        Event::TurnEnd { .. } => Some(CompactionStep::Ended),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum HistoryBoundary {
-    Unknown,
-    Known(Option<u64>),
-}
-
-impl HistoryBoundary {
-    pub(super) fn from_log(log: &[Envelope], reached_start: bool) -> Self {
+impl BoundaryEvents for HistoryBoundary {
+    fn from_log(log: &[Envelope], reached_start: bool) -> Self {
         log.iter()
             .rev()
             .find_map(|entry| Self::from_event(&entry.event))
@@ -91,7 +38,7 @@ impl HistoryBoundary {
             })
     }
 
-    pub(super) fn from_event(event: &Event) -> Option<Self> {
+    fn from_event(event: &Event) -> Option<Self> {
         let Event::Update { update } = event else {
             return None;
         };
@@ -101,68 +48,94 @@ impl HistoryBoundary {
             _ => None,
         }
     }
+}
 
-    fn matches(self, boundary: u64) -> Option<bool> {
-        match self {
-            Self::Unknown => None,
-            Self::Known(committed) => Some(committed == Some(boundary)),
-        }
+fn native_context(meta: &SessionMeta) -> Option<NativeContext> {
+    Some(NativeContext {
+        native_id: meta.agent_session_id.clone()?,
+        provider_generation: meta.provider_generation_digest.clone(),
+    })
+}
+
+fn reading(usage: SessionUsage) -> Reading {
+    Reading {
+        used: usage.used,
+        size: usage.size,
+        raw: usage.raw,
+        observed_at_ms: usage.observed_at_ms,
+        compacted_at_ms: usage.compacted_at_ms,
+    }
+}
+
+fn session_usage(reading: Reading) -> SessionUsage {
+    SessionUsage {
+        used: reading.used,
+        size: reading.size,
+        raw: reading.raw,
+        observed_at_ms: reading.observed_at_ms,
+        compacted_at_ms: reading.compacted_at_ms,
     }
 }
 
 impl Hub {
-    /// Follow a compaction's lifecycle from the session's own events. A
-    /// completion with no usage reported since the compaction began marks the
-    /// reading stale (persisted, so a reload or restart shows the same): the
-    /// meter shows it as unknown and no renewal decision reads it, until the
-    /// agent's next real `usage_update` replaces it.
-    pub(super) fn observe_compaction(&self, session_id: &str, event: &Event) {
-        let Some(step) = compaction_step(event) else {
-            return;
-        };
-        {
+    /// Decide and install one context-usage step, then publish a changed
+    /// reading: persisted, so a dormant session or a restart shows the same.
+    fn settle_context_usage(
+        &self,
+        session_id: &str,
+        command: impl FnOnce(&SessionMeta) -> Command,
+    ) {
+        let changed = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            let previous = std::mem::replace(&mut s.compaction_usage, CompactionUsage::Idle);
-            match step {
-                CompactionStep::Started { unmeasured } => {
-                    s.compaction_usage = if unmeasured {
-                        CompactionUsage::Unmeasured
-                    } else {
-                        CompactionUsage::Running { reported: false }
-                    };
-                    return;
-                }
-                CompactionStep::Ended => return,
-                CompactionStep::Completed
-                    if previous == (CompactionUsage::Running { reported: true }) =>
-                {
-                    return;
-                }
-                CompactionStep::Completed => {}
-            }
-            let Some(usage) = s
-                .meta
-                .usage
-                .as_mut()
-                .filter(|usage| !usage.stale_after_compaction())
-            else {
-                return;
+            let command = command(&s.meta);
+            let state = context::State {
+                usage: s.meta.usage.clone().map(reading),
+                compaction: s.compaction_usage,
+                evidence: s.usage_evidence.take(),
             };
-            usage.compacted_at_ms = Some(crate::logs::now_ms());
-            s.usage_evidence = None;
-            // Queued under the session lock, so a concurrent Clear's reset
-            // cannot be overtaken in storage by this reading.
-            if let Some(tx) = self.inner.store_tx.as_ref() {
-                let _ = tx.send(StoreWrite::UpdateSessionUsage {
-                    session_id: session_id.to_owned(),
-                    usage: Some(usage.clone()),
-                });
+            let outcome = settled(ContextUsage::decide(&state, command, rule_now()));
+            s.compaction_usage = outcome.state.compaction;
+            s.usage_evidence = outcome.state.evidence;
+            if outcome.events.contains(&context::Event::ModelActive) {
+                s.last_model_activity = Some(std::time::Instant::now());
             }
+            let changed = outcome.events.contains(&context::Event::ReadingChanged);
+            if changed && let Some(usage) = outcome.state.usage.map(session_usage) {
+                s.meta.context_used = usage.used;
+                s.meta.context_size = usage.size;
+                s.meta.usage = Some(usage.clone());
+                // Queued under the session lock, so a concurrent Clear's reset
+                // cannot be overtaken in storage by this reading.
+                if let Some(tx) = self.inner.store_tx.as_ref() {
+                    let _ = tx.send(StoreWrite::UpdateSessionUsage {
+                        session_id: session_id.to_owned(),
+                        usage: Some(usage),
+                    });
+                }
+            }
+            changed
+        };
+        if changed {
+            self.broadcast_session(session_id);
         }
-        self.broadcast_session(session_id);
+    }
+
+    /// Follow a compaction's lifecycle from the session's own events. A
+    /// completion with no usage reported since the compaction began marks the
+    /// reading stale: the meter shows it as unknown and no renewal decision
+    /// reads it, until the agent's next real `usage_update` replaces it.
+    pub(super) fn observe_compaction(&self, session_id: &str, event: &Event) {
+        let command = match event {
+            Event::Update { update } => Command::from_update(update),
+            Event::TurnEnd { .. } => Some(Command::CompactionEnded),
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.settle_context_usage(session_id, |_| command);
+        }
     }
 
     /// A committed boundary stays known when the hot tail rolls forward.
@@ -188,9 +161,7 @@ impl Hub {
         let Some(session) = sessions.get_mut(session_id) else {
             return false;
         };
-        if let HistoryBoundary::Unknown = session.history_boundary {
-            session.history_boundary = HistoryBoundary::Known(committed);
-        }
+        session.history_boundary = session.history_boundary.or_stored(committed);
         session.history_boundary.matches(boundary) == Some(true)
     }
 
@@ -201,90 +172,12 @@ impl Hub {
     /// turn, so we only broadcast when the numbers actually move, keeping the
     /// session-list churn (and mobile bandwidth) down.
     ///
-    /// A `0`/`0` reading carries no observation: a freshly launched worker
-    /// seeds its snapshot that way before the agent reports anything. Applying
-    /// it after a resume (Provider update, reload, crash recovery) would erase
-    /// the resumed context's real size, so idle hibernation and context
-    /// rollover would treat a large expired context as empty. Only Clear and
-    /// renewal, which discard the native context, reset the reading.
-    pub fn set_session_usage(&self, session_id: &str, mut usage: crate::agent_model::SessionUsage) {
-        if usage.used == 0 && usage.size == 0 {
-            return;
-        }
-        let changed = {
-            let mut sessions = self.inner.sessions.lock();
-            match sessions.get_mut(session_id) {
-                Some(s) => {
-                    let stored = s.meta.usage.as_ref();
-                    // Per-model accounting republished onto the last reading
-                    // keeps that reading's observation time: it measures
-                    // nothing new, so it keeps a stale mark and proves no
-                    // report during a compaction.
-                    let republished = stored.is_some_and(|stored| {
-                        stored.observed_at_ms != 0
-                            && stored.observed_at_ms == usage.observed_at_ms
-                            && (stored.used, stored.size) == (usage.used, usage.size)
-                    });
-                    let stale_mark = stored.and_then(|stored| stored.compacted_at_ms);
-                    // A counter-only snapshot (a worker reconnecting) repeats
-                    // what the worker last saw, not a measurement of the
-                    // compacted context; only a live report replaces a stale one.
-                    let fresh = !usage.raw.is_null() && !republished;
-                    if fresh {
-                        s.last_model_activity = Some(std::time::Instant::now());
-                    }
-                    if fresh && let CompactionUsage::Running { reported } = &mut s.compaction_usage
-                    {
-                        *reported = true;
-                    }
-                    if !fresh && stale_mark.is_some() {
-                        if !republished {
-                            return;
-                        }
-                        usage.compacted_at_ms = stale_mark;
-                    }
-                    if !republished
-                        && let Some(native_id) = s.meta.agent_session_id.as_ref()
-                        && !s.meta.provider_generation_digest.is_empty()
-                        && usage.size > 0
-                    {
-                        s.usage_evidence = Some(UsageEvidence {
-                            native_id: native_id.clone(),
-                            provider_generation: s.meta.provider_generation_digest.clone(),
-                            used: usage.used,
-                        });
-                    }
-                    // A counter-only snapshot repeating the stored counters is no
-                    // newer observation; replacing the reading would drop its raw
-                    // Provider fields (an Antigravity account plan, for one).
-                    if usage.raw.is_null()
-                        && s.meta.usage.as_ref().is_some_and(|stored| {
-                            (stored.used, stored.size) == (usage.used, usage.size)
-                        })
-                    {
-                        return;
-                    }
-                    if s.meta.usage.as_ref() == Some(&usage) {
-                        return;
-                    }
-                    s.meta.context_used = usage.used;
-                    s.meta.context_size = usage.size;
-                    s.meta.usage = Some(usage.clone());
-                    // Queued under the session lock, ordered with Clear's reset.
-                    if let Some(tx) = self.inner.store_tx.as_ref() {
-                        let _ = tx.send(StoreWrite::UpdateSessionUsage {
-                            session_id: session_id.to_owned(),
-                            usage: Some(usage),
-                        });
-                    }
-                    true
-                }
-                _ => false,
-            }
-        };
-        if changed {
-            self.broadcast_session(session_id);
-        }
+    /// [`ContextUsage`] decides which reports are observations.
+    pub fn set_session_usage(&self, session_id: &str, usage: SessionUsage) {
+        self.settle_context_usage(session_id, |meta| Command::Report {
+            reading: reading(usage),
+            context: native_context(meta).filter(|native| !native.provider_generation.is_empty()),
+        });
     }
 
     /// Only return a reading from the same observed native context and Provider
@@ -293,11 +186,8 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(&expected.id)?;
         let evidence = session.usage_evidence.as_ref()?;
-        let native_id = expected.agent_session_id.as_deref()?;
-        (evidence.native_id == native_id
-            && session.meta.agent_session_id.as_deref() == Some(native_id)
-            && evidence.provider_generation == expected.provider_generation_digest
-            && session.meta.provider_generation_digest == evidence.provider_generation)
+        let context = native_context(expected)?;
+        (evidence.context == context && native_context(&session.meta)? == context)
             .then_some(evidence.used)
     }
 
@@ -322,25 +212,8 @@ impl Hub {
         let Some(session) = sessions.get(session_id) else {
             return false;
         };
-        for envelope in session.log.iter().rev() {
-            let Event::Update { update } = &envelope.event else {
-                continue;
-            };
-            match update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some(MARKER) => {
-                    return update.get("before").and_then(serde_json::Value::as_u64)
-                        == Some(before);
-                }
-                Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => return false,
-                Some(kind) if crate::context_rollover::is_boundary_update(kind) => return false,
-                _ => {}
-            }
-        }
-        // The marker fell out of the held tail with no answer after it.
-        !session.reached_start
+        let rows = session.log.iter().map(rule_row);
+        transcript::renewal_pending(rows, session.reached_start, before)
     }
 
     /// Whether the current native context has received a user turn; a
@@ -508,43 +381,13 @@ impl Hub {
     ) -> Result<(), String> {
         let sessions = self.inner.sessions.lock();
         if self.rollover_policy_epoch() != expected_policy_epoch {
-            return Err("context renewal policy changed before hibernation".to_owned());
+            return Err(context::Refusal::PolicyChanged.to_string());
         }
         let Some(s) = sessions.get(session_id) else {
             return Err(format!("unknown session {session_id:?}"));
         };
-        if s.meta.status != Status::Running
-            || s.in_flight
-            || !s.queue.is_empty()
-            || s.worker_background.worker_pins() != Some(0)
-            || s.meta.background_tasks > 0
-        {
-            return Err("session is active or has queued work".to_owned());
-        }
-        if min_context_tokens
-            .into()
-            .is_some_and(|min| s.meta.context_usage_stale() || s.meta.context_used < min)
-        {
-            return Err("session context does not qualify for renewal".to_owned());
-        }
-        if s.last_activity.elapsed() < min_idle {
-            return Err("session became active before hibernation".to_owned());
-        }
-        let configuration =
-            configuration_behavior(&s.meta.provider, s.meta.provider_behavior.as_ref());
-        if crate::managed_config::cache_protection(&configuration, &s.config_preferences)
-            == Some(true)
-        {
-            let verified_inactive = keepalive_proof.is_some_and(|proof| {
-                s.meta.machine_id == proof.machine_id
-                    && configuration == proof.configuration
-                    && s.last_activity == proof.last_activity
-            });
-            if !verified_inactive {
-                return Err("session has explicit paid cache keepalive enabled".to_owned());
-            }
-        }
-        Ok(())
+        let idleness = idleness(s, min_idle, min_context_tokens.into(), keepalive_proof);
+        context::admit_idle(busyness(s), idleness).map_err(|refusal| refusal.to_string())
     }
 
     /// The dispatcher already owns the next prompt. Unlike the sweep, its
@@ -561,40 +404,48 @@ impl Hub {
     ) -> Result<(), String> {
         let sessions = self.inner.sessions.lock();
         if self.rollover_policy_epoch() != expected_policy_epoch {
-            return Err("context renewal policy changed before hibernation".to_owned());
+            return Err(context::Refusal::PolicyChanged.to_string());
         }
         let Some(s) = sessions.get(session_id) else {
             return Err(format!("unknown session {session_id:?}"));
         };
-        if s.meta.status != Status::Running
-            || !s.in_flight
-            || s.dispatch_pending.is_none()
-            || s.worker_background.worker_pins() != Some(0)
-            || s.meta.background_tasks > 0
-            || s.meta.closing
-            || s.meta.system
-        {
-            return Err("session is not idle with a prompt in preflight".to_owned());
-        }
-        if s.meta.context_usage_stale() || s.meta.context_used < min_context_tokens {
-            return Err("session context does not qualify for renewal".to_owned());
-        }
-        if s.last_activity.elapsed() < min_idle {
-            return Err("session became active before hibernation".to_owned());
-        }
-        let configuration =
-            configuration_behavior(&s.meta.provider, s.meta.provider_behavior.as_ref());
-        if crate::managed_config::cache_protection(&configuration, &s.config_preferences)
-            == Some(true)
-            && !keepalive_proof.is_some_and(|proof| {
-                s.meta.machine_id == proof.machine_id
-                    && configuration == proof.configuration
-                    && s.last_activity == proof.last_activity
-            })
-        {
-            return Err("session has explicit paid cache keepalive enabled".to_owned());
-        }
-        Ok(())
+        let idleness = idleness(s, min_idle, Some(min_context_tokens), keepalive_proof);
+        context::admit_dispatch(busyness(s), idleness).map_err(|refusal| refusal.to_string())
+    }
+}
+
+fn busyness(s: &super::Session) -> context::Busyness {
+    context::Busyness {
+        status: rule_status(s.meta.status),
+        in_flight: s.in_flight,
+        in_preflight: s.dispatch_pending.is_some(),
+        queued: s.queue.len(),
+        worker_free: s.worker_background.worker_pins() == Some(0),
+        background_tasks: s.meta.background_tasks > 0,
+        excluded_from_dispatch: s.meta.closing || s.meta.system,
+    }
+}
+
+fn idleness(
+    s: &super::Session,
+    min_idle: std::time::Duration,
+    min_context_tokens: Option<u64>,
+    keepalive_proof: Option<&KeepaliveInactiveProof>,
+) -> context::Idleness {
+    let configuration = configuration_behavior(&s.meta.provider, s.meta.provider_behavior.as_ref());
+    let paid = crate::managed_config::cache_protection(&configuration, &s.config_preferences)
+        == Some(true);
+    let proven_inactive = keepalive_proof.is_some_and(|proof| {
+        s.meta.machine_id == proof.machine_id
+            && configuration == proof.configuration
+            && s.last_activity == proof.last_activity
+    });
+    context::Idleness {
+        idle: s.last_activity.elapsed(),
+        min_idle,
+        context_tokens: (!s.meta.context_usage_stale()).then_some(s.meta.context_used),
+        min_context_tokens,
+        kept_alive: paid && !proven_inactive,
     }
 }
 
@@ -618,6 +469,7 @@ pub(super) fn restored_hibernated(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Status;
     use crate::core::runtime_reconciliation_tests::restored_busy;
 
     #[test]

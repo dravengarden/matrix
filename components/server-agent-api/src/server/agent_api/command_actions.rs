@@ -916,7 +916,8 @@ mod tests {
         assert!(overridden.get("commands").is_none());
         assert_ne!(remote["revision"], overridden["revision"]);
         assert!(overridden.get("subagents").is_none());
-        assert_eq!(overridden["swarm"], json!({"enabled":true}));
+        // No Home runs the swarm Pack here.
+        assert!(overridden.get("swarm").is_none());
     }
 
     #[test]

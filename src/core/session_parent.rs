@@ -3,6 +3,9 @@
 //! the authorities for their own (non-presentation) operations.
 
 use super::{Hub, Session, SessionMeta, SessionOrigin, settings_keys};
+use crate::matrix_session_rules::parent::{
+    self, Continuations, Handoff, Handoffs, Origin, Purged, Relation, Row, Rows,
+};
 use crate::model::SessionParentRelation;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -40,68 +43,47 @@ impl Drop for SessionPublication {
     }
 }
 
-#[derive(PartialEq, Eq)]
+/// What a row shows of its stored creator and detach records.
 struct ParentProjection {
-    parent: Option<String>,
-    relation: Option<SessionParentRelation>,
-    task: Option<String>,
+    origin: Origin,
     detached: bool,
 }
 
 impl ParentProjection {
     fn from_settings(id: &str, settings: &HashMap<String, Value>) -> Self {
         let setting = |prefix| settings.get(&format!("{prefix}{id}"));
-        let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let delegation = setting(settings_keys::DELEGATION_TASK_PREFIX);
-        let (parent, relation, task) =
-            if let Some(parent) = delegation.and_then(|value| text(&value["planner"])) {
-                (
-                    Some(parent),
-                    Some(SessionParentRelation::Delegation),
-                    delegation.and_then(|value| text(&value["task_id"])),
-                )
-            } else {
-                let parent = setting(settings_keys::SESSION_CREATED_BY_PREFIX)
-                    .and_then(text)
-                    .or_else(|| setting(settings_keys::SESSION_SPAWNED_FROM_PREFIX).and_then(text));
-                let relation = parent.as_ref().map(|_| SessionParentRelation::Spawned);
-                (parent, relation, None)
-            };
         Self {
-            parent,
-            relation,
-            task,
+            origin: Origin::read(
+                setting(settings_keys::DELEGATION_TASK_PREFIX),
+                setting(settings_keys::SESSION_CREATED_BY_PREFIX),
+                setting(settings_keys::SESSION_SPAWNED_FROM_PREFIX),
+            ),
             detached: setting(settings_keys::SESSION_SIDEBAR_DETACHED_PREFIX)
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }
     }
 
+    fn relation(&self) -> Option<SessionParentRelation> {
+        self.origin.relation.map(|relation| match relation {
+            Relation::Delegation => SessionParentRelation::Delegation,
+            Relation::Spawned => SessionParentRelation::Spawned,
+        })
+    }
+
     fn differs_from(&self, meta: &SessionMeta) -> bool {
-        self.parent != meta.parent_session_id
-            || self.relation != meta.parent_relation
-            || self.task != meta.delegation_task_id
+        self.origin.parent != meta.parent_session_id
+            || self.relation() != meta.parent_relation
+            || self.origin.task != meta.delegation_task_id
             || self.detached != meta.sidebar_detached
     }
 
     fn apply(self, meta: &mut SessionMeta) {
-        meta.parent_session_id = self.parent;
-        meta.parent_relation = self.relation;
-        meta.delegation_task_id = self.task;
+        meta.parent_relation = self.relation();
+        meta.parent_session_id = self.origin.parent;
+        meta.delegation_task_id = self.origin.task;
         meta.sidebar_detached = self.detached;
     }
-}
-
-fn original_parent(meta: &SessionMeta) -> Option<&str> {
-    meta.parent_session_id
-        .as_deref()
-        .or(meta.forked_from.as_deref())
-}
-
-fn sidebar_parent(meta: &SessionMeta) -> Option<&str> {
-    meta.sidebar_parent_id
-        .as_deref()
-        .or_else(|| original_parent(meta))
 }
 
 fn hidden(meta: &SessionMeta) -> bool {
@@ -122,207 +104,91 @@ fn eligible(meta: &SessionMeta) -> bool {
                 && !(meta.origin == SessionOrigin::Api && meta.title.starts_with("[External Intake:"))))
 }
 
-/// Reverse Replace links, including missing intermediate sessions. Forks and
-/// copies are not continuation edges. Live metadata wins over settings so a
-/// cancelled handoff cannot transiently attract its former source's children.
-struct Continuations<'a> {
-    next: HashMap<&'a str, Vec<&'a str>>,
-    purged: &'a HashMap<String, PurgedContinuation>,
+/// A session as the parent rules see it. `visible` hides rows from one reader.
+fn sidebar_row<'a>(meta: &'a SessionMeta, visible: &impl Fn(&SessionMeta) -> bool) -> Row<'a> {
+    Row {
+        id: &meta.id,
+        owner: meta.owner_user_id.as_deref(),
+        original_parent: meta
+            .parent_session_id
+            .as_deref()
+            .or(meta.forked_from.as_deref()),
+        moved_to: meta.sidebar_parent_id.as_deref(),
+        hidden: hidden(meta),
+        shown: eligible(meta) && visible(meta),
+        detached: meta.sidebar_detached,
+        resumed: meta.handoff_resumed,
+        created_at_ms: meta.created_at_ms,
+    }
+}
+
+struct SidebarRows<'a, 'v, F> {
+    sessions: &'a HashMap<String, Session>,
+    visible: &'v F,
+}
+
+impl<'a, F: Fn(&SessionMeta) -> bool> Rows<'a> for SidebarRows<'a, '_, F> {
+    fn row(&self, id: &str) -> Option<Row<'a>> {
+        let session = self.sessions.get(id)?;
+        Some(sidebar_row(&session.meta, self.visible))
+    }
+}
+
+/// The sessions with what their handoffs left in settings and in memory.
+struct SidebarHandoffs<'a> {
+    sessions: &'a HashMap<String, Session>,
     settings: &'a HashMap<String, Value>,
+    purged: &'a HashMap<String, Purged>,
 }
 
-pub(super) struct PurgedContinuation {
-    source: String,
-    owner: Option<String>,
+impl<'a> Rows<'a> for SidebarHandoffs<'a> {
+    fn row(&self, id: &str) -> Option<Row<'a>> {
+        let session = self.sessions.get(id)?;
+        Some(sidebar_row(&session.meta, &|_| true))
+    }
 }
 
-impl<'a> Continuations<'a> {
-    fn new(
-        sessions: &'a HashMap<String, Session>,
-        settings: &'a HashMap<String, Value>,
-        purged: &'a HashMap<String, PurgedContinuation>,
-    ) -> Self {
-        let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (id, session) in sessions {
-            if let Some(source) = session.meta.continued_from.as_deref() {
-                next.entry(source).or_default().push(id);
-            }
-        }
-        for (id, edge) in purged {
-            if !sessions.contains_key(id) {
-                next.entry(&edge.source).or_default().push(id);
-            }
-        }
-        for (key, value) in settings {
-            if let Some(id) = key.strip_prefix(settings_keys::SESSION_CONTINUED_FROM_PREFIX)
-                && !sessions.contains_key(id)
-                && !purged.contains_key(id)
-                && let Some(source) = value.as_str()
-            {
-                next.entry(source).or_default().push(id);
-            }
-        }
-        Self {
-            next,
-            purged,
-            settings,
-        }
+impl<'a> Handoffs<'a> for SidebarHandoffs<'a> {
+    fn purged(&self, id: &str) -> Option<&'a Purged> {
+        self.purged.get(id)
     }
 
-    /// The live session that took over the work of `source`: its newest
-    /// established same-owner continuation, followed through retired, purged
-    /// and again replaced hops. A hop its owner keeps working in ends the walk.
-    fn successor(
-        &self,
-        sessions: &HashMap<String, Session>,
-        source: &str,
-        owner: Option<&str>,
-        seen: &mut HashSet<String>,
-    ) -> Option<String> {
-        if !seen.insert(source.to_owned()) {
-            return None;
-        }
-        let mut next = self.next.get(source).cloned().unwrap_or_default();
-        next.retain(|id| self.established(id));
-        next.sort_unstable_by_key(|id| {
-            let created = sessions.get(*id).and_then(|s| s.meta.created_at_ms);
-            std::cmp::Reverse((created, *id))
+    fn handoff(&self, id: &str) -> Handoff<'a> {
+        self.settings
+            .get(&crate::session_context::key(id))
+            .map_or(Handoff::Accepted, |context| {
+                Handoff::read(id, &context["delivery"])
+            })
+    }
+}
+
+impl<'a> SidebarHandoffs<'a> {
+    fn continuations(&'a self) -> Continuations<'a, Self> {
+        let live = self.sessions.iter().filter_map(|(id, session)| {
+            Some((id.as_str(), session.meta.continued_from.as_deref()?))
         });
-        next.into_iter().find_map(|id| {
-            if let Some(hop) = sessions.get(id).map(|session| &session.meta) {
-                if hop.owner_user_id.as_deref() != owner {
-                    return None;
-                }
-                if eligible(hop) {
-                    return (!hop.handoff_resumed)
-                        .then(|| self.successor(sessions, id, owner, seen))
-                        .flatten()
-                        .or_else(|| Some(id.to_owned()));
-                }
-            } else if self
-                .purged
-                .get(id)
-                .is_some_and(|edge| edge.owner.as_deref() != owner)
-            {
-                return None;
-            }
-            self.successor(sessions, id, owner, seen)
-        })
-    }
-
-    /// Whether the handoff into `id` was accepted: until then (or after a
-    /// failure) its source remains the session that owns the work.
-    fn established(&self, id: &str) -> bool {
-        let Some(context) = self.settings.get(&crate::session_context::key(id)) else {
-            return true;
-        };
-        let delivery = &context["delivery"];
-        delivery["session_id"].as_str() != Some(id)
-            || !matches!(
-                delivery["state"].as_str(),
-                Some("preparing" | "failed" | "unknown")
-            )
-    }
-
-    /// Where a live session's outstanding work belongs now, or `None` while it
-    /// still owns it. An unused destination whose handoff was cancelled gives
-    /// its work back to the original.
-    fn taken_over_by(
-        &self,
-        sessions: &HashMap<String, Session>,
-        meta: &SessionMeta,
-    ) -> Option<String> {
-        if hidden(meta) || meta.handoff_resumed {
-            return None;
-        }
-        let owner = meta.owner_user_id.as_deref();
-        let mut seen = HashSet::new();
-        if let Some(next) = self.successor(sessions, &meta.id, owner, &mut seen) {
-            return Some(next);
-        }
-        let delivery = &self.settings.get(&crate::session_context::key(&meta.id))?["delivery"];
-        if delivery["state"] != "cancelled" || delivery["session_id"] != meta.id.as_str() {
-            return None;
-        }
-        let source = delivery["returned"]["source_session_id"].as_str()?;
-        let original = &sessions.get(source)?.meta;
-        if original.owner_user_id.as_deref() != owner {
-            return None;
-        }
-        if eligible(original) {
-            return Some(source.to_owned());
-        }
-        self.successor(sessions, source, owner, &mut seen)
-    }
-
-    /// A live original parent keeps its children until another session has
-    /// taken over its work; then (or once it is hidden) they follow the work.
-    fn resolve(&self, sessions: &HashMap<String, Session>, child: &SessionMeta) -> Option<String> {
-        if !eligible(child) || child.sidebar_detached {
-            return None;
-        }
-        let original = original_parent(child)?;
-        if let Some(parent) = sessions.get(original) {
-            if parent.meta.owner_user_id != child.owner_user_id {
-                return None;
-            }
-            if !hidden(&parent.meta) {
-                return self
-                    .taken_over_by(sessions, &parent.meta)
-                    .filter(|next| *next != child.id);
-            }
-        } else if self
+        let purged = self
             .purged
-            .get(original)
-            .is_some_and(|edge| edge.owner != child.owner_user_id)
-        {
-            return None;
-        }
-        // The child may itself be the continuation; never its own parent.
-        self.successor(
-            sessions,
-            original,
-            child.owner_user_id.as_deref(),
-            &mut HashSet::new(),
-        )
-        .filter(|next| *next != child.id)
+            .iter()
+            .map(|(id, edge)| (id.as_str(), edge.source.as_str()));
+        let stored = self.settings.iter().filter_map(|(key, value)| {
+            let id = key.strip_prefix(settings_keys::SESSION_CONTINUED_FROM_PREFIX)?;
+            Some((id, value.as_str()?))
+        });
+        Continuations::new(self, live, purged, stored)
     }
 }
 
-/// Walk surviving eligible ancestors, nearest first, returning the root.
-/// A missing, hidden or differently owned ancestor ends the walk. A detached
-/// row is a new root, not a link through to its former parent; its own
-/// descendants still fold under it. Corrupt cycles never fold.
+/// Walk the ancestors a reader sees, nearest first, returning the root.
 fn walk_parents<'a>(
     sessions: &'a HashMap<String, Session>,
     child: &'a SessionMeta,
     visible: &impl Fn(&SessionMeta) -> bool,
-    mut visit: impl FnMut(&'a SessionMeta),
+    visit: impl FnMut(Row<'a>),
 ) -> Option<&'a SessionMeta> {
-    if !eligible(child) || child.sidebar_detached || !visible(child) {
-        return None;
-    }
-    let mut parent_id = sidebar_parent(child)?;
-    let mut seen = HashSet::from([child.id.as_str()]);
-    let mut root = None;
-    while let Some(parent) = sessions.get(parent_id).map(|session| &session.meta) {
-        if parent.owner_user_id != child.owner_user_id || !eligible(parent) || !visible(parent) {
-            break;
-        }
-        if !seen.insert(parent.id.as_str()) {
-            return None;
-        }
-        visit(parent);
-        root = Some(parent);
-        if parent.sidebar_detached {
-            break;
-        }
-        let Some(next) = sidebar_parent(parent) else {
-            break;
-        };
-        parent_id = next;
-    }
-    root
+    let rows = SidebarRows { sessions, visible };
+    let root = parent::walk(&rows, sidebar_row(child, visible), visit)?;
+    sessions.get(root).map(|session| &session.meta)
 }
 
 fn root_parent<'a>(
@@ -376,15 +242,14 @@ pub(super) fn sidebar_trash_members(
             let child = &session.meta;
             let mut selected_root = None;
             let root = walk_parents(sessions, child, &|_| true, |ancestor| {
-                if selected.contains(ancestor.id.as_str()) {
-                    selected_root = Some(ancestor);
+                if selected.contains(ancestor.id) {
+                    selected_root = Some(ancestor.id);
                 }
             })?;
             if !shares_sidebar_folder(folders, child, root) {
                 return None;
             }
-            let selected_root = selected_root?;
-            Some((child.id.clone(), selected_root.id.clone()))
+            Some((child.id.clone(), selected_root?.to_owned()))
         })
         .collect()
 }
@@ -472,7 +337,7 @@ impl Hub {
         if let Some(source) = &meta.continued_from {
             self.inner.purged_sidebar_continuations.lock().insert(
                 meta.id.clone(),
-                PurgedContinuation {
+                Purged {
                     source: source.clone(),
                     owner: meta.owner_user_id.clone(),
                 },
@@ -491,7 +356,7 @@ impl Hub {
                 {
                     purged.insert(
                         edge.child_session_id.clone(),
-                        PurgedContinuation {
+                        Purged {
                             source: edge.parent_session_id.clone(),
                             owner: (!edge.owner_user_id.is_empty())
                                 .then(|| edge.owner_user_id.clone()),
@@ -516,21 +381,27 @@ impl Hub {
         let (mut changed, taken_over) = {
             let settings = self.inner.settings.lock();
             let purged = self.inner.purged_sidebar_continuations.lock();
-            let continuations = Continuations::new(sessions, &settings, &purged);
+            let view = SidebarHandoffs {
+                sessions,
+                settings: &settings,
+                purged: &purged,
+            };
+            let continuations = view.continuations();
             let changed = sessions
                 .values()
                 .filter_map(|session| {
                     let meta = &session.meta;
-                    let resolved = continuations.resolve(sessions, meta);
-                    (resolved != meta.sidebar_parent_id).then(|| (meta.id.clone(), resolved))
+                    let resolved = continuations.resolve(sidebar_row(meta, &|_| true));
+                    (resolved != meta.sidebar_parent_id.as_deref())
+                        .then(|| (meta.id.clone(), resolved.map(str::to_owned)))
                 })
                 .collect::<Vec<_>>();
             let taken_over = sessions
                 .values()
                 .filter_map(|session| {
-                    let next = continuations.taken_over_by(sessions, &session.meta);
-                    (next != session.handoff_fences.superseded_by)
-                        .then(|| (session.meta.id.clone(), next))
+                    let next = continuations.taken_over_by(sidebar_row(&session.meta, &|_| true));
+                    (next != session.handoff_fences.superseded_by.as_deref())
+                        .then(|| (session.meta.id.clone(), next.map(str::to_owned)))
                 })
                 .collect::<Vec<_>>();
             (changed, taken_over)
@@ -556,17 +427,12 @@ impl Hub {
             }
         }
         let after = sidebar_roots(sessions);
-        let changed_ids: HashSet<_> = changed.iter().map(|(id, _)| id.as_str()).collect();
-        let mut roots = HashSet::new();
-        for id in before.keys().chain(after.keys()) {
-            if before.get(id) != after.get(id)
-                || primary == Some(id.as_str())
-                || changed_ids.contains(id.as_str())
-            {
-                roots.extend(before.get(id).into_iter().chain(after.get(id)));
-            }
-        }
-        for root in roots {
+        let touched: HashSet<_> = changed
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .chain(primary)
+            .collect();
+        for root in parent::affected_roots(&before, &after, &touched) {
             self.broadcast_peer_watches_updated(root);
         }
     }
@@ -604,20 +470,11 @@ impl Hub {
         earlier: &str,
     ) -> bool {
         let purged = self.inner.purged_sidebar_continuations.lock();
-        let mut seen = HashSet::new();
-        let mut id = later.to_owned();
-        while seen.insert(id.clone()) {
-            let source = match sessions.get(&id) {
-                Some(session) => session.meta.continued_from.clone(),
-                None => purged.get(&id).map(|edge| edge.source.clone()),
-            };
-            match source {
-                Some(source) if source == earlier => return true,
-                Some(source) => id = source,
-                None => return false,
-            }
-        }
-        false
+        let source_of = |id: &str| match sessions.get(id) {
+            Some(session) => session.meta.continued_from.as_deref(),
+            None => purged.get(id).map(|edge| edge.source.as_str()),
+        };
+        parent::continues(source_of, later, earlier)
     }
 
     /// The original native/linked fork lineage remains intact even when its

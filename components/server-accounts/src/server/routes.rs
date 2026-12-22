@@ -202,6 +202,7 @@ mod tests {
 
     mod allowed;
     mod usage;
+    mod usage_restart;
 
     async fn protected(client: &AccountTestClient, method: &str, path: &str, body: Value) {
         let (status, value) = client.send(method, path, body).await;

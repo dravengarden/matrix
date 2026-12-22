@@ -183,6 +183,28 @@ snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
 invalid evidence. A snapshot cannot revive deleted work, rewind device
 revocation floors or prove a Class 3 effect unsent.
 
+The daily Hawk backup includes the ledger and its referenced Objects, on and
+off the host. Close these gaps before the transcript moves into the ledger:
+
+- **Size.** Every backup copies all Objects again, within fixed limits (90 s
+  for the snapshot, 60 s for the archive), and keeps 14 days. Copy only new
+  Objects and derive the limits from the size.
+- **Checkpoints.** The online copy holds a read on the ledger, which delays
+  checkpoints while it runs. Measure the WAL under transcript load.
+- **Order.** The host copies the main Store, `evals.sqlite`, then the ledger;
+  the order above omits the main Store. Settle one order that covers it. A
+  session can also change its owner between two copies. Prevent that during a
+  backup, or detect it on restore.
+- **Failure.** A failed ledger snapshot still publishes a set, with
+  `"home": null`. Once the ledger is in use, such a set must not count as
+  complete.
+- **Restore.** Only unit tests and the archive check cover a restore. Restore a
+  full set of the real size into an empty Home, start the Controller on it, and
+  compare counts and digests. The epoch record and the revocation floors are not
+  in the set, so this must also show how a lost host is rebuilt.
+- **Use mark.** A snapshot from before the ledger was put in use restores an
+  unmarked ledger (req-4p2k7j). Define what a restore does then.
+
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::admission_verifies_each_connection_setting_and_single_writer`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::passive_checkpoint_exempts_vacuum_and_drains_after_backup`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::cas_crash_ordering_and_grace`
@@ -289,7 +311,10 @@ the entry, so a crash leaves it either taken or still queued.
   parks the entry. The operator lists parked
   entries and retries or discards them. A missing Pack, a spent budget or a
   backup in progress is retried without counting as a failure.
-- Entries of a deleted actor are dropped. Entries queued before a restore are
+- A message to a deleted actor does not abort the sender's commit. The
+  sender gets a `matrix.undelivered` input with the recipient and the original
+  payload, also for a message that was still queued. Other entries of a
+  deleted actor are dropped. Entries queued before a restore are
   delivered under the new Home epoch with their original operation ID.
 
 The Controller dispatches only effect kinds it registered for that component,
@@ -303,11 +328,15 @@ an agent. A handler counts as one unless it says otherwise. The Controller
 MUST refuse such an effect unsent unless it is Class 3, so an uncertain prompt
 is never repeated. Prompts from actors go out one at a time and at least 30 s
 apart, starting 30 s after startup, so a restart cannot release a burst. The
-handler still sends through the normal dispatch path and its account gates.
+handler still sends through the normal dispatch path and its account gates. It
+can also report that a prompt cannot go out yet, for example because the worker
+is busy. The effect then waits unsent and other prompts pass it.
 
 The ledger schema only grows, and its version stays at the one the previous
 release accepts. After a rollback that release opens the ledger, and what it
-commits is queued for the next release.
+commits is queued for the next release. That release does not know
+`matrix.undelivered`. An answer still queued at a rollback reaches the Pack as
+a `matrix.message` from the actor itself, with the answer as its payload.
 
 Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 `components/server-runtime/src/actor_runtime/scheduler.rs`,
@@ -320,10 +349,172 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::an_unverifiable_send_is_never_repeated_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::prompts_go_out_one_by_one_and_are_never_repeated`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_pack_cannot_declare_a_prompt_repeatable`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_panic_elsewhere_does_not_let_a_second_prompt_overlap`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::a_turn_takes_its_delivery_in_the_same_transaction`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+||||||| parent of c27728ccd (Freeze what Claude sees and test what a restart sends it)
+
+### ADDED req-ev1a10: The Claude boundary is frozen in the gate
+
+Matrix runs the unmodified official Claude Code client. What starts it, what
+it is told, where its credentials live, how it reaches the network and what
+can make it send a request change only on purpose.
+
+`just claude-boundary-check` compares the sources of this boundary with
+`tools/claude-boundary-baseline.json` and fails on any difference:
+
+- worker launch: command, arguments, environment and unit properties
+- the `claude-code` Plugin with its adapter, relay and usage collector
+- startup instructions and the Matrix MCP tool schema
+- credential custody and egress policy
+- the pinned worker source and `worker-generation.txt`
+- every place in the Controller that can send a prompt, start the usage
+  collector or spend a reset, and the pace of that collector
+
+An intended change updates one group with a reason, and the reviewer of the
+change accepts it. The baseline records what exists, not what is right. The
+usage collector, with its own requests and headers, is existing behavior kept
+by owner decision of 2026-12-22.
+
+The check reads source. It does not see the installed state of a host, runtime
+values or the worker's own code, which the pinned source holds still.
+
+Source: `tools/check-claude-boundary.ts`.
+
+- Verified-by: `check:claude-boundary-check`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_matches_the_recorded_baseline`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_under_a_machine_floor_matches_the_recorded_baseline`
+
+### ADDED req-ev1a11: A runtime migration sends Claude nothing more
+
+Moving sessions from the Hub to actors must not raise the risk to a Claude
+account. A start, a move, a rollback or a reconnect sends no prompt by itself.
+A prompt that may have been sent is never sent again. A restart, or many
+sessions moving at once, sends no more prompts and runs no more turns at the
+same time than before. Usage collection and resets happen no more often.
+
+The cases in `claude_safety_tests` know only a Controller, its durable state and
+a fake Machine. The Hub runs them today; a Session actor runs the same cases
+before it may own a Claude session.
+
+Rollout rules:
+
+1. No migration stage deploys to OVH. Machine host, worker, Claude Plugin and
+   the desired component and Plugin set for OVH stay as they are. A published
+   component can reach a connected Machine by itself, so compare that set
+   before and after every Controller release.
+2. A Controller release of the migration carries no change of
+   `tools/claude-boundary-baseline.json`. Such a change is released alone.
+3. Claude sessions move last, after every other provider has moved and has run
+   for seven days. Move one idle session first, then wait one day. Then move
+   idle sessions one at a time. A busy session, or one with an uncertain prompt,
+   does not move.
+4. Watch these on Hawk before the first move, one hour after each step and once
+   a day, from the Store opened read-only (`mode=ro`) and the Controller logs.
+   Never ask OVH or Claude for them.
+   - `prompt_dispatches` of `claude-code` sessions: prompts per minute, hour and
+     day, `origin`, and more than one dispatch of the same text
+   - `runtime_incidents` of `claude-code` sessions by `classification`
+   - `providers.anthropic` in `usage-rate-limits.json`: collector starts in the
+     last hour, at most 13
+   - `matrix logs --directory /var/lib/matrix/logs analyze`
+5. Stop, return the moved sessions to the Hub and tell the owner on any of:
+   - one new `provider_refusal`, authentication failure or account limit that
+     the week before does not explain
+   - one prompt sent twice, or a prompt with an origin that is new for Claude
+   - more automatic prompts in an hour, or more collector starts, than the
+     highest hour of the seven days before
+   - `runtime_failure`, `transport_failure` or `protocol_failure` in a day above
+     the highest day of the seven days before
+   A return sends nothing. Do not retry the step on the same day.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_uncertain_send_is_never_repeated`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_restart_or_a_mass_move_sends_no_more_than_before`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::restarting_and_reconnecting_send_nothing_by_themselves`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_overdue_wakeup_fires_once`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::restarts_and_refreshes_do_not_collect_claude_usage_more_often`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_collection_cut_off_by_a_restart_is_not_repeated_early`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_scheduled_claude_reset_is_sent_once_across_restarts`
+- Verified-by: manual:Before and after each migration release compare the desired OVH set and the values of rule 4 with the week before.
+
+### ADDED req-ab5310: History is pruned, receipts and work are not
+
+A receipt is one small `log` row. It stays while an operation, effect, queue
+entry, Object reference or history row needs it, and none of these needs the
+history. History holds each transition's input and events, and the whole state
+once every 64 revisions. The Controller keeps what follows the snapshot before
+the last one and prunes the rest every five minutes, in small transactions.
+
+- An Object reference ends when its transition is pruned, has no work left and
+  neither the actor's state nor a kept snapshot contains the digest. A Pack
+  must therefore keep the digest itself in its state, and an actor that takes
+  over a digest from a message must reference the Object in its own turn.
+- `refcount` always equals the number of references. The seven days of grace
+  start when the last one ends, or at publication if that is later. Until they
+  are over the Object stays counted, so the previous release keeps it too. Pins
+  and backups protect bytes as in req-ab5305.
+- A settled effect keeps its identity for good. Its payload goes once its
+  operation can no longer be repeated.
+- A deleted actor keeps no history.
+
+The schema only grows, so the previous release opens the ledger, reads its
+receipts and work, and keeps committing. States it writes to `log` move to the
+history when this release returns.
+
+Source: `components/store/src/actor_ledger/history.rs`.
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::pruning_keeps_two_snapshots_receipts_and_outstanding_work`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::replaced_objects_are_collected_after_grace_and_kept_ones_are_not`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_object_in_undelivered_work_survives_pruning`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_earlier_release_keeps_a_released_object_for_its_grace`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::expired_releases_go_in_bounded_steps`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_leaves_no_history`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_message_to_a_deleted_actor_answers_the_sender`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
+### ADDED req-ab5311: Core rows commit with the message they cause
+
+Rust Core can keep its own tables in the ledger, named `core_<domain>_*`. A
+domain declares them as an ordered list of additive steps. Core rows, messages
+to actors and Object references of one write commit together or not at all, and
+can also join an actor's transition. A recipient sees an ordinary
+`matrix.message` from `matrix.core`. Actor names that start with `matrix.` are
+reserved, at admission and in the ledger, so no Pack can run or send as that
+sender. Each scope and component has a Core sender of its own. A
+message to a deleted actor is not queued, Core is told, and the rows still
+commit.
+
+Source: `components/store/src/actor_ledger/core_rows.rs`.
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_commit_with_their_message_or_not_at_all`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_transition_and_core_rows_share_one_commit`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_messages_respect_scope_deletion_and_reserved_senders`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::each_scope_and_component_has_a_core_sender_of_its_own`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_panic_leaves_no_transaction_open`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_hold_and_release_objects`
+
+### ADDED req-sw4rm7: Swarm state lives in an actor
+
+The `swarm` Pack keeps one actor per coordinator session, `swarm:<session>`,
+with that session's current swarm: members, tasks, board and read positions.
+Closing a swarm and adding a member starts a new one. A member names its
+Provider, preset and model as plain data that the Pack never interprets.
+
+The Pack proposes `swarm.start_worker`, `swarm.wake_member` and
+`swarm.stop_worker`. The Controller performs them as the coordinator session
+through the durable subagent path, so no Pack gets around admission, account,
+capacity or worktree checks. The Controller refuses a start or wake whose
+member the actor no longer wants. The swarm tables stay in the database, empty
+and unused, until a later migration drops them.
+
+Source: `contracts/actor-sdk-v1/swarm/swarm.ts`,
+`components/server-runtime/src/server/swarms.rs`,
+`components/server-runtime/src/server/swarms/effects.rs`.
+
+- Verified-by: `test:contracts/actor-sdk-v1/swarm/swarm.test.ts::a member starts, is woken, works on a task and is stopped`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/swarm_pack_tests.rs::a_swarm_adds_posts_claims_finishes_and_survives_a_restart`
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 

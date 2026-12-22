@@ -26,7 +26,7 @@ use crate::machine_protocol::execution::{Action, Request, Response};
 use crate::machine_protocol::{
     FORK_WORKSPACE_MODE_PROTOCOL_VERSION, MachineWorkspace, SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION,
 };
-use crate::runtime_wire::SubagentLaunchPolicy;
+use crate::runtime_wire::{SubagentLaunchPolicy, SwarmLaunchPolicy};
 use crate::store::NoticeDeliveryState;
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
@@ -93,6 +93,9 @@ pub struct StartSubagentRequest {
     pub background: bool,
     #[serde(default)]
     pub wait_seconds: Option<u64>,
+    /// Set by the host only: the child is this swarm member's worker.
+    #[serde(skip)]
+    pub swarm: Option<SwarmLaunchPolicy>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +106,9 @@ pub struct SendSubagentRequest {
     pub background: bool,
     #[serde(default)]
     pub wait_seconds: Option<u64>,
+    /// Set by the host only: the swarm counted this prompt.
+    #[serde(skip)]
+    pub for_swarm: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -572,7 +578,7 @@ fn collect_option_values<'a>(items: &'a [serde_json::Value], out: &mut Vec<&'a s
     }
 }
 
-fn validate_requested_model(
+pub(super) fn validate_requested_model(
     hub: &Hub,
     parent_session_id: &str,
     model: Option<&str>,
@@ -652,7 +658,15 @@ pub async fn start_subagent(
     refuse_serialized_subagent(state, &parent_meta)?;
     let validated_model =
         validate_requested_model(&state.hub, parent_session_id, req.model.as_deref())?;
-    let resolved = resolve_type(state, parent_session_id, req.type_name.as_deref()).await?;
+    let resolved = match &req.swarm {
+        Some(policy) => ResolvedType {
+            name: "swarm".to_owned(),
+            system_prompt: String::new(),
+            enable_write_tools: policy.enable_write_tools,
+            enable_mcp_tools: policy.enable_mcp_tools,
+        },
+        None => resolve_type(state, parent_session_id, req.type_name.as_deref()).await?,
+    };
     let role: String = req
         .role
         .as_deref()
@@ -713,21 +727,28 @@ pub async fn start_subagent(
         .acquire_subagent_start_lease(&admitted.child_session_id);
 
     // Prepare child runtime & PreparationV1, letting execution::sessions be the sole Action::Prepare driver.
-    let prepared_binding =
-        match prepare_child_session(state, &parent_meta, &parent_binding, &admitted).await {
-            Ok(binding) => binding,
-            Err(err) => {
-                reconcile::cleanup_aborted_start(
-                    state,
-                    &admitted.subagent_id,
-                    &admitted.child_session_id,
-                    &err.message,
-                )
-                .await;
-                drop(start_lease);
-                return Err(err);
-            }
-        };
+    let prepared_binding = match prepare_child_session(
+        state,
+        &parent_meta,
+        &parent_binding,
+        &admitted,
+        req.swarm.as_ref(),
+    )
+    .await
+    {
+        Ok(binding) => binding,
+        Err(err) => {
+            reconcile::cleanup_aborted_start(
+                state,
+                &admitted.subagent_id,
+                &admitted.child_session_id,
+                &err.message,
+            )
+            .await;
+            drop(start_lease);
+            return Err(err);
+        }
+    };
 
     let Some(running) = store
         .mark_subagent_running(
@@ -772,20 +793,8 @@ pub async fn start_subagent(
     );
     drop(start_lease);
 
-    let wait_secs = if req.background {
-        0
-    } else {
-        req.wait_seconds
-            .unwrap_or(0)
-            .min(MAX_SUBAGENT_READ_WAIT_SECS)
-    };
-    if wait_secs > 0 {
-        let latest =
-            wait_for_turn_settle(state, parent_session_id, &running.subagent_id, 1, wait_secs)
-                .await?;
-        return Ok((SubagentView::from_record(&latest), false));
-    }
-    Ok((SubagentView::from_record(&running), false))
+    let wait = req.wait_seconds.filter(|_| !req.background);
+    Ok((view_after_wait(state, running, 1, wait).await?, false))
 }
 
 fn persist_child_context(
@@ -816,6 +825,7 @@ async fn prepare_child_session(
     parent_meta: &SessionMeta,
     parent_binding: &crate::execution_environment::BindingV1,
     admitted: &SubagentSessionRecord,
+    swarm: Option<&SwarmLaunchPolicy>,
 ) -> Result<crate::execution_environment::BindingV1, SubagentError> {
     let Response::RuntimePrepared { runtime: location } = state
         .machine_control
@@ -863,6 +873,13 @@ async fn prepare_child_session(
         &admitted.child_session_id,
         admitted.workspace_mode,
     );
+
+    if let Some(policy) = swarm {
+        // Before registration, so that no viewer sees it as a root session.
+        state
+            .hub
+            .set_swarm_identity(&admitted.child_session_id, policy.clone());
+    }
 
     let ws_ref = MachineWorkspace {
         id: parent_binding.workspace.id.clone(),
@@ -916,9 +933,11 @@ async fn prepare_child_session(
         enable_write_tools: admitted.enable_write_tools,
         enable_mcp_tools: admitted.enable_mcp_tools,
     };
-    state
-        .hub
-        .set_subagent_identity(&admitted.child_session_id, parent_meta.id.clone(), policy);
+    if swarm.is_none() {
+        state
+            .hub
+            .set_subagent_identity(&admitted.child_session_id, parent_meta.id.clone(), policy);
+    }
 
     if let Some(model) = admitted.model.as_deref().filter(|m| !m.trim().is_empty()) {
         state
@@ -1036,6 +1055,17 @@ pub async fn send_subagent_message(
         .ok()
         .flatten()
         .map(|rec| rec.child_session_id);
+    // Its swarm limits how often a worker is prompted.
+    if !req.for_swarm
+        && existing_child_id
+            .as_deref()
+            .is_some_and(|child| state.hub.is_swarm_worker(child))
+    {
+        return Err(SubagentError::new(
+            "swarm_worker",
+            "this is a swarm worker; post to the swarm board and name it",
+        ));
+    }
     let turn_lease = existing_child_id
         .as_deref()
         .map(|cid| state.hub.acquire_subagent_start_lease(cid));
@@ -1114,25 +1144,32 @@ pub async fn send_subagent_message(
     );
     drop(turn_lease);
 
-    let wait_secs = if req.background {
-        0
-    } else {
-        req.wait_seconds
-            .unwrap_or(0)
-            .min(MAX_SUBAGENT_READ_WAIT_SECS)
+    let wait = req.wait_seconds.filter(|_| !req.background);
+    Ok((
+        view_after_wait(state, session, turn.turn_seq, wait).await?,
+        false,
+    ))
+}
+
+/// The subagent as it is now, or once the turn settles within the wait asked for.
+async fn view_after_wait(
+    state: &Arc<AppState>,
+    session: SubagentSessionRecord,
+    turn_seq: i64,
+    wait_seconds: Option<u64>,
+) -> Result<SubagentView, SubagentError> {
+    let Some(wait_secs) = wait_seconds.filter(|secs| *secs > 0) else {
+        return Ok(SubagentView::from_record(&session));
     };
-    if wait_secs > 0 {
-        let latest = wait_for_turn_settle(
-            state,
-            parent_session_id,
-            &session.subagent_id,
-            turn.turn_seq,
-            wait_secs,
-        )
-        .await?;
-        return Ok((SubagentView::from_record(&latest), false));
-    }
-    Ok((SubagentView::from_record(&session), false))
+    let latest = wait_for_turn_settle(
+        state,
+        &session.parent_session_id,
+        &session.subagent_id,
+        turn_seq,
+        wait_secs,
+    )
+    .await?;
+    Ok(SubagentView::from_record(&latest))
 }
 
 async fn wait_for_turn_settle(

@@ -314,6 +314,11 @@ async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> 
 struct Prompts(Arc<Mutex<Vec<(String, tokio::time::Instant)>>>, bool);
 
 impl EffectHandler for Prompts {
+    fn ready(&self, request: EffectRequest) -> BoxFuture<'_, Result<bool>> {
+        // The first one waits until another has gone out.
+        Box::pin(async move { Ok(request.effect_id != "one" || !self.0.lock().is_empty()) })
+    }
+
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
         Box::pin(async move {
             let sent = (request.effect_id, tokio::time::Instant::now());
@@ -330,7 +335,7 @@ impl EffectHandler for Prompts {
 
 /// Commit three prompts while nothing runs, as before a restart, then run
 /// the scheduler until each has reported. The first is called `one`.
-async fn run_prompts(class: &str, fail: bool) -> Result<(Vec<Duration>, Vec<Value>)> {
+async fn run_prompts(class: &str, fail: bool) -> Result<(String, Vec<Duration>, Vec<Value>)> {
     let dir = tempdir()?;
     let host = actors(dir.path(), mailbox).await?;
     let effect = |id| json!({"effectId":id,"class":class,"payload":{"kind":"prompt"}});
@@ -356,16 +361,18 @@ async fn run_prompts(class: &str, fail: bool) -> Result<(Vec<Duration>, Vec<Valu
     driver.await?;
     let reports = state(&host, "actor").as_array().unwrap()[1..].to_vec();
     host.shutdown().await?;
+    let first = sent.lock().first().map(|(id, _)| id.clone());
     let times: Vec<_> = sent.lock().iter().map(|(_, at)| *at - started).collect();
-    Ok((times, reports))
+    Ok((first.unwrap_or_default(), times, reports))
 }
 
 #[tokio::test]
 async fn prompts_go_out_one_by_one_and_are_never_repeated() -> Result<()> {
     let spacing = super::super::scheduler::PROMPT_SPACING;
     for fail in [false, true] {
-        let (times, reports) = run_prompts("unverifiable", fail).await?;
+        let (first, times, reports) = run_prompts("unverifiable", fail).await?;
         assert_eq!(times.len(), 3, "each prompt is sent once");
+        assert_ne!(first, "one", "one that is not ready holds nobody up");
         assert!(times[0] >= spacing, "nothing goes out right after a start");
         assert!(times.windows(2).all(|pair| pair[1] - pair[0] >= spacing));
         let outcome = if fail { "unknown" } else { "applied" };
@@ -377,7 +384,7 @@ async fn prompts_go_out_one_by_one_and_are_never_repeated() -> Result<()> {
 #[tokio::test]
 async fn a_pack_cannot_declare_a_prompt_repeatable() -> Result<()> {
     for class in ["idempotent", "authoritative"] {
-        let (times, reports) = run_prompts(class, true).await?;
+        let (_, times, reports) = run_prompts(class, true).await?;
         assert!(times.is_empty());
         assert!(
             reports
@@ -385,5 +392,72 @@ async fn a_pack_cannot_declare_a_prompt_repeatable() -> Result<()> {
                 .all(|r| r["payload"]["outcome"] == "not_applied")
         );
     }
+    Ok(())
+}
+
+/// Takes longer than the spacing, and notes when each prompt ran.
+struct Slow(Arc<Mutex<Vec<[tokio::time::Instant; 2]>>>);
+
+impl EffectHandler for Slow {
+    fn dispatch(&self, _: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async move {
+            let started = tokio::time::Instant::now();
+            tokio::time::sleep(super::super::scheduler::PROMPT_SPACING * 5).await;
+            self.0.lock().push([started, tokio::time::Instant::now()]);
+            Ok(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: Value::Null,
+            })
+        })
+    }
+}
+
+/// Panics once the first prompt is on its way.
+struct Panics(Arc<AtomicUsize>);
+
+impl EffectHandler for Panics {
+    fn sends_prompt(&self) -> bool {
+        false
+    }
+
+    fn dispatch(&self, _: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async {
+            tokio::time::sleep(super::super::scheduler::PROMPT_SPACING * 2).await;
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("handler fault")
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_panic_elsewhere_does_not_let_a_second_prompt_overlap() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let effect = |id, class, kind| json!({"effectId":id,"class":class,"payload":{"kind":kind}});
+    let send = json!({"send": {"effects": [
+        effect("one", "unverifiable", "slow"),
+        effect("two", "unverifiable", "slow"),
+        effect("bad", "idempotent", "panics"),
+    ]}});
+    host.turn(&input(&host, "op", send)).await?;
+    let (prompts, panics) = (Arc::default(), Arc::default());
+    let handlers = EffectHandlers::default()
+        .with("default", "slow", Slow(Arc::clone(&prompts)))
+        .with("default", "panics", Panics(Arc::clone(&panics)));
+    let (stop, stopped) = watch::channel(false);
+    let effects = tokio::spawn(host.clone().run_effects(handlers, stopped));
+    let both = async {
+        while prompts.lock().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), both).await?;
+    stop.send_replace(true);
+    effects.await?;
+    let prompts = prompts.lock().clone();
+    assert!(prompts[1][0] >= prompts[0][1] + super::super::scheduler::PROMPT_SPACING);
+    assert_eq!(panics.load(Ordering::SeqCst), 1, "a panic backs off");
+    host.shutdown().await?;
     Ok(())
 }

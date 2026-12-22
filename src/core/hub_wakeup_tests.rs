@@ -1,0 +1,197 @@
+//! How overdue timers leave after a restart, and what a restart remembers.
+use super::*;
+use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+use crate::scheduler::run_scheduler_with_gap;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+const GAP_MS: i64 = 400;
+
+fn hub() -> (Hub, mpsc::Receiver<DispatchReq>) {
+    let hub = Hub::new();
+    let (tx, rx) = mpsc::channel(64);
+    hub.set_dispatch_tx(tx);
+    (hub, rx)
+}
+
+fn start(hub: &Hub, gap_ms: i64) {
+    let (tx, rx) = mpsc::channel(64);
+    hub.set_scheduler_tx(tx);
+    tokio::spawn(run_scheduler_with_gap(hub.clone(), rx, gap_ms));
+}
+
+fn session(hub: &Hub, id: &str, provider: &str) {
+    hub.create_local_session(
+        id.into(),
+        provider.into(),
+        "/tmp".into(),
+        id.into(),
+        SessionOrigin::Web,
+        false,
+    );
+    hub.set_status(id, Status::Running, None);
+}
+
+async fn next(rx: &mut mpsc::Receiver<DispatchReq>) -> String {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("a timer fires")
+        .unwrap()
+        .session_id
+}
+
+fn record(session: &str, seq: i64, cmid: String, origin: &DeliveryOrigin) -> PromptDispatchRecord {
+    PromptDispatchRecord {
+        session_id: session.into(),
+        cmid,
+        origin: origin.clone(),
+        trigger: origin.clone(),
+        dispatched_at_ms: seq,
+        undelivered_retired: false,
+        dispatch_seq: seq,
+    }
+}
+
+/// `count` wakeups after the owner's turn at `owner_seq`.
+fn wakeups(session: &str, owner_seq: i64, count: i64) -> Vec<PromptDispatchRecord> {
+    let schedule = DeliveryOrigin::cowboy("schedule");
+    let mut rows = vec![record(
+        session,
+        owner_seq,
+        "owner".into(),
+        &DeliveryOrigin::Owner,
+    )];
+    rows.extend((1..=count).map(|n| {
+        let seq = owner_seq + n;
+        let cmid = format!("{}{session}-{seq}", crate::agent_model::WAKEUP_PREFIX);
+        record(session, seq, cmid, &schedule)
+    }));
+    rows
+}
+
+#[tokio::test]
+async fn overdue_timers_leave_one_at_a_time_per_account() {
+    let (hub, mut rx) = hub();
+    for id in ["claude-1", "claude-2", "claude-3"] {
+        session(&hub, id, "claude-code");
+    }
+    session(&hub, "codex-1", "codex");
+    hub.add_draft(
+        "claude-3",
+        "draft".into(),
+        vec![],
+        Some("draft".into()),
+        &crate::prompt_origin::RequestCaller::Person,
+    );
+    {
+        let mut sessions = hub.inner.sessions.lock();
+        let draft = &mut sessions.get_mut("claude-3").unwrap().drafts[0];
+        draft.schedule = Some(DraftSchedule {
+            fire_at_ms: 3,
+            delivery: Delivery::Back,
+            scheduled_by: None,
+        });
+    }
+    start(&hub, GAP_MS);
+    // As startup re-arms them, newest first.
+    hub.rearm_wakeup("claude-2", 2, "wake".into());
+    hub.rearm_wakeup("claude-1", 1, "wake".into());
+    hub.rearm_wakeup("codex-1", 9, "wake".into());
+    hub.rearm_scheduled_drafts();
+
+    let started = Instant::now();
+    let mut claude = Vec::new();
+    let mut codex_after = None;
+    for _ in 0..4 {
+        let id = next(&mut rx).await;
+        let after = started.elapsed();
+        if id == "codex-1" {
+            codex_after = Some(after);
+        } else {
+            claude.push((id, after));
+        }
+    }
+    let gap = Duration::from_millis(u64::try_from(GAP_MS).unwrap());
+    let slack = Duration::from_millis(100);
+    assert!(
+        claude
+            .windows(2)
+            .all(|pair| pair[1].1 + slack >= pair[0].1 + gap),
+        "{claude:?}"
+    );
+    assert!(claude[2].1 + slack >= gap * 2, "{claude:?}");
+    assert!(
+        codex_after.unwrap() < claude[1].1,
+        "another account does not wait"
+    );
+    let mut ids: Vec<_> = claude.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    assert_eq!(ids, ["claude-1", "claude-2", "claude-3"], "none is lost");
+}
+
+#[tokio::test]
+async fn timers_due_while_running_do_not_wait_for_each_other() {
+    let (hub, mut rx) = hub();
+    start(&hub, 60_000);
+    let at = chrono::Utc::now().timestamp_millis() + 300;
+    for id in ["claude-1", "claude-2", "claude-3"] {
+        session(&hub, id, "claude-code");
+        hub.rearm_wakeup(id, at, "wake".into());
+    }
+    for _ in 0..3 {
+        next(&mut rx).await;
+    }
+}
+
+/// Prompts queued for sessions that still wait for their Machine would all
+/// leave together when it reconnects.
+#[tokio::test]
+async fn an_overdue_wakeup_waits_for_its_machine() {
+    let (hub, mut rx) = hub();
+    hub.restore_reconciling_runtime(vec![runtime_reconciliation_tests::restored_busy("away")]);
+    start(&hub, GAP_MS);
+    hub.rearm_wakeup("away", 1, "wake".into());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let queued = || hub.queue_and_drafts("away", |_| true).unwrap().0.len();
+    assert_eq!(queued(), 0);
+    assert!(rx.try_recv().is_err());
+    hub.finalize_runtime_reconciliation();
+    for _ in 0..100 {
+        if queued() == 1 || rx.try_recv().is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the wakeup is lost");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_consecutive_wakeup_count() {
+    let (hub, mut rx) = hub();
+    for id in ["capped", "answered", "reset"] {
+        session(&hub, id, "claude-code");
+    }
+    hub.hydrate_prompt_dispatches(wakeups("capped", 1, 100));
+    // The owner wrote after 60 of these 100.
+    let mut rows = wakeups("answered", 1, 60);
+    rows.extend(wakeups("answered", 62, 40).into_iter().map(|mut row| {
+        row.cmid.push_str("-later");
+        row
+    }));
+    hub.hydrate_prompt_dispatches(rows);
+    assert_eq!(hub.unattended_wakeups("capped"), 100);
+    assert_eq!(hub.unattended_wakeups("answered"), 40);
+    assert_eq!(hub.unattended_wakeups("reset"), 0);
+
+    hub.hydrate_prompt_dispatches(wakeups("reset", 1, 100));
+    start(&hub, 0);
+    hub.notify_human_turn("reset");
+    for (at, id) in [(1, "capped"), (2, "answered"), (3, "reset")] {
+        hub.rearm_wakeup(id, at, "wake".into());
+    }
+    let mut fired = [next(&mut rx).await, next(&mut rx).await];
+    fired.sort();
+    assert_eq!(fired, ["answered", "reset"]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rx.try_recv().is_err(), "the capped session stays silent");
+}

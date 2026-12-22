@@ -63,6 +63,7 @@ pub struct AppState {
     pub execution_closures:
         Arc<parking_lot::Mutex<std::collections::HashMap<String, execution::Maintenance>>>,
     pub managed_calls: Arc<managed_calls::Coordinator>,
+    pub swarms: swarms::Swarms,
     pub background_commands: Arc<background_commands::Coordinator>,
     pub extensions: SessionExtensions,
     /// Machines permitted to have their Code reads executed on the
@@ -298,6 +299,7 @@ impl AppState {
             lost_turns: Default::default(),
             execution_closures: Arc::default(),
             managed_calls: Arc::default(),
+            swarms: swarms::Swarms::default(),
             background_commands: Arc::default(),
             extensions: SessionExtensions::default(),
             colocated_machines: i.colocated_machines,

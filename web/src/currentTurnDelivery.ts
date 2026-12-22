@@ -1,7 +1,14 @@
 import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 import { currentTurnReporter } from "./deliveryUiTelemetry";
-export type CurrentTurnOutcome = "injected" | "submitted" | "not_delivered" | "unknown";
+/** `turn_unavailable` is a proven non-delivery whose captured turn ended, or
+ * never opened: the same send may run as the next turn. */
+export type CurrentTurnOutcome =
+  | "injected"
+  | "submitted"
+  | "not_delivered"
+  | "turn_unavailable"
+  | "unknown";
 
 export interface CurrentTurnObservation {
   outcome: CurrentTurnOutcome;
@@ -80,6 +87,12 @@ export function createCurrentTurnRegistry(): CurrentTurnRegistry {
   };
 }
 
+export class TurnEndedError extends Error {
+  constructor() {
+    super("The active turn is no longer available.");
+  }
+}
+
 export async function captureDeliveryTarget(session: string): Promise<DeliveryTarget> {
   // Captured at activation when the picker had no fresh target yet; retried
   // like the picker's read so one slow request does not refuse the Steer.
@@ -115,7 +128,7 @@ export async function captureDeliveryTarget(session: string): Promise<DeliveryTa
   }
   const options = (await apiFetchJson(response)) as { target?: DeliveryTarget | null };
   if (!options.target) {
-    throw new Error("The active turn is no longer available.");
+    throw new TurnEndedError();
   }
   return options.target;
 }
@@ -174,7 +187,10 @@ export async function deliverCurrentTurn(
     // evidence. The deadline bounds further polling, not receipt parsing.
     for (let attempt = 0; attempt < 32; attempt++) {
       if (!response.ok) return settle("unknown");
-      const receipt = (await apiFetchJson(response)) as { status?: string };
+      const receipt = (await apiFetchJson(response)) as { status?: string; reason?: string };
+      if (receipt.status === "not_delivered" && receipt.reason === "turn_unavailable") {
+        return settle("turn_unavailable", true);
+      }
       if (
         receipt.status === "injected" ||
         receipt.status === "submitted" ||
