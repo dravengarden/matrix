@@ -4,6 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::LocalCas;
 
@@ -52,8 +53,42 @@ pub struct BackupReader {
     _pin: File,
 }
 
+/// A copy at full speed fills the disk's queue, and each commit then waits
+/// tens of milliseconds for its fsync.
+const BACKUP_BYTES_PER_SECOND: u64 = 128 * 1024 * 1024;
+/// Written back at once, so that no burst builds up either.
+const BACKUP_SYNC_BYTES: u64 = 1024 * 1024;
+
+/// Called every few hundred rows of a copy to `target`. Never stops it.
+fn pace(target: PathBuf) -> impl FnMut() -> bool + Send + 'static {
+    let started = Instant::now();
+    let mut synced = 0;
+    move || {
+        let Ok(file) = File::open(&target) else {
+            return false;
+        };
+        let written = file.metadata().map_or(0, |meta| meta.len());
+        if written >= synced + BACKUP_SYNC_BYTES {
+            // Only for the pace. SQLite itself syncs the finished copy.
+            let _ = file.sync_data();
+            synced = written;
+        }
+        let due = Duration::from_millis(written * 1000 / BACKUP_BYTES_PER_SECOND);
+        std::thread::sleep(due.saturating_sub(started.elapsed()));
+        false
+    }
+}
+
 impl BackupReader {
-    pub fn vacuum_into(&self, target: &Path) -> Result<()> {
+    /// Copy the ledger, slowly enough to leave the disk to the writer.
+    pub fn vacuum_into(&mut self, target: &Path) -> Result<()> {
+        self.db.progress_handler(500, Some(pace(target.into())))?;
+        let copied = self.copy_into(target);
+        self.db.progress_handler(0, None::<fn() -> bool>)?;
+        copied
+    }
+
+    pub(super) fn copy_into(&self, target: &Path) -> Result<()> {
         let path = target
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("non-UTF8 backup path"))?;

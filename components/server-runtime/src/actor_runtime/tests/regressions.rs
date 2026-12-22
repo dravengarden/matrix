@@ -75,7 +75,7 @@ async fn public_maintenance_backup_and_cancellation_release_holds_and_pins() -> 
     };
     let orphan = host.cas().stage(BLOB)?.digest().to_owned();
     age(&orphan)?;
-    let backup = host.backup()?;
+    let mut backup = host.backup()?;
     backup.vacuum_into(&copy.path().join("home.sqlite3"))?;
     let held = host.maintain()?;
     assert!(held.checkpoint.checkpointed_frames > 0);
