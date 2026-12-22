@@ -2,12 +2,12 @@
   "schema_version": 1,
   "name": "claude-agent-acp",
   "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
-  "version": "0.118.1",
-  "tag": "v0.118.1",
-  "commit": "37be4f3713172c663ab048485f34e683e117bdc7",
-  "archive_sha256": "d95e6dd4030d43d6d3a95f9a0c20d259223615d0c2da84552acf3ed6eca2de31",
+  "version": "0.119.0",
+  "tag": "v0.119.0",
+  "commit": "53364f570a4905c79a848e12412c83263fb5b307",
+  "archive_sha256": "4f6d0fb5956f13c95927d7b698a5f15469a9625ba2e24595bb79fc3e6804a6fd",
   "pinned_files": {
-    "package-lock.json": "f2db1c0a04dcc2b29b89d07d429e4487a2b1f14e75739b34abbf5e1910db11e6"
+    "package-lock.json": "250c07b49d8f0867b3b47acc433694b16bfd43326ce3e565ae6f95c945d19b16"
   },
   "release_tag_pattern": "^v\\d+\\.\\d+\\.\\d+$",
   "consumers": [

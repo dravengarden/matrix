@@ -29,10 +29,10 @@ index 411437da91abb012558a416e83bbaa7a96aba125..7f7e586c287f8114318072a02c10ee55
  {"kind":"newSession","payload":{"configOptions":[{"category":"model","currentValue":"claude-sonnet-4-6","description":"AI model to use","id":"model","name":"Model","options":[{"description":"Fast","name":"Claude Sonnet 4.6","value":"claude-sonnet-4-6"}],"type":"select"},{"category":"mode","currentValue":"auto","description":"Session permission mode","id":"mode","name":"Mode","options":[{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Always ask before making changes","name":"Manual","value":"default"},{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Automatically accept all file edits","name":"Accept edits","value":"acceptEdits"},{"_meta":{"jetbrains":{"air":{"kind":"plan","version":1}}},"description":"Create a plan before making changes","name":"Plan","value":"plan"},{"_meta":{"jetbrains":{"air":{"kind":"auto_review","version":1}}},"description":"Claude handles permission decisions","name":"Auto","value":"auto"},{"_meta":{"jetbrains":{"air":{"kind":"full_access","version":1}}},"description":"Accepts all permissions","name":"Bypass permissions","value":"bypassPermissions"}],"type":"select"}],"modes":{"availableModes":[{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Always ask before making changes","id":"default","name":"Manual"},{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Automatically accept all file edits","id":"acceptEdits","name":"Accept edits"},{"_meta":{"jetbrains":{"air":{"kind":"plan","version":1}}},"description":"Create a plan before making changes","id":"plan","name":"Plan"},{"_meta":{"jetbrains":{"air":{"kind":"auto_review","version":1}}},"description":"Claude handles permission decisions","id":"auto","name":"Auto"},{"_meta":{"jetbrains":{"air":{"kind":"full_access","version":1}}},"description":"Accepts all permissions","id":"bypassPermissions","name":"Bypass permissions"}],"currentModeId":"auto"},"sessionId":"<session>"}}
  {"kind":"sessionUpdate","payload":{"sessionId":"<session>","update":{"availableCommands":[{"description":"Show the MCP servers and their status, or reconnect, enable, or disable a server","input":{"hint":"[reconnect|enable|disable [<server>|all]]"},"name":"mcp"},{"description":"Manage Claude Code plugins and marketplaces","input":{"hint":"[install|uninstall|enable|disable|update|list|marketplace …] …"},"name":"plugin"}],"sessionUpdate":"available_commands_update"}}}
 diff --git a/src/tests/acp-scenarios/compare.ts b/src/tests/acp-scenarios/compare.ts
-index 244f6ddaedd37fb7c05d21f3846ef4220f05b490..22bfe9943c0db1594ba98ee265c0056c1fa711f2 100644
+index f6882c13de4ea722f3fe2b66f2692106304156fe..98d86d4c7e6f6bbc30f7dc8265be5980c06d2158 100644
 --- a/src/tests/acp-scenarios/compare.ts
 +++ b/src/tests/acp-scenarios/compare.ts
-@@ -331,6 +331,7 @@ export function compareWithBaseline(baseline: Recorded[], traffic: Recorded[]):
+@@ -355,6 +355,7 @@ export function compareWithBaseline(baseline: Recorded[], traffic: Recorded[]):
    const current = withoutSandboxNetworkSettlements(
      traffic
        .map(withoutSessionReadCapability)
@@ -41,10 +41,10 @@ index 244f6ddaedd37fb7c05d21f3846ef4220f05b490..22bfe9943c0db1594ba98ee265c0056c
          withoutTopLevelAgentCapability(
            withoutAgentCapability(
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index fc05399d7642a467731d398685322f3136c25a32..7ee63af89f200154e3be9ab511736f91880a0460 100644
+index 67a8b500b5d2f6aac28b6e604f8d92417c688a09..6ec098aa9ca4aee6f8957618ea5e793303d2a720 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -20825,6 +20825,60 @@ describe("emitRawSDKMessages", () => {
+@@ -20945,6 +20945,60 @@ describe("emitRawSDKMessages", () => {
      };
    }
  
@@ -433,7 +433,7 @@ index 0000000000000000000000000000000000000000..5129e65a6be69d9e679f9cad225c60b9
 +  }
 +});
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
-index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32a164bf58 100644
+index f35842b1ad750d6943108971fd8f9aae268b0241..945429618450bf6d7798740cc7c76252d820c63a 100644
 --- a/src/v1/acp-agent.ts
 +++ b/src/v1/acp-agent.ts
 @@ -1,3 +1,4 @@
@@ -441,7 +441,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
  import {
    agent as acpAgent,
    AgentApp,
-@@ -1742,6 +1743,13 @@ type SessionCreation = {
+@@ -1743,6 +1744,13 @@ type SessionCreation = {
  };
  
  export class ClaudeAcpAgent {
@@ -455,7 +455,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
    sessions: {
      [key: string]: Session;
    };
-@@ -1972,6 +1980,7 @@ export class ClaudeAcpAgent {
+@@ -1973,6 +1981,7 @@ export class ClaudeAcpAgent {
        protocolVersion: 1,
        agentCapabilities: {
          _meta: {
@@ -463,7 +463,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
            claudeCode: {
              promptQueueing: true,
            },
-@@ -5291,6 +5300,14 @@ export class ClaudeAcpAgent {
+@@ -5283,6 +5292,14 @@ export class ClaudeAcpAgent {
            return;
          }
  
@@ -478,7 +478,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
          if (
            session.emitRawSDKMessages &&
            shouldEmitRawMessage(session.emitRawSDKMessages, message)
-@@ -6296,10 +6313,6 @@ export class ClaudeAcpAgent {
+@@ -6288,10 +6305,6 @@ export class ClaudeAcpAgent {
                    lastRefusalExplanation = message.api_refusal_explanation ?? message.content;
                  }
                  break;
@@ -489,7 +489,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
                case "background_tasks_changed": {
                  await asyncTasks.backgroundTasksChanged(message.tasks);
                  // A level signal: the full live background-task set on every
-@@ -8468,6 +8481,7 @@ export class ClaudeAcpAgent {
+@@ -8457,6 +8470,7 @@ export class ClaudeAcpAgent {
        return;
      }
      session.queryClosed = true;
@@ -497,7 +497,7 @@ index 02f2f836b23a8b64517d471bbc52112dff5a3c73..b619a72af187bdb80c9584359a4cae32
      for (const [sessionId, candidate] of Object.entries(this.sessions)) {
        if (candidate !== session) continue;
        // Its list row now shows what the registry and the transcript tell.
-@@ -12519,6 +12533,13 @@ export function v1AgentApp(
+@@ -12512,6 +12526,13 @@ export function v1AgentApp(
        ofRootSession("prompt", (ctx) => runPromptWithCancellation(agent, ctx.params, ctx.signal)),
      )
      .onNotification(methods.agent.session.cancel, (ctx) => agent.cancel(ctx.params))
@@ -635,7 +635,7 @@ index 0000000000000000000000000000000000000000..bcf9c0fd24a8819db9e354fac840bede
 +  }
 +}
 diff --git a/src/v2/agent.ts b/src/v2/agent.ts
-index 4c5436caa2fe8067a95d66d12cb9f0a93b992392..e388909f95dff1433519713d8189c35a1dba7700 100644
+index 87b91e30b35eed776814205a6d48afdc32717e58..93c15ec00d51e204aaeb53c8bcd29b8a5bc950fd 100644
 --- a/src/v2/agent.ts
 +++ b/src/v2/agent.ts
 @@ -12,6 +12,7 @@

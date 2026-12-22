@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.139",
+  "version": "0.2.140",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

@@ -9,7 +9,7 @@ Drop-When: the adapter exposes equivalent turn-bound steering and callback hooks
 Tests: src/tests/v2/acp-v2.test.ts
 
 diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
-index 669558e1068074ff0ccd4abb32fc401e199ad3b4..5e8a4d45b616d871f3593645980dd9e531b61cae 100644
+index 9d10515d8ef7f5d9d3712e7aa021058794f17e46..429629e46a982bac4b61482d04d354e55bc24a7a 100644
 --- a/src/tests/v2/acp-v2.test.ts
 +++ b/src/tests/v2/acp-v2.test.ts
 @@ -36,6 +36,7 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
@@ -38,7 +38,7 @@ index 669558e1068074ff0ccd4abb32fc401e199ad3b4..5e8a4d45b616d871f3593645980dd9e5
  const execFileSpy = vi.hoisted(() => vi.fn());
  const pluginRunner = vi.hoisted(() => ({ run: vi.fn() }));
  
-@@ -3779,6 +3791,79 @@ function scriptTurns(...turns: TurnScript[]): string[] {
+@@ -3782,6 +3794,79 @@ function scriptTurns(...turns: TurnScript[]): string[] {
    return echoed;
  }
  
@@ -119,7 +119,7 @@ index 669558e1068074ff0ccd4abb32fc401e199ad3b4..5e8a4d45b616d871f3593645980dd9e5
  function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
    return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
 diff --git a/src/v2/agent.ts b/src/v2/agent.ts
-index caec0e9fd590bac94ddcc39fc0365dbb6cbbab3a..c812e3576fc3090d3fad598e92bed1cc18325e44 100644
+index b50d9952cb054efcd54432f5c87b44529ed86113..fc7c12b260aa89a18b3b7d9b969ae52b8b7ff037 100644
 --- a/src/v2/agent.ts
 +++ b/src/v2/agent.ts
 @@ -117,6 +117,12 @@ import { SettingsManager } from "../settings.js";

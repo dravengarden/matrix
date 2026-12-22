@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-deepseek",
-  "version": "0.1.42",
+  "version": "0.1.43",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

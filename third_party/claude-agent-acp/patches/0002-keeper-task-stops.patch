@@ -10,7 +10,7 @@ Drop-When: the Cowboy launcher can grant and verify exact keeper task controls t
 Tests: src/tests/v2/acp-v2.test.ts
 
 diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
-index 5e8a4d45b616d871f3593645980dd9e531b61cae..fe663eca271e2e167b566d09adcca8fed7733238 100644
+index 429629e46a982bac4b61482d04d354e55bc24a7a..1e80d2a1eb9b690f6c986f95fdb0f2c782fc20ad 100644
 --- a/src/tests/v2/acp-v2.test.ts
 +++ b/src/tests/v2/acp-v2.test.ts
 @@ -36,7 +36,11 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
@@ -26,7 +26,7 @@ index 5e8a4d45b616d871f3593645980dd9e531b61cae..fe663eca271e2e167b566d09adcca8fe
  import {
    v1ForkSessionRequest,
    initialConfigRequests,
-@@ -3864,6 +3868,50 @@ it("Cowboy managed v2 rejects mode changes and steering at the adapter", async (
+@@ -3867,6 +3871,50 @@ it("Cowboy managed v2 rejects mode changes and steering at the adapter", async (
    }
  });
  
@@ -78,7 +78,7 @@ index 5e8a4d45b616d871f3593645980dd9e531b61cae..fe663eca271e2e167b566d09adcca8fe
  function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
    return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
 diff --git a/src/v2/agent.ts b/src/v2/agent.ts
-index c812e3576fc3090d3fad598e92bed1cc18325e44..4c5436caa2fe8067a95d66d12cb9f0a93b992392 100644
+index fc7c12b260aa89a18b3b7d9b969ae52b8b7ff037..87b91e30b35eed776814205a6d48afdc32717e58 100644
 --- a/src/v2/agent.ts
 +++ b/src/v2/agent.ts
 @@ -119,9 +119,11 @@ import { createPostToolUseHook } from "../tools.js";
@@ -106,7 +106,7 @@ index c812e3576fc3090d3fad598e92bed1cc18325e44..4c5436caa2fe8067a95d66d12cb9f0a9
        .onRequest(v2.methods.agent.terminal.cancel, ({ params }) =>
          agent.cancelItem(params.sessionId, { terminalId: params.terminalId }),
        )
-@@ -1157,6 +1165,12 @@ class V2Agent implements AgentHandle, SessionConnection {
+@@ -1146,6 +1154,12 @@ class V2Agent implements AgentHandle, SessionConnection {
      sessionId: string,
      target: { terminalId: string } | { toolCallId: string },
    ): Promise<Record<string, never>> {

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "matrix-pi-openai",
-  "version": "0.1.38",
-  "component_release": "3.270.0",
+  "version": "0.1.39",
+  "component_release": "3.271.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
@@ -29,7 +29,7 @@
     },
     {
       "id": "cowboy.provider-runtime",
-      "version": "1.3.125"
+      "version": "1.3.126"
     }
   ]
 }

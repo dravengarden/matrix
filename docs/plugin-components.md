@@ -83,6 +83,15 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.271.0 records provider-runtime 1.3.126 with
+claude-agent-acp 0.119.0 (Claude Agent SDK 0.3.353). Claude Code 3.20.188
+builds it from source with all 5 deltas rebased without conflict; Claude
+DeepSeek 3.1.197 uses the registry package. The adapter now sends the server's
+summary of prose between tool calls as reply text instead of thinking, its
+option probes skip credential helpers named by a folder's settings, and session
+lists report the requested directory. The native CLI stays at 2.1.354. The other
+9 Plugins pinning provider-runtime advance one patch version.
+
 Component release 3.270.0 records provider-runtime 1.3.125 with the native
 Claude Code CLI 2.1.354 (ACP 0.118.1 unchanged). That CLI makes Claude Opus 5.6
 and Sonnet 5.6 the default `opus` and `sonnet` models, so Claude Code 3.20.187
