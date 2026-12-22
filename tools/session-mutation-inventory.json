@@ -29,6 +29,9 @@
     "ordering:sessions": 4,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1
   },
+  "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
+    "ordering:sessions": 1
+  },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
     "call:put_setting": 1,
     "call:record_control_logout": 1,

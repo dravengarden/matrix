@@ -565,8 +565,9 @@ fn a_reconnected_session_sends_one_prompt_however_often_it_is_asked() {
     assert_eq!(queued(&hub), ["p1", "p2", "p3", "p4", "wake"]);
 }
 
-/// Known gap: the limit is one prompt per session. Sessions of one account
-/// that come back together each send their head at once.
+/// The Hub's limit is one prompt per session. Sessions of one account that come
+/// back together each hand over their head at once; for Claude the dispatcher's
+/// account gate lets them start in turn.
 #[test]
 fn sessions_of_one_account_do_not_wait_for_each_other() {
     let (hub, mut rx) = wired();

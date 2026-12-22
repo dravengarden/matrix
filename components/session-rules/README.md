@@ -107,8 +107,9 @@ Changing one is a decision of its own.
 - An automatic prompt (wakeup, scheduled draft) starts a crashed session again
   when the queue is empty, as the owner's own send does.
 - One prompt per turn is a limit per session. After an outage, sessions of one
-  Provider account that still have a worker send their heads together; only
-  overdue timers are spaced.
+  account that still have a worker hand their heads to the dispatcher together.
+  For a named Claude account the dispatcher lets them start in turn; other
+  providers get them at once, and only overdue timers are spaced.
 - A turn end reported again after the next prompt left drops the stored copy of
   that prompt. A crash before the worker has it loses the prompt. It is never
   sent twice.

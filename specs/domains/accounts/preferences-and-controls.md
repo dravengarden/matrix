@@ -161,7 +161,18 @@ first, the Machine reports the event again.
 
 After release the sessions that existed then each start once, one per account
 every 15 seconds, whatever reason their queue shows. This is decided for the
-queue and again at the Machine write. Used-up quota, a content refusal, HTTP
+queue and again at the Machine write.
+
+The same spacing, on the same clock, applies after an outage: when the
+Controller starts, when a Machine connects, and when sessions that were cut off
+from their Machine can go on. Queued prompts, wakeups, scheduled drafts and
+completion notices all wait for their session's turn, in their session's order.
+A new Controller process does not know what the last one sent, so the first
+start waits the full 15 seconds. The account has recovered once no session
+waited for a minute; from then on nothing is delayed. Sessions created after
+the outage are not delayed either. Other providers are not spaced here.
+
+Used-up quota, a content refusal, HTTP
 429, an ambiguous 403 (`authentication_failed`) and unknown errors hold nothing
 here. A disabled account that Claude Code reports as `invalid_request` has no
 code of its own and is not detected.
@@ -180,6 +191,8 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::released_sessions_start_in_turn_whatever_they_wait_for`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::a_rejected_sign_in_of_unknown_generation_is_held_for_a_person`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/claude_pace.rs::a_released_account_starts_one_session_per_gap`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/claude_pace.rs::a_new_process_starts_one_session_per_gap_and_then_delays_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
 - Verified-by: `test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin`
 

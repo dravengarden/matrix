@@ -8,6 +8,14 @@ use crate::remote_runtime::turn_end::TurnEnd;
 pub(super) const TICK: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub fn start(state: &Arc<AppState>) {
+    // Before the dispatcher and any Machine: whatever a restart left waiting
+    // starts in turn.
+    if let Some(controls) = of(state) {
+        let now = controls.env.now_ms();
+        for pace in controls.cache.claude_paces.both() {
+            pace.begin(now);
+        }
+    }
     // Every launch, revive, reset, reload and replacement of a governed
     // session's worker passes the account gate (`Supervisor::start_session`).
     let gate = Arc::downgrade(state);
