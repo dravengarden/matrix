@@ -2,12 +2,16 @@
 //! the current Machine journal and serializes commands through one HomeWriter.
 //! Timestamps are UTC milliseconds and costs are integer host accounting units.
 mod checkpoint;
+mod delivery;
 mod effects;
 mod ledger;
 mod local_cas;
 mod resources;
 
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
+pub use delivery::{
+    Delivery, DeliveryCounts, DeliveryKind, ParkedDelivery, ScheduledEffect, TurnMeta, component_of,
+};
 pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
 };
