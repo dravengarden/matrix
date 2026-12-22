@@ -1325,4 +1325,6 @@ impl Hub {
 }
 
 #[cfg(test)]
+mod characterization_tests;
+#[cfg(test)]
 mod drain_policy_tests;
