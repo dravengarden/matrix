@@ -192,8 +192,11 @@ off the host. Close these gaps before the transcript moves into the ledger:
 - **Size.** Every backup copies all Objects again, within fixed limits (90 s
   for the snapshot, 60 s for the archive), and keeps 14 days. Copy only new
   Objects and derive the limits from the size.
+- **Disk.** The same unit copies the main Store (3 GB) and `evals.sqlite` at full
+  speed on the ledger's disk. Pace those copies as well.
 - **Checkpoints.** The online copy holds a read on the ledger, which delays
-  checkpoints while it runs. Measure the WAL under transcript load.
+  checkpoints while it runs. The Controller does not see that copy, so the WAL
+  cap does not apply to it. Measure the WAL under transcript load.
 - **Order.** The host copies the main Store, `evals.sqlite`, then the ledger;
   the order above omits the main Store. Settle one order that covers it. A
   session can also change its owner between two copies. Prevent that during a
@@ -529,6 +532,55 @@ a turn share its commit, so there is no state between them to recover.
 A Home MUST carry 20 user turns per second beside 300 appends per second of
 Core rows while a backup runs. A turn commits within 10 ms at the median and
 50 ms at the 99th percentile, an append within 25 ms at the 99th percentile.
+
+**The median meets the budget. The 99th percentile follows the sync latency of
+the disk and misses it under build load.** Every run of 2026-12-22 on Hawk was on fast0
+(XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
+the second minute. All values are milliseconds, p50 / p99.
+
+| Run | Load average | Turn, no backup | Turn, backups | Append, no backup | Append, backups |
+| --- | --- | --- | --- | --- | --- |
+| Backups at full speed | 19–26 | not run | 41 / 183 | not run | 39 / 189 |
+| Backups at 128 MiB/s | 16–25 | 4.7 / 131 | 4.3 / 124 | 5.9 / 133 | 6.2 / 124 |
+| The same, traced | 14–38 | 5.9 / 159 | 3.9 / 49.2 | 6.7 / 158 | 5.8 / 48.9 |
+
+The disk causes the slow commits. In the traced run an unrelated process
+overwrote 8 KiB and synced it every 10 ms on the same disk. Of 171 commits
+over 20 ms in the first minute, 148 overlapped a sync of that process that took
+over 10 ms. Of 7581 commits under 5 ms, none did. Other work wrote most of the
+365 MiB/s. In 11.5 s without a stall, at load 30–35, commands took 0.6 / 2.8 and
+appends 3.5 / 7.1 in the writer.
+
+The live ledger is on the root disk (ext4), not on fast0. Two probes of five
+minutes compared both disks at the same time, with an 8 KiB overwrite and a
+sync every 10 ms:
+
+| Disk and call | Load average | p50 | p99 | p99.9 | Maximum | Over 50 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Root, `fdatasync` | 10–26 | 0.07 | 0.41 | 12.3 | 28 | 0 |
+| fast0, `fdatasync` | 10–26 | 0.07 | 27.6 | 33.6 | 48 | 0 |
+| Root, `fsync` | 7–18 | 0.15 | 0.79 | 19.4 | 44 | 0 |
+| Root, `fdatasync` | 7–18 | 0.06 | 0.28 | 9.5 | 26 | 0 |
+| fast0, `fsync` | 7–18 | 0.22 | 9.7 | 74.6 | 264 | 106 of 27623 |
+| fast0, `fdatasync` | 7–18 | 0.07 | 18.0 | 28.5 | 36 | 0 |
+
+The bundled SQLite calls `fsync`. Do not tune the writer any further against the
+host's disk, and do not move the ledger to fast0.
+
+Stage 6 measures the commit time on the live ledger while sessions move. If the
+99th percentile of a turn stays above 50 ms for a day:
+
+1. Move no further session. Sessions that have moved stay, because a slow
+   commit delays an answer but loses nothing and repeats nothing.
+2. Run a sync probe beside the ledger, with a file of its own on the same disk.
+   If it is fast while commits are slow, the fault is ours: fix it before the
+   next move.
+3. If the disk is slow, find what writes to it and slow that down or move it
+   away, backups and builds first.
+4. If that is not enough, ask the owner of Hawk for a disk share for Matrix.
+   `matrix.service` has `IOWeight=2000`, but no I/O controller uses it today.
+   Building SQLite with `fdatasync` also shortens each sync. It rebuilds the
+   worker and Machine too, so it is a release of its own.
 
 Source: `components/store/src/actor_ledger/writer.rs`,
 `components/server-runtime/src/actor_runtime/lanes.rs`
