@@ -653,6 +653,9 @@
     "call:cancel_machine_enrollment": 1,
     "call:create_machine_enrollment": 1
   },
+  "components/server-runtime/src/server/machine_events/usage_batch.rs": {
+    "call:upsert_runtime_incident": 1
+  },
   "components/server-runtime/src/server/managed_calls/approval/durable.rs": {
     "call:mark_approval_admitted": 1,
     "call:mark_approval_policy_applied": 1,

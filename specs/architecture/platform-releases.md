@@ -61,6 +61,13 @@ Home ledger format it reads (`readerSchema`) and the newest one it puts in use
 - The writer is never above the reader, and never above the reader of the
   integrated base. A format is never withdrawn. The host checks the same rule on
   the accepted and the rollback release before it activates a writer.
+- The formats are one sequence, and reader N reads every format up to N. A new
+  kind of data takes the next free number when its reader ships, never one that a
+  released reader already claims. Format 1 was claimed before any data existed
+  and stays unused. Format 2 is the preferences.
+- A release names each format that it puts in use (`WRITES`); `writerSchema` is
+  the newest of them. A newer one says nothing about an older one, so two kinds of
+  data can be switched on in any order, and one can stay unused.
 - The ledger is in use once its `ledger_use` row exists. The row names the
   oldest reader that can serve it and only rises. A release writes it only when
   the host's reader floor (`MATRIX_LEDGER_READER_FLOOR`) covers the format.
@@ -74,6 +81,7 @@ Home ledger format it reads (`readerSchema`) and the newest one it puts in use
 - Verified-by: `test:tools/check-ledger-format_test.ts::a_format_is_readable_in_the_base_before_it_is_written`
 - Verified-by: `test:components/store/src/ledger_format_tests.rs::release_metadata_declares_these_formats`
 - Verified-by: `test:components/store/src/ledger_format_tests.rs::a_mark_waits_for_the_floor_and_refuses_older_readers`
+- Verified-by: `test:components/store/src/ledger_format_tests.rs::formats_are_put_in_use_in_any_order`
 - Verified-by: `test:components/store/src/ledger_format_tests.rs::a_serving_ledger_is_read_without_changing_it`
 - Verified-by: `test:components/server-runtime/src/server/startup_restore/ledger.rs::a_ledger_problem_refuses_only_when_it_matters`
 

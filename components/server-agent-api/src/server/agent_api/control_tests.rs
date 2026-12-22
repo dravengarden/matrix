@@ -655,8 +655,9 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     );
     let expected = capability_exposure::policy(state, &parent);
     assert_eq!(capability_exposure::policy(state, &target), expected);
-    // A legacy enable cannot be carried into a non-Antigravity delegate.
-    assert!(!expected.commands && expected.swarm && expected.code_extras);
+    // A legacy enable cannot be carried into a non-Antigravity delegate, and a
+    // Claude planner has no Swarm to pass on.
+    assert!(!expected.commands && !expected.swarm && expected.code_extras);
     assert!(!expected.subagents && !expected.workflows && !expected.code_reads);
     assert_eq!(
         hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))

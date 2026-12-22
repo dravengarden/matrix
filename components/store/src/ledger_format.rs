@@ -2,10 +2,16 @@
 //! in use.
 //!
 //! A format covers everything a release must understand to serve the ledger.
-//! Raise `READER` first. Raise `WRITER` to the same number only in a later
-//! release: the host refuses to activate a writer until the release that a
+//! Raise `READER` first. Add the format to `WRITES` only in a later release: the host refuses to activate a writer until the release that a
 //! rollback selects reads its format, and then never runs an older reader.
 //! `ledger_format.json` carries both numbers into the release metadata.
+//!
+//! The numbers are one sequence: reader N reads every format up to N, because
+//! the host only compares numbers. So each new kind of data takes the next free
+//! number, in the order in which the readers ship, and never one that a
+//! released reader already claims. Whether a format is in use is a separate
+//! choice: `WRITES` names each one, so they can be switched on in any order.
+//! Format 1 was claimed by releases that read no such data. It stays unused.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,11 +26,24 @@ pub const PREFERENCES: u32 = 2;
 
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
-/// The newest format this release puts in use; 0 while it uses none.
-pub const WRITER: u32 = 0;
+/// The formats this release puts in use. A newer one does not imply an older.
+pub const WRITES: &[u32] = &[];
+/// The newest of `WRITES`; 0 while there is none.
+pub const WRITER: u32 = newest(WRITES);
 // Always true while nothing is written.
 #[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
+
+const fn newest(formats: &[u32]) -> u32 {
+    let (mut newest, mut at) = (0, 0);
+    while at < formats.len() {
+        if formats[at] > newest {
+            newest = formats[at];
+        }
+        at += 1;
+    }
+    newest
+}
 
 /// The newest `user_version` that `HomeWriter::open` accepts.
 const SCHEMA_VERSION: i64 = 1;
@@ -130,13 +149,13 @@ pub fn required_reader(db: &Connection) -> Result<Option<u32>> {
 /// `rollback_release_unverified` until the host refuses every release that
 /// cannot read `format`.
 pub fn mark_in_use(tx: &Connection, floor: &Path, format: u32) -> Result<()> {
-    mark_as(tx, floor, format, WRITER)
+    mark_as(tx, floor, format, WRITES)
 }
 
-/// `mark_in_use` for a release that writes formats up to `writer`.
-pub(crate) fn mark_as(tx: &Connection, floor: &Path, format: u32, writer: u32) -> Result<()> {
+/// `mark_in_use` for a release that puts `writes` in use.
+pub(crate) fn mark_as(tx: &Connection, floor: &Path, format: u32, writes: &[u32]) -> Result<()> {
     ensure!(
-        (1..=writer).contains(&format),
+        format > 0 && writes.contains(&format),
         "this release does not write ledger format {format}"
     );
     ensure!(reader_floor(floor) >= format, "rollback_release_unverified");

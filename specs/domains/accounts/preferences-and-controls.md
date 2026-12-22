@@ -186,6 +186,9 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_requested_verification_holds_until_a_person_releases_it`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::steering_waits_for_the_hold_in_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_command_past_the_account_gate_still_waits_for_the_hold`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_live_worker_is_not_interrupted_or_asked_aside_while_held`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_refusal_found_on_reconnect_comes_before_waiting_work`
+- Verified-by: `test:src/remote_runtime/account_gate.rs::options_wait_with_the_launch_of_a_held_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_hold_is_stored_loses_no_refusal`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_worker_refused_while_it_starts_holds_the_account`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::released_sessions_start_in_turn_whatever_they_wait_for`
