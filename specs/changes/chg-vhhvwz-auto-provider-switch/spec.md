@@ -82,7 +82,25 @@ first shipped case.
   ([Design Principles](https://www.erlang.org/doc/system/sup_princ.html),
   [`supervisor` manual](https://www.erlang.org/doc/apps/stdlib/supervisor.html)):
   separates deterministic supervision policy from worker execution with
-  sliding-window restart intensity caps (`intensity` in `period` s).
+  sliding-window restart intensity caps (`intensity` in `period` s) and
+  `one_for_one` / `one_for_all` / `rest_for_one` child strategies.
+- **Akka Supervision & Fault Tolerance**
+  ([Supervision and Monitoring](https://doc.akka.io/docs/akka/current/general/supervision.html),
+  [Akka Typed Fault Tolerance](https://doc.akka.io/docs/akka/current/typed/fault-tolerance.html)):
+  parental supervision hierarchies rooted at a guardian with explicit
+  directives (`Resume`, `Restart`, `Stop`, `Escalate`) and Akka Typed's shift
+  from restart-by-default to **stop-by-default** unless wrapped.
+- **Temporal Child Workflows**
+  ([Child Workflows & `ParentClosePolicy`](https://docs.temporal.io/child-workflows)):
+  durable parent-child execution trees with per-child close policies
+  (`TERMINATE`, `REQUEST_CANCEL`, `ABANDON`) and `Continue-As-New` preserving
+  running children across parent incarnations.
+- **Hierarchical Multi-Agent Frameworks**
+  ([LangGraph Supervisor (`langgraph-supervisor-py`)](https://github.com/langchain-ai/langgraph-supervisor-py),
+  [Microsoft AutoGen Magentic-One](https://microsoft.github.io/autogen/stable/user-guide/agentchat-user-guide/magentic-one.html)):
+  orchestrator/worker delegation and task/progress ledgers — instructive for
+  what they omit: LLM-only orchestrators conflate planning with fault handling
+  and fail when the orchestrator's own model runs out of quota.
 - **Circuit Breaker Pattern**
   ([Martin Fowler](https://martinfowler.com/bliki/CircuitBreaker.html),
   [Resilience4j](https://resilience4j.readme.io/docs/circuitbreaker)):
@@ -170,9 +188,10 @@ to coordinate multi-session spreading without ever holding all 1,200 sessions.
 
 ### 4. Delegation identity: (a) vs (b) vs (c)
 
-Evaluated in full in **Section 3**. **Chosen:** **(a) `session_id` as the single
-stable identity** with an optional `steward:<session_id>`, plus Parent
-re-delegation for cross-Machine/wedged-worktree recovery.
+Evaluated in full in **Section 2** and **Section 4**. **Chosen:** **(a)
+`session_id` as the single stable identity** with an optional
+`steward:<session_id>`, plus Parent re-delegation for cross-Machine/wedged-worktree
+recovery.
 
 ## Core Invariants (Fixed Rules)
 
@@ -322,11 +341,11 @@ concrete codebase realities** that must be handled explicitly:
 
 | Input type | Source | Key payload fields |
 | --- | --- | --- |
-| `steward.attach` / `steward.config` | Owner / Delegation ingress | `profileId`, `profileRev`, `grants`, `budget`, `parentSessionId?`, `ownerGen`, `sessionRev`, `snapshot` |
+| `steward.attach` / `steward.config` | Owner / Delegation ingress | `profileId`, `profileRev`, `grants`, `budget`, `parentSessionId?`, `treeRootSessionId`, `treeDepth`, `ownerGen`, `sessionRev`, `snapshot` |
 | `session.turn_ended` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `turnSeq`, `stopReason`, `errorClass`, `effectCertainty`, `dormant`, `statusFooter?`, `changedPaths?` |
 | `session.dispatch_refused` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `reason` (`quota_held` \| `auth_expired` \| `account_unavailable` \| `model_retired` \| `no_slot`), `accountId`, `group`, `resetAtMs?`, `dormant` |
-| `session.lifecycle` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `event` (`worker_crashed_clean` \| `worker_uncertain` \| `permission_pending` \| `permission_cleared` \| `machine_offline` \| `disk_or_mem_pressure` \| `context_limit` \| `agent_switched` \| `agent_switch_failed` \| `cleared` \| `trashed` \| `restored` \| `moved`) |
-| `session.child_event` | `session:<id>` (parent) | `ownerGen`, `sessionRev`, `childSessionId`, `kind` (`finished` \| `escalated` \| `child_gone`), `status`, `reasonCode`, `summary` |
+| `session.lifecycle` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `event` (`worker_crashed_clean` \| `worker_uncertain` \| `permission_pending` \| `permission_cleared` \| `machine_offline` \| `disk_or_mem_pressure` \| `context_limit` \| `agent_switched` \| `agent_switch_failed` \| `cleared` \| `trashed` \| `restored` \| `moved` \| `parent_replaced` \| `parent_deleted`) |
+| `session.child_event` | `session:<id>` (parent) | `ownerGen`, `sessionRev`, `childSessionId`, `kind` (`finished` \| `escalated` \| `child_gone`), `status`, `reasonCode`, `sharedCauseKey?`, `unusedBudget?`, `summary` |
 | `session.sync` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, full `SessionMirror` (sent on startup, gap recovery, move, or `stale` sync) |
 | `session.command_result` | `session:<id>` (or `matrix.effect` pre-Stage 7) | `cmdOpId`, `status` (`accepted` \| `refused` \| `stale`), `reasonCode`, `ownerGen`, `currentSessionRev`, `snapshotDelta?` |
 | `capacity.target_reserved` / `capacity.all_saturated` / `capacity.account_available` | `capacity` actor | `reqId`, `leaseId?`, `targetAgentId?`, `expiresAtMs?`, `earliestResetAtMs?`, `skipReasons?` |
@@ -347,8 +366,8 @@ committing, and replies `accepted | refused | stale`.
 | `Continue { promptText, evidenceRef, causalChainId }` | Idle (`EndTurn`), queue unpaused, `continue_goal` / `verify_deterministic` / `coordinate` grant, within budget | Enqueues 1 bounded prompt (deduped by `cmdOpId`/`causalChainId`); prompt send obeys Class 3 + 30 s spacing |
 | `CompactOrRollover { mode: "compact" \| "rollover" }` | Dormant, zero uncertain effects, `rollover_on_context` grant | Triggers deterministic Context Rollover (`context_rollover.rs`) or in-provider `/compact` |
 | `RestartWorker { mode: "clean_recycle" }` | Pre-effect clean crash only (zero `MayHaveSent`/`UncertainEffect`, `crashed_drain` exit proven), `restart_on_clean_crash` grant | Clears `failure_hold` once and recycles worker cleanly |
-| `ParkSession { mode: "all_exhausted" \| "human_required", reasonCode, resetAtMs?, details }` | Always allowed (narrowing/safety) | Sets visible Steward park banner & status, emits Owner push notification, pauses auto-drain |
-| `RecordEscalation { target: "owner" \| "parent", severity, reasonCode, evidence }` | Always allowed (read/notify only) | `owner` → Owner banner/push; `parent` → S3 `peer_notice` / `Message` to `session:<parent>` |
+| `ParkSession { mode: "all_exhausted" \| "human_required", reasonCode, sharedCauseKey?, resetAtMs?, details }` | Always allowed (narrowing/safety) | Sets visible Steward park banner & status, emits deduplicated Owner push notification, pauses auto-drain |
+| `RecordEscalation { target: "owner" \| "parent", severity, reasonCode, sharedCauseKey?, evidence }` | Always allowed (read/notify only) | `owner` → deduplicated Owner banner/push; `parent` → S3 `peer_notice` / `Message` to `session:<parent>` |
 
 Plus 4 small messages from `steward:<session_id>` to `capacity`:
 `ReserveSwitchTarget`, `ConfirmSwitch`, `ReleaseLease`, `WatchAccounts` (and
@@ -544,7 +563,150 @@ sequenceDiagram
 | **CP9** After Turn 5 reaches `MayHaveSent` on `agy-2-neon` | Prompt in K2 `MayHaveSent` / `AbandonedUnknown` (`req-ab5303`, `req-hs7a03`) | `session:C` emits `worker_uncertain` → `steward:C` Tier 0 parks (`human_required`) and escalates directly to **Owner** (never wakes Parent, never replays Turn 5). |
 | **CP10** While `ParkedAllExhausted` with armed `Wake` | `wakes` row `matrix.wake.<epoch>.<id>` + `WatchAccounts` on `capacity` | Fires once after restart (or restore epoch bump); re-evaluates with zero synthetic probes and resumes through `capacity` staggered release. |
 
-## 2. Case Catalogue
+## 2. Is This a Supervisor Tree?
+
+**Short answer: Yes in structure and escalation path; No in restart semantics.**
+
+Matrix uses a **two-layer, domain-adapted supervision tree**:
+- **Layer 1 — Always-on Process Supervision (Rust Core & Machine):**
+  `src/supervisor.rs` (`docs/architecture/03-supervisor.md`), `crashed_drain`,
+  `worker_execution.rs` replay, `child_capacity` and `DeployActivator`
+  Blue/Green pools. Always on, deterministic, owns worker process life, exit
+  proofs, cgroup caps and transport reconnects.
+- **Layer 2 — Optional Task Supervision Tree (Delegation Tree +
+  `steward:<session_id>` Pack actors):** Rooted at the **Owner** (equivalent to
+  Akka's root guardian). The delegation hierarchy IS the supervision tree: a
+  task fault is handled at the nearest attached `steward:<session_id>` within
+  its grants and budget, and escalates upward along authoritative parent links
+  when unresolved — skipping sessions without a Steward straight up to the next
+  supervising ancestor and ultimately to the Owner.
+
+### Check and refinement of the planner's view
+
+The planner's model holds, with **two explicit refinements**:
+1. **Owner-only faults jump straight to the root (Owner):** Tool permissions,
+   elicitations, `docs.present`, account `needs_reauth`/`Blocked`/`PolicyViolation`,
+   host disk/memory/offline alerts and `UncertainEffect` (`MayHaveSent` /
+   `AbandonedUnknown`) bypass intermediate parent sessions and Stewards so
+   human-only interruptions never burn parent tokens.
+2. **Unsupervised child → parent's Steward acts at the parent's level:** When a
+   child session `session:C` has **no** attached Steward and fails, `session:C`
+   emits its terminal/parked S3 `peer_notice` to `session:P`, which forwards
+   `session.child_event` to `steward:P`. `steward:P` handles it **at P's level**
+   (waking `session:P` once or escalating to P's parent/Owner) — it **never**
+   reaches into `session:C` to mutate C directly. To switch C in place, P
+   attaches an owner-approved Steward profile to C at creation.
+
+### What transfers from OTP / Akka / Temporal — and what does NOT
+
+| Concept | Origin | In Matrix |
+| --- | --- | --- |
+| **Worker vs supervisor separation** | Erlang/OTP, Akka | **Adopted:** `session:<id>` executes turns/work; `steward:<id>` owns fault policy; Layer 1 process supervision stays separate from Layer 2 task supervision. |
+| **Sliding-window intensity cap → escalate** | Erlang/OTP (`intensity`/`period`) | **Adopted:** 3 switches/30 m, 5/2 h; 2 clean restarts/10 m; 3 transient fails/10 m → escalate upward instead of looping. |
+| **Stop-by-default & per-child strategy** | Akka Typed, Temporal `ParentClosePolicy` | **Adopted:** Steward is Off by default; unknown/uncertain faults stop/park; each child gets its own optional Steward profile, budget slice and close behaviour. |
+| **`Continue-As-New` preserves children** | Temporal | **Adopted:** Parent S2 `SwitchAgent` and Replace (`req-6d2x7r`) keep running children undisturbed. |
+| **"Let it crash" / clean-state restart** | Erlang/OTP, Akka Classic | **Rejected:** Coding sessions carry conversation history, mutable git worktrees and non-idempotent tool effects; replaying a prompt can corrupt files or cost money, retrying an empty account fails again, and many faults are progress/semantic rather than crashes. Directives are **Switch, Wait, Continue, Compact/Rollover, Clean-Recycle (pre-effect only), Escalate, Park/Stop** — never blind restart. |
+
+### `one_for_one`, `rest_for_one` and `one_for_all` for delegated work
+
+Because sibling coding sessions own distinct git worktrees and paid work,
+Matrix **never** performs OTP's automatic "kill and restart all siblings":
+
+| OTP strategy | Meaning in Matrix delegated work | Automatic? |
+| --- | --- | --- |
+| **`one_for_one` (Default)** | One child hits quota, crashes or blocks; **only that child** switches, waits, continues or parks. Parallel siblings keep running untouched. | **Yes (default)** in per-session `steward:<child>`. |
+| **`rest_for_one` (Sequential pipeline A → B → C)** | Never wipes running worktrees. Means **dependency-gated pause**: if upstream A fails permanently or changes its output contract, unstarted downstream tasks B and C are held/not dispatched (and already-running dependents are notified via Parent rather than killed mid-edit). | **Pause unstarted downstream only** (in `swarm:<id>` task DAG `blocked_by`, `workflow:<id>` stages, or Parent wave gating). |
+| **`one_for_all` (Atomic tightly-coupled wave)** | Never restarts siblings. Means **opt-in fail-fast wave pause**: if one critical member hits terminal `blocked`/`budget_exceeded`/`uncertain_effect`, Parent / `swarm:<id>` / `workflow:<id>` stops queueing *new* turns on remaining wave members to stop wasting quota, leaves worktrees intact, and escalates to Parent/Owner. | **Opt-in wave flag only** (`pause_siblings_on_terminal_failure`); never automatic in `steward:<child>`. |
+
+### What happens to children when their parent changes state
+
+| Parent `session:P` event | Effect on children (`session:C`, S3 `call:<id>`, `task:<id>`, `swarm`, `workflow`) |
+| --- | --- |
+| **Switched in place (`SwitchAgent`)** | **Unaffected — keep running** (Temporal `Continue-As-New`). S3 watches, notices and durable approvals stay keyed to `session:P`'s `session_id` and deliver once to the new Agent. |
+| **Out of quota / `ParkedAllExhausted`** | **Keep running** (especially on other Accounts/Providers). Child completion/escalation notices queue durably in S3 `peer_notices` and deliver when `session:P` switches or resets. |
+| **Replaced (`Continue in new agent`, `req-6d2x7r`)** | **Keep running; re-homed automatically** to the live continuation via `Continuations::successor` (`src/core/session_parent.rs:146-180`). |
+| **Stopped / mid-turn cancel** | **Keep running by default** (except native CLI subagents tied to the killed worker, explicit "Stop children" action, or Plan-mode transition per `subagents/cancel.rs:60`). |
+| **Cleared (`clear_conversation`)** | **Active delegated children are NOT auto-killed**; UI warns of active children, `steward:P` clears its own open cases, S3 watches stay unless explicitly cancelled. |
+| **Trashed (`req-6d2x7a`–`7c`)** | **Atomic idle-only refusal (`req-6d2x7b`):** any working child/call/task/workflow refuses the whole Trash batch. Once idle, sidebar descendants Trash atomically (`req-6d2x7c`) and their Stewards enter `SuspendedTrashed`. |
+| **Permanently deleted / purged (`req-6d2x7e`)** | Batch members delete **children first, root last**, tombstoning each `steward:<id>` alongside `session:<id>`. Direct single-row parent delete triggers the Orphan policy below. |
+
+### Shared-cause failures across many branches (e.g. an account runs out)
+
+A pure vertical tree would turn one exhausted account shared by 8 branches into
+8 escalation storms and 8 collisions on one fallback account. Matrix solves
+this by pairing the vertical **delegation tree** with the horizontal
+**`quota:<account>` → `capacity` resource layer**:
+1. **Single authoritative hold:** The first refusal records the hold once in
+   `quota:<account>` and notifies singleton `capacity` once.
+2. **Coordinated spreading:** Each affected `steward:<node>` asks `capacity`
+   for a 60 s `SwitchLease`; `capacity` spreads all branches across available
+   targets (and enforces Claude's 1-at-a-time cap) in one serialized actor.
+3. **Alert coalescing (`sharedCauseKey`):** Clean switches stay silent to
+   parents. When multiple branches park on the same `sharedCauseKey` (e.g.
+   `account:<id>:<group>` or `machine:<id>`), `steward:P` coalesces sibling
+   notices sharing that key into one summary ("`codex-acct-1` exhausted until
+   15:00 — P and 4 children parked"), and the Owner notification edge emits
+   **at most ONE push alert per `(owner, sharedCauseKey, hold_epoch)`**.
+4. **Staggered recovery:** On hold expiry/clear, `capacity` wakes parked
+   branches in staggered order rather than releasing a multi-branch stampede.
+
+### Tree-wide limits (preventing retry multiplication)
+
+To ensure a depth-3 tree can never multiply retries ($3 \times 3 \times 3 = 27$):
+1. **Hard depth cap (`0..=3`):** `Owner → Depth 0 Root Session → Depth 1
+   Delegated Executor / Swarm Coordinator → Depth 2 Sub-task / Swarm Member`
+   (aligned with Swarm's depth-2 hierarchy and `child_capacity.rs` `8 active /
+   32 total`). Creation beyond depth 3 is rejected (`max_delegation_depth_exceeded`).
+2. **Single-handler non-amplification:** Once a child's `steward:C` exhausts
+   its local attempts and escalates (`switch_limit_reached`, `crash_loop`,
+   `budget_exceeded`), that escalation is terminal for that child. `steward:P`
+   never retries the failed child automatically; it may wake `session:P` at
+   most once (charged to P's `max_continues`) or escalate to Owner. Across
+   planner re-delegations, `task_attempt` caps total retries of one `task_id`
+   at **2** across the whole tree.
+3. **Tree-wide monotonic budget escrow (`TreeBudget`):** Every root session
+   sets a tree ceiling (`tree_max_turns`, `tree_max_auto_switches` default 10/2h,
+   `tree_max_continues`, `tree_max_evals`, `tree_deadline_at_ms`,
+   `tree_max_estimated_usd`). Delegating to child C **subtracts (escrows)** C's
+   `StewardBudget` from P's remaining allowance; when C finishes, unused
+   remainder returns to P via `session.child_event(unusedBudget)`. At every
+   moment across the entire tree, `sum(spent + reserved) <= Root Budget`.
+
+### Orphans
+
+- **Parent Replaced (`req-6d2x7r`):** Not an orphan — work and escalations
+  re-home automatically to the live continuation.
+- **Parent Force-Deleted / Purged / Lost in Restore (`"undeliverable"` or
+  `parent_deleted`):**
+  - Ephemeral managed calls (`call:<id>`) and non-worktree subagents cancel
+    cleanly (`TERMINATE` / `REQUEST_CANCEL`).
+  - Worktree-owning delegated sessions (`session:C` with a git branch/commits)
+    are **never killed mid-turn and never auto-deleted**. Instead, `steward:C`
+    **adopts escalation to Owner (Root)**, disables autonomous `continue_goal`
+    and `coordinate` nudges (letting any in-flight turn finish, or parking
+    immediately if idle), and displays an **Orphaned task** banner to the Owner
+    (*Adopt as top-level session* or *Trash*).
+- **Child Restored Independently while Parent is Trashed (`req-6d2x7d`):**
+  Re-homes escalation to the nearest live authoritative ancestor (or Owner).
+
+### Tree links: authoritative delegation links, never sidebar presentation
+
+Matrix already separates two parent graphs (`src/core/session_parent.rs:1-125`):
+- **Use existing authoritative links (no parallel mutable tree):**
+  `delegation_task:<child>` (`DELEGATION_TASK_PREFIX` → `planner`),
+  `session_created_by` / `session_spawned_from`, `subagent_sessions.parent_session_id`,
+  `swarms.coordinator_session_id`, `workflows.parent_session_id`, resolved
+  through `req-6d2x7r` Replace continuations.
+- **NEVER use presentation-only sidebar links:** `sidebar_parent_id`,
+  `sidebar_detached`, folder moves and user-initiated interactive `forked_from`.
+  Detaching a delegated child in the sidebar never breaks its escalation path
+  or escapes its tree budget; placing unrelated sessions in one folder never
+  couples their supervision.
+- `steward:<session_id>` stores only immutable `treeRootSessionId` and
+  `treeDepth` (`0..=3`) for O(1) budget/depth checks without walking parent
+  chains at runtime.
+
+## 3. Case Catalogue
 
 Grounded in real codebase signals, specs, tests and incidents:
 
@@ -601,7 +763,7 @@ Grounded in real codebase signals, specs, tests and incidents:
 8. Per-token / mid-stream delta policing or low-level RPC replay (`Invocation.operation_id`,
    L1/L1b, `crashed_drain` stay in Worker/Machine/Runtime).
 
-## 3. Authority, Owner Grants and Delegation Model
+## 4. Authority, Owner Grants and Delegation Model
 
 ### Subset invariant and `StewardGrants`
 
@@ -679,16 +841,17 @@ worktrees.
   exhaustion and unresolved `owns` drift go to **`session:<parent>`** (which
   forwards `session.child_event` to `steward:<parent>` if attached). Routine
   switches/restarts/rollovers stay silent to Parent (summarized on completion).
-- **Single-owner nested supervision & monotonic sub-budgets:** A Steward
-  supervises **only its own `session_id`** (no parent Steward intervening
-  inside a child; zero synchronous actor calls → zero waiting cycles). Every
-  delegated Steward receives a server-enforced `StewardBudget` `<=` parent's
-  remaining budget (`max_turns`, `max_auto_switches`, `max_continues`,
-  `max_evals`, `deadline_at_ms`, `max_estimated_usd`/`max_tokens`), stored in
-  `steward:<session_id>` and **strictly monotonic** across switches, restarts
-  and rollovers.
+- **Single-owner nested supervision & tree-wide budget escrow:** A Steward
+  supervises **only its own `session_id`** (no parent Steward mutating a child
+  directly; zero synchronous actor calls → zero waiting cycles). Delegation
+  depth caps at `0..=3` (§2), and every delegated Steward receives a
+  server-enforced `StewardBudget` **escrowed out of** its parent's remaining
+  allowance (`max_turns`, `max_auto_switches`, `max_continues`, `max_evals`,
+  `deadline_at_ms`, `max_estimated_usd`/`max_tokens`, with unused remainder
+  returned on completion) so `sum(spent + reserved) <= Root Budget` across the
+  whole tree and counters never reset across switches, restarts or rollovers.
 
-## 4. Existing Mechanisms Disposition & Multi-Vendor Swarm
+## 5. Existing Mechanisms Disposition & Multi-Vendor Swarm
 
 Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
@@ -706,7 +869,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 | **Swarm (`swarm:<id>` multi-vendor Pack)** | **Compose** (absorbs member watchdog/failover) | `swarm:<id>` owns only board, roster, tasks, sharding & `child_capacity`; each member & coordinator attaches a narrow `steward:<session_id>` (routing member escalations to coordinator via `session:<coord>`). | Slice 6–7 |
 | **Automations & Workflows** | No — leave alone | `automation:<id>` triggers/approvals and `workflow:<id>` Python runner stay independent; workflows survive switches as S3 work. | Independent |
 
-## 5. First Case in Detail: Automatic Provider Switching
+## 6. First Case in Detail: Automatic Provider Switching
 
 ### Real shape of quota and error signals per Provider (`b6a9099b2`)
 
@@ -776,7 +939,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   `PausedHumanRequired`; expandable `agent_switched` transcript divider. Push
   notifications fire only on park or human-required, never on routine switches.
 
-## 6. Small First Version, Implementation Slices & Extensibility Proof
+## 7. Small First Version, Implementation Slices & Extensibility Proof
 
 ### Prerequisites against S3, S2 and Hub Sunset
 
@@ -981,6 +1144,22 @@ and expandable audit markers, pushing alerts only on park or human-required.
 
 - Verified-by: manual:planned for Slice 1/2/6/7 — UI component tests, retirement checks removing absorbed loops, and multi-vendor Swarm composition tests
 
+### ADDED req-ap5w12: Two-layer supervision tree bounds depth, tree-wide budgets, shared-cause storms and orphans
+
+Always-on process supervision stays in Rust Core while optional task
+supervision forms a tree rooted at the Owner along existing authoritative
+delegation links (resolved through `req-6d2x7r` Replace continuations, never
+following mutable sidebar presentation links or interactive forks). Default
+strategy is `one_for_one` with no automatic sibling restarts. Supervision depth
+is capped at `0..=3`, child budgets are escrowed out of parent allowances so
+`sum(spent + reserved) <= Root Budget` across the tree (preventing multi-level
+retry amplification), and shared-cause account/Machine outages coalesce via
+`capacity` and `sharedCauseKey` to at most one Owner alert per cause epoch.
+Parent S2 switches, quota parks, stops and clears keep active children running;
+orphaned worktree sessions freeze autonomous continuation and adopt to Owner.
+
+- Verified-by: manual:planned for Slice 2/6 — depth-3 anti-amplification tests, tree-budget escrow & remainder-return tests, 8-branch shared-cause coalescing tests, parent-lifecycle & orphan freeze-and-adopt tests, and sidebar-detach invariance tests
+
 ## Verification
 
 ### Planned stage 2 verification suite
@@ -999,7 +1178,13 @@ and expandable audit markers, pushing alerts only on park or human-required.
    mode) with active S3 work, queued prompts, notices and drafts; assert zero
    dropped/duplicated prompts or notices, single `agent_switched` marker and
    idempotent `reconcile()` via `agent_api_operations`.
-4. **Provider fixtures, Claude safety gate & UI/audit checks:** recorded 11-Provider
+4. **Supervisor-tree tests:** depth-3 anti-amplification (verifying parent
+   Steward never retries an exhausted child fault), `TreeBudget` escrow and
+   unused-remainder return, 8-branch shared-cause account exhaustion coalescing
+   to 1 Owner push + staggered wakeups, parent Switch/Park/Replace/Stop/Clear/
+   Trash/Delete child behaviour, orphan worktree freeze-and-adopt to Owner, and
+   sidebar-detach invariance (`src/core/session_parent.rs`).
+5. **Provider fixtures, Claude safety gate & UI/audit checks:** recorded 11-Provider
    fixtures, fake-OVH Claude check (`PassthroughBaseline`, OVH desired set,
    zero added traffic, 1-at-a-time cap), `score.ts --audit`, Desktop/Phone UI
    tests and `just check-compact`.
@@ -1060,6 +1245,15 @@ and expandable audit markers, pushing alerts only on park or human-required.
    Check `git diff --name-only <base>..HEAD` + `git status --porcelain` on
    every `TurnEnd` (fast local metadata read) or only on terminal `STATUS:`?
    *Recommendation:* Every `TurnEnd` so out-of-scope edits are caught on turn 1.
+9. **T9 — `TreeBudget` escrow remainder return vs static carve-out:**
+   When a delegated child finishes having spent only 2 of its 8 escrowed turns
+   (or 0 of its 2 switches), should `session.child_event(unusedBudget)` refund
+   the unused remainder to its parent's remaining budget, or keep static
+   carve-outs?
+   *Recommendation:* **Refund unused remainder on child completion** (strictly
+   bounded by `escrowed - spent`, idempotent per `childSessionId`), so parents
+   running sequential waves do not starve from conservative estimates while
+   `sum(spent + reserved) <= Root Budget` still holds at every instant.
 
 ### Product choices for the owner
 
@@ -1094,3 +1288,11 @@ and expandable audit markers, pushing alerts only on park or human-required.
    verification?
    *Recommendation:* **`owns`/evidence verification + cross-Provider goal
    continuation** first.
+9. **P9 — Opt-in fail-fast wave pause (`one_for_all` for delegated waves):**
+   Should tightly coupled delegated waves expose an opt-in
+   `pause_siblings_on_terminal_failure` flag (pausing new turns on remaining
+   wave siblings without deleting worktrees when one critical task blocks), or
+   leave all sibling waves `one_for_one` until Swarm/Workflow DAGs land?
+   *Recommendation:* Keep **`one_for_one` only in Slices 1–2**, and expose
+   opt-in fail-fast wave pause in `swarm:<id>` / `workflow:<id>` (and S3 wave
+   notices) once multi-vendor Swarm lands.
