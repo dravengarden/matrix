@@ -8,6 +8,7 @@
 
 mod cases;
 mod hub;
+mod library;
 mod login;
 mod machine;
 

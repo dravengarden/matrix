@@ -519,6 +519,7 @@ pub struct Store {
     cardea_v4_subject: Option<std::sync::Arc<str>>,
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
+    library: std::sync::Arc<library::Place>,
     agent_use: std::sync::Arc<std::sync::OnceLock<agents::AgentUseCheck>>,
     ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,
@@ -1345,6 +1346,7 @@ macro_rules! dispatch_storage {
     };
 }
 pub mod cardea_v4;
+pub mod library;
 
 impl Store {
     /// Connect to the durable store selected by the URL scheme.
@@ -1856,10 +1858,6 @@ impl Store {
 
     pub async fn load_wakeups(&self) -> Result<Vec<(String, i64, String)>> {
         dispatch_storage!(self, load_wakeups())
-    }
-
-    pub async fn update_session_order(&self, order: &[String]) -> Result<()> {
-        dispatch_storage!(self, update_session_order(order))
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {

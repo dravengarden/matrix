@@ -171,4 +171,4 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

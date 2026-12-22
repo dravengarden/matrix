@@ -645,6 +645,10 @@
     "call:sync_apply_as": 3,
     "call:sync_value": 1
   },
+  "components/server-runtime/src/server/library.rs": {
+    "call:set_order": 1,
+    "call:settle_library": 1
+  },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
     "ordering:sessions": 1
@@ -1433,6 +1437,16 @@
   },
   "components/store/src/store/ledger_images.rs": {
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/library/place.rs": {
+    "call:clear_orders_mark": 2,
+    "call:move_library_as": 2,
+    "call:set_main_workspace_order": 4,
+    "call:set_order": 2,
+    "ordering:sessions": 3
+  },
+  "components/store/src/store/library/rows.rs": {
+    "ordering:sessions": 1
   },
   "components/store/src/store/managed_calls.rs": {
     "call:admit_managed_call_in_turn": 1

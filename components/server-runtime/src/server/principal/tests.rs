@@ -23,14 +23,14 @@ mod restart;
 
 const OWNER_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg";
 
-async fn store(dir: &Path) -> Store {
+pub(in crate::server) async fn store(dir: &Path) -> Store {
     let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display());
     let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
     store
 }
 
-fn state(dir: &Path) -> PathBuf {
+pub(in crate::server) fn state(dir: &Path) -> PathBuf {
     dir.join("state")
 }
 
@@ -41,7 +41,7 @@ fn floor(dir: &Path) -> PathBuf {
     path
 }
 
-async fn open(dir: &Path) -> OpenedHomeAdmission {
+pub(in crate::server) async fn open(dir: &Path) -> OpenedHomeAdmission {
     let config = json!({
         "schema": "dravengarden.matrix.home-admission/v1", "home_id": "home",
         "state_dir": state(dir), "daily_budget_cap_minor": 10, "owner_keys": [OWNER_KEY],
@@ -77,7 +77,7 @@ async fn connect(store: &Store, home: &OpenedHomeAdmission) {
         .unwrap();
 }
 
-fn rows(path: &Path, query: &str) -> Vec<Vec<String>> {
+pub(in crate::server) fn rows(path: &Path, query: &str) -> Vec<Vec<String>> {
     let db = Connection::open(path).unwrap();
     let mut query = db.prepare(query).unwrap();
     let columns = query.column_count();

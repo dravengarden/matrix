@@ -69,6 +69,8 @@ struct State {
     asked_aside: usize,
     refused_starts: BTreeMap<String, (Reported, String)>,
     frames: Vec<String>,
+    /// The kind of each command and its session.
+    commands: Vec<String>,
     connection: Option<mpsc::UnboundedSender<Frame>>,
 }
 
@@ -274,6 +276,11 @@ impl Machine {
             .collect()
     }
 
+    /// Every command the Controller sent, without what differs from run to run.
+    pub(super) fn commands(&self) -> Vec<String> {
+        self.0.lock().commands.clone()
+    }
+
     /// Everything delivered once nothing has arrived for a while.
     pub(super) async fn settled(&self) -> Vec<Delivered> {
         loop {
@@ -317,6 +324,10 @@ impl Machine {
     fn receive(&self, frame: Frame) {
         let mut state = self.0.lock();
         state.frames.push(describe(&frame));
+        if let Frame::CoreCommand { command } = &frame {
+            let command = serde_json::to_value(command).unwrap();
+            state.commands.push(kind(&command));
+        }
         match frame {
             Frame::Hello { .. } => {
                 let workers = state.workers.keys().map(|id| state.snapshot(id)).collect();
@@ -347,6 +358,13 @@ impl Machine {
             _ => {}
         }
     }
+}
+
+/// The names in `command` and its session, without IDs, times and texts.
+fn kind(command: &serde_json::Value) -> String {
+    let session = command.pointer("/session/session_id");
+    let session = session.or_else(|| command.get("session_id"));
+    format!("{} {session:?}", command["command"].as_str().unwrap())
 }
 
 fn describe(frame: &Frame) -> String {
