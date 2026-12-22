@@ -20,6 +20,7 @@ pub mod lineage;
 pub mod parent;
 pub mod release;
 pub mod reload;
+pub mod schedule;
 pub mod snapshot;
 pub mod startup;
 pub mod transcript;
