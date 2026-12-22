@@ -386,8 +386,8 @@ async fn recover_restarted_reload_rollback(
     match store
         .rollback_provider_reload(
             &restored_meta,
-            rollback.target_version(),
-            rollback.target_digest(),
+            &rollback.target_version,
+            &rollback.target_digest,
         )
         .await
     {
@@ -795,7 +795,7 @@ const RELOAD_PERSISTENCE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Machine socket:
 /// - Adopt-only `EnsureSession` waits for the atomic
 ///   `ReloadProviderWithRollback` transaction to commit (R2-H7).
-/// - `StopSession("reset-...")` durably persists `ReloadDispatchPhase::StopAttempted`
+/// - `StopSession("reset-...")` durably persists `reload::Phase::StopAttempted`
 static PERSISTENCE_RETRY_SCHEDULED: std::sync::LazyLock<Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 

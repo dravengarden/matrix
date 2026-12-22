@@ -5,6 +5,7 @@ mod reload_rollback;
 use super::rule_inputs::{rule_now, rule_status};
 use super::*;
 use crate::matrix_session_rules::release::{self, AuthRecovery, Binding, Holder};
+use crate::matrix_session_rules::reload::{self, Commit, Phase};
 use crate::matrix_session_rules::{Now, Rules, settled};
 use cowboy_provider_sdk::ProviderBehaviorContract;
 pub(super) use reload_rollback::ProviderReloadRollbackSlot;
@@ -12,7 +13,7 @@ pub(crate) use reload_rollback::{
     CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
     ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
-use reload_rollback::{ProviderReloadRollback, ReloadDispatchPhase, rollback_setting_key};
+use reload_rollback::{ProviderReloadRollback, rollback_setting_key};
 
 /// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
 /// so it stays beside the Hub rather than on the session record in `model`.
@@ -525,7 +526,7 @@ impl Hub {
                 behavior: session.meta.provider_behavior.clone(),
                 target_version: version.to_owned(),
                 target_digest: digest.to_owned(),
-                phase: ReloadDispatchPhase::BeforeStopAttempt,
+                phase: Phase::BeforeStopAttempt,
                 stop_command_id: None,
             };
             let rollback_key = rollback_setting_key(&expected.id);
@@ -544,7 +545,7 @@ impl Hub {
             // Auth generation owns the native runtime home. Never replace it
             // with the active installation's credential generation here.
             candidate.status = Status::Starting;
-            let (commit_ack, commit_confirmed) = if let Some(tx) = self.inner.store_tx.as_ref() {
+            let (commit_ack, commit) = if let Some(tx) = self.inner.store_tx.as_ref() {
                 let (ack_id, rx) = self.inner.store_acks.allocate();
                 // Commit the rollback intent and target release pin in ONE
                 // acknowledged store transaction BEFORE mutating Hub so the
@@ -562,29 +563,19 @@ impl Hub {
                         "session persistence queue is temporarily full; retry reload".to_owned(),
                     );
                 }
-                (Some(Arc::new(tokio::sync::Mutex::new(Some(rx)))), false)
+                (
+                    Some(Arc::new(tokio::sync::Mutex::new(Some(rx)))),
+                    Commit::Waiting,
+                )
             } else {
-                (None, true)
+                (None, Commit::Confirmed)
             };
             session.meta = candidate;
             session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
             self.inner.provider_reload_rollbacks.lock().insert(
                 expected.id.clone(),
-                ProviderReloadRollbackSlot {
-                    rollback,
-                    restored: false,
-                    in_flight: false,
-                    uncertain: false,
-                    commit_ack,
-                    commit_confirmed,
-                    commit_failed: None,
-                    commit_unknown: None,
-                    commit_wake_spawned: false,
-                    stop_attempt_ack: None,
-                    stop_attempt_confirmed: None,
-                    stop_attempt_wake_spawned: false,
-                },
+                ProviderReloadRollbackSlot::new(rollback, commit, commit_ack),
             );
             (
                 rollback_key,
@@ -885,8 +876,7 @@ fn validate_provider_reload_session(
     let mut holder = holder(session, expected);
     holder.unchanged &= session.meta.status == expected.status;
     let worker_free = session.worker_background.worker_pins() == Some(0);
-    release::admit_reload(holder, automatic, worker_free)
-        .map_err(|refusal| refusal.to_string())?;
+    release::admit_reload(holder, automatic, worker_free).map_err(|refusal| refusal.to_string())?;
     session
         .meta
         .require_provider_release_transition(version, digest, carry)?;

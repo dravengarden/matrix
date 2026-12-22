@@ -61,7 +61,7 @@ the dependency, and replace the `#[path]` module with
 | History capture against Clear and unstored rows | `lineage` | `session_lineage.rs` | done; the authorization parent index remains |
 | Selected options, unanswered selections, previews | `configuration` | `hub_config.rs` | done; projecting a Provider's own controls is worker code and stays |
 | Provider pins, repins, auth recovery | `release` | `hub_provider_pins.rs` | done; matching a worker's own snapshot compares wire types and stays |
-| Reload and rollback | - | `hub_provider_pins/reload_rollback.rs` | remaining, piece B |
+| Reload and rollback | `reload` | `hub_provider_pins/reload_rollback.rs` | done; waiting for storage answers and waking the command pump stay |
 | Parents and children in the sidebar | - | `session_parent.rs` | remaining, piece C |
 | Trash and restore | - | `session_trash.rs` | remaining, piece D; needs C for membership |
 | Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
@@ -78,7 +78,7 @@ residency of the hot tail (`session_residency.rs`), and per-process observations
 
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. B, C, F and I
+Each piece owns its Hub files, one module and one test file here. C, F and I
 (without Clear's queue part) touch disjoint files and can run at the same time.
 D follows C. After F, pieces E, G and H can run beside each other. Status
 transitions come last.
