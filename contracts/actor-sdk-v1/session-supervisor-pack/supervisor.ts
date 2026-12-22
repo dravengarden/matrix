@@ -44,6 +44,7 @@ export interface UsableAgentFact {
 export interface SupervisionSnapshot {
   readonly type: "observe";
   readonly sessionId: string;
+  readonly accountId?: string | null;
   readonly incarnation: number;
   readonly clearGen: number;
   readonly sessionRev: number;
@@ -102,8 +103,10 @@ export interface SupervisorState {
   readonly incarnation: number;
   readonly clearGen: number;
   readonly lastSessionRev: number;
+  readonly lastAccountId?: string | null;
   readonly lastAccountControlRev: number;
   readonly lastObservedAtMs: number;
+  readonly lastObservationApplied?: boolean;
   readonly notice: SupervisorNotice | null;
   readonly notifiedCauses: readonly string[];
   readonly pendingNotifications: readonly NotificationProposal[];
@@ -257,7 +260,12 @@ function keepUnchanged(
   state: SupervisorState,
   event: string,
 ): TransitionEnvelope<SupervisorState> {
-  const next: SupervisorState = { ...state, pendingNotifications: [] };
+  const next: SupervisorState = {
+    ...state,
+    lastAccountId: nonEmptyString(state.lastAccountId) ? state.lastAccountId : null,
+    lastObservationApplied: false,
+    pendingNotifications: [],
+  };
   return transition<SupervisorState>(actorId, version, opId)
     .setState(next)
     .appendLog({ event, sessionId: state.sessionId })
@@ -276,6 +284,7 @@ export function proposeSupervision(
   validateSnapshot(actorId, input);
 
   let notifiedCauses: readonly string[] = state?.notifiedCauses ?? [];
+  const incomingAccountId = nonEmptyString(input.accountId) ? input.accountId : null;
 
   if (state !== null) {
     if (input.incarnation < state.incarnation) {
@@ -285,10 +294,12 @@ export function proposeSupervision(
       if (input.clearGen < state.clearGen) {
         return keepUnchanged(actorId, version, opId, state, "ignored_stale_clear_gen");
       }
+      const priorAccountId = nonEmptyString(state.lastAccountId) ? state.lastAccountId : null;
+      const sameAccount = incomingAccountId === priorAccountId;
       if (
         input.clearGen === state.clearGen &&
         (input.sessionRev < state.lastSessionRev ||
-          input.accountControlRev < state.lastAccountControlRev)
+          (sameAccount && input.accountControlRev < state.lastAccountControlRev))
       ) {
         return keepUnchanged(actorId, version, opId, state, "ignored_stale_revision");
       }
@@ -374,8 +385,10 @@ export function proposeSupervision(
     incarnation: input.incarnation,
     clearGen: input.clearGen,
     lastSessionRev: input.sessionRev,
+    lastAccountId: incomingAccountId,
     lastAccountControlRev: input.accountControlRev,
     lastObservedAtMs: input.nowMs,
+    lastObservationApplied: true,
     notice,
     notifiedCauses,
     pendingNotifications,

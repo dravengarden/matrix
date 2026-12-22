@@ -280,6 +280,66 @@ test("replay, stale revisions, wrong sessionId, and clearGen are handled safely"
   );
 });
 
+test("Finding 1: switching session account with lower accountControlRev applies and stale rev flags unapplied", () => {
+  const home = makeHarness();
+  home.commit(
+    proposeSupervision(
+      home.snapshot,
+      "acct-a-turn",
+      makeSnapshot({
+        accountId: "acct-alpha",
+        sessionRev: 1,
+        accountControlRev: 10,
+        hasWaitingWork: true,
+        quotaHold: CONFIRMED_HOLD,
+      }),
+    ),
+  );
+  assertEquals(home.snapshot.state?.lastAccountId, "acct-alpha");
+  assertEquals(home.snapshot.state?.lastObservationApplied, true);
+
+  // Switching to another account whose accountControlRev is lower (1 < 10) MUST apply.
+  const betaHold: QuotaHoldFact = {
+    ...CONFIRMED_HOLD,
+    accountId: "acct-beta",
+    causeId: "outage:antigravity:acct-beta:gemini",
+  };
+  home.commit(
+    proposeSupervision(
+      home.snapshot,
+      "acct-b-turn",
+      makeSnapshot({
+        accountId: "acct-beta",
+        sessionRev: 2,
+        accountControlRev: 1,
+        hasWaitingWork: true,
+        quotaHold: betaHold,
+      }),
+    ),
+  );
+  assertEquals(home.snapshot.state?.lastSessionRev, 2);
+  assertEquals(home.snapshot.state?.lastAccountId, "acct-beta");
+  assertEquals(home.snapshot.state?.lastAccountControlRev, 1);
+  assertEquals(home.snapshot.state?.notice?.accountId, "acct-beta");
+  assertEquals(home.snapshot.state?.lastObservationApplied, true);
+
+  // Stale revision on same account marks lastObservationApplied = false so Rust never caches it.
+  home.commit(
+    proposeSupervision(
+      home.snapshot,
+      "stale-after-b",
+      makeSnapshot({
+        accountId: "acct-beta",
+        sessionRev: 1,
+        accountControlRev: 1,
+        hasWaitingWork: false,
+        quotaHold: NO_HOLD,
+      }),
+    ),
+  );
+  assertEquals(home.snapshot.state?.lastObservationApplied, false);
+});
+
 test("committed session-supervisor Pack artifact matches source build", async () => {
   const built = await buildSessionSupervisorPack();
   const parsed = JSON.parse(built);
