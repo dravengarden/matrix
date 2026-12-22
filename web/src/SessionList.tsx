@@ -420,6 +420,7 @@ export function SessionList({
         desktop={desktop}
         mobileDrawer={mobileDrawer}
         allowNewSession={allowNewSession}
+        mobileDrawerOpen={mobileDrawerOpen}
         desktopHeaderActions={desktopHeaderActions}
         sessions={sessions}
         listRef={listRef}
@@ -451,7 +452,7 @@ export function SessionList({
         data-move-picking={state.movePicking ? "true" : undefined}
         sx={listSx}
       >
-        {mobileDrawer && <SessionsSyncedCaption />}
+        {mobileDrawer && <SessionsSyncedCaption hold={mobileDrawerOpen} />}
         {state.movePicking && (
           <MovePickRootRow
             label={state.moveLabelOf(null)}
