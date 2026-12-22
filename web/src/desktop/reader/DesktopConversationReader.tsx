@@ -525,7 +525,7 @@ function FollowControl({
           showUnread ? (
             <Box
               component="span"
-              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+              sx={{ position: "relative", display: "inline-flex" }}
             >
               <ArrowDownwardOutlined />
               <Box
@@ -536,6 +536,11 @@ function FollowControl({
                   px: uiSize(4),
                   height: uiSize(14),
                   display: "inline-grid",
+                  // On the button's corner: a growing count keeps the row.
+                  position: "absolute",
+                  left: `calc(100% - ${uiSize(5)})`,
+                  bottom: `calc(100% - ${uiSize(5)})`,
+                  zIndex: 1,
                   placeItems: "center",
                   fontSize: UI_TYPE.xs,
                   lineHeight: 1,
@@ -758,6 +763,8 @@ export function FollowBar({
               <KeyScope focused>
                 <MessageJumpPopover
                   id={jumpId}
+        // The loaded history settles the message counter's width.
+        centerKey={`${density}|${cursor ? "cursor" : ""}|${totalMessages > 0 ? "loaded" : ""}`}
                   messages={messages}
                   currentKey={cursor?.key}
                   triggerRef={triggerRef}
