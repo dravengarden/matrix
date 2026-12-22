@@ -1075,12 +1075,21 @@ structure-check:
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
     bun test tools/check-session-rules_test.ts
     bun tools/check-session-rules.ts
+    just claude-boundary-check
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
     just ledger-format-check
     bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
+
+# What starts the official Claude client, what it is told and what can make it
+# send a request (tools/claude-boundary-baseline.json). An intended change is
+# reviewed, then recorded: bun tools/check-claude-boundary.ts --update <group> --reason "..."
+claude-boundary-check:
+    bun x --no-install biome format tools/check-claude-boundary.ts tools/check-claude-boundary_test.ts tools/claude-boundary-baseline.json
+    bun test ./tools/check-claude-boundary_test.ts
+    bun tools/check-claude-boundary.ts
 
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts

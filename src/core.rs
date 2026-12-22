@@ -2084,7 +2084,7 @@ impl Hub {
     }
 
     /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
-    /// — it's already in the DB). An already-overdue one fires immediately
+    /// — it's already in the DB). Already-overdue ones fire one at a time per account
     /// (catch-up for time the daemon was down).
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
         let mut sessions = self.inner.sessions.lock();
@@ -2118,7 +2118,7 @@ impl Hub {
     /// Arm (or replace) a scheduled DRAFT's timer at absolute `fire_at_ms`. The
     /// draft itself (with its `schedule`) is the persisted record — this only
     /// drives the in-memory timer, so it's used both for a fresh schedule and
-    /// the startup re-arm (an overdue time fires immediately, catch-up).
+    /// the startup re-arm (overdue times fire one at a time per account).
     fn arm_draft_timer(&self, session_id: &str, draft_id: &str, fire_at_ms: i64) {
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::ArmDraft {
@@ -2143,8 +2143,8 @@ impl Hub {
 
     /// Re-arm every persisted scheduled draft on startup (absolute fire times, no
     /// re-persist — they're already in the drafts jsonb). Scans in-memory sessions
-    /// AFTER restore. An already-overdue schedule fires immediately (catch-up for
-    /// downtime), mirroring [`Self::rearm_wakeup`].
+    /// AFTER restore. Already-overdue schedules fire one at a time per account (catch-up
+    /// for downtime), mirroring [`Self::rearm_wakeup`].
     pub fn rearm_scheduled_drafts(&self) {
         let arms: Vec<(String, String, i64)> = {
             let sessions = self.inner.sessions.lock();
@@ -4213,6 +4213,9 @@ mod session_order_merge_tests;
 
 #[cfg(test)]
 mod config_preference_tests;
+
+#[cfg(test)]
+mod hub_wakeup_tests;
 
 #[cfg(test)]
 mod runtime_reconciliation_tests;

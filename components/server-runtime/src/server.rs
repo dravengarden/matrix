@@ -402,6 +402,8 @@ pub const fn lifecycle_incident_recovery_outcome(status: Status) -> Option<&'sta
 mod incident_classification_tests;
 
 #[cfg(test)]
+mod claude_safety_tests;
+#[cfg(test)]
 mod replayed_submit_tests;
 
 #[cfg(test)]

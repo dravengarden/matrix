@@ -43,7 +43,7 @@ fn collector(state: &AccountsState, plugin: &PluginInventory) {
         Some(Arc::new(PluginRuntime::from_default_hosts(vec![host])));
 }
 
-async fn signed_in(state: &AccountsState) -> ProviderAccountId {
+pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
     let store = state.store.as_ref().unwrap();
     let id = add_account(store, "usage", "claude-code", "Usage").await;
     let inventory =

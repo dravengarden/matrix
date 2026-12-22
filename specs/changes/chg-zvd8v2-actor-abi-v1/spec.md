@@ -351,6 +351,90 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+||||||| parent of c27728ccd (Freeze what Claude sees and test what a restart sends it)
+
+### ADDED req-ev1a10: The Claude boundary is frozen in the gate
+
+Matrix runs the unmodified official Claude Code client. What starts it, what
+it is told, where its credentials live, how it reaches the network and what
+can make it send a request change only on purpose.
+
+`just claude-boundary-check` compares the sources of this boundary with
+`tools/claude-boundary-baseline.json` and fails on any difference:
+
+- worker launch: command, arguments, environment and unit properties
+- the `claude-code` Plugin with its adapter, relay and usage collector
+- startup instructions and the Matrix MCP tool schema
+- credential custody and egress policy
+- the pinned worker source and `worker-generation.txt`
+- every place in the Controller that can send a prompt, start the usage
+  collector or spend a reset, and the pace of that collector
+
+An intended change updates one group with a reason, and the reviewer of the
+change accepts it. The baseline records what exists, not what is right. The
+usage collector, with its own requests and headers, is existing behavior kept
+by owner decision of 2026-12-22.
+
+The check reads source. It does not see the installed state of a host, runtime
+values or the worker's own code, which the pinned source holds still.
+
+Source: `tools/check-claude-boundary.ts`.
+
+- Verified-by: `check:claude-boundary-check`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_matches_the_recorded_baseline`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_under_a_machine_floor_matches_the_recorded_baseline`
+
+### ADDED req-ev1a11: A runtime migration sends Claude nothing more
+
+Moving sessions from the Hub to actors must not raise the risk to a Claude
+account. A start, a move, a rollback or a reconnect sends no prompt by itself.
+A prompt that may have been sent is never sent again. A restart, or many
+sessions moving at once, sends no more prompts and runs no more turns at the
+same time than before. Usage collection and resets happen no more often.
+
+The cases in `claude_safety_tests` know only a Controller, its durable state and
+a fake Machine. The Hub runs them today; a Session actor runs the same cases
+before it may own a Claude session.
+
+Rollout rules:
+
+1. No migration stage deploys to OVH. Machine host, worker, Claude Plugin and
+   the desired component and Plugin set for OVH stay as they are. A published
+   component can reach a connected Machine by itself, so compare that set
+   before and after every Controller release.
+2. A Controller release of the migration carries no change of
+   `tools/claude-boundary-baseline.json`. Such a change is released alone.
+3. Claude sessions move last, after every other provider has moved and has run
+   for seven days. Move one idle session first, then wait one day. Then move
+   idle sessions one at a time. A busy session, or one with an uncertain prompt,
+   does not move.
+4. Watch these on Hawk before the first move, one hour after each step and once
+   a day, from the Store opened read-only (`mode=ro`) and the Controller logs.
+   Never ask OVH or Claude for them.
+   - `prompt_dispatches` of `claude-code` sessions: prompts per minute, hour and
+     day, `origin`, and more than one dispatch of the same text
+   - `runtime_incidents` of `claude-code` sessions by `classification`
+   - `providers.anthropic` in `usage-rate-limits.json`: collector starts in the
+     last hour, at most 13
+   - `matrix logs --directory /var/lib/matrix/logs analyze`
+5. Stop, return the moved sessions to the Hub and tell the owner on any of:
+   - one new `provider_refusal`, authentication failure or account limit that
+     the week before does not explain
+   - one prompt sent twice, or a prompt with an origin that is new for Claude
+   - more automatic prompts in an hour, or more collector starts, than the
+     highest hour of the seven days before
+   - `runtime_failure`, `transport_failure` or `protocol_failure` in a day above
+     the highest day of the seven days before
+   A return sends nothing. Do not retry the step on the same day.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_uncertain_send_is_never_repeated`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_restart_or_a_mass_move_sends_no_more_than_before`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::restarting_and_reconnecting_send_nothing_by_themselves`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_overdue_wakeup_fires_once`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::restarts_and_refreshes_do_not_collect_claude_usage_more_often`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_collection_cut_off_by_a_restart_is_not_repeated_early`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_scheduled_claude_reset_is_sent_once_across_restarts`
+- Verified-by: manual:Before and after each migration release compare the desired OVH set and the values of rule 4 with the week before.
 
 ### ADDED req-ab5310: History is pruned, receipts and work are not
 

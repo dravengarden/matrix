@@ -163,8 +163,8 @@ pub async fn start_scheduler(
         scheduler_health.set_scheduler(false);
         tracing::error!("scheduler exited unexpectedly");
     });
-    // Re-arm wakeups that were pending across this restart; any already overdue
-    // fire immediately (catch-up for the downtime).
+    // Re-arm wakeups that were pending across this restart; those already
+    // overdue fire one at a time per account (catch-up for the downtime).
     if let Some(store) = store {
         match store.load_wakeups().await {
             Ok(ws) => {
@@ -181,7 +181,7 @@ pub async fn start_scheduler(
     }
     // Re-arm user-scheduled DRAFTS across the restart. These persist inside the
     // restored sessions' drafts jsonb (not a separate table), so re-arm scans the
-    // now-restored in-memory sessions. An overdue one fires immediately (catch-up).
+    // now-restored in-memory sessions. Overdue ones share the wakeups' spacing.
     hub.rearm_scheduled_drafts();
     scheduler_task
 }
