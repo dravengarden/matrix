@@ -183,27 +183,26 @@ pub async fn run_scheduler(hub: Hub, mut rx: mpsc::Receiver<ScheduleCmd>) {
                             generation,
                             prompt,
                         } => {
-                            // Consumed (fire or cap-drop) → clear the persisted
-                            // record only if this generation is still current so
-                            // a stale timer never deletes or fires over a newer
-                            // replacement awaiting ACK.
-                            if !hub.clear_persisted_wakeup_if_current(&sid, generation) {
+                            // The Hub checks that this generation is still
+                            // current, so a stale timer never deletes or fires
+                            // over a newer replacement awaiting its ACK.
+                            let n = fires.get(&sid).copied().unwrap_or(0) + 1;
+                            if n > MAX_CONSECUTIVE_FIRES {
+                                if hub.clear_persisted_wakeup_if_current(&sid, generation) {
+                                    fires.insert(sid.clone(), n);
+                                    tracing::warn!(
+                                        session = %sid, fires = n,
+                                        "scheduler: consecutive-wakeup cap hit; dropping (send a message to resume)",
+                                    );
+                                }
                                 continue;
                             }
-                            let n = fires.entry(sid.clone()).or_insert(0);
-                            *n += 1;
-                            if *n > MAX_CONSECUTIVE_FIRES {
-                                tracing::warn!(
-                                    session = %sid, fires = *n,
-                                    "scheduler: consecutive-wakeup cap hit; dropping (send a message to resume)",
-                                );
-                                continue;
-                            }
-                            tracing::info!(session = %sid, "scheduler: firing scheduled wakeup");
                             // Own turn: idle → dispatch, busy → queue. The `__wake__`
                             // cmid tags the echo as a "↻ scheduled wakeup" note.
-                            let cmid = format!("{WAKEUP_PREFIX}{sid}-{now}");
-                            hub.submit_automatic(&sid, prompt, cmid, "schedule");
+                            if hub.fire_wakeup(&sid, generation, prompt) {
+                                fires.insert(sid.clone(), n);
+                                tracing::info!(session = %sid, "scheduler: fired scheduled wakeup");
+                            }
                         }
                         Action::Draft { session_id: sid, draft_id } => {
                             // One-shot: activate the parked draft per its delivery.

@@ -5,8 +5,8 @@ use crate::store::NoticeClaimRelease;
 
 mod types;
 mod withdrawals;
-pub(super) use types::DeferredPendingFlush;
 pub(in crate::core) use types::NoticeClaims;
+pub(super) use types::{DeferredPendingFlush, PendingSave};
 pub use types::{
     NoticeClaimGuard, NoticeRequeueRequest, OwnerNoticeWithdrawalOp, OwnerQueueMutation,
     PendingNoticeWithdrawal, PendingRecoveryPark, PendingUndeliveredRequeue, StoreAckSink,
@@ -112,50 +112,30 @@ impl Hub {
         settled_notices: Vec<(String, String)>,
         released_claims: Vec<NoticeClaimRelease>,
     ) {
-        let (queue, drafts) = {
+        {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            self.settle_explicit_locked(session_id, s);
-            let queue = s.queue.clone();
-            let durable_queue = Self::durable_queue_snapshot(s);
-            let drafts = s.drafts.clone();
-            let retired_dispatches = s.pending_retired_dispatches.clone();
-            let mut claims = self.inner.notice_claims.lock();
-            if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
-                // An acknowledged pending commit is in flight for this session.
-                // Defer the snapshot until that commit finishes so a pre-commit
-                // Hub view can NEVER overwrite a committed edit, parked draft,
-                // or requeued notice in the FIFO store channel.
-                deferred.dirty = true;
-                deferred.settled_notices.extend(settled_notices);
-                deferred.released_claims.extend(released_claims);
-                deferred.retired_dispatches.extend(retired_dispatches);
-            } else if let Some(tx) = self.inner.store_tx.as_ref() {
-                let _ = tx.send(StoreWrite::UpdatePending {
-                    session_id: session_id.to_owned(),
-                    queue: durable_queue,
-                    drafts: drafts.clone(),
+            self.save_pending_locked(
+                session_id,
+                s,
+                PendingSave {
                     settled_notices,
                     released_claims,
-                    retired_dispatches,
-                    require_claim_release: false,
-                    ack_id: None,
-                });
-            }
-            drop(claims);
-            self.write_receipts_locked(session_id, s);
-            (queue, drafts)
-        };
-        self.broadcast_pending_snapshot(session_id, &queue, &drafts);
+                    consumed_wakeup: None,
+                },
+            );
+        }
+        self.publish_pending_snapshot(session_id, &[]);
     }
 
+    /// Lift the session's commit fence and write whatever was deferred behind
+    /// it, including a prompt still waiting for its durable worker handoff.
     pub(super) fn finish_in_flight_pending_commit(
         &self,
         session_id: &str,
-        queue: &[QueuedMessage],
-        drafts: &[QueuedMessage],
+        s: &Session,
         claims: &mut NoticeClaims,
     ) {
         let Some(deferred) = claims.in_flight_pending_commits.remove(session_id) else {
@@ -167,16 +147,18 @@ impl Hub {
             || !deferred.retired_dispatches.is_empty())
             && let Some(tx) = self.inner.store_tx.as_ref()
         {
-            let _ = tx.send(StoreWrite::UpdatePending {
+            let sent = tx.send(StoreWrite::UpdatePending {
                 session_id: session_id.to_owned(),
-                queue: queue.to_vec(),
-                drafts: drafts.to_vec(),
+                queue: Self::durable_queue_snapshot(s),
+                drafts: s.drafts.clone(),
                 settled_notices: deferred.settled_notices,
                 released_claims: deferred.released_claims,
                 retired_dispatches: deferred.retired_dispatches,
                 require_claim_release: false,
                 ack_id: None,
+                consumed_wakeup: deferred.consumed_wakeup,
             });
+            claims.note_pending_save(session_id, sent);
         }
     }
 
@@ -208,6 +190,7 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
+            None,
         )
     }
 
@@ -842,6 +825,7 @@ impl Hub {
             retired_dispatches,
             require_claim_release,
             ack_id: Some(ack_id),
+            consumed_wakeup: None,
         });
         if !sent {
             self.inner.store_acks.cancel(ack_id);
@@ -975,7 +959,7 @@ impl Hub {
         }];
         let Some(rx) = self.send_acked_update_pending(
             &session_id,
-            next_queue,
+            Self::durable_queue_with(s, &next_queue),
             drafts,
             Vec::new(),
             released_claims,
@@ -1070,7 +1054,7 @@ impl Hub {
                 preview.cmid.clone(),
                 preview.receipt_key.clone(),
             ));
-            self.finish_in_flight_pending_commit(&preview.session_id, &queue, &drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             (queue, drafts)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);
@@ -1120,12 +1104,7 @@ impl Hub {
                     claims.active.remove(&key);
                 }
                 claims.pending_releases.remove(&key);
-                self.finish_in_flight_pending_commit(
-                    &preview.session_id,
-                    &s.queue,
-                    &s.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&preview.session_id);
             }
@@ -1158,12 +1137,7 @@ impl Hub {
                 ));
             }
             if let Some(s) = sessions.get(&preview.session_id) {
-                self.finish_in_flight_pending_commit(
-                    &preview.session_id,
-                    &s.queue,
-                    &s.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&preview.session_id);
             }
@@ -1229,7 +1203,7 @@ impl Hub {
                     .pending_releases
                     .insert(key, (active_stamp, active_cmd));
             }
-            self.finish_in_flight_pending_commit(&preview.session_id, &queue, &drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             (queue, drafts)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);
@@ -1432,7 +1406,7 @@ impl Hub {
         }];
         let Some(rx) = self.send_acked_update_pending(
             session_id,
-            next_queue,
+            Self::durable_queue_with(s, &next_queue),
             drafts,
             Vec::new(),
             reconcile_guard,

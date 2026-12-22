@@ -476,7 +476,34 @@ impl Store {
         released_claims: &[NoticeClaimRelease],
         retired_dispatches: &[String],
     ) -> Result<()> {
-        if settled_notices.is_empty()
+        self.update_pending_consuming_wakeup(
+            session_id,
+            queue,
+            drafts,
+            settled_notices,
+            released_claims,
+            retired_dispatches,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::update_pending_with_notice_ops`], also deleting the session's
+    /// wakeup due at `consumed_wakeup` in the same transaction: `queue` holds
+    /// the prompt it fired. A newer wakeup has another due time and stays.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_pending_consuming_wakeup(
+        &self,
+        session_id: &str,
+        queue: &[QueuedMessage],
+        drafts: &[QueuedMessage],
+        settled_notices: &[(String, String)],
+        released_claims: &[NoticeClaimRelease],
+        retired_dispatches: &[String],
+        consumed_wakeup: Option<i64>,
+    ) -> Result<()> {
+        if consumed_wakeup.is_none()
+            && settled_notices.is_empty()
             && released_claims.is_empty()
             && retired_dispatches.is_empty()
             && !queue.iter().chain(drafts).any(|row| {
@@ -500,6 +527,7 @@ impl Store {
                 settled_notices,
                 released_claims,
                 retired_dispatches,
+                consumed_wakeup,
                 false,
                 now,
             )
@@ -532,6 +560,7 @@ impl Store {
                 &[],
                 released_claims,
                 &[],
+                None,
                 true,
                 now,
             )
@@ -1216,6 +1245,7 @@ macro_rules! notice_impl {
                 settled_notices: &[(String, String)],
                 released_claims: &[NoticeClaimRelease],
                 retired_dispatches: &[String],
+                consumed_wakeup: Option<i64>,
                 require_claim_release: bool,
                 now_ms: i64,
             ) -> Result<bool> {
@@ -1278,6 +1308,16 @@ macro_rules! notice_impl {
                     .execute(&mut *tx)
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
+                if let Some(fire_at_ms) = consumed_wakeup {
+                    sql::query(
+                        "DELETE FROM scheduled_wakeups WHERE session_id = $1 AND fire_at_ms = $2",
+                    )
+                    .bind(session_id)
+                    .bind(fire_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .with_context(|| format!("DELETE fired wakeup {session_id}"))?;
+                }
                 for (completion_id, reason) in settled_notices {
                     let settle_sql = build_settle_notice_unknown_sql(completion_id, $max_fn);
                     sql::query(&settle_sql)

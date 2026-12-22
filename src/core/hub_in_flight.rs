@@ -2,7 +2,7 @@
 //! dispatch guard release for [`Hub`] (R5-H1, R5-H2, R5-M7).
 
 use super::*;
-use crate::core::hub_managed_calls::{DeferredPendingFlush, StoreAckRx};
+use crate::core::hub_managed_calls::{DeferredPendingFlush, PendingSave, StoreAckRx};
 use crate::store::{
     InFlightPromptMutation, InFlightPromptOp, apply_mutation_to_state, apply_op_to_state,
     encode_persisted_in_flight_state, parse_persisted_in_flight_state, persisted_in_flight_key,
@@ -42,13 +42,7 @@ impl Drop for PendingPromptSalvage {
             let sessions = hub.inner.sessions.lock();
             let mut claims = hub.inner.notice_claims.lock();
             if let Some(s) = sessions.get(&self.session_id) {
-                let durable_queue = Hub::durable_queue_snapshot(s);
-                hub.finish_in_flight_pending_commit(
-                    &self.session_id,
-                    &durable_queue,
-                    &s.drafts,
-                    &mut claims,
-                );
+                hub.finish_in_flight_pending_commit(&self.session_id, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&self.session_id);
             }
@@ -84,8 +78,15 @@ impl Hub {
             .map(|s| s.in_flight_epoch)
     }
 
+    /// The queue as it must be stored: the visible rows plus the prompt whose
+    /// dispatch started but whose durable worker handoff has not committed.
     pub(super) fn durable_queue_snapshot(s: &Session) -> Vec<QueuedMessage> {
-        let mut queue = s.queue.clone();
+        Self::durable_queue_with(s, &s.queue)
+    }
+
+    /// [`Self::durable_queue_snapshot`] for a planned next `queue`.
+    pub(super) fn durable_queue_with(s: &Session, queue: &[QueuedMessage]) -> Vec<QueuedMessage> {
+        let mut queue = queue.to_vec();
         if let Some((epoch, head)) = s.durable_handoff_head.as_ref()
             && *epoch == s.in_flight_epoch
             && s.in_flight
@@ -100,6 +101,193 @@ impl Hub {
             queue.insert(index.min(queue.len()), head.clone());
         }
         queue
+    }
+
+    /// Claim the idle session for `row` without ever listing it as queued. The
+    /// row stays in the durable queue until its worker handoff commits, exactly
+    /// as a drained queue head does; callers save it before sending the request.
+    pub(super) fn begin_direct_dispatch(
+        &self,
+        session_id: &str,
+        s: &mut Session,
+        mut row: QueuedMessage,
+        explicit: bool,
+        trigger: crate::prompt_origin::DeliveryOrigin,
+    ) -> DispatchReq {
+        let dispatch_origin =
+            crate::prompt_origin::compute_dispatch_origin(row.origin.as_ref(), Some(&trigger));
+        let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(row.cmid.take());
+        row.cmid = Some(dispatch_cmid.clone());
+        row.schedule = None;
+        row.explicit = None;
+        s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
+        s.in_flight = true;
+        s.dispatch_pending = Some(s.in_flight_epoch);
+        // A completion notice's own delivery ledger brings it back.
+        s.durable_handoff_head =
+            (!crate::agent_model::is_runtime_ledger_notice_cmid(&dispatch_cmid))
+                .then(|| (s.in_flight_epoch, row.clone()));
+        Self::note_dispatched(s, Some(&dispatch_cmid));
+        DispatchReq {
+            ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
+            session_id: session_id.to_owned(),
+            text: row.text,
+            content: row.content,
+            cmid: Some(dispatch_cmid),
+            explicit,
+            origin: row.origin,
+            initiator: row.initiator,
+            dispatch_origin,
+            trigger,
+        }
+    }
+
+    /// Write the session's durable queue and drafts under the lock that changed
+    /// them, so no other write can come between the change and its save.
+    pub(super) fn save_pending_locked(&self, session_id: &str, s: &mut Session, save: PendingSave) {
+        self.settle_explicit_locked(session_id, s);
+        let retired_dispatches = s.pending_retired_dispatches.clone();
+        let mut claims = self.inner.notice_claims.lock();
+        if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
+            // An acknowledged pending commit is in flight for this session.
+            // Defer the snapshot until that commit finishes so a pre-commit
+            // Hub view can NEVER overwrite a committed edit, parked draft,
+            // or requeued notice in the FIFO store channel.
+            deferred.dirty = true;
+            deferred.settled_notices.extend(save.settled_notices);
+            deferred.released_claims.extend(save.released_claims);
+            deferred.retired_dispatches.extend(retired_dispatches);
+            deferred.consumed_wakeup = save.consumed_wakeup.or(deferred.consumed_wakeup);
+        } else if let Some(tx) = self.inner.store_tx.as_ref() {
+            let sent = tx.send(StoreWrite::UpdatePending {
+                session_id: session_id.to_owned(),
+                queue: Self::durable_queue_snapshot(s),
+                drafts: s.drafts.clone(),
+                settled_notices: save.settled_notices,
+                released_claims: save.released_claims,
+                retired_dispatches,
+                require_claim_release: false,
+                ack_id: None,
+                consumed_wakeup: save.consumed_wakeup,
+            });
+            claims.note_pending_save(session_id, sent);
+        }
+        drop(claims);
+        self.write_receipts_locked(session_id, s);
+    }
+
+    /// Wait until every prompt this session accepted so far is in the Store.
+    /// `false` when that is still unproven after `within`: the save may yet
+    /// commit, so the caller must not report the prompt as refused.
+    pub async fn pending_saved(&self, session_id: &str, within: std::time::Duration) -> bool {
+        if !self.has_store_writer() {
+            return true;
+        }
+        tokio::time::timeout(within, async {
+            loop {
+                if self.resave_refused_pending(session_id)
+                    && let Some(ack) = self.session_store_barrier(session_id)
+                    && matches!(ack.await, Ok(Ok(true)))
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// Whether the session's pending state is on its way to the Store, trying
+    /// again a save the full write queue refused.
+    fn resave_refused_pending(&self, session_id: &str) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get_mut(session_id) else {
+            return true;
+        };
+        let refused = self
+            .inner
+            .notice_claims
+            .lock()
+            .refused_pending_saves
+            .contains(session_id);
+        if refused {
+            self.save_pending_locked(session_id, s, PendingSave::default());
+        }
+        let claims = self.inner.notice_claims.lock();
+        !claims.refused_pending_saves.contains(session_id)
+            && !claims.in_flight_pending_commits.contains_key(session_id)
+    }
+
+    /// Turn restored rows whose worker handoff also committed into recovery
+    /// drafts. The prompt may have reached the provider, so it stays visible
+    /// but only a person can send it again.
+    pub(super) fn park_handed_off_rows(
+        &self,
+        session_id: &str,
+        queue: &mut Vec<QueuedMessage>,
+        drafts: &mut Vec<QueuedMessage>,
+    ) -> bool {
+        let key = persisted_in_flight_key(session_id);
+        let state = parse_persisted_in_flight_state(self.setting(&key).as_ref());
+        let handed_off = |row: &mut QueuedMessage| {
+            row.cmid.as_deref().is_some_and(|cmid| {
+                !crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
+                    && Self::records_cmid(&state, cmid)
+            })
+        };
+        let before = drafts.len();
+        drafts.extend(queue.extract_if(.., handed_off).map(|mut row| {
+            row.id = crate::model::short_id::mint_m("recovery");
+            row.schedule = None;
+            row.explicit = None;
+            row
+        }));
+        before != drafts.len()
+    }
+
+    /// Delay a handoff's acknowledgement, and with it the transmission, until
+    /// no queue copy of the prompt can remain stored. A queue commit that was
+    /// already under way may have captured the copy and may store it after the
+    /// handoff; a restart would then send a delivered prompt again.
+    fn acknowledge_without_copy(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        session_id: &str,
+        handoff: StoreAckRx,
+    ) -> StoreAckRx {
+        let (done, settled) = tokio::sync::oneshot::channel();
+        let hub = self.clone();
+        let session_id = session_id.to_owned();
+        runtime.spawn(async move {
+            let mut outcome = handoff
+                .await
+                .unwrap_or_else(|_| Err("persistence stopped during prompt handoff".to_owned()));
+            if matches!(outcome, Ok(true)) {
+                // Whoever held a snapshot is done once this lock was free.
+                drop(hub.pending_commit_lock(&session_id).await);
+                hub.inner
+                    .notice_claims
+                    .lock()
+                    .refused_pending_saves
+                    .insert(session_id.clone());
+                if !hub
+                    .pending_saved(&session_id, std::time::Duration::from_secs(60))
+                    .await
+                {
+                    outcome = Err("prompt handoff left an unconfirmed queue copy".to_owned());
+                }
+            }
+            let _ = done.send(outcome);
+        });
+        settled
+    }
+
+    pub(super) fn records_cmid(state: &crate::store::PersistedInFlightState, cmid: &str) -> bool {
+        state
+            .prompts
+            .iter()
+            .any(|entry| entry.prompt.get("cmid").and_then(serde_json::Value::as_str) == Some(cmid))
     }
 
     pub(super) fn clear_durable_handoff_head_if_matching(
@@ -193,7 +381,19 @@ impl Hub {
             self.mirror_in_flight_op_memory_only(session_id, &op);
             return Ok(None);
         };
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let mut claims = self.inner.notice_claims.lock();
+        // Every other queue writer holds the commit fence or the commit lock
+        // from its snapshot until its write is done.
+        let overlapped = prior_handoff.is_some()
+            && (claims.in_flight_pending_commits.contains_key(session_id)
+                || claims.commit_lock_held(session_id));
+        if overlapped && runtime.is_none() {
+            if let Some(s) = sessions.get_mut(session_id) {
+                s.durable_handoff_head = prior_handoff;
+            }
+            return Err("another queue commit is in progress during prompt handoff");
+        }
         let update_pending_queue =
             if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
                 // Keep FIFO safety with an active conditional commit: mark dirty so its
@@ -226,7 +426,12 @@ impl Hub {
             }
             return Err("persistence queue full or closed for in-flight prompt");
         }
-        Ok(Some(rx))
+        drop(claims);
+        drop(sessions);
+        Ok(Some(match runtime.filter(|_| overlapped) {
+            Some(runtime) => self.acknowledge_without_copy(&runtime, session_id, rx),
+            None => rx,
+        }))
     }
 
     /// Retire tracked in-flight prompt records in both in-memory cache and durable
@@ -428,15 +633,9 @@ impl Hub {
                 preview.expected_in_flight_epoch,
             );
             let queue = s.queue.clone();
-            let durable_queue = Self::durable_queue_snapshot(s);
             let drafts = s.drafts.clone();
             let mut claims = self.inner.notice_claims.lock();
-            self.finish_in_flight_pending_commit(
-                &preview.session_id,
-                &durable_queue,
-                &drafts,
-                &mut claims,
-            );
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             (queue, drafts)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);
@@ -451,13 +650,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let mut claims = self.inner.notice_claims.lock();
         if let Some(s) = sessions.get(&preview.session_id) {
-            let durable_queue = Self::durable_queue_snapshot(s);
-            self.finish_in_flight_pending_commit(
-                &preview.session_id,
-                &durable_queue,
-                &s.drafts,
-                &mut claims,
-            );
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
         } else {
             claims.in_flight_pending_commits.remove(&preview.session_id);
         }
