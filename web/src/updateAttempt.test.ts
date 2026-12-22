@@ -119,8 +119,16 @@ test("the boot guard rolls back before it renders the tree that failed", async (
   // that just crashed.
   const boundary = await readFile(new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8");
   const swapCheck = boundary.indexOf("updateSwapInFlight(globalThis.localStorage)");
-  const forward = boundary.indexOf("if (isModuleLoadError(error)) void this.recover(false);");
-  assert(swapCheck > 0 && forward > swapCheck, "the swap check must come first");
+  const forward = boundary.indexOf("if (isModuleLoadError(error)) {");
+  // Except for a chunk that could not be fetched: that is the server being
+  // away during a deploy, and says nothing about the build.
+  assert(forward > 0 && swapCheck > forward, "a module load error must never roll back");
+  const rollback = boundary.slice(boundary.indexOf("private readonly rollBack"));
+  const settled = rollback.indexOf("clearUpdateAttempt(");
+  assert(
+    settled > 0 && settled < rollback.indexOf("location.replace("),
+    "a rollback must settle the swap, or the restored build rolls back again",
+  );
 });
 
 test("a rollback navigates away from the network, not toward it", async () => {
@@ -141,5 +149,18 @@ test("a rollback navigates away from the network, not toward it", async () => {
       !/rollback[\s\S]{0,400}globalThis\.location\.reload\(\)/.test(text),
       `${source} must navigate, not reload, after a rollback`,
     );
+  }
+});
+
+test("a recovery for a missing chunk settles the swap before it navigates", async () => {
+  const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
+  const guard = page.slice(page.indexOf("url.searchParams.set(PARAM") - 400);
+  assert(page.includes("window.__matrixSettleUpdateAttempt = () => {"));
+  const settled = guard.indexOf("window.__matrixSettleUpdateAttempt?.();");
+  assert(settled > 0 && settled < guard.indexOf("location.replace("));
+  const recovery = await Bun.file(new URL("./bundleRecovery.ts", import.meta.url)).text();
+  for (const intent of ["module_error_automatic_recovery", "module_error_manual_retry"]) {
+    const at = recovery.indexOf(`markClientReloadIntent("${intent}")`);
+    assert(at > 0 && recovery.slice(at - 120, at).includes("clearUpdateAttempt("), intent);
   }
 });

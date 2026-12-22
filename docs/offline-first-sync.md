@@ -618,7 +618,7 @@ already there is therefore the load after one that reached the document and
 never came up, which is the one signature a white screen leaves. A marker older
 than 30 minutes, or from a clock that moved backwards, accuses nobody.
 
-On that signal — or on the error boundary catching anything while a swap is
+On that signal — or on the error boundary catching a crash while a swap is
 still unsigned — the page asks the worker to put the previous generation's
 shell back, and navigates to a fresh `?cowboy-rolled-back=` URL. Never a
 reload (WKWebView replays the document that just failed) and never a
@@ -630,6 +630,12 @@ build that did not start, and a press is what lifts the rejection and tries
 again. After two failed starts the deploy is broken rather than unlucky: the
 surface says nothing at all until a different build is deployed. A device with
 no cached predecessor falls through to the ordinary forward recovery.
+
+A chunk that could not be fetched is not that signal. It means the server was
+away, as it is for several seconds while a deploy restarts the Controller, so
+it takes the forward recovery and waits, even inside an unsigned swap. Every
+rollback and every module recovery removes the marker before it navigates;
+otherwise the next document reads `booting` and rolls back again.
 
 ### Copy
 
@@ -928,7 +934,9 @@ cached; on a weak connection the running build stays and the banner says the
 download did not finish, instead of clearing every cache and reloading into a
 white page.
 
-The boot closure includes the Desktop Cockpit's nested lazy import, both
+The boot closure includes the Desktop Cockpit's nested lazy import, the lazy
+chunks its first screen always mounts (`cockpitChunks` in `web/bootAssets.ts`;
+a test fails when the shell gains one that is not listed), both
 surfaces' recovery identities, and their static JS/CSS dependencies. A direct
 network-first recovery navigation still returns the document immediately,
 but may not promote it to the offline shell before that closure is cached.

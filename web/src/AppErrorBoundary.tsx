@@ -20,6 +20,7 @@ import { cleanRestart, recoverLatestBundle } from "./bundleRecovery";
 import { offersCleanRestart, readCrashRecovery, recoveryProbeDelayMs } from "./crashRecovery";
 import { isModuleLoadError } from "./moduleRecovery";
 import {
+  clearUpdateAttempt,
   rollbackToPreviousBuild,
   rolledBackNavigationUrl,
   updateSwapInFlight,
@@ -127,11 +128,15 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
     // signed off yet, the deployed build is the thing that just crashed, and
     // going forward means landing on it again. Then safety is BACKWARD: the
     // previous build is still whole in cache, and it is the one known to run.
-    if (updateSwapInFlight(globalThis.localStorage)) {
-      void this.rollBack();
+    //
+    // A chunk that could not be fetched is not that evidence. It says the
+    // server was unreachable, as it is while a deploy restarts the Controller,
+    // and going backward would reject a good build.
+    if (isModuleLoadError(error)) {
+      void this.recover(false);
       return;
     }
-    if (isModuleLoadError(error)) void this.recover(false);
+    if (updateSwapInFlight(globalThis.localStorage)) void this.rollBack();
   }
 
   private readonly rollBack = async (): Promise<void> => {
@@ -150,6 +155,9 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
       this.setState({ recovering: false }, () => void this.recover(false));
       return;
     }
+    // The swap is settled. Left behind, its marker makes the restored build
+    // look like a second failed start and roll back again.
+    clearUpdateAttempt(globalThis.localStorage);
     markClientReloadIntent("update_crash_rollback", result.version);
     globalThis.location.replace(rolledBackNavigationUrl(globalThis.location.href, Date.now()));
   };
