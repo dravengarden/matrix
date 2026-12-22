@@ -48,7 +48,7 @@ pub fn refusal_recorder(state: &Arc<AppState>) -> Recorder {
         Some(Box::pin(async move {
             tokio::time::timeout(STORED_WITHIN, stored)
                 .await
-                .map_err(|elapsed| format!("the store did not answer: {elapsed}"))?
+                .map_err(|error| format!("the store did not answer: {error}"))?
                 .map_err(|error| error.to_string())
         }))
     })
@@ -227,7 +227,7 @@ impl Controls {
             .await
             .map(|login| login.map(|(_, completion)| completion.profile.generation))
             .map_err(|error| {
-                tracing::warn!(%account, machine, %error, "the current Claude sign-in is unreadable");
+                tracing::warn!(account = account.as_str(), %error, "reading the current Claude sign-in failed");
                 "unavailable"
             })
     }
