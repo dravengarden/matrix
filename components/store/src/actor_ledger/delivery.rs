@@ -2,9 +2,10 @@
 //! of their effects. The turn that takes an entry removes it in the same
 //! transaction, so an entry is only ever retried while no turn has taken it.
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 
-use super::{Attempt, EffectClass, ExecutionState, HomeWriter, ledger::check_epoch};
+use super::{Attempt, EffectClass, ExecutionState, HomeWriter, core_rows, ledger::check_epoch};
 
 /// What the host adds to a transition that it runs as a turn.
 #[derive(Clone, Copy, Default)]
@@ -13,6 +14,9 @@ pub struct TurnMeta<'a> {
     pub component: Option<&'a str>,
     /// The queue entry this turn takes.
     pub delivery: Option<i64>,
+    /// The input and what the actor made of it, for its history. The ledger
+    /// keeps the whole state instead if there is none.
+    pub record: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +52,9 @@ pub struct Delivery {
     /// When a wake was scheduled for.
     pub at_ms: i64,
     pub attempts: i64,
+    /// The host's answer to a message that had no living recipient. The
+    /// payload is the whole input.
+    pub undelivered: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -87,7 +94,7 @@ fn bounded(error: &str) -> String {
 
 /// Install the queue. Entries committed before it existed were never
 /// delivered, so queue them once, in commit order.
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub(super) fn install(tx: &Connection) -> Result<()> {
     let installed: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='deliveries')",
         [],
@@ -107,9 +114,76 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Input to or from a deleted actor. Repeated at every open, because an
-/// earlier release records deletions without this queue.
-pub(super) fn drop_deleted(tx: &Transaction<'_>) -> Result<()> {
+/// Why no turn can take a message to `recipient`, if none can.
+fn unreachable(tx: &Connection, recipient: &str) -> Result<Option<&'static str>> {
+    if core_rows::is_reserved(recipient) {
+        return Ok(Some("recipient takes no messages"));
+    }
+    let deleted: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?)")?
+        .query_row([recipient], |row| row.get(0))?;
+    Ok(deleted.then_some("recipient deleted"))
+}
+
+/// Queue a message, or the answer that nobody can receive it.
+pub(super) fn send(
+    tx: &Connection,
+    receipt: i64,
+    sender: &str,
+    recipient: &str,
+    payload: &[u8],
+) -> Result<()> {
+    match unreachable(tx, recipient)? {
+        Some(reason) => return_to(tx, receipt, sender, recipient, reason, payload)?,
+        None => {
+            tx.prepare_cached("INSERT INTO messages VALUES(?,?,?)")?
+                .execute(params![receipt, recipient, payload])?;
+        }
+    }
+    Ok(())
+}
+
+fn return_to(
+    tx: &Connection,
+    receipt: i64,
+    sender: &str,
+    recipient: &str,
+    reason: &str,
+    payload: &[u8],
+) -> Result<()> {
+    let payload = serde_json::from_slice(payload)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(payload).into()));
+    let answer = json!({
+        "type": "matrix.undelivered", "recipient": recipient, "reason": reason, "payload": payload,
+    });
+    tx.execute(
+        "INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms,undelivered)
+         SELECT epoch,'message',?1,?2,?3,0,0,1 FROM home",
+        params![receipt, sender, serde_json::to_vec(&answer)?],
+    )?;
+    Ok(())
+}
+
+/// Input to or from a deleted actor, after answering whoever still waits for
+/// it. Repeated at every open, because an earlier release records deletions
+/// without this queue.
+pub(super) fn drop_deleted(tx: &Connection) -> Result<()> {
+    let mut waiting = tx.prepare(
+        "SELECT receipt,l.actor,recipient,payload FROM deliveries JOIN log l USING(receipt)
+         WHERE kind='message' AND undelivered=0 AND recipient IN (SELECT actor FROM deleted)
+            AND l.actor NOT IN (SELECT actor FROM deleted) ORDER BY id",
+    )?;
+    let waiting: Vec<(i64, String, String, Vec<u8>)> = waiting
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (receipt, sender, recipient, payload) in waiting {
+        // Core made the deletion and needs no answer.
+        if !core_rows::is_core(&sender) {
+            send(tx, receipt, &sender, &recipient, &payload)?;
+        }
+    }
     tx.execute(
         "DELETE FROM deliveries WHERE recipient IN (SELECT actor FROM deleted)
          OR receipt IN (SELECT receipt FROM log JOIN deleted USING(actor))",
@@ -130,7 +204,7 @@ pub fn component_of(db: &Connection, actor: &str) -> Result<Option<String>> {
 }
 
 /// Call after the actor's row and before the commit.
-pub(super) fn record_turn(tx: &Transaction<'_>, actor: &str, meta: TurnMeta<'_>) -> Result<()> {
+pub(super) fn record_turn(tx: &Connection, actor: &str, meta: TurnMeta<'_>) -> Result<()> {
     if let Some(component) = meta.component {
         tx.execute(
             "INSERT OR IGNORE INTO actor_components VALUES(?,?)",
@@ -154,7 +228,7 @@ pub(super) fn record_turn(tx: &Transaction<'_>, actor: &str, meta: TurnMeta<'_>)
 }
 
 /// Queue an effect's result for its actor, in the settling transaction.
-pub(super) fn report(tx: &Transaction<'_>, effect_id: &str, payload: &[u8]) -> Result<()> {
+pub(super) fn report(tx: &Connection, effect_id: &str, payload: &[u8]) -> Result<()> {
     tx.execute(
         "INSERT INTO deliveries(epoch,kind,receipt,recipient,payload,at_ms,due_at_ms)
          SELECT epoch,'effect',receipt,actor,?2,0,0
@@ -175,7 +249,7 @@ impl HomeWriter {
         let mut query = self.db.prepare_cached(
             "SELECT d.id,d.epoch,d.kind,d.recipient,l.actor,sender.owner_scope,
                 coalesce(rc.component,CASE WHEN recipient.actor IS NULL THEN sc.component END),
-                d.payload,d.at_ms,d.attempts
+                d.payload,d.at_ms,d.attempts,d.undelivered
              FROM deliveries d JOIN log l USING(receipt) JOIN actors sender ON sender.actor=l.actor
                 LEFT JOIN actors recipient ON recipient.actor=d.recipient
                 LEFT JOIN actor_components rc ON rc.actor=d.recipient
@@ -198,12 +272,13 @@ impl HomeWriter {
                 op_id: format!("matrix.{}.{epoch}.{id}", kind.as_str()),
                 kind,
                 actor: row.get(3)?,
-                sender: row.get(4)?,
+                sender: core_rows::shown(row.get(4)?),
                 owner_scope: row.get(5)?,
                 component: row.get(6)?,
                 payload: row.get(7)?,
                 at_ms: row.get(8)?,
                 attempts: row.get(9)?,
+                undelivered: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

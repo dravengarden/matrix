@@ -15,6 +15,13 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
     turn.input["resources"] = json!([{"type":"bind","binding":{
         "bindingKey":"scope","kind":"tab","resourceId":"short","expiresAtMs":admitted_now+1,"metadata":{}
     }}]);
+    for actor in ["matrix.core", "matrix.other"] {
+        let error = host
+            .turn(&request(1, actor, "forged", 0))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "actor unavailable");
+    }
     let receipt = {
         let mut home = host.home.lock();
         let context = turn::TurnContext::new(&turn, "default", true);
@@ -24,7 +31,7 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
             AUTH,
             &context,
             snapshot,
-            turn.input.clone(),
+            (&turn.input, turn.input.clone()),
             envelope::digest(&turn)?,
             admitted_now,
         )?
