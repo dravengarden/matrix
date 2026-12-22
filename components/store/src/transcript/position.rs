@@ -93,6 +93,15 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
+/// Output that waits because the events before it are not stored: `first` to
+/// `through` are missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub worker_epoch: String,
+    pub first: u64,
+    pub through: u64,
+}
+
 /// The events of one epoch that a row consumed since it was last saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Consumed {
@@ -282,6 +291,17 @@ impl Positions {
             through,
             reason,
         });
+    }
+
+    /// The gaps that hold output now, as the last replay reported them.
+    pub fn held(&self) -> impl Iterator<Item = Held> {
+        self.epochs.iter().filter_map(|(worker_epoch, epoch)| {
+            Some(Held {
+                worker_epoch: worker_epoch.clone(),
+                first: epoch.applied + 1,
+                through: epoch.missing?,
+            })
+        })
     }
 
     /// Pass the reported gap that ends at `through`, for a stored reason. The

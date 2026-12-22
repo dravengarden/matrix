@@ -7,7 +7,7 @@ use super::{Fault, TestRecord, text, tool, turn_end};
 use crate::agent_model::Event;
 use crate::artifacts::ArtifactStore;
 use crate::transcript::images;
-use crate::transcript::position::{Arrival, SkipReason};
+use crate::transcript::position::{Arrival, Held, SkipReason};
 use crate::transcript::record::{DecisionKind, Owner, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite;
 use crate::transcript::writer::{
@@ -235,24 +235,67 @@ fn a_discarded_event_is_recorded_and_never_comes_back() {
 }
 
 #[test]
-fn missing_events_hold_the_output_until_they_are_accepted() {
+fn missing_events_hold_the_output_until_the_owner_accepts_them() {
+    use SkipReason::{Handover, OwnerAccepted, Refused};
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
-    let held = || -> Result<_> { panic!("a held event is not projected") };
-    let outcome = writer.machine("s", (EPOCH, 42), Arrival::First, 0, held);
-    let MachineOutcome::Missing { first: 1, through } = outcome.unwrap() else {
-        panic!("the gap is reported");
+    send(&mut writer, "s", 1, turn_end(), 0);
+    writer.write_due(&mut record, 0);
+    let mut offer = |writer: &mut TranscriptWriter| {
+        let held = || -> Result<_> { panic!("a held event is not projected") };
+        let outcome = writer.machine("s", (EPOCH, 42), Arrival::First, 0, held);
+        let missing = MachineOutcome::Missing {
+            first: 2,
+            through: 41,
+        };
+        assert_eq!(format!("{:?}", outcome.unwrap()), format!("{missing:?}"));
+        writer.write_due(&mut record, 0);
     };
+    // The worker reconnects, also to a restarted Controller: one entry.
+    offer(&mut writer);
+    offer(&mut writer);
     assert_eq!(writer.next_due_ms(), None);
-    let accept = |writer: &mut TranscriptWriter, through| {
-        writer.accept_missing("s", EPOCH, through, SkipReason::Handover, 0)
+    let stored = record.load("s").unwrap().unwrap();
+    let mut writer = TranscriptWriter::new(WriterPolicy::default());
+    writer.open("s", stored).unwrap();
+    assert_eq!(writer.held("s").count(), 0, "not known before the replay");
+    let mut offer = |writer: &mut TranscriptWriter| {
+        let held = || -> Result<_> { panic!("a held event is not projected") };
+        writer
+            .machine("s", (EPOCH, 42), Arrival::First, 0, held)
+            .unwrap();
+        writer.write_due(&mut record, 0);
     };
-    assert!(accept(&mut writer, 40).is_err());
-    accept(&mut writer, through).unwrap();
+    offer(&mut writer);
+    let gap = Held {
+        worker_epoch: EPOCH.to_owned(),
+        first: 2,
+        through: 41,
+    };
+    assert_eq!(writer.held("s").collect::<Vec<_>>(), [gap]);
+    let pending = record.pending(Owner::Hub);
+    assert_eq!(pending.len(), 2, "the turn end and the gap");
+    let expected = DecisionKind::OutputHeld {
+        worker_epoch: EPOCH.to_owned(),
+        first: 2,
+        through: 41,
+    };
+    assert_eq!(pending[1].kind, expected);
+    assert_eq!(record.durable("s", EPOCH), 1, "nothing is acknowledged");
+
+    let accept = |writer: &mut TranscriptWriter, through, reason| {
+        writer.accept_missing("s", EPOCH, through, reason, 0)
+    };
+    for (through, reason) in [(40, OwnerAccepted), (41, Handover), (41, Refused)] {
+        assert!(accept(&mut writer, through, reason).is_err());
+    }
+    accept(&mut writer, 41, OwnerAccepted).unwrap();
+    assert_eq!(writer.held("s").count(), 0);
     send(&mut writer, "s", 42, text("late"), 0);
     writer.write_due(&mut record, 0);
     assert_eq!(record.durable("s", EPOCH), 42);
-    let skipped = record.rows("SELECT first_seq,through_seq,reason FROM core_transcript_skipped");
-    assert_eq!(skipped, ["[Integer(1), Integer(41), Text(\"handover\")]"]);
+    let skipped = sqlite::skipped(&record.db, "s").unwrap();
+    assert_eq!((skipped[0].first, skipped[0].through), (2, 41));
+    assert_eq!(skipped[0].reason, OwnerAccepted);
 }
 
 /// The prefix may be stored already, or freeze and clear may share a commit.

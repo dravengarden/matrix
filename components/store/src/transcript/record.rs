@@ -47,6 +47,15 @@ pub enum DecisionKind {
         content: Vec<serde_json::Value>,
         error: String,
     },
+    /// The worker's output waits, because the events `first` to `through` are
+    /// not stored and its replay did not bring them. Only the owner can go on
+    /// without them ([`super::writer::TranscriptWriter::accept_missing`]).
+    /// Whether it still waits is in [`super::writer::TranscriptWriter::held`].
+    OutputHeld {
+        worker_epoch: String,
+        first: u64,
+        through: u64,
+    },
     /// The agent's own ID of the conversation.
     NativeId {
         agent_session_id: String,

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::position::{Admitted, Arrival, Observation, Position, Positions, SkipReason};
+use super::position::{Admitted, Arrival, Held, Observation, Position, Positions, SkipReason};
 use super::projection::{Incoming, ProjectionState};
 use super::record::{
     AppliedOp, Commit, DecisionKind, ForkHold, NewDecision, RowWrite, SessionCommit, StoredSession,
@@ -614,6 +614,7 @@ impl TranscriptWriter {
         let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
         let limit = self.policy.commit_bytes;
         let session = self.session(session_id)?;
+        let held: Vec<_> = session.positions.held().collect();
         let admitted = match session
             .positions
             .observe(worker_epoch, runtime_seq, arrival)
@@ -622,13 +623,28 @@ impl TranscriptWriter {
             Observation::Repeat { .. } => return Ok(MachineOutcome::Repeated),
             Observation::Gap { expected } => return Ok(MachineOutcome::Gap { expected }),
             Observation::Missing { first, through } => {
-                tracing::error!(
-                    session_id,
-                    worker_epoch,
+                let gap = Held {
+                    worker_epoch: worker_epoch.to_owned(),
                     first,
                     through,
-                    "worker output is held: its replay misses events that are not stored"
-                );
+                };
+                // Every reconnect reports it again.
+                if !held.contains(&gap) {
+                    tracing::error!(
+                        session_id,
+                        worker_epoch,
+                        first,
+                        through,
+                        "worker output is held: its replay misses events that are not stored"
+                    );
+                    let kind = DecisionKind::OutputHeld {
+                        worker_epoch: gap.worker_epoch,
+                        first,
+                        through,
+                    };
+                    let source = format!("held:{worker_epoch}:{first}:{through}");
+                    session.decide(source, session.next_seq, kind, now_ms);
+                }
                 return Ok(MachineOutcome::Missing { first, through });
             }
         };
@@ -683,6 +699,15 @@ impl TranscriptWriter {
         session.due_by(checkpoint);
         session.cut_if_full(session_id, limit, now_ms);
         Ok(MachineOutcome::Applied { live })
+    }
+
+    /// The gaps that hold the session's output now, for the owner to see. A
+    /// gap is known again once the worker reconnects after a restart.
+    pub fn held(&self, session_id: &str) -> impl Iterator<Item = Held> {
+        let session = self.sessions.get(session_id);
+        session
+            .into_iter()
+            .flat_map(|session| session.positions.held())
     }
 
     /// Go on after a gap that [`MachineOutcome::Missing`] reported, then offer
