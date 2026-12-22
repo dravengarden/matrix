@@ -29,7 +29,7 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
         context,
         snapshot,
         &turn.input,
-        turn.input.clone(),
+        envelope::proposal(turn.input.clone())?,
         envelope::digest(&turn)?,
         admitted_now,
     )?

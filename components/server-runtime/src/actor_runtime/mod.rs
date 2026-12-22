@@ -9,6 +9,7 @@ mod envelope;
 mod lanes;
 mod maintenance;
 mod resources;
+mod rust_actor;
 mod scheduler;
 mod session;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
 pub use envelope::ActorSnapshot;
 use lanes::Lanes;
 pub use maintenance::MaintenanceReport;
+pub use rust_actor::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 
 use anyhow::Result;
@@ -133,6 +135,14 @@ pub struct RuntimeDiagnostics {
     pub unsettled_effects: u64,
 }
 
+/// What a turn committed.
+pub struct TurnOutcome {
+    pub receipt: Receipt,
+    /// The answer of a Rust actor. None for a Pack, and for a replay, whose
+    /// caller reads the actor's state instead.
+    pub reply: Option<Value>,
+}
+
 /// Rows that Core adds to the commit of a turn. Not called for a replay.
 pub type CoreRows = Box<dyn FnOnce(&mut HomeWriter, &Receipt) -> Result<()> + Send>;
 
@@ -168,6 +178,7 @@ pub struct ActorRuntimeHost<B, E> {
     executor: E,
     /// Never empty. The first evaluates turns that name no component.
     slots: Vec<Slot<B>>,
+    rust: Vec<rust_actor::RustSlot>,
     managed: bool,
     pins: Arc<tokio::sync::Mutex<GenerationPins>>,
     turns: Arc<AtomicUsize>,
@@ -236,6 +247,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                 .into_iter()
                 .map(|(component, pool)| Slot { component, pool })
                 .collect(),
+            rust: Vec::new(),
             managed,
             pins: Arc::default(),
             turns: Arc::default(),

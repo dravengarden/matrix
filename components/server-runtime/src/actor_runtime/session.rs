@@ -65,6 +65,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         .iter()
         .any(|s| s.trim().is_empty())
             || request.budget_minor < 0
+            || self.rust_owner(request.actor_id).is_some()
         {
             return Err(AdmissionError::InvalidRequest);
         }

@@ -448,7 +448,8 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
             None,
         )
         .await
-        .map_err(ApiError::turn)?;
+        .map_err(ApiError::turn)?
+        .receipt;
     Ok(reply(
         StatusCode::OK,
         json!({
