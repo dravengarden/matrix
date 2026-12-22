@@ -25,7 +25,7 @@ export const test = base.extend<{ backend: Backend }>({
           blocked.push(url.href);
           return route.abort();
         }
-        if (url.searchParams.has("cowboy-bundle-probe")) {
+        if (url.search.includes("-bundle-probe=")) {
           const response = await route.fetch();
           const html = await response.text();
           return route.fulfill({

@@ -21,8 +21,8 @@ export default {
   resolve: {
     ...base.resolve,
     alias: [
-      { find: /^@cowboy\/web\/(.*)$/, replacement: `${repo}web/src/$1` },
-      { find: /^@cowboy\/state-sync$/, replacement: `${repo}components/state-sync/index.ts` },
+      { find: /^@\w+\/web\/(.*)$/, replacement: `${repo}web/src/$1` },
+      { find: /^@\w+\/state-sync$/, replacement: `${repo}components/state-sync/index.ts` },
     ],
   },
   plugins: [

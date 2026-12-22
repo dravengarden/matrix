@@ -43,6 +43,11 @@ export async function expectSoundGeometry(
       overlaps,
       small: isTouch
         ? shown
+            // A tap anywhere in a field's box focuses its input.
+            .map(({ node, rect }) => ({
+              node,
+              rect: node.closest(".MuiInputBase-root")?.getBoundingClientRect() ?? rect,
+            }))
             .filter(({ rect }) => rect.width < 43.5 || rect.height < 43.5)
             .map(
               ({ node, rect }) =>

@@ -94,33 +94,15 @@ export function createControls(server: MockMatrixServer): Controls {
     disconnect: () => server.setConnection("offline"),
     connect: () => server.setConnection("online"),
     approval: () => server.injectApproval(),
-    question: () => {
+    question: async () => {
       const id = open();
+      // Loaded on use: the store must not start before the mock server is in.
+      const { formRequest } = await import(
+        "../../../web/src/desktop/attention/attentionBrowserFixtureState.ts"
+      );
       server["updateSession"](id, { status: "busy", attention: { approvals: 0, questions: 1 } });
-      server["appendEvent"](id, {
-        kind: "permission_request",
-        request_id: "question-visual",
-        tool_call: {
-          title: "Which environment should the preview use?",
-          _cowboy: {
-            elicitation: {
-              mode: "form",
-              message: "Which environment should the preview use?",
-              requestedSchema: {
-                type: "object",
-                properties: {
-                  target: { type: "string", title: "Environment", enum: ["Staging", "Local"] },
-                },
-                required: ["target"],
-              },
-            },
-          },
-        },
-        options: [
-          { optionId: "accept", name: "Answer", kind: "allow_once" },
-          { optionId: "decline", name: "Skip", kind: "reject_once" },
-        ],
-      } as ProtocolEvent);
+      const { session_id: _session, seq: _seq, ...request } = formRequest(id, 0);
+      server["appendEvent"](id, request as ProtocolEvent);
     },
     toast: (message) => server["broadcast"]({ type: "error", message }),
     machineOffline: () => server.setConnection("machine-offline"),

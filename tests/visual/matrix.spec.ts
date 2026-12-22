@@ -134,7 +134,6 @@ async function lose(page: Page): Promise<void> {
 
 /** With automatic updates the idle page would reload at once. */
 const MANUAL_UPDATES = {
-  "cowboy:client-update-mode": "manual",
   "matrix:client-update-mode": "manual",
 };
 const OTHER_SESSION_ASKS = { attention: { approvals: 1, questions: 0 }, status: "busy" };

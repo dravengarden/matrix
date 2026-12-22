@@ -154,7 +154,7 @@ keep this:
 
 ## Agent operations
 
-Agents use Matrix MCP first and the `cowboy` CLI where MCP does not reach
+Agents use Matrix MCP first and its CLI where MCP does not reach
 ([`docs/agent-api.md`](../../docs/agent-api.md)). Only a person answers approval
 requests, signs in, submits credentials, changes accounts, or widens a session's tools.
 
