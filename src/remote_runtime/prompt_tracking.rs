@@ -468,6 +468,7 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
             == Some("user_message_chunk") =>
         {
             shared.in_flight_prompts.lock().retire_cmid(session_id, id);
+            shared.hub.withdraw_echoed_draft(session_id, id);
             shared.hub.mutate_in_flight_prompts(
                 session_id,
                 InFlightPromptMutation::RetireCmid { cmid: id.clone() },

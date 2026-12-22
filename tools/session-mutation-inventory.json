@@ -1061,7 +1061,8 @@
     "call:drain_teardown_requeues": 1,
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
-    "call:set_scheduler_tx": 1
+    "call:set_scheduler_tx": 1,
+    "call:settle_lost_handoffs": 1
   },
   "components/server-runtime/src/server/state.rs": {
     "call:set_config_option_filter": 1
@@ -2309,6 +2310,12 @@
     "call:stage_regular_draft_activation": 1,
     "ordering:sessions": 12
   },
+  "src/core/lost_handoffs.rs": {
+    "call:mutate_in_flight_prompts": 1,
+    "call:park_lost_handoff": 1,
+    "call:park_recovery_draft": 1,
+    "call:remove_draft_if_unchanged": 1
+  },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
     "ordering:sessions": 2,
@@ -2597,6 +2604,7 @@
     "call:settle_cancelled_return": 2,
     "call:settle_restart_interruption": 1,
     "call:take_pending_echo_for_undelivered": 2,
+    "call:withdraw_echoed_draft": 1,
     "ordering:pending_commit_lock": 1
   },
   "src/remote_runtime/protocol_gate.rs": {

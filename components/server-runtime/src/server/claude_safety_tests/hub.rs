@@ -331,6 +331,48 @@ impl Controller for HubController {
         self.attach().await;
     }
 
+    fn seen(&self, session: &str, text: &str) -> (usize, usize, usize) {
+        let hub = &self.fixture.state.hub;
+        let (queue, drafts) = hub.queue_and_drafts(session, |_| true).unwrap();
+        let count = |rows: &[crate::core::QueuedMessage]| {
+            rows.iter().filter(|row| row.text == text).count()
+        };
+        let (log, _) = hub.snapshot(session).unwrap();
+        let said = |entry: &&crate::core::Envelope| {
+            matches!(&entry.event, crate::core::Event::Update { update }
+                if update["sessionUpdate"] == "user_message_chunk"
+                    && update["content"]["text"] == text)
+        };
+        let transcript = log.iter().filter(said).count();
+        (count(&queue), count(&drafts), transcript)
+    }
+
+    fn edit_drafts(&self, session: &str, text: &str) {
+        let hub = &self.fixture.state.hub;
+        let (_, drafts) = hub.queue_and_drafts(session, |_| true).unwrap();
+        for draft in drafts {
+            let person = &RequestCaller::Person;
+            assert!(hub.edit_draft(session, &draft.id, text.into(), Vec::new(), person));
+        }
+    }
+
+    async fn settle_handoffs(&self, absent: bool) -> bool {
+        let state = &self.fixture.state;
+        let mut left = true;
+        // A parked prompt is settled once its draft is stored.
+        for _ in 0..20 {
+            left = startup_tasks::settle_lost_handoffs(&state.hub, &state.runtime_router, |id| {
+                let runtime = state.runtime_router.runtime(id);
+                absent || runtime.is_some_and(|runtime| runtime.inventory_settled())
+            });
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        left
+    }
+
     fn drafts(&self, session: &str) -> usize {
         self.fixture
             .state

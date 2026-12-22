@@ -60,6 +60,14 @@ trait Controller: Sized {
     async fn reconnect(&mut self, machine: &machine::Machine);
     /// How many messages only the owner can send.
     fn drafts(&self, session: &str) -> usize;
+    /// How often the owner finds `text`, as (queued, drafts, transcript).
+    fn seen(&self, session: &str, text: &str) -> (usize, usize, usize);
+    /// The owner changes every draft of `session`.
+    fn edit_drafts(&self, session: &str, text: &str);
+    /// Look after the prompts of the process before, as `serve` does once the
+    /// Machine reported all it has, or was `absent` for too long. Whether the
+    /// fate of one is still open.
+    async fn settle_handoffs(&self, absent: bool) -> bool;
     /// What the Controller knows about its sessions, for a failure message.
     async fn explain(&self) -> String;
     async fn end(self, how: End);
@@ -147,6 +155,36 @@ macro_rules! suite {
             #[tokio::test]
             async fn a_returned_prompt_the_owner_cancelled_stays_away() {
                 cases::a_returned_prompt_the_owner_cancelled_stays_away::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_crash_before_the_worker_answers_leaves_the_prompt_in_the_transcript() {
+                cases::a_crash_before_the_worker_answers_leaves_the_prompt_in_the_transcript::<
+                    Subject,
+                >()
+                .await;
+            }
+            #[tokio::test]
+            async fn a_crash_after_a_lost_prompt_leaves_one_draft() {
+                cases::a_crash_after_a_lost_prompt_leaves_one_draft::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_crash_without_a_worker_leaves_one_draft_of_claude() {
+                cases::a_crash_without_a_worker_leaves_one_draft::<Subject>(None).await;
+            }
+            #[tokio::test]
+            async fn a_crash_without_a_worker_leaves_one_draft_of_another_provider() {
+                cases::a_crash_without_a_worker_leaves_one_draft::<Subject>(Some(
+                    "matrix-pi-openai",
+                ))
+                .await;
+            }
+            #[tokio::test]
+            async fn a_crash_and_an_absent_machine_leave_one_draft() {
+                cases::a_crash_and_an_absent_machine_leave_one_draft::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_late_echo_takes_an_unchanged_draft_away() {
+                cases::a_late_echo_takes_an_unchanged_draft_away::<Subject>().await;
             }
             #[tokio::test]
             async fn prompts_returned_together_go_out_in_turn() {
