@@ -1125,7 +1125,7 @@ retained-worker-interface-check:
 # Registry, generated tables, static and real type-aware per-file debt.
 failure-signals-check:
     bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts tools/failure-signals-routing.ts tools/failure-signals-approval.ts tools/review-signal-risk.ts
-    bun test --timeout 60000 tools/check-failure-signals_test.ts
+    bun test tools/check-failure-signals_test.ts
     bun tools/check-failure-signals.ts --type-aware
 
 failure-signals-diff BASE:
