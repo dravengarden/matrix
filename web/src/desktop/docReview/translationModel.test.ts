@@ -12,7 +12,13 @@ import {
 } from "./translationModel";
 import { segmentDocument } from "./blockSegmenter";
 
-const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 65));
+/** Waits past the queue's 40 ms timer. Pending promise callbacks run first, so
+ * the queue arms its timer before this one and always fires first, however long
+ * the machine stalls in between. */
+const tick = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 65));
+};
 const reply = (
   batch: readonly TranslationBlock[],
   status: "verified" | "unverified" = "verified",

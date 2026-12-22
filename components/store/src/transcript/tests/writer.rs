@@ -1,13 +1,17 @@
+use std::time::Duration;
+
 use anyhow::{Result, bail};
 use serde_json::json;
 
 use super::{Fault, TestRecord, text, tool, turn_end};
 use crate::agent_model::Event;
-use crate::transcript::position::{Arrival, MissingReason};
-use crate::transcript::record::{Owner, StoredSession, TranscriptRecord as _};
+use crate::artifacts::ArtifactStore;
+use crate::transcript::images;
+use crate::transcript::position::{Arrival, Held, SkipReason};
+use crate::transcript::record::{DecisionKind, Owner, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite;
 use crate::transcript::writer::{
-    HubChange, HubOutcome, Live, MachineOutcome, TranscriptWriter, WriterPolicy,
+    HubChange, HubOutcome, Live, MachineOutcome, Reading, TranscriptWriter, WriterPolicy,
 };
 use crate::transcript_anchors::CALL_ANCHOR_UPDATE;
 
@@ -28,7 +32,7 @@ fn send(
     event: Event,
     now: i64,
 ) -> Vec<Live> {
-    let project = || Ok(vec![event.into()]);
+    let project = || Ok(Reading::Observed(vec![event.into()]));
     match writer
         .machine(session, (EPOCH, seq), Arrival::Later, now, project)
         .unwrap()
@@ -89,7 +93,7 @@ fn a_closed_block_and_a_decision_are_due_at_once() {
     send(&mut writer, "s", 3, turn_end(), 2);
     let report = writer.write_due(&mut record, 2);
     assert!(report.settled[0].decided);
-    let pending = sqlite::pending(&record.db, Owner::Hub, 0, 10).unwrap();
+    let pending = record.pending(Owner::Hub);
     assert_eq!(
         (pending[0].source.as_str(), pending[0].row_seq),
         ("m:e:3:0", 2)
@@ -173,35 +177,125 @@ fn a_failed_projection_changes_nothing() {
 }
 
 #[test]
-fn a_discarded_event_moves_the_position_without_a_row() {
+fn an_event_without_a_row_moves_the_position() {
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    let nothing = || Ok(Reading::Observed(Vec::new()));
     writer
-        .machine("s", (EPOCH, 1), Arrival::First, 0, || Ok(Vec::new()))
+        .machine("s", (EPOCH, 1), Arrival::First, 0, nothing)
         .unwrap();
     writer.write_due(&mut record, 1_500);
     assert_eq!(record.durable("s", EPOCH), 1);
     assert_eq!(record.rows("SELECT * FROM core_transcript_rows").len(), 0);
+    assert!(sqlite::skipped(&record.db, "s").unwrap().is_empty());
 }
 
 #[test]
-fn missing_events_hold_the_output_until_they_are_accepted() {
+fn a_discarded_event_is_recorded_and_never_comes_back() {
+    use SkipReason::{Refused, RetriesExhausted};
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
-    let held = || -> Result<_> { panic!("a held event is not projected") };
-    let outcome = writer.machine("s", (EPOCH, 42), Arrival::First, 0, held);
-    let MachineOutcome::Missing { first: 1, through } = outcome.unwrap() else {
-        panic!("the gap is reported");
+    let returned = DecisionKind::PromptUndelivered {
+        command_id: "c".to_owned(),
+        cmid: None,
+        content: vec![json!({"type": "text", "text": "hi"})],
+        error: "refused".to_owned(),
     };
+    let discard = |writer: &mut TranscriptWriter, seq, reason, decisions| {
+        let read = || Ok(Reading::Discarded { reason, decisions });
+        writer
+            .machine("s", (EPOCH, seq), Arrival::Later, 0, read)
+            .unwrap();
+    };
+    discard(&mut writer, 1, Refused, Vec::new());
+    discard(&mut writer, 2, Refused, vec![returned.clone()]);
+    let commit = writer.prepare(0).unwrap();
+    record.commit(&commit).unwrap();
+    writer.settled();
+    // The next one extends the stored range; another reason starts its own.
+    discard(&mut writer, 3, Refused, Vec::new());
+    discard(&mut writer, 4, RetriesExhausted, Vec::new());
+    let commit = writer.prepare(1_500).unwrap();
+    record.commit(&commit).unwrap();
+    record.commit(&commit).unwrap();
+    let skipped = sqlite::skipped(&record.db, "s").unwrap();
+    let skipped: Vec<_> = skipped
+        .iter()
+        .map(|range| (range.first, range.through, range.reason))
+        .collect();
+    assert_eq!(skipped, [(1, 3, Refused), (4, 4, RetriesExhausted)]);
+    assert_eq!(record.pending(Owner::Hub)[0].kind, returned);
+    assert_eq!(record.rows("SELECT * FROM core_transcript_rows").len(), 0);
+
+    // After a restart a replay is a repeat, whatever admission says now.
+    let mut restarted = TranscriptWriter::new(WriterPolicy::default());
+    let stored = record.load("s").unwrap().unwrap();
+    restarted.open("s", stored).unwrap();
+    let read = || -> Result<_> { panic!("a discarded event is not read again") };
+    let replayed = restarted.machine("s", (EPOCH, 4), Arrival::First, 0, read);
+    assert!(matches!(replayed.unwrap(), MachineOutcome::Repeated));
+}
+
+#[test]
+fn missing_events_hold_the_output_until_the_owner_accepts_them() {
+    use SkipReason::{Handover, OwnerAccepted, Refused};
+    let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    send(&mut writer, "s", 1, turn_end(), 0);
+    writer.write_due(&mut record, 0);
+    let mut offer = |writer: &mut TranscriptWriter| {
+        let held = || -> Result<_> { panic!("a held event is not projected") };
+        let outcome = writer.machine("s", (EPOCH, 42), Arrival::First, 0, held);
+        let missing = MachineOutcome::Missing {
+            first: 2,
+            through: 41,
+        };
+        assert_eq!(format!("{:?}", outcome.unwrap()), format!("{missing:?}"));
+        writer.write_due(&mut record, 0);
+    };
+    // The worker reconnects, also to a restarted Controller: one entry.
+    offer(&mut writer);
+    offer(&mut writer);
     assert_eq!(writer.next_due_ms(), None);
-    let accept = |writer: &mut TranscriptWriter, through| {
-        writer.accept_missing("s", EPOCH, through, MissingReason::Handover, 0)
+    let stored = record.load("s").unwrap().unwrap();
+    let mut writer = TranscriptWriter::new(WriterPolicy::default());
+    writer.open("s", stored).unwrap();
+    assert_eq!(writer.held("s").count(), 0, "not known before the replay");
+    let mut offer = |writer: &mut TranscriptWriter| {
+        let held = || -> Result<_> { panic!("a held event is not projected") };
+        writer
+            .machine("s", (EPOCH, 42), Arrival::First, 0, held)
+            .unwrap();
+        writer.write_due(&mut record, 0);
     };
-    assert!(accept(&mut writer, 40).is_err());
-    accept(&mut writer, through).unwrap();
+    offer(&mut writer);
+    let gap = Held {
+        worker_epoch: EPOCH.to_owned(),
+        first: 2,
+        through: 41,
+    };
+    assert_eq!(writer.held("s").collect::<Vec<_>>(), [gap]);
+    let pending = record.pending(Owner::Hub);
+    assert_eq!(pending.len(), 2, "the turn end and the gap");
+    let expected = DecisionKind::OutputHeld {
+        worker_epoch: EPOCH.to_owned(),
+        first: 2,
+        through: 41,
+    };
+    assert_eq!(pending[1].kind, expected);
+    assert_eq!(record.durable("s", EPOCH), 1, "nothing is acknowledged");
+
+    let accept = |writer: &mut TranscriptWriter, through, reason| {
+        writer.accept_missing("s", EPOCH, through, reason, 0)
+    };
+    for (through, reason) in [(40, OwnerAccepted), (41, Handover), (41, Refused)] {
+        assert!(accept(&mut writer, through, reason).is_err());
+    }
+    accept(&mut writer, 41, OwnerAccepted).unwrap();
+    assert_eq!(writer.held("s").count(), 0);
     send(&mut writer, "s", 42, text("late"), 0);
     writer.write_due(&mut record, 0);
     assert_eq!(record.durable("s", EPOCH), 42);
-    let skipped = record.rows("SELECT first_seq,through_seq,reason FROM core_transcript_skipped");
-    assert_eq!(skipped, ["[Integer(1), Integer(41), Text(\"handover\")]"]);
+    let skipped = sqlite::skipped(&record.db, "s").unwrap();
+    assert_eq!((skipped[0].first, skipped[0].through), (2, 41));
+    assert_eq!(skipped[0].reason, OwnerAccepted);
 }
 
 /// The prefix may be stored already, or freeze and clear may share a commit.
@@ -282,7 +376,7 @@ fn a_clear_deletes_rows_but_keeps_positions_and_decisions() {
     let rows = record.rows("SELECT seq FROM core_transcript_rows");
     assert_eq!(rows, ["[Integer(2)]"]);
     assert_eq!(record.durable("s", EPOCH), 3);
-    let pending = sqlite::pending(&record.db, Owner::Hub, 0, 10).unwrap();
+    let pending = record.pending(Owner::Hub);
     assert_eq!(pending.len(), 1);
 }
 
@@ -336,4 +430,37 @@ fn a_session_closes_only_when_nothing_is_owed() {
     }
     assert!(writer.close("s"));
     assert!(!writer.is_open("s"));
+}
+
+/// An image is only a file until a stored row names it.
+#[test]
+fn the_images_of_a_row_are_kept_from_the_event_to_the_end_of_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactStore::new(dir.path().to_owned()).unwrap();
+    let image = json!({"type": "image", "data": "A".repeat(40_000), "mimeType": "image/png"});
+    let event = Event::Update {
+        update: json!({"sessionUpdate": "tool_call", "toolCallId": "t", "status": "completed",
+            "content": [{"type": "content", "content": image}]}),
+    };
+    let sweep = |record: &TestRecord| {
+        let named = sqlite::images(&record.db).unwrap();
+        artifacts
+            .prune_unreferenced(&named, Duration::ZERO)
+            .unwrap()
+    };
+    let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    let (event, pins) = images::prepare(&artifacts, event).unwrap();
+    writer.keep_images("s", pins).unwrap();
+    send(&mut writer, "s", 1, event, 0);
+    assert_eq!(sweep(&record), 0, "unsaved");
+    record.fault = Fault::Before;
+    assert_eq!(writer.write_due(&mut record, 0).errors.len(), 1);
+    record.fault = Fault::None;
+    assert_eq!(sweep(&record), 0, "the commit is repeated later");
+    writer.write_due(&mut record, 9_999);
+    assert_eq!(writer.next_due_ms(), None);
+    assert_eq!(sweep(&record), 0, "the row names it");
+    hub(&mut writer, "clear", HubChange::Clear);
+    writer.write_due(&mut record, 9_999);
+    assert_eq!(sweep(&record), 1);
 }

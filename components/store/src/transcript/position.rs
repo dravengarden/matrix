@@ -29,7 +29,7 @@
 //! anything beyond them until [`Positions::accept_missing`] names the reason,
 //! which is stored. The worker keeps everything until then.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Where in its connection an event arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +48,39 @@ pub struct Position {
 
 /// Why the position may pass events that this record never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MissingReason {
+pub enum SkipReason {
     /// The Hub acknowledged them before this record had a position for the
     /// epoch, so they belong to the history imported from its store.
     Handover,
     /// The session's owner was shown the gap and chose to go on without them.
     OwnerAccepted,
+    /// Account admission refused the event for good.
+    Refused,
+    /// Account admission kept failing, and one session must not hold up its
+    /// whole Machine.
+    RetriesExhausted,
 }
 
-impl MissingReason {
+impl SkipReason {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Handover => "handover",
             Self::OwnerAccepted => "owner_accepted",
+            Self::Refused => "refused",
+            Self::RetriesExhausted => "retries_exhausted",
         }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let all = [
+            Self::Handover,
+            Self::OwnerAccepted,
+            Self::Refused,
+            Self::RetriesExhausted,
+        ];
+        all.into_iter().find(|reason| reason.as_str() == name)
     }
 }
 
@@ -72,7 +90,16 @@ pub struct Skipped {
     pub worker_epoch: String,
     pub first: u64,
     pub through: u64,
-    pub reason: MissingReason,
+    pub reason: SkipReason,
+}
+
+/// Output that waits because the events before it are not stored: `first` to
+/// `through` are missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub worker_epoch: String,
+    pub first: u64,
+    pub through: u64,
 }
 
 /// The events of one epoch that a row consumed since it was last saved.
@@ -135,8 +162,8 @@ pub struct Positions {
     epochs: BTreeMap<String, Epoch>,
     rows: BTreeMap<u64, Option<Consumed>>,
     skipped: Vec<Skipped>,
-    /// The positions of the cut being committed.
-    outstanding: Option<Vec<Position>>,
+    /// The positions of the cuts that are not durable yet, oldest first.
+    outstanding: VecDeque<Vec<Position>>,
 }
 
 impl Positions {
@@ -232,8 +259,7 @@ impl Positions {
         }
     }
 
-    /// The event is applied, whether or not it touched a row. An event that
-    /// admission discards for good is consumed without rows.
+    /// The event is applied, whether or not it touched a row.
     pub fn consume(&mut self, admitted: Admitted) {
         let epoch = self.epochs.entry(admitted.worker_epoch).or_default();
         epoch.applied = epoch.applied.max(admitted.runtime_seq);
@@ -241,32 +267,64 @@ impl Positions {
         epoch.missing = None;
     }
 
+    /// The event is not applied and never will be. The reason is stored with
+    /// the position, so a replay does not bring the event back.
+    pub fn discard(&mut self, admitted: Admitted, reason: SkipReason) {
+        let seq = admitted.runtime_seq;
+        self.skip(&admitted.worker_epoch, seq, seq, reason);
+        self.consume(admitted);
+    }
+
+    fn skip(&mut self, worker_epoch: &str, first: u64, through: u64, reason: SkipReason) {
+        let before = self.skipped.iter_mut().find(|skipped| {
+            skipped.worker_epoch == worker_epoch
+                && skipped.reason == reason
+                && skipped.through + 1 == first
+        });
+        if let Some(before) = before {
+            before.through = through;
+            return;
+        }
+        self.skipped.push(Skipped {
+            worker_epoch: worker_epoch.to_owned(),
+            first,
+            through,
+            reason,
+        });
+    }
+
+    /// The gaps that hold output now, as the last replay reported them.
+    pub fn held(&self) -> impl Iterator<Item = Held> {
+        self.epochs.iter().filter_map(|(worker_epoch, epoch)| {
+            Some(Held {
+                worker_epoch: worker_epoch.clone(),
+                first: epoch.applied + 1,
+                through: epoch.missing?,
+            })
+        })
+    }
+
     /// Pass the reported gap that ends at `through`, for a stored reason. The
     /// event after it is then admitted when it is offered again. Returns
     /// `false`, and changes nothing, when that gap is not the one reported or
     /// the reason cannot be true.
-    pub fn accept_missing(
-        &mut self,
-        worker_epoch: &str,
-        through: u64,
-        reason: MissingReason,
-    ) -> bool {
+    pub fn accept_missing(&mut self, worker_epoch: &str, through: u64, reason: SkipReason) -> bool {
         let Some(epoch) = self.epochs.get_mut(worker_epoch) else {
             return false;
         };
-        // With a position of its own, this record did the acknowledging.
-        let possible = reason != MissingReason::Handover || epoch.applied == 0;
+        let possible = match reason {
+            // With a position of its own, this record did the acknowledging.
+            SkipReason::Handover => epoch.applied == 0,
+            SkipReason::OwnerAccepted => true,
+            SkipReason::Refused | SkipReason::RetriesExhausted => false,
+        };
         if epoch.missing != Some(through) || !possible {
             return false;
         }
-        self.skipped.push(Skipped {
-            worker_epoch: worker_epoch.to_owned(),
-            first: epoch.applied + 1,
-            through,
-            reason,
-        });
+        let first = epoch.applied + 1;
         epoch.applied = through;
         epoch.missing = None;
+        self.skip(worker_epoch, first, through, reason);
         true
     }
 
@@ -289,13 +347,10 @@ impl Positions {
         self.rows.split_off(&floor);
     }
 
-    /// Take everything unsaved. `None` while an earlier cut is not settled,
-    /// because D must not pass it. A failed commit is repeated with the same
-    /// cut; there is no way to give one back.
-    pub fn begin_cut(&mut self) -> Option<Cut> {
-        if self.outstanding.is_some() {
-            return None;
-        }
+    /// Take everything unsaved. Cuts are committed in the order they were
+    /// taken, so D never passes an earlier one. A failed commit is repeated
+    /// with the same cut; there is no way to give one back.
+    pub fn begin_cut(&mut self) -> Cut {
         let positions: Vec<_> = self
             .epochs
             .iter_mut()
@@ -308,17 +363,17 @@ impl Positions {
                 }
             })
             .collect();
-        self.outstanding = Some(positions.clone());
-        Some(Cut {
+        self.outstanding.push_back(positions.clone());
+        Cut {
             rows: std::mem::take(&mut self.rows),
             positions,
             skipped: std::mem::take(&mut self.skipped),
-        })
+        }
     }
 
-    /// The outstanding cut is durable: D moves to its end.
+    /// The oldest outstanding cut is durable: D moves to its end.
     pub fn settle_cut(&mut self) {
-        for position in self.outstanding.take().into_iter().flatten() {
+        for position in self.outstanding.pop_front().into_iter().flatten() {
             if let Some(epoch) = self.epochs.get_mut(&position.worker_epoch) {
                 epoch.durable = epoch.durable.max(position.durable);
             }

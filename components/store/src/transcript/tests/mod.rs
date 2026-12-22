@@ -4,13 +4,19 @@ use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::record::{Body, Commit, Reader, StoredSession, TranscriptRecord};
+use super::record::{
+    Body, Commit, Decision, DecisionKind, Owner, Reader, StoredSession, TranscriptRecord,
+};
 use super::sqlite::{self, TranscriptTables};
+use super::writer::Observed;
 use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
 mod crash;
+mod images;
+mod import;
 mod inbox;
+mod ledger;
 mod legacy_projection;
 mod lifetime;
 mod position;
@@ -92,20 +98,27 @@ impl TestRecord {
             .collect()
     }
 
+    fn pending(&mut self, owner: Owner) -> Vec<Decision> {
+        let cas = self.ledger().cas().clone();
+        sqlite::pending(&self.db, &cas, owner, 0, 10).unwrap()
+    }
+
     /// Every table without its timestamps and internal keys.
     fn dump(&self) -> Vec<String> {
         [
-            "SELECT session_id,owner,next_seq,freeze_floor,cleared_before,
+            "SELECT session_id,owner,importing,next_seq,freeze_floor,cleared_before,
                 projection,deleted_at_ms FROM core_transcript_sessions ORDER BY 1",
             "SELECT session_id,seq,open_kind,anchor_key,worker_epoch,first_runtime_seq,
                 last_runtime_seq,payload,object FROM core_transcript_rows ORDER BY 1,2",
+            "SELECT * FROM core_transcript_images ORDER BY 1,2,3",
+            "SELECT * FROM core_transcript_inbox_images ORDER BY 1,2,3",
             "SELECT session_id,worker_epoch,durable_seq FROM core_transcript_positions ORDER BY 1,2",
             "SELECT * FROM core_transcript_forks ORDER BY 1,2",
             "SELECT domain,holder,digest FROM core_objects ORDER BY 1,2,3",
             "SELECT session_id,worker_epoch,first_seq,through_seq,reason FROM core_transcript_skipped
                 ORDER BY 1,2,3",
             "SELECT session_id,op_id,seq FROM core_transcript_ops ORDER BY session_id,id",
-            "SELECT session_id,source,row_seq,decision FROM core_transcript_inbox ORDER BY session_id,id",
+            "SELECT session_id,source,row_seq,decision,object FROM core_transcript_inbox ORDER BY session_id,id",
         ]
         .into_iter()
         .flat_map(|sql| self.rows(sql))
@@ -151,7 +164,8 @@ impl TestRecord {
 
 impl TranscriptRecord for TestRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        self.ledger().load(session_id)
+        let cas = self.ledger().cas().clone();
+        sqlite::load(&self.db, &cas, session_id)
     }
 
     fn commit(&mut self, commit: &Commit) -> Result<()> {
@@ -163,7 +177,10 @@ impl TranscriptRecord for TestRecord {
                 bail!("injected failure")
             });
         }
-        TranscriptRecord::commit(self.ledger(), commit)?;
+        let staged = sqlite::stage(self.ledger().cas(), commit)?;
+        self.ledger().atomically(|home| {
+            home.core(|tx: &CoreTx<'_, TranscriptTables>| sqlite::apply(tx, commit, staged))
+        })?;
         if self.fault == Fault::LostReply {
             bail!("injected lost reply");
         }
@@ -189,4 +206,11 @@ fn turn_end() -> Event {
         stop_reason: "end_turn".to_owned(),
         usage: None,
     }
+}
+
+fn turn_started(turn: &str) -> Observed {
+    Observed::Decision(DecisionKind::TurnStarted {
+        turn_id: turn.to_owned(),
+        command_id: format!("command-{turn}"),
+    })
 }

@@ -1,6 +1,8 @@
 CREATE TABLE core_transcript_sessions (
     session_id TEXT PRIMARY KEY,
     owner TEXT NOT NULL DEFAULT 'hub' CHECK(owner IN ('hub','actor')),
+    -- The rows are being copied, and the Hub still keeps the transcript.
+    importing INTEGER NOT NULL DEFAULT 0 CHECK(importing IN (0,1)),
     next_seq INTEGER NOT NULL CHECK(next_seq>=0),
     -- A fork may read the rows below the floor, so they never change.
     freeze_floor INTEGER NOT NULL DEFAULT 0 CHECK(freeze_floor>=0),
@@ -19,17 +21,22 @@ CREATE TABLE core_transcript_rows (
     anchor_key TEXT,
     -- The latest worker events joined into the row.
     worker_epoch TEXT, first_runtime_seq INTEGER, last_runtime_seq INTEGER,
-    -- A closed row above 64 KiB is an Object, named by its digest.
+    -- A large row is an Object, named by its digest.
     payload TEXT, object TEXT,
     created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY(session_id,seq),
-    CHECK((payload IS NULL)<>(object IS NULL)),
-    CHECK(object IS NULL OR open_kind IS NULL)
+    CHECK((payload IS NULL)<>(object IS NULL))
 ) STRICT;
 CREATE INDEX core_transcript_open_rows ON core_transcript_rows(session_id,seq)
     WHERE open_kind IS NOT NULL;
 CREATE INDEX core_transcript_anchor_rows ON core_transcript_rows(session_id,anchor_key,seq)
     WHERE anchor_key IS NOT NULL;
+-- The images that a row names. The collector of images keeps these.
+CREATE TABLE core_transcript_images (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(session_id,seq,name),
+    FOREIGN KEY(session_id,seq) REFERENCES core_transcript_rows ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE TABLE core_transcript_positions (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
     worker_epoch TEXT NOT NULL,
@@ -42,7 +49,8 @@ CREATE TABLE core_transcript_skipped (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
     worker_epoch TEXT NOT NULL,
     first_seq INTEGER NOT NULL, through_seq INTEGER NOT NULL CHECK(through_seq>=first_seq),
-    reason TEXT NOT NULL CHECK(reason IN ('handover','owner_accepted')),
+    reason TEXT NOT NULL
+        CHECK(reason IN ('handover','owner_accepted','refused','retries_exhausted')),
     recorded_at_ms INTEGER NOT NULL,
     PRIMARY KEY(session_id,worker_epoch,first_seq)
 ) STRICT, WITHOUT ROWID;
@@ -56,10 +64,20 @@ CREATE INDEX core_transcript_recent_ops ON core_transcript_ops(session_id,id);
 CREATE TABLE core_transcript_inbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
-    source TEXT NOT NULL, row_seq INTEGER NOT NULL, decision TEXT NOT NULL,
+    source TEXT NOT NULL, row_seq INTEGER NOT NULL,
+    -- A large one, with a prompt's images, is an Object.
+    decision TEXT, object TEXT,
     created_at_ms INTEGER NOT NULL, consumed_at_ms INTEGER,
-    UNIQUE(session_id,source)
+    UNIQUE(session_id,source),
+    CHECK((decision IS NULL)<>(object IS NULL))
 ) STRICT;
+-- The same as core_transcript_images, for the content of a decision.
+CREATE TABLE core_transcript_inbox_images (
+    session_id TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(session_id,source,name),
+    FOREIGN KEY(session_id,source)
+        REFERENCES core_transcript_inbox(session_id,source) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE INDEX core_transcript_pending ON core_transcript_inbox(id) WHERE consumed_at_ms IS NULL;
 -- The rows of `session_id` that the session `fork_id` reads. They stay until
 -- the fork gives them up, also when `session_id` is cleared or deleted.

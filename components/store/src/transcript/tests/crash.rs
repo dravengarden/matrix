@@ -16,11 +16,11 @@ use super::projection::{HubModel, linked_exchange, origin, prompt, subagent};
 use super::{Fault, TestRecord};
 use crate::agent_model::Event;
 use crate::persistence::blocks_tests::generator::random_event;
-use crate::transcript::position::Arrival;
-use crate::transcript::record::{Reader, TranscriptRecord as _};
+use crate::transcript::position::{Arrival, SkipReason};
+use crate::transcript::record::{DecisionKind, Reader, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, LARGE_ROW};
 use crate::transcript::writer::{
-    HubChange, MachineOutcome, Observed, TranscriptWriter, WriterPolicy,
+    HubChange, MachineOutcome, Observed, Reading, TranscriptWriter, WriterPolicy,
 };
 
 const CASES: u64 = 400;
@@ -31,7 +31,7 @@ enum Entry {
     Machine {
         epoch: String,
         seq: u64,
-        observed: Vec<Observed>,
+        reading: Reading,
     },
     Hub {
         op: String,
@@ -52,8 +52,18 @@ struct Script {
 /// Now and then a text or a tool call that is stored as an Object.
 fn event(rng: &mut StdRng) -> Event {
     match rng.gen_range(0..1000) {
-        0..=984 => random_event(rng),
-        985..=992 => super::text(&"x".repeat(LARGE_ROW + rng.gen_range(0..10))),
+        0..=969 => random_event(rng),
+        970..=984 => {
+            let name = format!("{:064x}.png", rng.gen_range(0..3));
+            let image = json!({"type": "image", "url": format!("/api/artifacts/{name}")});
+            Event::Update {
+                update: json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                    "content": [{"type": "content", "content": image}]}),
+            }
+        }
+        985..=992 => {
+            super::text(&"x".repeat(LARGE_ROW * rng.gen_range(1..5) + rng.gen_range(0..10)))
+        }
         _ => Event::Update {
             update: json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
                 "status": if rng.gen_bool(0.5) { "completed" } else { "pending" },
@@ -75,7 +85,7 @@ pub fn observed(rng: &mut StdRng) -> Observed {
             cmid: rng.gen_bool(0.6).then(|| cmid(rng)),
             turn: None,
         },
-        15..=19 => Observed::TurnStarted(format!("turn-{}", rng.gen_range(0..3))),
+        15..=19 => super::turn_started(&format!("turn-{}", rng.gen_range(0..3))),
         20..=24 => Observed::Event {
             event: super::turn_end(),
             cmid: None,
@@ -89,7 +99,22 @@ pub fn observed(rng: &mut StdRng) -> Observed {
                 "_cowboy": {"doc_card": {"id": 1}, "other": 1}}),
         }
         .into(),
+        41..=42 => Observed::Decision(undelivered(rng)),
+        43 => Observed::Decision(DecisionKind::NativeId {
+            agent_session_id: format!("native-{}", rng.gen_range(0..3)),
+            materialized: rng.gen_bool(0.5),
+        }),
         _ => event(rng).into(),
+    }
+}
+
+fn undelivered(rng: &mut StdRng) -> DecisionKind {
+    DecisionKind::PromptUndelivered {
+        command_id: "command".to_owned(),
+        cmid: Some(cmid(rng)),
+        // Now and then with an image, which makes it an Object.
+        content: vec![json!("y".repeat([9, LARGE_ROW][rng.gen_range(0..2)]))],
+        error: "not sent".to_owned(),
     }
 }
 
@@ -143,14 +168,16 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn machine(&mut self, epoch: String, seq: u64, observed: Vec<Observed>) {
-        for item in observed.clone() {
-            self.hub.worker(item);
+    fn machine(&mut self, epoch: String, seq: u64, reading: Reading) {
+        if let Reading::Observed(observed) = &reading {
+            for item in observed.clone() {
+                self.hub.worker(item);
+            }
         }
         self.entries.push(Entry::Machine {
             epoch,
             seq,
-            observed,
+            reading,
         });
     }
 
@@ -199,7 +226,7 @@ fn script(rng: &mut StdRng) -> Script {
                 seq += 1;
                 let turn = None;
                 let observed = vec![Observed::Event { event, cmid, turn }];
-                script.machine(format!("w{epoch}"), seq, observed);
+                script.machine(format!("w{epoch}"), seq, observed.into());
             }
             continue;
         }
@@ -208,10 +235,20 @@ fn script(rng: &mut StdRng) -> Script {
             seq = 0;
         }
         seq += 1;
+        if rng.gen_bool(0.05) {
+            let reasons = [SkipReason::Refused, SkipReason::RetriesExhausted];
+            let returned = rng.gen_bool(0.2).then(|| undelivered(rng));
+            let discarded = Reading::Discarded {
+                reason: reasons[usize::from(rng.gen_bool(0.2))],
+                decisions: returned.into_iter().collect(),
+            };
+            script.machine(format!("w{epoch}"), seq, discarded);
+            continue;
+        }
         // Most worker events become one transcript event.
         let count = *[0, 1, 1, 1, 1, 1, 2].get(rng.gen_range(0..7)).unwrap();
-        let observed = (0..count).map(|_| observed(rng)).collect();
-        script.machine(format!("w{epoch}"), seq, observed);
+        let observed: Vec<_> = (0..count).map(|_| observed(rng)).collect();
+        script.machine(format!("w{epoch}"), seq, observed.into());
     }
     script.finish()
 }
@@ -266,7 +303,7 @@ impl Source {
             Entry::Machine {
                 epoch,
                 seq,
-                observed,
+                reading,
             } => {
                 let arrival = if self.seen_on_connection.insert(epoch.clone()) {
                     Arrival::First
@@ -274,7 +311,7 @@ impl Source {
                     Arrival::Later
                 };
                 let outcome = writer
-                    .machine(session, (&epoch, seq), arrival, now, || Ok(observed))
+                    .machine(session, (&epoch, seq), arrival, now, || Ok(reading))
                     .unwrap();
                 assert!(matches!(
                     outcome,
@@ -323,7 +360,11 @@ fn check(scripts: &[Script; 2], rng: &mut StdRng, counts: &mut Counts) -> TestRe
 
 fn run(scripts: &[Script; 2], rng: &mut StdRng, faulty: bool, counts: &mut Counts) -> TestRecord {
     let mut record = TestRecord::new();
-    let mut writer = TranscriptWriter::new(WriterPolicy::default());
+    let policy = WriterPolicy {
+        commit_bytes: [1, 2_000, 20_000, 1024 * 1024][rng.gen_range(0..4)],
+        ..WriterPolicy::default()
+    };
+    let mut writer = TranscriptWriter::new(policy);
     open_all(&mut writer, &mut record);
     let mut sources = scripts
         .each_ref()
@@ -377,7 +418,7 @@ fn run(scripts: &[Script; 2], rng: &mut StdRng, faulty: bool, counts: &mut Count
         if faulty && rng.gen_bool(0.04) {
             counts.crashes += 1;
             counts.mid_history += u64::from(!done);
-            writer = TranscriptWriter::new(WriterPolicy::default());
+            writer = TranscriptWriter::new(policy);
             // The writer's memory is what a crash loses; opening the ledger
             // again costs more and changes less.
             if rng.gen_bool(0.1) {
