@@ -1344,7 +1344,8 @@ check-gate: toolchain-check
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     just namespace-check
-    just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check design-check protocol-contract-check typecheck model-intel-audit
+    just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just design-check
     reap
     env "$cargo_js" just evals-stats-oracle
     reap

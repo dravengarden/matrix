@@ -5,13 +5,13 @@ import { type RefObject, useLayoutEffect } from "react";
 export const APPROVAL_COVER = "--matrix-approval-cover";
 export const STATUS_COVER = "--matrix-status-cover";
 
-/** Publish a layer's height as `property` on the element `host` returns. */
+/** Publish a layer's height as `property` on the element `host` returns; `host`
+ * must keep its identity between renders. */
 export function useReaderCover(
   layer: RefObject<HTMLElement | null>,
   host: (layer: HTMLElement) => HTMLElement | null,
   property: typeof APPROVAL_COVER | typeof STATUS_COVER,
 ): void {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `host` is a static lookup.
   useLayoutEffect(() => {
     const cover = layer.current;
     const target = cover && host(cover);
@@ -34,5 +34,5 @@ export function useReaderCover(
       observer.disconnect();
       target.style.removeProperty(property);
     };
-  }, [layer, property]);
+  }, [layer, host, property]);
 }

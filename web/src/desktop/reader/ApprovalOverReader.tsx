@@ -8,6 +8,11 @@ import { APPROVAL_COVER, STATUS_COVER, useReaderCover } from "./useReaderCover";
 export const APPROVAL_HOST_ATTRIBUTE = "data-desktop-approval-host";
 export const APPROVAL_BOTTOM = "--matrix-approval-bottom";
 
+const approvalHost = (layer: HTMLElement) =>
+  layer.closest<HTMLElement>(`[${APPROVAL_HOST_ATTRIBUTE}]`);
+const reader = (layer: HTMLElement) =>
+  layer.closest<HTMLElement>("[data-ui-conversation-reader]");
+
 /**
  * A pane's reader with its approval request floating above the reader's control
  * row. In the flow below the reader, an arriving request pushed that row up and
@@ -20,13 +25,11 @@ export function ApprovalOverReader({
   children: ReactNode;
   request: ReactNode;
 }) {
-  const host = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
-  useReaderCover(layer, () => host.current, APPROVAL_COVER);
+  useReaderCover(layer, approvalHost, APPROVAL_COVER);
   const bottom = `var(${APPROVAL_BOTTOM}, ${uiSize(48)})`;
   return (
     <Box
-      ref={host}
       {...{ [APPROVAL_HOST_ATTRIBUTE]: "" }}
       sx={{
         position: "relative",
@@ -63,11 +66,7 @@ export function ApprovalOverReader({
  */
 export function StatusOverReader({ children }: { children: ReactNode }) {
   const layer = useRef<HTMLDivElement>(null);
-  useReaderCover(
-    layer,
-    (element) => element.closest<HTMLElement>("[data-ui-conversation-reader]"),
-    STATUS_COVER,
-  );
+  useReaderCover(layer, reader, STATUS_COVER);
   return (
     <Box
       ref={layer}
