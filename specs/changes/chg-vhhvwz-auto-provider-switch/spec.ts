@@ -3,10 +3,10 @@ import { defineSpecChange } from "vasco/dsl";
 export default defineSpecChange({
   version: 1,
   id: "chg-vhhvwz",
-  title: "Automatic provider switching for Matrix sessions",
+  title: "General optional session supervisor (Session Steward) and automatic provider switching",
   kind: "architecture",
   areas: [],
-  targets: ["specs/architecture/auto-provider-switch.md"],
+  targets: ["specs/architecture/session-steward.md"],
   created: "2026-12-22T10:56:27.047Z",
   refs: [
     "chg-y04py9",
