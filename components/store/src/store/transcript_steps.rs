@@ -4,7 +4,9 @@ use std::ops::ControlFlow;
 
 use anyhow::Result;
 
-use super::transcripts::{Find, Kind, Order, Row, Transcript};
+use super::observed_sql as sql;
+use super::transcripts::{Find, Kind, Order, Row, Transcript, Within};
+use super::{StorageBackend, Store};
 
 pub(super) const PROMPT: Kind = Kind::Update("user_message_chunk");
 pub(super) const TURN_END: Kind = Kind::Event("turn_end");
@@ -84,5 +86,18 @@ impl Transcript<'_> {
         })
         .await?;
         Ok(boundary)
+    }
+}
+
+impl Store {
+    /// Whether a transaction of the main Store cannot read this session. It
+    /// may move right after the answer.
+    pub(super) async fn transcript_moved(&self, session: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(false);
+        };
+        let mut connection = sql::acquire(&db.pool).await?;
+        let rows = Self::transcript_in(&mut *connection, session).await?;
+        Ok(matches!(rows, Within::Moved))
     }
 }

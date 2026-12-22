@@ -10,7 +10,8 @@ use super::{directory, open_home};
 use crate::actor_ledger::Ledger;
 use crate::model::Envelope;
 use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
-use crate::store::Store;
+
+use crate::store::{LegacyAdoptionOutcome, NoticeClaimRelease, NoticeDeliveryState, Store};
 use crate::transcript::import::{Handover, finish};
 
 const ID: &str = "s";
@@ -136,6 +137,9 @@ async fn answers(store: &Store) -> Vec<Result<String, String>> {
         );
     }
     ask!(
+        store.call_notice_echo_outcome(ID, CALL),
+        store.call_notice_echo_outcome(ID, NOTICE),
+        store.call_notice_echo_outcome(ID, "call-notice:d"),
         store.card_event_bounds(ID),
         store.card_positions(ID, 2, 9, 4),
         store.card_positions(ID, -1, 1, 32),
@@ -168,6 +172,15 @@ async fn the_readers_follow_a_session_to_the_ledger() {
         ["true", "true"],
         "the notice and its end"
     );
+    assert_eq!(
+        text(before.len() - 10),
+        "Echoed { echo_seq: 9, turn_completed: Some(true), superseded_by_user_turn: false }"
+    );
+    assert_eq!(
+        text(before.len() - 9),
+        "Echoed { echo_seq: 7, turn_completed: Some(false), superseded_by_user_turn: false }"
+    );
+    assert_eq!(text(before.len() - 8), "Absent");
     assert_eq!(text(before.len() - 7), "(Some(0), Some(11))");
     assert_eq!(text(before.len() - 6), "[3, 4, 5, 6]");
     assert_eq!(text(before.len() - 5), "[0, 1]");
@@ -194,4 +207,78 @@ async fn the_readers_follow_a_session_to_the_ledger() {
     assert_eq!(answers(&old.store).await, before);
     assert!(used("first").await.unwrap());
     assert!(!used("absent").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_notice_of_a_moved_session_is_adopted_and_released_by_its_transcript() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    fill(&old).await;
+    let moved = finish(&old.gate, &old.store, &ledger, ID, Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    let store = &old.store;
+    let adopt = |call: &'static str| async move {
+        let id = format!("call-notice:{call}");
+        let adopted = store.adopt_legacy_call_notice_atomic(ID, call, &id, "command", 400);
+        adopted.await.map_err(|error| format!("{error:#}"))
+    };
+    let state = |call: &'static str| async move {
+        let row = store.call_notice_delivery(ID, call).await.unwrap()?;
+        Some((row.state, row.echo_seq, row.dispatch_started_at_ms))
+    };
+    let release = |call: &str| NoticeClaimRelease {
+        completion_id: format!("call-notice:{call}"),
+        expected_stamp: Some(400),
+        expected_command_id: Some("command".into()),
+        expected_worker_epoch: None,
+        require_worker_epoch_match: false,
+        receipt_key: "teardown:command".into(),
+        reconcile_only: false,
+    };
+    let requeue = |call: &str| {
+        let released = [release(call)];
+        async move {
+            store
+                .update_pending_requiring_claim_release(ID, &[], &[], &released)
+                .await
+        }
+    };
+
+    // Unreadable: nothing is written, so nothing is sent.
+    for call in ["c", "d"] {
+        assert!(
+            adopt(call)
+                .await
+                .unwrap_err()
+                .contains("transcript_unavailable")
+        );
+        assert_eq!(state(call).await, None);
+    }
+    old.db.execute("DELETE FROM events", []).unwrap();
+    old.store
+        .locate_transcripts(home.path().to_owned())
+        .await
+        .unwrap();
+    let settled = LegacyAdoptionOutcome::SettledFromEvidence;
+    assert_eq!(adopt("c").await, Ok(settled));
+    let consumed = Some((NoticeDeliveryState::Consumed, Some(9), None));
+    assert_eq!(state("c").await, consumed);
+    assert_eq!(adopt("d").await, Ok(LegacyAdoptionOutcome::Claimed(400)));
+
+    // The echo is in the transcript, but the notice does not know it yet.
+    old.db
+        .execute(
+            "UPDATE managed_call_notices SET state = 'enqueued', echo_seq = NULL, reason = NULL,
+                 dispatch_started_at_ms = 400, dispatch_command_id = 'command'
+             WHERE call_id = 'c'",
+            [],
+        )
+        .unwrap();
+    assert!(!requeue("c").await.unwrap());
+    let claimed = Some((NoticeDeliveryState::Enqueued, None, Some(400)));
+    assert_eq!(state("c").await, claimed);
+    assert!(requeue("d").await.unwrap());
+    let released = Some((NoticeDeliveryState::Enqueued, None, None));
+    assert_eq!(state("d").await, released);
 }

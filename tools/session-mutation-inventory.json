@@ -1448,7 +1448,9 @@
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
     "call:update_pending_consuming_wakeup": 1,
+    "sql:delete_from:managed_call_notices": 1,
     "sql:insert_into:managed_call_notices": 3,
+    "sql:update:managed_call_notices": 1,
     "sql:update:prompt_dispatches": 1,
     "sql:update:session_widget_interactions": 1,
     "sql:update:sessions": 2
@@ -1858,6 +1860,9 @@
   },
   "components/store/src/store/turn_cache_facts/transactions.rs": {
     "call:begin_with": 2
+  },
+  "components/store/src/store/turn_cache_facts/turns.rs": {
+    "call:write_turn_cache_fact": 2
   },
   "components/store/src/store/usage_execution.rs": {
     "call:set_usage_execution_machine": 2
