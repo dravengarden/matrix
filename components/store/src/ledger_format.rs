@@ -2,8 +2,9 @@
 //! in use.
 //!
 //! A format covers everything a release must understand to serve the ledger.
-//! Raise `READER` first. Add the format to `WRITES` only in a later release: the host refuses to activate a writer until the release that a
-//! rollback selects reads its format, and then never runs an older reader.
+//! Raise `READER` first. Add the format to `WRITES` only in a later release:
+//! the host refuses to activate a writer until the release that a rollback
+//! selects reads its format, and then never runs an older reader.
 //! `ledger_format.json` carries both numbers into the release metadata.
 //!
 //! The numbers are one sequence: reader N reads every format up to N, because
@@ -23,6 +24,10 @@ use serde::Deserialize;
 /// The preferences of all owners are in the ledger, no longer in the main
 /// Store.
 pub const PREFERENCES: u32 = 2;
+/// Transcripts of sessions are in the ledger, no longer in the main Store.
+/// `READER` reaches this number only in a release that shows, continues and
+/// forks such a session. Until then nothing may put it in use.
+pub const TRANSCRIPTS: u32 = 3;
 
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;

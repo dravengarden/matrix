@@ -11,6 +11,7 @@
 //! Hub took them when the rows were written.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -18,10 +19,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::position::{Position, SkipReason, Skipped};
 use super::projection::ProjectionState;
-use super::record::{RowWrite, SessionCommit};
+use super::record::{ForkHold, RowWrite, SessionCommit};
 use super::sqlite::{self, TranscriptTables, seq, sql_int};
 use crate::actor_ledger::{CoreTx, Ledger, LocalCas, ObjectRef, WriteClass};
 use crate::agent_model::Event;
+use crate::ledger_format::{self, TRANSCRIPTS};
 use crate::persistence::blocks::OpenKind;
 use crate::persistence::take_persisted_cmid;
 use crate::store::Store;
@@ -32,6 +34,46 @@ use crate::transcript_anchors::anchor_key;
 const STEP_BYTES: usize = 1024 * 1024;
 
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
+
+/// Whether sessions may move at all: this release has to put the format in use,
+/// and the host has to refuse every release that cannot read it.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    floor: PathBuf,
+    writes: &'static [u32],
+}
+
+impl Gate {
+    /// `floor` is the file named by `MATRIX_LEDGER_READER_FLOOR`.
+    #[must_use]
+    pub fn new(floor: PathBuf) -> Self {
+        Self {
+            floor,
+            writes: ledger_format::WRITES,
+        }
+    }
+
+    /// The gate of a later release, which puts the format in use.
+    #[cfg(test)]
+    pub(super) fn switched(floor: PathBuf) -> Self {
+        Self {
+            floor,
+            writes: &[TRANSCRIPTS],
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        ensure!(
+            self.writes.contains(&TRANSCRIPTS),
+            "this release does not move transcripts"
+        );
+        ensure!(
+            ledger_format::reader_floor(&self.floor) >= TRANSCRIPTS,
+            "rollback_release_unverified"
+        );
+        Ok(())
+    }
+}
 
 /// What only the Hub's memory knows when the session moves.
 #[derive(Debug, Clone, Default)]
@@ -93,7 +135,8 @@ pub fn is_moved(db: &Connection, session_id: &str) -> Result<bool> {
 /// Make the ledger's rows the same as the old ones. Repeat it as you like; a
 /// step that has nothing to change writes nothing. On
 /// [`crate::actor_ledger::LedgerBusy`] or a paused ledger try again later.
-pub async fn copy(store: &Store, ledger: &Ledger, session_id: &str) -> Result<Copied> {
+pub async fn copy(gate: &Gate, store: &Store, ledger: &Ledger, session_id: &str) -> Result<Copied> {
+    gate.check()?;
     // Before the ledger names the first image.
     store.expect_ledger_images().await?;
     let head = store
@@ -149,18 +192,21 @@ async fn copy_rows(
 /// before: a caller that lost the reply asks again. On any error the Hub keeps
 /// the session, and nothing of it changed.
 pub async fn finish(
+    gate: &Gate,
     store: &Store,
     ledger: &Ledger,
     session_id: &str,
     handover: Handover,
     at_ms: i64,
 ) -> Result<Option<Copied>> {
+    gate.check()?;
     store.expect_ledger_images().await?;
-    finish_noted(store, ledger, session_id, handover, at_ms).await
+    finish_noted(gate, store, ledger, session_id, handover, at_ms).await
 }
 
 /// [`finish`] for a Store that is not written at all.
 pub(super) async fn finish_noted(
+    gate: &Gate,
     store: &Store,
     ledger: &Ledger,
     session_id: &str,
@@ -172,6 +218,7 @@ pub(super) async fn finish_noted(
     if moved.await?? {
         return Ok(None);
     }
+    gate.check()?;
     let head = store
         .transcript_head(session_id)
         .await?
@@ -194,7 +241,10 @@ pub(super) async fn finish_noted(
         "the old transcript changed during the move"
     );
     let commit = moving_commit(session_id, head, stored.projection, handover);
+    let gate = gate.clone();
     let seal = move |tx: &Tx<'_>| {
+        // From this commit on no release may run that cannot read it.
+        ledger_format::mark_as(tx, &gate.floor, TRANSCRIPTS, gate.writes)?;
         let moved = tx.execute(
             "UPDATE core_transcript_sessions SET importing=0
              WHERE session_id=? AND importing AND deleted_at_ms IS NULL",
@@ -236,13 +286,19 @@ fn moving_commit(
             consumed: None,
         })
         .collect();
+    let forks = head.forks.into_iter().map(|(fork_id, before)| ForkHold {
+        fork_id,
+        from: 0,
+        before,
+    });
+    let forks = forks.collect();
     SessionCommit {
         session_id: session_id.to_owned(),
         cleared_before: None,
         next_seq: head.next_seq,
         freeze_floor: head.freeze_floor,
         projection,
-        forks: head.forks,
+        forks,
         rows,
         positions,
         skipped,

@@ -7,7 +7,6 @@ use anyhow::{Context as _, Result, bail};
 use futures::TryStreamExt as _;
 
 use super::{SqliteStorage, StorageBackend, Store, sql};
-use crate::transcript::record::ForkHold;
 
 /// Everything about a session's transcript beside its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +14,8 @@ pub struct TranscriptHead {
     pub next_seq: u64,
     /// Rows below this never change, because a fork reads them.
     pub freeze_floor: u64,
-    pub forks: Vec<ForkHold>,
+    /// Each fork with the first sequence it does not read.
+    pub forks: Vec<(String, u64)>,
     /// Which row each anchor names now.
     pub anchors: HashMap<String, u64>,
     /// A fork of the session is being made, and reads rows that no lineage
@@ -82,17 +82,11 @@ impl Store {
                 .context("SELECT SQLite transcript anchors")?;
         let forks = edges
             .into_iter()
-            .map(|(fork_id, before)| {
-                Ok(ForkHold {
-                    fork_id,
-                    from: 0,
-                    before: unsigned(before)?,
-                })
-            })
+            .map(|(fork, before)| Ok((fork, unsigned(before)?)))
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(TranscriptHead {
             next_seq: unsigned(next_seq)?,
-            freeze_floor: forks.iter().map(|fork| fork.before).max().unwrap_or(0),
+            freeze_floor: forks.iter().map(|(_, before)| *before).max().unwrap_or(0),
             forks,
             anchors: anchors
                 .into_iter()

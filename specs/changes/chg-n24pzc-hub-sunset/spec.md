@@ -568,8 +568,7 @@ and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built. The transcripts need a format of their own, the next free number
-when their reader ships (3 if it follows the preferences). Reader 1 and 2 are
+export is built. The transcripts have a format of their own, 3. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
 A restore of only one database is closed too: main tables marked as moved without
@@ -637,6 +636,23 @@ decision in the commit of its turn.
 - `import::copy` and `import::finish`, the latter under the advance gate. A new
   session goes through `finish` as well, before its first output: that commit is
   the record that the ledger keeps its transcript.
+
+**Ledger format 3** means "transcripts are in the ledger". `finish` records it in
+the commit that moves the first session, and `copy` and `finish` refuse until the
+release lists 3 in `WRITES` and the host's floor is 3. `READER` stays 2 until a
+release can serve a moved session completely, because the host allows a rollback
+to every release that claims it. That release, with nothing moved yet:
+
+- opens a moved session at start from the ledger and stores its new output there;
+- reads pages, forks, search, exports, widgets and every other query of `events`
+  from the ledger for such a session, or refuses it with an error, and never
+  answers from the old rows;
+- connects the image collector.
+
+Both the running and the rollback release must read format 3 before the first
+session moves.
+
+- Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 
 **Still open in this track:**
 

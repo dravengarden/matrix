@@ -1,6 +1,7 @@
 //! Moving a session from the Hub's Store into the ledger.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use rusqlite::{Connection, params};
@@ -10,9 +11,10 @@ use super::crash::{change, observed};
 use super::projection::HubModel;
 use super::{directory, open_home, text, tool, turn_end};
 use crate::actor_ledger::{CoreTx, Ledger, WriteClass};
+use crate::ledger_format::{self, LedgerState, PREFERENCES, TRANSCRIPTS};
 use crate::store::Store;
 use crate::store::fixtures::session;
-use crate::transcript::import::{Handover, copy, finish, finish_noted, is_moved};
+use crate::transcript::import::{Gate, Handover, copy, finish, finish_noted, is_moved};
 use crate::transcript::position::{Arrival, Position};
 use crate::transcript::record::{Body, Owner, Reader, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, TranscriptTables};
@@ -21,17 +23,27 @@ use crate::transcript_anchors::anchor_key;
 
 type Rows = BTreeMap<u64, String>;
 
+/// The gate of a release that moves transcripts, on a host that refuses every
+/// release below `reader`.
+fn gate(dir: &Path, reader: u32) -> Gate {
+    let floor = dir.join(format!("floor-{reader}.json"));
+    let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+    std::fs::write(&floor, text).unwrap();
+    Gate::switched(floor)
+}
+
 /// The Hub's Store, with a second connection that plays the Hub.
 struct Old {
     store: Store,
     db: Connection,
+    gate: Gate,
     _dir: tempfile::TempDir,
 }
 
 impl Old {
     async fn new() -> Self {
         let dir = directory();
-        let file = dir.path().join("cowboy.sqlite3");
+        let file = dir.path().join("main.sqlite3");
         let url = format!("sqlite://{}?mode=rwc", file.display());
         let store = Store::connect(&url, dir.path().join("images"))
             .await
@@ -42,6 +54,7 @@ impl Old {
         Self {
             store,
             db,
+            gate: gate(dir.path(), TRANSCRIPTS),
             _dir: dir,
         }
     }
@@ -190,9 +203,9 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
                 moving.step(&mut rng, None);
             }
             old.save(&id, &moving.hub, &moving.forks);
-            let copied = copy(&old.store, &ledger, &id).await.unwrap();
+            let copied = copy(&old.gate, &old.store, &ledger, &id).await.unwrap();
             assert_eq!(copied.rows, u64::try_from(moving.hub.rows().len()).unwrap());
-            let nothing = copy(&old.store, &ledger, &id).await.unwrap();
+            let nothing = copy(&old.gate, &old.store, &ledger, &id).await.unwrap();
             assert_eq!((nothing.written, nothing.deleted), (0, 0));
             assert_eq!(nothing.digest, copied.digest);
             assert!(!ledger.read(|db| is_moved(db, &id)).unwrap());
@@ -213,7 +226,9 @@ async fn an_imported_session_goes_on_as_the_hub_would() {
             }],
             open_rows,
         };
-        let moved = finish(&old.store, &ledger, &id, handover, 5).await.unwrap();
+        let moved = finish(&old.gate, &old.store, &ledger, &id, handover, 5)
+            .await
+            .unwrap();
         let moved = moved.unwrap();
         rows += moved.rows;
         again += moved.rows - moved.written;
@@ -264,7 +279,7 @@ async fn until_the_last_commit_the_hub_keeps_the_session() {
     let home = directory();
     let mut ledger = Ledger::start(open_home(home.path()));
     let mut hub = small(&old, "s").await;
-    copy(&old.store, &ledger, "s").await.unwrap();
+    copy(&old.gate, &old.store, &ledger, "s").await.unwrap();
     let unfinished = ledger.read(sqlite::images).unwrap_err();
     assert!(unfinished.to_string().contains("unfinished"));
     // Neither a writer nor a reader takes a copy for the transcript.
@@ -304,7 +319,7 @@ async fn until_the_last_commit_the_hub_keeps_the_session() {
         }],
         open_rows: Vec::new(),
     };
-    let forking = finish(&old.store, &ledger, "s", handover(7), 5).await;
+    let forking = finish(&old.gate, &old.store, &ledger, "s", handover(7), 5).await;
     assert!(forking.unwrap_err().to_string().contains("fork"));
     let done = "UPDATE session_duplicate_receipts SET state='ready'";
     old.db.execute(done, []).unwrap();
@@ -312,24 +327,66 @@ async fn until_the_last_commit_the_hub_keeps_the_session() {
         open_rows: vec![(99, crate::persistence::blocks::OpenKind::Tool)],
         ..handover(7)
     };
-    let missing = finish(&old.store, &ledger, "s", missing, 5).await;
+    let missing = finish(&old.gate, &old.store, &ledger, "s", missing, 5).await;
     assert!(missing.is_err(), "the Hub names a row that is not there");
     assert!(!ledger.read(|db| is_moved(db, "s")).unwrap());
 
-    let moved = finish(&old.store, &ledger, "s", handover(7), 5).await;
+    let moved = finish(&old.gate, &old.store, &ledger, "s", handover(7), 5).await;
     assert!(moved.unwrap().is_some());
     ledger.read(sqlite::images).unwrap();
     // The reply was lost, and the caller asks again. Nothing copies any more.
-    let again = finish(&old.store, &ledger, "s", handover(9), 6).await;
+    let again = finish(&old.gate, &old.store, &ledger, "s", handover(9), 6).await;
     assert_eq!(again.unwrap(), None);
-    assert!(copy(&old.store, &ledger, "s").await.is_err());
+    assert!(copy(&old.gate, &old.store, &ledger, "s").await.is_err());
     let stored = ledger.load("s").unwrap().unwrap();
     assert_eq!(stored.positions[0].durable, 7);
     let skipped = ledger.read(|db| sqlite::skipped(db, "s")).unwrap();
     assert_eq!((skipped[0].first, skipped[0].through), (1, 7));
     let pending = |db: &Connection| sqlite::pending(db, ledger.cas(), Owner::Hub, 0, 9);
     assert!(ledger.read(pending).unwrap().is_empty(), "no old decision");
-    assert!(copy(&old.store, &ledger, "unknown").await.is_err());
+    assert!(
+        copy(&old.gate, &old.store, &ledger, "unknown")
+            .await
+            .is_err()
+    );
+}
+
+/// The first move marks the ledger, and nothing before it does.
+#[tokio::test]
+async fn no_session_moves_before_older_releases_are_refused() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    let required = || ledger.read(ledger_format::required_reader).unwrap();
+    // The host would still activate a release that knows the preferences only.
+    let early = gate(home.path(), PREFERENCES);
+    // This release does not put the format in use, whatever the host allows.
+    let floor = home.path().join("floor-3.json");
+    gate(home.path(), TRANSCRIPTS);
+    let unswitched = Gate::new(floor);
+    assert!(!ledger_format::WRITES.contains(&TRANSCRIPTS));
+    let noted = || {
+        let sql = "SELECT count(*) FROM settings WHERE key='transcript_ledger:in_use'";
+        let count = old.db.query_row(sql, [], |row| row.get::<_, i64>(0));
+        count.unwrap()
+    };
+    for refused in [&early, &unswitched] {
+        assert!(copy(refused, &old.store, &ledger, "s").await.is_err());
+        let moved = finish(refused, &old.store, &ledger, "s", Handover::default(), 5).await;
+        assert!(moved.is_err());
+        assert_eq!(noted(), 0, "the image collector goes on as before");
+        assert!(!ledger.read(|db| is_moved(db, "s")).unwrap());
+    }
+    copy(&old.gate, &old.store, &ledger, "s").await.unwrap();
+    assert_eq!((noted(), required()), (1, None), "a copy is not in use");
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    assert_eq!(required(), Some(TRANSCRIPTS));
+    // The release as it is now refuses to start on it.
+    const { assert!(ledger_format::READER < TRANSCRIPTS) };
+    let state = ledger_format::inspect(home.path());
+    assert!(matches!(state, LedgerState::TooNew(_)), "{state:?}");
 }
 
 /// Import every session of a real Store into ledgers that are thrown away, and
@@ -342,6 +399,7 @@ async fn every_session_of_a_given_store_can_be_imported() {
     let limit =
         std::env::var("MATRIX_IMPORT_LIMIT").map_or(u32::MAX, |limit| limit.parse().unwrap());
     let images = directory();
+    let gate = gate(images.path(), TRANSCRIPTS);
     let store = Store::connect_read_only(&format!("sqlite://{file}"), images.path().to_owned())
         .await
         .unwrap();
@@ -358,7 +416,7 @@ async fn every_session_of_a_given_store_can_be_imported() {
         let home = directory();
         let mut ledger = Ledger::start(open_home(home.path()));
         let start = std::time::Instant::now();
-        let last = finish_noted(&store, &ledger, id, Handover::default(), 5).await;
+        let last = finish_noted(&gate, &store, &ledger, id, Handover::default(), 5).await;
         match last {
             Ok(copied) => {
                 moved += 1;
