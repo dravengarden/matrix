@@ -249,7 +249,7 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // accounts stay native per Machine and run only where the host runtime policy admits Claude (OVH).
 // Antigravity (named-only) accounts: list().account_controls.accounts[] is {account_id,provider_id,admitted,
 // state:ok|verification_required|location_unsupported|rate_limited|suspended|blocked|unknown_refusal|needs_attention,
-// reason,until_ms,revision,turn:{session_id,turn_id,state:reserved|may_have_dispatched}|null,
+// reason,until_ms,revision,quota_holds:{groups:{[group]:until_ms},account_wide_until_ms}|null,turn:{session_id,turn_id,state:reserved|may_have_dispatched}|null,
 // fences:{machine_id,action:stop|admit,state:pending|confirmed,detail}[],stop_confirmed,uncertain_effects:{session_id,method,sequence}[],
 // logout,plan:{id,name,observed_at_ms}|null}. plan is informational: the newest plan in the current usage of
 // the account's Antigravity >=0.2.1 sessions (id a lowercase slug <=64; name 1-80 printable code points), never queried,
@@ -258,7 +258,8 @@ export interface AccountControls {loaded:boolean;accounts:{account_id:string;pro
 revision:number;plan:{id:string;name:string;observed_at_ms:number}|null;[key:string]:unknown}[]}
 export interface AccountList {account_controls:AccountControls}
 // Any non-ok state or a missing admission parks the account's queues (prompts stay queued; the session's wait
-// shows why). Many sessions of one account run concurrently. A rate limit resumes on the next dispatch after until_ms.
+// shows why). Many sessions of one account run concurrently. A rate limit resumes on the next dispatch after until_ms;
+// non-null quota_holds decide instead: each quota group (gemini, claude_gpt) waits only for its own end.
 // Agent actions block, unadmit and stop_units via control.apply accounts.control {account,body:{action,expected_revision?,confirm?}};
 // sessions.acknowledge_uncertain_effect {session_id,body:{sequence}} is a deprecated compatibility no-op (uncertain effects no longer park queues; uncertain_effects is always empty).
 // Write: matrix_execute({action:"accounts.update",operation,arguments:{expected_revision,change:AccountChange}}).

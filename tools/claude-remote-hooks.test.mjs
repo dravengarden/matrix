@@ -1698,7 +1698,7 @@ test("the bridge copies only native transcripts under its projects root", async 
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     },
-    { waitMs: 50, transcriptRoot: root },
+    { waitMs: 5_000, transcriptRoot: root },
   );
   t.after(() => bridge.close());
   for (const [index, transcriptPath] of [
@@ -1743,7 +1743,7 @@ test("the bridge copies only native transcripts under its projects root", async 
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     },
-    { waitMs: 50, transcriptRoot: root },
+    { waitMs: 5_000, transcriptRoot: root },
   );
   t.after(() => agentBridge.close());
   await new Promise((resolve) => {

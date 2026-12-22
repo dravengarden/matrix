@@ -2343,6 +2343,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "browsers.standalone" => true,
             // Includes operator-only settings and preferences which cannot override the pin.
             "accounts.antigravity_admission"
+            | "accounts.quota_holds"
             | "accounts.revocation_retry_interval"
             | "automations.default_timeout"
             | "automations.enabled"

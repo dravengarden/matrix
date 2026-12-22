@@ -6,7 +6,35 @@
 //! after a later Restore, and an older admission's late ACK never replaces a
 //! newer generation. Without a Store (in-memory mode) the timer arms at once.
 
-use super::{Hub, StoreWrite};
+use super::{Hub, PromptAdmission, Session, StoreWrite};
+use crate::store::{parse_persisted_in_flight_state, persisted_in_flight_key};
+
+/// One due wakeup: the admitted generation and its scheduled time.
+#[derive(Clone, Copy)]
+pub(in crate::core) struct FiredWakeup {
+    generation: u64,
+    pub(in crate::core) fire_at_ms: i64,
+}
+
+impl FiredWakeup {
+    /// Whether this is still the wakeup the session holds: no newer one is
+    /// pending, and the session is neither trashed, closing nor handed over.
+    pub(in crate::core) fn is_current(self, session: &Session) -> bool {
+        is_current(session, self.generation)
+    }
+}
+
+fn is_current(session: &Session, generation: u64) -> bool {
+    session
+        .committed_wakeup
+        .as_ref()
+        .is_some_and(|(committed, _, _)| *committed == generation)
+        && session.pending_wakeup_generation.is_none()
+        && session.meta.trashed_at_ms.is_none()
+        && !session.meta.closing
+        // The settlement hands it to the session that took over.
+        && session.handoff_fences.superseded_by.is_none()
+}
 
 impl Hub {
     /// Arm (replace) a session's pending `ScheduleWakeup` — `acp.rs` calls this
@@ -137,15 +165,7 @@ impl Hub {
         let Some(session) = sessions.get_mut(session_id) else {
             return false;
         };
-        let current = session
-            .committed_wakeup
-            .as_ref()
-            .is_some_and(|(committed_gen, _, _)| *committed_gen == generation)
-            && session.pending_wakeup_generation.is_none()
-            && session.meta.trashed_at_ms.is_none()
-            && !session.meta.closing
-            // The settlement hands it to the session that took over.
-            && session.handoff_fences.superseded_by.is_none();
+        let current = is_current(session, generation);
         if current {
             session.committed_wakeup = None;
             if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -155,6 +175,66 @@ impl Hub {
             }
         }
         current
+    }
+
+    /// Submit a due wakeup as its own turn. Its record is deleted in the
+    /// transaction that stores the prompt, and the prompt's id names the
+    /// scheduled time, so a crash anywhere leaves one or the other and a
+    /// replay finds the prompt it already produced. Returns whether this
+    /// firing used up the wakeup.
+    pub fn fire_wakeup(&self, session_id: &str, generation: u64, prompt: String) -> bool {
+        let fire_at_ms = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get(session_id) else {
+                return false;
+            };
+            match session.committed_wakeup.as_ref() {
+                Some((_, at, _)) if is_current(session, generation) => *at,
+                _ => return false,
+            }
+        };
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
+            // Another controller owns this conversation and refuses the prompt.
+            return self.clear_persisted_wakeup_if_current(session_id, generation);
+        }
+        let cmid = format!(
+            "{}{session_id}-{fire_at_ms}",
+            crate::agent_model::WAKEUP_PREFIX
+        );
+        let fired = FiredWakeup {
+            generation,
+            fire_at_ms,
+        };
+        let admission =
+            self.submit_automatic_firing(session_id, prompt, cmid, "schedule", Some(fired));
+        match admission {
+            PromptAdmission::Accepted { .. } => true,
+            PromptAdmission::Duplicate => self.discard_wakeup(session_id, generation),
+            PromptAdmission::Rejected => {
+                tracing::warn!(session = %session_id, "scheduled wakeup not admitted; keeping it");
+                false
+            }
+        }
+    }
+
+    /// Whether this wakeup's prompt already left the queue for a worker. Its
+    /// id is not a client id, so ordinary submit deduplication ignores that.
+    pub(in crate::core) fn wakeup_already_dispatched(
+        &self,
+        session_id: &str,
+        session: &Session,
+        cmid: &str,
+    ) -> bool {
+        let recorded = self.setting(&persisted_in_flight_key(session_id));
+        session
+            .dispatched_cmids
+            .iter()
+            .any(|seen| seen.cmid == cmid)
+            || session
+                .log
+                .iter()
+                .any(|entry| entry.cmid.as_deref() == Some(cmid))
+            || Self::records_cmid(&parse_persisted_in_flight_state(recorded.as_ref()), cmid)
     }
 
     /// Drop a wakeup another session received. Returns whether none is left.

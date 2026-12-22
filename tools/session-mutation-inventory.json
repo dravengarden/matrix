@@ -72,8 +72,8 @@
     "call:record_portable_remote_wipe": 1
   },
   "components/server-accounts/src/server/provider_accounts/registration.rs": {
-    "call:cancel_session_policy": 1,
     "call:apply_session_experiment_assignments": 2,
+    "call:cancel_session_policy": 1,
     "call:create_session": 2,
     "call:insert_session_with_enrollment": 1,
     "call:project_persisted_session": 3,
@@ -106,8 +106,7 @@
     "call:record_provider_login_stop": 1
   },
   "components/server-accounts/src/server/provider_accounts/revocation/worker_trees.rs": {
-    "call:record_provider_account_agent_stop": 2,
-    "call:record_provider_account_stop": 1
+    "call:record_provider_account_agent_stop": 2
   },
   "components/server-accounts/src/server/provider_accounts/transitions.rs": {
     "call:commit_native_session_transition_checked": 1,
@@ -134,6 +133,18 @@
     "call:claim_account_reset_schedule": 2,
     "call:delete_account_reset_schedule": 1,
     "call:upsert_account_reset_schedule": 1
+  },
+  "components/server-accounts/src/server/standalone_browsers.rs": {
+    "call:begin_standalone_browser_delete": 1,
+    "call:create_standalone_browser": 1,
+    "call:update_standalone_browser": 1
+  },
+  "components/server-accounts/src/server/standalone_browsers/lifecycle.rs": {
+    "call:begin_standalone_browser_reset": 1,
+    "call:claim_standalone_start_navigation": 1,
+    "call:finish_standalone_browser_delete": 1,
+    "call:record_standalone_profile_revision": 1,
+    "call:settle_standalone_browser_reset": 1
   },
   "components/server-agent-api/src/server/agent_api.rs": {
     "call:release_result_relay": 1
@@ -265,7 +276,6 @@
   },
   "components/server-plugins/src/server/plugin_uninstall.rs": {
     "call:begin_checked_plugin_uninstall": 1,
-    "call:begin_plugin_uninstall": 1,
     "call:commit_plugin_uninstall": 1,
     "call:delete_session": 1,
     "call:detach_session": 1,
@@ -287,19 +297,46 @@
   },
   "components/server-runtime/src/server/agent_tools/effort_store.rs": {
     "call:commit_setting_locked": 1,
+    "call:persist_defaults": 1,
     "call:publish_setting": 2,
     "setting:SESSION_REVIEW_EFFORT_PREFIX": 1,
     "setting:SESSION_TOOLS_PREFIX": 1,
-    "setting:SESSION_TURN_BUDGET_PREFIX": 1,
-    "call:persist_defaults": 1
+    "setting:SESSION_TURN_BUDGET_PREFIX": 1
+  },
+  "components/server-runtime/src/server/agents.rs": {
+    "call:create_stable_agent": 2
+  },
+  "components/server-runtime/src/server/agents/migration.rs": {
+    "call:create_agent": 1,
+    "call:restore_session_folders": 1,
+    "call:set_memory_ceiling": 1
+  },
+  "components/server-runtime/src/server/agents/policy.rs": {
+    "call:cancel_session_policy": 1,
+    "call:edit_private_profile": 1,
+    "call:insert_session": 1,
+    "call:reserve_head_policy": 1,
+    "call:reserve_session_policy": 2,
+    "call:rollback_parity": 1,
+    "call:set_memory_ceiling": 2
+  },
+  "components/server-runtime/src/server/agents/policy/advance.rs": {
+    "call:install_advance_policy": 1
+  },
+  "components/server-runtime/src/server/agents/policy/parity.rs": {
+    "call:admit_managed_call": 1
+  },
+  "components/server-runtime/src/server/agents/replace.rs": {
+    "call:publish_agent_folders": 1,
+    "call:replace_agent": 1
   },
   "components/server-runtime/src/server/automations/api.rs": {
     "call:add_draft": 1,
     "call:admit_manual_automation_run": 1,
     "call:mark_automation_run_seen": 1,
     "call:stage_automation_revision": 1,
-    "call:upsert_automation_push_settings": 1,
-    "call:stage_bound_automation": 1
+    "call:stage_bound_automation": 1,
+    "call:upsert_automation_push_settings": 1
   },
   "components/server-runtime/src/server/automations/api/approval.rs": {
     "call:create_automation_approval_challenge": 2
@@ -370,8 +407,8 @@
     "call:update_config_preferences": 1,
     "call:update_cwd": 1,
     "call:update_mobile_review_state": 1,
+    "call:update_pending_consuming_wakeup": 1,
     "call:update_pending_requiring_claim_release": 1,
-    "call:update_pending_with_notice_ops": 1,
     "call:update_session_order": 1,
     "call:update_session_placement": 1,
     "call:update_session_usage": 1,
@@ -383,7 +420,7 @@
     "call:upsert_wakeup": 1,
     "ordering:folders": 1,
     "store_write:AppendEvent": 1,
-    "store_write:Barrier": 2,
+    "store_write:Barrier": 1,
     "store_write:ClearAgentSession": 2,
     "store_write:ClearEvents": 2,
     "store_write:DeleteSession": 1,
@@ -625,9 +662,6 @@
     "call:cancel_machine_enrollment": 1,
     "call:create_machine_enrollment": 1
   },
-  "components/server-runtime/src/server/managed_calls.rs": {
-    "call:submit_automatic": 2
-  },
   "components/server-runtime/src/server/managed_calls/approval/durable.rs": {
     "call:mark_approval_admitted": 1,
     "call:mark_approval_policy_applied": 1,
@@ -637,7 +671,7 @@
   "components/server-runtime/src/server/managed_calls/approval/launch.rs": {
     "call:settle_deferred_approval_dispatched": 1,
     "call:settle_deferred_approval_failed": 1,
-    "call:submit_automatic": 2
+    "call:submit_automatic": 1
   },
   "components/server-runtime/src/server/managed_calls/approval/recovery.rs": {
     "call:record_occurrence": 1
@@ -732,7 +766,7 @@
     "call:set_mcp_launch_resolver": 1
   },
   "components/server-runtime/src/server/mcp_bindings/relay.rs": {
-    "ordering:sessions": 5
+    "ordering:sessions": 4
   },
   "components/server-runtime/src/server/memory_relay.rs": {
     "call:submit_experiment": 1
@@ -845,7 +879,7 @@
   },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
-    "call:set_status": 3,
+    "call:set_status": 1,
     "call:submit": 1,
     "ordering:sessions": 4
   },
@@ -856,6 +890,12 @@
     "call:set_config_preference": 2,
     "call:set_setting": 1,
     "call:update_config_preferences": 1
+  },
+  "components/server-runtime/src/server/session_api/local.rs": {
+    "call:set_status": 2
+  },
+  "components/server-runtime/src/server/session_api/placement.rs": {
+    "ordering:sessions": 2
   },
   "components/server-runtime/src/server/session_api/sidebar_detach.rs": {
     "call:project_sidebar_detached": 1,
@@ -921,10 +961,13 @@
   "components/server-runtime/src/server/session_context/settlement.rs": {
     "call:move_wakeup": 1
   },
+  "components/server-runtime/src/server/session_create_replay.rs": {
+    "call:claim_creation": 1,
+    "call:finish_creation": 1
+  },
   "components/server-runtime/src/server/session_maintenance.rs": {
     "call:clear_idle_resource_wait": 1,
     "call:clear_resource_wait": 1,
-    "call:clear_resource_wait_unless_held": 1,
     "call:commit_setting_locked": 1,
     "call:edit_resource_wait": 3,
     "call:publish_setting": 1,
@@ -1196,11 +1239,11 @@
   "components/store/src/persistence.rs": {
     "call:remove_session": 1
   },
-  "components/store/src/provider_service/supply.rs": {
-    "call:reserve_pi_dispatch": 1
-  },
   "components/store/src/provider_service/grants/promotion.rs": {
     "call:finish_verified_provider_grant": 1
+  },
+  "components/store/src/provider_service/supply.rs": {
+    "call:reserve_pi_dispatch": 1
   },
   "components/store/src/session_folders.rs": {
     "ordering:folders": 1
@@ -1243,14 +1286,30 @@
   "components/store/src/store/agent_api_operations/prompt_evidence.rs": {
     "call:begin_with": 1
   },
+  "components/store/src/store/agents.rs": {
+    "call:project_additions": 1,
+    "call:write_agent": 6,
+    "sql:update:session_agents": 1,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/replacement.rs": {
+    "sql:update:provider_account_registries": 1,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/stable.rs": {
+    "call:write_agent": 1
+  },
+  "components/store/src/store/automations/agent_edit.rs": {
+    "call:stage_revision_tx": 1
+  },
   "components/store/src/store/automations/queries.rs": {
     "call:apply_challenge_effect_tx": 1,
     "call:insert_revision_tx": 1,
-    "call:write_receipt_tx": 2,
-    "sql:update:automation_runs": 2,
     "call:insert_snapshot_tx": 1,
     "call:project_snapshot_tx": 1,
-    "call:stage_revision_tx": 1
+    "call:stage_revision_tx": 1,
+    "call:write_receipt_tx": 2,
+    "sql:update:automation_runs": 2
   },
   "components/store/src/store/automations/runs/admission.rs": {
     "call:admit_under_locked_automation_tx": 2,
@@ -1290,6 +1349,11 @@
   },
   "components/store/src/store/copy.rs": {
     "call:begin_conn": 2
+  },
+  "components/store/src/store/creation_receipts.rs": {
+    "call:cancel_session_policy": 1,
+    "sql:insert_into:settings": 2,
+    "sql:update:settings": 2
   },
   "components/store/src/store/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 2,
@@ -1357,8 +1421,7 @@
     "call:project_eval_session_batch": 1,
     "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
-    "call:purge_orphaned_prompt_dispatches": 1,
-    "call:purge_prompt_dispatches_for_expired_sessions": 1
+    "call:purge_orphaned_prompt_dispatches": 1
   },
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2
@@ -1388,8 +1451,17 @@
   "components/store/src/store/managed_calls.rs": {
     "call:admit_managed_call_in_turn": 1
   },
+  "components/store/src/store/managed_calls/approvals.rs": {
+    "call:bump_revision": 5,
+    "call:insert_approval_notice": 2,
+    "sql:delete_from:managed_call_approvals": 1,
+    "sql:insert_into:managed_call_approval_revisions": 2,
+    "sql:insert_into:managed_call_approvals": 1,
+    "sql:update:managed_call_approvals": 8
+  },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
+    "call:update_pending_consuming_wakeup": 1,
     "sql:insert_into:managed_call_notices": 3,
     "sql:update:prompt_dispatches": 1,
     "sql:update:session_widget_interactions": 1,
@@ -1397,6 +1469,10 @@
   },
   "components/store/src/store/managed_calls/notice_delivery/projection.rs": {
     "sql:update:managed_call_notices": 2
+  },
+  "components/store/src/store/managed_calls/peer_approval_notices.rs": {
+    "call:commit_peer_notice_and_retire_watches": 2,
+    "sql:update:sessions": 2
   },
   "components/store/src/store/memory_settings_migration.rs": {
     "setting:SESSION_TOOLS_PREFIX": 2,
@@ -1424,6 +1500,35 @@
     "call:begin_plugin_uninstall_inner": 2,
     "sql:update:session_agents": 1,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/policy_profiles/catalog.rs": {
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1
+  },
+  "components/store/src/store/policy_profiles/fence.rs": {
+    "setting:SESSION_CONTEXT_PREFIX": 1,
+    "sql:delete_from:session_policy_intents": 2,
+    "sql:insert_into:session_policy_intents": 1,
+    "sql:insert_into:settings": 2
+  },
+  "components/store/src/store/policy_profiles/mod.rs": {
+    "call:rollback_parity": 1
+  },
+  "components/store/src/store/policy_profiles/registry.rs": {
+    "call:rollback_parity": 1
+  },
+  "components/store/src/store/portolan.rs": {
+    "call:upsert_automation_push_settings": 1,
+    "sql:update:provider_account_registries": 1
+  },
+  "components/store/src/store/portolan/defaults.rs": {
+    "call:persist_defaults": 1,
+    "sql:insert_into:settings": 2
+  },
+  "components/store/src/store/preferences.rs": {
+    "call:update_preferences_as": 1
+  },
+  "components/store/src/store/preferences/portable.rs": {
+    "call:trash_retention_days": 1
   },
   "components/store/src/store/prompt_dispatches.rs": {
     "call:record_prompt_dispatch_inserted": 2,
@@ -1575,18 +1680,6 @@
     "sql:delete_from:session_active_spec": 1,
     "sql:insert_into:session_active_spec": 1
   },
-  "components/store/src/store/policy_profiles/catalog.rs": {
-    "setting:SESSION_MCP_BINDINGS_PREFIX": 1
-  },
-  "components/store/src/store/policy_profiles/registry.rs": {
-    "call:rollback_parity": 1
-  },
-  "components/store/src/store/policy_profiles/fence.rs": {
-    "setting:SESSION_CONTEXT_PREFIX": 1,
-    "sql:delete_from:session_policy_intents": 2,
-    "sql:insert_into:session_policy_intents": 1,
-    "sql:insert_into:settings": 2
-  },
   "components/store/src/store/session_agents.rs": {
     "call:recover_creations": 1,
     "sql:delete_from:session_policy_intents": 1,
@@ -1606,24 +1699,24 @@
   "components/store/src/store/session_lineage/pg.rs": {
     "call:enqueue_purged_session_scope_pg": 1,
     "call:purge_session_pins_pg": 1,
+    "sql:delete_from:prompt_dispatches": 1,
     "sql:delete_from:session_lineage_edges": 5,
     "sql:delete_from:session_turn_completions": 1,
     "sql:delete_from:sessions": 1,
     "sql:insert_into:session_lineage_edges": 2,
     "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3,
-    "sql:delete_from:prompt_dispatches": 1
+    "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/sqlite.rs": {
     "call:enqueue_purged_session_scope_sqlite": 1,
     "call:purge_session_pins_sqlite": 1,
+    "sql:delete_from:prompt_dispatches": 1,
     "sql:delete_from:session_lineage_edges": 5,
     "sql:delete_from:session_turn_completions": 1,
     "sql:delete_from:sessions": 1,
     "sql:insert_into:session_lineage_edges": 2,
     "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3,
-    "sql:delete_from:prompt_dispatches": 1
+    "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
     "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
@@ -1693,10 +1786,8 @@
     "ordering:order_widget_write": 1
   },
   "components/store/src/store/sqlite.rs": {
-    "call:clear_conversation": 1,
     "call:insert_session_idempotent": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
-    "call:purge_deleted_sqlite": 1,
     "call:put_fork_setting_sqlite": 1,
     "call:upsert_event_row_sqlite": 2,
     "call:write_event_rows": 1,
@@ -1722,6 +1813,9 @@
   "components/store/src/store/sqlite/startup.rs": {
     "call:restore_index_row": 1
   },
+  "components/store/src/store/standalone_browsers.rs": {
+    "call:mutate_row": 2
+  },
   "components/store/src/store/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 2,
     "call:record_subagent_turn_delivery": 2
@@ -1729,6 +1823,12 @@
   "components/store/src/store/subagents/queries.rs": {
     "call:insert_subagent_start_tx": 1,
     "call:insert_subagent_turn_tx": 1
+  },
+  "components/store/src/store/supply/extensions.rs": {
+    "sql:insert_into:provider_account_registries": 1,
+    "sql:insert_into:provider_accounts": 1,
+    "sql:update:provider_account_registries": 1,
+    "sql:update:provider_accounts": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
@@ -1833,7 +1933,6 @@
     "store_write:ClearAgentSession": 1,
     "store_write:ClearEvents": 1,
     "store_write:DeleteSession": 1,
-    "store_write:DeleteWakeup": 1,
     "store_write:InsertSession": 1,
     "store_write:MutateInFlightPrompts": 1,
     "store_write:PutSetting": 1,
@@ -1915,12 +2014,20 @@
   },
   "src/core/hub_in_flight.rs": {
     "call:clear_durable_handoff_head_if_matching": 1,
+    "call:commit_lock_held": 1,
     "call:finish_in_flight_pending_commit": 3,
+    "call:note_dispatched": 1,
+    "call:note_pending_save": 1,
     "call:release_matching_in_flight_guard": 2,
     "call:remove_pending_echo": 1,
-    "ordering:sessions": 6,
+    "call:settle_explicit_locked": 1,
+    "call:write_receipts_locked": 1,
+    "ordering:DispatchOwnership": 1,
+    "ordering:pending_commit_lock": 1,
+    "ordering:sessions": 7,
     "ordering:settings": 3,
     "store_write:MutateInFlightPrompts": 1,
+    "store_write:UpdatePending": 1,
     "store_write:UpdatePendingInFlight": 2
   },
   "src/core/hub_managed_calls.rs": {
@@ -1928,14 +2035,13 @@
     "call:emit_pending": 1,
     "call:finish_in_flight_pending_commit": 4,
     "call:mark_undelivered_key_seen": 1,
-    "call:publish_pending_snapshot": 1,
-    "call:settle_explicit_locked": 1,
+    "call:note_pending_save": 1,
+    "call:publish_pending_snapshot": 2,
     "call:submit_inner": 1,
-    "call:write_receipts_locked": 1,
     "ordering:pending_commit_lock": 1,
     "ordering:sessions": 14,
     "store_write:Barrier": 1,
-    "store_write:UpdatePending": 3
+    "store_write:UpdatePending": 2
   },
   "src/core/hub_managed_calls/withdrawals.rs": {
     "call:clear_durable_handoff_head_if_matching": 1,
@@ -1945,13 +2051,12 @@
     "call:finish_in_flight_pending_commit": 4,
     "call:note_dispatched": 1,
     "call:park_ordinary_recovery_draft": 3,
-    "call:publish_pending_snapshot": 1,
+    "call:publish_pending_snapshot": 2,
     "call:record_parked_recovery_cmid": 1,
     "call:remove_pending_echo": 2,
-    "call:settle_explicit_locked": 2,
+    "call:settle_explicit_locked": 1,
     "ordering:pending_commit_lock": 2,
-    "ordering:sessions": 15,
-    "store_write:UpdatePending": 1
+    "ordering:sessions": 15
   },
   "src/core/hub_peer_notice.rs": {
     "call:admit_automatic": 1,
@@ -1959,6 +2064,7 @@
     "call:publish_pending_snapshot": 1,
     "call:remove_queued_by_id_if_cmid": 1,
     "call:submit_automatic": 1,
+    "call:submit_automatic_firing": 1,
     "call:submit_inner": 1,
     "ordering:sessions": 10
   },
@@ -2033,6 +2139,7 @@
     "call:activate_recovery_draft_direct": 1,
     "call:add_draft_with_origin": 1,
     "call:arm_draft_timer": 2,
+    "call:begin_direct_dispatch": 2,
     "call:begin_durable_recovery_draft_activation": 1,
     "call:cancel_draft_timer": 9,
     "call:commit_recovery_draft_activation": 1,
@@ -2040,7 +2147,6 @@
     "call:emit_pending": 13,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft_at": 1,
-    "call:note_dispatched": 1,
     "call:park_client_recovery_draft": 1,
     "call:persist_steer_reservations": 1,
     "call:release_in_session": 4,
@@ -2049,7 +2155,6 @@
     "call:settle_head_command": 1,
     "call:stage_regular_draft_activation": 2,
     "call:write_receipts_locked": 3,
-    "ordering:DispatchOwnership": 2,
     "ordering:sessions": 19
   },
   "src/core/hub_queue/explicit_intent.rs": {
@@ -2062,7 +2167,7 @@
     "call:write_receipts_locked": 1,
     "ordering:sessions": 9,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
-    "setting:SESSION_RESOURCE_WAIT_PREFIX": 3,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
     "store_write:PutSetting": 1
   },
   "src/core/hub_queue/retry.rs": {
@@ -2072,15 +2177,14 @@
     "ordering:sessions": 1
   },
   "src/core/hub_queue/submit.rs": {
+    "call:begin_direct_dispatch": 3,
     "call:drain_head": 1,
-    "call:emit_pending": 3,
+    "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
-    "call:note_dispatched": 4,
-    "call:publish_pending_snapshot": 1,
-    "call:settle_explicit_locked": 2,
+    "call:note_dispatched": 1,
+    "call:publish_pending_snapshot": 3,
     "call:submit_inner": 2,
     "call:take_dispatch_intent": 1,
-    "ordering:DispatchOwnership": 3,
     "ordering:sessions": 10
   },
   "src/core/hub_queue/turn_lifecycle.rs": {
@@ -2136,19 +2240,21 @@
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
     "call:arm_wakeup_timer": 3,
+    "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
-    "ordering:sessions": 7,
+    "call:submit_automatic_firing": 1,
+    "ordering:sessions": 8,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
   "src/core/hub_wrap_up.rs": {
+    "call:begin_direct_dispatch": 2,
     "call:cancel_draft_timer": 1,
     "call:edit_hold_allows_row": 3,
-    "call:emit_pending": 3,
-    "call:note_dispatched": 2,
-    "call:settle_explicit_locked": 3,
+    "call:emit_pending": 2,
+    "call:publish_pending_snapshot": 1,
+    "call:settle_explicit_locked": 2,
     "call:stage_regular_draft_activation": 1,
-    "ordering:DispatchOwnership": 2,
     "ordering:sessions": 12
   },
   "src/core/owner_turn_loss.rs": {
@@ -2279,7 +2385,7 @@
   },
   "src/core/session_parent.rs": {
     "ordering:folders": 1,
-    "ordering:sessions": 8,
+    "ordering:sessions": 1,
     "ordering:settings": 4,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
     "setting:SESSION_CREATED_BY_PREFIX": 1,
@@ -2290,6 +2396,7 @@
   "src/core/session_residency.rs": {
     "call:arm_restored_dispatches": 1,
     "call:install_restored_tail": 1,
+    "call:park_handed_off_rows": 1,
     "call:restore_impl": 1,
     "ordering:sessions": 9
   },
@@ -2352,6 +2459,13 @@
   },
   "src/oidc/cardea_v4/review.rs": {
     "call:reserve_v4_intent": 1
+  },
+  "src/portolan/mirror.rs": {
+    "call:close_config_admission": 1
+  },
+  "src/portolan/mirror/operations.rs": {
+    "call:trash_retention_days": 1,
+    "call:update_preferences_as": 1
   },
   "src/remote_runtime.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
@@ -2445,10 +2559,10 @@
   },
   "src/remote_runtime/session_agent_advance.rs": {
     "call:apply_committed_agent_advance": 1,
+    "call:commit_agent_advance": 1,
     "call:record_machine_agent_advance": 1,
     "call:release_agent_advance": 3,
-    "call:restore_agent_advance_reservations": 1,
-    "call:commit_agent_advance": 1
+    "call:restore_agent_advance_reservations": 1
   },
   "src/remote_runtime/snapshot.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
@@ -2483,7 +2597,7 @@
   "src/scheduler.rs": {
     "call:clear_persisted_wakeup_if_current": 1,
     "call:fire_scheduled_draft_at": 1,
-    "call:submit_automatic": 1
+    "call:fire_wakeup": 1
   },
   "src/session_context.rs": {
     "call:record_generated_preambles": 1,
@@ -2508,7 +2622,7 @@
     "call:set_active_turn_compacting": 1,
     "call:set_owner_config_preference": 1,
     "call:set_pending_echo_blocks": 2,
-    "call:set_status": 3
+    "call:set_status": 2
   },
   "src/supervisor/hibernation.rs": {
     "call:admit_dispatch_rollover_hibernation": 1,
@@ -2530,121 +2644,6 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
-  },
-  "components/server-accounts/src/server/standalone_browsers.rs": {
-    "call:begin_standalone_browser_delete": 1,
-    "call:create_standalone_browser": 1,
-    "call:update_standalone_browser": 1
-  },
-  "components/server-accounts/src/server/standalone_browsers/lifecycle.rs": {
-    "call:begin_standalone_browser_reset": 1,
-    "call:claim_standalone_start_navigation": 1,
-    "call:finish_standalone_browser_delete": 1,
-    "call:record_standalone_profile_revision": 1,
-    "call:settle_standalone_browser_reset": 1
-  },
-  "components/store/src/store/standalone_browsers.rs": {
-    "call:mutate_row": 2
-  },
-  "components/store/src/store/supply/extensions.rs": {
-    "sql:insert_into:provider_account_registries": 1,
-    "sql:insert_into:provider_accounts": 1,
-    "sql:update:provider_account_registries": 1,
-    "sql:update:provider_accounts": 1
-  },
-  "components/store/src/store/automations/agent_edit.rs": {
-    "call:stage_revision_tx": 1
-  },
-  "components/store/src/store/managed_calls/approvals.rs": {
-    "call:bump_revision": 5,
-    "call:insert_approval_notice": 2,
-    "sql:delete_from:managed_call_approvals": 1,
-    "sql:insert_into:managed_call_approval_revisions": 2,
-    "sql:insert_into:managed_call_approvals": 1,
-    "sql:update:managed_call_approvals": 8
-  },
-  "components/store/src/store/managed_calls/peer_approval_notices.rs": {
-    "call:commit_peer_notice_and_retire_watches": 2,
-    "sql:update:sessions": 2
-  },
-  "src/portolan/mirror.rs": {
-    "call:close_config_admission": 1
-  },
-  "components/store/src/store/portolan.rs": {
-    "sql:update:provider_account_registries": 1,
-    "call:upsert_automation_push_settings": 1
-  },
-  "components/store/src/store/preferences/portable.rs": {
-    "call:trash_retention_days": 1
-  },
-  "components/store/src/store/preferences.rs": {
-    "call:update_preferences_as": 1
-  },
-  "src/portolan/mirror/operations.rs": {
-    "call:trash_retention_days": 1,
-    "call:update_preferences_as": 1
-  },
-  "components/store/src/store/portolan/defaults.rs": {
-    "sql:insert_into:settings": 2,
-    "call:persist_defaults": 1
-  },
-  "components/server-runtime/src/server/agents.rs": {
-    "call:create_stable_agent": 2
-  },
-  "components/server-runtime/src/server/agents/policy/parity.rs": {
-    "call:admit_managed_call": 1
-  },
-  "components/server-runtime/src/server/agents/policy.rs": {
-    "call:cancel_session_policy": 1,
-    "call:edit_private_profile": 1,
-    "call:insert_session": 1,
-    "call:reserve_session_policy": 2,
-    "call:rollback_parity": 1,
-    "call:set_memory_ceiling": 2,
-    "call:reserve_head_policy": 1
-  },
-  "components/server-runtime/src/server/agents/migration.rs": {
-    "call:create_agent": 1,
-    "call:restore_session_folders": 1,
-    "call:set_memory_ceiling": 1
-  },
-  "components/server-runtime/src/server/agents/replace.rs": {
-    "call:publish_agent_folders": 1,
-    "call:replace_agent": 1
-  },
-  "components/store/src/store/agents.rs": {
-    "call:project_additions": 1,
-    "call:write_agent": 6,
-    "sql:update:session_agents": 1,
-    "sql:update:session_folders": 1
-  },
-  "components/store/src/store/agents/replacement.rs": {
-    "sql:update:provider_account_registries": 1,
-    "sql:update:session_folders": 1
-  },
-  "components/store/src/store/agents/stable.rs": {
-    "call:write_agent": 1
-  },
-  "components/store/src/store/policy_profiles/mod.rs": {
-    "call:rollback_parity": 1
-  },
-  "components/server-runtime/src/server/agents/policy/advance.rs": {
-    "call:install_advance_policy": 1
-  },
-  "components/server-runtime/src/server/session_api/local.rs": {
-    "call:set_status": 2
-  },
-  "components/server-runtime/src/server/session_api/placement.rs": {
-    "ordering:sessions": 2
-  },
-  "components/server-runtime/src/server/session_create_replay.rs": {
-    "call:claim_creation": 1,
-    "call:finish_creation": 1
-  },
-  "components/store/src/store/creation_receipts.rs": {
-    "call:cancel_session_policy": 1,
-    "sql:insert_into:settings": 2,
-    "sql:update:settings": 2
   },
   "components/server-runtime/src/server/swarms/effects.rs": {
     "call:stop_target": 1

@@ -174,7 +174,7 @@ impl Controls {
         group: &str,
     ) -> Option<i64> {
         let limits = self.env.rate_limits(owner, account.clone()).await?;
-        policy::group_reset_ms(&limits, group, now_ms())
+        policy::group_reset_ms(&limits, group, self.env.now_ms())
     }
 
     /// One reconciliation pass: deliver fences and logouts.

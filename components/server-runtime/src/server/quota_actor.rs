@@ -1,6 +1,7 @@
-//! Repeats the quota hold shadow in the Provider Pack's actor and reports
-//! whether the actor's durable holds agree (`chg-zvd8v2`, req-a8k4mg). The
-//! actor decides nothing; an unavailable Pack only leaves changes unrepeated.
+//! Repeats the changes of the Controller's quota holds in the Provider Pack's
+//! actor and reports whether its durable copy agrees (`chg-zvd8v2`,
+//! req-a8k4mg). A restarted Controller takes the copy over. No dispatch waits
+//! for it; an unavailable Pack only leaves changes unrepeated.
 use super::home_admission_http::HomeAdmissionHttpService;
 use super::provider_accounts::controls;
 use crate::account_controls::quota_hold::{Change, Event, QuotaHolds};
@@ -105,8 +106,8 @@ pub async fn start(
     let Some(mut changes) = controls::quota_changes(state) else {
         return;
     };
-    // An account-wide limit found at startup does not name its groups.
-    for account in controls::unexplained_quota_limits(state).await {
+    // The durable limit names at most one group; the actor knows every hold.
+    for account in controls::quota_accounts(state).await {
         let restored = match read(home, &account).await {
             Ok(Some((holds, revision))) => {
                 controls::restore_quota_holds(state, &account, holds, revision)
@@ -117,11 +118,7 @@ pub async fn start(
                 false
             }
         };
-        tracing::info!(
-            account,
-            restored,
-            "quota hold shadow restored from its actor"
-        );
+        tracing::info!(account, restored, "quota holds read from their actor");
     }
     // The Home's owner decides when its writer closes.
     let home = Arc::downgrade(home);

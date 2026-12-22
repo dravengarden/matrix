@@ -412,8 +412,8 @@ async fn redeploy_same_accepted_pack_only_after_child_exit() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_quota_hold_pack_repeats_shadow_changes_and_survives_restart() -> Result<()> {
-    use crate::account_controls::quota_hold::Shadow;
+async fn the_quota_hold_pack_repeats_changes_and_survives_restart() -> Result<()> {
+    use crate::account_controls::quota_hold::KnownHolds;
     use crate::server::quota_actor::{COMPONENT, Repeated, repeat};
     let tmp = tempfile::tempdir()?;
     let mut pack: Value = serde_json::from_str(include_str!(
@@ -430,30 +430,37 @@ async fn the_quota_hold_pack_repeats_shadow_changes_and_survives_restart() -> Re
     let now = 1_000_000;
     let limits = json!({"rateLimitsByLimitId": {"c": {"limitName": "Claude and GPT models",
         "primary": {"usedPercent": 100, "resetsAt": 9_000}}}});
-    let mut shadow = Shadow::default();
-    shadow.observe("a", None);
+    let mut known = KnownHolds::default();
+    known.current("a", None);
     let home = &opened.service;
     let agreed = |resynced| Repeated {
         agrees: true,
         resynced,
     };
-    let first = shadow.record("a", Some("gemini"), now, None, 1).unwrap();
+    let first = known.record("a", Some("gemini"), now, None, 1).unwrap();
     assert_eq!(repeat(home, &first).await?, agreed(true));
     // A change the actor never saw is taken over, not reported as a difference.
-    shadow
+    known
         .record("a", None, now, Some(now + 1_000_000), 2)
         .unwrap();
-    let third = shadow
+    let third = known
         .record("a", Some("claude_gpt"), now, Some(now + 2_000_000), 3)
         .unwrap();
     assert_eq!(repeat(home, &third).await?, agreed(true));
-    let settled = shadow
-        .settle("a", Some(&limits), now + 3_600_000, 4)
+    known.advance("a", 3, 4);
+    let settled = known
+        .settle("a", None, Some(&limits), now + 3_600_000)
         .unwrap();
     assert_eq!(repeat(home, &settled).await?, agreed(false));
+    // A settlement of the limit alone still moves the actor's revision.
+    known.advance("a", 4, 5);
+    let moved = known.settle("a", None, None, now + 3_600_000).unwrap();
+    assert_eq!(repeat(home, &moved).await?, agreed(false));
+    let state = home.local_state("quota:a").await?.unwrap();
+    assert_eq!(state["revision"], 5);
     // A result the Pack does not reach is a difference.
-    let mut wrong = shadow
-        .record("a", Some("gemini"), now + 3_600_000, None, 5)
+    let mut wrong = known
+        .record("a", Some("gemini"), now + 3_600_000, None, 6)
         .unwrap();
     let after = std::mem::take(&mut wrong.after);
     assert!(!repeat(home, &wrong).await?.agrees);
@@ -464,8 +471,8 @@ async fn the_quota_hold_pack_repeats_shadow_changes_and_survives_restart() -> Re
     let opened = start(&bytes).await?;
     let state = opened.service.local_state("quota:a").await?.unwrap();
     assert_eq!(state["holds"], json!(after.groups));
-    assert_eq!(state["revision"], 5);
-    let cleared = shadow.reset("a", now + 3_600_000, 6).unwrap();
+    assert_eq!(state["revision"], 6);
+    let cleared = known.reset("a", now + 3_600_000, 7).unwrap();
     assert_eq!(repeat(&opened.service, &cleared).await?, agreed(false));
     opened.shutdown().await
 }
