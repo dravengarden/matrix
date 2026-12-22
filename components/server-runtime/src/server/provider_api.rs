@@ -703,11 +703,21 @@ pub fn provider_usage_shared_gateways(
         for sidecar in &package.manifest.runtime.sidecars {
             if sidecar.component.kind == cowboy_provider_sdk::PrivateComponentKind::ProviderGateway
             {
-                pairs.insert((sidecar.component.slot.clone(), agent.clone()));
+                let agent = gateway_agent(&sidecar.arguments).unwrap_or(&agent);
+                pairs.insert((sidecar.component.slot.clone(), agent.to_owned()));
             }
         }
     }
     pairs
+}
+
+/// The agent a signed sidecar tells its gateway to report usage for. It may
+/// differ from the adapter slot, which several Providers share (`matrix-pi`).
+fn gateway_agent(arguments: &[String]) -> Option<&str> {
+    let at = arguments
+        .iter()
+        .position(|argument| argument == "--agent")?;
+    arguments.get(at + 1).map(String::as_str)
 }
 
 pub fn provider_usage_source_is_authorized(
