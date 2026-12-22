@@ -172,6 +172,13 @@ async fn reconnect_preserves_effect_identity_and_fences_replies() {
 }
 
 #[cfg(feature = "machine-host")]
+/// Whether a helper path is the execution host, under its current name or the
+/// one retained workers still install.
+fn is_execution_host(path: &str) -> bool {
+    path.ends_with("/matrix-execution-host") || path.ends_with("/cowboy-execution-host")
+}
+
+#[cfg(feature = "machine-host")]
 /// Whether a completed reply ends its operation: a process read must carry
 /// the helper's end line (`\x1e`) on stdout; any other reply is whole.
 fn helper_finished(reply: &serde_json::Value) -> bool {
@@ -401,9 +408,7 @@ async fn native_worker_execution() {
                 if let Command::Invoke { invocation, .. } = &request.command {
                     let argv = &invocation.params["argv"];
                     if invocation.method == "process/start" {
-                        let direct_helper = argv[0]
-                            .as_str()
-                            .is_some_and(|path| path.ends_with("/cowboy-execution-host"));
+                        let direct_helper = argv[0].as_str().is_some_and(is_execution_host);
                         let bit = match (direct_helper, argv[1].as_str()) {
                             (true, Some("snapshot")) => 1,
                             (true, Some("read-range")) => 2,
@@ -418,8 +423,7 @@ async fn native_worker_execution() {
                                         .and_then(|line| line.strip_prefix('\''))
                                         .and_then(|line| line.split_once("' 'snapshot' '--' "))
                                         .is_some_and(|(path, _)| {
-                                            path.starts_with('/')
-                                                && path.ends_with("/cowboy-execution-host")
+                                            path.starts_with('/') && is_execution_host(path)
                                         }) =>
                             {
                                 1
@@ -433,9 +437,7 @@ async fn native_worker_execution() {
                         .as_str()
                         .and_then(|path| std::path::Path::new(path).file_name());
                     if invocation.method == "process/start"
-                        && argv[5]
-                            .as_str()
-                            .is_some_and(|path| path.ends_with("/cowboy-execution-host"))
+                        && argv[5].as_str().is_some_and(is_execution_host)
                         && argv[6] == "apply"
                         && argv[7] == "--request"
                         && argv[8]
