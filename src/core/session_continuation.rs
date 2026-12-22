@@ -8,7 +8,7 @@ use super::{Hub, QueuedMessage, settings_keys};
 use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
-    append_dedup, draft_is_reserved, durable_queue_with, has_row_or_cmid, mark_dirty_if_diverged,
+    append_dedup, draft_is_reserved, has_row_or_cmid, mark_dirty_if_diverged,
     plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
     queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
     take_live_queue_by_ids, waits_as_notice,
@@ -139,7 +139,7 @@ impl Hub {
                 s.handoff_fences.cancel_pending = false;
                 let queue = s.queue.clone();
                 let drafts = s.drafts.clone();
-                self.finish_in_flight_pending_commit(session_id, &queue, &drafts, &mut claims);
+                self.finish_in_flight_pending_commit(session_id, s, &mut claims);
                 Some((queue, drafts, cleared_continued))
             } else {
                 claims.in_flight_pending_commits.remove(session_id);
@@ -314,8 +314,8 @@ impl Hub {
         }
         append_dedup(&mut dst_queue, &mut to_append_queue);
 
-        let src_durable_queue = durable_queue_with(src, &src_queue);
-        let dst_durable_queue = durable_queue_with(dst, &dst_queue);
+        let src_durable_queue = Self::durable_queue_with(src, &src_queue);
+        let dst_durable_queue = Self::durable_queue_with(dst, &dst_queue);
         let has_changes = consumed_from_queue.is_some()
             || src_drafts.len() != src.drafts.len()
             || src_queue.len() != src.queue.len()
@@ -400,8 +400,8 @@ impl Hub {
         }
         let mut src_drafts = src.drafts.clone();
         append_dedup(&mut src_drafts, &mut moved_drafts);
-        let dst_durable_queue = durable_queue_with(dst, &dst.queue);
-        let src_durable_queue = durable_queue_with(src, &src.queue);
+        let dst_durable_queue = Self::durable_queue_with(dst, &dst.queue);
+        let src_durable_queue = Self::durable_queue_with(src, &src.queue);
         sessions
             .get_mut(destination)
             .expect("verified destination")
@@ -517,12 +517,7 @@ impl Hub {
                     &from.drafts,
                     &plan.from_drafts,
                 );
-                self.finish_in_flight_pending_commit(
-                    &plan.from,
-                    &durable_q,
-                    &from.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&plan.from, from, &mut claims);
                 Some((from.queue.clone(), from.drafts.clone()))
             } else {
                 claims.in_flight_pending_commits.remove(&plan.from);
@@ -542,7 +537,7 @@ impl Hub {
                     &to.drafts,
                     &plan.to_drafts,
                 );
-                self.finish_in_flight_pending_commit(&plan.to, &durable_q, &to.drafts, &mut claims);
+                self.finish_in_flight_pending_commit(&plan.to, to, &mut claims);
                 Some((to.queue.clone(), to.drafts.clone()))
             } else {
                 claims.in_flight_pending_commits.remove(&plan.to);
@@ -638,7 +633,7 @@ impl Hub {
 
         let mut source_next_queue = src.queue.clone();
         append_dedup(&mut source_next_queue, &mut returned_queue);
-        let source_durable_next_queue = durable_queue_with(src, &source_next_queue);
+        let source_durable_next_queue = Self::durable_queue_with(src, &source_next_queue);
 
         let mut source_next_drafts = src.drafts.clone();
         append_dedup(&mut source_next_drafts, &mut returned_drafts);
@@ -757,12 +752,7 @@ impl Hub {
                     &dst.drafts,
                     &plan.dest_next_drafts,
                 );
-                self.finish_in_flight_pending_commit(
-                    &plan.destination,
-                    &durable_q,
-                    &dst.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&plan.destination, dst, &mut claims);
                 Some((dst.queue.clone(), dst.drafts.clone(), cleared_continued))
             } else {
                 claims.in_flight_pending_commits.remove(&plan.destination);
@@ -781,12 +771,7 @@ impl Hub {
                     &src.drafts,
                     &plan.source_next_drafts,
                 );
-                self.finish_in_flight_pending_commit(
-                    &plan.source,
-                    &durable_q,
-                    &src.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&plan.source, src, &mut claims);
                 Some((src.queue.clone(), src.drafts.clone()))
             } else {
                 claims.in_flight_pending_commits.remove(&plan.source);
@@ -1759,13 +1744,8 @@ impl Drop for PendingTransferGuard {
             for sid in [&self.from, &self.to] {
                 if let Some(session) = sessions.get_mut(sid) {
                     session.handoff_fences.transfer_pending = false;
-                    let durable_q = Hub::durable_queue_snapshot(session);
-                    self.hub.finish_in_flight_pending_commit(
-                        sid,
-                        &durable_q,
-                        &session.drafts,
-                        &mut claims,
-                    );
+                    self.hub
+                        .finish_in_flight_pending_commit(sid, session, &mut claims);
                 } else {
                     claims.in_flight_pending_commits.remove(sid);
                 }
@@ -1812,26 +1792,16 @@ impl Drop for HandoffCancelGuard {
             let mut claims = self.hub.inner.notice_claims.lock();
             if let Some(session) = sessions.get_mut(&self.session_id) {
                 session.handoff_fences.cancel_pending = false;
-                let durable_q = Hub::durable_queue_snapshot(session);
-                self.hub.finish_in_flight_pending_commit(
-                    &self.session_id,
-                    &durable_q,
-                    &session.drafts,
-                    &mut claims,
-                );
+                self.hub
+                    .finish_in_flight_pending_commit(&self.session_id, session, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&self.session_id);
             }
             if let Some(source_id) = &self.source_session_id {
                 if let Some(source) = sessions.get_mut(source_id) {
                     source.handoff_fences.transfer_pending = false;
-                    let durable_q = Hub::durable_queue_snapshot(source);
-                    self.hub.finish_in_flight_pending_commit(
-                        source_id,
-                        &durable_q,
-                        &source.drafts,
-                        &mut claims,
-                    );
+                    self.hub
+                        .finish_in_flight_pending_commit(source_id, source, &mut claims);
                 } else {
                     claims.in_flight_pending_commits.remove(source_id);
                 }
