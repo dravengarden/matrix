@@ -1,9 +1,9 @@
 import { isBrowserHash } from "./standaloneBrowser/route";
-import { startNotificationPresence } from "./notificationPresence";
+import { createNotificationPresence } from "./notificationPresence";
 import { isPinnedDocHash, usePinnedDocRoute } from "./pinnedDocs/navigation";
 import { isEvalsHash } from "./evals/route";
 import { useDraftRoute } from "./documents/navigation";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
 import { createDualKeyStorage } from "./storageCompat";
 import { conn, useStoreSelector } from "./store";
@@ -53,7 +53,12 @@ function presentSession(): string | null {
   return document?.visibilityState === "visible" && document.hasFocus() ? activeSessionId : null;
 }
 
-const publishPresence = startNotificationPresence(presentSession);
+const presence = createNotificationPresence(presentSession);
+
+/** Report the session in view while a product surface is mounted. */
+export function useSessionPresence(): void {
+  useEffect(() => presence.start(), []);
+}
 
 export function getActiveSessionId(): string | null {
   return activeSessionId;
@@ -64,7 +69,7 @@ export function setActiveSessionId(id: string | null): void {
   if (id === activeSessionId) return;
   activeSessionId = id;
   activeSessionStore.set(id);
-  publishPresence();
+  presence.publish();
   for (const listener of activeSessionListeners) listener();
 }
 
