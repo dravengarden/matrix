@@ -3,10 +3,12 @@
 //! Keep the Home writer exclusive and release its lock before every await.
 
 mod admission;
+mod driver;
 mod effects;
 mod envelope;
 mod maintenance;
 mod resources;
+mod scheduler;
 mod session;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -14,26 +16,31 @@ mod turn;
 #[cfg(target_os = "linux")]
 mod workerd_executor;
 #[cfg(target_os = "linux")]
-pub use workerd_executor::WorkerdActorPackExecutor;
+pub use workerd_executor::{WorkerUnreachable, WorkerdActorPackExecutor};
 
 pub use admission::TurnAdmission;
 pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
 pub use envelope::ActorSnapshot;
 pub use maintenance::MaintenanceReport;
+pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::{
-    DrainOutcome, PoolBackend, PoolGenerationSpec, PoolInstance, PoolSupervisor, SwapOutcome,
+    DrainOutcome, PoolBackend, PoolError, PoolGenerationSpec, PoolInstance, PoolSupervisor,
+    SwapOutcome,
 };
 use matrix_server_auth::netmap::Netmap;
 use parking_lot::Mutex;
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::actor_ledger::{HomeWriter, LocalCas, ObjectRef, RecoveryEvidence, TransitionPriority};
+use crate::actor_ledger::{
+    DeliveryCounts, HomeWriter, LocalCas, ObjectRef, RecoveryEvidence, TransitionPriority,
+};
 use crate::home_admission::{AdmissionOrigin, NetmapApplyError};
 
 fn now_ms() -> i64 {
@@ -59,6 +66,10 @@ impl CrashPoint {
 
 pub struct Turn<'a> {
     pub actor: &'a str,
+    /// The Pack component that evaluates the turn. None names the first.
+    pub component: Option<&'a str>,
+    /// Only the driver runs turns that take a queued entry.
+    pub delivery: Option<i64>,
     pub owner_scope: &'a str,
     pub origin: AdmissionOrigin<'a>,
     pub home_epoch: i64,
@@ -95,8 +106,19 @@ impl ActorPackExecutor for ProposalExecutor {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct ComponentDiagnostics {
+    pub component_id: String,
+    pub active_generation: Option<String>,
+    pub lkg_generation: Option<String>,
+    pub draining: bool,
+}
+
+/// Generation fields describe the first component.
 #[derive(Debug)]
 pub struct RuntimeDiagnostics {
+    pub components: Vec<ComponentDiagnostics>,
+    pub deliveries: DeliveryCounts,
     pub active_generation: Option<String>,
     pub lkg_generation: Option<String>,
     /// Includes retired launches still draining.
@@ -126,11 +148,23 @@ struct GenerationPins {
     lkg: Vec<ObjectRef>,
 }
 
+/// One Pack component's pool. Each has its own generations and memory limit.
+struct Slot<B> {
+    component: String,
+    pool: Arc<PoolSupervisor<B>>,
+}
+
+/// The component of a Home that was not told its name.
+const UNNAMED_COMPONENT: &str = "default";
+
 pub struct ActorRuntimeHost<B, E> {
     home: Arc<Mutex<Home>>,
     cas: Arc<LocalCas>,
     executor: E,
-    pool: Arc<PoolSupervisor<B>>,
+    /// Never empty. The first evaluates turns that name no component.
+    slots: Vec<Slot<B>>,
+    /// Changes whenever a commit can have queued input or an effect.
+    committed: Arc<tokio::sync::watch::Sender<()>>,
     managed: bool,
     pins: Arc<tokio::sync::Mutex<GenerationPins>>,
     turns: Arc<AtomicUsize>,
@@ -145,10 +179,13 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         max_memory_mb: u32,
         executor: E,
     ) -> Self {
-        Self::from_pool(
+        Self::from_pools(
             writer,
             admission,
-            PoolSupervisor::new(backend, max_memory_mb),
+            vec![(
+                UNNAMED_COMPONENT.into(),
+                PoolSupervisor::new(backend, max_memory_mb),
+            )],
             executor,
             false,
         )
@@ -160,13 +197,29 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
         pool: &crate::deploy_activator::DeployPool<B>,
         executor: E,
     ) -> Self {
-        Self::from_pool(writer, admission, pool.supervisor(), executor, true)
+        let pools = vec![(UNNAMED_COMPONENT.into(), pool.supervisor())];
+        Self::from_pools(writer, admission, pools, executor, true)
     }
 
-    fn from_pool(
+    /// One pool per component. The first evaluates turns that name none.
+    pub fn with_deploy_pools<'p>(
         writer: HomeWriter,
         admission: TurnAdmission,
-        pool: Arc<PoolSupervisor<B>>,
+        pools: impl IntoIterator<Item = (&'p str, &'p crate::deploy_activator::DeployPool<B>)>,
+        executor: E,
+    ) -> Self {
+        let pools: Vec<_> = pools
+            .into_iter()
+            .map(|(component, pool)| (component.to_owned(), pool.supervisor()))
+            .collect();
+        assert!(!pools.is_empty(), "a managed Home needs a Pack component");
+        Self::from_pools(writer, admission, pools, executor, true)
+    }
+
+    fn from_pools(
+        writer: HomeWriter,
+        admission: TurnAdmission,
+        pools: Vec<(String, Arc<PoolSupervisor<B>>)>,
         executor: E,
         managed: bool,
     ) -> Self {
@@ -178,7 +231,11 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                 resources_fenced: false,
             })),
             executor,
-            pool,
+            slots: pools
+                .into_iter()
+                .map(|(component, pool)| Slot { component, pool })
+                .collect(),
+            committed: Arc::new(tokio::sync::watch::Sender::new(())),
             managed,
             pins: Arc::default(),
             turns: Arc::default(),
@@ -187,6 +244,21 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
 
     pub fn cas(&self) -> &LocalCas {
         &self.cas
+    }
+
+    fn first(&self) -> &Slot<B> {
+        &self.slots[0]
+    }
+
+    fn slot(&self, component: Option<&str>) -> Result<&Slot<B>> {
+        match component {
+            None => Ok(self.first()),
+            Some(name) => self
+                .slots
+                .iter()
+                .find(|slot| slot.component == name)
+                .ok_or_else(|| PoolError::NoActiveGeneration.into()),
+        }
     }
 
     /// The state `actor`'s last turn committed in `scope`. Blocking.
@@ -214,12 +286,26 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                 |r| r.get(0),
             )?)
         })?;
-        let pool = self.pool.diagnostics();
+        let components: Vec<_> = self
+            .slots
+            .iter()
+            .map(|slot| {
+                let pool = slot.pool.diagnostics();
+                ComponentDiagnostics {
+                    component_id: slot.component.clone(),
+                    active_generation: pool.active_generation_id,
+                    lkg_generation: pool.lkg_generation_id,
+                    draining: pool.draining,
+                }
+            })
+            .collect();
         Ok(RuntimeDiagnostics {
-            active_generation: pool.active_generation_id,
-            lkg_generation: pool.lkg_generation_id,
+            active_generation: components[0].active_generation.clone(),
+            lkg_generation: components[0].lkg_generation.clone(),
             in_flight: self.turns.load(Ordering::SeqCst),
-            draining: pool.draining,
+            draining: components[0].draining,
+            components,
+            deliveries: home.writer.delivery_counts()?,
             epoch: home.writer.epoch()?,
             wal_frames: checkpoints.status().total_frames,
             unsettled_effects,
@@ -246,7 +332,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
     pub async fn swap_generation(&self, spec: PoolGenerationSpec) -> Result<SwapOutcome> {
         anyhow::ensure!(!self.managed, "use DeployActivator for managed pools");
         let cas = self.cas.clone();
-        let pool = self.pool.clone();
+        let pool = self.first().pool.clone();
         let pins = self.pins.clone();
         // The supervisor finishes an admitted promotion even on cancellation.
         // The corresponding pin handoff must have exactly the same lifetime.
@@ -273,7 +359,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
 
     pub async fn rollback_to_lkg(&self) -> Result<SwapOutcome> {
         anyhow::ensure!(!self.managed, "use DeployActivator for managed pools");
-        let pool = self.pool.clone();
+        let pool = self.first().pool.clone();
         let pins = self.pins.clone();
         tokio::spawn(async move {
             let mut held = pins.lock().await;
@@ -286,7 +372,14 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
 
     pub async fn shutdown(&self) -> Result<Option<DrainOutcome>> {
         let mut pins = self.pins.lock().await;
-        let outcome = self.pool.shutdown().await?;
+        let drains = self.slots.iter().map(|slot| slot.pool.shutdown());
+        let mut outcome = None;
+        for drained in futures::future::join_all(drains).await {
+            match drained? {
+                Some(forced @ DrainOutcome::ForcedAfterTimeout { .. }) => outcome = Some(forced),
+                drained => outcome = outcome.or(drained),
+            }
+        }
         *pins = GenerationPins::default();
         Ok(outcome)
     }

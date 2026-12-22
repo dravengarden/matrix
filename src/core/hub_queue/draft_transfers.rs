@@ -74,7 +74,7 @@ impl Drop for PendingDraftTransferCommit {
             let mut sessions = hub.inner.sessions.lock();
             let mut claims = hub.inner.notice_claims.lock();
             if let Some(s) = sessions.get_mut(&sid) {
-                hub.finish_in_flight_pending_commit(&sid, &s.queue, &s.drafts, &mut claims);
+                hub.finish_in_flight_pending_commit(&sid, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&sid);
             }
@@ -165,7 +165,7 @@ impl Hub {
         if claims.in_flight_pending_commits.contains_key(session_id) {
             return Err("Another pending queue update is in progress; try again");
         }
-        let preview_queue = s.queue.clone();
+        let preview_queue = Self::durable_queue_snapshot(s);
         let mut preview_drafts = s.drafts.clone();
         preview_drafts.remove(pos);
         claims
@@ -246,7 +246,7 @@ impl Hub {
             initiator: None,
             explicit: None,
         };
-        let preview_queue = s.queue.clone();
+        let preview_queue = Self::durable_queue_snapshot(s);
         let mut preview_drafts = s.drafts.clone();
         preview_drafts.push(row.clone());
         claims
@@ -278,7 +278,7 @@ impl Hub {
         if s.meta.closing || s.trash_pending || s.meta.trashed_at_ms.is_some() || s.meta.system {
             return Err("Session is no longer mutable");
         }
-        let queue = s.queue.clone();
+        let queue = Self::durable_queue_snapshot(s);
         let mut drafts = s.drafts.clone();
         match &commit.kind {
             DraftTransferKind::Remove { draft_id, .. } => {
@@ -329,7 +329,7 @@ impl Hub {
                     }
                 }
                 let snap = (s.queue.clone(), s.drafts.clone());
-                self.finish_in_flight_pending_commit(&sid, &snap.0, &snap.1, &mut claims);
+                self.finish_in_flight_pending_commit(&sid, s, &mut claims);
                 (Some(snap), cancel_timer)
             } else {
                 claims.in_flight_pending_commits.remove(&sid);
@@ -354,7 +354,7 @@ impl Hub {
         let mut sessions = self.inner.sessions.lock();
         let mut claims = self.inner.notice_claims.lock();
         if let Some(s) = sessions.get_mut(&sid) {
-            self.finish_in_flight_pending_commit(&sid, &s.queue, &s.drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&sid, s, &mut claims);
         } else {
             claims.in_flight_pending_commits.remove(&sid);
         }

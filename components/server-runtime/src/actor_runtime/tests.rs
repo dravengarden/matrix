@@ -1,4 +1,5 @@
 use super::*;
+mod driver;
 mod regressions;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
@@ -156,6 +157,8 @@ async fn open(path: &Path) -> Result<Host> {
 pub(crate) fn request<'a>(epoch: i64, actor: &'a str, op: &'a str, version: i64) -> Turn<'a> {
     Turn {
         actor,
+        component: None,
+        delivery: None,
         owner_scope: AUTH.owner_scope,
         origin: AdmissionOrigin::LocalLoopback,
         home_epoch: epoch,
@@ -624,7 +627,7 @@ async fn blue_green_drains_active_turns_and_consumes_lkg_once() -> Result<()> {
             host.swap_generation(green.clone()).await
         },
         async {
-            while !host.pool.diagnostics().draining {
+            while !host.first().pool.diagnostics().draining {
                 tokio::task::yield_now().await;
             }
             let diag = host.diagnostics()?;

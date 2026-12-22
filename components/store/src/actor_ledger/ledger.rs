@@ -7,7 +7,9 @@ use rusqlite::{
 };
 use semver::Version;
 
-use super::{Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef};
+use super::{
+    Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef, TurnMeta, delivery,
+};
 
 pub(super) const DAY: i64 = 86_400_000;
 const RETENTION: i64 = 30 * DAY;
@@ -225,7 +227,7 @@ fn apply_evidence(tx: &Transaction<'_>, evidence: RecoveryEvidence<'_>) -> Resul
             [actor],
         )?;
     }
-    Ok(())
+    delivery::drop_deleted(tx)
 }
 
 impl HomeWriter {
@@ -287,6 +289,7 @@ impl HomeWriter {
             "static Home limit mismatch"
         );
         upgrade_schema(&tx)?;
+        delivery::install(&tx)?;
         // A restored intent is not proof of non-dispatch. Mark uncertainty
         // before any tombstone can release its reservation.
         super::effects::recover(&tx, restore)?;
@@ -338,6 +341,11 @@ impl HomeWriter {
     }
 
     pub fn commit(&mut self, t: &Transition<'_>) -> Result<Receipt> {
+        self.commit_turn(t, TurnMeta::default())
+    }
+
+    /// Commit a turn the host ran, together with the input it took.
+    pub fn commit_turn(&mut self, t: &Transition<'_>, meta: TurnMeta<'_>) -> Result<Receipt> {
         if t.priority == TransitionPriority::Background
             && self.checkpoints.status().background_writes_paused
         {
@@ -426,6 +434,7 @@ impl HomeWriter {
             "INSERT INTO seen_ops VALUES(?,?,?,?,?)",
             params![scope, t.op_id, t.request_digest, now, id],
         )?;
+        delivery::record_turn(&tx, t.actor, meta)?;
         for m in t.messages {
             ensure!(
                 tx.execute(

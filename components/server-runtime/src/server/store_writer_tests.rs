@@ -2040,6 +2040,7 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
         retired_dispatches: vec![],
         require_claim_release: false,
         ack_id: Some(dependent_id),
+        consumed_wakeup: None,
     }));
     assert!(
         tokio::time::timeout(Duration::from_secs(10), dependent_rx)

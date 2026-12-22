@@ -35,6 +35,16 @@ home.settleEffect("notify-1", attempt, "applied", 7); // Refund 3
 - **K3** Provide a bindingKey, resourceId, kind, metadata and future expiresAtMs. Call `releaseResource(resourceId, bindingKey, generation)` with the observed resource, scope and generation. Expired resources still appear in listUnreleasedResources for cleanup until released or replaced.
 - **Deployment** Classify the complete heldCapabilities on the exact artifactDigest. Only a first_party actor_pack with zero or more read capabilities qualifies as normal. The activator alone establishes the rollback target and reader floor.
 
+## What the host sends
+
+The host posts `{now_ms, snapshot, op_id, input}` to `/transition` for each turn and reads back the proposal. `now_ms` is the host clock and not part of the operation's identity. A turn that delivers committed work has one of these inputs:
+
+- `{type: "matrix.message", from, payload}` for a message from another actor.
+- `{type: "matrix.wake", atMs, payload}` for a due wake.
+- `{type: "matrix.effect", payload: {effectId, kind, outcome, result}}` for a settled effect. `outcome` is `applied`, `not_applied`, `partially_applied` or `unknown`.
+
+The host dispatches an effect only if its payload has a `kind` that the host registered for the Pack's component. An effect that can prompt an agent must be `unverifiable`, or the host answers `not_applied`. Delivery is at least once with a stable `op_id`. Entries can arrive out of order after a failure.
+
 The harness simulates commits, replay, wakes, effect retries and settlement, and resource binding and release for one actor and Home epoch. The Rust `actor_ledger` handles `cancel_never_sent` and resource `renew` outside the harness. It compares sorted JSON requests locally. Rust owns authentication, canonical digests, CAS publication and pinning, shared budget enforcement, durable transactions and approval checks. Classification alone grants no authority.
 
 Run `nix develop -c bun test contracts/actor-sdk-v1/` from the repository root.

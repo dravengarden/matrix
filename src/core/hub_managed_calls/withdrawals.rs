@@ -19,7 +19,7 @@ impl Hub {
         }
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        let queue = s.queue.clone();
+        let queue = Self::durable_queue_snapshot(s);
         let mut drafts = s.drafts.clone();
         let mut added_drafts = Vec::with_capacity(prompts.len());
         let mut settled_notices = Vec::with_capacity(prompts.len());
@@ -95,7 +95,7 @@ impl Hub {
                 claims.active.remove(&key);
                 claims.pending_releases.remove(&key);
             }
-            self.finish_in_flight_pending_commit(&preview.session_id, &queue, &drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             (queue, drafts)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);
@@ -135,12 +135,7 @@ impl Hub {
                 .remove(&(preview.session_id.clone(), cid.clone()));
         }
         if let Some(s) = sessions.get(&preview.session_id) {
-            self.finish_in_flight_pending_commit(
-                &preview.session_id,
-                &s.queue,
-                &s.drafts,
-                &mut claims,
-            );
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
         } else {
             claims.in_flight_pending_commits.remove(&preview.session_id);
         }
@@ -162,7 +157,7 @@ impl Hub {
         session_id: &str,
         op: &OwnerNoticeWithdrawalOp<'_>,
     ) -> OwnerQueueMutation {
-        let sync_broadcast = {
+        {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return OwnerQueueMutation::AppliedSync(false);
@@ -208,27 +203,10 @@ impl Hub {
                     return OwnerQueueMutation::AppliedSync(false);
                 }
                 s.queue = queue;
-                s.drafts = drafts.clone();
+                s.drafts = drafts;
                 s.editing = editing;
                 // A withdrawn held row's command ends with this write.
-                self.settle_explicit_locked(session_id, s);
-                let queue = s.queue.clone();
-                let mut claims = self.inner.notice_claims.lock();
-                if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
-                    deferred.dirty = true;
-                } else if let Some(tx) = self.inner.store_tx.as_ref() {
-                    let _ = tx.send(StoreWrite::UpdatePending {
-                        session_id: session_id.to_owned(),
-                        queue: queue.clone(),
-                        drafts: drafts.clone(),
-                        settled_notices: Vec::new(),
-                        released_claims: Vec::new(),
-                        retired_dispatches: s.pending_retired_dispatches.clone(),
-                        require_claim_release: false,
-                        ack_id: None,
-                    });
-                }
-                (queue, drafts)
+                self.save_pending_locked(session_id, s, PendingSave::default());
             } else {
                 let mut claims = self.inner.notice_claims.lock();
                 if claims.in_flight_pending_commits.contains_key(session_id) {
@@ -242,7 +220,7 @@ impl Hub {
                 retired.extend(widget_withdrawals);
                 let Some(rx) = self.send_acked_update_pending_with_retired(
                     session_id,
-                    queue.clone(),
+                    Self::durable_queue_with(s, &queue),
                     drafts.clone(),
                     settled_notices.clone(),
                     Vec::new(),
@@ -280,8 +258,8 @@ impl Hub {
                     rx,
                 );
             }
-        };
-        self.broadcast_pending_snapshot(session_id, &sync_broadcast.0, &sync_broadcast.1);
+        }
+        self.publish_pending_snapshot(session_id, &[]);
         self.try_drain(session_id);
         OwnerQueueMutation::AppliedSync(true)
     }
@@ -328,7 +306,7 @@ impl Hub {
         }
         let Some(rx) = self.send_acked_update_pending_with_retired(
             session_id,
-            queue.clone(),
+            Self::durable_queue_with(s, &queue),
             drafts.clone(),
             settled_notices.clone(),
             Vec::new(),
@@ -388,12 +366,7 @@ impl Hub {
                     .remove(&(preview.session_id.clone(), row_id.clone()));
             }
             if let Some(s) = sessions.get(&preview.session_id) {
-                self.finish_in_flight_pending_commit(
-                    &preview.session_id,
-                    &s.queue,
-                    &s.drafts,
-                    &mut claims,
-                );
+                self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             } else {
                 claims.in_flight_pending_commits.remove(&preview.session_id);
             }
@@ -452,7 +425,7 @@ impl Hub {
                     .withdrawing_row_ids
                     .remove(&(preview.session_id.clone(), row_id.clone()));
             }
-            self.finish_in_flight_pending_commit(&preview.session_id, &queue, &drafts, &mut claims);
+            self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
             (changed, queue, drafts)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);

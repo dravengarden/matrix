@@ -319,6 +319,16 @@ pub(in crate::core) struct DeferredPendingFlush {
     pub(in crate::core) settled_notices: Vec<(String, String)>,
     pub(in crate::core) released_claims: Vec<NoticeClaimRelease>,
     pub(in crate::core) retired_dispatches: Vec<String>,
+    pub(in crate::core) consumed_wakeup: Option<i64>,
+}
+
+/// What one durable `queue`/`drafts` snapshot settles in its transaction.
+#[derive(Default)]
+pub(in crate::core) struct PendingSave {
+    pub(in crate::core) settled_notices: Vec<(String, String)>,
+    pub(in crate::core) released_claims: Vec<NoticeClaimRelease>,
+    /// Scheduled time of the wakeup whose prompt this snapshot holds.
+    pub(in crate::core) consumed_wakeup: Option<i64>,
 }
 
 #[derive(Default)]
@@ -334,10 +344,29 @@ pub(in crate::core) struct NoticeClaims {
     pub(super) result_relay_reservations: HashMap<(String, String), usize>,
     pub(super) pending_result_consumptions: HashMap<(String, String), String>,
     pub(in crate::core) in_flight_pending_commits: HashMap<String, DeferredPendingFlush>,
+    /// Sessions whose last pending snapshot the full write queue refused.
+    pub(in crate::core) refused_pending_saves: HashSet<String>,
     pub(super) commit_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     pub(super) teardown_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Bounded per-session parked recovery cmids (in-lifetime idempotency & non-delivery suppression).
     pub(in crate::core) parked_recovery_cmids: HashMap<String, VecDeque<String>>,
     /// Bounded per-session dispatch-time generated preambles keyed by cmid.
     pub(in crate::core) generated_preambles: HashMap<String, VecDeque<(String, Vec<String>)>>,
+}
+
+impl NoticeClaims {
+    /// Whether an acknowledged queue commit owns the session's commit lock.
+    pub(in crate::core) fn commit_lock_held(&self, session_id: &str) -> bool {
+        self.commit_locks
+            .get(session_id)
+            .is_some_and(|lock| lock.try_lock().is_err())
+    }
+
+    pub(in crate::core) fn note_pending_save(&mut self, session_id: &str, sent: bool) {
+        if sent {
+            self.refused_pending_saves.remove(session_id);
+        } else {
+            self.refused_pending_saves.insert(session_id.to_owned());
+        }
+    }
 }

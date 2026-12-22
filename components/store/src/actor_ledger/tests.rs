@@ -18,6 +18,7 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod delivery;
 mod regressions;
 
 const AUTH: Authority<'static> = Authority {

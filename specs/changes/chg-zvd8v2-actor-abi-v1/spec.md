@@ -267,6 +267,64 @@ configuration beginning in Phase 1a.
 - Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::peer_rules_require_matching_direction_and_kind`
 - Verified-by: manual:Compare the running host with its accepted launch, including observed egress, and verify that no NativeOwned credentials transfer.
 
+### ADDED req-ab5309: Committed work reaches its actor at least once
+
+A Home runs several Pack components side by side. Each has its own accepted
+release, slot, memory limit and restart recovery. A turn names its component.
+One that names none, and an actor with no recorded component, belong to the
+first configured component. An actor never moves to another component.
+
+A committed message, a due wake and an effect report each become one queue
+entry in the transaction that commits them. The Controller delivers an entry
+as an ordinary turn of the actor's component. The turn's transaction removes
+the entry, so a crash leaves it either taken or still queued.
+
+- The operation ID is `matrix.{message|wake|effect}.{epoch}.{entry}`. It is
+  stable across retries. Outside callers cannot use operation IDs or input
+  types that start with `matrix.`.
+- An actor takes one entry at a time, in the order they fall due. A failing
+  entry does not hold back later ones, so Packs cannot rely on order. A batch
+  covers at most 16 actors.
+- A failed turn is retried after 1 s, doubling to 5 min. The tenth failure
+  parks the entry. The operator lists parked
+  entries and retries or discards them. A missing Pack, a spent budget or a
+  backup in progress is retried without counting as a failure.
+- Entries of a deleted actor are dropped. Entries queued before a restore are
+  delivered under the new Home epoch with their original operation ID.
+
+The Controller dispatches only effect kinds it registered for that component,
+at most 8 at once and for at most 5 min each. K2 decides what follows an
+uncertain send. Class 1 repeats, Class 2 asks its handler what happened, and
+Class 3 stops. The actor receives one report per effect, with `unknown` for a
+stopped one. An effect of an unregistered kind stays committed and unsent.
+
+A Pack picks its effect's class, so the host marks the kinds that can prompt
+an agent. A handler counts as one unless it says otherwise. The Controller
+MUST refuse such an effect unsent unless it is Class 3, so an uncertain prompt
+is never repeated. Prompts from actors go out one at a time and at least 30 s
+apart, starting 30 s after startup, so a restart cannot release a burst. The
+handler still sends through the normal dispatch path and its account gates.
+
+The ledger schema only grows, and its version stays at the one the previous
+release accepts. After a rollback that release opens the ledger, and what it
+commits is queued for the next release.
+
+Source: `components/server-runtime/src/actor_runtime/driver.rs`,
+`components/server-runtime/src/actor_runtime/scheduler.rs`,
+`components/store/src/actor_ledger/delivery.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/pack_deploy_tests.rs::components_deploy_restore_and_deliver_independently`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::messages_and_wakes_arrive_once_across_a_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_failing_message_backs_off_parks_and_blocks_nobody`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::uncertain_effects_follow_their_class`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::an_unverifiable_send_is_never_repeated_after_a_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::prompts_go_out_one_by_one_and_are_never_repeated`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_pack_cannot_declare_a_prompt_repeatable`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::a_turn_takes_its_delivery_in_the_same_transaction`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 
 A runtime variable can never enable a writer. The capability is selected only
