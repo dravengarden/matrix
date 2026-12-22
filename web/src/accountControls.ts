@@ -257,6 +257,7 @@ export function controlReasonText(reason: string | null | undefined): string | u
   if (reason.startsWith("policy_violation:")) return `A built-in tool ran (${reason.slice("policy_violation:".length)})`;
   if (reason.startsWith("login_rejected:")) return "Claude rejected this sign-in · Sign in again to resume";
   const known: Record<string, string> = {
+    unknown_login_rejected: "Claude rejected this sign-in · Sign in again, then clear this hold",
     signed_in_again: "Resumed after a new sign-in",
     account_on_hold: "Anthropic put this account on hold",
     owner_block: "Blocked by the owner",
