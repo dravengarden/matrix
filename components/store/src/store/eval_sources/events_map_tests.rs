@@ -175,6 +175,75 @@ fn events_map_aggregates_runs_and_tracks_cancellation_and_repeats() {
 }
 
 #[test]
+fn events_map_normalizes_pascal_case_stop_reasons_and_preserves_envelope_model() {
+    let session = key();
+    let mut env = BTreeMap::new();
+    env.insert(
+        1,
+        EvalEnvelope {
+            provider: Some("claude-code".into()),
+            model: Some("claude-opus-5-6".into()),
+            ..Default::default()
+        },
+    );
+    let mut mapper = EventMapper::new(&session, &[2; 32], &env, &[(0, 1)], HashSet::new(), None);
+    assert!(
+        mapper
+            .push(&user(1, "first attempt", Some("u1")), None)
+            .unwrap()
+            .is_empty()
+    );
+    // TurnRow has provider but model = None (legacy row before model fix):
+    // envelope model must stay preserved rather than being cleared to None.
+    let cache = TurnRow {
+        seq: 2,
+        provider: Some("claude-code".into()),
+        provider_version: Some("3.20.187".into()),
+        provider_account_id: Some("acct-1".into()),
+        model: None,
+        prompt_origin: Some("human".into()),
+        idle_gap_ms: None,
+        renewed: Some(false),
+        compacted: Some(false),
+        resume_cause: None,
+        input: Some(100),
+        uncached_input: Some(20),
+        cache_read: Some(80),
+        cache_write: Some(0),
+        output: Some(50),
+        reasoning: None,
+    };
+    let cancelled = mapper.push(&end(2, "Cancelled"), Some(&cache)).unwrap();
+    let turn1 = cancelled
+        .iter()
+        .find(|fact| fact.family == Family::Turn)
+        .unwrap();
+    assert_eq!(turn1.dims["stop_reason"], "cancelled");
+    assert_eq!(turn1.envelope.model.as_deref(), Some("claude-opus-5-6"));
+
+    assert!(
+        mapper
+            .push(&user(3, "retry after cancel", Some("u2")), None)
+            .unwrap()
+            .is_empty()
+    );
+    let finished = mapper.push(&end(4, "EndTurn"), None).unwrap();
+    let turn2 = finished
+        .iter()
+        .find(|fact| fact.family == Family::Turn)
+        .unwrap();
+    let user2 = finished
+        .iter()
+        .find(|fact| fact.family == Family::UserTurn)
+        .unwrap();
+    assert_eq!(turn2.dims["stop_reason"], "end_turn");
+    assert_eq!(user2.dims["after_cancel"], true);
+    for fact in cancelled.into_iter().chain(finished) {
+        fact.validate().unwrap();
+    }
+}
+
+#[test]
 fn hmac_key_matches_sha256_fixture() {
     // HMAC-SHA256 with a 20-byte key padded out to the ledger's 32 bytes.
     let mut key = [0; 32];

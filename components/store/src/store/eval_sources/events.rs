@@ -227,11 +227,11 @@ impl Store {
         session: &EvalSessionKey,
         seq: i64,
     ) -> Result<Option<(i64, bool)>> {
-        Ok(read_source!(self, |pool, postgres| {
+        let row: Option<(i64, Option<String>)> = read_source!(self, |pool, postgres| {
             let created = millis("s.created_at", postgres);
             let at = millis("e.ts", postgres);
             let query = format!(
-                "SELECT {at}, COALESCE(e.payload->>'stop_reason' = 'cancelled', FALSE)
+                "SELECT {at}, e.payload->>'stop_reason'
                  FROM events e JOIN sessions s ON s.id=e.session_id
                  WHERE e.session_id = $1 AND {created} = $2 AND e.seq = $3 AND {TURN_END}",
             );
@@ -241,7 +241,13 @@ impl Store {
                 .bind(seq)
                 .fetch_optional(pool)
                 .await
-        })?)
+        })?;
+        Ok(row.map(|(at, reason)| {
+            let cancelled = reason.as_deref().is_some_and(|raw| {
+                crate::store::turn_cache_facts::normalize_stop_reason(raw) == "cancelled"
+            });
+            (at, cancelled)
+        }))
     }
 
     /// Session cursors commit their own facts. Track their lane's aggregate
