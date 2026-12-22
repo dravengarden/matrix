@@ -1048,6 +1048,12 @@ docs-index-check:
 design-check:
     node scripts/design-check.ts
 
+# Too slow for the gate (3-4 minutes), so run it for changes under web/.
+# `--update-snapshots` accepts intended changes.
+# Compare the rendered Web app with tests/visual/baselines and check that nothing moves by itself.
+visual-test *ARGS:
+    bun tools/visual-test.ts {{ARGS}}
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
