@@ -1,0 +1,307 @@
+//! The driver and the effect scheduler over a real ledger. The Pack is a
+//! function here; `pack_deploy_tests` runs both with workerd.
+use super::*;
+use crate::actor_ledger::{EffectClass, ParkedDelivery};
+use futures::future::BoxFuture;
+use std::sync::atomic::AtomicBool;
+use tokio::sync::watch;
+
+type Pack = fn(&Value, &Value) -> Result<Value>;
+
+struct Scripted(Pack);
+
+impl ActorPackExecutor for Scripted {
+    async fn execute(
+        &self,
+        _: &PoolInstance,
+        snapshot: &ActorSnapshot,
+        op: &str,
+        input: &Value,
+    ) -> Result<Value> {
+        let mut proposal = (self.0)(&snapshot.state, input)?;
+        proposal["actorId"] = json!(snapshot.actor_id);
+        proposal["expectedVersion"] = json!(snapshot.version);
+        proposal["opId"] = json!(op);
+        for field in [
+            "events",
+            "messages",
+            "wakes",
+            "effects",
+            "reservations",
+            "resources",
+            "objects",
+        ] {
+            if proposal.get(field).is_none() {
+                proposal[field] = json!([]);
+            }
+        }
+        Ok(proposal)
+    }
+}
+
+type Actors = ActorRuntimeHost<Backend, Scripted>;
+
+async fn actors(path: &Path, pack: Pack) -> Result<Arc<Actors>> {
+    let writer = HomeWriter::open(path, 10, 1024, Startup::Live, EMPTY)?;
+    let admission = TurnAdmission::new(
+        "example.com",
+        "https://example.com",
+        vec![fixtures::owner_key()],
+        NetmapFloorState::default(),
+        |_| Ok(()),
+    )?;
+    let host = Actors::new(
+        writer,
+        admission,
+        Backend(Arc::default()),
+        128,
+        Scripted(pack),
+    );
+    let publish = |part: &[u8]| -> Result<String> { Ok(host.cas().stage(part)?.digest().into()) };
+    host.swap_generation(PoolGenerationSpec {
+        generation_id: crate::digest::hex_sha256(b"pack"),
+        bundle_cas_digest: publish(b"bundle")?,
+        skills_manifest_cas_digest: publish(b"skills")?,
+        mcp_bindings_cas_digest: publish(b"mcp")?,
+        memory_mb: 64,
+        drain_timeout: Duration::from_secs(1),
+        preflight_timeout: Duration::from_secs(1),
+        extra_args: vec![],
+    })
+    .await?;
+    Ok(Arc::new(host))
+}
+
+fn input<'a>(host: &Actors, op_id: &'a str, input: Value) -> Turn<'a> {
+    Turn {
+        input,
+        ..request(host.diagnostics().unwrap().epoch, "actor", op_id, 0)
+    }
+}
+
+fn state(host: &Actors, actor: &str) -> Value {
+    host.actor_state(actor, AUTH.owner_scope)
+        .unwrap()
+        .unwrap_or_default()
+}
+
+/// Keeps every input, and does what a `send` input says.
+fn mailbox(state: &Value, input: &Value) -> Result<Value> {
+    if input["payload"] == "poison" {
+        anyhow::bail!("refused by the Pack");
+    }
+    let mut seen = state.as_array().cloned().unwrap_or_default();
+    let mut proposal = input.get("send").cloned().unwrap_or(json!({}));
+    seen.push(input.clone());
+    proposal["state"] = json!(seen);
+    Ok(proposal)
+}
+
+#[tokio::test]
+async fn messages_and_wakes_arrive_once_across_a_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let send = json!({"send": {
+        "messages": [{"recipient":"next","payload":"a"},{"recipient":"next","payload":"b"}],
+        "wakes": [{"atMs":5,"payload":"tick"},{"atMs":now_ms()+3_600_000,"payload":"later"}],
+    }});
+    host.turn(&input(&host, "op", send)).await?;
+    assert_eq!(host.deliver_due().await?, 2, "one entry per actor");
+    host.shutdown().await?;
+    drop(host);
+
+    let host = actors(dir.path(), mailbox).await?;
+    assert_eq!(host.deliver_due().await?, 1);
+    assert_eq!(host.deliver_due().await?, 0);
+    let from = |payload| json!({"type":"matrix.message","from":"actor","payload":payload});
+    assert_eq!(state(&host, "next"), json!([from("a"), from("b")]));
+    assert_eq!(
+        state(&host, "actor")[1],
+        json!({"type":"matrix.wake","atMs":5,"payload":"tick"})
+    );
+    assert_eq!(host.diagnostics()?.deliveries.pending, 1);
+    host.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_message_backs_off_parks_and_blocks_nobody() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let send = json!({"send": {"messages": [
+        {"recipient":"next","payload":"poison"},{"recipient":"next","payload":"good"}
+    ]}});
+    host.turn(&input(&host, "op", send)).await?;
+    assert_eq!(host.deliver_due().await?, 1);
+    // The failed entry waits its second; the next one passes it.
+    assert_eq!(host.deliver_due().await?, 1);
+    assert_eq!(state(&host, "next")[0]["payload"], "good");
+    for attempts in 1..super::super::driver::MAX_ATTEMPTS {
+        host.home
+            .lock()
+            .writer
+            .delivery_failed(1, attempts, 0, false, "again")?;
+        assert_eq!(host.deliver_due().await?, 1);
+    }
+    let parked = host.parked_deliveries(10)?;
+    assert_eq!(
+        parked,
+        [ParkedDelivery {
+            id: 1,
+            kind: "message".into(),
+            actor: "next".into(),
+            attempts: 10,
+            error: Some("refused by the Pack".into()),
+        }]
+    );
+    assert_eq!(host.deliver_due().await?, 0);
+    assert!(host.resolve_parked(1, true)?);
+    assert_eq!(host.deliver_due().await?, 1);
+    host.shutdown().await?;
+    // A missing Pack is not the message's failure.
+    let attempts = host.home.lock().writer.due_deliveries(i64::MAX, 1)?[0].attempts;
+    host.home
+        .lock()
+        .writer
+        .delivery_failed(1, attempts, 0, false, "again")?;
+    assert_eq!(host.deliver_due().await?, 1);
+    assert_eq!(
+        host.home.lock().writer.due_deliveries(i64::MAX, 1)?[0].attempts,
+        attempts
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct Calls {
+    dispatched: AtomicUsize,
+    applied: AtomicBool,
+}
+
+/// Fails once after the send, then succeeds.
+struct Flaky(Arc<Calls>);
+
+impl EffectHandler for Flaky {
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async move {
+            let calls = self.0.dispatched.fetch_add(1, Ordering::SeqCst) + 1;
+            anyhow::ensure!(calls > 1, "connection lost");
+            Ok(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: json!({"id": request.effect_id, "attempt": request.attempt_generation}),
+            })
+        })
+    }
+
+    fn reconcile(&self, _: EffectRequest) -> BoxFuture<'_, Result<Reconciled>> {
+        Box::pin(async {
+            if !self.0.applied.load(Ordering::SeqCst) {
+                return Ok(Reconciled::NotApplied);
+            }
+            Ok(Reconciled::Settled(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: json!("found"),
+            }))
+        })
+    }
+}
+
+async fn run_effect(class: &str, applied: bool) -> Result<(usize, Value, EffectOutcome)> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let calls = Arc::new(Calls::default());
+    calls.applied.store(applied, Ordering::SeqCst);
+    let handlers = EffectHandlers::default().with("default", "start", Flaky(calls.clone()));
+    let (stop, stopped) = watch::channel(false);
+    let effects = tokio::spawn(host.clone().run_effects(handlers, stopped.clone()));
+    let driver = tokio::spawn(host.clone().run_driver(stopped));
+    let send = json!({"send": {"effects": [
+        {"effectId":"one","class":class,"payload":{"kind":"start"}},
+        {"effectId":"foreign","class":"idempotent","payload":{"kind":"unregistered"}},
+    ]}});
+    host.turn(&input(&host, "op", send)).await?;
+    let reported = async {
+        loop {
+            let seen = state(&host, "actor");
+            if let Some(report) = seen.get(1) {
+                break report.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let report = tokio::time::timeout(Duration::from_secs(20), reported).await?;
+    // Long enough for a wrong retry to show.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stop.send_replace(true);
+    effects.await?;
+    driver.await?;
+    assert_eq!(report["type"], "matrix.effect");
+    assert_eq!(host.effect(AUTH, "foreign")?.attempt.attempt_generation, 0);
+    let outcome = host.effect(AUTH, "one")?.outcome;
+    let dispatched = calls.dispatched.load(Ordering::SeqCst);
+    host.shutdown().await?;
+    Ok((dispatched, report["payload"].clone(), outcome))
+}
+
+#[tokio::test]
+async fn uncertain_effects_follow_their_class() -> Result<()> {
+    let report = |outcome: &str, result: Value| json!({"effectId":"one","kind":"start","outcome":outcome,"result":result});
+    let second = json!({"id":"one","attempt":2});
+    assert_eq!(
+        run_effect("idempotent", false).await?,
+        (2, report("applied", second.clone()), EffectOutcome::Applied)
+    );
+    assert_eq!(
+        run_effect("authoritative", false).await?,
+        (2, report("applied", second), EffectOutcome::Applied)
+    );
+    assert_eq!(
+        run_effect("authoritative", true).await?,
+        (1, report("applied", json!("found")), EffectOutcome::Applied)
+    );
+    assert_eq!(
+        run_effect("unverifiable", false).await?,
+        (1, report("unknown", Value::Null), EffectOutcome::Unknown)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let send = json!({"send": {"effects": [
+        {"effectId":"one","class":"unverifiable","payload":{"kind":"start"}}
+    ]}});
+    host.turn(&input(&host, "op", send)).await?;
+    {
+        // The process stops between the send and its receipt.
+        let mut home = host.home.lock();
+        let effect = home.writer.effect(AUTH, "one")?;
+        assert_eq!(effect.class, EffectClass::Unverifiable);
+        let attempt = home.writer.start_attempt(&effect.attempt)?;
+        home.writer.mark_may_have_sent(&attempt)?;
+    }
+    host.shutdown().await?;
+    drop(host);
+    let host = actors(dir.path(), mailbox).await?;
+    let calls = Arc::new(Calls::default());
+    let handlers = EffectHandlers::default().with("default", "start", Flaky(calls.clone()));
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+    let reported = async {
+        while host.deliver_due().await? == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(20), reported).await??;
+    stop.send_replace(true);
+    running.await?;
+    assert_eq!(calls.dispatched.load(Ordering::SeqCst), 0);
+    assert_eq!(state(&host, "actor")[1]["payload"]["outcome"], "unknown");
+    host.shutdown().await?;
+    Ok(())
+}

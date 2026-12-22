@@ -930,6 +930,19 @@ fn start_session_recovery(state: &Arc<AppState>) {
     }
 }
 
+async fn start_home_actors(
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    state: &Arc<AppState>,
+) {
+    let Some(home) = home else {
+        return;
+    };
+    matrix_server_runtime::server::quota_actor::start(&state.accounts, &home.service).await;
+    home.service
+        .start_actors(Default::default(), state.shutdown.clone())
+        .await;
+}
+
 async fn serve_axum(
     (bind, home_config): (SocketAddr, Option<PathBuf>),
     data_dir: PathBuf,
@@ -940,9 +953,7 @@ async fn serve_axum(
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
     let home = open_home_service(home_config.as_deref(), &state).await?;
-    if let Some(home) = &home {
-        matrix_server_runtime::server::quota_actor::start(&state.accounts, &home.service).await;
-    }
+    start_home_actors(home.as_deref(), &state).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);

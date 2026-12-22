@@ -320,7 +320,7 @@ async fn pending_deploy_leaves_ingress_available_and_redacts_failures() -> Resul
     let bytes = serde_json::to_vec(&config(tmp.path()))?;
     let opened = open_from_config_json(&bytes, Arc::new(|_| Ok(()))).await?;
     let paused = Arc::new(Paused::default());
-    opened.service.home.lock().await.deployer = Some(paused.clone());
+    opened.service.home.lock().await.deployers = vec![paused.clone()];
     let deployment = http(
         &opened,
         DEPLOY,
@@ -467,5 +467,111 @@ async fn the_quota_hold_pack_repeats_shadow_changes_and_survives_restart() -> Re
     assert_eq!(state["revision"], 5);
     let cleared = shadow.reset("a", now + 3_600_000, 6).unwrap();
     assert_eq!(repeat(&opened.service, &cleared).await?, agreed(false));
+    opened.shutdown().await
+}
+
+/// A Pack that keeps the inputs its actors took and forwards `to`.
+fn relay() -> Value {
+    let source = r#"export default { async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/healthz') return new Response('ok');
+        const {snapshot, op_id, input, now_ms} = await request.json();
+        const reply = {actorId:snapshot.actorId, expectedVersion:snapshot.version, opId:op_id,
+            state:[...(snapshot.state ?? []), input.payload ?? 'start'], events:[],
+            messages: input.to ? [{recipient:input.to, payload:'hello'}] : [],
+            wakes: input.to ? [{atMs: now_ms, payload:'tick'}] : [],
+            effects:[], reservations:[], resources:[], objects:[]};
+        return new Response(JSON.stringify(reply));
+    }}"#;
+    let mut pack = artifact("relay");
+    pack["component_id"] = json!("relay");
+    pack["module_source"] = json!(source);
+    pack
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (v1, v2, relay) = (artifact("v1"), artifact("v2"), relay());
+    let single = settings(tmp.path(), &[&v1, &v2]);
+    let mut cfg: Value = serde_json::from_slice(&single)?;
+    let digest = hex_sha256(relay.to_string().as_bytes());
+    cfg["pack_runtime"]["components"] =
+        json!([{"component_id":"relay","max_memory_mb":64,"first_party_digests":[digest]}]);
+    let both = serde_json::to_vec(&cfg)?;
+
+    // Adding a component leaves an accepted release of the first alone.
+    let opened = start(&single).await?;
+    activate(&opened, &v1, None, "normal").await;
+    commit(&opened, 1, json!({"release":"v1"})).await?;
+    opened.shutdown().await?;
+    drop(opened);
+    let opened = start(&both).await?;
+    let unready = json!({"actor":"a","component_id":"relay","op_id":"early","input":{}});
+    http(
+        &opened,
+        TURN,
+        unready.clone(),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    let mut deploy = request(&relay, None);
+    deploy["component_id"] = json!("relay");
+    let deployed = http(&opened, DEPLOY, deploy, StatusCode::OK).await;
+    assert_eq!(deployed["component_id"], "relay");
+    commit(&opened, 2, json!({"release":"v1","prior":"v1"})).await?;
+    activate(&opened, &v2, Some(&v1), "normal").await;
+    let send = json!({"actor":"a","component_id":"relay","op_id":"send","input":{"to":"b"}});
+    http(&opened, TURN, send, StatusCode::OK).await;
+    // An actor stays with the component that created it.
+    for (actor, component) in [("a", "test"), ("actor", "relay")] {
+        let wrong = json!({"actor":actor,"component_id":component,"op_id":"wrong","input":{}});
+        let refused = http(&opened, TURN, wrong, StatusCode::CONFLICT).await;
+        assert_eq!(refused, json!({"error":"target_mismatch"}));
+    }
+    for (op_id, kind) in [("matrix.message.1.1", "x"), ("mine", "matrix.message")] {
+        let forged =
+            json!({"actor":"a","component_id":"relay","op_id":op_id,"input":{"type":kind}});
+        http(&opened, TURN, forged, StatusCode::BAD_REQUEST).await;
+    }
+    opened.shutdown().await?;
+    drop(opened);
+
+    // Both releases come back, and the queue with them.
+    let opened = start(&both).await?;
+    let diag = http(&opened, DIAGNOSTICS, Value::Null, StatusCode::OK).await;
+    assert_eq!(diag["active_generation"], v2["generation_id"]);
+    assert_eq!(
+        diag["components"][1]["active_generation"],
+        relay["generation_id"]
+    );
+    assert_eq!(diag["pending_deliveries"], 2);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    opened
+        .service
+        .start_actors(Default::default(), stopped)
+        .await;
+    let delivered = async {
+        while opened.service.local_state("b").await?.is_none()
+            || opened.service.local_state("a").await? != Some(json!(["start", "tick"]))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), delivered).await??;
+    stop.send_replace(true);
+    assert_eq!(
+        opened.service.local_state("b").await?,
+        Some(json!(["hello"]))
+    );
+    commit(&opened, 3, json!({"release":"v2","prior":"v1"})).await?;
+    let parked = app(opened.service.clone())
+        .oneshot(Request::get("/api/home-admission/v1/deliveries").body(Body::empty())?)
+        .await?;
+    assert_eq!(parked.status(), StatusCode::OK);
+    let missing = json!({"id":1,"action":"retry"});
+    let path = "/api/home-admission/v1/deliveries";
+    http(&opened, path, missing, StatusCode::NOT_FOUND).await;
     opened.shutdown().await
 }

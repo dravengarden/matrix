@@ -1,7 +1,10 @@
 //! Both ingress modes serialize authentication and commits with their writer.
 use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
-use crate::{actor_ledger::Receipt, actor_runtime::RuntimeDiagnostics};
+use crate::{
+    actor_ledger::{ParkedDelivery, Receipt},
+    actor_runtime::{EffectHandlers, RuntimeDiagnostics},
+};
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::DrainOutcome;
 use parking_lot::Mutex;
@@ -42,6 +45,30 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
         _shutdown: watch::Receiver<bool>,
     ) -> anyhow::Result<Option<JoinHandle<()>>> {
         Ok(None)
+    }
+
+    /// Deliver queued actor input until `shutdown`.
+    fn run_driver(&self, _shutdown: watch::Receiver<bool>) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// Run registered effects until `shutdown`.
+    fn run_effects(
+        &self,
+        _handlers: EffectHandlers,
+        _shutdown: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// Blocking.
+    fn parked_deliveries(&self, _limit: usize) -> anyhow::Result<Vec<ParkedDelivery>> {
+        Err(AdmissionError::NotSessionHome.into())
+    }
+
+    /// Blocking.
+    fn resolve_parked(&self, _id: i64, _retry: bool) -> anyhow::Result<bool> {
+        Err(AdmissionError::NotSessionHome.into())
     }
 
     fn admit_session(
@@ -132,6 +159,30 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> HomeAdmissionBackend
         self.clone()
             .spawn_maintenance_loop(interval, shutdown)
             .map(Some)
+    }
+
+    fn run_driver(&self, shutdown: watch::Receiver<bool>) -> BoxFuture<'static, ()> {
+        Box::pin(ActorRuntimeHost::run_driver(self.clone(), shutdown))
+    }
+
+    fn run_effects(
+        &self,
+        handlers: EffectHandlers,
+        shutdown: watch::Receiver<bool>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(ActorRuntimeHost::run_effects(
+            self.clone(),
+            handlers,
+            shutdown,
+        ))
+    }
+
+    fn parked_deliveries(&self, limit: usize) -> anyhow::Result<Vec<ParkedDelivery>> {
+        ActorRuntimeHost::parked_deliveries(self, limit)
+    }
+
+    fn resolve_parked(&self, id: i64, retry: bool) -> anyhow::Result<bool> {
+        ActorRuntimeHost::resolve_parked(self, id, retry)
     }
 
     fn admit_session(
