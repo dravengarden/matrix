@@ -5,6 +5,9 @@
 //! and "Revision 6: concurrent sessions per account").
 use super::*;
 
+/// The reason of an `ok` state entered because a rate limit ran out.
+pub(super) const RATE_LIMIT_ENDED: &str = "rate_limit_ended";
+
 /// The account gate of every dispatch of `session` (user prompts and
 /// supervised follow-ups alike). `Err` is the session's visible wait.
 pub async fn before_dispatch(state: &Arc<AppState>, session: &str) -> Result<(), String> {
@@ -83,11 +86,16 @@ impl Controls {
                     Some((reason, until)) => {
                         (AccountState::RateLimited, reason.as_str(), Some(*until))
                     }
-                    None => (AccountState::Ok, "rate_limit_ended", None),
+                    None => (AccountState::Ok, RATE_LIMIT_ENDED, None),
                 };
                 self.enter(&control, next, reason, until, Some(control.revision), false)
                     .await
                     .map_err(|_| wait("the account's state changed; send again"))?;
+                self.cache.quota_shadow.lock().settle(
+                    meta.provider_account_id.as_str(),
+                    limits.as_ref(),
+                    now_ms(),
+                );
                 // The clear awaited a store write: recheck admission, account
                 // state and pending signals before this dispatch proceeds.
                 // A hold that ended again meanwhile is reconciled by the

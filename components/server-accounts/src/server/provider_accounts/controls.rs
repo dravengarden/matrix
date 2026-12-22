@@ -36,6 +36,7 @@ pub mod http;
 mod logout;
 mod plan;
 mod reconcile;
+mod shadow;
 pub use dispatch::{before_dispatch, handoff};
 pub use reconcile::{start, turn_end_listener};
 
@@ -396,6 +397,9 @@ pub struct Cache {
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
     writes: Arc<tokio::sync::Mutex<()>>,
+    /// Independent quota holds observed beside the enforced limit; they
+    /// decide nothing (`policy::quota_hold`).
+    quota_shadow: parking_lot::Mutex<policy::quota_hold::Shadow>,
     /// Refresh ordering: a load applies only when no load that started
     /// later already applied, so an older snapshot never replaces a newer
     /// one (a block is never reopened by a slow concurrent refresh).
@@ -678,12 +682,15 @@ impl Controls {
         };
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
             || self.env.admitted(&meta.provider_account_id);
-        policy::gate(&GateInput {
+        let input = GateInput {
             admitted,
             control: control.as_ref(),
             quota_group: group,
             now_ms: now_ms(),
-        })
+        };
+        let gate = policy::gate(&input);
+        self.compare_quota_shadow(meta, &input, &gate);
+        gate
     }
 
     /// Why a governed session's queue stays parked now, from the cache. The
@@ -816,6 +823,11 @@ impl Controls {
         if control.state == AccountState::Blocked && next != AccountState::Blocked {
             self.cancel_undispatched_logouts(&control.account_id)
                 .await?;
+        }
+        // An owner action forgets the limit. The first dispatch after a
+        // limit ended settles the shadow against usage itself.
+        if next == AccountState::Ok && reason != dispatch::RATE_LIMIT_ENDED {
+            self.cache.quota_shadow.lock().reset(&control.account_id);
         }
         // Refreshed before the lock is released: every reader serialized
         // behind it sees this write.

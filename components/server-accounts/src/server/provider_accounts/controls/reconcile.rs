@@ -115,6 +115,7 @@ impl Controls {
         if !meta.provider_account_id.is_default() {
             let owner = meta.owner_user_id.clone().unwrap_or_default();
             let transition = self.scope_rate_limit(meta, transition, turn_model).await;
+            self.observe_quota_shadow(&account);
             while let Err(error) = self
                 .raise(&account, &owner, &meta.provider, &transition)
                 .await
@@ -127,6 +128,7 @@ impl Controls {
                 );
                 tokio::time::sleep(TICK).await;
             }
+            self.record_quota_shadow(&account, &transition);
         }
         let mut pending = self.cache.pending_signals.lock();
         if let Some(count) = pending.get_mut(&account) {

@@ -1,4 +1,5 @@
 import { test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { assert, assertEquals, assertThrows } from "../../../tools/test-assert.ts";
 import {
   ActorSdkValidationError,
@@ -244,4 +245,34 @@ test("an earlier wake cannot clear a renewed hold, and exhausted usage can omit 
     home.wakes.map((wake) => wake.atMs),
     [t2 + DEFAULT_RATE_LIMIT_MS],
   );
+});
+
+type VectorStep = { readonly group: string | null; readonly nowMs: number } & (
+  | { readonly op: "refuse"; readonly resetMs: number | null }
+  | { readonly op: "settle"; readonly exhausted: boolean; readonly resetMs: number | null }
+  | { readonly op: "dispatch"; readonly heldUntilMs: number | null }
+);
+
+test("quota holds match the vectors the Controller's shadow is held to", () => {
+  const vectors: readonly { readonly name: string; readonly steps: readonly VectorStep[] }[] =
+    JSON.parse(readFileSync(new URL("./quota-hold-vectors.json", import.meta.url), "utf8"));
+  assert(vectors.length > 0);
+  for (const { name, steps } of vectors) {
+    let state = initialQuotaState(accountId);
+    for (const [index, step] of steps.entries()) {
+      const { group, nowMs } = step;
+      if (step.op === "refuse") {
+        state =
+          group === null
+            ? recordAccountWideLimit(state, nowMs, step.resetMs)
+            : recordGroupRateLimit(state, group, nowMs, step.resetMs);
+      } else if (step.op === "settle") {
+        state = onPostExpiryDispatchResult(state, group, nowMs, step.exhausted, step.resetMs);
+      } else {
+        const decision = evaluateDispatchEligibility(state, group, nowMs);
+        const heldUntilMs = decision.eligible ? null : decision.untilMs;
+        assertEquals([name, index, heldUntilMs], [name, index, step.heldUntilMs]);
+      }
+    }
+  }
 });

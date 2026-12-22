@@ -293,8 +293,13 @@ confers writer authority or acknowledges a durable deletion.
   remain eligible. Explicit account-wide limits still govern every group.
 - The first dispatch after expiry clears the limit unless usage shows the
   quota still exhausted, which extends it.
+- Until the takeover the Controller evaluates the same holds in shadow, in
+  memory, and logs each distinct difference from the enforced limit. The
+  shadow never changes a dispatch. An account found in an account-wide
+  limit at startup is not compared until that limit is gone.
 
-Source: `components/store/src/account_controls.rs`.
+Source: `components/store/src/account_controls.rs`,
+`components/store/src/account_controls/quota_hold.rs`.
 
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
@@ -304,6 +309,10 @@ Source: `components/store/src/account_controls.rs`.
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::stale and unsafe reset reports still park refused dispatches for one hour`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an exhausted probe extends its group and recovery clears only that group`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an earlier wake cannot clear a renewed hold, and exhausted usage can omit its reset`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::quota holds match the vectors the Controller's shadow is held to`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::shadow_holds_match_the_provider_pack_vectors`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::independent_holds_only_ever_admit_what_widening_parks`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::the_quota_shadow_keeps_groups_apart_without_changing_the_widened_limit`
 
 ### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
 

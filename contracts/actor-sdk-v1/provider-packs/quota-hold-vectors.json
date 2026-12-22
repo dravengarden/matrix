@@ -1,0 +1,230 @@
+[
+  {
+    "name": "groups hold independently and unknown models wait for the last",
+    "steps": [
+      {
+        "op": "refuse",
+        "group": "gemini",
+        "nowMs": 1000,
+        "resetMs": 5000
+      },
+      {
+        "op": "refuse",
+        "group": "claude_gpt",
+        "nowMs": 1000,
+        "resetMs": 9000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 4999,
+        "heldUntilMs": 5000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 5000,
+        "heldUntilMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": "claude_gpt",
+        "nowMs": 5000,
+        "heldUntilMs": 9000
+      },
+      {
+        "op": "dispatch",
+        "group": "other",
+        "nowMs": 1000,
+        "heldUntilMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": null,
+        "nowMs": 5000,
+        "heldUntilMs": 9000
+      }
+    ]
+  },
+  {
+    "name": "an account-wide hold governs every group, then group holds apply",
+    "steps": [
+      {
+        "op": "refuse",
+        "group": "gemini",
+        "nowMs": 1000,
+        "resetMs": 9000
+      },
+      {
+        "op": "refuse",
+        "group": null,
+        "nowMs": 1000,
+        "resetMs": 5000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 2000,
+        "heldUntilMs": 5000
+      },
+      {
+        "op": "dispatch",
+        "group": "claude_gpt",
+        "nowMs": 2000,
+        "heldUntilMs": 5000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 5000,
+        "heldUntilMs": 9000
+      },
+      {
+        "op": "dispatch",
+        "group": "claude_gpt",
+        "nowMs": 5000,
+        "heldUntilMs": null
+      }
+    ]
+  },
+  {
+    "name": "the later end wins and unusable resets hold one hour",
+    "steps": [
+      {
+        "op": "refuse",
+        "group": "gemini",
+        "nowMs": 1000,
+        "resetMs": 5000
+      },
+      {
+        "op": "refuse",
+        "group": "gemini",
+        "nowMs": 2000,
+        "resetMs": 4000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 4500,
+        "heldUntilMs": 5000
+      },
+      {
+        "op": "refuse",
+        "group": "claude_gpt",
+        "nowMs": 1000,
+        "resetMs": 1000
+      },
+      {
+        "op": "dispatch",
+        "group": "claude_gpt",
+        "nowMs": 1000,
+        "heldUntilMs": 3601000
+      },
+      {
+        "op": "refuse",
+        "group": "later",
+        "nowMs": 1000,
+        "resetMs": 691201001
+      },
+      {
+        "op": "dispatch",
+        "group": "later",
+        "nowMs": 1000,
+        "heldUntilMs": 3601000
+      },
+      {
+        "op": "refuse",
+        "group": "longest",
+        "nowMs": 1000,
+        "resetMs": 691201000
+      },
+      {
+        "op": "dispatch",
+        "group": "longest",
+        "nowMs": 1000,
+        "heldUntilMs": 691201000
+      }
+    ]
+  },
+  {
+    "name": "a probe clears or extends only its own ended hold",
+    "steps": [
+      {
+        "op": "refuse",
+        "group": "gemini",
+        "nowMs": 1000,
+        "resetMs": 5000
+      },
+      {
+        "op": "refuse",
+        "group": "claude_gpt",
+        "nowMs": 1000,
+        "resetMs": 5000
+      },
+      {
+        "op": "settle",
+        "group": "gemini",
+        "nowMs": 4000,
+        "exhausted": false,
+        "resetMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 4000,
+        "heldUntilMs": 5000
+      },
+      {
+        "op": "settle",
+        "group": "gemini",
+        "nowMs": 5000,
+        "exhausted": false,
+        "resetMs": null
+      },
+      {
+        "op": "settle",
+        "group": "claude_gpt",
+        "nowMs": 5000,
+        "exhausted": true,
+        "resetMs": 8000
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 5000,
+        "heldUntilMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": "claude_gpt",
+        "nowMs": 5000,
+        "heldUntilMs": 8000
+      },
+      {
+        "op": "refuse",
+        "group": null,
+        "nowMs": 5000,
+        "resetMs": 6000
+      },
+      {
+        "op": "settle",
+        "group": null,
+        "nowMs": 6000,
+        "exhausted": false,
+        "resetMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": "gemini",
+        "nowMs": 6000,
+        "heldUntilMs": null
+      },
+      {
+        "op": "dispatch",
+        "group": null,
+        "nowMs": 6000,
+        "heldUntilMs": 8000
+      }
+    ]
+  }
+]

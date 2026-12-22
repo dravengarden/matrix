@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod quota_hold;
+
 /// The proxy's JSON-RPC error prefix of a backend refusal (`proxy.mjs`).
 pub const REFUSAL_PREFIX: &str = "antigravity_backend_refusal:";
 /// The proxy's JSON-RPC error prefix of a built-in tool that executed.

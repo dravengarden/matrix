@@ -286,6 +286,7 @@
           ./contracts/frontend-performance-budgets.json
           ./contracts/frontend-performance-report.fixture.json
           ./contracts/cowboy-ws-compaction-vectors.json
+          ./contracts/actor-sdk-v1/provider-packs/quota-hold-vectors.json
           ./contracts/code-buffer-client.fixture.json
           ./contracts/code-buffer-sync.fixture.json
           ./contracts/code-buffer-sync-budget.fixture.json

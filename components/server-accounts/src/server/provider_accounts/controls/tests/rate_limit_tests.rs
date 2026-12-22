@@ -309,3 +309,61 @@ async fn m2_orchestrator_quota_turn_bound_attribution_legacy_and_acceptance_gate
     .await;
     assert_eq!(control(&controls).await.reason, "rate_limited");
 }
+
+/// The holds the shadow observes for the account.
+fn shadow(controls: &Controls) -> Option<policy::quota_hold::QuotaHolds> {
+    controls.cache.quota_shadow.lock().holds(ACCOUNT).cloned()
+}
+
+#[tokio::test]
+async fn the_quota_shadow_keeps_groups_apart_without_changing_the_widened_limit() {
+    let (fake, controls, _root) = fixture().await;
+    fake.models.lock().insert("s1".into(), CLAUDE.into());
+    fake.models.lock().insert("s2".into(), GEMINI.into());
+    let reset = (now_ms() / 1000 + 4 * 3600) * 1000;
+    *fake.rate_limits.lock() = Some(claude_exhausted(reset));
+    end(&controls, &fake, "s1", &rate_limited()).await;
+    end(&controls, &fake, "s2", &rate_limited()).await;
+    let holds = shadow(&controls).unwrap();
+    assert_eq!(holds.account_wide, None);
+    assert_eq!(holds.groups["claude_gpt"], reset);
+    // Gemini's own hour ends long before the widened limit does.
+    assert!(holds.groups["gemini"] < reset);
+    assert_eq!(
+        holds.held_until(Some("gemini"), holds.groups["gemini"]),
+        None
+    );
+    let widened = control(&controls).await;
+    assert_eq!(widened.reason, "rate_limited");
+    assert_eq!(widened.until_ms, Some(reset));
+    parked(controls.before_dispatch("s2").await, "until");
+    // The owner's clear forgets the holds with the limit.
+    controls
+        .enter(&widened, AccountState::Ok, "owner_clear", None, None, false)
+        .await
+        .unwrap();
+    controls.before_dispatch("s1").await.unwrap();
+    assert!(shadow(&controls).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_quota_shadow_settles_with_the_dispatch_that_ends_the_limit() {
+    let (fake, controls, _root) = fixture().await;
+    fake.models.lock().insert("s1".into(), CLAUDE.into());
+    let current = control(&controls).await;
+    controls
+        .enter(
+            &current,
+            AccountState::RateLimited,
+            "rate_limited:claude_gpt",
+            Some(now_ms() - 1),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let reset = (now_ms() / 1000 + 3600) * 1000;
+    *fake.rate_limits.lock() = Some(claude_exhausted(reset));
+    parked(controls.before_dispatch("s1").await, "until");
+    assert_eq!(shadow(&controls).unwrap().groups["claude_gpt"], reset);
+}
