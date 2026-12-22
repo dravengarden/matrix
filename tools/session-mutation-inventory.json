@@ -1303,6 +1303,24 @@
     "sql:update:provider_account_registries": 1,
     "sql:update:session_folders": 1
   },
+  "components/store/src/store/agents/sequence.rs": {
+    "call:add_private_revision": 1,
+    "call:cancel_session_policy": 1,
+    "call:create_agent": 1,
+    "call:create_stable_agent": 1,
+    "call:edit_private_profile": 1,
+    "call:insert_session": 1,
+    "call:insert_user": 1,
+    "call:insert_user_session": 1,
+    "call:replace_agent": 1,
+    "call:reserve_head_policy": 1,
+    "call:reserve_session_policy": 1,
+    "call:stage_context_at_head": 1,
+    "sql:insert_into:provider_account_registries": 1,
+    "sql:insert_into:provider_accounts": 1,
+    "sql:insert_into:session_folders": 1,
+    "sql:update:session_folders": 2
+  },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
   },

@@ -37,6 +37,10 @@ pub(super) struct HubController {
 }
 
 impl HubController {
+    pub(super) fn state(&self) -> &Arc<crate::server::AppState> {
+        &self.fixture.state
+    }
+
     async fn attach(&self) {
         let stream = self.machine.connect();
         let bootstrap = RemoteBootstrap::from_stream("/nonexistent/broker.sock".into(), stream)

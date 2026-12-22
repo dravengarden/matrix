@@ -81,6 +81,9 @@ private_rows!(super::PostgresStorage, sqlx::Postgres);
 private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
 pub mod replacement;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used)]
+pub mod sequence;
 pub mod stable;
 pub struct AgentChange<'a> {
     pub id: &'a str,

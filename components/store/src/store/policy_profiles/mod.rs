@@ -41,7 +41,7 @@ pub enum Input {
     Frozen,
     Signed,
 }
-const REQUIRED: &[Input] = &[
+pub(in crate::store) const REQUIRED: &[Input] = &[
     Input::Global,
     Input::Vendor,
     Input::Identity,
