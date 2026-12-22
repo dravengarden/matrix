@@ -217,23 +217,35 @@ recovery.
 ## Core Invariants (Fixed Rules)
 
 1. **Claude Account Ban Prevention (Hard Priority Above Availability, Speed &
-   Convenience), Antigravity Custody & Safety Flags.**
-   - **Claude (`claude-code`, `matrix-pi-anthropic`) — Section 4 (`C1`–`C10`):**
+   Convenience — OVH `claude-code` as Strictly Admitted Automatic Candidate),
+   Antigravity Custody & Safety Flags.**
+   - **Claude (`claude-code` on OVH) — Owner Decision & Section 4 (`C1`–`C10`):**
      Preventing a Claude account ban ranks **strictly above availability, speed
-     and convenience**. Rust (`session:<id>`, `ClaudeAccountGate` in
-     `provider_accounts/controls` + `native_admission`, and `scheduler.rs`)
-     hard-enforces ten invariants (`C1`–`C10`): **zero** automatic prompt,
-     continue, retry, probe, resend or `steward.model_eval` to Claude; **never**
-     replay an uncertain Claude turn; **zero** Claude-to-Claude account rotation
-     or evasion of holds/limits/refusals/verification; **never** an automatic
-     inbound failover target (**Suggest-only**, human-accepted one session at a
-     time); **zero** bursts on quota reset, Controller restart or hold release;
-     unchanged per-account concurrency, OVH host pin, launch, identity,
-     credentials and IPv4 egress; **whole-account person-only holds** on
-     high-risk signals (reusing `provider_account_controls`); and in Slice 5
-     (after Stage 4 + owner approval) at most **dormant outbound switch-away**
-     from exhausted Claude to a non-Anthropic vendor sending **0 bytes** to
-     Claude (pure-Rust digest, no final Claude summary).
+     and convenience**, while letting the owner use paid Claude quota rather
+     than leaving it idle. **Owner decision:** `claude-code` on OVH **MAY be an
+     automatic switch target** (both inbound and outbound) once Hub Sunset
+     Stage 4's Claude migration safety checks pass (Slice 5, `C10`), enforced
+     in Rust (`session:<id>`, shared per-account `ClaudeAccountGate` in
+     `provider_accounts/controls` + `native_admission`, and `scheduler.rs`) by
+     ten invariants (`C1`–`C10`): **only** the existing OVH `claude-code` path
+     (byte-identical worker/launch/credentials/egress/identity, zero fallback
+     route if OVH is offline, `C1`); deliver **only** the session's own waiting
+     prompt + local handover digest **exactly once** when proven unsent (zero
+     probes, warm-ups or uncertain resends, `C2`); **one shared Rust
+     `ClaudeAccountGate` per account** keeping existing concurrency caps,
+     serializing all inbound switches through **one fair FIFO queue** (1 at a
+     time, spaced ≥ 60 s, max 6/h, ≥ 60 s post-reset/restart/release quiet
+     window, zero waves, `C3`); **whole-account person-only holds** on
+     high-risk signals (auth/verification/policy/anomalous 429/repeated refusal)
+     while ordinary quota (`RateLimited` with known `resetsAt`) simply skips
+     Claude (`C4`); **headroom reserve** from the existing 5-min collector
+     (`five_hour ≤ 75%`, `seven_day ≤ 80%`, fresh ≤ 10 m, zero extra usage
+     queries, `C5`); **zero** Claude-to-Claude account rotation (`C6`);
+     **dormant outbound switch-away** from exhausted Claude sending **0 bytes**
+     to Claude (local Rust digest, no final Claude summary, `C7`); **zero**
+     retry or cross-Provider relay of safety refusals (`C8`); and **zero**
+     supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` or
+     `steward.model_eval` prompts to Claude at first (`C9`).
    - **Antigravity (`req-zvd62w`, `req-9d9b13`):** The living accounts contract
      **forbids automatic quota-driven account switching / alternative-account
      fallback (`req-zvd62w`) and automatic continuation loops (`req-9d9b13`)**
@@ -244,7 +256,7 @@ recovery.
      `provider safety flag on the content`):** Permanently **never retried and
      never automatically moved to another Provider** (always Tier 0 stop →
      person; repeated cross-session Claude refusals hold the whole Claude
-     account under `C7`/`C8`).
+     account under `C4`/`C8`).
 2. **At-most-once delivery and dormancy.** `session:<id>` (Rust) rejects
    `SwitchAgent`, `CompactOrRollover` and `RestartWorker` unless dormant/safe
    (no running turn, tool permission, elicitation, claimed notice attempt,
@@ -298,8 +310,8 @@ flowchart TB
 | --- | --- | --- | --- |
 | `session:<id>` | Rust actor (`session` slot; Hub before Stage 7/8) | Authoritative session facts, queue, dormancy, work leases, agent segments, closed 6-command gate, Rust safety/authority/floor checks | Policy rule authoring, multi-session spreading, diagnostic LLM evals |
 | `steward:<session_id>` | TypeScript Pack (`session-steward` component, lazy per opted-in session) | Chosen profile ref & version, cached session mirror `(ownerGen, sessionRev)`, open cases, switch/attempt history, active wakes, monotonic budgets, last decisions | Workers, Machines, SQLite/Store directly, credentials, other sessions directly |
-| `capacity` | TypeScript Pack singleton (hosted in `quota-hold` or `capacity` component) | Account/group hold index, active 60 s switch leases, soft concurrency ceilings for non-Claude targets, currently-parked watch list, staggered wake release | Session transcripts, prompts, all 1,200 idle sessions, Claude account-safety enforcement (owned by Rust `ClaudeAccountGate`) |
-| `ClaudeAccountGate` | Rust Controller Account Control (`provider_accounts/controls` + `native_admission`) | Single shared per-account Claude safety owner: whole-account `provider_account_controls` holds (`C7`), unchanged per-account concurrency ceiling, post-reset/restart/hold-release pacing (`C5`), zero-Steward-send/rotation/inbound enforcement (`C1`–`C4`, `C8`–`C10`) | Policy rule authoring, non-Claude target spreading |
+| `capacity` | TypeScript Pack singleton (hosted in `quota-hold` or `capacity` component) | Account/group hold index, active 60 s switch leases, soft concurrency ceilings for non-Claude targets, currently-parked watch list, staggered wake release | Session transcripts, prompts, all 1,200 idle sessions, Claude per-account admission (owned by Rust `ClaudeAccountGate`) |
+| `ClaudeAccountGate` | Rust Controller Account Control (`provider_accounts/controls` + `native_admission`) | Single shared per-account Claude admission owner: fair per-account FIFO queue, 1-at-a-time spaced inbound switches (≥ 60 s, ≤ 6/h), ≥ 60 s post-reset/restart/release quiet window (`C3`), cached headroom check (`≤ 75%` 5h / `≤ 80%` 7d, ≤ 10 m fresh, `C5`), unchanged concurrency ceiling, whole-account person-only holds (`C4`), zero rotation (`C6`) & migration safety gate (`C10`) | Policy rule authoring, non-Claude target spreading |
 | `quota:<account>` | TypeScript Pack (`quota-hold` component, already live) | Per-account / per-group `QuotaHolds` & reset deadlines (`req-a8k4mg`) | Session subscriber lists (notifies `capacity` only) |
 | `scheduler.rs` | Rust K2 host | Class 3 `steward.model_eval` (1 at a time, 30 s spacing, non-Claude, tool-less) and temporary pre-Stage 7 Hub bridge handlers | Policy rules |
 
@@ -404,10 +416,10 @@ committing, and replies `accepted | refused | stale`.
 
 | Command | Rust preconditions in `session:<id>` | Action taken by `session:<id>` |
 | --- | --- | --- |
-| `SwitchAgent { targetAgentId, leaseId?, mode, digestHint }` | Dormant, zero uncertain effects, `switch_agents` grant, target listed in profile, passes `PlacementFloor`/`SafetyFloor` & `C2`/`C3`/`C8`/`C9` (never inbound to Claude, never Claude-to-Claude, never safety-refused, zero Claude requests on outbound switch-away) | Reserves S2 advance (`cmdOpId`), drives `AdvanceSessionAgent`, writes additive `agent_switched` marker, retains queue & S3 work |
-| `Continue { promptText, evidenceRef, causalChainId }` | Idle (`EndTurn`), queue unpaused, non-Claude (`C1`), `continue_goal` / `verify_deterministic` / `coordinate` grant, within budget | Enqueues 1 bounded prompt (deduped by `cmdOpId`/`causalChainId`); prompt send obeys Class 3 + 30 s spacing |
-| `CompactOrRollover { mode: "compact" \| "rollover" }` | Dormant, zero uncertain effects, non-Claude (`C1` forbids auto `/compact` or Claude summary), `rollover_on_context` grant | Triggers deterministic Context Rollover (`context_rollover.rs`) or in-provider `/compact` |
-| `RestartWorker { mode: "clean_recycle" }` | Pre-effect clean crash only (zero `MayHaveSent`/`UncertainEffect`, `crashed_drain` exit proven), non-Claude (`C1`), `restart_on_clean_crash` grant | Clears `failure_hold` once and recycles worker cleanly |
+| `SwitchAgent { targetAgentId, leaseId?, mode, digestHint }` | Dormant, zero uncertain effects, `switch_agents` grant, target listed in profile, passes `PlacementFloor`/`SafetyFloor` & `ClaudeAccountGate` (`C1`–`C8`, `C10`: OVH `claude-code` only, proven-unsent waiting prompt, fair FIFO 1-at-a-time spaced, fresh headroom reserve, no high-risk hold, no Claude→Claude rotation, outbound 0-byte local digest, never safety-refused) | Reserves S2 advance (`cmdOpId`), drives `AdvanceSessionAgent`, writes additive `agent_switched` marker, retains queue & S3 work |
+| `Continue { promptText, evidenceRef, causalChainId }` | Idle (`EndTurn`), queue unpaused, non-Claude (`C9` keeps Steward-written prompts OFF on Claude), `continue_goal` / `verify_deterministic` / `coordinate` grant, within budget | Enqueues 1 bounded prompt (deduped by `cmdOpId`/`causalChainId`); prompt send obeys Class 3 + 30 s spacing |
+| `CompactOrRollover { mode: "compact" \| "rollover" }` | Dormant, zero uncertain effects, non-Claude (`C9` forbids auto `/compact` or Claude summary), `rollover_on_context` grant | Triggers deterministic Context Rollover (`context_rollover.rs`) or in-provider `/compact` |
+| `RestartWorker { mode: "clean_recycle" }` | Pre-effect clean crash only (zero `MayHaveSent`/`UncertainEffect`, `crashed_drain` exit proven), non-Claude (`C9`), `restart_on_clean_crash` grant | Clears `failure_hold` once and recycles worker cleanly |
 | `ParkSession { mode: "all_exhausted" \| "human_required", reasonCode, sharedCauseKey?, resetAtMs?, details }` | Always allowed (narrowing/safety) | Sets visible Steward park banner & status, emits deduplicated Owner push notification, pauses auto-drain |
 | `RecordEscalation { target: "owner" \| "parent", severity, reasonCode, sharedCauseKey?, evidence }` | Always allowed (read/notify only) | `owner` → deduplicated Owner banner/push; `parent` → S3 `peer_notice` / `Message` to `session:<parent>` |
 
@@ -691,10 +703,12 @@ this by pairing the vertical **delegation tree** with the horizontal
 **`quota:<account>` → `capacity` resource layer**:
 1. **Single authoritative hold:** The first refusal records the hold once in
    `quota:<account>` and notifies singleton `capacity` once.
-2. **Coordinated spreading:** Each affected `steward:<node>` asks `capacity`
-   for a 60 s `SwitchLease`; `capacity` spreads all branches across eligible
-   non-Claude targets in one serialized actor (while Rust `ClaudeAccountGate`
-   hard-blocks any automatic inbound wave into Claude under `C3`/`C5`).
+2. **Coordinated spreading & single Claude fair queue:** Each affected
+   `steward:<node>` asks `capacity` for a 60 s `SwitchLease` over non-Claude
+   targets, while any branch targeting OVH `claude-code` enters Rust
+   `ClaudeAccountGate`'s **one shared per-account fair FIFO queue** (admitted
+   1 at a time, ≥ 60 s spaced, max 6/h, headroom-gated, zero waves under
+   `C3`/`C5`).
 3. **Alert coalescing (`sharedCauseKey`):** Clean switches stay silent to
    parents. When multiple branches park on the same `sharedCauseKey` (e.g.
    `account:<id>:<group>` or `machine:<id>`), `steward:P` coalesces sibling
@@ -834,7 +848,7 @@ automatic Steward rule:
 | Family | Gates failed | Decision | Rationale |
 | --- | --- | --- | --- |
 | **F1. Normal `EndTurn` → short "continue"** | **G1, G2** (unstructured); **G0** (100% of 118 were Antigravity/Claude) | **Ask a person** (open sessions); **Supervisor (fixed rule)** ONLY for explicit goal/delegation contracts on non-Claude/non-Antigravity; **Supervisor (model advice — `record_only` → `suggest` first)** later | Cannot tell early stop from decision wait reliably without a completion contract (§3.5). |
-| **F2. Quota exhaustion & rate limits** | **G1** (Codex/Claude until Slice 0); **G0** (Claude freeze, Antigravity `req-zvd62w`) | **Root fix** (Slice 0 signal normalization) → **Supervisor (fixed rule)** for Codex / DeepSeek / opted-in Matrix-Pi; **Suggest-only** for Antigravity & Claude until owner decisions (§3.4) | Clear external limit; Steward owns profile/bands/`capacity` spreading Core does not. |
+| **F2. Quota exhaustion & rate limits** | **G1** (Codex/Claude until Slice 0); **G0** (Claude Stage 4 migration gate `C10`, Antigravity `req-zvd62w`) | **Root fix** (Slice 0 signal normalization + `ClaudeAccountGate`) → **Supervisor (fixed rule)** for Codex / DeepSeek / opted-in Matrix-Pi (Slice 2) and **OVH `claude-code` inbound & outbound under `C1`–`C7`/`C10`** (Slice 5, after Stage 4 Claude migration safety checks pass); **Suggest-only** for Antigravity until P10 (§3.4) | Clear external limit; Steward owns profile/bands/`capacity` spreading + `ClaudeAccountGate` fair pacing. |
 | **F3. Permission waits & refusal noise** | **G2, G3, G4** | **Ask a person** + **Root fix** (throttle caller command retries during open permission); optional Steward 2 m reminder absorption (Slice 3) | Human governance; never auto-approve. |
 | **F4. Restarts & disconnects around handoff** | **G3, G4, G5** | **Always-on Core + Root fix** (Hub Sunset Stage 6 `D` + inbox) + **Ask a person** (uncertain cut-off drafts) | Mid-turn cut-off is uncertain (never auto-replay); pre-handoff return is Core. |
 | **F5. Uncertain target effects (`process/*`)** | **G3, G4, G5** | **Always-on Core + Root fix** (ship L1c drain & L2 trusted receipts) + **Ask a person** while unknown | L1/L1b already eliminated December incidents; never mask uncertainty. |
@@ -860,7 +874,7 @@ automatic Steward rule:
    so structured Claude signals (credential rejections, verification/location/
    suspension, anomalous 429s, repeated cross-session refusals, ordinary quota
    `BackoffVerdict::Hopeless`) and Codex 429s feed `provider_account_controls`
-   / `QuotaHolds` directly with zero added Anthropic polls (Section 4, `C7`).
+   / `QuotaHolds` directly with zero added Anthropic polls (Section 4, `C4`/`C5`).
 3. **Eliminate `no code` on failed managed calls** (6 of 45 failed calls since
    12-01).
 4. **Immediate `needs_reauth` latch on first auth refusal** (eliminating 36×
@@ -877,7 +891,7 @@ automatic Steward rule:
 
 | Living contract / fixed limit | What is forbidden today | Explicit owner decision required to change |
 | --- | --- | --- |
-| **Claude ban prevention (`C1`–`C10`, Section 4)** | **Permanent Rust limits:** zero automatic prompt/continue/retry/probe/resend/eval on Claude (`C1`), zero Claude-to-Claude rotation (`C2`), **never** an automatic inbound failover target (Suggest-only, human-accepted 1 session at a time, `C3`), whole-account person-only holds on high-risk signals (`C7`), shared Rust `ClaudeAccountGate` pacing (`C5`) | **Owner Decision P4:** Inbound to Claude stays **Suggest-only**; Slice 5 may enable only **dormant outbound switch-away** *from* exhausted Claude to a non-Anthropic vendor (sending 0 bytes to Claude, `C9`) after explicit owner approval + green Stage 4 fake-OVH suite |
+| **Claude OVH switch admission (`C1`–`C10`, Section 4)** | **Decided by owner:** OVH `claude-code` **IS** an automatic switch candidate (inbound & outbound) under Rust `C1`–`C7`, gated behind Hub Sunset Stage 4's Claude migration safety checks (`C10`). **Kept OFF at first (`C9`):** supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` and `steward.model_eval` on Claude | **Already decided:** Claude may be an automatic target (do not re-ask). Only **`P4`** remains for tuning `[ASSUMPTION]` headroom/pacing thresholds (25% 5h / 20% 7d reserve, ≥ 60 s spacing, max 6/h) and confirming whether `matrix-pi-anthropic` stays excluded from auto-switching |
 | **`req-zvd62w` (Antigravity custody)** | Forbids automatic quota-driven switching and alternative-account fallback on Antigravity | **Owner Decision P10:** Keep Antigravity Suggest-only permanently; OR amend `req-zvd62w` to allow switching *away* from Antigravity to another Provider (Codex/DeepSeek); OR allow one owner-listed Antigravity account as a cross-Provider target (still forbidding Antigravity-to-Antigravity account rotation) |
 | **`req-9d9b13` (Antigravity admission)** | Forbids unattended automation and automatic continuation loops on Antigravity | **Owner Decision P11:** Keep automatic `Continue` / `continue_goal` / Tier 8 nudges disabled on Antigravity (`suggest`/`Escalate` only); OR amend `req-9d9b13` for explicitly bounded goal contracts |
 | **Provider safety flags (`docs/claude-refusals.md`)** | Permanently forbids retrying or moving safety-flagged/refused turns to another Provider | **None — permanent hard ceiling** (no override toggle) |
@@ -962,12 +976,18 @@ interface ProblemFact {
 | **2. `suggest`** | Emits 1-click UI advisory chip/banner (Accept / Dismiss); **0 automatic mutations** | ≥ **14 days** AND ≥ **20 owner responses**; **Accept rate ≥ 80%**, **Dismiss/Undo ≤ 10%**, **0** uncertain-effect/safety incidents, measurable standstill reduction on accepted cases | Dismiss > 20% over ≥ 10 events OR bad suggestion on uncertain/refused turn → demote to `record_only` |
 | **3. `act`** | Emits closed command to `session:<id>` within owner grants & budgets | Continuous `evals.sqlite` tracking: **0** uncertain replays, **0** safety-flag moves, 2-min owner Undo/Switch-Back **< 5%**, median standstill cut **≥ 50%** vs pre-rule baseline | Any uncertain-effect breach, flap-cap rate > 5%, or 2-min Undo > 10% → demote to `suggest` via Blue/Green swap or live kill switch |
 
-## 4. Claude Account Protection (Hard Priority Above Availability & Speed)
+## 4. Claude Account Protection & Strict Admission (OVH `claude-code` as Normal Candidate)
 
-**Priority rule:** Preventing a Claude account ban ranks **strictly above
-availability, speed and convenience**. If a convenience feature, recovery
-heuristic or failover shortcut could raise Anthropic account risk even slightly,
-Matrix refuses it and waits for the owner.
+**Owner decision & priority rule:** Preventing a Claude account ban ranks
+**strictly above availability, speed and convenience**, while avoiding leaving
+the owner's Claude quota unused. **Decided by the owner:** `claude-code` on OVH
+**MAY be an automatic switch target** (both inbound from other exhausted
+providers and outbound when Claude is used up), designed as a normal
+owner-listed candidate with **stricter Rust-enforced admission (`C1`–`C10`)**,
+enabled only after Hub Sunset Stage 4's Claude migration safety checks pass
+(`C10`). Moving the owner's own waiting work into Claude is ordinary permitted
+use; supervisor-written `Continue` / retry conversations are a separate thing
+and stay **OFF** on Claude at first (`C9`).
 
 ### 4.1 Published terms, explicit `[ASSUMPTION]`s and Zero-Evasion Principle
 
@@ -985,89 +1005,112 @@ Matrix refuses it and waits for the owner.
     limits ([Anthropic Rate Limits](https://platform.claude.com/docs/en/api/rate-limits))
     and safety classifiers ([Anthropic Refusals & Fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)).
 - **What is NOT published — marked `[ASSUMPTION]`:** Anthropic does not publish
-  its exact anti-abuse heuristics, scoring thresholds or ban triggers. Every
-  operational guard below that goes beyond explicit TOS text is therefore an
-  explicit **`[ASSUMPTION]`** designed defensively to keep Matrix traffic
-  strictly within ordinary single-owner human-paced use:
-  - `[ASSUMPTION]` Bursts of queued sessions firing simultaneously when a 5 h /
-    7 d quota window resets, right after a Controller restart, or immediately
-    after a hold release can resemble automated load spikes.
+  its exact anti-abuse heuristics, pacing thresholds or ban triggers. Every
+  numeric admission bound below is therefore an explicit **`[ASSUMPTION]`**
+  calibrated conservatively against Hawk's real single-owner usage cadence
+  (6,129 turns / 45 d ≈ 5.7 turns/h average; 2,386 turns / 7 d ≈ 14 turns/h;
+  3 p50 active sessions across all providers; existing Claude usage collector
+  polls every 5 min in `plugins/claude-code/USAGE.md:47`):
+  - `[ASSUMPTION]` **Inbound switch spacing: ≥ 60 s** between consecutive
+    automatic switches *into* one Claude account (strictly **1 at a time** —
+    the next queued session cannot start until the prior switch settles AND
+    ≥ 60 s have elapsed). Matches human-paced session starts (~1/min max) so a
+    4-session failover moves smoothly over ~3 min without creating a burst.
+  - `[ASSUMPTION]` **Inbound rate ceiling: max 6 automatic switches / rolling
+    60 min** and **max 20 / rolling 24 h** per Claude account. Fits comfortably
+    inside peak single-owner interactive coding on Hawk while capping intake
+    during a prolonged outage at another vendor.
+  - `[ASSUMPTION]` **Post-reset / post-restart / post-release quiet window:
+    ≥ 60 s** after Controller restart, quota window expiry (`resetsAt`), or
+    manual hold release before admitting the first queued automatic switch into
+    Claude, then draining the single fair FIFO queue 1 at a time (≥ 60 s
+    spaced).
+  - `[ASSUMPTION]` **Headroom reserve for owner-started work:** automatic
+    inbound switch into Claude is eligible ONLY when cached **`five_hour`
+    `usedPercent <= 75%`** (leaving **≥ 25%** of the 5 h window for manual
+    owner work) AND cached **`seven_day` (plus applicable `seven_day_opus` /
+    `seven_day_sonnet`) `usedPercent <= 80%`** (leaving **≥ 20%** weekly), from
+    a non-`stale` snapshot **≤ 10 min old** (2× the existing 5-min collector
+    poll interval).
   - `[ASSUMPTION]` Rapid retries on 401/403, account warnings, repeated
-    classifier refusals or anomalous 429s look abusive and can escalate a
-    recoverable warning into a suspension.
-  - `[ASSUMPTION]` Switching between multiple Claude accounts on quota/hold or
-    dumping a multi-session failover wave from Codex/Antigravity into one Claude
-    account looks like limit circumvention or sudden synthetic concurrency.
-  - `[ASSUMPTION]` Repeated unattended `Continue` loops or synthetic health
-    probes look unlike ordinary interactive developer use.
+    classifier refusals (≥ 2 refused sessions on the same account in 1 h),
+    anomalous 429s (`< 50%` cached usage or missing `resetsAt`), cross-account
+    Claude rotation, or autonomous self-generating `Continue` loops raise ban
+    risk.
 - **Zero-Evasion Principle:** Matrix NEVER proposes or implements anything
   meant to hide automation, spoof client headers/identity, disguise traffic,
   rotate IPs/egress, rotate accounts or add stealth jitter to avoid detection.
-  Official Claude runs unmodified through Anthropic's official CLI/SDK on its
-  pinned OVH static IPv4 (`NativePassthrough`, `NativeOwned`, `req-ev1a05`,
-  `req-hs7a06`). The sole goal is **ordinary, permitted, single-owner,
-  human-paced use**.
+  Official `claude-code` runs unmodified through Anthropic's official CLI/SDK
+  on its pinned OVH static IPv4 (`NativePassthrough`, `NativeOwned`,
+  `req-ev1a05`, `req-hs7a06`). The sole goal is **ordinary, permitted,
+  single-owner, human-paced use**.
 
-### 4.2 Direction A — Never raise the risk & named owner of the shared account limit
+### 4.2 Strict admission for Claude as a normal switch candidate (Rules 1–9)
 
-1. **Zero automated outbound traffic to Claude (`C1`, `C4`):** Steward NEVER
-   emits `Continue`, `RestartWorker`, `CompactOrRollover` (`/compact`),
-   `steward.model_eval`, recovery probes, health checks or prompt resends to
-   any Claude session (`claude-code` or `matrix-pi-anthropic`). Uncertain turns
-   (`MayHaveSent` / `AbandonedUnknown` / `session_delivery_hold`) NEVER send a
-   second request.
-2. **Zero Claude-to-Claude rotation or circumvention (`C2`):** Steward NEVER
-   switches from one Claude account to another Claude account, and NEVER
-   switches accounts to bypass a quota limit, rate limit, hold, safety refusal,
-   credential rejection or verification prompt.
-3. **Never an automatic inbound failover target (`C3`):** **Can Claude be an
-   automatic failover target when Codex or Antigravity runs out? NO.** Moving
-   multiple exhausted sessions into Claude creates an unrequested inbound wave
-   and spikes account concurrency (`[ASSUMPTION]`). Even if an owner's profile
-   or a faulty Pack lists a Claude Agent as a candidate, Rust `session:<id>`
-   hard-rejects automatic inbound `SwitchAgent` whose target vendor is
-   `"anthropic"`. When Codex/DeepSeek/Antigravity runs out, Steward may only
-   emit a **`suggest` banner** ("Switch this session to Claude?") that a human
-   explicitly accepts **one session at a time** (requiring a human-originated
-   action with zero batch "Switch all to Claude" button). Any future exception
-   for a dedicated commercial API-key account would require a separate explicit
-   spec amendment.
-4. **Zero bursts on quota reset, Controller restart or hold release (`C5`):**
-   Clearing a hold, crossing `resetsAt`, or restarting `cowboy.service` MUST
-   NOT release queued Claude turns simultaneously. After a Controller restart,
-   account hold release, or quota-window expiry, `ClaudeAccountGate` enforces a
-   quiet window (**≥ 30 s** after restart/release) and admits waiting
-   human-queued Claude turns strictly **serialized** under the existing
-   per-account concurrency ceiling, with explicit human re-confirmation
-   required whenever a session was paused on a high-risk hold.
-5. **Immutable concurrency, traffic pattern, worker, identity, credentials and
-   egress (`C6`):** Adding Steward does not raise per-account concurrency, adds
-   zero background Anthropic requests or usage polls, and never touches OVH
-   pinning (`NoInet6Sockets`, `StaticIpv4`), `NativePassthrough`, `NativeOwned`,
-   credentials or client identity (`PassthroughBaseline`, `req-ev1a05`,
-   `req-hs7a06`).
-6. **Named owner of the shared per-account limit — `ClaudeAccountGate` (`C5`):**
-   - *Why one `steward:<session_id>` per session cannot enforce it:* If 12
-     sessions share one Claude account and each per-session Steward permits
-     "just 1 action", the account immediately receives a 12-session burst. Nor
-     can the TypeScript `capacity` Pack actor be trusted with Claude safety — a
-     Pack bug, restart or hot-swap must never be able to open the floodgates.
+1. **Existing OVH `claude-code` path only; zero fallback route (`C1`):**
+   Automatic switches into Claude target **only `claude-code` on OVH**, using
+   the session's already-selected or owner-listed Claude account, with the
+   **exact same worker, launch args, credentials, IPv4 egress (`NoInet6Sockets`,
+   `StaticIpv4`), `NativePassthrough`, `NativeOwned` and client identity** as a
+   hand-started Claude session today (`PassthroughBaseline`). No alternate host
+   or route — if OVH is offline or its `egress_facts` are > 90 s old, Claude is
+   simply skipped (never falling back to Hawk/Falcon or another route).
+   (`matrix-pi-anthropic` stays excluded from automatic switching unless later
+   approved under P4.)
+2. **Owner's own waiting prompt only, exact-once, zero probes (`C2`):**
+   After switching into Claude, Matrix sends **only** the session's own waiting
+   prompt (accompanied by the locally constructed Turn-0 handover digest),
+   **exactly once**, and **only when Rust proves it was never sent before**
+   (pre-dispatch refusal or signed `not_dispatched` receipt). **Never** send a
+   probe, warm-up prompt, health check, or second send of an uncertain prompt
+   (`MayHaveSent`, `AbandonedUnknown`, `session_delivery_hold`, or trailing
+   native `Busy -> Running`).
+3. **One shared Rust admission owner per account — `ClaudeAccountGate` (`C3`):**
+   - *Why one `steward:<session_id>` per session (or TypeScript `capacity`)
+     cannot enforce it:* Twelve independent per-session Stewards each taking
+     "one safe switch" immediately produce a 12-session burst; nor may a hot-
+     swappable TypeScript Pack own Claude safety limits.
    - *Named Rust owner:* **`ClaudeAccountGate`** in the **Rust Controller
      Account Control layer** (`components/server-accounts/src/server/provider_accounts/controls/`,
      persisted in `provider_account_controls` / post-Stage 10 Core Account
-     record and wired into `src/remote_runtime/native_admission.rs` pre-write
-     admission and `session:<id>`'s closed 6-command gate). Every launch,
-     queue drain, prompt handoff and `SwitchAgent` touching an Anthropic
-     `provider_account_id` must acquire admission through this **one serialized
-     per-account Rust gate**. It enforces: (a) whole-account `AccountState`
-     blocks, (b) unchanged per-account concurrency cap across all sessions on
-     that account, (c) zero Steward-initiated sends or inbound switches, and
-     (d) burst-free serialized release after restart, quota reset or manual
-     hold release.
+     record and wired into `src/remote_runtime/native_admission.rs` and
+     `session:<id>`'s closed 6-command gate).
+   - *What it enforces per `provider_account_id`:* (a) existing per-account
+     concurrency and resource limits stay unchanged — switching NEVER raises
+     them; (b) **one fair per-account FIFO queue** holds all sessions waiting
+     to switch into that Claude account so a multi-session failure at Codex/
+     DeepSeek, a quota reset, a hold release or a Controller restart **never
+     creates a wave**; (c) switches are admitted **1 at a time**, spaced
+     **≥ 60 s** apart (`[ASSUMPTION]`), capped at **≤ 6/hour** and **≤ 20/24h**
+     (`[ASSUMPTION]`), after a **≥ 60 s quiet window** following restart, reset
+     or hold release (`[ASSUMPTION]`). Sessions queued behind the cap stay in
+     the fair FIFO queue (or may take another eligible non-Claude candidate).
+4. **Headroom reserve from existing collector only — zero extra polls (`C5`):**
+   `ClaudeAccountGate` reads ONLY the cached snapshot already produced by the
+   existing 5-minute collector (`plugins/claude-code/collector/usage.js`,
+   `plugins/claude-code/USAGE.md:47`). If the snapshot is missing, marked
+   `stale`, older than **10 min**, or shows **`five_hour > 75%`** or
+   **`seven_day` / scoped model `> 80%`** (`[ASSUMPTION]`), Claude is
+   **not eligible** (skip cleanly) — Matrix NEVER fires an extra usage query to
+   check.
+5. **No Claude-to-Claude account rotation (`C6`):**
+   Steward NEVER switches from one Claude account to another Claude account to
+   get around a quota limit, rate limit, hold, verification or refusal.
+6. **Supervisor-written prompts stay OFF on Claude (`C9`):**
+   Moving the owner's own waiting prompt into Claude is ordinary use; an
+   autonomous supervisor-written conversation is a different category. Rust
+   therefore keeps Steward-generated `Continue`, `RestartWorker`,
+   `CompactOrRollover` (`/compact`) and `steward.model_eval` **OFF** on all
+   Claude sessions at first.
+7. **Migration safety-check release gate (`C10`):**
+   Automatic switching into or away from Claude stays disabled behind a Rust
+   release gate (`sessions.steward_claude_switch_enabled = false`) until **Hub
+   Sunset Stage 4's Claude migration safety checks (`matrix/claude-safety`)
+   pass** (Slice 5).
 
-### 4.3 Direction B — Lowering the risk: whole-account holds & safe outbound switch-away
+### 4.3 Whole-account holds vs ordinary quota, and zero-request outbound switch-away
 
-#### Separating ordinary quota exhaustion from high-risk account signals
+#### Separating high-risk account signals (person-only hold) from ordinary quota (skip)
 
 Matrix ALREADY has a monotonic whole-account hold store in
 `components/store/src/account_controls.rs` (`provider_account_controls`), where
@@ -1085,67 +1128,50 @@ Claude signals**, reusing `provider_account_controls`, `QuotaHolds`, and
 
 | Signal class | Concrete signals in Matrix code | Scope & `AccountState` (`account_controls.rs`) | Automatic action | Who can release? |
 | --- | --- | --- | --- | --- |
-| **Ordinary quota exhausted** (known reset time) | `429` with valid `resetsAt` ≤ 8 d (`BackoffVerdict::Hopeless`, ACP `-32003`, `_meta.quota.rate_limit` `last_429`, cached `usage.js` `five_hour`/`seven_day` = 100%) | **Whole Claude account** → `AccountState::RateLimited` (severity 1) + `QuotaHold(reset_ms)` | Zero retries, zero probes; park waiting turns until `resetsAt`. Eligible for **outbound switch-away** of dormant waiting sessions in Slice 5 (`C9`) | Time expiry (`resetsAt`, then serialized `ClaudeAccountGate` release) OR person |
-| **Credential rejection / repeated 401/403** | `Claude Code credentials expired or rejected`, ACP `-32000`, `token_expired`, or ≥ 2 `401`/`403` errors across any session on the account within 10 m | **Whole Claude account** → `AccountState::NeedsAttention` (severity 4, `stops_units = true`) | Immediate stop of all queued/unit work on that account; zero retries, zero probes, zero token-refresh loops; urgent Owner alert | **Person only** (explicit re-auth + manual release) |
-| **Account verification / location restriction** | Provider verification challenge, identity check, or unsupported-region error | **Whole Claude account** → `AccountState::VerificationRequired` / `LocationUnsupported` (severity 2) | Immediate whole-account fence; zero retries, zero probes; Owner alert | **Person only** |
+| **Ordinary quota exhausted** (known reset time) | `429` with valid `resetsAt` ≤ 8 d (`BackoffVerdict::Hopeless`, ACP `-32003`, cached `usage.js` `five_hour`/`seven_day` = 100%) | **Whole Claude account** → `AccountState::RateLimited` (severity 1) + `QuotaHold(reset_ms)` | **Inbound:** skip Claude and pick another candidate or wait. **Outbound (Slice 5, `C7`):** switch dormant waiting work *away* to a non-Claude vendor (0 bytes to Claude). Zero retries/probes. | Time expiry (`resetsAt`, then `C3` 60 s quiet window + FIFO) OR person |
+| **Credential rejection / repeated 401/403** | `Claude Code credentials expired or rejected`, ACP `-32000`, `token_expired`, or ≥ 2 `401`/`403` errors on the account within 10 m | **Whole Claude account** → `AccountState::NeedsAttention` (severity 4, `stops_units = true`) | Stop all automatic switches **into** that account + halt account units; zero retries, zero probes, zero login loops; urgent Owner alert | **Person only** (re-auth + manual release, then `C3` quiet window) |
+| **Account verification / location restriction** | Provider verification challenge, identity check, or unsupported-region error | **Whole Claude account** → `AccountState::VerificationRequired` / `LocationUnsupported` (severity 2) | Stop all automatic switches **into** that account; zero retries, zero probes; Owner alert | **Person only** |
 | **Account suspension / policy notice / disabled** | Account suspended, banned, disabled, billing lock, or explicit policy warning | **Whole Claude account** → `AccountState::Suspended` (severity 5, `stops_units = true`) | Immediate hard stop across all sessions & units on that account; zero retries, zero probes; urgent Owner alert | **Person only** |
-| **Unusual / unexplained rate limiting** | `429` missing/malformed `resetsAt`, OR `429` while fresh cached `usage.js` reports < 50% across all windows, OR ≥ 3 unexpected `429`s across distinct models in 10 m (`[ASSUMPTION]`) | **Whole Claude account** → `AccountState::UnknownRefusal` (severity 3) | Treated as abnormal throttle, NOT ordinary quota: hold whole account, zero retries, zero probes; Owner alert | **Person only** |
-| **Provider safety / classifier refusal** | Typed `StopReason::Refusal` (`apiRefusalCategory`, `docs/claude-refusals.md`), `provider safety flag on the content` | **1st hit:** session hold (existing Core repair: survives trailing native `Busy -> Running`/idle/reconnect, zero auto-drain). **Escalation:** ≥ 2 refused sessions on the same Claude account within 1 h → **Whole Claude account** `AccountState::NeedsAttention` (severity 4) (`[ASSUMPTION]`) | **Never retry** (11/12 follow-ups refused in `docs/claude-refusals.md`), **never move that prompt to another Provider (`C8`)**, zero probes; Owner alert | **Person only** |
+| **Unusual / unexplained rate limiting** | `429` missing/malformed `resetsAt`, OR `429` while fresh cached `usage.js` reports < 50% across all windows, OR ≥ 3 unexpected `429`s across distinct models in 10 m (`[ASSUMPTION]`) | **Whole Claude account** → `AccountState::UnknownRefusal` (severity 3) | Treated as abnormal throttle, NOT ordinary quota: stop all automatic switches into that account, zero retries/probes; Owner alert | **Person only** |
+| **Provider safety / classifier refusal** | Typed `StopReason::Refusal` (`apiRefusalCategory`, `docs/claude-refusals.md`), `provider safety flag on the content` | **1st hit:** session hold (survives trailing native `Busy -> Running`/idle/reconnect, zero auto-drain, zero cross-Provider move `C8`). **Escalation:** ≥ 2 refused sessions on the same Claude account in 1 h → **Whole Claude account** `AccountState::NeedsAttention` (severity 4) (`[ASSUMPTION]`) | **Never retry** (11/12 follow-ups refused in `docs/claude-refusals.md`), **never move that prompt to another Provider (`C8`)**, zero probes; blocks inbound switches on account hold; Owner alert | **Person only** |
 
-#### Safe first automatic action for Claude sessions: moving waiting work AWAY to another vendor (`C9`)
+#### Outbound switch-away when Claude is used up (`C7`)
 
-- **Why this lowers risk:** When a Claude account hits ordinary quota exhaustion
-  (`RateLimited`), moving a **dormant** session with queued/waiting work *away*
-  from Claude to a non-Anthropic vendor (e.g. Codex or DeepSeek; obeying
-  `req-zvd62w` so never Antigravity unless P10 amends it) sends **zero bytes
-  and zero requests to Anthropic**. It relieves demand on the Claude account
-  instead of tempting retries or queuing a post-reset burst.
-- **What happens to a turn that may still be running:**
-  1. **Never cancel, kill or switch mid-turn:** If Claude is currently running a
-     turn (or in its trailing native `Busy -> Running` stretch noted in
-     `docs/claude-refusals.md`), Steward does **nothing** (`Wait`) and waits for
-     the turn to reach a confirmed terminal boundary.
-  2. **Uncertain turn hard-stop (`C4`):** If the running turn disconnects or
-     crashes with `MayHaveSent` / `AbandonedUnknown` / `session_delivery_hold`,
-     Rust refuses switch-away and parks for the owner.
-  3. **Dormant-only switch:** Only once Rust `session:<id>` confirms full
-     dormancy (`!in_flight && !dispatch_pending && !uncertain_effect &&
-     !permission_pending && !refusal_hold`) may S2 `AdvanceSessionAgent` move
-     the session to an owner-listed non-Anthropic Agent (`vendor != "anthropic"`).
-- **Zero final request to Claude during context handover:**
-  - The Turn-0 Handoff Digest (≤ 10 KiB UTF-8) is assembled **100% locally in
-    Rust** from Matrix's own stored transcript via
-    `src/session_context_digest.rs`.
-  - Matrix MUST NOT ask Claude for a closing summary, run `/compact` on Claude,
-    or run `steward.model_eval` on Claude before retiring the Claude worker.
-  - The retired Claude worker receives only local process teardown / idle
-    retirement (no Anthropic API call); if the session's last prompt ended in
-    `StopReason::Refusal` or a safety flag, outbound switch-away is **blocked**
-    (`C8`) so flagged content is never relayed to another vendor.
-- **Rollout gate:** Even outbound switch-away stays `record_only` / `suggest` in
-  Slices 0–4 and activates only in **Slice 5** after Hub Sunset Stage 4's
-  fake-OVH Claude safety check is green and the owner explicitly approves **P4**.
+- When a Claude account hits ordinary quota exhaustion (`RateLimited`), Steward
+  may switch a **dormant** session's waiting work *away* from Claude to an
+  owner-listed non-Anthropic vendor (e.g. Codex or DeepSeek; obeying
+  `req-zvd62w`), sending **zero bytes and zero requests to Claude**:
+  1. **Running turns untouched:** If Claude is running a turn (or in trailing
+     native `Busy -> Running`), Steward waits for confirmed dormancy; uncertain
+     turns (`MayHaveSent` / `AbandonedUnknown`) hard-stop for the owner (`C2`).
+  2. **Zero final request to Claude:** The Turn-0 Handoff Digest (≤ 10 KiB) is
+     built **100% locally in Rust** from Matrix's stored transcript
+     (`src/session_context_digest.rs`) — never calling `/compact`, never asking
+     Claude for a summary, never running `steward.model_eval` on Claude.
+  3. **Blocked on safety refusal (`C8`) and Claude→Claude (`C6`):** Never moves
+     a refused prompt to another vendor and never rotates to a second Claude
+     account.
 
 ### 4.4 Ten numbered Rust-enforced invariants (`C1`–`C10`) & fake-only tests
 
 All ten invariants are compiled into **Rust** (`session:<id>`,
-`ClaudeAccountGate` in `provider_accounts/controls` + `native_admission`, and
-`scheduler.rs`). A buggy Pack rule, a hostile Pack, or an erroneous Model
-Evaluator output **cannot** break any of them. Every invariant has a
+`ClaudeAccountGate` in `provider_accounts/controls` + `native_admission.rs`,
+and `scheduler.rs`). A buggy Pack rule, a hostile Pack, or an erroneous model
+verdict **cannot** break any of them. Every invariant is verified by a
 deterministic **fake-only test** (zero live Anthropic traffic, zero credentials):
 
 | ID | Rust enforcer | Hard invariant | Fake-only test (zero live Anthropic traffic) |
 | --- | --- | --- | --- |
-| **C1** | `session:<id>`, `scheduler.rs`, `ClaudeAccountGate` | **No automated traffic to Claude:** Rust rejects every Steward-originated `Continue`, `RestartWorker`, `CompactOrRollover`, `steward.model_eval`, probe or resend targeting an Anthropic session (`claude-code`, `matrix-pi-anthropic`). | `claude_c1_forbids_steward_sends`: fake Claude session + hostile mock Pack emitting `Continue`, `RestartWorker`, `CompactOrRollover` and `steward.model_eval` → assert all 4 return `refused(claude_auto_send_forbidden)` and fake Anthropic transport receives **0 frames**. |
-| **C2** | `session:<id>`, `ClaudeAccountGate` | **No Claude-to-Claude rotation or hold evasion:** Rust rejects any `SwitchAgent` from a Claude Agent to any other Claude Agent/account, and rejects switching accounts to bypass a hold, verification, refusal or auth failure. | `claude_c2_forbids_account_rotation`: two fake Claude accounts (`claude-a` rate-limited/held, `claude-b` `Ok`) both listed in profile → Steward emits `SwitchAgent(claude-b)` → assert `refused(claude_rotation_forbidden)` and **0 frames** on both fake accounts. |
-| **C3** | `session:<id>`, `ClaudeAccountGate` | **Never an automatic inbound target:** Rust rejects every automatic `SwitchAgent` whose target vendor is `"anthropic"` (even if listed in a profile); only a human-originated single-session action may switch into Claude. | `claude_c3_forbids_inbound_auto_switch`: 10 fake Codex sessions exhaust simultaneously with Claude listed as fallback → assert Steward may emit only `suggest` UI events, any Pack `SwitchAgent(claude)` is `refused(claude_inbound_forbidden)`, and **0 frames** reach fake Claude. |
-| **C4** | `session:<id>`, `native_admission.rs`, `scheduler.rs` | **Never replay an uncertain Claude turn:** Whenever a Claude turn is `MayHaveSent`, `AbandonedUnknown`, `session_delivery_hold` or in trailing native `Busy -> Running`, Rust blocks retries, queue drains and switches until explicit owner action. | `claude_c4_blocks_uncertain_replay`: inject disconnect right after fake `reserve_for_write` (`attempted_sends` set) and also test trailing `Busy -> Running` after disconnect/refusal → restart fake Controller → assert **0 second sends** and `SwitchAgent`/`Continue` refused until owner ack. |
-| **C5** | `ClaudeAccountGate` (`provider_accounts/controls` + `native_admission.rs`) | **Single shared per-account limit & burst-free pacing:** One serialized Rust gate per `provider_account_id` enforces unchanged concurrency ceiling across all sessions/Stewards and enforces ≥ 30 s quiet window + serialized 1-at-a-time admission after Controller restart, quota-window reset or manual hold release. | `claude_c5_shared_gate_prevents_bursts`: 12 fake Claude sessions on 1 account with queued human turns; simulate (a) quota `resetsAt` crossing, (b) Controller restart, (c) manual hold release → assert concurrency never exceeds baseline cap, **0 sends** during 30 s quiet window, and strictly serialized admission thereafter. |
-| **C6** | `PassthroughBaseline`, `native_admission.rs`, Machine floor (`req-ev1a05`, `req-hs7a06`) | **Immutable OVH launch, identity, credentials & IPv4 egress:** Steward never alters Claude Machine placement (OVH only), `NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`, `NativeOwned`, CLI args, headers, credentials or background poll count. | `claude_c6_preserves_passthrough_baseline`: run fake-OVH session with Steward attached vs detached → diff `EnsureSession` wire frames, env, CLI args, egress flags and collector poll counts → assert **byte-identical** launch baseline and **0** extra collector calls. |
-| **C7** | `provider_account_controls`, `reconcile.rs`, `ClaudeAccountGate` | **Whole-account person-only hold on high-risk signals:** Credential rejection, repeated 401/403, verification/location, suspension/policy warning, anomalous 429, or ≥ 2 cross-session safety refusals in 1 h immediately raise the **entire Claude account** in `provider_account_controls` (`stops_units` for `NeedsAttention`/`Suspended`/`Blocked`), emit zero retries/probes, and reject every non-human attempt to clear or downgrade state. | `claude_c7_whole_account_person_only_hold`: 4 fake sessions on 1 Claude account; inject each high-risk signal on session 1 → assert sessions 2–4 are immediately blocked by `ClaudeAccountGate`, **0 probes/retries** sent, automatic/MCP clear calls return `refused(owner_only)`, and only human release clears it (with `C5` pacing). |
-| **C8** | `session:<id>`, `ClaudeAccountGate` | **Safety refusals never retry and never move across Providers:** On `StopReason::Refusal` or provider safety flag, Rust holds the session (preserving hold across trailing `Busy -> Running`/idle/reconnect), forbids `Continue`/`RestartWorker` and forbids moving the refused prompt to any other Provider. | `claude_c8_safety_refusal_never_retries_or_moves`: inject fake `StopReason::Refusal` (`reasoning_extraction`) followed by trailing `Busy -> Running` + idle + reconnect → assert queued prompts do not drain, Pack `Continue` and `SwitchAgent(codex)` are both `refused(safety_refusal_held)`, and 2nd refused session in 1 h triggers `C7` account hold. |
-| **C9** | `session:<id>`, `session_context_digest.rs`, `ClaudeAccountGate` | **Outbound switch-away (Slice 5) is dormant-only, non-Anthropic and sends 0 bytes to Claude:** Moving waiting work away from an exhausted Claude session requires confirmed dormancy (running turn never interrupted), a target with `vendor != "anthropic"` (respecting `req-zvd62w`), zero refusal hold (`C8`), and a digest built 100% locally in Rust with zero closing/summary/compaction RPC to Claude. | `claude_c9_outbound_switch_zero_claude_traffic`: fake Claude account hits ordinary `RateLimited` with 1 running session + 1 dormant session with queued work → assert running session is untouched until clean `EndTurn`; dormant session switches to fake Codex using `session_context_digest.rs` while recording **0 bytes / 0 RPCs** on the fake Anthropic transport. |
-| **C10** | `session:<id>`, `src/config.rs`, `ClaudeAccountGate` | **Global kill switch & fail-closed Pack boundary:** `sessions.steward_enabled = false`, `AccountState::Blocked`, a crashed/parked Pack or malformed command payload immediately leaves Claude in safe baseline human-only mode with zero automatic actions. | `claude_c10_kill_switch_and_faulty_pack_fail_closed`: flip `sessions.steward_enabled = false`, crash/timeout fake `workerd` Pack, and feed garbage JSON proposals → assert **0 mutations**, **0 Anthropic frames** and ordinary manual Claude operation intact. |
+| **C1** | `PassthroughBaseline`, `native_admission.rs`, `ClaudeAccountGate` | **Existing OVH `claude-code` path only; zero fallback route:** Automatic Claude switches target ONLY `claude-code` on OVH using the session's selected or owner-listed Claude account, with byte-identical worker, launch, credentials, `NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`, `NativeOwned` and identity (`req-ev1a05`, `req-hs7a06`). If OVH is offline or `egress_facts` > 90 s, skip Claude with zero alternate route. | `claude_c1_ovh_path_and_baseline_only`: diff `EnsureSession` wire frame, env, CLI args, credentials ref and egress flags for auto-switched vs hand-started fake OVH session → **byte-identical**; disconnect fake OVH or propose non-OVH Claude target → `refused(claude_ovh_required)` with **0 frames**. |
+| **C2** | `session:<id>`, `native_admission.rs`, `scheduler.rs` | **Exact-once owner waiting prompt only; zero probes or uncertain resends:** After switching into Claude, send ONLY the session's own waiting prompt + local handover digest, once, and ONLY when proven never sent before (`not_dispatched`/pre-dispatch). Never send probes, warm-ups or resends of `MayHaveSent` / `AbandonedUnknown` / `session_delivery_hold` / trailing `Busy -> Running` turns. | `claude_c2_exact_once_waiting_prompt_no_probes_or_uncertain_resend`: pre-dispatch Codex failure switches into fake Claude and sends waiting prompt **exactly once** with local digest; inject disconnect after `reserve_for_write` (`attempted_sends`), trailing `Busy -> Running`, and synthetic probe → all refused with **0 frames** to fake Claude. |
+| **C3** | `ClaudeAccountGate` (`provider_accounts/controls` + `native_admission.rs`) | **One shared per-account admission owner, unchanged concurrency, 1-at-a-time spaced inbound & fair FIFO queue (zero waves):** All sessions/Stewards on one Claude account share one serialized Rust `ClaudeAccountGate`. Existing concurrency/resource limits never increase. Multi-session failovers, resets, restarts and hold releases enter **one fair FIFO queue**, admit **1 at a time**, spaced **≥ 60 s**, capped at **≤ 6/rolling 60 m** and **≤ 20/24 h**, after a **≥ 60 s quiet window** on restart/reset/hold-release (`[ASSUMPTION]`). | `claude_c3_shared_gate_fifo_pacing_and_no_waves`: 12 fake Codex sessions fail simultaneously targeting 1 fake Claude account, plus simulate quota reset, Controller restart and manual hold release → assert strict FIFO order, concurrency never exceeds baseline cap, **0 switches** during 60 s quiet window, ≥ 60 s spacing between admissions, 7th switch in 1 h waits cleanly in queue. |
+| **C4** | `provider_account_controls`, `reconcile.rs`, `ClaudeAccountGate` | **Whole-account person-only hold on high-risk signals vs ordinary quota skip:** Any hold, credential rejection, repeated 401/403, verification/location, suspension/policy notice, anomalous 429 or ≥ 2 cross-session safety refusals in 1 h locks the **entire Claude account** in `provider_account_controls` (`stops_units` for `NeedsAttention`/`Suspended`/`Blocked`), blocks all automatic inbound switches with zero retries/probes, and allows **only a person** to release it. Ordinary `RateLimited` with valid `resetsAt` simply skips Claude. | `claude_c4_high_risk_whole_account_person_only_hold_vs_ordinary_quota`: 4 fake sessions on 1 Claude account; inject each high-risk signal on session 1 → assert whole account held, inbound switches from fake Codex refused, **0 retries/probes**, non-human clear returns `refused(owner_only)`; inject ordinary `RateLimited(resetsAt)` → Claude skipped cleanly without permanent lock. |
+| **C5** | `ClaudeAccountGate`, cached `plugins/claude-code/collector/usage.js` | **Headroom reserve & fresh-collector-only gate (zero extra polls):** Automatic inbound switches require a cached collector snapshot that is present, `!stale`, **≤ 10 min old**, with **`five_hour <= 75%`** (≥ 25% reserve) and **`seven_day` / scoped model `<= 80%`** (≥ 20% reserve) (`[ASSUMPTION]`). Stale/missing usage marks Claude ineligible (skip) and NEVER triggers a usage refresh. | `claude_c5_headroom_reserve_and_zero_extra_usage_polls`: test `five_hour = 76%`, `seven_day = 81%`, `age = 11 min`, `stale = true`, and missing snapshot → all skipped (`claude_insufficient_headroom` / `claude_usage_stale`) with **0** extra usage collector calls; fresh `74% / 79%` → admitted. |
+| **C6** | `session:<id>`, `ClaudeAccountGate` | **Zero Claude-to-Claude account rotation:** Rust permanently rejects any automatic `SwitchAgent` from one Claude account to another Claude account to get around a quota limit, rate limit, hold, verification or refusal. | `claude_c6_forbids_claude_account_rotation`: two fake Claude accounts (`claude-a` exhausted/held, `claude-b` fresh 20% usage) both listed in profile → Pack emits `SwitchAgent(claude-b)` → `refused(claude_rotation_forbidden)` and **0 frames** on both fake accounts. |
+| **C7** | `session:<id>`, `session_context_digest.rs`, `ClaudeAccountGate` | **Dormant outbound switch-away from exhausted Claude sends 0 bytes to Claude:** Switching waiting work away from an ordinarily exhausted Claude session requires confirmed dormancy (running turn or trailing `Busy -> Running` never interrupted), a non-Anthropic target (`vendor != "anthropic"`, respecting `req-zvd62w`), zero refusal hold (`C8`), and a local Rust digest with zero closing/summary/compaction RPC to Claude. | `claude_c7_outbound_switch_away_zero_claude_traffic`: fake Claude account hits ordinary `RateLimited` with 1 running + 1 dormant session with queued prompt → assert running session untouched until clean `EndTurn`; dormant session moves to fake Codex via `session_context_digest.rs` while recording **0 bytes / 0 RPCs** on fake Anthropic transport. |
+| **C8** | `session:<id>`, `ClaudeAccountGate` | **Safety refusals never retry and never move across Providers:** On typed `StopReason::Refusal` or provider safety flag, Rust retains the session hold across trailing `Busy -> Running`/idle/reconnect, forbids retrying or moving that prompt to another Provider, and escalates ≥ 2 cross-session refusals in 1 h to whole-account `NeedsAttention` (`C4`). | `claude_c8_safety_refusal_never_retries_or_moves`: inject fake `StopReason::Refusal` (`reasoning_extraction`) + trailing `Busy -> Running` + idle + reconnect → assert queued prompts do not drain, Pack `Continue` and `SwitchAgent(codex)` both `refused(safety_refusal_held)`, and 2nd refused session in 1 h locks whole account via `C4`. |
+| **C9** | `session:<id>`, `scheduler.rs`, `ClaudeAccountGate` | **Supervisor-written prompts, retries and model evals stay OFF on Claude:** Rust rejects every Steward-originated `Continue`, `RestartWorker`, `CompactOrRollover` (`/compact`) and `steward.model_eval` targeting a Claude session. | `claude_c9_forbids_steward_generated_prompts_and_retries`: hostile mock Pack emits `Continue`, `RestartWorker`, `CompactOrRollover` and `steward.model_eval` on fake Claude session → all 4 return `refused(claude_auto_prompt_forbidden)` and **0 frames** sent to fake Claude. |
+| **C10** | `session:<id>`, `src/config.rs`, `ClaudeAccountGate` | **Migration safety-check release gate, kill switch & fail-closed Pack boundary:** Automatic Claude switching (inbound and outbound) stays disabled behind `sessions.steward_claude_switch_enabled = false` until Hub Sunset Stage 4's Claude migration safety checks (`matrix/claude-safety`) pass (Slice 5). `sessions.steward_enabled = false`, `AccountState::Blocked`, a crashed/parked Pack or malformed JSON immediately fails closed to ordinary manual Claude operation. | `claude_c10_migration_gate_kill_switch_and_faulty_pack_fail_closed`: verify `steward_claude_switch_enabled = false` blocks inbound & outbound auto Claude switches; flip global kill switch off, crash fake `workerd` Pack and feed malformed JSON → **0 mutations**, **0 Anthropic frames**, manual Claude intact. |
 
 ## 5. Plain-API Judgement Model Evaluation (DeepSeek API)
 
@@ -1182,7 +1208,7 @@ failure budgets, and MUST NOT be mixed:
    `components/server-runtime/src/server/doc_translation/openai_compat.rs`), so
    there is no worker to keep alive, no Machine dependency and no browser OAuth
    expiry.
-4. **Zero Anthropic traffic (`C1` / `C6` clean):** Sends zero bytes to Claude
+4. **Zero Anthropic traffic (`C9` / `C1` clean):** Sends zero bytes to Claude
    and adds zero risk to the owner's Claude account.
 5. **Very low cost + automatic disk prefix caching:** Published list prices
    ([DeepSeek Pricing](https://api-docs.deepseek.com/quick_start/pricing/),
@@ -1224,7 +1250,7 @@ infallible**:
     documented 3–5 h partial outages AND per-folder PRC data-residency opt-out
     (§5.6). If the owner configures only DeepSeek (or neither), outage simply
     degrades cleanly to fixed rules + person. **Anthropic/Claude is permanently
-    excluded as primary or backup judge (`C1`).**
+    excluded as primary or backup judge (`C9`).**
 
 ### 5.4 Shape in the actor system: one K2 effect (`steward.model_eval`)
 
@@ -1334,7 +1360,7 @@ and `models/pilots/`):
     skipping Tier 8 cleanly.
 - **Estimated daily cost (Hawk live counts + `models/prices.toml`, peak worst-case rates):**
   - *Volume assumptions:* Hawk averaged 136 normal `EndTurn`s/day across all
-    providers over 45 days. Excluding Claude (`C1`), Antigravity (`req-9d9b13`),
+    providers over 45 days. Excluding Claude (`C9`), Antigravity (`req-9d9b13`),
     Tier 0–7 handled turns and unopted sessions yields **~20–50 evals/day**
     realistic active volume (**200 evals/day** stress upper bound).
   - *Token assumptions per eval:* 600 input tokens static rubric (90% disk
@@ -1386,39 +1412,39 @@ row checked against Claude invariants `C1`–`C10`**:
 
 | Category & Case | Signal | Reliability | Action | Decider | Limit | Risk | Existing code | Claude (`C1`–`C10`) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Capacity: Quota used up** | Active `QuotaHolds` on `(account, group)`; cached `usedPercent >= 100`; Codex `ordinaryUsageAllowed == false` / `rateLimitReachedType != null` / `spendControlReached == true`; DeepSeek `isAvailable == false` | High | `ReserveSwitchTarget` → `SwitchAgent`, or `ParkSession(all_exhausted)` + 1 durable `Wake` at `earliestResetAtMs` + `WatchAccounts` | Fixed rule (Pack + `capacity`) | 3 switches/30m, 5/2h; zero synthetic probes | Quality drop or cold cache write (mitigated by `capability_floor`, manual return) | Partial: `QuotaHolds`, `quota_actor.rs`, `sol_delegation/gate/quota.rs`; no auto-switch | **Never inbound (`C3`); never Claude→Claude (`C2`);** zero probes (`C1`); Slice 0–4 Suggest-only; Slice 5 dormant outbound switch-away to non-Claude sending 0 bytes to Claude (`C9`); reset paced by `ClaudeAccountGate` (`C5`) |
-| **Capacity: Quota nearly used up** | Fresh cached usage ≥ 95% (`conserve_headroom` opt-in); stale/missing usage never triggers | Medium (cache lag; zero polls) | `ReserveSwitchTarget` → `SwitchAgent` at next dormant boundary | Fixed rule | Same switch cap; freshness gate (`req-v2a107`) | Premature switch on stale cache (mitigated by opt-in + freshness gate) | Partial: usage collectors + `usage/pools.rs` | **Never inbound (`C3`); zero added polls (`C6`);** Slice 0–4 Suggest-only; Slice 5 optional dormant outbound switch-away only (`C2`, `C9`) |
-| **Capacity: Rate limit (429)** | `antigravity_backend_refusal:rate_limited`, Claude `BackoffVerdict::Hopeless` / ACP `-32003`, Matrix-Pi `_meta.quota.rate_limit` `last_429`, normalized Codex `429` | High | Record `(account, group)` hold in `quota:<account>` (account-wide for Claude). If proven `not_dispatched` (non-Claude): `SwitchAgent` then dispatch once. If post-`MayHaveSent`: park failed prompt as recovery draft, `SwitchAgent` dormant for future turns | Fixed rule | Hold until `reset_ms` (fallback 1h); never replay uncertain prompt | Double side effects if replayed (blocked by Rust `MayHaveSent` fence) | Partial: `controls/reconcile.rs` (Antigravity only); `acp.rs` detects Claude `Hopeless` | **Whole-account hold (`C7`):** ordinary `429` with valid `resetsAt` → `RateLimited` + `C5` paced release (+ Slice 5 dormant outbound `C9`); **anomalous `429`** (missing reset / <50% usage / multi-model burst) → `UnknownRefusal` person-only hold (`C7`); zero retry/resend (`C1`, `C4`) |
-| **Capacity: Provider overload (529/503)** | Codex `provider-overloaded` (`serverOverloaded`), Anthropic `529`, HTTP `500/502/503/504`, `antigravity_step_failed` 5xx/network | Medium (often transient) | Keep worker alive; increment `(account, provider, group)` window; after 3 consecutive failures in 10m open circuit (5m → 30m) and `SwitchAgent` when dormant | Fixed rule | 3 failures/10m; backoff 5m → 30m; no mid-turn replay | Flapping on blips (mitigated by 3-fail window) | Partial: `provider-overloaded` keeps worker alive (`acp_session_conformance_tests.rs:1867`) | **Zero retry/resend (`C1`, `C4`); never inbound (`C3`);** record circuit cleanly; Suggest-only (or Slice 5 dormant outbound switch-away to non-Claude `C9`) |
-| **Capacity: Model retired** | `model_retired` (e.g. `gpt-6.2-*`), `MODEL_NOT_FOUND` non-recoverable step error | High | `SwitchAgent` to listed replacement in same band, else `ParkSession` + `RecordEscalation(owner)` | Fixed rule | 1 switch per retirement; never pick unlisted model | Silent tier shift (mitigated by `capability_floor`) | Partial: Controller rejects `model_retired` for new work | **No auto-switch onto another Claude model/account (`C2`, `C3`);** Park + Suggest to person (or Slice 5 dormant outbound to non-Claude `C9`) |
-| **Capacity: No worker slot** | `capacity_waiters` lane full; `child_capacity.rs` (`8 active / 32 total`); browser `occupied_slots >= max_instances` | High | Wait in reservation lane + `Wake` at deadline; if deadline exceeded → `RecordEscalation(parent/owner)` | Fixed rule | Bounded wait TTL; never bypass admission lock order | Starvation if caps bypassed | Yes: `capacity_waiters`, `child_capacity.rs` | **Compliant (`C5`, `C6`):** Wait + escalate only; never bypass `ClaudeAccountGate` concurrency cap |
-| **Account: Login expired** | ACP `-32000`, `isAuthStepFailure` (401/403), `token_expired`, `AuthenticationRequired`, `needs_reauth` | High | Mark Account `needs_reauth` (never auto-login); `SwitchAgent` to healthy candidate on **different** Account + `RecordEscalation(owner)` advisory | Fixed rule (Person re-auths) | 1 auth-mark; zero login loops | Credential lockout (prevented by immediate mark) | Partial: error codes logged; no cross-account switch | **Whole-account person-only hold (`C7`):** `AccountState::NeedsAttention` (`stops_units`), zero retries/probes/login loops (`C1`), never rotate Claude accounts (`C2`); person re-auths & releases (`C5` paced) |
-| **Account: Held / unavailable** | `AccountState::{VerificationRequired, LocationUnsupported, Suspended}` | High | Keep Account fenced/stopped; `SwitchAgent` to healthy candidate on different Account, else `ParkSession` + `RecordEscalation(owner)` | Fixed rule (Person recovers) | Same switch cap; never touch held Account | Violating vendor restriction | Yes for fencing (`account_controls.rs`); no switch | **Whole-account person-only hold (`C7`):** hard stop, zero retries/probes (`C1`), **never rotate Claude accounts (`C2`)**, never auto-switch to evade verification/suspension — Owner only |
-| **Account: Revoked / `Blocked` / `PolicyViolation`** | `AccountState::Blocked`, `AccountState::NeedsAttention` (`antigravity_policy_violation:*`), `revoking == true` or `enabled == false` | High (authoritative safety stop) | **Hard stop (Tier 0):** `ParkSession(human_required)` + `RecordEscalation(owner)`. Never auto-switch around kill switch or tool-gate escape | Fixed rule → Person | Zero automatic retries or switches | Routing around emergency kill switch | Yes: `account_controls.rs` stops units | **Hard stop (`C7`, `C10`):** whole-account `Blocked`/`NeedsAttention`, `stops_units`, zero retries/switches/probes; person only |
-| **Runtime: Single worker crash** | `Status::Crashed` or `provider-empty-stream` / `provider-stream-interrupted` / `provider-incomplete-tool-call` with **no** `MayHaveSent` / uncertain effect | High | If `restart_on_clean_crash` granted & pre-effect: wait for `crashed_drain` exit proof, then `RestartWorker(clean_recycle)`. If mid-turn activity occurred → Uncertain Outcome | Fixed rule | Max 2 clean restarts in 10m | Replaying partial effects (blocked by Rust pre-effect gate) | Partial: `crashed_drain.rs`, `failure_hold` (`turn_lifecycle.rs`) | **Forbidden on Claude (`C1`, `C4`):** zero automatic `RestartWorker` or resend; leave in `failure_hold` for person |
-| **Runtime: Worker crash loop** | ≥ 2 clean crashes in 10m on same Agent/Provider, or repeated startup failure (`startup_failure.rs`) | High | If Provider-specific & fallback exists: `SwitchAgent` once; else `ParkSession(human_required)` + `RecordEscalation(owner/parent)` | Fixed rule → Person | Hard stop after 2 restarts + 1 switch | Spawn thrash burning CPU/RAM | Partial: `startup_failure.rs` auto-trashes never-worked children | **Park + escalate only (`C1`, `C6`):** never auto-restart or mutate OVH launch; person investigates |
-| **Runtime: Machine offline** | Runtime or workspace Machine disconnected (`machine_control`); `egress_facts` expired (>90s) | High | Workspace Machine offline → Wait + `RecordEscalation(owner)` (15m / on demand). Split runtime Machine offline → skip candidates on it (Slice 5 for cross-Machine handoff) | Fixed rule → Person | Never relax OVH pin or `egress_facts` freshness | Moving Claude off OVH or stranding uncommitted files | Partial: `peer_notices.rs` 15m alert; `machine_control` | **Enforces `C6`:** official Claude NEVER leaves OVH (`NoInet6Sockets`, `StaticIpv4`); if OVH offline, Wait + alert person (or Slice 5 dormant outbound to non-Claude `C9`) |
-| **Runtime: Transient disconnect** | Controller restart or Machine WS drop (2026-11-23 37s outage, `docs/uncertain-effect-recovery.md`) | High | Do nothing / Wait while worker `Invocation.operation_id` replay (≤180s) & L1/L1b run | Fixed rule (Transport) | 180s worker bound → else Uncertain Outcome | Premature switch causing duplicate effects | Yes: `worker_execution.rs`, keeper `ledger.rs`, L1/L1b | **Always-on Core + `C4`/`C5`:** Steward stays silent; post-restart `ClaudeAccountGate` 30 s quiet window + zero replay of uncertain turns |
-| **Runtime: Disk or memory pressure** | `HostResources::below_disk_watermark()`, low `memory_headroom_bytes`, cgroup OOM (`MemoryMax`) | High | Pause new switches/turns on stressed Machine (Wait), `RecordEscalation(owner)` if sustained; host urgent retention runs separately | Fixed rule → Person | Never spawn extra workers on stressed host | SQLite/worktree corruption or OOM cascade | Partial: `host_resources.rs`, `background_jobs.rs` | **Compliant (`C1`, `C5`, `C6`):** Wait + escalate only; zero spawns or sends |
-| **Runtime: Turn with uncertain outcome** | `MayHaveSent` without receipt, `AbandonedUnknown` (`req-ab5303`), `session_delivery_hold:*`, `cowboy.uncertain_effect` (F1–F7), crash after tool/output | High | **Hard stop (Tier 0):** `ParkSession(human_required)` + `RecordEscalation(owner)`. Never auto-switch or replay | Fixed rule → Person | Zero auto-retries until owner acks | Duplicate file edits, commits or external side effects | Yes: `uncertain-effect-recovery.md`, K2 `AbandonedUnknown` | **Hard stop (`C4`):** zero resend, zero auto-switch, zero queue drain until explicit owner ack |
-| **Context: Too large / cold cache** | `provider-context-limit`; or idle cache age > `default_idle_minutes(provider)` with large context | High | If `rollover_on_context` granted & dormant: `CompactOrRollover(rollover)` (≤10 KiB Turn-0 digest). Else `RecordEscalation(owner)` | Fixed rule | Max 1 rollover per 15m / turn seq | Losing nuance (mitigated by digest + `sessions.search` pointers) | Yes: `context_rollover.rs`, `session_context_digest.rs` | **Forbidden on Claude (`C1`, `C9`):** zero automatic `/compact` or auto-rollover RPC to Claude; Suggest-only to person |
-| **Context: Compaction failed** | In-provider `/compact` error or immediate repeat `provider-context-limit` | High | If `rollover_on_context` granted: `CompactOrRollover(rollover)` once; if still failing → `ParkSession` + `RecordEscalation(owner)` | Fixed rule → Person | Max 1 fallback rollover | Infinite failed compaction loop | Partial: error surfaced only | **Forbidden on Claude (`C1`):** Park + tell person; zero retry/compaction sends |
-| **Context: Compaction lost the task** | Post-compaction reply diverges from opening objective or drops explicit constraints | Low–Medium (semantic) | Tier 8 Class 3 `steward.model_eval` compares goal vs post-compaction reply; if drifted → `Continue` (re-inject goal anchor) or `RecordEscalation` | Model (advisory) → Rust gate | Max 1 anchor per compaction; skips at 0 quota | False-positive nudge (mitigated by `observe` default + cap) | No | **Forbidden on Claude (`C1`):** never run `steward.model_eval` on Claude and never send `Continue` to Claude |
-| **Behaviour: No progress / silent stall** | Idle past threshold with open goal, Swarm member idle >180s (`req-e1000r`), or delegated child idle >30m (`peer_notices.rs`) | Medium | In goal/Swarm mode: 1 bounded `Continue` status check (if granted), else `RecordEscalation(parent/owner)` | Fixed rule (optional Tier 8 eval) | Max 1 stall nudge per idle gap; `MAX_REMINDERS=3` | Nagging a legitimately waiting session | Partial: Swarm 180s watchdog; `peer_notices.rs` 30m reminder | **No `Continue` (`C1`):** `RecordEscalation(parent/owner)` only; zero automatic prompts to Claude |
-| **Behaviour: Repeating itself** | ≥3 identical tool-call/error fingerprints across consecutive turns, or identical failed command repeated without intervening edit | Medium–High | First hit: `Continue` ("loop detected; change approach or report `STATUS: blocked`"); recurrence → `ParkSession` + `RecordEscalation(parent/owner)` | Fixed rule | 1 nudge, then hard park | Burning full budget in retry loop | Partial: `antigravity-acp` caps in-turn retries at 2 | **No `Continue` (`C1`):** immediately `ParkSession(human_required)` + `RecordEscalation(parent/owner)` (stopping a Claude loop lowers risk without sending another prompt) |
-| **Behaviour: Asking when it should act** | Delegated executor asks human instead of `STATUS: needs_context`, or asks to confirm already-authorized routine step (`docs/superagent-usage-patterns-2026-11.md` Finding 2) | Low–Medium (semantic; high risk) | `observe` → `RecordEscalation(parent)`. `coordinate` (delegated only): Tier 8 eval confirms zero approval/risk boundary crossed → max 1 `Continue`; **any** ambiguity → `RecordEscalation(owner/parent)` | Model (advisory) + Rust ceiling | Max 1 nudge/task; **never** bypasses real approvals | Violating owner approval boundary (Finding 5) — fails closed | Partial: `superagent` `delivery.follow-through` (unused in prod) | **No `Continue` (`C1`):** `RecordEscalation(parent/owner)` only; never auto-prompt Claude |
-| **Behaviour: Stopping before work is done** | Normal `EndTurn` reporting one batch done while accepted scope or review findings remain (Finding 1) | Medium (semantic) | Tier 8 Class 3 `steward.model_eval` checks opening scope vs last reply; `observe` → escalate; `coordinate` → bounded `Continue` | Model (advisory) → Rust gate | Max `max_continues` (default 3)/task; skips at 0 quota | Extra turns when owner wanted to stop (opt-in + cap + Pin/Off) | Partial: `superagent` `work.scope-continuation` (unused in prod) | **Forbidden on Claude (`C1`):** zero auto-`Continue`; passive `suggest` / `Escalate` only |
-| **Behaviour: Claiming completion without evidence** | Delegated `STATUS: done` with empty `EVIDENCE:`, dirty git tree, or missing commit hash; semantic check (Finding 3) | High (structural) / Medium (semantic) | Tier 7 check: dirty tree or empty `EVIDENCE:` → 1 `Continue`, then `RecordEscalation(parent)`. Optional Tier 8 semantic check | Fixed rule (structural); optional Model | Max 1 structural nudge, then escalate | False reject on research-only tasks (checks task mode/`owns`) | Partial: workflow `Finish` checks clean git (`req-e1000q`) | **No `Continue` (`C1`):** local git/footer check runs with 0 Anthropic calls, then `RecordEscalation(parent)` only |
-| **Behaviour: Leaving assigned files** | `git diff --name-only <base>..HEAD` + dirty paths outside delegation `owns` globs | High | Tier 7 rule: 1 `Continue` listing out-of-scope paths; if unresolved → `ParkSession` + `RecordEscalation(parent)` | Fixed rule | Max 1 corrective nudge, then hard park | Breaking sibling parallel worktrees | No (`owns` is informational today) | **No `Continue` (`C1`):** local git check → immediate `ParkSession` + `RecordEscalation(parent)` |
-| **Behaviour: Model refusal / bad input** | `StopReason::Refusal`, `antigravity_prompt_rejected:image_answer`, `400 INVALID_ARGUMENT` | High | **Never auto-switch**, never rewrite prompt; no-op (or `RecordEscalation(parent)` if delegated) | Fixed rule → Person | Zero auto-retries or switches | Safety-policy evasion | Yes (`acp_prompt_finish.rs`, `docs/claude-refusals.md`) | **Hard stop (`C7`, `C8`):** hold session (survives trailing `Busy -> Running`), zero retry, zero cross-Provider move; ≥ 2 refused sessions on same account in 1 h → whole-account `NeedsAttention` (person-only release) |
-| **Waiting: Permission or question pending** | Native tool permission, elicitation, `docs.present`, `managed_call_approvals` | High | Wait + `RecordEscalation(owner)` (2m reminder, max 3). Never wake Parent, never auto-approve | Fixed rule → Person | Max 3 reminders; zero auto-approvals | Unauthorized tool/spend execution | Yes (`peer_notices.rs`, `managed_call_approvals`) | **Compliant (`C1`):** Wait + Owner reminder only; zero Anthropic calls, zero auto-approvals |
-| **Waiting: Background job finished, nobody continuing** | S3 `peer_notices` / `approval_notices` / background command completed while session idle | High | Ensure unclaimed notice dispatches once when queue unpaused, or `Continue` if goal active | Fixed rule | At-most-once via S3 notice ledger; respects `queue_paused` | Duplicate notice delivery | Partial: S3 (`chg-0hf36e`) shipped | **No Steward `Continue` (`C1`):** ordinary S3 notice queue obeys `ClaudeAccountGate` (`C5`); Steward never injects extra prompts |
-| **Waiting: Waiting for a child that is gone** | Active `peer_watches` / parent waiting on child session, subagent or workflow that became `trashed`, `deleted`, `failed` or auto-trashed | High | `session:<parent>` forwards `child_gone` → `RecordEscalation(parent)` / `Continue` parent with factual status | Fixed rule | Once per missing child ID | Parent waiting 24h for dead child | Partial: `peer_watches` 24h TTL; `startup_failure.rs` | **No Steward `Continue` (`C1`):** `RecordEscalation(owner)` / factual status banner only on Claude parents |
-| **Delegation: Executor failed** | Startup auto-trash vs runtime failure (`STATUS: blocked` / `needs_context` / crash loop / missing `STATUS`) | High | Missing `STATUS` footer only → 1 deterministic `Continue`. `blocked` / `needs_context` / fatal → `ParkSession` + `RecordEscalation(parent)` | Fixed rule → Parent | Max 1 format nudge; never guess `QUESTION:` answers | Hiding real blocker | Partial: `startup_failure.rs`, `peer_notices.rs` | **No `Continue` (`C1`):** skip missing-footer nudge on Claude; immediately `ParkSession` + `RecordEscalation(parent)` |
-| **Delegation: Wrong model for task** | `.matrix/risk.toml` traits hit `models/agents/*.json` `avoid` facts (`security_topic_interruptions`, `ui_design`), or repeated failures on Band 1–2 | Medium–High (traits) / Low (judgment) | Static trait clash with better listed Agent → `SwitchAgent` dormant. Capability judgment → `RecordEscalation(parent)` — never silently upgrade into gated tiers (`Fable`, `Astra > high`) | Fixed rule (traits); Parent/Person (tier upgrade) | Never upgrade into gated/unlisted model | Cost blowup or gated-model violation (`chg-tn61bc` Inv. 5) | Partial: `models/agents/*.json` `avoid` facts exist | **Never inbound to Claude (`C3`); never Claude→Claude (`C2`);** `RecordEscalation(parent/owner)` only |
-| **Delegation: Budget or deadline exceeded** | `session_turn_budget:*`, `GoalStatus::Limited`, Steward `max_turns` / `max_auto_switches` / `max_continues` / `max_evals` / `deadline_at_ms` / `max_estimated_usd` | High | `ParkSession(human_required, "budget_exceeded")` + `RecordEscalation(parent/owner)` | Fixed rule → Parent/Person | Hard monotonic ceiling across switches/restarts | Runaway spend or infinite loops | Partial: `effort_store.rs`, `delegation_goal.rs` | **Compliant (`C1`):** `ParkSession` + `RecordEscalation` only (zero sends; lowers account usage) |
-| **Delegation: Result needs a check** | Child reached `STATUS: done` on task requiring verification/review | High | Child Tier 7 checks `owns`, clean commit, `EVIDENCE:`. Independent review → `RecordEscalation(parent)` so Parent calls `review.start` (Steward never starts reviews or spawns agents) | Fixed rule → Parent | Child Steward never starts reviews or delegates | Uncontrolled review loops | Partial: `docs/sessions-delegate.md` | **Compliant (`C1`):** local git/footer check + `RecordEscalation(parent)` only; zero Claude prompts |
-| **Goal: Long work over many turns** | Active `continue_goal` grant (`objective`, completion predicate / terminal `STATUS`), normal `EndTurn` without terminal `STATUS` | High | Tiers 0–7 clear & budget remaining → `Continue` with bounded goal prompt (or `ParkSession` + `RecordEscalation` on terminal `STATUS` / budget cap) | Fixed rule (optional Tier 8 eval for unstructured owner goals) | `max_turns`, `deadline_at_ms`, `token_budget`, `max_continues` | Runaway loop (strict budget + 1-tap Stop/Pin) | Partial: Codex-only `delegation_goal.rs` | **Forbidden on Claude (`C1`):** zero automatic goal-continuation prompts to Claude |
+| **Capacity: Quota used up** | Active `QuotaHolds` on `(account, group)`; cached `usedPercent >= 100`; Codex `ordinaryUsageAllowed == false` / `rateLimitReachedType != null` / `spendControlReached == true`; DeepSeek `isAvailable == false` | High | `ReserveSwitchTarget` → `SwitchAgent`, or `ParkSession(all_exhausted)` + 1 durable `Wake` at `earliestResetAtMs` + `WatchAccounts` | Fixed rule (Pack + `capacity` / `ClaudeAccountGate`) | 3 switches/30m, 5/2h; zero synthetic probes | Quality drop or cold cache write (mitigated by `capability_floor`, manual return) | Partial: `QuotaHolds`, `quota_actor.rs`, `sol_delegation/gate/quota.rs`; no auto-switch | **OVH `claude-code` admitted as normal target (Slice 5, `C1`–`C5`, `C10`):** inbound from exhausted non-Claude enters fair FIFO queue (1 at a time, ≥ 60 s, ≤ 6/h, fresh `≤ 75%` 5h / `≤ 80%` 7d headroom, exact-once unsent prompt, 0 extra polls); **never Claude→Claude (`C6`)**; when Claude is exhausted, skip inbound & allow dormant 0-byte outbound switch-away (`C7`) |
+| **Capacity: Quota nearly used up** | Fresh cached usage ≥ 95% (`conserve_headroom` opt-in); stale/missing usage never triggers | Medium (cache lag; zero polls) | `ReserveSwitchTarget` → `SwitchAgent` at next dormant boundary | Fixed rule | Same switch cap; freshness gate (`req-v2a107`) | Premature switch on stale cache (mitigated by opt-in + freshness gate) | Partial: usage collectors + `usage/pools.rs` | **Same as Quota used up (`C1`–`C7`, `C10`):** inbound to Claude gated on `≤ 75%` 5h / `≤ 80%` 7d fresh collector (`C5`, 0 extra polls); outbound from near-full Claude dormant-only 0-byte local digest (`C7`); never Claude→Claude (`C6`) |
+| **Capacity: Rate limit (429)** | `antigravity_backend_refusal:rate_limited`, Claude `BackoffVerdict::Hopeless` / ACP `-32003`, Matrix-Pi `_meta.quota.rate_limit` `last_429`, normalized Codex `429` | High | Record `(account, group)` hold in `quota:<account>` (account-wide for Claude). If proven `not_dispatched`: `SwitchAgent` then dispatch once. If post-`MayHaveSent`: park failed prompt as recovery draft, `SwitchAgent` dormant for future turns | Fixed rule | Hold until `reset_ms` (fallback 1h); never replay uncertain prompt | Double side effects if replayed (blocked by Rust `MayHaveSent` fence) | Partial: `controls/reconcile.rs` (Antigravity only); `acp.rs` detects Claude `Hopeless` | **Ordinary `429` (`resetsAt` valid):** `RateLimited` → skip Claude inbound, allow Slice 5 dormant 0-byte outbound (`C7`), 60 s quiet window + FIFO on reset (`C3`). **Anomalous `429`** (missing reset / <50% usage / multi-model burst): whole-account person-only `UnknownRefusal` (`C4`, blocks all inbound). Inbound from non-Claude `429` ONLY if proven `not_dispatched` (`C2`) |
+| **Capacity: Provider overload (529/503)** | Codex `provider-overloaded` (`serverOverloaded`), Anthropic `529`, HTTP `500/502/503/504`, `antigravity_step_failed` 5xx/network | Medium (often transient) | Keep worker alive; increment `(account, provider, group)` window; after 3 consecutive failures in 10m open circuit (5m → 30m) and `SwitchAgent` when dormant | Fixed rule | 3 failures/10m; backoff 5m → 30m; no mid-turn replay | Flapping on blips (mitigated by 3-fail window) | Partial: `provider-overloaded` keeps worker alive (`acp_session_conformance_tests.rs:1867`) | **Inbound from circuit-broken non-Claude allowed (Slice 5, `C1`–`C5`, `C10`)** for proven-unsent waiting prompts; on Claude `529`, zero retry/resend (`C2`, `C9`), dormant 0-byte outbound switch-away (`C7`), never Claude→Claude (`C6`) |
+| **Capacity: Model retired** | `model_retired` (e.g. `gpt-6.2-*`), `MODEL_NOT_FOUND` non-recoverable step error | High | `SwitchAgent` to listed replacement in same band, else `ParkSession` + `RecordEscalation(owner)` | Fixed rule | 1 switch per retirement; never pick unlisted model | Silent tier shift (mitigated by `capability_floor`) | Partial: Controller rejects `model_retired` for new work | **Inbound from retired non-Claude model allowed (Slice 5, `C1`–`C5`, `C10`)**; never rotate Claude→Claude accounts (`C6`); dormant outbound to non-Claude allowed (`C7`) |
+| **Capacity: No worker slot** | `capacity_waiters` lane full; `child_capacity.rs` (`8 active / 32 total`); browser `occupied_slots >= max_instances` | High | Wait in reservation lane + `Wake` at deadline; if deadline exceeded → `RecordEscalation(parent/owner)` | Fixed rule | Bounded wait TTL; never bypass admission lock order | Starvation if caps bypassed | Yes: `capacity_waiters`, `child_capacity.rs` | **Compliant (`C1`, `C3`):** Wait in fair FIFO queue + escalate only; never bypass `ClaudeAccountGate` concurrency/resource limits |
+| **Account: Login expired** | ACP `-32000`, `isAuthStepFailure` (401/403), `token_expired`, `AuthenticationRequired`, `needs_reauth` | High | Mark Account `needs_reauth` (never auto-login); `SwitchAgent` to healthy candidate on **different** Account + `RecordEscalation(owner)` advisory | Fixed rule (Person re-auths) | 1 auth-mark; zero login loops | Credential lockout (prevented by immediate mark) | Partial: error codes logged; no cross-account switch | **On Claude account → whole-account person-only `NeedsAttention` (`C4`, `stops_units`):** blocks all inbound switches, zero retries/probes/login loops (`C2`, `C9`), never rotate Claude→Claude (`C6`); dormant 0-byte outbound to non-Claude allowed (`C7`). On non-Claude auth expiry → inbound to healthy OVH Claude allowed (Slice 5, `C1`–`C5`, `C10`) |
+| **Account: Held / unavailable** | `AccountState::{VerificationRequired, LocationUnsupported, Suspended}` | High | Keep Account fenced/stopped; `SwitchAgent` to healthy candidate on different Account, else `ParkSession` + `RecordEscalation(owner)` | Fixed rule (Person recovers) | Same switch cap; never touch held Account | Violating vendor restriction | Yes for fencing (`account_controls.rs`); no switch | **Whole-account person-only hold (`C4`):** blocks all automatic switches INTO that Claude account, zero retries/probes (`C2`, `C9`), **never rotate Claude accounts (`C6`)**; person releases (then `C3` 60 s quiet window) |
+| **Account: Revoked / `Blocked` / `PolicyViolation`** | `AccountState::Blocked`, `AccountState::NeedsAttention` (`antigravity_policy_violation:*`), `revoking == true` or `enabled == false` | High (authoritative safety stop) | **Hard stop (Tier 0):** `ParkSession(human_required)` + `RecordEscalation(owner)`. Never auto-switch around kill switch or tool-gate escape | Fixed rule → Person | Zero automatic retries or switches | Routing around emergency kill switch | Yes: `account_controls.rs` stops units | **Hard stop (`C4`, `C10`):** whole-account `Blocked`/`NeedsAttention`, `stops_units`, blocks all inbound & outbound auto-switches, zero retries/probes; person only |
+| **Runtime: Single worker crash** | `Status::Crashed` or `provider-empty-stream` / `provider-stream-interrupted` / `provider-incomplete-tool-call` with **no** `MayHaveSent` / uncertain effect | High | If `restart_on_clean_crash` granted & pre-effect: wait for `crashed_drain` exit proof, then `RestartWorker(clean_recycle)`. If mid-turn activity occurred → Uncertain Outcome | Fixed rule | Max 2 clean restarts in 10m | Replaying partial effects (blocked by Rust pre-effect gate) | Partial: `crashed_drain.rs`, `failure_hold` (`turn_lifecycle.rs`) | **Forbidden on Claude (`C2`, `C9`):** zero automatic `RestartWorker` or resend; leave in `failure_hold` for person |
+| **Runtime: Worker crash loop** | ≥ 2 clean crashes in 10m on same Agent/Provider, or repeated startup failure (`startup_failure.rs`) | High | If Provider-specific & fallback exists: `SwitchAgent` once; else `ParkSession(human_required)` + `RecordEscalation(owner/parent)` | Fixed rule → Person | Hard stop after 2 restarts + 1 switch | Spawn thrash burning CPU/RAM | Partial: `startup_failure.rs` auto-trashes never-worked children | **No auto-restart (`C1`, `C9`):** never mutate OVH launch or auto-restart; dormant 0-byte outbound to non-Claude only if clean pre-effect (`C2`, `C7`), else Park + escalate |
+| **Runtime: Machine offline** | Runtime or workspace Machine disconnected (`machine_control`); `egress_facts` expired (>90s) | High | Workspace Machine offline → Wait + `RecordEscalation(owner)` (15m / on demand). Split runtime Machine offline → skip candidates on it (Slice 5 for cross-Machine handoff) | Fixed rule → Person | Never relax OVH pin or `egress_facts` freshness | Moving Claude off OVH or stranding uncommitted files | Partial: `peer_notices.rs` 15m alert; `machine_control` | **Enforces `C1`:** OVH `claude-code` ONLY — if OVH offline or `egress_facts` > 90 s, **zero fallback route for Claude** (skip Claude inbound; Wait + alert person or dormant outbound to non-Claude `C7`) |
+| **Runtime: Transient disconnect** | Controller restart or Machine WS drop (2026-11-23 37s outage, `docs/uncertain-effect-recovery.md`) | High | Do nothing / Wait while worker `Invocation.operation_id` replay (≤180s) & L1/L1b run | Fixed rule (Transport) | 180s worker bound → else Uncertain Outcome | Premature switch causing duplicate effects | Yes: `worker_execution.rs`, keeper `ledger.rs`, L1/L1b | **Always-on Core + `C2`/`C3`:** Steward stays silent; post-restart `ClaudeAccountGate` 60 s quiet window + FIFO queue + zero replay of uncertain turns |
+| **Runtime: Disk or memory pressure** | `HostResources::below_disk_watermark()`, low `memory_headroom_bytes`, cgroup OOM (`MemoryMax`) | High | Pause new switches/turns on stressed Machine (Wait), `RecordEscalation(owner)` if sustained; host urgent retention runs separately | Fixed rule → Person | Never spawn extra workers on stressed host | SQLite/worktree corruption or OOM cascade | Partial: `host_resources.rs`, `background_jobs.rs` | **Compliant (`C1`, `C3`):** Wait + escalate only; never exceed OVH resource limits or spawn into stressed host |
+| **Runtime: Turn with uncertain outcome** | `MayHaveSent` without receipt, `AbandonedUnknown` (`req-ab5303`), `session_delivery_hold:*`, `cowboy.uncertain_effect` (F1–F7), crash after tool/output | High | **Hard stop (Tier 0):** `ParkSession(human_required)` + `RecordEscalation(owner)`. Never auto-switch or replay | Fixed rule → Person | Zero auto-retries until owner acks | Duplicate file edits, commits or external side effects | Yes: `uncertain-effect-recovery.md`, K2 `AbandonedUnknown` | **Hard stop (`C2`):** zero resend, zero inbound or outbound auto-switch, zero queue drain until explicit owner ack |
+| **Context: Too large / cold cache** | `provider-context-limit`; or idle cache age > `default_idle_minutes(provider)` with large context | High | If `rollover_on_context` granted & dormant: `CompactOrRollover(rollover)` (≤10 KiB Turn-0 digest). Else `RecordEscalation(owner)` | Fixed rule | Max 1 rollover per 15m / turn seq | Losing nuance (mitigated by digest + `sessions.search` pointers) | Yes: `context_rollover.rs`, `session_context_digest.rs` | **Forbidden on Claude (`C9`):** zero automatic `/compact` or auto-rollover prompt to Claude; Suggest-only to person |
+| **Context: Compaction failed** | In-provider `/compact` error or immediate repeat `provider-context-limit` | High | If `rollover_on_context` granted: `CompactOrRollover(rollover)` once; if still failing → `ParkSession` + `RecordEscalation(owner)` | Fixed rule → Person | Max 1 fallback rollover | Infinite failed compaction loop | Partial: error surfaced only | **Forbidden on Claude (`C9`):** Park + tell person; zero retry/compaction sends |
+| **Context: Compaction lost the task** | Post-compaction reply diverges from opening objective or drops explicit constraints | Low–Medium (semantic) | Tier 8 Class 3 `steward.model_eval` compares goal vs post-compaction reply; if drifted → `Continue` (re-inject goal anchor) or `RecordEscalation` | Model (advisory) → Rust gate | Max 1 anchor per compaction; skips at 0 quota | False-positive nudge (mitigated by `observe` default + cap) | No | **Forbidden on Claude (`C9`):** never run `steward.model_eval` on Claude and never send Steward-written `Continue` to Claude |
+| **Behaviour: No progress / silent stall** | Idle past threshold with open goal, Swarm member idle >180s (`req-e1000r`), or delegated child idle >30m (`peer_notices.rs`) | Medium | In goal/Swarm mode: 1 bounded `Continue` status check (if granted), else `RecordEscalation(parent/owner)` | Fixed rule (optional Tier 8 eval) | Max 1 stall nudge per idle gap; `MAX_REMINDERS=3` | Nagging a legitimately waiting session | Partial: Swarm 180s watchdog; `peer_notices.rs` 30m reminder | **No Steward `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; zero supervisor-written prompts to Claude |
+| **Behaviour: Repeating itself** | ≥3 identical tool-call/error fingerprints across consecutive turns, or identical failed command repeated without intervening edit | Medium–High | First hit: `Continue` ("loop detected; change approach or report `STATUS: blocked`"); recurrence → `ParkSession` + `RecordEscalation(parent/owner)` | Fixed rule | 1 nudge, then hard park | Burning full budget in retry loop | Partial: `antigravity-acp` caps in-turn retries at 2 | **No Steward `Continue` (`C9`):** immediately `ParkSession(human_required)` + `RecordEscalation(parent/owner)` |
+| **Behaviour: Asking when it should act** | Delegated executor asks human instead of `STATUS: needs_context`, or asks to confirm already-authorized routine step (`docs/superagent-usage-patterns-2026-11.md` Finding 2) | Low–Medium (semantic; high risk) | `observe` → `RecordEscalation(parent)`. `coordinate` (delegated only): Tier 8 eval confirms zero approval/risk boundary crossed → max 1 `Continue`; **any** ambiguity → `RecordEscalation(owner/parent)` | Model (advisory) + Rust ceiling | Max 1 nudge/task; **never** bypasses real approvals | Violating owner approval boundary (Finding 5) — fails closed | Partial: `superagent` `delivery.follow-through` (unused in prod) | **No Steward `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; never auto-prompt Claude |
+| **Behaviour: Stopping before work is done** | Normal `EndTurn` reporting one batch done while accepted scope or review findings remain (Finding 1) | Medium (semantic) | Tier 8 Class 3 `steward.model_eval` checks opening scope vs last reply; `observe` → escalate; `coordinate` → bounded `Continue` | Model (advisory) → Rust gate | Max `max_continues` (default 3)/task; skips at 0 quota | Extra turns when owner wanted to stop (opt-in + cap + Pin/Off) | Partial: `superagent` `work.scope-continuation` (unused in prod) | **Forbidden on Claude (`C9`):** zero supervisor-written `Continue`; passive `suggest` / `Escalate` only |
+| **Behaviour: Claiming completion without evidence** | Delegated `STATUS: done` with empty `EVIDENCE:`, dirty git tree, or missing commit hash; semantic check (Finding 3) | High (structural) / Medium (semantic) | Tier 7 check: dirty tree or empty `EVIDENCE:` → 1 `Continue`, then `RecordEscalation(parent)`. Optional Tier 8 semantic check | Fixed rule (structural); optional Model | Max 1 structural nudge, then escalate | False reject on research-only tasks (checks task mode/`owns`) | Partial: workflow `Finish` checks clean git (`req-e1000q`) | **No Steward `Continue` (`C9`):** local git/footer check runs with 0 Anthropic calls, then `RecordEscalation(parent)` only |
+| **Behaviour: Leaving assigned files** | `git diff --name-only <base>..HEAD` + dirty paths outside delegation `owns` globs | High | Tier 7 rule: 1 `Continue` listing out-of-scope paths; if unresolved → `ParkSession` + `RecordEscalation(parent)` | Fixed rule | Max 1 corrective nudge, then hard park | Breaking sibling parallel worktrees | No (`owns` is informational today) | **No Steward `Continue` (`C9`):** local git check → immediate `ParkSession` + `RecordEscalation(parent)` |
+| **Behaviour: Model refusal / bad input** | `StopReason::Refusal`, `antigravity_prompt_rejected:image_answer`, `400 INVALID_ARGUMENT` | High | **Never auto-switch**, never rewrite prompt; no-op (or `RecordEscalation(parent)` if delegated) | Fixed rule → Person | Zero auto-retries or switches | Safety-policy evasion | Yes (`acp_prompt_finish.rs`, `docs/claude-refusals.md`) | **Hard stop (`C4`, `C8`):** hold session (survives trailing `Busy -> Running`), zero retry, zero cross-Provider move; ≥ 2 refused sessions on same account in 1 h → whole-account `NeedsAttention` (person-only release, blocks inbound switches) |
+| **Waiting: Permission or question pending** | Native tool permission, elicitation, `docs.present`, `managed_call_approvals` | High | Wait + `RecordEscalation(owner)` (2m reminder, max 3). Never wake Parent, never auto-approve | Fixed rule → Person | Max 3 reminders; zero auto-approvals | Unauthorized tool/spend execution | Yes (`peer_notices.rs`, `managed_call_approvals`) | **Compliant (`C2`, `C9`):** Wait + Owner reminder only; zero Anthropic calls, zero auto-approvals |
+| **Waiting: Background job finished, nobody continuing** | S3 `peer_notices` / `approval_notices` / background command completed while session idle | High | Ensure unclaimed notice dispatches once when queue unpaused, or `Continue` if goal active | Fixed rule | At-most-once via S3 notice ledger; respects `queue_paused` | Duplicate notice delivery | Partial: S3 (`chg-0hf36e`) shipped | **No Steward `Continue` (`C9`):** ordinary S3 notice queue obeys `ClaudeAccountGate` (`C3`); Steward never injects extra prompts |
+| **Waiting: Waiting for a child that is gone** | Active `peer_watches` / parent waiting on child session, subagent or workflow that became `trashed`, `deleted`, `failed` or auto-trashed | High | `session:<parent>` forwards `child_gone` → `RecordEscalation(parent)` / `Continue` parent with factual status | Fixed rule | Once per missing child ID | Parent waiting 24h for dead child | Partial: `peer_watches` 24h TTL; `startup_failure.rs` | **No Steward `Continue` (`C9`):** `RecordEscalation(owner)` / factual status banner only on Claude parents |
+| **Delegation: Executor failed** | Startup auto-trash vs runtime failure (`STATUS: blocked` / `needs_context` / crash loop / missing `STATUS`) | High | Missing `STATUS` footer only → 1 deterministic `Continue`. `blocked` / `needs_context` / fatal → `ParkSession` + `RecordEscalation(parent)` | Fixed rule → Parent | Max 1 format nudge; never guess `QUESTION:` answers | Hiding real blocker | Partial: `startup_failure.rs`, `peer_notices.rs` | **No Steward `Continue` (`C9`):** skip missing-footer nudge on Claude; immediately `ParkSession` + `RecordEscalation(parent)` |
+| **Delegation: Wrong model for task** | `.matrix/risk.toml` traits hit `models/agents/*.json` `avoid` facts (`security_topic_interruptions`, `ui_design`), or repeated failures on Band 1–2 | Medium–High (traits) / Low (judgment) | Static trait clash with better listed Agent → `SwitchAgent` dormant. Capability judgment → `RecordEscalation(parent)` — never silently upgrade into gated tiers (`Fable`, `Astra > high`) | Fixed rule (traits); Parent/Person (tier upgrade) | Never upgrade into gated/unlisted model | Cost blowup or gated-model violation (`chg-tn61bc` Inv. 5) | Partial: `models/agents/*.json` `avoid` facts exist | **Static trait clash may switch dormant into owner-listed OVH `claude-code` (non-Fable, Slice 5, `C1`–`C5`, `C10`)**; never Claude→Claude (`C6`); capability upgrades still `RecordEscalation(parent/owner)` |
+| **Delegation: Budget or deadline exceeded** | `session_turn_budget:*`, `GoalStatus::Limited`, Steward `max_turns` / `max_auto_switches` / `max_continues` / `max_evals` / `deadline_at_ms` / `max_estimated_usd` | High | `ParkSession(human_required, "budget_exceeded")` + `RecordEscalation(parent/owner)` | Fixed rule → Parent/Person | Hard monotonic ceiling across switches/restarts | Runaway spend or infinite loops | Partial: `effort_store.rs`, `delegation_goal.rs` | **Compliant (`C9`):** `ParkSession` + `RecordEscalation` only (zero sends; lowers account usage) |
+| **Delegation: Result needs a check** | Child reached `STATUS: done` on task requiring verification/review | High | Child Tier 7 checks `owns`, clean commit, `EVIDENCE:`. Independent review → `RecordEscalation(parent)` so Parent calls `review.start` (Steward never starts reviews or spawns agents) | Fixed rule → Parent | Child Steward never starts reviews or delegates | Uncontrolled review loops | Partial: `docs/sessions-delegate.md` | **Compliant (`C9`):** local git/footer check + `RecordEscalation(parent)` only; zero Claude prompts |
+| **Goal: Long work over many turns** | Active `continue_goal` grant (`objective`, completion predicate / terminal `STATUS`), normal `EndTurn` without terminal `STATUS` | High | Tiers 0–7 clear & budget remaining → `Continue` with bounded goal prompt (or `ParkSession` + `RecordEscalation` on terminal `STATUS` / budget cap) | Fixed rule (optional Tier 8 eval for unstructured owner goals) | `max_turns`, `deadline_at_ms`, `token_budget`, `max_continues` | Runaway loop (strict budget + 1-tap Stop/Pin) | Partial: Codex-only `delegation_goal.rs` | **Forbidden on Claude (`C9`):** zero supervisor-written goal-continuation prompts to Claude |
 
 ### Cases that do NOT belong in Session Steward
 
@@ -1452,25 +1478,28 @@ folder (`DefaultKey::StewardProfileId`) and per session:
 
 | Grant | Schema | Default | Authorizes |
 | --- | --- | --- | --- |
-| `switch_agents` | `Option<FailoverConfig>` (`candidates: agent_id[1..=8]`, `capability_floor`, `trigger`, `return_policy`) | `None` | Dormant S2 switch strictly among owner-listed **non-Claude** Agents (`billing == "api"` requires explicit listing + warning chip; Claude is **never** an automatic inbound target under `C3` — Suggest-only, human-accepted 1 session at a time; Slice 5 outbound switch-away from exhausted Claude requires `C9` + P4). |
-| `restart_on_clean_crash` | `Option<RestartGrant>` (`max_restarts_per_10m`, default 2) | `None` | Clean pre-effect worker recycle after `crashed_drain` exit proof (non-Claude only, `C1`). |
-| `rollover_on_context` | `bool` | `false` | Deterministic Context Rollover on `provider-context-limit` or cold cache (non-Claude only, `C1`). |
-| `verify_deterministic` | `Option<VerifyGrant>` (`check_owns`, `check_status_evidence`, `max_nudges`, default 1) | `None` | Deterministic git-diff / `STATUS` / `EVIDENCE` checks with capped `Continue` (non-Claude only, `C1`) or `RecordEscalation(parent)`. |
-| `continue_goal` | `Option<GoalGrant>` (`max_turns`, `deadline_ms`, `token_budget`) | `None` | Multi-turn continuation until terminal `STATUS` / completion predicate or budget cap (non-Claude, non-Antigravity only, `C1`, `req-9d9b13`). |
-| `model_review_behaviour` | `Option<ModelEvalGrant>` (`judge_route`, `secondary_judge_route?`, `data_residency: "allow_prc_redacted" \| "no_prc_api"`, `mode: observe \| coordinate`, `max_evals`, `max_eval_usd`, `max_continues`, `pattern_ids[]`) | `None` | Tier 8 Class 3 stateless plain-API semantic check via non-Claude route (Section 5, e.g. `deepseek/deepseek-flash`, ≤ 4 KiB redacted `JudgeInputV1`); `observe` escalates only, `coordinate` may emit capped `Continue` (non-Claude, non-Antigravity only, `C1`). |
+| `switch_agents` | `Option<FailoverConfig>` (`candidates: agent_id[1..=8]`, `capability_floor`, `trigger`, `return_policy`) | `None` | Dormant S2 switch strictly among owner-listed Agents (`billing == "api"` requires explicit listing + warning chip; owner-listed OVH `claude-code` admitted as a normal candidate in Slice 5 under Rust `ClaudeAccountGate` `C1`–`C7`/`C10` once Stage 4 migration safety checks pass). |
+| `restart_on_clean_crash` | `Option<RestartGrant>` (`max_restarts_per_10m`, default 2) | `None` | Clean pre-effect worker recycle after `crashed_drain` exit proof (non-Claude only, `C9`). |
+| `rollover_on_context` | `bool` | `false` | Deterministic Context Rollover on `provider-context-limit` or cold cache (non-Claude only, `C9`). |
+| `verify_deterministic` | `Option<VerifyGrant>` (`check_owns`, `check_status_evidence`, `max_nudges`, default 1) | `None` | Deterministic git-diff / `STATUS` / `EVIDENCE` checks with capped `Continue` (non-Claude only, `C9`) or `RecordEscalation(parent)`. |
+| `continue_goal` | `Option<GoalGrant>` (`max_turns`, `deadline_ms`, `token_budget`) | `None` | Multi-turn continuation until terminal `STATUS` / completion predicate or budget cap (non-Claude, non-Antigravity only, `C9`, `req-9d9b13`). |
+| `model_review_behaviour` | `Option<ModelEvalGrant>` (`judge_route`, `secondary_judge_route?`, `data_residency: "allow_prc_redacted" \| "no_prc_api"`, `mode: observe \| coordinate`, `max_evals`, `max_eval_usd`, `max_continues`, `pattern_ids[]`) | `None` | Tier 8 Class 3 stateless plain-API semantic check via non-Claude route (Section 5, e.g. `deepseek/deepseek-flash`, ≤ 4 KiB redacted `JudgeInputV1`); `observe` escalates only, `coordinate` may emit capped `Continue` (non-Claude, non-Antigravity only, `C9`). |
 
-Plus `allow_for_delegated_children: bool` (default `false` whenever paid APIs
-are listed). AI agents over Matrix MCP may only **read** state, **narrow**
-their own session (`pinned: true`, `steward: off`, tighten budget), or attach
-an owner-approved delegable profile within their remaining sub-budget.
+Plus `allow_for_delegated_children: bool` (default `false` whenever Claude or
+paid APIs are listed). AI agents over Matrix MCP may only **read** state,
+**narrow** their own session (`pinned: true`, `steward: off`, tighten budget),
+or attach an owner-approved delegable profile within their remaining sub-budget.
 
 ### Compiled `NeverGrantableCeiling` (enforced in Rust `session:<id>`, `ClaudeAccountGate` & `scheduler.rs`)
 
 Impossible to grant via any profile, Pack version, MCP call or delegation brief:
-all ten Claude invariants **`C1`–`C10`** (never auto-send/continue/retry/probe/
-eval to Claude, never rotate Claude accounts, never auto-switch *into* Claude,
-never replay uncertain Claude turns, never bypass `ClaudeAccountGate` pacing or
-whole-account person-only holds); never approve permissions/elicitations/
+all ten Claude invariants **`C1`–`C10`** (never move Claude off OVH or use a
+fallback route when OVH is offline, never send probes/warm-ups or replay
+uncertain prompts, never bypass `ClaudeAccountGate` fair FIFO queue / spacing /
+hourly cap / concurrency cap / headroom reserve / whole-account person-only
+holds, never rotate Claude accounts, never send supervisor-written `Continue`/
+retry/`CompactOrRollover`/`steward.model_eval` prompts to Claude, never bypass
+the Stage 4 migration safety gate); never approve permissions/elicitations/
 `docs.present`; never spend unlisted money or pick unlisted/gated Agents
 (`claude-fable-*`, `gpt-6.3-astra` above `high`); never sign in or refresh
 OAuth; never push/merge/deploy/publish/edit PRs; never widen tools, MCP,
@@ -1575,24 +1604,32 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   `value=1`), else an audited `capability_bands` table in `models/routing.json`
   (`score.ts --audit`; unmapped fails closed under `same_tier`). Filters in
   order: (1) owner/floors/paid-API opt-in/no silent upgrade into gated tiers
-  (`Fable`, `Astra > high`) AND **hard exclusion of Anthropic targets (`C2`,
-  `C3` — Claude is Suggest-only, never an automatic inbound candidate)**,
-  (2) runtime Machine online + `egress_facts` fresh (≤90s) + same
-  `session.machine_id` (until Slice 5) + `retain_split_binding` / worktree
-  attestation, (3) `AccountState == Ok` (or different Antigravity group), no
-  active hold/open circuit, fresh headroom if `conserve_headroom`, (4)
-  `.matrix/risk.toml` trait `avoid` filter + `capability_floor`, then (5)
-  `capacity` 60 s lease spreading across eligible non-Claude candidates. If none
-  qualifies → `ParkedAllExhausted` with skip reasons, `earliestResetAtMs`, 1
-  `Wake` and `WatchAccounts` (and if Claude is the only healthy option, a
-  1-session Suggest chip the owner may accept manually).
+  (`Fable`, `Astra > high`), **zero Claude→Claude rotation (`C6`)**, and Claude
+  migration gate `sessions.steward_claude_switch_enabled` (`C10`, Slice 5),
+  (2) runtime Machine online + `egress_facts` fresh (≤ 90 s; for `claude-code`,
+  **OVH only with zero fallback route**, `C1`) + same `session.machine_id`
+  (until Slice 5 cross-runtime-Machine handoff) + `retain_split_binding` /
+  worktree attestation, (3) `AccountState == Ok` (any Claude high-risk hold
+  rejects `C4`; ordinary `RateLimited` skips Claude), no active hold/open
+  circuit, fresh headroom (**for Claude: cached collector `!stale`, ≤ 10 m old,
+  `five_hour ≤ 75%` & `seven_day ≤ 80%`, zero extra usage polls, `C5`**; for
+  other providers: fresh headroom if `conserve_headroom`), (4) `.matrix/risk.toml`
+  trait `avoid` filter + `capability_floor`, then (5) `capacity` 60 s lease
+  spreading across eligible non-Claude candidates, OR **Rust
+  `ClaudeAccountGate`'s single fair per-account FIFO queue** (1 at a time,
+  ≥ 60 s spaced, ≤ 6/h, unchanged concurrency cap, `C3`) when OVH `claude-code`
+  is chosen. If none qualifies → `ParkedAllExhausted` with skip reasons,
+  `earliestResetAtMs`, 1 `Wake` and `WatchAccounts`.
 - **OVH Split placement note:** S1/S2 `AdvanceSessionAgent` runs on one runtime
-  Machine (`meta.machine_id`). In Slice 5 (once owner-approved under P4), a
-  dormant Hawk-workspace session running `claude-code` Split on `ovh` can fail
-  over **outbound** (zero bytes sent to Claude, `C9`) to an already-installed
-  non-Anthropic `jsonrpc_v1` Agent on `ovh` (reusing the Hawk keeper via
-  `retain_split_binding`), or directly to `hawk` Colocated once Slice 5's
-  cross-runtime-Machine handoff lands after Hub Sunset Stages 7–8.
+  Machine (`meta.machine_id`). In Slice 5 (after Stage 4 Claude safety checks
+  pass), a session already running Split on `ovh` (e.g. `codex` /
+  `deepseek-harness` Split on `ovh` with a Hawk/Falcon keeper) can switch
+  directly into or away from `claude-code` on `ovh` via `retain_split_binding`;
+  switching a Hawk/Falcon **Colocated** session into OVH `claude-code` (or an
+  exhausted OVH `claude-code` session directly to Hawk/Falcon Colocated, sending
+  0 bytes to Claude under `C7`) uses Slice 5's cross-runtime-Machine handoff
+  after Hub Sunset Stages 7–8. If OVH is unavailable, there is **no fallback
+  route** for Claude (`C1`).
 - **Carryover & first-turn token cost:** Same `session_id`, worktree, branch,
   transcript and S3 session-owned work (managed calls, background commands,
   subagents, swarms, workflows, peer watches, durable approvals, unclaimed
@@ -1638,21 +1675,23 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   and **Hub Sunset Stage 1 (`matrix/ledger-volume`: Log emptying,
   `"undeliverable"`, actor-prefix routing)**. It does **NOT** wait for Hub
   Sunset Stage 7/8 thanks to the temporary Hub bridge adapter (§1.5).
-- **Slice 5 (owner-gated Antigravity / Claude expansion & cross-Machine
-  handoff)** requires explicit **Owner Decisions P10/P11/P4**, **Hub Sunset
-  Stage 4 (`matrix/claude-safety`)**, **P2/P3 (`chg-qrmhf1`)**, and (for OVH
-  Split ↔ Hawk/Falcon Colocated) **Hub Sunset Stages 7–8**.
+- **Slice 5 (OVH `claude-code` automatic switching, Antigravity decisions &
+  cross-Machine handoff)** requires **Hub Sunset Stage 4
+  (`matrix/claude-safety` passing — `C10`)**, **P2/P3 (`chg-qrmhf1`)**,
+  **Owner Decisions P10/P11** (for Antigravity only; Claude as an automatic
+  target is already decided by the owner), and (for Hawk/Falcon Colocated ↔ OVH
+  Split handoff) **Hub Sunset Stages 7–8**.
 
 ### Evidence-ordered roadmap (ranked by frequency × cost × reliable signal × safe action)
 
 | Slice | Scope & value delivered | Depends on | Files owned | Measurement proving it helped |
 | --- | --- | --- | --- | --- |
-| **Slice 0 — Missing root fixes, Claude whole-account holds & `ClaudeAccountGate` (NOT Steward)** | (1) Populate structured exit/signal/OOM/pre-effect fields on every `Status::Crashed` (`background_jobs.rs:277`); (2) remove the Antigravity-only `named_only` filter in `reconcile.rs:68` so structured Claude high-risk signals (`NeedsAttention`/`VerificationRequired`/`Suspended`/`UnknownRefusal`/repeated refusals) and ordinary `RateLimited` + Codex 429s feed `provider_account_controls`/`QuotaHolds` with zero added Anthropic polls (`C7`); (3) land `ClaudeAccountGate` shared per-account pacing & concurrency guard (`C5`) + `C1`–`C10` fake-only Rust tests; (4) require typed error codes on all failed managed calls and latch `needs_reauth` on first auth refusal. | None (`b6a9099b2`) | `components/server-runtime/src/server/background_jobs.rs`, `src/acp.rs`, `plugins/codex/provider.json`, `components/server-accounts/src/server/provider_accounts/controls/**`, `src/remote_runtime/native_admission.rs`, `components/server-runtime/src/server/managed_calls/**` | `"without diagnostic detail"` drops 27/mo → **0**; `"no code"` managed calls drop 6 → **0**; repeat auth storms drop 36/2 sess → **≤1/expiry**; `C1`–`C10` fake-only suite green; true Claude/Codex quota rate measured for first time |
-| **Slice 1 — Pack core, capability bands, profiles & `record_only` → `suggest` mode** | Ships `session-steward` + `capacity` Pack core (`ProblemFact` schema, 9-tier rule table, unknown→person default, Case 1 failover, `ActorTestHarness` + rollback tests), audited `capability_bands` in `models/routing.json`, person-only Steward Profiles + sparse folder default + Pin, and **1-click Suggest banners** for quota/auth (all Providers, including Suggest-only for Antigravity & Claude) plus shadow telemetry on normal-turn-end short continues. | None (parallel with Slice 0) | `contracts/actor-sdk-v1/steward-pack/**`, `models/routing.json`, `models/scripts/score.ts`, `components/store/src/session_folders/defaults.rs`, `components/store/src/store/preferences/**`, `components/server-runtime/src/server/steward/**`, `web/src/steward/**` | Shadow accuracy **≥ 90%**; Suggest Accept **≥ 80%** / Dismiss **≤ 10%**; **0** Pack throws or contract breaches; baseline standstill measured per family |
-| **Slice 2 — `act` mode for non-Claude, non-Antigravity quota & auth switching** | Activates live `session-steward` + `capacity` Packs (`workerd`), Rust 6-command gate + `NeverGrantableCeiling`, Hub bridge (`steward_hub_adapter.rs` Class 2/3 Effects + `session.sync` + `agent_api_operations` reconcile), additive `agent_switched` marker, Turn-0 active-work summary, `ParkedAllExhausted` wake, anti-flapping, `TreeBudget` escrow and `sessions.steward_enabled` kill switch for **Codex, DeepSeek & opted-in Matrix-Pi**. Claude & Antigravity stay Suggest-only. | Slice 0 + Slice 1 + **S2** + **Hub Sunset Stage 1** | `contracts/actor-sdk-v1/steward-pack/**`, `components/server-runtime/src/actor_runtime/**`, `components/server-runtime/src/server/steward/**`, `components/store/src/store/session_agents/advance.rs`, `src/session_context_digest.rs`, `src/config/schema.rs`, `web/src/steward/**`, `web/src/contextBoundaries.ts` | Median quota standstill on Codex/DeepSeek/Pi drops from minutes/hours → **< 15 s**; **0** lost/duplicated prompts; 2-min Switch-Back Undo **< 5%**; **0** Claude/Antigravity auto-actions |
-| **Slice 3 — Deterministic delegation care rules (Blue/Green Pack upgrade, zero Controller restart)** | Ships `owns_path_drift.ts`, `status_evidence.ts` (targeting `8 turn_not_completed`), `child_gone.ts`, `reminders.ts` (absorbing 2m/15m/30m timers) and `goal_continue.ts` (retiring Codex `_meta.cowboyGoal` across Codex/DeepSeek/Pi with completion contracts). Each graduates `record_only` → `suggest` → `act`. | Slice 2 (+ `changedPaths`/`statusFooter` on `turn_ended`) | `contracts/actor-sdk-v1/steward-pack/rules/**` | ≥ **70%** of delegated `turn_not_completed`/missing-evidence cases resolved in 1 bounded turn; out-of-scope `owns` merges → **0**; retired legacy reminder & Codex-goal loops |
-| **Slice 4 — Verified clean-crash restart, context rollover & auto-return/headroom** | Ships `clean_restart.ts` (strictly `certainty == proven_pre_effect`, max 2/10m, non-Claude), `context_health.ts`, and `return_policy.ts` (`auto_when_recovered` dwell/hysteresis + `conserve_headroom` + warm/cold switch-back delta). | Slice 0 (crash diagnostics) + Slice 2 | `contracts/actor-sdk-v1/steward-pack/rules/{clean_restart,context_health,return_policy}.ts`, `src/session_context_digest.rs` | Clean pre-effect crash standstill drops to **< 30 s**; **0** uncertain-effect replays; cold switch-back write spikes cut **≥ 80%** |
-| **Slice 5 — Owner-gated Claude outbound switch-away, Antigravity decision & cross-Machine handoff / adapter removal** | **Strictly gated on explicit Owner Decisions P4/P10/P11 + Stage 4:** if approved, enables **dormant outbound switch-away ONLY** *from* ordinarily exhausted Claude to a non-Anthropic vendor (sending **0 bytes** to Claude via pure-Rust digest, `C9`; **inbound to Claude stays Suggest-only**, `C3`) and/or contract-compliant Antigravity outbound switching (`req-zvd62w` amendment); switches `steward:<id>` from Hub bridge Effects to direct K1 `Message` to `session:<id>` in Stages 7–8, deletes `steward_hub_adapter.rs` in Stage 11, and adds OVH Split ↔ Hawk/Falcon Colocated handoff. | Slice 2 + **Owner Decisions P4/P10/P11** + **Hub Sunset Stages 4, 7–8, 11** + **P2/P3** | `contracts/actor-sdk-v1/steward-pack/rules/claude_guard.ts`, `components/server-runtime/src/server/steward/claude_safety_tests.rs`, `components/wire/src/machine_protocol/session_agents.rs`, `components/machine/src/machine_broker/session_agents.rs`, `src/remote_runtime/session_agent_advance.rs` | Fake-OVH Claude check + `C1`–`C10` suite 100% green (**0** added Anthropic traffic, identical `PassthroughBaseline`, **0** inbound auto-switches); **0** account warnings/suspensions |
+| **Slice 0 — Missing root fixes, Claude whole-account holds & `ClaudeAccountGate` (NOT Steward)** | (1) Populate structured exit/signal/OOM/pre-effect fields on every `Status::Crashed` (`background_jobs.rs:277`); (2) remove the Antigravity-only `named_only` filter in `reconcile.rs:68` so structured Claude high-risk signals (`NeedsAttention`/`VerificationRequired`/`Suspended`/`UnknownRefusal`/repeated refusals) and ordinary `RateLimited` + Codex 429s feed `provider_account_controls`/`QuotaHolds` with zero added Anthropic polls (`C4`/`C5`); (3) land `ClaudeAccountGate` (fair FIFO queue, 1-at-a-time ≥ 60 s spacing, ≤ 6/h cap, cached headroom check, `steward_claude_switch_enabled = false` gate) + all 10 fake-only `C1`–`C10` Rust tests; (4) require typed error codes on all failed managed calls and latch `needs_reauth` on first auth refusal. | None (`b6a9099b2`) | `components/server-runtime/src/server/background_jobs.rs`, `src/acp.rs`, `plugins/codex/provider.json`, `components/server-accounts/src/server/provider_accounts/controls/**`, `src/remote_runtime/native_admission.rs`, `components/server-runtime/src/server/managed_calls/**` | `"without diagnostic detail"` drops 27/mo → **0**; `"no code"` managed calls drop 6 → **0**; repeat auth storms drop 36/2 sess → **≤1/expiry**; `C1`–`C10` fake-only suite green; true Claude/Codex quota rate measured for first time |
+| **Slice 1 — Pack core, capability bands, profiles & `record_only` → `suggest` mode** | Ships `session-steward` + `capacity` Pack core (`ProblemFact` schema, 9-tier rule table, unknown→person default, Case 1 failover, `ActorTestHarness` + rollback tests), audited `capability_bands` in `models/routing.json`, person-only Steward Profiles + sparse folder default + Pin, and **1-click Suggest banners** for quota/auth (all Providers, while Claude stays behind `steward_claude_switch_enabled = false` until Stage 4 passes) plus shadow telemetry on normal-turn-end short continues. | None (parallel with Slice 0) | `contracts/actor-sdk-v1/steward-pack/**`, `models/routing.json`, `models/scripts/score.ts`, `components/store/src/session_folders/defaults.rs`, `components/store/src/store/preferences/**`, `components/server-runtime/src/server/steward/**`, `web/src/steward/**` | Shadow accuracy **≥ 90%**; Suggest Accept **≥ 80%** / Dismiss **≤ 10%**; **0** Pack throws or contract breaches; baseline standstill measured per family |
+| **Slice 2 — `act` mode for non-Claude, non-Antigravity quota & auth switching** | Activates live `session-steward` + `capacity` Packs (`workerd`), Rust 6-command gate + `NeverGrantableCeiling`, Hub bridge (`steward_hub_adapter.rs` Class 2/3 Effects + `session.sync` + `agent_api_operations` reconcile), additive `agent_switched` marker, Turn-0 active-work summary, `ParkedAllExhausted` wake, anti-flapping, `TreeBudget` escrow and `sessions.steward_enabled` kill switch for **Codex, DeepSeek & opted-in Matrix-Pi**. Claude stays gated until Stage 4 passes (`C10`); Antigravity stays Suggest-only (`req-zvd62w`). | Slice 0 + Slice 1 + **S2** + **Hub Sunset Stage 1** | `contracts/actor-sdk-v1/steward-pack/**`, `components/server-runtime/src/actor_runtime/**`, `components/server-runtime/src/server/steward/**`, `components/store/src/store/session_agents/advance.rs`, `src/session_context_digest.rs`, `src/config/schema.rs`, `web/src/steward/**`, `web/src/contextBoundaries.ts` | Median quota standstill on Codex/DeepSeek/Pi drops from minutes/hours → **< 15 s**; **0** lost/duplicated prompts; 2-min Switch-Back Undo **< 5%**; **0** Antigravity auto-actions or pre-Stage-4 Claude switches |
+| **Slice 3 — Deterministic delegation care rules (Blue/Green Pack upgrade, zero Controller restart)** | Ships `owns_path_drift.ts`, `status_evidence.ts` (targeting `8 turn_not_completed`), `child_gone.ts`, `reminders.ts` (absorbing 2m/15m/30m timers) and `goal_continue.ts` (retiring Codex `_meta.cowboyGoal` across Codex/DeepSeek/Pi with completion contracts; OFF on Claude under `C9`). Each graduates `record_only` → `suggest` → `act`. | Slice 2 (+ `changedPaths`/`statusFooter` on `turn_ended`) | `contracts/actor-sdk-v1/steward-pack/rules/**` | ≥ **70%** of delegated `turn_not_completed`/missing-evidence cases resolved in 1 bounded turn; out-of-scope `owns` merges → **0**; retired legacy reminder & Codex-goal loops |
+| **Slice 4 — Verified clean-crash restart, context rollover & auto-return/headroom** | Ships `clean_restart.ts` (strictly `certainty == proven_pre_effect`, max 2/10m, non-Claude `C9`), `context_health.ts` (non-Claude `C9`), and `return_policy.ts` (`auto_when_recovered` dwell/hysteresis + `conserve_headroom` + warm/cold switch-back delta). | Slice 0 (crash diagnostics) + Slice 2 | `contracts/actor-sdk-v1/steward-pack/rules/{clean_restart,context_health,return_policy}.ts`, `src/session_context_digest.rs` | Clean pre-effect crash standstill drops to **< 30 s**; **0** uncertain-effect replays; cold switch-back write spikes cut **≥ 80%** |
+| **Slice 5 — OVH `claude-code` automatic switching (inbound & outbound), Antigravity decision & cross-Machine handoff / adapter removal** | **Enabled only after Hub Sunset Stage 4's Claude migration safety checks pass (`C10`):** flips `sessions.steward_claude_switch_enabled = true`, activating OVH `claude-code` as a normal automatic candidate for **both inbound** (fair FIFO queue, 1 at a time, ≥ 60 s spaced, ≤ 6/h, fresh `≤ 75%` 5h / `≤ 80%` 7d headroom, exact-once unsent owner prompt, `C1`–`C6`) **and dormant outbound switch-away** (0 bytes to Claude via local Rust digest, `C7`), while keeping supervisor-written `Continue`/retry prompts OFF on Claude (`C9`); applies any Owner Decisions P10/P11 for Antigravity; moves `steward:<id>` to direct K1 `Message` to `session:<id>` in Stages 7–8, deletes `steward_hub_adapter.rs` in Stage 11, and adds Hawk/Falcon Colocated ↔ OVH Split handoff. | Slice 2 + **Hub Sunset Stages 4 (`matrix/claude-safety`), 7–8, 11** + **P2/P3** (+ P10/P11 for Antigravity) | `contracts/actor-sdk-v1/steward-pack/rules/claude_guard.ts`, `components/server-runtime/src/server/steward/claude_safety_tests.rs`, `components/wire/src/machine_protocol/session_agents.rs`, `components/machine/src/machine_broker/session_agents.rs`, `src/remote_runtime/session_agent_advance.rs` | Fake-OVH Claude check + `C1`–`C10` suite 100% green (**0** added Anthropic usage polls, byte-identical `PassthroughBaseline`, FIFO spacing & headroom reserves upheld, **0** waves, **0** Claude→Claude rotations); **0** account warnings/suspensions |
 | **Slice 6 — Plain-API Class 3 `steward.model_eval`, offline eval (`record_only` → `suggest` → opt-in `act`) & `superagent` retirement** | Extracts shared OpenAI-compat transport from `doc_translation/openai_compat.rs` + Rust redactor (`JudgeInputV1` ≤ 4 KiB) + strict `JudgeOutputV1` + dual per-session / K1 daily budget (`steward.model_eval`, `deepseek/deepseek-flash` primary + optional secondary non-Claude API); runs the 60–80 case offline benchmark (§5.5) comparing DeepSeek vs `gpt-6-luna`/alternative first; graduates `premature_stop.ts` & `compaction_lost_task.ts` (`record_only` → `suggest` → opt-in `act`); retires `server/superagent/` + `hub_superagent.rs`. | Slice 3 (+ offline benchmark pass §5.5) | `components/server-runtime/src/server/doc_translation/openai_compat.rs`, `components/server-runtime/src/server/steward/{model_eval,redact}.rs`, `contracts/actor-sdk-v1/steward-pack/rules/{premature_stop,compaction_lost_task}.ts`, `models/pilots/**`, removal of `server/superagent/**` | Offline precision **≥ 90%**, critical error **≤ 2%**, JSON validity **≥ 98%**; live p50/p90 standstill cut **≥ 50%**, Dismiss/Undo **≤ 10%**, **~1.9k** tokens/eval (< $0.05/day vs 222k legacy `superagent`) |
 
 ### Proof of extensibility: two later cases of different kinds (zero core / session-command changes)
@@ -1674,7 +1713,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
      once Slice 6's shared plain-API `steward.model_eval` handler exists.
    - Matches `ProblemFact { code: "session.normal_turn_end", certainty:
      "heuristic" }` when Tiers 0–7 are clear and provider contracts permit
-     (excluded on Antigravity under `req-9d9b13` and Claude under `C1`),
+     (excluded on Antigravity under `req-9d9b13` and Claude under `C9`),
      reserves Class 3 `steward.model_eval` with a ≤ 4 KiB redacted
      `JudgeInputV1` + 60 s guard `Wake`, and degrades safely to no-op / tell
      person on `unknown`/`not_applied` (outage, `402`, `429`, invalid JSON or
@@ -1718,14 +1757,15 @@ outcomes settle safely without retry and never block Tiers 0–7.
 Account holds from `quota:<account>` notify a lightweight singleton `capacity`
 actor rather than fanning out to all sessions. Before issuing `SwitchAgent`,
 `steward:<session_id>` requests a short-lived (60 s) `SwitchLease` from
-`capacity` over its locally floor-filtered non-Claude shortlist; `capacity`
-spreads concurrent sessions across eligible targets, enforces soft load caps,
+`capacity` over its locally floor-filtered shortlist; `capacity` spreads
+concurrent sessions across eligible non-Claude targets, enforces soft load caps,
 tracks only currently-parked watchers and releases recovery wakes in staggered
-batches. Claude per-account safety, concurrency and post-reset pacing are
-enforced separately in Rust by `ClaudeAccountGate` (`req-ap5w08`), never
-delegated to `capacity`.
+batches. All Claude per-account admission (fair FIFO queue, 1-at-a-time spaced
+inbound switches, headroom reserve, unchanged concurrency ceiling and
+whole-account holds) is enforced separately in Rust by `ClaudeAccountGate`
+(`req-ap5w08`), never delegated to `capacity`.
 
-- Verified-by: manual:planned for Slice 1/2 — concurrent 16-session exhaustion simulation in `ActorTestHarness` proving even target spread, lease expiry recovery without slot leaks, zero inbound Claude leases and staggered recovery wakes
+- Verified-by: manual:planned for Slice 1/2/5 — concurrent 16-session exhaustion simulation in `ActorTestHarness` proving even non-Claude target spread, lease expiry recovery without slot leaks, fair FIFO serialization through `ClaudeAccountGate` with zero waves, and staggered recovery wakes
 
 ### ADDED req-ap5w04: Temporary Hub adapter bridges Hub-owned sessions safely across two databases until Stage 7/8
 
@@ -1783,30 +1823,35 @@ switches, restarts or rollovers.
 
 - Verified-by: manual:planned for Slice 2/3 — parent+child Steward isolation tests, parent-without-Steward escalation tests, two-channel report-routing tests and monotonic budget tests
 
-### ADDED req-ap5w08: Claude ban prevention (C1–C10), Antigravity custody and safety flags are enforced in Rust
+### ADDED req-ap5w08: OVH Claude strict admission (C1–C10), Antigravity custody and safety flags are enforced in Rust
 
 Preventing a Claude account ban ranks strictly above availability, speed and
-convenience. Rust (`session:<id>`, the shared per-account `ClaudeAccountGate`
-in `provider_accounts/controls` + `native_admission`, and `scheduler.rs`) MUST
-enforce invariants `C1`–`C10` independently of any Pack or model output: zero
-automatic prompt, continue, retry, probe, resend, `/compact` or
-`steward.model_eval` to Claude (`C1`); zero Claude-to-Claude rotation or
-circumvention of holds/limits/verification/refusals (`C2`); **never** an
-automatic inbound failover target — Suggest-only, human-accepted one session
-at a time (`C3`); zero replays of uncertain Claude turns (`C4`); shared
-per-account concurrency ceiling and ≥ 30 s quiet window + serialized release
-after reset/restart/hold-release (`C5`); immutable OVH pin, launch, identity,
-credentials and IPv4 egress with zero added Anthropic polls (`C6`);
-whole-account person-only holds in `provider_account_controls` on high-risk
-signals (credential rejection, repeated 401/403, verification/location,
-suspension/policy warning, anomalous 429, ≥ 2 cross-session safety refusals in
-1 h) distinct from ordinary `RateLimited` quota (`C7`); zero retry or
-cross-Provider relay of safety refusals (`C8`); Slice 5 outbound switch-away
-from exhausted Claude strictly dormant-only, non-Anthropic and sending 0 bytes
-to Claude via local Rust digest (`C9`); and fail-closed kill switch / Pack
-isolation (`C10`). Antigravity stays bound by `req-zvd62w` and `req-9d9b13`
-unless explicitly amended by the owner, and paid API-key Agents require
-explicit listing and warning chips.
+convenience while allowing owner-listed OVH `claude-code` as an automatic
+switch target (inbound and outbound) once Hub Sunset Stage 4's Claude migration
+safety checks pass (`C10`). Rust (`session:<id>`, the shared per-account
+`ClaudeAccountGate` in `provider_accounts/controls` + `native_admission.rs`,
+and `scheduler.rs`) MUST enforce invariants `C1`–`C10` independently of any
+Pack or model output: existing OVH `claude-code` path only with byte-identical
+worker/launch/credentials/IPv4 egress/identity and zero fallback route if OVH
+is offline (`C1`); exact-once delivery of the session's own waiting prompt +
+local handover digest only when proven unsent, with zero probes, warm-ups or
+uncertain resends (`C2`); one shared per-account `ClaudeAccountGate` preserving
+existing concurrency limits and serializing all inbound switches through one
+fair FIFO queue (1 at a time, ≥ 60 s spaced, ≤ 6/h, ≤ 20/24 h, ≥ 60 s quiet
+window after restart/reset/hold-release, zero waves, `C3`); whole-account
+person-only holds in `provider_account_controls` on high-risk signals
+(credential rejection, repeated 401/403, verification/location, suspension/
+policy notice, anomalous 429, ≥ 2 cross-session safety refusals in 1 h) while
+ordinary `RateLimited` quota skips Claude (`C4`); cached collector headroom
+reserve (`five_hour ≤ 75%`, `seven_day ≤ 80%`, `!stale`, ≤ 10 m old, zero extra
+usage queries, `C5`); zero Claude-to-Claude account rotation (`C6`); dormant
+outbound switch-away from exhausted Claude sending 0 bytes to Claude via local
+Rust digest (`C7`); zero retry or cross-Provider relay of safety refusals
+(`C8`); supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` and
+`steward.model_eval` kept OFF on Claude (`C9`); and migration gate / global
+kill switch / fail-closed Pack isolation (`C10`). Antigravity stays bound by
+`req-zvd62w` and `req-9d9b13` unless explicitly amended by the owner, and paid
+API-key Agents require explicit listing and warning chips.
 
 - Verified-by: manual:planned for Slice 0/1/2/5 — fake-only Rust test suite (`claude_c1`..`claude_c10`) with zero live Anthropic traffic, fake-OVH `PassthroughBaseline` diff, and Antigravity `req-zvd62w`/`req-9d9b13` refusal tests
 
@@ -1911,11 +1956,11 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    16-session `capacity` spreading & lease expiry, out-of-order/duplicate/stale
    revisions, Fork/Clear/Trash/Delete/Move transitions, and zero-quota parking.
 2. **Hostile-Pack & Rust safety-gate tests:** craft a mock Pack proposing
-   unlisted targets, inbound Claude switches, Claude-to-Claude rotation,
-   Steward sends to Claude (`C1`–`C10`), permission approvals, mid-turn
-   switches, uncertain-effect replays and Class 1 prompt effects; assert Rust
-   `session:<id>`, `ClaudeAccountGate` and `scheduler.rs` refuse every single
-   one.
+   unlisted targets, non-OVH Claude routes, stale/low-headroom Claude targets,
+   Claude-to-Claude rotation, Steward-written prompts/retries on Claude
+   (`C1`–`C10`), permission approvals, mid-turn switches, uncertain-effect
+   replays and Class 1 prompt effects; assert Rust `session:<id>`,
+   `ClaudeAccountGate` and `scheduler.rs` refuse every single one.
 3. **CP1–CP10 & two-database Hub-adapter crash tests:** kill/restart Controller
    at every crash point in §1.8 (both Hub-adapter mode and post-Stage 7 actor
    mode) with active S3 work, queued prompts, notices and drafts; assert zero
@@ -1929,13 +1974,16 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    sidebar-detach invariance (`src/core/session_parent.rs`).
 5. **Claude `C1`–`C10` fake-only suite, plain-API judge tests, Provider fixtures & UI/audit checks:**
    all ten Rust fake-only Claude tests (`claude_c1`..`claude_c10` in §4.4,
-   zero live Anthropic traffic, verifying `ClaudeAccountGate` pacing,
-   whole-account person-only holds, zero inbound waves, zero-byte outbound
-   switch-away and byte-identical fake-OVH `PassthroughBaseline`), fake-HTTP
-   `steward.model_eval` failure/redaction/budget tests (401/402/429/503/504,
-   empty/malformed JSON, `DailyBudgetExceeded`, `no_prc_api` opt-out) and
-   stratified offline benchmark (§5.5), recorded 11-Provider fixtures,
-   `score.ts --audit`, Desktop/Phone UI tests and `just check-compact`.
+   zero live Anthropic traffic, verifying byte-identical fake-OVH
+   `PassthroughBaseline`, exact-once unsent prompt delivery, fair FIFO queue +
+   ≥ 60 s spacing + ≤ 6/h cap + zero waves, whole-account person-only holds,
+   `≤ 75%` 5h / `≤ 80%` 7d fresh headroom with 0 extra polls, zero
+   Claude→Claude rotation, zero-byte outbound switch-away, zero Steward-written
+   Claude prompts and Stage 4 migration gate), fake-HTTP `steward.model_eval`
+   failure/redaction/budget tests (401/402/429/503/504, empty/malformed JSON,
+   `DailyBudgetExceeded`, `no_prc_api` opt-out) and stratified offline
+   benchmark (§5.5), recorded 11-Provider fixtures, `score.ts --audit`,
+   Desktop/Phone UI tests and `just check-compact`.
 
 - Verified-by: check:docs-index-check
 - Verified-by: manual:stage 1 research & specification verified with `vasco spec check --base=origin/main --strict` (zero errors, zero new warnings), `vasco spec check-diff origin/main..HEAD` and `just docs-index-check`
@@ -2009,15 +2057,17 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
     *Recommendation:* Require `{ exit_code?, signal?, cgroup_oom: bool,
     had_in_flight_prompt: bool, had_may_have_sent: bool }` populated at the
     worker/Machine boundary; any missing record defaults to `uncertain_effect`.
-11. **T11 — `ClaudeAccountGate` post-reset/restart/release pacing parameters (`C5`):**
-    After Controller restart, quota-window expiry or manual hold release on a
-    Claude account, is a 30 s quiet window plus serialized admission (keeping
-    the account's existing human concurrency cap, with ≥ 15 s spacing between
-    queued launches) the right default, and should anomalous-429 detection
-    (`C7`) trigger on `< 50%` cached usage or `< 70%`?
-    *Recommendation:* **30 s quiet window + 15 s launch spacing** under the
-    existing account concurrency cap, and **`< 50%` cached usage** (only when
-    cached `usage.js` is fresh ≤ 15 m, avoiding false positives on stale cache).
+11. **T11 — `ClaudeAccountGate` FIFO queue, pacing & stale-usage defaults (`C3`, `C4`, `C5`):**
+    Are the proposed `[ASSUMPTION]` defaults — **≥ 60 s** inbound spacing
+    (1 at a time), **max 6/rolling 60 m** and **20/24 h**, **≥ 60 s** quiet
+    window after restart/reset/hold-release, **10 min** collector freshness TTL
+    (2× the 5-min poll interval), and anomalous-429 detection at **`< 50%`**
+    fresh cached usage — well-bounded for `ClaudeAccountGate`'s fair per-account
+    FIFO queue, and should FIFO entries expire cleanly if a waiting session
+    gets served by another non-Claude candidate first?
+    *Recommendation:* **Yes** — expire/withdraw FIFO entries immediately when
+    the session switches elsewhere, cancels or turns Steward off, so the FIFO
+    queue never holds dead slots or wastes an hourly token.
 12. **T12 — Shared OpenAI-compat transport & `steward.model_eval` K2 retry boundary (§5.4 / §5.7):**
     Should `steward.model_eval` keep `EffectClass::Unverifiable` (`sends_prompt()
     == true`, 30 s spaced, zero K2 retries after `MayHaveSent`) while allowing
@@ -2042,13 +2092,18 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    replacement to `session:<parent>`) rather than a separate top-level Goal
    Supervisor entity?
    *Recommendation:* **(a)**.
-4. **P4 — Claude participation (`C1`–`C10`):** (a) Confirm **never** allowing
-   automatic inbound switching *into* Claude (`C3` — Suggest-only, human
-   accepts one session at a time)? *Rec:* **Yes (Suggest-only inbound).**
-   (b) Enable **dormant outbound switch-away** *from* an ordinarily exhausted
-   Claude session to a non-Anthropic vendor (Codex/DeepSeek, sending 0 bytes to
-   Claude, `C9`) in Slice 5 after Stage 4's fake-OVH suite passes? *Rec:*
-   **Yes (Slice 5 outbound-only; Slices 0–4 Suggest-only).**
+4. **P4 — Claude admission tuning & `matrix-pi-anthropic` (`C3`, `C5`, `C9`):**
+   *(Already decided by owner: OVH `claude-code` IS an automatic switch target
+   once Stage 4 migration safety checks pass.)* Confirm: (a) the proposed
+   `[ASSUMPTION]` headroom reserve (**25% 5-hour / 20% weekly** kept free for
+   owner-started work) and inbound pacing (**1 at a time, ≥ 60 s spacing, max
+   6/hour, 60 s post-reset/restart quiet window**); and (b) keep commercial
+   API-key `matrix-pi-anthropic` outside automatic Claude switching for now (or
+   admit it separately under the same OVH + `ClaudeAccountGate` rules with a
+   paid-API warning chip)?
+   *Recommendation:* **(a) Accept 25% 5h / 20% weekly reserve and 60 s / 6/h
+   pacing** (owner-tunable in `src/config.rs`); **(b) start Slice 5 with OVH
+   `claude-code` only** per Rule 1.
 5. **P5 — Paid API keys:** Require explicit warning chip and default
    `allow_for_delegated_children: false` when adding `billing == "api"` Agents?
    *Recommendation:* **Yes**.
