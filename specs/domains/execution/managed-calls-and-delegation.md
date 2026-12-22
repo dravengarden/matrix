@@ -26,8 +26,8 @@ Config routing and both design and implementation reviews.
 
 - Remaining quota percentages never exclude a candidate or lower its preset.
 - Accept explicit signed presets across tiers and model families, including
-  Fable, without a Fable request check. Same-model avoidance is an automatic
-  preference only. Ignore review round caps.
+  Fable, without a Fable request check. The caller's own model is an
+  ordinary candidate. Ignore review round caps.
 - Retain signed preset validation, retirement rules, child pins, account
   permission, availability and all placement restrictions.
 
@@ -41,6 +41,28 @@ Source: `components/server-runtime/src/server/managed_calls/selection.rs`.
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::a_continued_review_round_stays_inside_its_declared_tier`
 
 - Verified-by: manual:Exercise all three Providers offline with 1% remaining, explicit above-tier and same-model presets, Fable and exhausted fresh and continuation budgets. Compare default routing and a non-exempt Provider.
+
+### req-ct2g2g: The caller's own agent is a call target, tried last
+
+A session's own agent family is a default call target that a person can
+switch off or pin. Automatic selection orders every other vendor before it,
+ahead of tier priority. Settings saved before it was configurable keep it
+allowed, also under a policy frozen at admission. Image calls on it require
+`self_images`, off by default.
+
+Which agent is a session's own follows the Provider it runs now and is never
+stored. A fork, continuation or delegation onto another family carries the
+agents its source could call and adds none. A fixed default whose relation to
+the session changes is dropped, and so is a grant to use the source's own
+account for images.
+
+Source: `components/server-runtime/src/server/agent_tools.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::calls_are_on_by_default_and_try_other_families_first`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::older_settings_keep_the_own_family_until_a_person_switches_it_off`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::frozen_grants_from_before_the_own_family_was_a_target_still_admit_it`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::a_fork_works_out_its_own_agent_again`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::a_fork_drops_choices_whose_meaning_changed_with_its_family`
 
 ### req-e1000e: Durable completion notice delivery
 

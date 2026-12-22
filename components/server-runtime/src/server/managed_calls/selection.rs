@@ -21,7 +21,7 @@ pub(in crate::server) mod skills;
 /// On-demand review policy (`calls.capabilities().review_selection`); the
 /// resident call guidance only points here; actual admission limits and choices
 /// are projected alongside it.
-pub const GUIDANCE: &str = "Use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine guidance is 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; aim for at most 3 rounds per task while blocking findings remain. Omit preset for auto routing (Codex: Astra 6.3 Medium, High only for critical, no 6.2). Pending P10, claude-code, codex and antigravity ignore quota percentages and round caps. Explicit presets bypass tier, same_model, Astra and Fable gates. Prefer independent reviewers. GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
+pub const GUIDANCE: &str = "Use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine guidance is 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; aim for at most 3 rounds per task while blocking findings remain. Omit preset for auto routing (Codex: Astra 6.3 Medium, High only for critical, no 6.2). Pending P10, claude-code, codex and antigravity ignore quota percentages and round caps. Explicit presets bypass tier, same_model, Astra and Fable gates. Auto tries other vendors first and your own agent last; prefer independent reviewers. GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
 
 /// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
 pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
@@ -143,13 +143,7 @@ pub fn candidates_for(
             now_ms,
         )
     };
-    let other_models = exclude_caller_model(runnable, same_vendor, caller);
-    let preferred = rank(&other_models);
-    if !preferred.automatic && relaxed_first_party_provider(provider) {
-        rank(runnable)
-    } else {
-        preferred
-    }
+    rank(&reviewable(runnable, provider, same_vendor, caller))
 }
 
 fn ranked(
@@ -258,6 +252,22 @@ pub fn exclude_caller_model(
     )
 }
 
+/// What `provider` may review this caller with. A first-party Provider keeps
+/// the caller's own model: Auto tries other vendors first, and once it comes
+/// to the caller's own the tier's usual reviewer is the better one.
+fn reviewable(
+    presets: &Value,
+    provider: &str,
+    same_vendor: bool,
+    caller: Option<Option<&str>>,
+) -> Value {
+    if relaxed_first_party_provider(provider) {
+        presets.clone()
+    } else {
+        exclude_caller_model(presets, same_vendor, caller)
+    }
+}
+
 /// Whether another vendor's package (Antigravity's Claude Opus) lost its
 /// reviewer only to the caller's own model: of the tier's `eligible` choices
 /// before that exclusion, the named one runs it, or the tier is now empty
@@ -364,7 +374,7 @@ pub(super) fn admit_with_config(
 ) -> Result<String, Value> {
     let config = admission.config;
     let runnable = presets;
-    let presets = &exclude_caller_model(runnable, same_vendor, caller);
+    let presets = &reviewable(runnable, provider, same_vendor, caller);
     let risk = request
         .labels
         .get(crate::managed_calls::review::RISK)
@@ -1297,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_reviews_prefer_another_model_but_can_fall_back() {
+    fn caller_model_exclusion_covers_every_package_running_it() {
         let options =
             json!([{"id":"model","currentValue":"opus[1m]"},{"id":"effort","currentValue":"high"}]);
         assert_eq!(caller_family(Some(&options)), Some(Some("opus")));
@@ -1553,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_reviews_admit_gemini_neon_hydrogen_and_opus_with_same_model_exclusion() {
+    fn antigravity_reviews_admit_gemini_neon_hydrogen_and_opus_for_any_caller_model() {
         let presets = json!([
             {"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}},
             {"id":"gemini-neon-high","values":{"model":"gemini-4-neon","thought_level":"high"}},
@@ -1648,6 +1658,7 @@ mod tests {
             .unwrap(),
             "claude-opus-high"
         );
+        // The caller's own model keeps its tier's usual reviewer.
         assert_eq!(
             admit(
                 &routine_req,
@@ -1659,7 +1670,7 @@ mod tests {
                 None
             )
             .unwrap(),
-            "gemini-helium-xhigh"
+            "gemini-neon-high"
         );
         assert_eq!(
             admit(

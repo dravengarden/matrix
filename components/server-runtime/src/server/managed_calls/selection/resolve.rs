@@ -396,7 +396,11 @@ fn targets(
         ctx.policy,
         ctx.caller_provider,
         requested,
-        !ctx.policy.targets.is_empty() || intent.role == "context-asker",
+        if intent.role == "context-asker" {
+            agent_tools::OwnFamily::Always
+        } else {
+            agent_tools::OwnFamily::Listed
+        },
     ) {
         agent_tools::Choice::Candidates { targets, .. } => Ok(targets),
         agent_tools::Choice::Refused(code) | agent_tools::Choice::Closed(code) => Err(code),
@@ -456,7 +460,11 @@ fn pool(
     if fresh
         && !explicit_override
         && !intent.delegation()
-        && (intent.review() || review_config.avoid_same_family)
+        && if intent.review() {
+            !relaxed
+        } else {
+            review_config.avoid_same_family
+        }
     {
         let same = agent_tools::same_family(&provider.id, ctx.caller_provider);
         let avoid = |p: &Value| {
@@ -736,7 +744,13 @@ pub(in crate::server::managed_calls) fn resolve_with_route(
             choices.push((priority, index, provider, p));
         }
     }
-    choices.sort_by_key(|(priority, index, _, _)| (*priority, *index));
+    // As in live admission, the caller's own family never outranks another
+    // vendor. Delegation follows the owner's executor order instead.
+    choices.sort_by_key(|(priority, index, provider, _)| {
+        let own =
+            !intent.delegation() && agent_tools::same_family(&provider.id, ctx.caller_provider);
+        (own, *priority, *index)
+    });
     let mut seen = std::collections::HashSet::new();
     choices.retain(|(_, _, p, v)| seen.insert((p.id.clone(), v["id"].to_string())));
     if let Some(previous) = ctx.previous {
