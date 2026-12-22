@@ -14,13 +14,43 @@
 
 import {
   computeBoundedL3RetryWakeMs,
+  isAllowedCustodyFamily,
+  tierForDifficulty,
   type CandidateScarcity,
   type CapabilityTier,
+  type CustodyFamily,
   type DifficultyLevel,
   type RankedCandidate,
   type UrgencyLevel,
   type WaitZone,
 } from "./strategy.ts";
+
+const TIER_RANK: Readonly<Record<CapabilityTier, number>> = { T1: 1, T2: 2, T3: 3 };
+
+class ArbiterPayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ArbiterPayloadTooLargeError";
+  }
+}
+
+function isCandidateForbiddenForSlot(
+  candidate: { readonly tier: CapabilityTier; readonly scarcity: CandidateScarcity },
+  rustFloor: DifficultyLevel,
+  effectiveDifficulty: DifficultyLevel,
+): string | null {
+  if (TIER_RANK[candidate.tier] < TIER_RANK[tierForDifficulty(rustFloor)]) {
+    return "below_difficulty_floor";
+  }
+  if (
+    effectiveDifficulty === "easy" &&
+    candidate.tier === "T3" &&
+    (candidate.scarcity === "scarce_weekly" || candidate.scarcity === "paid_api")
+  ) {
+    return "scarce_strong_blocked_for_easy";
+  }
+  return null;
+}
 
 /** Max serialized anonymized request payload size (4 KiB). */
 export const MAX_ARBITER_REQUEST_BYTES = 4_096;
@@ -61,7 +91,7 @@ export interface ArbiterSlotInput {
 
 export interface AnonymizedCandidateFact {
   readonly candidate_token: string;
-  readonly custody_family: string;
+  readonly custody_family: CustodyFamily;
   readonly tier: CapabilityTier;
   readonly scarcity: CandidateScarcity;
   readonly min_remaining_pct: number;
@@ -106,6 +136,7 @@ export interface SlotTokenBinding {
   readonly sourceCauseEpoch: string;
   readonly sourceResetAtMs: number | null;
   readonly rustDifficultyFloor: DifficultyLevel;
+  readonly effectiveDifficulty: DifficultyLevel;
   readonly allowedCandidateTokens: ReadonlySet<string>;
 }
 
@@ -113,7 +144,7 @@ export interface CandidateTokenBinding {
   readonly candidateToken: string;
   readonly agentId: string;
   readonly agentRevision: number;
-  readonly custodyFamily: string;
+  readonly custodyFamily: CustodyFamily;
   readonly accountId: string;
   readonly observationKey: string | null;
   readonly maxAssignmentsInReply: number;
@@ -150,7 +181,7 @@ export interface ValidatedSlotAssignment {
   readonly agentId: string | null;
   readonly agentRevision: number | null;
   readonly accountId: string | null;
-  readonly custodyFamily: string | null;
+  readonly custodyFamily: CustodyFamily | null;
   readonly reasonCode: string;
 }
 
@@ -235,6 +266,12 @@ export function buildTopArbiterRequest(
   const anonymizedCandidates: AnonymizedCandidateFact[] = [];
 
   const registerCandidate = (candidate: RankedCandidate): string => {
+    // Finding 12: Refuse any custody_family outside the closed allowlist before serializing.
+    if (!isAllowedCustodyFamily(candidate.custodyFamily)) {
+      throw new Error(
+        `custody_family outside closed allowlist: ${String(candidate.custodyFamily)}`,
+      );
+    }
     const key = `${candidate.agentId}@${candidate.agentRevision}`;
     const existing = candKeyToToken.get(key);
     if (existing) return existing;
@@ -280,6 +317,22 @@ export function buildTopArbiterRequest(
     const slotToken = tokenIndex("slot", i);
     const allowedTokens: string[] = [];
     for (const candidate of slot.admissibleCandidates) {
+      // Finding 12: Validate closed custody_family even for candidates that get filtered.
+      if (!isAllowedCustodyFamily(candidate.custodyFamily)) {
+        throw new Error(
+          `custody_family outside closed allowlist: ${String(candidate.custodyFamily)}`,
+        );
+      }
+      // Finding 9: Strip forbidden candidates (below rust_floor or easy + scarce/paid T3).
+      if (
+        isCandidateForbiddenForSlot(
+          candidate,
+          slot.rustDifficultyFloor,
+          slot.effectiveDifficulty,
+        ) !== null
+      ) {
+        continue;
+      }
       allowedTokens.push(registerCandidate(candidate));
     }
     orderedSlotTokens.push(slotToken);
@@ -290,6 +343,7 @@ export function buildTopArbiterRequest(
       sourceCauseEpoch: slot.sourceCauseEpoch,
       sourceResetAtMs: slot.sourceResetAtMs,
       rustDifficultyFloor: slot.rustDifficultyFloor,
+      effectiveDifficulty: slot.effectiveDifficulty,
       allowedCandidateTokens: new Set(allowedTokens),
     });
     anonymizedSlots.push({
@@ -316,7 +370,7 @@ export function buildTopArbiterRequest(
   const serializedPayload = JSON.stringify(payload);
   const payloadBytes = new TextEncoder().encode(serializedPayload).byteLength;
   if (payloadBytes > MAX_ARBITER_REQUEST_BYTES) {
-    throw new Error(
+    throw new ArbiterPayloadTooLargeError(
       `anonymized arbiter payload (${payloadBytes} bytes) exceeds ${MAX_ARBITER_REQUEST_BYTES} byte limit`,
     );
   }
@@ -371,7 +425,10 @@ export function buildTopArbiterRequests(
         currentBuilt = buildTopArbiterRequest(candidateBatch, nowMs, model);
         current = candidateBatch;
         continue;
-      } catch {
+      } catch (error) {
+        if (!(error instanceof ArbiterPayloadTooLargeError)) {
+          throw error;
+        }
         // Exceeded 4 KiB payload limit with this slot; flush current batch and start a new one.
       }
     }
@@ -542,6 +599,18 @@ export function validateTopArbiterResponse(
       }
       const boundCandidate = tokenMap.candidatesByToken.get(item.candidate_token);
       if (!boundCandidate) return reject("unknown_candidate_token");
+      // Finding 12 & Finding 9 defense-in-depth recheck inside validator.
+      if (!isAllowedCustodyFamily(boundCandidate.custodyFamily)) {
+        return reject("unknown_custody_family");
+      }
+      const forbiddenCode = isCandidateForbiddenForSlot(
+        boundCandidate,
+        slotBinding.rustDifficultyFloor,
+        slotBinding.effectiveDifficulty,
+      );
+      if (forbiddenCode !== null) {
+        return reject(forbiddenCode);
+      }
       chosenCandidate = boundCandidate;
 
       // Fix 2a: Cross-slot shared limits enforced directly inside the validator.

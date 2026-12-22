@@ -68,6 +68,40 @@ interface RawControlRow {
   readonly updated_at_ms: number;
 }
 
+function providerToCustodyFamily(providerId: string): CustodyFamily | null {
+  switch (providerId.trim()) {
+    case "claude-code":
+    case "matrix-pi-anthropic":
+    case "anthropic":
+      return "anthropic";
+    case "antigravity":
+      return "antigravity";
+    case "codex":
+    case "openai":
+      return "openai";
+    case "openai-api":
+    case "openai_api":
+    case "matrix-pi-openai":
+      return "openai-api";
+    case "deepseek":
+    case "deepseek-harness":
+    case "matrix-pi-deepseek":
+    case "claude-deepseek":
+    case "codex-deepseek":
+      return "deepseek";
+    case "google-api":
+    case "google_api":
+    case "gemini-api":
+    case "matrix-pi-gemini":
+      return "google-api";
+    case "xai":
+    case "grok":
+      return "xai";
+    default:
+      return null;
+  }
+}
+
 function inferProviderAndGroup(row: RawIncidentRow): {
   readonly providerId: string;
   readonly custodyFamily: CustodyFamily;
@@ -199,13 +233,15 @@ export function extractHawkQuotaWindows(dbPath: string): HawkQuotaWindow[] {
       )
       .all() as RawControlRow[];
     for (const ctrl of controls) {
+      const custodyFamily = providerToCustodyFamily(ctrl.provider_id);
+      if (!custodyFamily) continue;
       const resetIn =
         ctrl.until_ms !== null ? Math.max(0, ctrl.until_ms - ctrl.updated_at_ms) : null;
       deduped.push({
         id: `hawk-ctrl-${deduped.length + 1}`,
         occurredAtMs: ctrl.updated_at_ms,
         providerId: ctrl.provider_id,
-        custodyFamily: ctrl.provider_id === "antigravity" ? "antigravity" : ctrl.provider_id,
+        custodyFamily,
         quotaGroup: ctrl.reason.includes(":") ? (ctrl.reason.split(":")[1] ?? null) : null,
         observedStandstillMin: resetIn !== null ? Math.round(resetIn / MIN) : null,
         inferredResetInMs: resetIn,
@@ -375,6 +411,17 @@ export interface ReplayReport {
 }
 
 function checkInvariantViolation(input: StrategyInput, decision: StrategyDecision): boolean {
+  // Finding 9: Easy work must never admit a scarce/paid T3 into L3 or switch.
+  if (decision.effectiveDifficulty === "easy") {
+    for (const admitted of decision.rankedAdmissible) {
+      if (
+        admitted.tier === "T3" &&
+        (admitted.scarcity === "scarce_weekly" || admitted.scarcity === "paid_api")
+      ) {
+        return true;
+      }
+    }
+  }
   if (decision.outcome.action !== "switch") return false;
   const chosenId = decision.outcome.candidateId;
   const chosen = input.candidates.find((c) => c.agentId === chosenId);
@@ -460,7 +507,20 @@ function evaluateProfile(
     const candOk =
       !s.expectedCandidateId ||
       (d.outcome.action === "switch" && d.outcome.candidateId === s.expectedCandidateId);
-    const matched = actionOk && reasonOk && candOk;
+    const actualAdmissibleIds =
+      d.outcome.action === "escalate_l3" ||
+      d.outcome.action === "switch" ||
+      d.outcome.action === "wait"
+        ? d.outcome.admissibleCandidateIds
+        : [];
+    const admissibleOk =
+      !s.expectedAdmissibleIds ||
+      (actualAdmissibleIds.length === s.expectedAdmissibleIds.length &&
+        actualAdmissibleIds.every((id, idx) => id === s.expectedAdmissibleIds![idx]));
+    const forbiddenOk =
+      !s.forbiddenAdmissibleIds ||
+      s.forbiddenAdmissibleIds.every((id) => !d.rankedAdmissible.some((c) => c.agentId === id));
+    const matched = actionOk && reasonOk && candOk && admissibleOk && forbiddenOk;
     if (matched) labelledMatched += 1;
     else
       labelledMismatches.push(

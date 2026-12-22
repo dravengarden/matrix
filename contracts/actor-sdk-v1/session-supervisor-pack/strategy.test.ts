@@ -252,7 +252,7 @@ test("Finding #1 & #6 & #8: rust floor is immutable, outageId collapses usage/ac
   );
 });
 
-test("all 60 pre-labelled R0 scenarios match their independently authored expected outcomes", () => {
+test("all pre-labelled R0 scenarios match their spec-derived expected outcomes", () => {
   assert(
     R0_LABELLED_SCENARIOS.length >= 50,
     `need >= 50 labelled scenarios, found ${R0_LABELLED_SCENARIOS.length}`,
@@ -277,6 +277,28 @@ test("all 60 pre-labelled R0 scenarios match their independently authored expect
         scenario.expectedCandidateId,
         `scenario ${scenario.id} expected candidate ${scenario.expectedCandidateId}`,
       );
+    }
+    if (scenario.expectedAdmissibleIds) {
+      const actualIds =
+        decision.outcome.action === "escalate_l3" ||
+        decision.outcome.action === "switch" ||
+        decision.outcome.action === "wait"
+          ? [...decision.outcome.admissibleCandidateIds]
+          : [];
+      assertEquals(
+        actualIds,
+        [...scenario.expectedAdmissibleIds],
+        `scenario ${scenario.id} expected admissibleCandidateIds ${scenario.expectedAdmissibleIds.join(",")}`,
+      );
+    }
+    if (scenario.forbiddenAdmissibleIds) {
+      const actualIds = new Set(decision.rankedAdmissible.map((c) => c.agentId));
+      for (const forbidden of scenario.forbiddenAdmissibleIds) {
+        assert(
+          !actualIds.has(forbidden),
+          `scenario ${scenario.id} must not admit forbidden candidate ${forbidden}`,
+        );
+      }
     }
   }
 });
@@ -316,4 +338,193 @@ test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 
   assertEquals(tightDecisions[0]!.outcome.action, "switch");
   assertEquals(tightDecisions[1]!.outcome.action, "pause_ask");
   assertEquals(tightDecisions[1]!.rejectedReasons["c-20"], "account_shared_limit_exceeded");
+});
+
+test("Finding 9: easy work excludes scarce T3 from admissibleCandidateIds even when scarce T2 escalates to L3", () => {
+  const baseEasy = R0_LABELLED_SCENARIOS.find((s) => s.id === "sv-05-easy-scarce-t2-3d-l3")!.input;
+  const scarceT2 = baseEasy.candidates[0]!;
+  const scarceT3: CandidateInput = {
+    ...scarceT2,
+    agentId: "codex-t3-scarce",
+    tier: "T3",
+  };
+  const paidApiT3: CandidateInput = {
+    ...scarceT2,
+    agentId: "openai-api-t3",
+    custodyFamily: "openai-api",
+    accountId: "acct-oai-api",
+    tier: "T3",
+    billing: "api",
+    apiBudgetRemainingUsd: 5.0,
+    estimatedSwitchCostUsd: 0.25,
+    windows: [],
+  };
+
+  const decision = evaluateSwitchStrategy({
+    ...baseEasy,
+    candidates: [scarceT2, scarceT3, paidApiT3],
+  });
+  assertEquals(decision.outcome.action, "escalate_l3");
+  if (decision.outcome.action === "escalate_l3") {
+    assertEquals(decision.outcome.admissibleCandidateIds, ["codex-t2-scarce"]);
+  }
+  assertEquals(
+    decision.rankedAdmissible.map((c) => c.agentId),
+    ["codex-t2-scarce"],
+  );
+  assertEquals(decision.rejectedReasons["codex-t3-scarce"], "scarce_strong_blocked_for_easy");
+  assertEquals(decision.rejectedReasons["openai-api-t3"], "scarce_strong_blocked_for_easy");
+});
+
+test("Finding 10: Claude refuses missing 7d/5h windows and undefined optional safety flags fail closed", () => {
+  const claudeBase = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
+  )!.input;
+  const fullClaude = claudeBase.candidates[0]!;
+  const only5h = { ...fullClaude, agentId: "claude-no-7d", windows: [fullClaude.windows[0]!] };
+  const only7d = { ...fullClaude, agentId: "claude-no-5h", windows: [fullClaude.windows[1]!] };
+  const bothNa = {
+    ...fullClaude,
+    agentId: "claude-both-na",
+    windows: fullClaude.windows.map((w) => ({ ...w, notApplicable: true })),
+  };
+  const undefObs = {
+    ...fullClaude,
+    agentId: "claude-undef-obs",
+    claudeObservationSlotAvailable: undefined,
+  };
+  const undefFlag = {
+    ...fullClaude,
+    agentId: "claude-undef-flag",
+    claudeSwitchFlagEnabled: undefined,
+  };
+  const undefOvh = {
+    ...fullClaude,
+    agentId: "claude-undef-ovh",
+    claudeOvhReady: undefined,
+  };
+
+  for (const bad of [only5h, only7d, bothNa, undefObs, undefFlag, undefOvh]) {
+    const decision = evaluateSwitchStrategy({ ...claudeBase, candidates: [bad] });
+    assertEquals(
+      decision.outcome.action,
+      "pause_ask",
+      `expected ${bad.agentId} to fail closed, got ${decision.outcome.action}`,
+    );
+    assertEquals(decision.rankedAdmissible.length, 0);
+  }
+
+  const agBase = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "cl-07-claude-dormant-outbound-to-admitted-ag",
+  )!.input;
+  const undefAg = {
+    ...agBase.candidates[0]!,
+    agentId: "ag-undef-admitted",
+    antigravityAdmittedNamedOnly: undefined,
+  };
+  const agDecision = evaluateSwitchStrategy({ ...agBase, candidates: [undefAg] });
+  assertEquals(agDecision.outcome.action, "pause_ask");
+  assertEquals(
+    agDecision.rejectedReasons["ag-undef-admitted"],
+    "antigravity_not_admitted_named_only",
+  );
+});
+
+test("Finding 11: switch-back compares A's own resetA < observedAt <= now and rejects unknown resetA or future timestamps", () => {
+  const returnBase = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "lh-08-return-to-same-account-after-cooldown-allowed",
+  )!.input;
+  const agReturn = returnBase.candidates[0]!;
+
+  // 1. Valid switch-back: Account A's reset was 10m ago, fresh observation 2m ago (<= now),
+  // while current Account B resets in 3 days.
+  const valid = evaluateSwitchStrategy({
+    ...returnBase,
+    candidates: [
+      {
+        ...agReturn,
+        lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+        postResetObservedAtMs: SCENARIO_NOW - 2 * MIN,
+      },
+    ],
+  });
+  assertEquals(valid.outcome.action, "switch");
+
+  // 2. Unknown resetA (null or undefined) -> refused.
+  const unknownReset = evaluateSwitchStrategy({
+    ...returnBase,
+    candidates: [
+      {
+        ...agReturn,
+        lastKnownResetAtMs: null,
+        postResetObservedAtMs: SCENARIO_NOW - 2 * MIN,
+      },
+    ],
+  });
+  assertEquals(unknownReset.outcome.action, "pause_ask");
+  assertEquals(unknownReset.rejectedReasons["ag-t2"], "missing_prior_reset_timestamp");
+
+  // 3. Observation at or before resetA -> refused.
+  const stalePreReset = evaluateSwitchStrategy({
+    ...returnBase,
+    candidates: [
+      {
+        ...agReturn,
+        lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+        postResetObservedAtMs: SCENARIO_NOW - 10 * MIN,
+      },
+    ],
+  });
+  assertEquals(stalePreReset.outcome.action, "pause_ask");
+  assertEquals(stalePreReset.rejectedReasons["ag-t2"], "missing_fresh_post_reset_observation");
+
+  // 4. Future postResetObservedAtMs (> nowMs) -> refused.
+  const futurePostReset = evaluateSwitchStrategy({
+    ...returnBase,
+    candidates: [
+      {
+        ...agReturn,
+        lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+        postResetObservedAtMs: SCENARIO_NOW + MIN,
+      },
+    ],
+  });
+  assertEquals(futurePostReset.outcome.action, "pause_ask");
+  assertEquals(futurePostReset.rejectedReasons["ag-t2"], "future_observation_rejected");
+
+  // 5. Any candidate window observed in the future (> nowMs) -> refused.
+  const futureWindow = evaluateSwitchStrategy({
+    ...returnBase,
+    hysteresis: { ...returnBase.hysteresis, lastSwitchFromAgentId: null, lastSwitchAtMs: null },
+    candidates: [
+      {
+        ...agReturn,
+        windows: agReturn.windows.map((w) => ({ ...w, observedAtMs: SCENARIO_NOW + MIN })),
+      },
+    ],
+  });
+  assertEquals(futureWindow.outcome.action, "pause_ask");
+  assertEquals(futureWindow.rejectedReasons["ag-t2"], "headroom_or_freshness_blocked");
+});
+
+test("Finding 12: closed custody_family allowlist rejects unknown vendor families", () => {
+  const baseInput = R0_LABELLED_SCENARIOS.find((s) => s.id === "wb-11-ag-3d-switch")!.input;
+  const badCand = {
+    ...baseInput.candidates[0]!,
+    agentId: "weird-vendor",
+    custodyFamily: "unlisted_free_string" as CandidateInput["custodyFamily"],
+  };
+  const candRes = evaluateSwitchStrategy({ ...baseInput, candidates: [badCand] });
+  assertEquals(candRes.outcome.action, "pause_ask");
+  assertEquals(candRes.rejectedReasons["weird-vendor"], "unknown_custody_family");
+
+  const srcRes = evaluateSwitchStrategy({
+    ...baseInput,
+    source: {
+      ...baseInput.source,
+      custodyFamily: "unlisted_source_family" as CandidateInput["custodyFamily"],
+    },
+  });
+  assertEquals(srcRes.outcome.action, "pause_ask");
+  assertEquals(srcRes.outcome.reasonCode, "unknown_custody_family");
 });

@@ -1,8 +1,9 @@
 /**
- * 60 independently pre-labelled R0 switching scenarios (expected outcome written
- * BEFORE executing the policy) covering every cell of the exhaustive decision
- * table, every `[ASSUMPTION]` boundary, weekly-scarcity veto, Claude C1-C10,
- * Antigravity req-zvd62w, multi-hop rotation, source recovery and hysteresis.
+ * Independently pre-labelled R0 switching scenarios (expected outcome written
+ * from `spec.md` BEFORE executing the policy) covering every cell of the
+ * exhaustive decision table, every `[ASSUMPTION]` boundary, weekly-scarcity
+ * veto, Claude C1-C10, Antigravity req-zvd62w, multi-hop rotation, source
+ * recovery, switch-back reset verification, fail-closed flags, and hysteresis.
  */
 
 import type {
@@ -36,6 +37,8 @@ export interface LabelledScenario {
   readonly expectedAction: StrategyOutcome["action"];
   readonly expectedReasonCode?: string;
   readonly expectedCandidateId?: string;
+  readonly expectedAdmissibleIds?: readonly string[];
+  readonly forbiddenAdmissibleIds?: readonly string[];
   /** True when scenario sits on an [ASSUMPTION] threshold boundary. */
   readonly isBoundary?: boolean;
 }
@@ -484,6 +487,20 @@ function headroomAndScarcityScenarios(): LabelledScenario[] {
       isBoundary: true,
     },
     {
+      id: "hb-09-future-window-observation-rejected",
+      category: "headroom_boundary",
+      description: "Finding 11: window observedAtMs in the future (> now) fails closed",
+      input: makeInput("routine", {}, [
+        cand({
+          agentId: "c-future-win",
+          tier: "T2",
+          windows: [win("5h", 300, 80, 3 * HOUR, -MIN)],
+        }),
+      ]),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
       id: "sv-01-weekly-vetoes-5h-surplus-on-easy",
       category: "scarcity_veto",
       description:
@@ -580,6 +597,20 @@ function headroomAndScarcityScenarios(): LabelledScenario[] {
       input: makeInput("easy", { resetAtMs: SCENARIO_NOW + 3 * DAY }, [DEEPSEEK_API_T1]),
       expectedAction: "switch",
       expectedCandidateId: "deepseek-api-t1",
+    },
+    {
+      id: "sv-11-easy-scarce-t2-and-t3-excludes-t3-from-l3",
+      category: "scarcity_veto",
+      description:
+        "Finding 9: Easy task + 3d reset with scarce T2 & scarce T3 escalates L3 with ONLY T2 allowed",
+      input: makeInput("easy", { resetAtMs: SCENARIO_NOW + 3 * DAY }, [
+        CODEX_T2_SCARCE,
+        CODEX_T3_SCARCE,
+      ]),
+      expectedAction: "escalate_l3",
+      expectedReasonCode: "switch_long_overprovisioned_tradeoff",
+      expectedAdmissibleIds: ["codex-t2-scarce"],
+      forbiddenAdmissibleIds: ["codex-t3-scarce"],
     },
   ];
 }
@@ -787,6 +818,45 @@ function tierTieAndSafetyScenarios(): LabelledScenario[] {
       expectedCandidateId: "ag-t2",
     },
     {
+      id: "cl-08-claude-missing-weekly-window-refused",
+      category: "claude_safety",
+      description: "Finding 10: Claude missing weekly 7d window fails closed",
+      input: makeInput("routine", {}, [
+        cand({
+          ...CLAUDE_T2_ON_PACE,
+          windows: [win("5h", 300, 70, 3 * HOUR)],
+        }),
+      ]),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
+      id: "cl-09-claude-missing-5h-window-refused",
+      category: "claude_safety",
+      description: "Finding 10: Claude missing 5h window (without notApplicable) fails closed",
+      input: makeInput("routine", {}, [
+        cand({
+          ...CLAUDE_T2_ON_PACE,
+          windows: [win("7d", 10_080, 70, 4 * DAY)],
+        }),
+      ]),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
+      id: "cl-10-claude-undefined-observation-slot-refused",
+      category: "claude_safety",
+      description: "Finding 10: Claude with undefined claudeObservationSlotAvailable fails closed",
+      input: makeInput("routine", {}, [
+        cand({
+          ...CLAUDE_T2_ON_PACE,
+          claudeObservationSlotAvailable: undefined,
+        }),
+      ]),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
       id: "ar-01-ag-unadmitted-excluded",
       category: "antigravity_and_rotation",
       description: "req-zvd62w: Unadmitted Antigravity account excluded from inbound",
@@ -839,6 +909,19 @@ function tierTieAndSafetyScenarios(): LabelledScenario[] {
       input: makeInput("routine", {}, [
         cand({ ...CODEX_T2_ON_PACE, agentInitiatedAllowed: false }),
       ]),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
+      id: "ar-06-ag-undefined-admitted-flag-refused",
+      category: "antigravity_and_rotation",
+      description:
+        "Finding 10: Antigravity with undefined antigravityAdmittedNamedOnly fails closed",
+      input: makeInput(
+        "routine",
+        { providerId: "codex", custodyFamily: "openai", accountId: "acct-codex-src" },
+        [cand({ ...AG_T2_ON_PACE, antigravityAdmittedNamedOnly: undefined })],
+      ),
       expectedAction: "pause_ask",
       expectedReasonCode: "all_exhausted",
     },
@@ -920,7 +1003,7 @@ function tierTieAndSafetyScenarios(): LabelledScenario[] {
       id: "lh-08-return-to-same-account-after-cooldown-allowed",
       category: "lifecycle_and_hysteresis",
       description:
-        "Return to exact same Account A after 35m cooldown + fresh post-reset reading -> switch",
+        "Finding 11: Return to exact same Account A after 35m cooldown with resetA < observedAt <= now -> switch",
       input: makeInput(
         "routine",
         {
@@ -933,7 +1016,8 @@ function tierTieAndSafetyScenarios(): LabelledScenario[] {
           cand({
             ...AG_T2_ON_PACE,
             accountId: "acct-ag-1",
-            postResetObservedAtMs: SCENARIO_NOW + 3 * DAY + MIN,
+            lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+            postResetObservedAtMs: SCENARIO_NOW - 2 * MIN,
           }),
         ],
         {
@@ -944,6 +1028,94 @@ function tierTieAndSafetyScenarios(): LabelledScenario[] {
       ),
       expectedAction: "switch",
       expectedCandidateId: "ag-t2",
+    },
+    {
+      id: "lh-09-return-unknown-prior-reset-refused",
+      category: "lifecycle_and_hysteresis",
+      description: "Finding 11: Return to Account A with unknown resetA fails closed",
+      input: makeInput(
+        "routine",
+        {
+          providerId: "codex",
+          custodyFamily: "openai",
+          accountId: "acct-codex-1",
+          resetAtMs: SCENARIO_NOW + 3 * DAY,
+        },
+        [
+          cand({
+            ...AG_T2_ON_PACE,
+            accountId: "acct-ag-1",
+            lastKnownResetAtMs: null,
+            postResetObservedAtMs: SCENARIO_NOW - 2 * MIN,
+          }),
+        ],
+        {
+          lastSwitchFromAgentId: "ag-t2",
+          lastSwitchAtMs: SCENARIO_NOW - 35 * MIN,
+          visitedAccountsByCustodyFamily: { antigravity: ["acct-ag-1"] },
+        },
+      ),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
+      id: "lh-10-return-pre-reset-observation-refused",
+      category: "lifecycle_and_hysteresis",
+      description: "Finding 11: Return to Account A when observedAt <= resetA fails closed",
+      input: makeInput(
+        "routine",
+        {
+          providerId: "codex",
+          custodyFamily: "openai",
+          accountId: "acct-codex-1",
+          resetAtMs: SCENARIO_NOW + 3 * DAY,
+        },
+        [
+          cand({
+            ...AG_T2_ON_PACE,
+            accountId: "acct-ag-1",
+            lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+            postResetObservedAtMs: SCENARIO_NOW - 15 * MIN,
+          }),
+        ],
+        {
+          lastSwitchFromAgentId: "ag-t2",
+          lastSwitchAtMs: SCENARIO_NOW - 35 * MIN,
+          visitedAccountsByCustodyFamily: { antigravity: ["acct-ag-1"] },
+        },
+      ),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
+    },
+    {
+      id: "lh-11-return-future-observation-rejected",
+      category: "lifecycle_and_hysteresis",
+      description:
+        "Finding 11: Return to Account A with future postResetObservedAtMs > now rejected",
+      input: makeInput(
+        "routine",
+        {
+          providerId: "codex",
+          custodyFamily: "openai",
+          accountId: "acct-codex-1",
+          resetAtMs: SCENARIO_NOW + 3 * DAY,
+        },
+        [
+          cand({
+            ...AG_T2_ON_PACE,
+            accountId: "acct-ag-1",
+            lastKnownResetAtMs: SCENARIO_NOW - 10 * MIN,
+            postResetObservedAtMs: SCENARIO_NOW + MIN,
+          }),
+        ],
+        {
+          lastSwitchFromAgentId: "ag-t2",
+          lastSwitchAtMs: SCENARIO_NOW - 35 * MIN,
+          visitedAccountsByCustodyFamily: { antigravity: ["acct-ag-1"] },
+        },
+      ),
+      expectedAction: "pause_ask",
+      expectedReasonCode: "all_exhausted",
     },
   ];
 }

@@ -11,14 +11,22 @@ export type CapabilityTier = "T1" | "T2" | "T3";
 export type AnyModelTier = CapabilityTier | "T4" | "unmapped";
 export type DifficultyLevel = "easy" | "routine" | "hard";
 export type UrgencyLevel = "interactive" | "background";
-export type CustodyFamily =
-  | "anthropic"
-  | "antigravity"
-  | "openai"
-  | "deepseek"
-  | "google-api"
-  | "xai"
-  | string;
+export const ALLOWED_CUSTODY_FAMILIES = [
+  "anthropic",
+  "antigravity",
+  "openai",
+  "openai-api",
+  "deepseek",
+  "google-api",
+  "xai",
+] as const;
+export type CustodyFamily = (typeof ALLOWED_CUSTODY_FAMILIES)[number];
+
+const ALLOWED_CUSTODY_FAMILY_SET: ReadonlySet<string> = new Set(ALLOWED_CUSTODY_FAMILIES);
+
+export function isAllowedCustodyFamily(value: unknown): value is CustodyFamily {
+  return typeof value === "string" && ALLOWED_CUSTODY_FAMILY_SET.has(value);
+}
 
 export type WindowScarcity = "blocked" | "scarce_weekly" | "on_pace" | "expiring_surplus";
 export type CandidateScarcity = "expiring_surplus" | "on_pace" | "scarce_weekly" | "paid_api";
@@ -173,7 +181,9 @@ export interface CandidateInput {
   readonly estimatedSwitchCostUsd?: number;
   /** Subscription quota windows (empty or all unknown fails closed for subscriptions). */
   readonly windows: readonly QuotaWindowInput[];
-  /** For Switch Back (`B -> A`): timestamp of fresh post-reset reading. */
+  /** For Switch Back (`B -> A`): Account A's own prior reset timestamp (`resetA`). */
+  readonly lastKnownResetAtMs?: number | null;
+  /** For Switch Back (`B -> A`): timestamp of fresh post-reset reading (`resetA < observedAt <= now`). */
   readonly postResetObservedAtMs?: number | null;
 }
 
@@ -284,6 +294,7 @@ export type StrategyOutcome =
         | "uncertain_effect_hard_stop"
         | "safety_refusal_hard_stop"
         | "unbound_prompt_hard_stop"
+        | "unknown_custody_family"
         | "flap_cap_reached"
         | "downgrade_blocked"
         | "all_exhausted"
@@ -524,11 +535,27 @@ export function aggregateCandidateScarcity(
     };
   }
 
+  const isClaude = candidate.custodyFamily === "anthropic";
+  if (isClaude) {
+    // Finding 10: Claude admission requires BOTH short (5h) and weekly (7d)
+    // windows to be present (each either fresh & passing headroom or explicitly
+    // verified `notApplicable: true`). Missing windows fail closed.
+    const hasShort5h = candidate.windows.some(
+      (w) => w.windowMinutes > 0 && w.windowMinutes <= 5 * 60,
+    );
+    const hasWeekly7d = candidate.windows.some((w) => w.windowMinutes >= 7 * 24 * 60);
+    if (!hasShort5h || !hasWeekly7d) {
+      return {
+        scarcity: "blocked",
+        minRemainingPct: 0,
+        earliestResetInMs: Number.MAX_SAFE_INTEGER,
+      };
+    }
+  }
   const activeWindows = candidate.windows.filter((w) => !w.notApplicable);
   if (activeWindows.length === 0) {
     return { scarcity: "blocked", minRemainingPct: 0, earliestResetInMs: Number.MAX_SAFE_INTEGER };
   }
-  const isClaude = candidate.custodyFamily === "anthropic";
   let worst: WindowScarcity = "expiring_surplus";
   let minRemainingPct = 100;
   let earliestResetInMs = Number.MAX_SAFE_INTEGER;
@@ -586,6 +613,7 @@ function l0RejectReason(
   nowMs: number,
   thresholds: StrategyThresholds,
 ): string | null {
+  if (!isAllowedCustodyFamily(candidate.custodyFamily)) return "unknown_custody_family";
   if (candidate.tier === "T4") return "gated_tier_never_grantable";
   if (candidate.tier === "unmapped") return "unmapped_model_tier";
   if (!candidate.ownerListed) return "not_owner_listed";
@@ -599,16 +627,29 @@ function l0RejectReason(
   if (!candidate.contextWindowFits) return "context_window_insufficient";
   if (candidate.riskAvoidBlocked) return "risk_profile_avoid";
 
+  // Finding 10: All optional safety flags for Claude and Antigravity fail closed unless === true.
   if (candidate.custodyFamily === "anthropic") {
-    if (!candidate.claudeSwitchFlagEnabled) return "claude_migration_gate_off";
-    if (!candidate.claudeOvhReady) return "claude_ovh_required";
-    if (candidate.claudeObservationSlotAvailable === false) return "claude_one_per_observation_cap";
+    if (candidate.claudeSwitchFlagEnabled !== true) return "claude_migration_gate_off";
+    if (candidate.claudeOvhReady !== true) return "claude_ovh_required";
+    if (candidate.claudeObservationSlotAvailable !== true) return "claude_one_per_observation_cap";
   }
   if (candidate.maxAssignmentsPerTick !== undefined && candidate.maxAssignmentsPerTick <= 0) {
     return "account_shared_limit_exceeded";
   }
-  if (candidate.custodyFamily === "antigravity" && !candidate.antigravityAdmittedNamedOnly) {
+  if (
+    candidate.custodyFamily === "antigravity" &&
+    candidate.antigravityAdmittedNamedOnly !== true
+  ) {
     return "antigravity_not_admitted_named_only";
+  }
+
+  // Finding 11: Reject any observation timestamp from the future.
+  if (
+    candidate.postResetObservedAtMs !== null &&
+    candidate.postResetObservedAtMs !== undefined &&
+    (!Number.isFinite(candidate.postResetObservedAtMs) || candidate.postResetObservedAtMs > nowMs)
+  ) {
+    return "future_observation_rejected";
   }
 
   // Global direct & multi-hop same-custody-family anti-rotation (Finding #5 / C6 / req-zvd62w).
@@ -622,19 +663,27 @@ function l0RejectReason(
     return "vendor_account_rotation_forbidden";
   }
 
-  // Pair cooldown when returning to the exact previously left agent.
-  if (
-    hysteresis.lastSwitchFromAgentId === candidate.agentId &&
-    hysteresis.lastSwitchAtMs !== null
-  ) {
-    if (nowMs - hysteresis.lastSwitchAtMs < thresholds.pairCooldownMs) {
+  // Pair cooldown and Account A post-reset verification when returning to the previously left agent.
+  if (hysteresis.lastSwitchFromAgentId === candidate.agentId) {
+    if (
+      hysteresis.lastSwitchAtMs === null ||
+      !Number.isFinite(hysteresis.lastSwitchAtMs) ||
+      nowMs - hysteresis.lastSwitchAtMs < thresholds.pairCooldownMs
+    ) {
       return "pair_cooldown_active";
     }
     if (
-      source.resetAtMs !== null &&
-      (candidate.postResetObservedAtMs === null ||
-        candidate.postResetObservedAtMs === undefined ||
-        candidate.postResetObservedAtMs <= source.resetAtMs)
+      candidate.lastKnownResetAtMs === null ||
+      candidate.lastKnownResetAtMs === undefined ||
+      !Number.isFinite(candidate.lastKnownResetAtMs) ||
+      candidate.lastKnownResetAtMs <= 0
+    ) {
+      return "missing_prior_reset_timestamp";
+    }
+    if (
+      candidate.postResetObservedAtMs === null ||
+      candidate.postResetObservedAtMs === undefined ||
+      candidate.postResetObservedAtMs <= candidate.lastKnownResetAtMs
     ) {
       return "missing_fresh_post_reset_observation";
     }
@@ -736,6 +785,8 @@ export interface TableDecisionParams {
   readonly topCandidate: RankedCandidate | null;
   readonly admissibleCandidateIds: readonly string[];
   readonly weakerCandidateIds: readonly string[];
+  /** Scarce T3 candidates excluded from automatic easy switching (for suggest/wait only). */
+  readonly scarceStrongForEasyIds?: readonly string[];
   readonly resetAtMs: number | null;
   readonly resetInMs: number | null;
   readonly thresholds: StrategyThresholds;
@@ -755,6 +806,7 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
     topCandidate,
     admissibleCandidateIds,
     weakerCandidateIds,
+    scarceStrongForEasyIds = [],
     resetAtMs,
     resetInMs,
     thresholds,
@@ -802,7 +854,10 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
         case "none_admissible":
           return {
             action: "wait",
-            reasonCode: "grey_cold_no_target",
+            reasonCode:
+              scarceStrongForEasyIds.length > 0
+                ? "grey_cold_avoid_overprovision"
+                : "grey_cold_no_target",
             wakeAtMs: resetAtMs,
             admissibleCandidateIds,
           };
@@ -857,6 +912,24 @@ export function decideFromTable(params: TableDecisionParams): StrategyOutcome {
     case "switch_long":
       switch (poolClass) {
         case "none_admissible":
+          if (scarceStrongForEasyIds.length > 0) {
+            const waitUnderCutoff =
+              resetInMs !== null && resetInMs <= thresholds.overprovisionedWaitCutoffMs;
+            if (waitUnderCutoff) {
+              return {
+                action: "wait",
+                reasonCode: "overprovisioned_wait_under_cutoff",
+                wakeAtMs: resetAtMs,
+                admissibleCandidateIds,
+              };
+            }
+            return {
+              action: "pause_ask",
+              reasonCode: "scarce_strong_blocked",
+              wakeAtMs: resetAtMs,
+              suggestCandidateIds: scarceStrongForEasyIds,
+            };
+          }
           return {
             action: "pause_ask",
             reasonCode: weakerCandidateIds.length > 0 ? "downgrade_blocked" : "all_exhausted",
@@ -1005,6 +1078,16 @@ export function evaluateSwitchStrategy(
     outcome,
   });
 
+  // Finding 12: Source custody_family must come from the closed allowlist.
+  if (!isAllowedCustodyFamily(source.custodyFamily)) {
+    return base({
+      action: "pause_ask",
+      reasonCode: "unknown_custody_family",
+      wakeAtMs: null,
+      suggestCandidateIds: [],
+    });
+  }
+
   // Finding #3: Source hold liveness & P0 guards.
   if (source.pinnedOrOff) return base({ action: "noop", reasonCode: "pinned_or_off" });
   if (!source.holdActive || (source.resetAtMs !== null && source.resetAtMs <= nowMs)) {
@@ -1051,6 +1134,7 @@ export function evaluateSwitchStrategy(
   const rejectedReasons: Record<string, string> = {};
   const admissible: RankedCandidate[] = [];
   const weakerCandidateIds: string[] = [];
+  const scarceStrongForEasyIds: string[] = [];
 
   for (const candidate of candidates) {
     const reject = l0RejectReason(candidate, source, hysteresis, nowMs, thresholds);
@@ -1067,6 +1151,17 @@ export function evaluateSwitchStrategy(
     if (TIER_ORDER[tier] < reqOrder) {
       rejectedReasons[candidate.agentId] = "below_difficulty_floor";
       weakerCandidateIds.push(candidate.agentId);
+      continue;
+    }
+    // Finding 9: Easy work must never automatically reach a scarce/paid T3 model
+    // (including via L3 arbitration), so exclude it from `admissible` completely.
+    if (
+      effectiveDifficulty === "easy" &&
+      tier === "T3" &&
+      (agg.scarcity === "scarce_weekly" || agg.scarcity === "paid_api")
+    ) {
+      rejectedReasons[candidate.agentId] = "scarce_strong_blocked_for_easy";
+      scarceStrongForEasyIds.push(candidate.agentId);
       continue;
     }
     const firstObserved = candidate.windows.find(
@@ -1117,6 +1212,7 @@ export function evaluateSwitchStrategy(
     topCandidate,
     admissibleCandidateIds,
     weakerCandidateIds,
+    scarceStrongForEasyIds,
     resetAtMs: source.resetAtMs,
     resetInMs,
     thresholds,

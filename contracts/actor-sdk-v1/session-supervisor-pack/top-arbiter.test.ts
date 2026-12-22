@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { assert, assertEquals } from "../../../tools/test-assert.ts";
+import { assert, assertEquals, assertThrows } from "../../../tools/test-assert.ts";
 import type { RankedCandidate } from "./strategy.ts";
 import {
   buildTopArbiterRequest,
@@ -294,6 +294,7 @@ test("Fix 2a: validator rejects assigning two slots to the same Claude observati
     ...CAND_CODEX_T2,
     agentId: "agent-codex-tight",
     accountId: "acct-codex-tight",
+    tier: "T3",
     maxConcurrentAssignments: 1,
   };
   const slots: ArbiterSlotInput[] = [
@@ -461,11 +462,20 @@ test("Fix 2c & 2d: max_tokens scales with slot count and >6 slots or >4 KiB payl
   );
 
   // Heavy candidate lists exceeding 4 KiB across 6 slots -> splits strictly under 4096 bytes per chunk.
+  const validFamilies = [
+    "openai",
+    "anthropic",
+    "antigravity",
+    "deepseek",
+    "openai-api",
+    "google-api",
+    "xai",
+  ] as const;
   const manyCands: RankedCandidate[] = Array.from({ length: 18 }, (_, i) => ({
     ...CAND_CODEX_T2,
     agentId: `agent-cand-${i + 1}`,
     accountId: `acct-cand-${i + 1}`,
-    custodyFamily: `family_${i + 1}`,
+    custodyFamily: validFamilies[i % validFamilies.length]!,
   }));
   const wideSlots: ArbiterSlotInput[] = Array.from({ length: 6 }, (_, i) => ({
     ...twoSlotInputs()[0]!,
@@ -551,5 +561,167 @@ test("Fix 2e: reason_code is bounded in length and restricted to [a-z0-9_]", () 
     );
     assertEquals(itemBad.ok, false, `assignment reason_code "${bad}" must be rejected`);
     if (!itemBad.ok) assertEquals(itemBad.failureCode, "invalid_assignment_reason_code");
+  }
+});
+
+test("Finding 9: builder strips scarce T3 from easy slot allowed set and validator rejects easy -> scarce T3 or below-floor picks", () => {
+  const scarceT3: RankedCandidate = {
+    ...CAND_CLAUDE_T3,
+    agentId: "agent-claude-t3-scarce",
+    scarcity: "scarce_weekly",
+  };
+  const paidT3: RankedCandidate = {
+    ...CAND_CLAUDE_T3,
+    agentId: "agent-openai-api-t3",
+    providerId: "matrix-pi-openai",
+    custodyFamily: "openai-api",
+    accountId: "acct-oai-api-1",
+    scarcity: "paid_api",
+  };
+  const easySlot: ArbiterSlotInput = {
+    ...twoSlotInputs()[0]!,
+    sessionId: "sess-easy-f9",
+    rustDifficultyFloor: "easy",
+    effectiveDifficulty: "easy",
+    admissibleCandidates: [CAND_CODEX_T2, scarceT3, paidT3],
+  };
+
+  // Builder must strip scarce/paid T3 from allowed_candidate_tokens for easy work.
+  const built = buildTopArbiterRequest([easySlot], NOW);
+  assertEquals(built.payload.slots[0]!.allowed_candidate_tokens, ["cand_01"]);
+  assertEquals(built.payload.candidates.length, 1);
+
+  // Validator defense-in-depth: even with a crafted tokenMap admitting scarce T3 on an easy slot,
+  // validateTopArbiterResponse MUST refuse it!
+  const craftedMap = {
+    orderedSlotTokens: ["slot_01"],
+    slotsByToken: new Map([
+      [
+        "slot_01",
+        {
+          slotToken: "slot_01",
+          sessionId: "sess-easy-f9",
+          outageId: easySlot.outageId,
+          sourceCauseEpoch: easySlot.sourceCauseEpoch,
+          sourceResetAtMs: easySlot.sourceResetAtMs,
+          rustDifficultyFloor: "easy" as const,
+          effectiveDifficulty: "easy" as const,
+          allowedCandidateTokens: new Set(["cand_t3_scarce"]),
+        },
+      ],
+    ]),
+    candidatesByToken: new Map([
+      [
+        "cand_t3_scarce",
+        {
+          candidateToken: "cand_t3_scarce",
+          agentId: scarceT3.agentId,
+          agentRevision: scarceT3.agentRevision,
+          custodyFamily: scarceT3.custodyFamily,
+          accountId: scarceT3.accountId,
+          observationKey: null,
+          maxAssignmentsInReply: 1,
+          tier: "T3" as const,
+          scarcity: "scarce_weekly" as const,
+        },
+      ],
+    ]),
+  };
+  const refusedEasyT3 = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_t3_scarce" },
+          ],
+          reason_code: "try_scarce_t3",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    craftedMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(refusedEasyT3.ok, false);
+  if (!refusedEasyT3.ok) assertEquals(refusedEasyT3.failureCode, "scarce_strong_blocked_for_easy");
+
+  // Also verify validator refuses below-floor candidate (T2 for hard slot) on a crafted tokenMap.
+  const craftedHardMap = {
+    orderedSlotTokens: ["slot_01"],
+    slotsByToken: new Map([
+      [
+        "slot_01",
+        {
+          slotToken: "slot_01",
+          sessionId: "sess-hard-f9",
+          outageId: easySlot.outageId,
+          sourceCauseEpoch: easySlot.sourceCauseEpoch,
+          sourceResetAtMs: easySlot.sourceResetAtMs,
+          rustDifficultyFloor: "hard" as const,
+          effectiveDifficulty: "hard" as const,
+          allowedCandidateTokens: new Set(["cand_t2"]),
+        },
+      ],
+    ]),
+    candidatesByToken: new Map([
+      [
+        "cand_t2",
+        {
+          candidateToken: "cand_t2",
+          agentId: CAND_CODEX_T2.agentId,
+          agentRevision: CAND_CODEX_T2.agentRevision,
+          custodyFamily: CAND_CODEX_T2.custodyFamily,
+          accountId: CAND_CODEX_T2.accountId,
+          observationKey: null,
+          maxAssignmentsInReply: 1,
+          tier: "T2" as const,
+          scarcity: "on_pace" as const,
+        },
+      ],
+    ]),
+  };
+  const refusedBelowFloor = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_t2" }],
+          reason_code: "try_below_floor",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    craftedHardMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(refusedBelowFloor.ok, false);
+  if (!refusedBelowFloor.ok) assertEquals(refusedBelowFloor.failureCode, "below_difficulty_floor");
+});
+
+test("Finding 12: buildTopArbiterRequest refuses non-allowlisted custody_family before serializing", () => {
+  for (const badFamily of ["free_text_vendor", "anthropic_custom", "secret-acct@foo", ""]) {
+    const badSlot: ArbiterSlotInput = {
+      ...twoSlotInputs()[0]!,
+      admissibleCandidates: [
+        {
+          ...CAND_CODEX_T2,
+          custodyFamily: badFamily as RankedCandidate["custodyFamily"],
+        },
+      ],
+    };
+    assertThrows(() => buildTopArbiterRequest([badSlot], NOW));
   }
 });
