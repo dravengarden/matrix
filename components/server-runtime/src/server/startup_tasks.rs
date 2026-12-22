@@ -3,7 +3,8 @@
 //! the long-running scheduler, reconciliation and dispatcher tasks.
 
 use super::*;
-use crate::core::HandoffOwner;
+
+pub(super) mod lost_handoffs;
 
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
 /// read without activating any host.
@@ -206,10 +207,12 @@ pub(super) const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Durati
 /// until the user submits work.
 pub fn spawn_runtime_reconciliation(
     hub: &Hub,
+    store: Option<&Store>,
     machine_control: &Arc<MachineControl>,
     router: &Arc<crate::runtime_router::RuntimeRouter>,
     shutdown: &watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    let store = store.cloned();
     let (hub, machine_control, router, mut shutdown) = (
         hub.clone(),
         Arc::clone(machine_control),
@@ -219,6 +222,7 @@ pub fn spawn_runtime_reconciliation(
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
         let mut wait = RUNTIME_RECONCILIATION_GRACE;
+        let mut handoffs = lost_handoffs::LostHandoffs::default();
         loop {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -241,35 +245,20 @@ pub fn spawn_runtime_reconciliation(
                     "runtime reconciliation settled without detached owners"
                 );
             }
-            let handoffs_left = settle_lost_handoffs(&hub, &router, |machine_id| {
+            let settled = |machine_id: &str| {
                 runtime_machine_settled(&machine_control, &router, machine_id, absence_expired)
-            });
-            if !handoffs_left && !hub.runtime_reconciliation_pending() {
+            };
+            let next = handoffs
+                .settle(&hub, store.as_ref(), &router, settled)
+                .await;
+            wait = if hub.runtime_reconciliation_pending() {
+                MACHINE_RECONNECT_SWEEP_INTERVAL
+            } else if let Some(next) = next {
+                next
+            } else {
                 return;
-            }
-            wait = MACHINE_RECONNECT_SWEEP_INTERVAL;
+            };
         }
-    })
-}
-
-/// Prompts of the process before that nobody would see: whether some are left
-/// for the next look. `settled`: what the Machine reports now is all it has.
-pub(super) fn settle_lost_handoffs(
-    hub: &Hub,
-    router: &crate::runtime_router::RuntimeRouter,
-    settled: impl Fn(&str) -> bool,
-) -> bool {
-    hub.settle_lost_handoffs(|meta| {
-        if !settled(&meta.machine_id) {
-            return HandoffOwner::Unknown;
-        }
-        router
-            .runtime(&meta.machine_id)
-            .filter(|runtime| runtime.connected())
-            .and_then(|runtime| runtime.worker_snapshot(&meta.id))
-            .map_or(HandoffOwner::Gone, |worker| {
-                HandoffOwner::Reported(Box::new(worker))
-            })
     })
 }
 

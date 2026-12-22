@@ -73,18 +73,22 @@ the dependency, and replace the `#[path]` module with
 | Draft activation, transfer and recovery commits; provenance of a dispatch | - | `hub_queue/drafts.rs`, `hub_queue/draft_transfers.rs`, `hub_dispatch_origin.rs` | not rules yet: they order store commits around rows, and become ledger transitions with the store |
 | Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; each of them queues or steers |
 | Managed calls and subagents | - | `hub_managed_calls.rs` and its directory, `hub_subagents.rs`, `hub_superagent.rs` | remaining, piece H; its many copies of "return this prompt" become `flight::Command::Return` |
-| Clear, worker epochs, restart reconciliation, lost execution | - | `clear_conversation.rs`, `runtime_epoch_fence.rs`, `runtime_reconciliation.rs`, `lost_execution.rs`, `session_agent_advance.rs`, `worker_background.rs` | remaining, piece I; Clear also withdraws queue rows |
+| Clear: admission, latch, what stays discarded | `clear` | `clear_conversation.rs`, `runtime_epoch_fence.rs` (stored ids) | done; withdrawing queue rows and the store commit stay |
+| Which workers belong to the current native context | `epoch` | `runtime_epoch_fence.rs` | done; the projection guard stays |
+| A running turn across a restart | `restart` | `runtime_reconciliation.rs` | done; which worker a Machine reported stays |
+| Background work and what pins a worker | `background` | `worker_background.rs` | done |
+| Reservation of a dormant session for another agent or for maintenance | `advance` | `session_agent_advance.rs` | done; installing the committed move stays |
 | Status and lifecycle transitions | - | `hub_events.rs`, `src/core.rs` | remaining, last: every family observes them |
 
 Not rules, and not meant for this crate: broadcast and synchronization
 (`session_broadcast.rs`, `hub_sync.rs`), persistence (`persistence_queue.rs`),
 residency of the hot tail (`session_residency.rs`), and per-process observations
-(`btw.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
+(`btw.rs`, `lost_execution.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
 
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. D, E, G, H
-and I touch disjoint Hub files and can run at the same time. Status transitions
+Each piece owns its Hub files, one module and one test file here. D, E, G
+and H touch disjoint Hub files and can run at the same time. Status transitions
 come last.
 
 Files that every piece edits, in one or two lines each: `src/lib.rs` here (one

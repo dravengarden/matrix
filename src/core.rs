@@ -100,7 +100,7 @@ pub use session_residency::ColdRestoreProjection;
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
-pub use lost_handoffs::HandoffOwner;
+pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
@@ -2375,9 +2375,7 @@ impl Hub {
                 sessions_lock.insert(
                     id.clone(),
                     Session {
-                        worker_background: worker_background::WorkerBackground::restored(
-                            runtime, &mut meta,
-                        ),
+                        worker_background: worker_background::restored(runtime, &mut meta),
                         trash_pending: false,
                         startup_history_only,
                         pending_actions: session_attention::restored(&log, runtime, &mut meta),
@@ -2660,7 +2658,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let mut meta = s.meta.clone();
-        meta.worker_pinned = s.worker_background.worker_pinned();
+        meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
         Some(SessionInfo {
             meta,
@@ -3620,7 +3618,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                s.in_flight = s.dispatch_pending.is_some();
+                Self::settle_flight(s, flight::Command::ContextDiscarded);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0
@@ -3683,8 +3681,7 @@ impl Hub {
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
             };
-            self.inner.restart_interrupted.lock().remove(session_id);
-            session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.restart_history_cleared(session_id, session);
             session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
         }
@@ -3764,7 +3761,7 @@ impl Hub {
             };
             let (from, to) = (rule_status(was), rule_status(status));
             Self::settle_flight(s, flight::Command::StatusChanged { from, to });
-            self.advance_restart_epoch(session_id, s, was, status, detail.as_deref());
+            self.advance_restart_epoch(session_id, s, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
             s.sync_worker_background_for_status(status);

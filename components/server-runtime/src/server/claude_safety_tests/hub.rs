@@ -359,12 +359,16 @@ impl Controller for HubController {
     async fn settle_handoffs(&self, absent: bool) -> bool {
         let state = &self.fixture.state;
         let mut left = true;
+        let mut handoffs = startup_tasks::lost_handoffs::LostHandoffs::default();
         // A parked prompt is settled once its draft is stored.
         for _ in 0..20 {
-            left = startup_tasks::settle_lost_handoffs(&state.hub, &state.runtime_router, |id| {
+            let settled = |id: &str| {
                 let runtime = state.runtime_router.runtime(id);
                 absent || runtime.is_some_and(|runtime| runtime.inventory_settled())
-            });
+            };
+            let (store, router) = (state.store.as_ref(), &state.runtime_router);
+            let next = handoffs.settle(&state.hub, store, router, settled).await;
+            left = next.is_some();
             if !left {
                 break;
             }
