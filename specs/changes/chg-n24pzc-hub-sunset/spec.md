@@ -631,6 +631,7 @@ operation would break "all or nothing".
 | `replace_session_folders` when a folder is removed | Parents and Trash marks of draft documents |
 | `replace_agent` | The new agent in folder defaults, with agents, routes and the receipt |
 
+`translate_agent_folder` writes folder defaults alone, at the start.
 Two more read folders inside a transaction: an agent cannot be archived while a
 folder uses it, and a draft change checks its parent. The orders are written
 alone, and nothing decides on them.
@@ -702,6 +703,13 @@ Restore uses the same steps and clears the marks in *Apply*. A reservation is
 refused while a deletion has claimed the member. When a session becomes an
 actor, only the member that answers changes.
 
+**Timers.** A scheduled draft or wakeup that comes due in the Trash is never
+sent; it stays as a draft without a time. A restore therefore settles the missed
+timers in the same SQL transaction that clears the marks, also when a start
+finishes it after a crash. Otherwise the start would find them overdue and send
+them. A move into the Trash that is aborted arms what came due meanwhile, as
+today. At a start the reservations are settled before any timer is armed.
+
 **What stays in the main Store after B.** Session state, work and parent edges,
 and the owner, status and project of a session. They reach `library` as input,
 and the reservation checks them again. `trashed_at_ms` and
@@ -723,27 +731,53 @@ moved. They go with the sessions, so B restarts none of the 451 open purges.
 | `ordered_folder_change` for agents | An operation that holds folder changes; see "Agents" below |
 | Order of folder removal and pinned documents | The operation is recorded, the pins are cleared, then it is decided |
 
-**Agents** stay in the main Store until after Stage 8, so B comes first. An
-agent change is decided by the transaction of the agent, and the folder part is
-a step of `library` that can be repeated:
+**Agents** stay in the main Store until after Stage 8, so B comes first. The
+transaction of the agent decides a replacement, and the folder part is a step of
+`library` that can be repeated:
 
-1. `library` records the operation under the operation ID of the agent change:
-   the source agent and, for a replacement, the new agent and each chosen folder
-   with its revision. From here on folders do not change. Its answer names the
-   folders that use the source agent, with their revisions.
-2. The transaction of the agent takes that answer as input where it reads the
-   folder table today. It writes agents, routes and its receipt, and no folder.
-   **It decides.**
-3. `library` asks for the receipt. With a receipt it writes the new agent into
-   the chosen folders and ends the operation in one commit; without one it only
-   ends it. Repeating this changes nothing.
+1. *Record.* `library` stores the operation under the operation ID of the
+   replacement: source agent, new agent, and each chosen folder with its
+   revision. The receipt of the agent does not name the source, so this is stored
+   before the agent transaction. From here until step 3 no folder changes. The
+   answer lists **every** folder outside Trash that uses the source agent, with
+   its revision, because the digest that the user confirmed covers all of them
+   and not only the chosen ones. The preview reads the same list without a record.
+2. *Decide.* The transaction of the agent takes that list where it reads the
+   folder table today and compares it with the confirmed one. It writes agents,
+   routes and its receipt, and no folder.
+3. *Apply.* `library` asks for the receipt of this owner and operation. With a
+   receipt it writes `default_agent_id` and `_agent_epoch` into the chosen folders
+   and ends the operation in one commit. Without one it only ends it. If the
+   answer cannot be read, the operation stays open and folders stay closed. Then
+   the Hub publishes the folders.
 
-Every start does step 3 for an operation that is still open, before the Hub
-reads the folders. An archived agent has no folder part, so step 3 only ends the
-operation. The agent side provides two things: "is there a receipt for this
-owner and operation", and the folders as input of the replacement and of the
-archive check. The one-time translation of old folder defaults
-(`translate_agent_folder`) becomes a normal folder command.
+A replacement does not raise `folder_revision`, and this stays so. A repeated
+step 3 therefore recognizes its own work by `default_agent_id` and
+`_agent_epoch`, not by the revision.
+
+*Archiving* has the same hold, also when a Blueprint deletes the agent. It has no
+folder part, but its check covers folders in Trash too. It gets that second list
+as input, and step 3 only ends the operation.
+
+*The migration of old agents* (`translate_agent_folder`) is one more writer. It
+sets `default_agent_id` directly at every start where a folder has none. It
+becomes a folder command that changes nothing if a value is there, and it leaves
+`_agent_epoch` alone as today.
+
+*Order of the locks,* as today: folder change (now the recorded operation),
+automation ledger, Store transaction. The Hub is updated last.
+
+*Start.* Open operations are settled before the agent migration, new sessions
+and dispatch. If the ledger cannot be read, archiving and replacing are refused.
+
+*After a restore* the ledger can be newer than the main Store. An open operation
+without a receipt is ended. A folder that names an agent the main Store does not
+have keeps the name and is shown as such; a session is not started from it with
+another agent. An operation that `library` has as applied but that has no receipt
+is refused when it is sent again.
+
+The agent side provides the question for the receipt, and takes the two lists as
+input. When agents move later, only the place of the decision changes.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
