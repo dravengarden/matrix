@@ -6,6 +6,11 @@ has to go through `Store::transcript` before the first session moves. Paths are
 under `components/store/src/store/`. Most queries exist twice, for PostgreSQL and
 SQLite; the interface covers both.
 
+The test `store/transcripts/direct_reads.rs` fails when a Store module gets a new
+query of the tables, and holds the number left in each file. Lower it together
+with the query. It does not see `copy.rs`, which has the table in a list, nor the
+tools outside the Store.
+
 ## How to move a query
 
 - `Store::transcript(session)` is one snapshot. Ask all related questions of one

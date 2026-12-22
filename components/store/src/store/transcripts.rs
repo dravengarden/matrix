@@ -21,6 +21,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::actor_ledger::LocalCas;
 
+#[cfg(test)]
+mod direct_reads;
+
 /// What a row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
