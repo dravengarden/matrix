@@ -965,7 +965,7 @@
     "call:commit_setting_locked": 1,
     "call:edit_resource_wait": 3,
     "call:publish_setting": 1,
-    "call:set_resource_wait": 3,
+    "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "components/server-runtime/src/server/session_provider_updates.rs": {
@@ -1991,6 +1991,11 @@
     "call:settle_context_usage": 2,
     "ordering:sessions": 14,
     "store_write:UpdateSessionUsage": 1
+  },
+  "src/core/dispatch_wait.rs": {
+    "call:edit_resource_wait": 1,
+    "call:set_resource_wait": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1

@@ -194,6 +194,14 @@ Prompts with a ledger of their own keep no queue copy: a managed call prompt
 is submitted again by its parent's call, a completion notice by its delivery
 ledger.
 
+A prompt that waited for its worker when the Machine connection dropped, and
+was never transmitted, returns to the queue and waits for the Machine. It then
+goes out by itself, in its turn and through the same gates as before: Pause,
+the account's hold and the spacing after an outage. This holds for every
+provider and across a Controller release. A prompt whose transmission had begun
+becomes a recovery draft instead. After a crash of the Controller neither it
+nor the prompts behind it go out until the session is used again.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -226,7 +234,8 @@ reconnects, at most one per session at a time; the restore itself sends
 nothing. A session whose worker is gone shows it as queued until it is sent
 or resumed.
 
-Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
+Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
+`src/remote_runtime/notice_recovery/teardown.rs`, `src/core/hub_queue/submit.rs`,
 `src/core/hub_wakeup.rs`, `src/scheduler.rs`,
 `components/server-runtime/src/server/session_api/prompt_admission.rs`.
 
@@ -251,6 +260,15 @@ Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_dispatch_returned_to_the_queue_leaves_one_row`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_managed_prompt_keeps_no_queue_copy`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_accepted_answer_follows_the_store_commit`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_from_a_lost_claude_launch_goes_out_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_from_a_lost_launch_of_another_provider_goes_out_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_lost_launch_and_a_release_send_the_prompt_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_lost_launch_and_a_crash_send_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_after_the_gate_goes_out_when_released`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_returned_prompt_the_owner_cancelled_stays_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_go_out_in_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_wait_for_the_hold`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_whose_transmission_began_stays_a_draft`
 
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
 

@@ -507,3 +507,252 @@ pub(super) async fn an_ordinary_failure_holds_no_other_session<C: Controller>() 
         reached(&controller, &machine, SENT + 2).await;
     }
 }
+
+/// Two prompts of a session without a worker, the first handed to the
+/// connection, whose launch the Machine lost.
+async fn launch_lost<C: Controller>(directory: &Path, machine: &Machine, of: Option<&str>) -> C {
+    let controller = C::start(directory, machine).await;
+    match of {
+        Some(provider) => controller.add_session_of(provider, "lost").await,
+        None => controller.add_session("lost").await,
+    }
+    machine.lose_launches(true);
+    controller.submit("lost", "first", "first").await;
+    controller.submit("lost", "second", "second").await;
+    assert_eq!(
+        machine.settled().await.len(),
+        0,
+        "delivered without a worker"
+    );
+    controller
+}
+
+/// Both go out by themselves, once each and in order.
+async fn both_go_out<C: Controller>(controller: &C, machine: &Machine) {
+    reached(controller, machine, 1).await;
+    machine.finish("lost");
+    reached(controller, machine, 2).await;
+    let ids: Vec<_> = machine
+        .settled()
+        .await
+        .into_iter()
+        .map(|it| it.id)
+        .collect();
+    assert_eq!(ids, ["first", "second"]);
+}
+
+/// The connection drops after the launch was sent and before the prompt was.
+pub(super) async fn a_prompt_returned_from_a_lost_launch_goes_out_once<C: Controller>(
+    of: Option<&str>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller: C = launch_lost(directory.path(), &machine, of).await;
+    machine.lose_launches(false);
+    controller.reconnect(&machine).await;
+    both_go_out(&controller, &machine).await;
+}
+
+/// The Controller is released there instead.
+pub(super) async fn a_lost_launch_and_a_release_send_the_prompt_once<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = launch_lost(directory.path(), &machine, None).await;
+    controller.end(End::Release).await;
+    machine.lose_launches(false);
+    let controller = C::start(directory.path(), &machine).await;
+    both_go_out(&controller, &machine).await;
+}
+
+/// It is killed there. The next one cannot tell whether the first prompt was
+/// delivered, so neither that nor the one behind it goes out by itself.
+pub(super) async fn a_lost_launch_and_a_crash_send_nothing<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = launch_lost(directory.path(), &machine, None).await;
+    controller.end(End::Crash).await;
+    machine.lose_launches(false);
+    let mut controller = C::start(directory.path(), &machine).await;
+    assert_eq!(machine.settled().await.len(), 0, "sent after the crash");
+    controller.reconnect(&machine).await;
+    assert_eq!(machine.settled().await.len(), 0, "sent after a reconnect");
+}
+
+/// A launch passed the gates of the queue with `late` and waited for a sign-in
+/// when another session was refused. Then the connection was lost.
+async fn returned_while_held<C: Controller>(directory: &Path, machine: &Machine) -> C {
+    let [_, error, _] = &refusals();
+    let [refused, unused, ..] = HELD;
+    let mut controller = C::start(directory, machine).await;
+    controller.add_session(refused).await;
+    controller.submit(refused, "first", "first").await;
+    reached(&controller, machine, 1).await;
+    controller.add_session(unused).await;
+    let login = controller.begin_sign_in().await;
+    controller.submit(unused, "late", "late").await;
+    controller.submit(unused, "next", "next").await;
+    assert_eq!(machine.settled().await.len(), 1, "not waiting");
+    machine.fail(refused, error);
+    machine.settled().await;
+    controller.finish_sign_in(login).await;
+    controller.reconnect(machine).await;
+    assert_eq!(machine.settled().await.len(), 1, "sent while held");
+    controller
+}
+
+pub(super) async fn a_prompt_returned_after_the_gate_goes_out_when_released<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = returned_while_held(directory.path(), &machine).await;
+    controller.release_account().await;
+    reached(&controller, &machine, 2).await;
+    let delivered = machine.settled().await;
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1].id, "late");
+}
+
+/// The message behind it goes out in its place.
+pub(super) async fn a_returned_prompt_the_owner_cancelled_stays_away<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = returned_while_held(directory.path(), &machine).await;
+    controller.cancel(HELD[1], "late").await;
+    controller.release_account().await;
+    reached(&controller, &machine, 2).await;
+    machine.finish(HELD[1]);
+    let delivered = machine.settled().await;
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1].id, "next");
+}
+
+/// Every session has handed a prompt over and lost its launch.
+async fn all_launches_lost<C: Controller>(
+    controller: &C,
+    machine: &Machine,
+    sessions: &[&'static str],
+) {
+    machine.lose_launches(true);
+    for session in sessions {
+        controller.add_session(session).await;
+        controller.submit(session, session, "once").await;
+    }
+    let asked = tokio::time::timeout(Duration::from_secs(60), async {
+        while machine.asked_to_start().len() < sessions.len() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    asked.await.expect("every session asks for a worker");
+}
+
+/// The sessions asked for a worker since `from`, one per gap.
+fn asked_in_turn(machine: &Machine, from: usize) -> Vec<String> {
+    let asked = machine.asked_to_start().split_off(from);
+    for two in asked.windows(2) {
+        let gap = two[1].1 - two[0].1;
+        assert!(gap >= Duration::from_secs(14), "one burst: {asked:?}");
+    }
+    asked.into_iter().map(|(session, _)| session).collect()
+}
+
+fn once_each(delivered: &[Delivered], sessions: &[&str]) {
+    let mut ids: Vec<_> = delivered.iter().map(|it| it.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, sessions);
+}
+
+/// One disconnect returns a prompt to every session of an account. They go out
+/// in turn, also when the connection drops twice more meanwhile: once over
+/// another lost launch, once between two starts.
+pub(super) async fn prompts_returned_together_go_out_in_turn<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    all_launches_lost(&controller, &machine, &HELD).await;
+    let before = machine.asked_to_start().len();
+    controller.reconnect(&machine).await;
+    let again = tokio::time::timeout(Duration::from_secs(60), async {
+        while machine.asked_to_start().len() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    again.await.expect("the first of them starts again");
+    assert_eq!(machine.settled().await.len(), 0);
+    machine.lose_launches(false);
+    controller.reconnect(&machine).await;
+    reached(&controller, &machine, 2).await;
+    controller.reconnect(&machine).await;
+    for sent in 3..=HELD.len() {
+        reached(&controller, &machine, sent).await;
+    }
+    once_each(&machine.settled().await, &HELD);
+    assert_eq!(asked_in_turn(&machine, before).len(), HELD.len() + 1);
+    // Nothing is left to go out again.
+    controller.reconnect(&machine).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    once_each(&machine.settled().await, &HELD);
+    assert_eq!(machine.overlapping(), 0);
+}
+
+/// The account was refused before the disconnect.
+pub(super) async fn prompts_returned_together_wait_for_the_hold<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    let (refused, returned) = HELD.split_first().unwrap();
+    controller.add_session(refused).await;
+    controller.submit(refused, refused, "once").await;
+    reached(&controller, &machine, 1).await;
+    machine.lose_launches(true);
+    for session in returned {
+        controller.add_session(session).await;
+        controller.submit(session, session, "once").await;
+    }
+    assert_eq!(machine.settled().await.len(), 1);
+    assert_eq!(machine.asked_to_start().len(), HELD.len());
+    machine.fail(refused, error);
+    machine.settled().await;
+    machine.lose_launches(false);
+    for _ in 0..2 {
+        controller.reconnect(&machine).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(machine.settled().await.len(), 1, "sent while held");
+        assert_eq!(machine.asked_to_start().len(), HELD.len(), "started");
+    }
+    controller.release_account().await;
+    for sent in 2..=HELD.len() {
+        reached(&controller, &machine, sent).await;
+    }
+    once_each(&machine.settled().await, &HELD);
+    // Which session is first is not fixed.
+    let mut asked = asked_in_turn(&machine, HELD.len());
+    asked.sort_unstable();
+    assert_eq!(asked, returned);
+}
+
+/// The same disconnect ends one transmission that had begun and returns the
+/// prompt of another session.
+pub(super) async fn a_prompt_whose_transmission_began_stays_a_draft<C: Controller>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    let [uncertain, returned, ..] = HELD;
+    controller.add_session(uncertain).await;
+    machine.set_silent(true);
+    controller.submit(uncertain, uncertain, "once").await;
+    reached(&controller, &machine, 1).await;
+    machine.set_silent(false);
+    machine.lose_launches(true);
+    controller.add_session(returned).await;
+    controller.submit(returned, returned, "once").await;
+    assert_eq!(machine.settled().await.len(), 1);
+    machine.lose_launches(false);
+    for _ in 0..2 {
+        controller.reconnect(&machine).await;
+        reached(&controller, &machine, 2).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        once_each(&machine.settled().await, &[uncertain, returned]);
+        assert_eq!(controller.drafts(uncertain), 1);
+        assert_eq!(controller.drafts(returned), 0);
+    }
+}

@@ -28,8 +28,12 @@ trait Controller: Sized {
     async fn start(directory: &Path, machine: &machine::Machine) -> Self;
     /// Create a `claude-code` session that has not been used yet.
     async fn add_session(&self, session: &str);
+    /// The same for another Provider, on its default account.
+    async fn add_session_of(&self, provider: &str, session: &str);
     /// A person's send, or a client repeating one it saw no answer to.
     async fn submit(&self, session: &str, id: &str, text: &str);
+    /// The owner removes a queued message.
+    async fn cancel(&self, session: &str, id: &str);
     /// The agent asked to be woken, and that time has already passed.
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
     /// The owner completes a new sign-in to the account.
@@ -54,6 +58,8 @@ trait Controller: Sized {
     async fn release_account(&self);
     /// Lose the Machine connection and connect again.
     async fn reconnect(&mut self, machine: &machine::Machine);
+    /// How many messages only the owner can send.
+    fn drafts(&self, session: &str) -> usize;
     /// What the Controller knows about its sessions, for a failure message.
     async fn explain(&self) -> String;
     async fn end(self, how: End);
@@ -122,6 +128,45 @@ macro_rules! suite {
             #[tokio::test]
             async fn after_an_outage_the_sessions_of_an_account_start_in_turn() {
                 cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_prompt_returned_after_the_gate_goes_out_when_released() {
+                cases::a_prompt_returned_after_the_gate_goes_out_when_released::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_prompt_returned_from_a_lost_claude_launch_goes_out_once() {
+                cases::a_prompt_returned_from_a_lost_launch_goes_out_once::<Subject>(None).await;
+            }
+            #[tokio::test]
+            async fn a_prompt_returned_from_a_lost_launch_of_another_provider_goes_out_once() {
+                cases::a_prompt_returned_from_a_lost_launch_goes_out_once::<Subject>(Some(
+                    "matrix-pi-openai",
+                ))
+                .await;
+            }
+            #[tokio::test]
+            async fn a_returned_prompt_the_owner_cancelled_stays_away() {
+                cases::a_returned_prompt_the_owner_cancelled_stays_away::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn prompts_returned_together_go_out_in_turn() {
+                cases::prompts_returned_together_go_out_in_turn::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn prompts_returned_together_wait_for_the_hold() {
+                cases::prompts_returned_together_wait_for_the_hold::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_prompt_whose_transmission_began_stays_a_draft() {
+                cases::a_prompt_whose_transmission_began_stays_a_draft::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_lost_launch_and_a_release_send_the_prompt_once() {
+                cases::a_lost_launch_and_a_release_send_the_prompt_once::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_lost_launch_and_a_crash_send_nothing() {
+                cases::a_lost_launch_and_a_crash_send_nothing::<Subject>().await;
             }
             #[tokio::test]
             async fn an_ordinary_failure_holds_no_other_session() {
