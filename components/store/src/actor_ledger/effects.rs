@@ -1,7 +1,7 @@
 //! Dispatch is external. A successful mark_may_have_sent is the one-shot
 //! permission to dispatch. No network operation holds a SQLite transaction.
 use anyhow::{Result, ensure};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, params};
 
 use super::{
     Authority, HomeWriter,
@@ -23,7 +23,7 @@ pub struct EffectIntent<'a> {
 }
 
 impl EffectIntent<'_> {
-    pub(super) fn prepare(&self, tx: &Transaction<'_>, receipt: i64, day: i64) -> Result<()> {
+    pub(super) fn prepare(&self, tx: &Connection, receipt: i64, day: i64) -> Result<()> {
         ensure!(
             !self.effect_id.is_empty() && self.reservation >= 0,
             "invalid intent"
@@ -112,7 +112,7 @@ pub(super) fn execution(value: &str) -> rusqlite::Result<ExecutionState> {
     }
 }
 
-pub(super) fn recover(tx: &Transaction<'_>, restore: bool) -> Result<()> {
+pub(super) fn recover(tx: &Connection, restore: bool) -> Result<()> {
     // Even a snapshot of a prepared attempt cannot prove it was never sent.
     tx.execute(
         "UPDATE effects SET
@@ -126,7 +126,7 @@ pub(super) fn recover(tx: &Transaction<'_>, restore: bool) -> Result<()> {
     Ok(())
 }
 
-fn fence(tx: &Transaction<'_>, attempt: &Attempt) -> Result<()> {
+fn fence(tx: &Connection, attempt: &Attempt) -> Result<()> {
     check_epoch(tx, attempt.home_epoch)?;
     ensure!(
         tx.query_row(
@@ -158,7 +158,7 @@ enum Settlement<'a> {
     Evidence(&'a str),
 }
 
-fn release(tx: &Transaction<'_>, cost: i64, day: i64, charge: i64) -> Result<()> {
+fn release(tx: &Connection, cost: i64, day: i64, charge: i64) -> Result<()> {
     ensure!(
         tx.execute(
             "UPDATE budget SET reserved=reserved-?,settled=settled+? WHERE day=?",
@@ -169,7 +169,7 @@ fn release(tx: &Transaction<'_>, cost: i64, day: i64, charge: i64) -> Result<()>
     Ok(())
 }
 
-pub(super) fn cancel_deleted(tx: &Transaction<'_>, actor: &str) -> Result<()> {
+pub(super) fn cancel_deleted(tx: &Connection, actor: &str) -> Result<()> {
     let mut stmt = tx.prepare(
         "UPDATE effects SET execution='Stopped',outcome='NotSent',charged=0
          WHERE charged IS NULL AND may_have_sent=0

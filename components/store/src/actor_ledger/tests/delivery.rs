@@ -23,6 +23,7 @@ fn in_pack(delivery: Option<i64>) -> TurnMeta<'static> {
     TurnMeta {
         component: Some("pack"),
         delivery,
+        ..TurnMeta::default()
     }
 }
 
@@ -126,7 +127,13 @@ fn deliveries_wait_park_and_resolve() -> Result<()> {
         deleted: &["next"],
         revoked: &[],
     })?;
-    assert_eq!(home.delivery_counts()?, DeliveryCounts::default());
+    // Nothing waits for the deleted actor. Its sender has an answer to each.
+    let due = home.due_deliveries(500, 10)?;
+    assert_eq!((due[0].actor.as_str(), due[0].undelivered), ("user", true));
+    let answers = "SELECT count(*) FROM deliveries WHERE recipient='user' AND undelivered";
+    assert_eq!(scalar(&home, answers), 2);
+    let counts = home.delivery_counts()?;
+    assert_eq!((counts.pending, counts.parked), (2, 0));
     Ok(())
 }
 
@@ -154,7 +161,7 @@ fn an_actor_keeps_its_component_and_only_handled_effects_are_due() -> Result<()>
             &plain(epoch, "other", 1),
             TurnMeta {
                 component: Some("other"),
-                delivery: None,
+                ..TurnMeta::default()
             },
         )
         .unwrap_err();
@@ -252,6 +259,11 @@ fn the_previous_release_opens_and_extends_the_ledger() -> Result<()> {
     let due = home.due_deliveries(now_ms(), 10)?;
     assert_eq!(due[0].payload, b"old");
     assert_eq!(due[1].at_ms, 7);
+    // The states it wrote are snapshots now, and no receipt is lost.
+    let moved = "SELECT count(*) FROM log JOIN history USING(receipt)
+        WHERE length(log.state)=0 AND history.state=x'31'";
+    assert_eq!(scalar(&home, moved), 2);
+    assert_eq!(scalar(&home, "SELECT count(*) FROM log"), 2);
     assert_eq!(scalar(&home, "PRAGMA user_version"), 1);
     Ok(())
 }

@@ -149,12 +149,13 @@ pub(super) fn snapshot(
     })
 }
 
+/// Commit what a Pack made (`output`) of a turn's `input`.
 pub(super) fn commit(
     home: &mut super::Home,
     auth: Authority<'_>,
     turn: &TurnContext,
     snapshot: ActorSnapshot,
-    output: Value,
+    (input, output): (&Value, Value),
     request_digest: [u8; 32],
     admitted_now: i64,
 ) -> Result<Receipt> {
@@ -169,8 +170,10 @@ pub(super) fn commit(
     ensure!(t.expected_version == snapshot.version, "stale revision");
     super::resources::validate(writer, &turn.actor, &t.resources, admitted_now)?;
     let state = serde_json::to_vec(&json!({
-        "state": t.state.unwrap_or(snapshot.state),
-        "resources": t.resources,"events": t.events, "atMs": admitted_now, "opId": t.op_id
+        "state": t.state.unwrap_or(snapshot.state), "atMs": admitted_now, "opId": t.op_id
+    }))?;
+    let record = serde_json::to_vec(&json!({
+        "input": input, "resources": t.resources, "events": t.events, "atMs": admitted_now
     }))?;
     let mut holds = BTreeMap::new();
     for hold in &t.reservations {
@@ -269,6 +272,7 @@ pub(super) fn commit(
         TurnMeta {
             component: Some(&turn.component),
             delivery: turn.delivery,
+            record: Some(&record),
         },
     )?;
     CrashPoint::AfterCommit.hit();

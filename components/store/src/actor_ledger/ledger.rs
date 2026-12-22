@@ -3,12 +3,13 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, OpenFlags, OptionalExtension, Savepoint, Transaction, TransactionBehavior, params,
 };
 use semver::Version;
 
 use super::{
-    Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef, TurnMeta, delivery,
+    Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef, TurnMeta, core_rows,
+    delivery, history,
 };
 
 pub(super) const DAY: i64 = 86_400_000;
@@ -132,8 +133,35 @@ impl Drop for WriterLease {
     }
 }
 
+/// A transaction of its own, or a part of the one that is open.
+pub(super) enum WriteTx<'a> {
+    Own(Transaction<'a>),
+    Part(Savepoint<'a>),
+}
+
+impl std::ops::Deref for WriteTx<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Own(tx) => tx,
+            Self::Part(part) => part,
+        }
+    }
+}
+
+impl WriteTx<'_> {
+    pub(super) fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Own(tx) => tx.commit(),
+            Self::Part(part) => part.commit(),
+        }
+    }
+}
+
 pub struct HomeWriter {
     pub(super) db: Connection,
+    /// Objects a transaction refers to, pinned until it is durable.
+    pins: Vec<ObjectRef>,
     cas: LocalCas,
     checkpoints: CheckpointController,
     _lease: WriterLease,
@@ -191,7 +219,7 @@ pub(super) fn check_epoch(db: &Connection, epoch: i64) -> Result<()> {
 
 // Live databases and VACUUM snapshots may predate per-attempt dispatch
 // tracking. Preserve uncertain sends when upgrading the original schema.
-fn upgrade_schema(tx: &Transaction<'_>) -> Result<()> {
+fn upgrade_schema(tx: &Connection) -> Result<()> {
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(version <= 1, "unsupported Home schema");
     if version == 0 {
@@ -200,7 +228,7 @@ fn upgrade_schema(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn apply_evidence(tx: &Transaction<'_>, evidence: RecoveryEvidence<'_>) -> Result<()> {
+fn apply_evidence(tx: &Connection, evidence: RecoveryEvidence<'_>) -> Result<()> {
     for &(device, generation) in evidence.revoked {
         ensure!(!device.is_empty() && generation > 0, "invalid revocation");
         tx.execute(
@@ -290,6 +318,7 @@ impl HomeWriter {
         );
         upgrade_schema(&tx)?;
         delivery::install(&tx)?;
+        history::install(&tx)?;
         // A restored intent is not proof of non-dispatch. Mark uncertainty
         // before any tombstone can release its reservation.
         super::effects::recover(&tx, restore)?;
@@ -302,6 +331,7 @@ impl HomeWriter {
         lease.0.sync_all()?;
         Ok(Self {
             db,
+            pins: Vec::new(),
             cas,
             checkpoints,
             _lease: lease,
@@ -334,10 +364,36 @@ impl HomeWriter {
         self.checkpoints.passive(&self.db)
     }
 
-    pub(super) fn immediate(&mut self) -> Result<Transaction<'_>> {
-        Ok(self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    /// Every write goes through here, so that it can join an open commit.
+    pub(super) fn immediate(&mut self) -> Result<WriteTx<'_>> {
+        Ok(if self.db.is_autocommit() {
+            let behavior = TransactionBehavior::Immediate;
+            WriteTx::Own(self.db.transaction_with_behavior(behavior)?)
+        } else {
+            WriteTx::Part(self.db.savepoint()?)
+        })
+    }
+
+    /// Keep `objects` pinned until the open transaction is durable.
+    pub fn keep(&mut self, objects: Vec<ObjectRef>) {
+        if !self.db.is_autocommit() {
+            self.pins.extend(objects);
+        }
+    }
+
+    /// Run several writes as one commit. An error leaves none of them.
+    pub fn atomically<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        ensure!(self.db.is_autocommit(), "nested commit");
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let result = write(self).and_then(|value| {
+            self.db.execute_batch("COMMIT")?;
+            Ok(value)
+        });
+        if !self.db.is_autocommit() {
+            self.db.execute_batch("ROLLBACK")?;
+        }
+        self.pins.clear();
+        result
     }
 
     pub fn commit(&mut self, t: &Transition<'_>) -> Result<Receipt> {
@@ -368,6 +424,7 @@ impl HomeWriter {
         check_epoch(&tx, t.home_epoch)?;
         authorize(&tx, t.authority)?;
         let scope = t.authority.owner_scope;
+        ensure!(!core_rows::is_core(t.actor), "actor unavailable");
         ensure!(
             !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)
@@ -426,24 +483,18 @@ impl HomeWriter {
             params![t.actor, scope, revision, t.state],
         )?;
         let id = tx.query_row(
-            "INSERT INTO log(actor,revision,state) VALUES(?,?,?) RETURNING receipt",
-            params![t.actor, revision, t.state],
+            "INSERT INTO log(actor,revision,state) VALUES(?,?,x'') RETURNING receipt",
+            params![t.actor, revision],
             |r| r.get::<_, i64>(0),
         )?;
+        history::append(&tx, id, t.actor, revision, meta.record, t.state)?;
         tx.execute(
             "INSERT INTO seen_ops VALUES(?,?,?,?,?)",
             params![scope, t.op_id, t.request_digest, now, id],
         )?;
         delivery::record_turn(&tx, t.actor, meta)?;
         for m in t.messages {
-            ensure!(
-                tx.execute(
-                    "INSERT INTO messages SELECT ?1,?2,?3 WHERE NOT EXISTS
-                (SELECT 1 FROM deleted WHERE actor=?2)",
-                    params![id, m.recipient, m.payload]
-                )? == 1,
-                "recipient deleted"
-            );
+            delivery::send(&tx, id, t.actor, m.recipient, m.payload)?;
         }
         for w in t.wakes {
             tx.execute(
@@ -452,8 +503,7 @@ impl HomeWriter {
             )?;
         }
         for object in t.objects {
-            tx.execute("INSERT INTO objects VALUES(?,1) ON CONFLICT(digest) DO UPDATE SET refcount=refcount+1",
-                [object.digest()])?;
+            history::refer(&tx, object.digest())?;
             tx.execute(
                 "INSERT INTO log_objects VALUES(?,?)",
                 params![id, object.digest()],
