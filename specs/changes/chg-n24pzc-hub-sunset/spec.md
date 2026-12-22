@@ -666,13 +666,42 @@ before its needs are met; only its switch waits.
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
 | **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider | L | 2, 6 |
-| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
-| **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and remove `session_work` and the old locks | L | 8 |
-| **10. Domains** | Each domain in the ledger | Empty ones first: swarm, workflow, automation, subagent; then preferences, catalog, plugins, agents, experiments, CI; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8 |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6 |
+| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
+| **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
+| **10. Domains** | Each domain in the ledger | Swarm and automation first; then subagent, catalog, plugins, agents, CI; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
 | **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
 | **12. Falcon Home** | Falcon works with Hawk down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
 | **13. Worker limit on OVH** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
+
+Three domains wait, although their tables are empty or small:
+
+- **Workflow moves with calls in Stage 9.** The end of a workflow and the notice
+  to its parent are one SQL transaction today, and the notice uses the delivery
+  of call notices. Capacity and account checks share transactions with
+  subagents and calls, and large bodies need Objects. Moving it earlier would
+  need a bridge that Stage 9 deletes again.
+- **Preferences wait for Rust slots.** The `principal` actor is a Rust slot, and
+  the runtime loads only Packs so far. The Supervisor also reads preferences
+  inside the Controller, so a Pack would put a workerd call on that path.
+
+- **Experiments move with the sessions in Stages 7 and 8.** A session is assigned
+  to its experiment inside the transaction that creates the session, and the
+  native Claude login path uses that transaction too. The assignment refers to
+  the experiment row, and the safety stop is read together with the assignment.
+  Moving experiments earlier would change session creation for Claude before
+  Claude sessions move.
+
+**Automation and agents.** An automation revision copies the agent revision and
+binding it was approved with, so the approval never depends on agent tables
+that change later. One Controller lock covers an agent edit or archive and the
+automations that use the agent. It is always taken before the Store, and never
+held across a prompt or a network call. An agent edit first stages the pending
+revisions, then commits the edit. If the Controller stops between the two, the
+approved revision keeps running, the pending one cannot be approved, and the
+next start or edit marks it "stage again" for the owner.
+If an automation may do less than its agent, the narrower agent revision is
+also saved as a private row in the agent tables, until agents move themselves.
 
 Slices of Stage 2, each a separate change:
 

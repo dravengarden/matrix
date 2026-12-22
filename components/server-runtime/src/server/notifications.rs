@@ -659,7 +659,6 @@ async fn tick(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()> {
     for ((endpoint, _), group) in grouped(deliveries) {
         send_group(state, store, &endpoint, group).await?;
     }
-    super::automations::push::tick(state, store, now).await?;
     Ok(())
 }
 

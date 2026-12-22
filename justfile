@@ -962,7 +962,7 @@ composition-check:
     bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/session-supervisor.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/strategy.test.ts ./contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.test.ts ./tools/replay-supervisor-strategy_test.ts ./contracts/actor-sdk-v1/automation/automation.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 

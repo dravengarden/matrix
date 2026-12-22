@@ -689,3 +689,6 @@ async fn session_supervisor_pack_deploys_as_second_component_and_survives_restar
 
 #[path = "swarm_pack_tests.rs"]
 mod swarm_pack_tests;
+
+#[path = "automation_pack_tests.rs"]
+pub(crate) mod automation_pack_tests;

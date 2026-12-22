@@ -202,6 +202,8 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
     let request: StageRequest =
         serde_json::from_value(json!({"operation_id":"agent-stage","agent_id":id,
         "files":{"automation.jsonc":config.to_string(),"PROMPT.md":"Summarize changes"}}))?;
+    let home = crate::server::home_admission_http::Automations::install(state).await;
+    let ledger = state.automations.ledger().unwrap();
     let staged = stage_inner(state, OWNER_ID, "report", request, None, None)
         .await
         .unwrap();
@@ -211,7 +213,7 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
     );
     assert_eq!(staged.revision.provider_id, "codex");
     let head = staged.revision.id;
-    let snapshot = db.automation_binding(OWNER_ID, &head).await?.unwrap();
+    let snapshot = ledger.automation_binding(OWNER_ID, &head).await?.unwrap();
     let payload: Value = serde_json::from_str(&snapshot.payload)?;
     for key in ["model", "effort", "preset"] {
         assert_eq!(payload.get(key), Some(&Value::Null));
@@ -226,7 +228,10 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
     )
     .await?;
     assert!(view.get("staged_automation_revisions").is_none());
-    assert_eq!(db.automation_agent_targets(OWNER_ID, &id).await?[0].1, head);
+    assert_eq!(
+        ledger.automation_agent_targets(OWNER_ID, &id).await?[0].1,
+        head
+    );
     let revision = db.provider_accounts(OWNER_ID).await?.revision;
     let MutationResult::Applied(created) = db
         .mutate_provider_accounts(
@@ -256,14 +261,19 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
     .unwrap_err();
     assert_eq!(view.to_string(), "agent_identity_fixed");
     assert_eq!(db.agent(OWNER_ID, &id).await?.unwrap().current_revision, 3);
-    assert_eq!(db.automation_agent_targets(OWNER_ID, &id).await?[0].1, head);
     assert_eq!(
-        db.executable_automation_revision(&head)
+        ledger.automation_agent_targets(OWNER_ID, &id).await?[0].1,
+        head
+    );
+    assert_eq!(
+        ledger
+            .executable_automation_revision(&head)
             .await?
             .unwrap()
             .provider_account_id,
         Some(account)
     );
+    home.close().await;
     Ok(())
 }
 

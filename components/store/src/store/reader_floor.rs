@@ -374,67 +374,6 @@ impl Store {
         Ok(Some(row))
     }
 
-    /// The source revision is presentation metadata only. Approval and launch
-    /// always use the digest-bound R2 revision returned by `automation_binding`.
-    pub async fn automation_agent_source(
-        &self,
-        owner: &str,
-        revision: &str,
-    ) -> Result<Option<(String, i64)>> {
-        let Some(snapshot) = self.automation_binding(owner, revision).await? else {
-            return Ok(None);
-        };
-        let (source,)=one!(self,(Option<i64>,),"SELECT source_agent_revision FROM automation_revision_bindings WHERE owner_user_id=$1 AND revision_id=$2",owner,revision).context("missing binding")?;
-        let source = source.unwrap_or(snapshot.agent_revision);
-        self.agent_revision(owner, &snapshot.agent_id, source)
-            .await?
-            .context("missing Agent source")?;
-        Ok(Some((snapshot.agent_id, source)))
-    }
-
-    pub async fn automation_binding(
-        &self,
-        owner: &str,
-        revision: &str,
-    ) -> Result<Option<Snapshot>> {
-        let Some((
-            binding_owner,
-            revision_owner,
-            automation_owner,
-            automation,
-            snapshot,
-            version,
-            digest,
-        )) = one!(
-            self,
-            (String, String, String, String, String, i64, String),
-            "SELECT b.owner_user_id,r.owner_user_id,a.owner_user_id,a.id,b.snapshot_id,b.digest_version,b.snapshot_digest FROM automation_revision_bindings b LEFT JOIN automation_revisions r ON r.id=b.revision_id LEFT JOIN automations a ON a.id=r.automation_id WHERE b.revision_id=$1",
-            revision
-        )
-        else {
-            return Ok(None);
-        };
-        ensure!(
-            binding_owner == owner
-                && revision_owner == owner
-                && automation_owner == owner
-                && version == 2,
-            "invalid automation binding owner or version"
-        );
-        let row = self
-            .binding_snapshot(owner, &snapshot)
-            .await?
-            .context("dangling automation binding")?;
-        let data: Value = serde_json::from_str(&row.payload)?;
-        ensure!(
-            row.digest == digest
-                && data["revision_id"] == revision
-                && data["automation_id"] == automation,
-            "automation snapshot mismatch"
-        );
-        Ok(Some(row))
-    }
-
     pub async fn session_agent_scope(
         &self,
         session: &str,

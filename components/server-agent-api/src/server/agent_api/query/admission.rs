@@ -25,6 +25,16 @@ pub(super) struct Inputs {
     pub p10_metrics: Option<crate::store::p10_management::P10OwnerAdmissionMetrics>,
     pub p10_connected_hosts: Vec<String>,
 }
+async fn automation_keys(h: &Reader<'_>) -> anyhow::Result<Vec<(String, i64, i64)>> {
+    let Some(ledger) = h.state.automations.ledger_or_none()? else {
+        return Ok(vec![]);
+    };
+    let found = ledger.list_automations(h.owner, true).await?;
+    let mut keys: Vec<_> = found.into_iter().map(|a| (a.id, 0, 0)).collect();
+    keys.sort();
+    Ok(keys)
+}
+
 impl Plan {
     pub fn index_find(&self, name: &str) -> bool {
         self.q["from"] == name && self.direct(name).is_none()
@@ -37,15 +47,17 @@ impl Plan {
 
     async fn pin_resources(
         &self,
-        db: &crate::store::Store,
-        owner: &str,
+        h: &Reader<'_>,
         name: &'static str,
         inputs: &mut Inputs,
     ) -> Result<usize> {
-        let keys = db
-            .card_resource_keys(owner, name)
-            .await
-            .map_err(refusal(UNAVAILABLE))?;
+        let keys = if name == "automation" {
+            automation_keys(h).await
+        } else {
+            let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+            db.card_resource_keys(h.owner, name).await
+        };
+        let keys = keys.map_err(refusal(UNAVAILABLE))?;
         if keys.len() > 300 {
             return Err(EXPENSIVE);
         }
@@ -162,7 +174,7 @@ impl Plan {
                             continue;
                         }
                         ("skill" | "mcp_server" | "policy_profile" | "automation", _) => {
-                            reads += self.pin_resources(db, owner, name, &mut inputs).await?;
+                            reads += self.pin_resources(h, name, &mut inputs).await?;
                             continue;
                         }
                         ("provider" | "offering" | "model", _) => {

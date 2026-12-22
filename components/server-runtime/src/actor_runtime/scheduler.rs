@@ -103,6 +103,10 @@ impl EffectHandlers {
         self
     }
 
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     fn keys(&self, prompts: bool) -> Vec<(&str, &str)> {
         self.0
             .iter()

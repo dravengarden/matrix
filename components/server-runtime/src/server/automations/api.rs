@@ -115,28 +115,15 @@ pub async fn list(
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    let Some(store) = state.store.as_ref() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
-    };
     let policy = ServicePolicy::from_state(&state);
-    match store
-        .list_automations(&auth_req.principal.user_id, query.include_archived)
-        .await
-    {
-        Ok(automations) => {
-            let rows =
-                agent_binding::list_rows(store, &auth_req.principal.user_id, automations).await;
-            Json(json!({
-                "enabled": policy.enabled,
-                "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
-                "automations": rows,
-            }))
-            .into_response()
-        }
+    let owner = &auth_req.principal.user_id;
+    match state.automations.rows(owner, query.include_archived).await {
+        Ok(rows) => Json(json!({
+            "enabled": policy.enabled,
+            "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
+            "automations": rows,
+        }))
+        .into_response(),
         Err(err) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "store_error",
@@ -150,17 +137,11 @@ pub async fn triage(
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Query(query): Query<LimitQuery>,
 ) -> Response {
-    let Some(store) = state.store.as_ref() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
-    };
-    match store
-        .list_automation_triage_runs(&auth_req.principal.user_id, query.unread_only, query.limit)
-        .await
-    {
+    let owner = &auth_req.principal.user_id;
+    let triage = state
+        .automations
+        .triage(owner, query.unread_only, query.limit);
+    match triage.await {
         Ok(items) => {
             let unread_count = items.iter().filter(|i| i.run.seen_at_ms.is_none()).count();
             Json(json!({ "items": items, "unread_count": unread_count })).into_response()
@@ -178,11 +159,11 @@ pub async fn get(
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Path(id_or_slug): Path<String>,
 ) -> Response {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
-            "Store unavailable",
+            "Automations are not available on this host",
         );
     };
     let Ok(Some(auto)) = store
@@ -285,7 +266,7 @@ pub async fn stage_inner(
     staged_by_session_id: Option<String>,
     caller_placement: Option<CallerMachinePlacement>,
 ) -> Result<StageRevisionResult, (StatusCode, &'static str, String)> {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -369,7 +350,7 @@ async fn prepare_stage(
         caller_placement,
     } = prepared;
     let policy = ServicePolicy::from_state(state);
-    let store = state.store.as_ref().ok_or((
+    let store = state.automations.ledger().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         "store_unavailable",
         "Store unavailable".into(),
@@ -501,7 +482,7 @@ pub async fn pause_inner(
     operation_id: &str,
     caller_placement: Option<&CallerMachinePlacement>,
 ) -> Result<(AutomationRecord, bool), (StatusCode, &'static str, String)> {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -590,7 +571,7 @@ pub async fn run_now_inner(
             "Automations are disabled in Service configuration".into(),
         ));
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -773,11 +754,11 @@ pub async fn list_runs(
     Path(id_or_slug): Path<String>,
     Query(query): Query<LimitQuery>,
 ) -> Response {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
-            "Store unavailable",
+            "Automations are not available on this host",
         );
     };
     let Ok(Some(auto)) = store
@@ -801,11 +782,11 @@ pub async fn get_run(
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Path((id_or_slug, run_id)): Path<(String, String)>,
 ) -> Response {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
-            "Store unavailable",
+            "Automations are not available on this host",
         );
     };
     let Ok(Some(auto)) = store
@@ -855,7 +836,7 @@ pub async fn mark_seen_inner(
     id_or_slug: &str,
     run_id: &str,
 ) -> Result<AutomationRunRecord, (StatusCode, &'static str, String)> {
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
@@ -945,11 +926,11 @@ pub async fn continue_run(
     if let Err((status, code)) = auth::require_interactive_browser(&auth_req) {
         return json_error(status, code, "Interactive browser session required");
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
-            "Store unavailable",
+            "Automations are not available on this host",
         );
     };
     let Ok(Some(auto)) = store
@@ -1061,11 +1042,11 @@ pub async fn update_push_prefs(
             "Web Push preferences must be updated from an authenticated browser session",
         );
     }
-    let Some(store) = state.store.as_ref() else {
+    let Some(store) = state.automations.ledger() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "store_unavailable",
-            "Store unavailable",
+            "Automations are not available on this host",
         );
     };
     if let Some(v) = req.advertised_max_payload_version
@@ -1144,6 +1125,7 @@ pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, St
     } else if text.contains("not_found") {
         (StatusCode::NOT_FOUND, "not_found", text)
     } else if text.contains("archived")
+        || text.contains("needs_restage")
         || text.contains("not_pending")
         || text.contains("circuit_not_open")
         || text.contains("automation_not_resumable")
