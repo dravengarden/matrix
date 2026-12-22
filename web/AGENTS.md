@@ -1,7 +1,8 @@
 # cowboy/web — agent notes
 
 The cowboy PWA frontend (React + MUI + CodeMirror 6, Bun + Vite). Read this
-before editing, then the topic docs it routes to.
+before editing, then the topic docs it routes to. Tokens, layouts, notices and
+the visual test are in [`specs/ui/design.md`](../specs/ui/design.md).
 
 ## ⚠️ The markdown composer editor — read PITFALLS.md FIRST
 

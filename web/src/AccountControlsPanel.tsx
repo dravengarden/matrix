@@ -39,6 +39,7 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
   const requiresAdmission = controlRequiresAdmission(control);
   const badge = accountStateBadge(control, signInObservation(observation));
   const actions = controlActions(control);
+  const reason = badge.detail ?? controlReasonText(control.reason);
   const pendingFences = control.fences.filter((fence) => fence.state !== "confirmed");
   const logout = logoutStatus(control.logout);
   const plan = accountPlanLabel(control);
@@ -82,15 +83,15 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
       label={<Typography variant="caption">{control.admitted ? "Admitted" : "Not admitted"}</Typography>} />}
     <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
       {actions.clear && <Button size="small" disabled={off} onClick={() => void run("clear")}
-        title={controlReasonText(control.reason)}>Clear state</Button>}
+        title={reason}>Clear state</Button>}
       {actions.block && <Button size="small" color="error" disabled={off} onClick={() => setConfirming("block")}>Block…</Button>}
       {actions.unblock && <Button size="small" disabled={off} onClick={() => void run("unblock")}>Unblock</Button>}
       {actions.logout && <Button size="small" disabled={off} onClick={() => setConfirming("logout")}>Sign out…</Button>}
       {actions.stopUnits && <Button size="small" disabled={off} onClick={() => void run("stop_units")}
         title="Retry unconfirmed stop fences on lagging or reconnecting Machines">Stop units</Button>}
     </Stack>
-    {actions.clear && controlReasonText(control.reason) && <Typography variant="caption" color="text.secondary">
-      Reason · {controlReasonText(control.reason)}
+    {actions.clear && reason && <Typography variant="caption" color="text.secondary">
+      Reason · {reason}
     </Typography>}
     {error && <Alert severity="warning">{error}</Alert>}
     <ConfirmSheet open={Boolean(confirm)} onClose={() => setConfirming(undefined)} title={confirm?.title}

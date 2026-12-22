@@ -247,14 +247,25 @@ kind (`codex`, `claude-code`):
   session follows later changes to its agent kind's defaults.
 
 Since 2026-11-21 an agent may call its own family (`claude-code`/`claude-deepseek`;
-`codex`/`codex-deepseek`), but only after other vendors: settings still list
-only other families, and an Auto call tries them first, because another
-vendor's model shares fewer blind spots. A review never runs the caller's own
-model: a same-vendor review admits only another reviewer family (an Opus
-caller may be reviewed by Fable, never Opus), and is refused `same_model` when
-none is left or the caller's current model is unknown. Image
-calls are the exception, under the `images` and `self_images` switches of
-[call capabilities](call-capabilities.md). The Tools editor
+`codex`/`codex-deepseek`). Since 2026-12-22 that family is a default target
+like the others: Tools lists it last, marked "this agent", with its own switch
+and preset pin. An Auto call still tries every other vendor first, because
+another vendor's model shares fewer blind spots; the own family answers when
+none of them can, and may then run the caller's own model. It can also be named
+explicitly or made the fixed default. Switching it off stores
+`calls.self_calls: false`; settings saved before it was configurable leave it
+out of `targets` and keep it on. Antigravity stays opt-in for every session,
+its own included.
+
+"Own" always means the Provider a session runs now. Settings name concrete
+agents, so a fork, continuation or delegation onto another family carries
+exactly the agents its source could call, pins included, and works the
+relation out again. A fixed default that would turn from another vendor into
+the session itself (or the reverse) goes back to the destination's default,
+and `self_images: true`, which grants the source's own account, is not carried.
+
+Image calls on the own family follow the `images` and `self_images` switches of
+[call capabilities](call-capabilities.md) instead. The Tools editor
 shows one card per callable agent with its switch and its presets as choices;
 the default-agent chooser appears only when more than one agent is callable. Each
 card starts folded to its name, current choice and switch. Unfolded it lists

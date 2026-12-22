@@ -1230,6 +1230,9 @@ reset four hours later. The rate limit is therefore scoped:
   `rate_limited:<group>`. A model of no known group, or a
   second group refusing while one limit runs, makes it account-wide
   (`rate_limited`), merged in the raise transaction with the later end.
+  Since 2026-12-22 the widened record is only the fallback: each group has a
+  hold with its own end, and known holds decide
+  ([req-a8k4mg](../specs/domains/accounts/preferences-and-controls.md#req-a8k4mg-rate-and-usage-limits)).
 - **Gate.** A running scoped limit parks dispatches and revivals of
   sessions whose model is in that group or unknown; a session of the other
   group proceeds and leaves the limit in place. A session has a group only

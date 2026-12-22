@@ -1,5 +1,6 @@
 //! Ordinary and automated prompt admission, including queue deduplication.
 use super::*;
+use crate::core::hub_managed_calls::PendingSave;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutomationDispatchToken {
@@ -51,6 +52,7 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
+            None,
         );
         if matches!(admission, PromptAdmission::Accepted { .. }) {
             self.promote_trigger_if_person(session_id, caller);
@@ -76,6 +78,7 @@ impl Hub {
             true,
             Some(origin.clone()),
             origin,
+            None,
         );
         if matches!(admitted, PromptAdmission::Accepted { .. }) {
             self.drain_head(session_id, true, false, Some(caller));
@@ -184,46 +187,24 @@ impl Hub {
                 .as_deref()
                 .filter(|c| Self::prompt_already_accepted(s, c))
                 .map(str::to_owned);
+            let row = QueuedMessage {
+                id: self.next_qid(),
+                text,
+                content,
+                cmid,
+                schedule: None,
+                origin: content_origin,
+                initiator: Some(initiator.clone()),
+                explicit: None,
+            };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
-            } else if wired
-                && Self::ready(s, true)
-                && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, cmid.as_deref())
-            {
-                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
-                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-                s.in_flight = true;
-                s.dispatch_pending = Some(s.in_flight_epoch);
-                Self::note_dispatched(s, Some(&dispatch_cmid));
-                dispatch = Some(DispatchReq {
-                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                    session_id: session_id.to_owned(),
-                    text,
-                    content,
-                    cmid: Some(dispatch_cmid),
-                    explicit: true,
-                    origin: content_origin,
-                    initiator: Some(initiator.clone()),
-                    dispatch_origin,
-                    trigger: initiator,
-                });
+            } else if wired && Self::ready(s, true) && s.queue.is_empty() && context_allows {
+                dispatch = Some(self.begin_direct_dispatch(session_id, s, row, true, initiator));
+                self.save_pending_locked(session_id, s, PendingSave::default());
             } else {
-                let id = self.next_qid();
-                s.queue.insert(
-                    0,
-                    QueuedMessage {
-                        id,
-                        text,
-                        content,
-                        cmid,
-                        schedule: None,
-                        origin: content_origin,
-                        initiator: Some(initiator),
-                        explicit: None,
-                    },
-                );
-                self.settle_explicit_locked(session_id, s);
+                s.queue.insert(0, row);
+                self.save_pending_locked(session_id, s, PendingSave::default());
                 interrupt = interrupt_on_busy && context_allows;
             }
         }
@@ -236,7 +217,7 @@ impl Hub {
         }
         match dispatch {
             Some(req) => self.send_dispatch(req),
-            None => self.emit_pending(session_id),
+            None => self.publish_pending_snapshot(session_id, &[]),
         }
         PromptAdmission::Accepted { interrupt }
     }
@@ -314,6 +295,20 @@ impl Hub {
         }
     }
 
+    /// Refuse an ordinary prompt for a conversation another controller owns:
+    /// a managed child's parent call, or an Automation run until handoff.
+    fn refuse_controlled_session(&self, session_id: &str) -> bool {
+        let reason = if self.is_managed_child(session_id) {
+            "This child conversation is controlled by its parent's managed call"
+        } else if self.is_automation_run(session_id) {
+            "This session is controlled by a Cowboy Automation run"
+        } else {
+            return false;
+        };
+        self.broadcast_error(Some(session_id.to_owned()), reason.to_owned());
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::core) fn submit_inner(
         &self,
@@ -325,21 +320,9 @@ impl Hub {
         front: bool,
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
+        wakeup: Option<hub_wakeup::FiredWakeup>,
     ) -> PromptAdmission {
-        // One controller owns a managed child conversation: its parent call.
-        if !managed && self.is_managed_child(session_id) {
-            self.broadcast_error(
-                Some(session_id.to_owned()),
-                "This child conversation is controlled by its parent's managed call".to_owned(),
-            );
-            return PromptAdmission::Rejected;
-        }
-        // One controller owns an Automation run session until explicit human handoff.
-        if !managed && self.is_automation_run(session_id) {
-            self.broadcast_error(
-                Some(session_id.to_owned()),
-                "This session is controlled by a Cowboy Automation run".to_owned(),
-            );
+        if !managed && self.refuse_controlled_session(session_id) {
             return PromptAdmission::Rejected;
         }
 
@@ -374,13 +357,33 @@ impl Hub {
             {
                 return PromptAdmission::Rejected;
             }
+            if wakeup.is_some_and(|fired| !fired.is_current(s)) {
+                return PromptAdmission::Rejected;
+            }
             // Idempotent on cmid: a retry whose original landed in the queue, was
             // handed to a worker, or already echoed into the transcript must not
             // run again. The reconnecting client resends every unconfirmed submit.
             duplicate = cmid
                 .as_deref()
-                .filter(|c| Self::prompt_already_accepted(s, c))
+                .filter(|c| {
+                    Self::prompt_already_accepted(s, c)
+                        || (wakeup.is_some() && self.wakeup_already_dispatched(session_id, s, c))
+                })
                 .map(str::to_owned);
+            let row = QueuedMessage {
+                id: self.next_qid(),
+                text,
+                content,
+                cmid,
+                schedule: None,
+                origin: content_origin,
+                initiator: Some(initiator.clone()),
+                explicit: None,
+            };
+            let save = PendingSave {
+                consumed_wakeup: wakeup.map(|fired| fired.fire_at_ms),
+                ..PendingSave::default()
+            };
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
             } else if wired
@@ -391,50 +394,36 @@ impl Hub {
                 && !s.trash_pending
                 && Self::ready(s, true)
                 && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, cmid.as_deref())
+                && self.context_allows_dispatch(session_id, row.cmid.as_deref())
             {
-                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-                s.in_flight = true;
-                s.dispatch_pending = Some(s.in_flight_epoch);
-                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
-                Self::note_dispatched(s, Some(&dispatch_cmid));
-                dispatch = Some(DispatchReq {
-                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                    session_id: session_id.to_owned(),
-                    text,
-                    content,
-                    cmid: Some(dispatch_cmid),
-                    // Never an owner send (account gates); a prompt Cowboy
-                    // submitted by itself (a wakeup, a notice) is no user
-                    // request either and never gains a Pause bypass.
-                    explicit: !managed
-                        && !matches!(
-                            initiator,
-                            crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
-                        ),
-                    origin: content_origin,
-                    initiator: Some(initiator.clone()),
-                    dispatch_origin,
-                    trigger: initiator,
-                });
-            } else {
-                let id = self.next_qid();
-                let message = QueuedMessage {
-                    id,
-                    text,
-                    content,
-                    cmid,
-                    schedule: None,
-                    origin: content_origin,
-                    initiator: Some(initiator),
-                    explicit: None,
-                };
-                if front {
-                    s.queue.insert(0, message);
-                    self.settle_explicit_locked(session_id, s);
-                } else {
-                    s.queue.push(message);
+                // Never an owner send (account gates); a prompt Cowboy
+                // submitted by itself (a wakeup, a notice) is no user
+                // request either and never gains a Pause bypass.
+                let explicit = !managed
+                    && !matches!(
+                        initiator,
+                        crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
+                    );
+                dispatch =
+                    Some(self.begin_direct_dispatch(session_id, s, row, explicit, initiator));
+                if managed {
+                    // The call's own ledger keeps this prompt and submits it
+                    // again after a restart; a queued copy would compete.
+                    s.durable_handoff_head = None;
                 }
+                if s.durable_handoff_head.is_some() {
+                    self.save_pending_locked(session_id, s, save);
+                }
+            } else {
+                if front {
+                    s.queue.insert(0, row);
+                } else {
+                    s.queue.push(row);
+                }
+                self.save_pending_locked(session_id, s, save);
+            }
+            if duplicate.is_none() && wakeup.is_some() {
+                s.committed_wakeup = None;
             }
         }
         crate::logs::wait_cache::record_notice_admission(
@@ -459,7 +448,7 @@ impl Hub {
             // Dispatched straight through — never touched a list, so no flicker
             // of the prompt appearing-then-leaving the queue.
             Some(req) => self.send_dispatch(req),
-            None => self.emit_pending(session_id),
+            None => self.publish_pending_snapshot(session_id, &[]),
         }
         PromptAdmission::Accepted { interrupt: false }
     }
@@ -498,27 +487,10 @@ impl Hub {
                 return false;
             }
             let mut head = s.queue.remove(0);
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.dispatch_pending = Some(s.in_flight_epoch);
             let trigger = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
-            let dispatch_origin =
-                crate::prompt_origin::compute_dispatch_origin(head.origin.as_ref(), Some(&trigger));
-            let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(head.cmid.take());
-            s.take_dispatch_intent(&mut head, &dispatch_cmid, None);
-            Self::note_dispatched(s, Some(&dispatch_cmid));
-            DispatchReq {
-                ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                session_id: session_id.to_owned(),
-                text: head.text,
-                content: head.content,
-                cmid: Some(dispatch_cmid),
-                explicit: false,
-                origin: head.origin,
-                initiator: head.initiator.or_else(|| Some(trigger.clone())),
-                dispatch_origin,
-                trigger,
-            }
+            s.take_dispatch_intent(&mut head, completion_id, None);
+            head.initiator.get_or_insert_with(|| trigger.clone());
+            self.begin_direct_dispatch(session_id, s, head, false, trigger)
         };
         self.emit_pending(session_id);
         self.send_dispatch(req);

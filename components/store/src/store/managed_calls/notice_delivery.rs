@@ -8,7 +8,7 @@
 //! session rollover.
 
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
-use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, ensure};
@@ -476,7 +476,34 @@ impl Store {
         released_claims: &[NoticeClaimRelease],
         retired_dispatches: &[String],
     ) -> Result<()> {
-        if settled_notices.is_empty()
+        self.update_pending_consuming_wakeup(
+            session_id,
+            queue,
+            drafts,
+            settled_notices,
+            released_claims,
+            retired_dispatches,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::update_pending_with_notice_ops`], also deleting the session's
+    /// wakeup due at `consumed_wakeup` in the same transaction: `queue` holds
+    /// the prompt it fired. A newer wakeup has another due time and stays.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_pending_consuming_wakeup(
+        &self,
+        session_id: &str,
+        queue: &[QueuedMessage],
+        drafts: &[QueuedMessage],
+        settled_notices: &[(String, String)],
+        released_claims: &[NoticeClaimRelease],
+        retired_dispatches: &[String],
+        consumed_wakeup: Option<i64>,
+    ) -> Result<()> {
+        if consumed_wakeup.is_none()
+            && settled_notices.is_empty()
             && released_claims.is_empty()
             && retired_dispatches.is_empty()
             && !queue.iter().chain(drafts).any(|row| {
@@ -500,6 +527,7 @@ impl Store {
                 settled_notices,
                 released_claims,
                 retired_dispatches,
+                consumed_wakeup,
                 false,
                 now,
             )
@@ -532,6 +560,7 @@ impl Store {
                 &[],
                 released_claims,
                 &[],
+                None,
                 true,
                 now,
             )
@@ -552,7 +581,6 @@ macro_rules! notice_impl {
         $p_update:literal,
         $p_delivery:literal,
         $stop_reason:literal,
-        $advance_swarm_delivered_fn:path,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -967,41 +995,6 @@ macro_rules! notice_impl {
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
                 let key = notice_key(completion_id);
-                if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
-                    && reason == "turn_completed"
-                {
-                    let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::mark_call_notice_consumed").await?;
-                    let sql = format!(
-                        "UPDATE {table} \
-                         SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
-                             reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                         WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed' \
-                         RETURNING swarm_id, target_participant_id, covered_cursors_json",
-                        $max_fn
-                    );
-                    let updated: Option<(String, String, String)> = sql::query_as(&sql)
-                        .bind(parent)
-                        .bind(completion_id)
-                        .bind(echo_seq)
-                        .bind(reason)
-                        .bind(now_ms)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                    if let Some((swarm_id, participant_id, covered_json)) = updated {
-                        $advance_swarm_delivered_fn(
-                            &mut tx,
-                            &swarm_id,
-                            &participant_id,
-                            &covered_json,
-                            now_ms,
-                        )
-                        .await?;
-                        sql::commit(tx).await?;
-                        return Ok(true);
-                    }
-                    sql::commit(tx).await?;
-                    return Ok(false);
-                }
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1216,6 +1209,7 @@ macro_rules! notice_impl {
                 settled_notices: &[(String, String)],
                 released_claims: &[NoticeClaimRelease],
                 retired_dispatches: &[String],
+                consumed_wakeup: Option<i64>,
                 require_claim_release: bool,
                 now_ms: i64,
             ) -> Result<bool> {
@@ -1278,6 +1272,16 @@ macro_rules! notice_impl {
                     .execute(&mut *tx)
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
+                if let Some(fire_at_ms) = consumed_wakeup {
+                    sql::query(
+                        "DELETE FROM scheduled_wakeups WHERE session_id = $1 AND fire_at_ms = $2",
+                    )
+                    .bind(session_id)
+                    .bind(fire_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .with_context(|| format!("DELETE fired wakeup {session_id}"))?;
+                }
                 for (completion_id, reason) in settled_notices {
                     let settle_sql = build_settle_notice_unknown_sql(completion_id, $max_fn);
                     sql::query(&settle_sql)
@@ -1330,7 +1334,6 @@ notice_impl!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "(e.payload ->> 'stop_reason')",
-    crate::store::swarms::advance_delivered_seq_from_covered_pg,
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1352,7 +1355,6 @@ notice_impl!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "json_extract(e.payload, '$.stop_reason')",
-    crate::store::swarms::advance_delivered_seq_from_covered_sqlite,
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",

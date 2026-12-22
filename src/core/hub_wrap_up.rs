@@ -3,6 +3,7 @@
 //! front-of-queue admission.
 
 use super::*;
+use crate::core::hub_managed_calls::PendingSave;
 
 /// Explicit outcome of front-of-queue prompt admission so callers can
 /// distinguish immediate dispatch, normal front queueing, fallback queueing
@@ -267,28 +268,9 @@ impl Hub {
                 && Self::ready(s, false)
                 && self.context_allows_dispatch(session_id, row.cmid.as_deref());
             if can_dispatch_now {
-                let dispatch_origin = crate::prompt_origin::compute_dispatch_origin(
-                    row.origin.as_ref(),
-                    Some(&owner),
-                );
-                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(row.cmid);
-                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-                s.in_flight = true;
-                s.dispatch_pending = Some(s.in_flight_epoch);
-                Self::note_dispatched(s, Some(&dispatch_cmid));
+                let req = self.begin_direct_dispatch(session_id, s, row, true, owner);
                 self.settle_explicit_locked(session_id, s);
-                Some(DispatchReq {
-                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                    session_id: session_id.to_owned(),
-                    text: row.text,
-                    content: row.content,
-                    cmid: Some(dispatch_cmid),
-                    explicit: true,
-                    origin: row.origin,
-                    initiator: Some(owner.clone()),
-                    dispatch_origin,
-                    trigger: owner,
-                })
+                Some(req)
             } else {
                 s.queue.insert(0, row);
                 self.settle_explicit_locked(session_id, s);
@@ -566,46 +548,30 @@ impl Hub {
                 .as_deref()
                 .filter(|c| Self::prompt_already_accepted(s, c))
                 .map(str::to_owned);
+            let row = QueuedMessage {
+                id: self.next_qid(),
+                text,
+                content,
+                cmid,
+                schedule: None,
+                origin: content_origin,
+                initiator: Some(initiator.clone()),
+                explicit: None,
+            };
             if duplicate.is_some() {
                 // fall through to addressed confirmation
-            } else if wired
-                && Self::ready(s, true)
-                && s.queue.is_empty()
-                && self.context_allows_dispatch(session_id, cmid.as_deref())
-            {
-                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
-                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-                s.in_flight = true;
-                s.dispatch_pending = Some(s.in_flight_epoch);
-                Self::note_dispatched(s, Some(&dispatch_cmid));
-                dispatch = Some(DispatchReq {
-                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
-                    session_id: session_id.to_owned(),
-                    text,
-                    content,
-                    cmid: Some(dispatch_cmid),
-                    explicit: true,
-                    origin: content_origin,
-                    initiator: Some(initiator.clone()),
-                    dispatch_origin,
-                    trigger: initiator,
-                });
             } else {
-                let id = self.next_qid();
-                s.queue.insert(
-                    0,
-                    QueuedMessage {
-                        id,
-                        text,
-                        content,
-                        cmid,
-                        schedule: None,
-                        origin: content_origin,
-                        initiator: Some(initiator),
-                        explicit: None,
-                    },
-                );
-                self.settle_explicit_locked(session_id, s);
+                if wired
+                    && Self::ready(s, true)
+                    && s.queue.is_empty()
+                    && self.context_allows_dispatch(session_id, row.cmid.as_deref())
+                {
+                    dispatch =
+                        Some(self.begin_direct_dispatch(session_id, s, row, true, initiator));
+                } else {
+                    s.queue.insert(0, row);
+                }
+                self.save_pending_locked(session_id, s, PendingSave::default());
             }
         }
         if let Some(cmid) = duplicate {
@@ -621,7 +587,7 @@ impl Hub {
                 }
             }
             None => {
-                self.emit_pending(session_id);
+                self.publish_pending_snapshot(session_id, &[]);
                 FrontSubmitOutcome::QueuedFront
             }
         }

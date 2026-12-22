@@ -39,6 +39,8 @@ import { DesktopMessageDocumentContext, DesktopMessageSelectContext } from "../.
 import { OPEN_MESSAGE_DOCUMENT } from "./messageDocumentAction";
 import { ExploreTranscript } from "../../explore/ExploreSurface";
 import type { TranscriptProjection } from "../../explore/exploreStore";
+import { APPROVAL_BOTTOM, APPROVAL_HOST_ATTRIBUTE } from "./ApprovalOverReader";
+import { APPROVAL_COVER, STATUS_COVER } from "./useReaderCover";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
 import {
   ChromeAction,
@@ -118,7 +120,8 @@ export function DesktopConversationReader({
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenMessageDocument);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
-  const clearance = `var(--matrix-dock-clearance, ${DOCK_CLEARANCE})`;
+  const clearance =
+    `calc(var(--matrix-dock-clearance, ${DOCK_CLEARANCE}) + var(${APPROVAL_COVER}, 0px) + var(${STATUS_COVER}, 0px))`;
   const bottomInset = props.bottomInset ? `max(${props.bottomInset}, ${clearance})` : clearance;
   const viewportOverlay = (
     <>
@@ -525,7 +528,7 @@ function FollowControl({
           showUnread ? (
             <Box
               component="span"
-              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+              sx={{ position: "relative", display: "inline-flex" }}
             >
               <ArrowDownwardOutlined />
               <Box
@@ -533,6 +536,11 @@ function FollowControl({
                 data-reader-new-count=""
                 aria-hidden
                 sx={{
+                  // On the button's corner: a growing count keeps the row.
+                  position: "absolute",
+                  left: `calc(100% - ${uiSize(5)})`,
+                  bottom: `calc(100% - ${uiSize(5)})`,
+                  zIndex: 1,
                   px: uiSize(4),
                   height: uiSize(14),
                   display: "inline-grid",
@@ -640,6 +648,9 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
       host.style.setProperty("--matrix-pane-dock-overlay-bottom", `${height + 6}px`);
       lastDockClearance = `${height + 8}px`;
       reader.style.setProperty("--matrix-dock-clearance", lastDockClearance);
+      reader
+        .closest<HTMLElement>(`[${APPROVAL_HOST_ATTRIBUTE}]`)
+        ?.style.setProperty(APPROVAL_BOTTOM, lastDockClearance);
     };
     if (lastDockClearance) {
       reader.style.setProperty("--matrix-dock-clearance", lastDockClearance);
@@ -752,6 +763,8 @@ export function FollowBar({
       <PaneControlDock
         hostRef={hostRef}
         density={density}
+        // The loaded history settles the message counter's width.
+        centerKey={`${density}|${cursor ? "cursor" : ""}|${totalMessages > 0 ? "loaded" : ""}`}
         overlay={
           jumpOpen ? (
             <KeyLayerGate live={topLayer === null || topLayer.id === jumpId}>

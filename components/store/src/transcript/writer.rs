@@ -1,0 +1,693 @@
+//! The one writer of the transcript record.
+//!
+//! [`TranscriptWriter`] does no I/O and reads no clock. The host feeds it
+//! worker events and Controller operations, sends the returned live events to
+//! clients at once, and commits whenever [`TranscriptWriter::prepare`] returns
+//! something. Accepting input never waits for a commit: while one is in
+//! flight, later input collects for the next one.
+//!
+//! A commit holds every unsaved change of its sessions, so the stored rows are
+//! always a prefix of the session's history that ends at D.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use anyhow::{Context as _, Result, ensure};
+
+use super::position::{Admitted, Arrival, MissingReason, Observation, Position, Positions};
+use super::record::{
+    AppliedOp, Cleared, Commit, DecisionKind, NewDecision, RowWrite, SessionCommit, StoredSession,
+    TranscriptRecord,
+};
+use super::sqlite::RECENT_OPS;
+use crate::agent_model::Event;
+use crate::model::Envelope;
+use crate::persistence::blocks::{Input, OpenBlocks, RowChange, Step};
+use crate::persistence::{compact_inbound_event, persisted_event_payload, take_persisted_cmid};
+use crate::transcript_anchors::anchor_key;
+
+#[derive(Debug, Clone, Copy)]
+pub struct WriterPolicy {
+    /// How long a change to an open block, or an event without a row, may stay
+    /// unsaved. Everything else is due at once.
+    pub checkpoint_ms: i64,
+    /// First and longest delay before a failed commit is repeated.
+    pub retry_ms: (i64, i64),
+}
+
+impl Default for WriterPolicy {
+    fn default() -> Self {
+        Self {
+            checkpoint_ms: 1_500,
+            retry_ms: (100, 5_000),
+        }
+    }
+}
+
+/// An event for connected clients, before anything is stored.
+#[derive(Debug, Clone)]
+pub struct Live {
+    /// The delta as it arrived, under its own sequence.
+    pub envelope: Envelope,
+    /// The stored row it belongs to, if it has one.
+    pub row_seq: Option<u64>,
+}
+
+#[derive(Debug)]
+pub enum MachineOutcome {
+    Applied {
+        live: Vec<Live>,
+    },
+    /// Applied before. Nothing is projected again.
+    Repeated,
+    /// Reconnect so that the worker replays from `expected`.
+    Gap {
+        expected: u64,
+    },
+    /// The replay did not bring these events. The session's output is held,
+    /// and stays with the worker, until [`TranscriptWriter::accept_missing`].
+    Missing {
+        first: u64,
+        through: u64,
+    },
+}
+
+/// A change by the Controller. It goes through the same writer as worker
+/// output, which gives both one order.
+#[derive(Debug, Clone)]
+pub enum HubChange {
+    Row {
+        event: Event,
+        cmid: Option<String>,
+    },
+    /// Freeze every row below `before_seq` for a fork. The fork may read the
+    /// prefix once the operation is reported durable.
+    Freeze {
+        before_seq: u64,
+    },
+    /// Clear the conversation. Sequences and worker positions go on, and rows
+    /// frozen for a fork stay readable to it.
+    Clear,
+}
+
+#[derive(Debug)]
+pub struct HubOutcome {
+    pub seq: u64,
+    /// The operation was applied before; it may not be durable yet.
+    pub repeated: bool,
+    pub live: Vec<Live>,
+}
+
+/// What became durable for one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub session_id: String,
+    pub ops: Vec<String>,
+    /// The inbox of the session's owner has new entries.
+    pub decided: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct WriteReport {
+    pub settled: Vec<Settled>,
+    /// Failed commits. The writer repeats them by itself.
+    pub errors: Vec<anyhow::Error>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AckDue {
+    pub session_id: String,
+    pub position: Position,
+}
+
+enum CommitState {
+    InFlight,
+    Retry { at_ms: i64 },
+}
+
+struct Outstanding {
+    commit: SessionCommit,
+    state: CommitState,
+    failures: u32,
+}
+
+#[derive(Default)]
+struct SessionWriter {
+    blocks: OpenBlocks,
+    anchors: BTreeMap<String, u64>,
+    positions: Positions,
+    next_seq: u64,
+    ops: VecDeque<AppliedOp>,
+    /// Unsaved rows that are complete.
+    settled: BTreeMap<u64, Envelope>,
+    /// Saved rows that closed without another change.
+    closed: BTreeSet<u64>,
+    decisions: Vec<NewDecision>,
+    new_ops: Vec<AppliedOp>,
+    cleared: Vec<Cleared>,
+    /// When the oldest unsaved change should be committed.
+    due_ms: Option<i64>,
+    outstanding: Option<Outstanding>,
+}
+
+fn strip_nul(event: &mut Event) -> Result<()> {
+    if let Event::Update { update } = event {
+        crate::store::strip_nul(update);
+        return Ok(());
+    }
+    let mut value = serde_json::to_value(&*event)?;
+    crate::store::strip_nul(&mut value);
+    *event = serde_json::from_value(value)?;
+    Ok(())
+}
+
+impl SessionWriter {
+    fn hydrate(session_id: &str, stored: StoredSession) -> Result<Self> {
+        let mut open = Vec::with_capacity(stored.open_rows.len());
+        for row in stored.open_rows {
+            let mut payload = row.payload;
+            let cmid = take_persisted_cmid(&mut payload);
+            let event = serde_json::from_value(payload)
+                .with_context(|| format!("open row {} of {session_id}", row.seq))?;
+            open.push((
+                row.open,
+                Envelope {
+                    session_id: session_id.to_owned(),
+                    seq: row.seq,
+                    event,
+                    cmid,
+                },
+            ));
+        }
+        Ok(Self {
+            blocks: OpenBlocks::hydrate(stored.freeze_floor, open)?,
+            anchors: stored.anchors.into_iter().collect(),
+            positions: Positions::hydrate(stored.positions),
+            next_seq: stored.next_seq,
+            ops: stored.ops.into(),
+            ..Self::default()
+        })
+    }
+
+    fn due_by(&mut self, at_ms: i64) {
+        self.due_ms = Some(self.due_ms.map_or(at_ms, |due| due.min(at_ms)));
+    }
+
+    /// Append one event. Returns its sequence and what clients see.
+    fn push(
+        &mut self,
+        session_id: &str,
+        mut event: Event,
+        cmid: Option<String>,
+        source: (String, Option<&Admitted>),
+        now_ms: i64,
+    ) -> Live {
+        compact_inbound_event(&mut event);
+        let (source, admitted) = source;
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let anchor = match &event {
+            Event::Update { update } => {
+                anchor_key(update).and_then(|key| self.anchors.get(&key).copied())
+            }
+            _ => None,
+        };
+        let decision = DecisionKind::of(&event);
+        let envelope = Envelope {
+            session_id: session_id.to_owned(),
+            seq,
+            event,
+            cmid,
+        };
+        let step = self.blocks.step(Input::Event {
+            envelope: envelope.clone(),
+            anchor,
+        });
+        let row_seq = self.apply(step, admitted, now_ms);
+        if let Some(kind) = decision {
+            self.decisions.push(NewDecision {
+                source,
+                row_seq: row_seq.unwrap_or(seq),
+                kind,
+            });
+            self.due_by(now_ms);
+        }
+        Live { envelope, row_seq }
+    }
+
+    /// Note which rows a step changed. A closing block is due at once.
+    fn apply(&mut self, step: Step, admitted: Option<&Admitted>, now_ms: i64) -> Option<u64> {
+        for row in step.closed {
+            if self.positions.is_unsaved(row.seq) {
+                self.settled.insert(row.seq, row);
+                self.due_by(now_ms);
+            } else {
+                self.closed.insert(row.seq);
+            }
+        }
+        if let Some(placed) = step.placed {
+            self.anchors.insert(placed.key, placed.seq);
+        }
+        let seq = match step.row {
+            RowChange::None => return None,
+            RowChange::OpenText { seq } | RowChange::OpenTool { seq, .. } => seq,
+            RowChange::Settled(row) => {
+                let seq = row.seq;
+                self.closed.remove(&seq);
+                self.settled.insert(seq, *row);
+                self.due_by(now_ms);
+                seq
+            }
+        };
+        self.positions.touch(seq, admitted);
+        Some(seq)
+    }
+
+    fn clear(&mut self, now_ms: i64) {
+        let step = self.blocks.step(Input::Clear);
+        self.apply(step, None, now_ms);
+        self.anchors.clear();
+        // What a fork reads may still be unsaved: keep it, drop the rest.
+        let floor = self.blocks.freeze_floor();
+        self.positions.drop_rows_from(floor);
+        self.settled.split_off(&floor);
+        self.closed.split_off(&floor);
+        self.cleared.push(Cleared {
+            keep_below: floor,
+            before: self.next_seq,
+        });
+    }
+
+    /// Take every unsaved change as one commit.
+    fn cut(&mut self, session_id: &str) -> Option<SessionCommit> {
+        let cut = self.positions.begin_cut()?;
+        self.due_ms = None;
+        let mut settled = std::mem::take(&mut self.settled);
+        let mut rows: Vec<RowWrite> = std::mem::take(&mut self.closed)
+            .into_iter()
+            .map(|seq| RowWrite {
+                seq,
+                payload: None,
+                open: None,
+                anchor_key: None,
+                consumed: None,
+            })
+            .collect();
+        let open: HashMap<_, _> = self
+            .blocks
+            .open_rows()
+            .map(|(kind, row)| (row.seq, (kind, row)))
+            .collect();
+        for (seq, consumed) in cut.rows {
+            let closed = settled.remove(&seq);
+            let (kind, row) = match (&closed, open.get(&seq)) {
+                (Some(row), _) => (None, row),
+                (None, Some((kind, row))) => (Some(*kind), *row),
+                (None, None) => unreachable!("an unsaved row is either open or settled"),
+            };
+            rows.push(RowWrite {
+                seq,
+                payload: Some(persisted_event_payload(row).expect("an event is JSON")),
+                open: kind,
+                anchor_key: match &row.event {
+                    Event::Update { update } => anchor_key(update),
+                    _ => None,
+                },
+                consumed,
+            });
+        }
+        Some(SessionCommit {
+            session_id: session_id.to_owned(),
+            cleared: std::mem::take(&mut self.cleared),
+            next_seq: self.next_seq,
+            freeze_floor: self.blocks.freeze_floor(),
+            rows,
+            positions: cut.positions,
+            skipped: cut.skipped,
+            decisions: std::mem::take(&mut self.decisions),
+            ops: std::mem::take(&mut self.new_ops),
+        })
+    }
+}
+
+pub struct TranscriptWriter {
+    policy: WriterPolicy,
+    sessions: HashMap<String, SessionWriter>,
+    /// The sessions of the commit being written.
+    in_flight: Vec<String>,
+}
+
+impl TranscriptWriter {
+    #[must_use]
+    pub fn new(policy: WriterPolicy) -> Self {
+        Self {
+            policy,
+            sessions: HashMap::new(),
+            in_flight: Vec::new(),
+        }
+    }
+
+    /// Load a session before its first input. A session without a record
+    /// starts with [`StoredSession::default`]. Does nothing when it is open.
+    pub fn open(&mut self, session_id: &str, stored: StoredSession) -> Result<()> {
+        if !self.sessions.contains_key(session_id) {
+            let session = SessionWriter::hydrate(session_id, stored)?;
+            self.sessions.insert(session_id.to_owned(), session);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn is_open(&self, session_id: &str) -> bool {
+        self.sessions.contains_key(session_id)
+    }
+
+    /// Release an idle session. Returns `false`, and keeps it, while anything
+    /// is unsaved or unacknowledged.
+    pub fn close(&mut self, session_id: &str) -> bool {
+        let idle = self.sessions.get(session_id).is_none_or(|session| {
+            session.due_ms.is_none()
+                && session.outstanding.is_none()
+                && session.positions.acks_due().is_empty()
+        });
+        if idle {
+            self.sessions.remove(session_id);
+        }
+        idle
+    }
+
+    fn session(&mut self, session_id: &str) -> Result<&mut SessionWriter> {
+        self.sessions
+            .get_mut(session_id)
+            .with_context(|| format!("transcript of {session_id} is not open"))
+    }
+
+    /// Take one worker event. `project` turns it into transcript events and
+    /// runs only when the event is new; it returns none for an event that has
+    /// no row or that admission discards for good. When it fails, nothing
+    /// changed and the event can be offered again.
+    pub fn machine(
+        &mut self,
+        session_id: &str,
+        (worker_epoch, runtime_seq): (&str, u64),
+        arrival: Arrival,
+        now_ms: i64,
+        project: impl FnOnce() -> Result<Vec<(Event, Option<String>)>>,
+    ) -> Result<MachineOutcome> {
+        let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
+        let session = self.session(session_id)?;
+        let admitted = match session
+            .positions
+            .observe(worker_epoch, runtime_seq, arrival)
+        {
+            Observation::Apply(admitted) => admitted,
+            Observation::Repeat { .. } => return Ok(MachineOutcome::Repeated),
+            Observation::Gap { expected } => return Ok(MachineOutcome::Gap { expected }),
+            Observation::Missing { first, through } => {
+                tracing::error!(
+                    session_id,
+                    worker_epoch,
+                    first,
+                    through,
+                    "worker output is held: its replay misses events that are not stored"
+                );
+                return Ok(MachineOutcome::Missing { first, through });
+            }
+        };
+        let mut events = project()?;
+        for (event, _) in &mut events {
+            strip_nul(event)?;
+        }
+        let live = events
+            .into_iter()
+            .enumerate()
+            .map(|(index, (event, cmid))| {
+                let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
+                session.push(session_id, event, cmid, (source, Some(&admitted)), now_ms)
+            })
+            .collect();
+        session.positions.consume(admitted);
+        session.due_by(checkpoint);
+        Ok(MachineOutcome::Applied { live })
+    }
+
+    /// Go on after a gap that [`MachineOutcome::Missing`] reported, then offer
+    /// the held event again. The reason is stored with the position.
+    pub fn accept_missing(
+        &mut self,
+        session_id: &str,
+        worker_epoch: &str,
+        through: u64,
+        reason: MissingReason,
+        now_ms: i64,
+    ) -> Result<()> {
+        let session = self.session(session_id)?;
+        ensure!(
+            session
+                .positions
+                .accept_missing(worker_epoch, through, reason),
+            "no such gap in the output of {session_id}, or not for this reason"
+        );
+        session.due_by(now_ms);
+        Ok(())
+    }
+
+    /// Apply one Controller change. `op_id` names it: a caller that did not
+    /// see it become durable repeats it with the same ID.
+    pub fn hub(
+        &mut self,
+        session_id: &str,
+        op_id: &str,
+        change: HubChange,
+        now_ms: i64,
+    ) -> Result<HubOutcome> {
+        ensure!(!op_id.is_empty(), "missing operation ID");
+        let session = self.session(session_id)?;
+        if let Some(op) = session.ops.iter().find(|op| op.op_id == op_id) {
+            return Ok(HubOutcome {
+                seq: op.seq,
+                repeated: true,
+                live: Vec::new(),
+            });
+        }
+        let mut live = Vec::new();
+        let mut seq = session.next_seq;
+        match change {
+            HubChange::Row { mut event, cmid } => {
+                strip_nul(&mut event)?;
+                let source = (format!("h:{op_id}"), None);
+                let pushed = session.push(session_id, event, cmid, source, now_ms);
+                seq = pushed.row_seq.unwrap_or(seq);
+                live.push(pushed);
+            }
+            HubChange::Freeze { before_seq } => {
+                ensure!(
+                    before_seq <= session.next_seq,
+                    "cannot freeze rows that do not exist"
+                );
+                let step = session.blocks.step(Input::Freeze { before_seq });
+                session.apply(step, None, now_ms);
+            }
+            HubChange::Clear => session.clear(now_ms),
+        }
+        let op = AppliedOp {
+            op_id: op_id.to_owned(),
+            seq,
+        };
+        // Unsaved operations stay in `new_ops`; only old ones leave the window.
+        if session.ops.len() >= RECENT_OPS {
+            session.ops.pop_front();
+        }
+        session.ops.push_back(op.clone());
+        session.new_ops.push(op);
+        session.due_by(now_ms);
+        Ok(HubOutcome {
+            seq,
+            repeated: false,
+            live,
+        })
+    }
+
+    /// Make every unsaved change due now, for a barrier or a shutdown.
+    pub fn flush(&mut self) {
+        for session in self.sessions.values_mut() {
+            if session.due_ms.is_some() {
+                session.due_ms = Some(i64::MIN);
+            }
+            if let Some(Outstanding {
+                state: CommitState::Retry { at_ms },
+                ..
+            }) = &mut session.outstanding
+            {
+                *at_ms = i64::MIN;
+            }
+        }
+    }
+
+    /// When [`Self::prepare`] next has work. `None` when nothing is unsaved,
+    /// or until the commit in flight is reported.
+    #[must_use]
+    pub fn next_due_ms(&self) -> Option<i64> {
+        if !self.in_flight.is_empty() {
+            return None;
+        }
+        self.sessions
+            .values()
+            .filter_map(|session| match &session.outstanding {
+                Some(outstanding) => match outstanding.state {
+                    CommitState::Retry { at_ms } => Some(at_ms),
+                    CommitState::InFlight => None,
+                },
+                None => session.due_ms,
+            })
+            .min()
+    }
+
+    /// The next commit, if one is due: one group for all due sessions. Report
+    /// it with [`Self::settled`] or [`Self::failed`] before the next call.
+    ///
+    /// A failed session commit is repeated alone, so a session that cannot be
+    /// stored holds back only itself.
+    pub fn prepare(&mut self, now_ms: i64) -> Option<Commit> {
+        if !self.in_flight.is_empty() {
+            return None;
+        }
+        let retry = self
+            .sessions
+            .iter()
+            .filter_map(|(id, session)| match session.outstanding.as_ref()?.state {
+                CommitState::Retry { at_ms } if at_ms <= now_ms => Some((at_ms, id.clone())),
+                _ => None,
+            })
+            .min();
+        let mut commits = Vec::new();
+        if let Some((_, id)) = retry {
+            if let Some(outstanding) = self
+                .sessions
+                .get_mut(&id)
+                .and_then(|session| session.outstanding.as_mut())
+            {
+                outstanding.state = CommitState::InFlight;
+                commits.push(outstanding.commit.clone());
+            }
+        } else {
+            for (id, session) in &mut self.sessions {
+                if session.due_ms.is_none_or(|due| due > now_ms) {
+                    continue;
+                }
+                if let Some(commit) = session.cut(id) {
+                    session.outstanding = Some(Outstanding {
+                        commit: commit.clone(),
+                        state: CommitState::InFlight,
+                        failures: 0,
+                    });
+                    commits.push(commit);
+                }
+            }
+        }
+        if commits.is_empty() {
+            return None;
+        }
+        self.in_flight = commits.iter().map(|c| c.session_id.clone()).collect();
+        Some(Commit {
+            at_ms: now_ms,
+            sessions: commits,
+        })
+    }
+
+    /// The commit is durable: D moves, and acknowledgements become due.
+    pub fn settled(&mut self) -> Vec<Settled> {
+        let mut settled = Vec::new();
+        for session_id in std::mem::take(&mut self.in_flight) {
+            let Some(session) = self.sessions.get_mut(&session_id) else {
+                continue;
+            };
+            let Some(outstanding) = session.outstanding.take() else {
+                continue;
+            };
+            session.positions.settle_cut();
+            settled.push(Settled {
+                session_id,
+                decided: !outstanding.commit.decisions.is_empty(),
+                ops: outstanding
+                    .commit
+                    .ops
+                    .into_iter()
+                    .map(|op| op.op_id)
+                    .collect(),
+            });
+        }
+        settled
+    }
+
+    /// The commit failed, or its outcome is unknown. The same content is
+    /// repeated later, and D stays.
+    pub fn failed(&mut self, now_ms: i64) {
+        let (first, longest) = self.policy.retry_ms;
+        for session_id in std::mem::take(&mut self.in_flight) {
+            if let Some(outstanding) = self
+                .sessions
+                .get_mut(&session_id)
+                .and_then(|session| session.outstanding.as_mut())
+            {
+                let delay = first
+                    .saturating_mul(1 << outstanding.failures.min(16))
+                    .min(longest);
+                outstanding.failures = outstanding.failures.saturating_add(1);
+                outstanding.state = CommitState::Retry {
+                    at_ms: now_ms.saturating_add(delay),
+                };
+            }
+        }
+    }
+
+    /// Sessions whose last commit failed, with the number of attempts.
+    pub fn failing(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.sessions.iter().filter_map(|(id, session)| {
+            let failures = session.outstanding.as_ref()?.failures;
+            (failures > 0).then_some((id.as_str(), failures))
+        })
+    }
+
+    /// Acknowledgements to send, never beyond D. Whoever sends them runs
+    /// beside the reader of the Machine connection, not in front of it.
+    #[must_use]
+    pub fn acks_due(&self) -> Vec<AckDue> {
+        self.sessions
+            .iter()
+            .flat_map(|(id, session)| {
+                session
+                    .positions
+                    .acks_due()
+                    .into_iter()
+                    .map(|position| AckDue {
+                        session_id: id.clone(),
+                        position,
+                    })
+            })
+            .collect()
+    }
+
+    pub fn ack_sent(&mut self, ack: &AckDue) {
+        if let Some(session) = self.sessions.get_mut(&ack.session_id) {
+            session
+                .positions
+                .ack_sent(&ack.position.worker_epoch, ack.position.durable);
+        }
+    }
+
+    /// Write everything that is due at `now_ms`. A host whose record commits
+    /// on another thread calls the three steps itself instead.
+    pub fn write_due(&mut self, record: &mut impl TranscriptRecord, now_ms: i64) -> WriteReport {
+        let mut report = WriteReport::default();
+        while let Some(commit) = self.prepare(now_ms) {
+            match record.commit(&commit) {
+                Ok(()) => report.settled.extend(self.settled()),
+                Err(error) => {
+                    self.failed(now_ms);
+                    report.errors.push(error);
+                }
+            }
+        }
+        report
+    }
+}

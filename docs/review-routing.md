@@ -42,8 +42,8 @@ omit `preset` instead of naming a stronger one.
   `luna-6-max` or any `gpt-6.2-*` model are refused `model_retired`.
   Continuing an existing 6.2 child keeps its recorded preset on its pinned
   generation, and running sessions are untouched.
-- A Codex caller on GPT-6.3-Astra gets no Codex reviewer (`same_model`); use
-  another vendor's reviewer.
+- Auto prefers another vendor's reviewer. A Codex caller on GPT-6.3-Astra may
+  still name Codex, and Auto falls back to it when no other vendor can run.
 
 ## Problem
 
@@ -297,13 +297,20 @@ The ledger already records preset, risk and usage. After release, compare
 weekly tokens by tier and re-run a blind pilot on a sample of routine reviews
 before tightening further.
 
-## Same vendor, never the same model
+## Same vendor last
 
 A caller may use its own vendor after the others (Auto tries other vendors
 first; a session whose targets are all off still calls nothing — the own
-vendor is never a way around the switch). A review excludes the reviewer
+vendor is never a way around the switch). This order comes before tier
+priority, so a better-ranked own preset never displaces another vendor.
+
+For `claude-code`, `codex` and `antigravity` the caller's own model is an
+ordinary candidate: once Auto comes to the own vendor, the tier's usual
+reviewer runs. The rest of this section applies to every other Provider.
+
+A review excludes the reviewer
 family of the caller's current model, read from its live configuration, on
-**every** Provider, because another vendor's package can run the same model.
+every such Provider, because another vendor's package can run the same model.
 A known non-reviewer caller model (Sonnet) excludes nothing; an unknown one
 offers no same-vendor reviewer. When the routine tier's own row is excluded
 the strongest preset the tier still admits is chosen; the high tier never

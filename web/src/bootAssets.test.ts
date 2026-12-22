@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals, assertThrows } from "../../tools/test-assert.ts";
-import { bootAssetPaths, checkedBootAssets } from "../bootAssets";
+import { readdir, readFile } from "node:fs/promises";
+import { bootAssetPaths, checkedBootAssets, isBootRoot } from "../bootAssets";
 
 test("boot closure includes Desktop cockpit, recovery facades and their JS/CSS dependencies", () => {
   const chunk = (name: string, facadeModuleId: string | null, imports: string[] = [], css: string[] = [], modules: Record<string, unknown> = {}) => ({
@@ -54,4 +55,19 @@ test("a recovery facade the entry imports statically still fails the build", () 
     facade("main-1", "/index.html", ["MobileRecovery"]),
     facade("MobileRecovery", "/src/mobile/MobileApp.tsx?bundle-recovery"),
   ]), Error, "Eager recovery facade");
+});
+
+test("every lazy Desktop chunk the cockpit chrome mounts is downloaded before a swap", async () => {
+  const app = new URL("./app/", import.meta.url);
+  const missing: string[] = [];
+  let found = 0;
+  for (const name of (await readdir(app)).filter((file) => file.endsWith(".tsx") && !file.includes(".test."))) {
+    const source = await readFile(new URL(name, app), "utf8");
+    for (const [, path] of source.matchAll(/await import\("(\.\.\/desktop\/[^"]+)"\)/g)) {
+      found += 1;
+      if (!isBootRoot(`${path}.tsx`)) missing.push(`${name}: ${path}`);
+    }
+  }
+  assertEquals(found > 0, true);
+  assertEquals(missing, []);
 });

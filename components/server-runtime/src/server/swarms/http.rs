@@ -1,11 +1,6 @@
-//! Owner-facing HTTP REST routes for Stage 3 Cowboy-Hosted Swarm
-//! (`docs/antigravity-stage3-swarm-design.md` §7.2).
-//!
-//! All `/api/sessions/{id}/swarm*` routes are authorized by
-//! `http_policy::authorize_session_route` (`ProductSessionSee` for GET,
-//! `ProductSessionMutate` for POST). Member control endpoints address
-//! immutable `{member_id}` rather than mutable display names.
-
+//! The owner's REST routes under `/api/sessions/{id}/swarm`. They are
+//! authorized by `http_policy::authorize_session_route`. Member routes take
+//! the immutable member ID, never a name.
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -13,56 +8,52 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::super::AppState;
 use super::{
-    PostMessageRequest, ReadBoardRequest, SwarmError, close_swarm, kill_swarm_member_by_id,
-    owner_post_message, owner_read_messages_tail, resume_swarm_member, stop_swarm_member,
-    swarm_read, swarm_status,
+    MemberAction, PostMessageRequest, ReadBoardRequest, Result, SwarmError, change_member,
+    close_swarm, swarm_post, swarm_read, swarm_status,
 };
+use crate::server::AppState;
 
-fn reject_orchestrated_child(state: &AppState, session_id: &str) -> Option<Response> {
+type App = State<Arc<AppState>>;
+
+/// The owner acts through the coordinator, so a worker has no such routes.
+fn coordinator(state: &AppState, session_id: &str) -> Result<()> {
     if state.hub.is_orchestrated_child(session_id) {
-        Some(error_response(SwarmError::new(
+        return Err(SwarmError::new(
             "permission_denied",
             "swarm REST endpoints are only valid on coordinator root sessions",
-        )))
-    } else {
-        None
+        ));
     }
+    Ok(())
 }
 
-fn error_response(err: SwarmError) -> Response {
-    let status = match err.code {
+fn respond(result: Result<impl Serialize>) -> Response {
+    let error = match result {
+        Ok(value) => return Json(value).into_response(),
+        Err(error) => error,
+    };
+    let status = match error.code {
         "session_not_found" | "swarm_not_found" | "member_not_found" => StatusCode::NOT_FOUND,
         "permission_denied" => StatusCode::FORBIDDEN,
         "invalid_argument" | "invalid_channel" | "invalid_name" | "invalid_model" => {
             StatusCode::BAD_REQUEST
         }
-        "storage_unavailable" | "swarm_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "swarm_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::CONFLICT,
     };
-    (
-        status,
-        Json(json!({"error": {"code": err.code, "message": err.message}})),
-    )
-        .into_response()
+    let body = json!({"error": {"code": error.code, "message": error.message}});
+    (status, Json(body)).into_response()
 }
 
-/// `GET /api/sessions/{id}/swarm` — full Swarm overview, roster, tasks, and cursors.
-async fn api_get_swarm(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    match swarm_status(&state, &session_id).await {
-        Ok(view) => Json(view).into_response(),
-        Err(err) => error_response(err),
-    }
+async fn status(State(state): App, Path(session): Path<String>) -> Response {
+    let result = async {
+        coordinator(&state, &session)?;
+        swarm_status(&state, &session).await
+    };
+    respond(result.await)
 }
 
 #[derive(Deserialize)]
@@ -72,139 +63,79 @@ struct MessagesQuery {
     #[serde(default)]
     since: Option<i64>,
     #[serde(default)]
-    limit: Option<i64>,
+    limit: Option<usize>,
     #[serde(default)]
     tail: bool,
 }
 
-/// `GET /api/sessions/{id}/swarm/messages` — read-only board messages (`peek: true`).
-/// When `tail=true` or `since` is omitted, returns the newest `limit` messages in
-/// chronological order so long-lived Swarms (>100 posts) stay current in the Owner UI.
-async fn api_get_messages(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
+/// Without `since`, the newest messages in order. Never moves a cursor.
+async fn messages(
+    State(state): App,
+    Path(session): Path<String>,
     Query(query): Query<MessagesQuery>,
 ) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    let result = if query.tail || query.since.is_none() {
-        owner_read_messages_tail(&state, &session_id, query.channel.as_deref(), query.limit).await
-    } else {
-        let req = ReadBoardRequest {
-            channel: query.channel,
-            since: query.since,
-            limit: query.limit,
-            peek: true,
-        };
-        swarm_read(&state, &session_id, req).await
+    let read = ReadBoardRequest {
+        tail: query.tail || query.since.is_none(),
+        channel: query.channel,
+        since: query.since,
+        limit: query.limit,
+        peek: true,
     };
-    match result {
-        Ok(out) => Json(json!({
-            "messages": out.messages,
-            "effective_since": out.effective_since,
-            "highest_returned_seq": out.highest_returned_seq,
-        }))
-        .into_response(),
-        Err(err) => error_response(err),
-    }
+    let result = async {
+        coordinator(&state, &session)?;
+        swarm_read(&state, &session, None, read).await
+    };
+    respond(result.await)
 }
 
-/// `POST /api/sessions/{id}/swarm/messages` — Owner posts to the Swarm board
-/// (explicitly `@name`-addressed held workers are resumed).
-async fn api_post_message(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-    Json(req): Json<PostMessageRequest>,
+async fn post_message(
+    State(state): App,
+    Path(session): Path<String>,
+    Json(request): Json<PostMessageRequest>,
 ) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    match owner_post_message(&state, &session_id, req).await {
-        Ok(out) => Json(json!({
-            "message": out.message,
-            "replayed": out.replayed,
-        }))
-        .into_response(),
-        Err(err) => error_response(err),
-    }
+    let result = async {
+        coordinator(&state, &session)?;
+        swarm_post(&state, &session, None, true, request).await
+    };
+    respond(result.await)
 }
 
-/// `POST /api/sessions/{id}/swarm/members/{member_id}/stop` — hold member & cancel turn.
-async fn api_stop_member(
-    State(state): State<Arc<AppState>>,
-    Path((session_id, member_id)): Path<(String, String)>,
+async fn member(
+    State(state): App,
+    Path((session, member, action)): Path<(String, String, String)>,
 ) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    match stop_swarm_member(&state, &session_id, &member_id).await {
-        Ok(member) => Json(json!({"member": member})).into_response(),
-        Err(err) => error_response(err),
-    }
+    let action = match action.as_str() {
+        "stop" => MemberAction::Hold,
+        "resume" => MemberAction::Resume,
+        "kill" => MemberAction::Kill,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let result = async {
+        coordinator(&state, &session)?;
+        change_member(&state, &session, None, &member, action).await
+    };
+    respond(result.await)
 }
 
-/// `POST /api/sessions/{id}/swarm/members/{member_id}/resume` — clear hold & wake if unread.
-async fn api_resume_member(
-    State(state): State<Arc<AppState>>,
-    Path((session_id, member_id)): Path<(String, String)>,
-) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
+async fn close(State(state): App, Path(session): Path<String>) -> Response {
+    let result: Result<Value> = async {
+        coordinator(&state, &session)?;
+        close_swarm(&state, &session, None).await
     }
-    match resume_swarm_member(&state, &session_id, &member_id).await {
-        Ok(member) => Json(json!({"member": member})).into_response(),
-        Err(err) => error_response(err),
-    }
-}
-
-/// `POST /api/sessions/{id}/swarm/members/{member_id}/kill` — stop & confirm cleanup
-/// strictly by immutable `member_id`.
-async fn api_kill_member(
-    State(state): State<Arc<AppState>>,
-    Path((session_id, member_id)): Path<(String, String)>,
-) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    match kill_swarm_member_by_id(&state, &session_id, &member_id).await {
-        Ok(member) => Json(json!({"member": member})).into_response(),
-        Err(err) => error_response(err),
-    }
-}
-
-/// `POST /api/sessions/{id}/swarm/close` — close active Swarm and clean up all members.
-async fn api_close_swarm(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-) -> Response {
-    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
-        return resp;
-    }
-    match close_swarm(&state, &session_id).await {
-        Ok(swarm) => Json(json!({"swarm": swarm})).into_response(),
-        Err(err) => error_response(err),
-    }
+    .await;
+    respond(result)
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/sessions/{id}/swarm", get(api_get_swarm))
+        .route("/api/sessions/{id}/swarm", get(status))
         .route(
             "/api/sessions/{id}/swarm/messages",
-            get(api_get_messages).post(api_post_message),
+            get(messages).post(post_message),
         )
         .route(
-            "/api/sessions/{id}/swarm/members/{member_id}/stop",
-            post(api_stop_member),
+            "/api/sessions/{id}/swarm/members/{member_id}/{action}",
+            post(member),
         )
-        .route(
-            "/api/sessions/{id}/swarm/members/{member_id}/resume",
-            post(api_resume_member),
-        )
-        .route(
-            "/api/sessions/{id}/swarm/members/{member_id}/kill",
-            post(api_kill_member),
-        )
-        .route("/api/sessions/{id}/swarm/close", post(api_close_swarm))
+        .route("/api/sessions/{id}/swarm/close", post(close))
 }

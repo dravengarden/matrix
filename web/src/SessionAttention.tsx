@@ -1,3 +1,4 @@
+import { useHeldWhile } from "./sessions/useHeldWhile";
 import { useMemo, useState } from "react";
 import { Box, Button, ListItemText, Menu, MenuItem, Tooltip } from "@mui/material";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
@@ -167,6 +168,7 @@ export function SessionAttentionMenu({
   folder,
   folders,
   compact = false,
+  hold = false,
 }: {
   sessions: readonly SessionMeta[];
   onPick: (id: string) => void;
@@ -174,15 +176,26 @@ export function SessionAttentionMenu({
   folders?: SessionFoldersValue;
   /** The inset Desktop folder row already names the folder and total. */
   compact?: boolean;
+  /** While someone reads the list below, the inbox neither opens nor gives up
+   * its row; the rows and folders carry their own badges meanwhile. */
+  hold?: boolean;
 }): React.JSX.Element | null {
   const calls = useCallApprovalSessionIds();
   const live = useAwaitingLive();
   const index = attentionIndex(sessions, folders, calls, live);
   const pending = folder && folders ? (index.byFolder.get(folder) ?? []) : index.all;
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  if (pending.length === 0) return null;
+  const shown = useHeldWhile(hold, pending.length > 0);
+  if (!(hold ? shown : pending.length > 0)) return null;
   return (
-    <Box component="span" onClick={(event) => event.stopPropagation()} sx={{ flexShrink: 0 }}>
+    <Box
+      component="span"
+      onClick={(event) => event.stopPropagation()}
+      sx={{
+        flexShrink: 0,
+        ...(pending.length === 0 && { visibility: "hidden" }),
+      }}
+    >
       <Button
         size="small"
         color="inherit"
@@ -199,6 +212,9 @@ export function SessionAttentionMenu({
           fontSize: UI_TYPE.xs,
           whiteSpace: "nowrap",
           "@media (pointer: fine)": { minHeight: 32 },
+          // In a folder row the target reaches past the text instead of making
+          // the row, and everything below it, taller.
+          ...(folder && !compact && { my: "-8px" }),
           ...(compact && {
             minHeight: uiSize(16),
             height: uiSize(16),

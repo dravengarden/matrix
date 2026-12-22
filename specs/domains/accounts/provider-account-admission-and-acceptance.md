@@ -247,8 +247,8 @@ owner-scheduled drafts. Do not offer the Provider to unattended automation
 or automatic continuation loops. Default Tools targets do not silently select
 it; explicit owner Tools opt-in for allowed read-only managed calls still
 requires the current eligible account and preset. Match the existing structured
-review contract, preserve same-model exclusion and read-only managed scope;
-do not treat a native or remote tool as an authorization outside that scope.
+review contract and read-only managed scope; same-model choice follows
+req-ct2g2g. Do not treat a native or remote tool as an authorization outside that scope.
 Suspension/rate-limit/kill-switch behavior follows req-a8k4mf, req-a8k4mg, req-a8k4mh and never
 rotates accounts to continue work. No arbitrary historical artificial cap or
 pre-December "only human direct prompt" rule is reintroduced.
@@ -269,7 +269,7 @@ Source: `components/server-runtime/src/server/agent_tools.rs`,
 
 - Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::antigravity_serves_explicit_fresh_read_only_rounds`
 - Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::antigravity_sessions_may_opt_antigravity_into_auto_while_defaulting_off`
-- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::antigravity_reviews_admit_gemini_neon_hydrogen_and_opus_with_same_model_exclusion`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::antigravity_reviews_admit_gemini_neon_hydrogen_and_opus_for_any_caller_model`
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
 - Verified-by: `test:src/core/core_tests.rs::antigravity_drafts_are_scheduled_and_notices_queue_like_any_session`
 - Verified-by: `test:components/wire/src/automations/spec.rs::closed_matrix_rejects_antigravity_and_mismatched_combinations`

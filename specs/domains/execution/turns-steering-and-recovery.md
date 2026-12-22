@@ -40,6 +40,12 @@ Current-turn input must target a running native turn, without cancelling
 it or opening a new prompt. A self-started native cycle requires its exact
 cycle identity. Idle steering is refused.
 
+A session is Busy before its agent has opened the turn. While the captured turn
+is still current, the Controller offers a steer again after each proven
+non-delivery, for at most 20 seconds. It never repeats an unknown outcome and
+never addresses another turn. When the captured turn has ended or did not open,
+the receipt is `not_delivered` with `reason: "turn_unavailable"`.
+
 Source: `src/acp.rs`, `src/acp_direct_native.rs`.
 
 - Verified-by: `test:src/acp_session_conformance_tests.rs::current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle`
@@ -47,6 +53,7 @@ Source: `src/acp.rs`, `src/acp_direct_native.rs`.
 - Verified-by: `test:src/remote_runtime/notice_recovery.rs::steer_rejection_distinguishes_first_handoff_from_reconnect_uncertainty`
 - Verified-by: `test:src/remote_runtime/notice_recovery.rs::native_steering_refusal_disarms_echo_but_accepted_ack_does_not`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::steer_refused_at_turn_boundary_has_a_durable_not_delivered_receipt`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::steer_waits_for_its_captured_turn_to_open`
 
 ### req-e10009: Turn completion is not background activity
 
@@ -166,6 +173,73 @@ Source: `web/src/promptSuggestions.ts`,
 - Verified-by: `test:web/src/composer/dynamicPlaceholder.test.ts::dynamicPlaceholder omits the placeholder widget while a prompt suggestion is visible`
 - Verified-by: `test:components/server-runtime/src/server/session_api/delegation_creation.rs::delegation_and_agent_spawn_codex_preferences_require_the_pinned_package_flag`
 
+### req-hd4k8w: An accepted prompt survives a Controller crash
+
+Every prompt the Controller accepts stays in the session's durable queue
+until its worker handoff commits, whether it was queued or dispatched at
+once: submit, forced and front submit, draft activation, scheduled draft
+and wakeup. The copy is saved before the dispatch starts
+and is never shown as a queued row. The handoff transaction removes it and
+writes the in-flight record; from then on only the in-flight recovery rules
+decide, so a prompt that may have reached the provider is never sent again
+from the queue. Other queue writes in between keep the copy.
+
+The worker may receive the prompt only once no stored copy can remain. A
+handoff that overlaps another queue commit therefore waits for that commit
+and saves the queue again before transmission. A restored row whose
+in-flight record also exists becomes a recovery draft that only a person can
+send.
+
+Prompts with a ledger of their own keep no queue copy: a managed call prompt
+is submitted again by its parent's call, a completion notice by its delivery
+ledger.
+
+A fired wakeup is deleted in the transaction that stores its prompt. The
+prompt's id names the scheduled time, so a replay finds the first prompt.
+A superseded generation neither fires nor deletes the newer wakeup.
+
+Wakeups and scheduled drafts that came due while the Controller was down
+fire one at a time per provider account, oldest first, 15 seconds apart. One
+whose session still waits for its Machine to reconnect waits for that too.
+Timers that come due while the Controller runs are not spaced. The limit of
+100 consecutive wakeups without an owner turn survives a restart: the count
+is read from the session's recorded dispatches.
+
+The prompt API answers 202 only after the Store commit. If the commit is
+not confirmed within five seconds it answers 503 `prompt_save_unconfirmed`,
+an unknown outcome: the prompt may still run, and a retry with the same
+operation id is safe. WebSocket clients keep their outbox until a queue row
+or the echo confirms the prompt.
+
+A restored prompt is an ordinary queued row without explicit intent. It runs
+through the same account gates as any other when its session's worker
+reconnects, at most one per session at a time; the restore itself sends
+nothing. A session whose worker is gone shows it as queued until it is sent
+or resumed.
+
+Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
+`src/core/hub_wakeup.rs`, `src/scheduler.rs`,
+`components/server-runtime/src/server/session_api/prompt_admission.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_idle_submit_survives_a_crash_before_handoff`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_idle_forced_submit_survives_a_crash_before_handoff`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_scheduled_draft_survives_a_crash_before_handoff`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_wakeup_survives_a_crash_before_handoff_and_replays_once`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_stale_wakeup_generation_neither_fires_nor_deletes`
+- Verified-by: `test:src/core/hub_wakeup_tests.rs::overdue_timers_leave_one_at_a_time_per_account`
+- Verified-by: `test:src/core/hub_wakeup_tests.rs::timers_due_while_running_do_not_wait_for_each_other`
+- Verified-by: `test:src/core/hub_wakeup_tests.rs::an_overdue_wakeup_waits_for_its_machine`
+- Verified-by: `test:src/core/hub_wakeup_tests.rs::a_restart_keeps_the_consecutive_wakeup_count`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handed_off_prompt_is_not_restored_to_the_queue`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_restart_never_resends_a_claude_prompt_that_may_have_been_sent`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_claude_handoff_during_another_queue_commit_is_not_sent_again`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_waits_for_a_queue_snapshot_taken_before_it`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_completion_notice_keeps_no_queue_copy`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::queue_changes_in_the_window_keep_the_accepted_prompt`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_dispatch_returned_to_the_queue_leaves_one_row`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_managed_prompt_keeps_no_queue_copy`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_accepted_answer_follows_the_store_commit`
+
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
 
 Persist manual Pause per session and preserve it across restart. Pause stops
@@ -182,7 +256,10 @@ Next turn (including Queue first) is durable queue admission; Steer and
 capability-gated Next checkpoint target the captured current turn.
 Checkpoint support is negotiated, not inferred from the Provider name;
 runtime acceptance is not model consumption. An unsupported/changed turn
-is refused, never silently converted to interrupt. Web's independent Stop
+is refused, never silently converted to interrupt. When the receipt proves that
+the captured turn was unavailable, the Web page that made the send runs the same
+message as the next turn, ahead of queued rows; a receipt first read after a
+reload stays the owner's decision. Web's independent Stop
 does not send the draft. No implicit resume, bulk fallback or skipped
 earlier obligation.
 

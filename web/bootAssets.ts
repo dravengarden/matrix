@@ -9,12 +9,26 @@ interface BootChunk {
   viteMetadata?: { importedCss: ReadonlySet<string> };
 }
 
-const bootRoot = /(?:^|\/)(?:MobileApp|DesktopApp|DesktopCockpitShell)\.tsx(?:\?.*)?$/;
+/** Lazy chunks the Desktop cockpit always mounts on its first screen. A swap
+ * into a build without them fails when the Controller is restarting, which a
+ * deploy usually does moments after publishing the Web release. */
+const cockpitChunks = [
+  "CockpitMainPane", "CockpitSidebarChrome", "DesktopCommandHost", "DesktopComposer",
+  "DesktopGlobalActions", "DesktopRegionShortcut", "DesktopSplitterHint", "DesktopStageMenus",
+  "DesktopStatusLine", "DesktopTabStrip", "DesktopTopBarControls", "DesktopWorkspace",
+];
+const bootRoot = new RegExp(
+  `(?:^|/)(?:MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
+);
+
+export function isBootRoot(moduleId: string): boolean {
+  return bootRoot.test(moduleId);
+}
 
 export function bootAssetPaths(chunks: readonly BootChunk[]): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some((id) => bootRoot.test(id))
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isBootRoot)
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();

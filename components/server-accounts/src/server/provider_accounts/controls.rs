@@ -35,11 +35,11 @@ mod dispatch;
 pub mod http;
 mod logout;
 mod plan;
+mod quota;
 mod reconcile;
-mod shadow;
 pub use dispatch::{before_dispatch, handoff};
+pub use quota::{quota_accounts, quota_changes, restore_quota_holds};
 pub use reconcile::{start, turn_end_listener};
-pub use shadow::{quota_changes, restore_quota_holds, unexplained_quota_limits};
 
 /// The current value of the `model` option in an ACP options list.
 fn model_option(options: &Value) -> Option<Value> {
@@ -65,6 +65,14 @@ pub trait Env: Send + Sync + 'static {
         self.machine_connected(machine).then_some(1)
     }
     fn admitted(&self, account: &ProviderAccountId) -> bool;
+    /// Whether known quota holds decide dispatches (`accounts.quota_holds`).
+    /// Off, the durable limit alone does.
+    fn quota_holds_enforced(&self) -> bool {
+        true
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
     /// Machines with acknowledged portable Antigravity replicas, including
     /// ones that have never launched a session on this account.
     fn portable_machines(&self, _account: &str) -> Result<Vec<String>, &'static str> {
@@ -172,6 +180,12 @@ impl Env for AppEnv {
 
     fn admitted(&self, account: &ProviderAccountId) -> bool {
         admitted(&self.0, account)
+    }
+
+    fn quota_holds_enforced(&self) -> bool {
+        self.0
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_QUOTA_HOLDS)
     }
 
     fn portable_machines(&self, account: &str) -> Result<Vec<String>, &'static str> {
@@ -398,10 +412,10 @@ pub struct Cache {
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
     writes: Arc<tokio::sync::Mutex<()>>,
-    /// Independent quota holds observed beside the enforced limit; they
-    /// decide nothing (`policy::quota_hold`).
-    quota_shadow: parking_lot::Mutex<policy::quota_hold::Shadow>,
-    /// Where the shadow's changes go to be repeated by the Provider Pack.
+    /// The quota holds of each account that has them known. They decide its
+    /// dispatches while `accounts.quota_holds` is on (`policy::quota_hold`).
+    quota_holds: parking_lot::Mutex<policy::quota_hold::KnownHolds>,
+    /// Where their changes go to be repeated by the Provider Pack.
     quota_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<policy::quota_hold::Change>>,
     /// Refresh ordering: a load applies only when no load that started
     /// later already applied, so an older snapshot never replaces a newer
@@ -655,6 +669,21 @@ impl Controls {
         groups.all(|group| group == Some(first)).then_some(first)
     }
 
+    /// The quota group the gate decides `meta`'s next dispatch by.
+    fn dispatch_group(&self, meta: &SessionMeta) -> Option<&'static str> {
+        // Legacy Antigravity releases (< M2_ORCHESTRATOR_SAFE_RELEASE or unparseable)
+        // continue running non-Orchestrator turns normally when AccountState::Ok
+        // (zero-outage deploy), but fall back to conservative quota_group=None
+        // so they park during any active scoped rate-limit hold (§7.3).
+        let legacy_antigravity = meta.provider == "antigravity"
+            && !policy::release_supports_m2_orchestrator(&meta.provider_version);
+        if legacy_antigravity {
+            None
+        } else {
+            self.quota_group(&meta.id)
+        }
+    }
+
     /// Whether a backend signal of `account` is still being recorded.
     fn signal_pending(&self, account: &ProviderAccountId) -> bool {
         self.cache
@@ -672,28 +701,15 @@ impl Controls {
             return Gate::Park(reason);
         }
         let control = self.cache.control(meta.provider_account_id.as_str());
-        // Legacy Antigravity releases (< M2_ORCHESTRATOR_SAFE_RELEASE or unparseable)
-        // continue running non-Orchestrator turns normally when AccountState::Ok
-        // (zero-outage deploy), but fall back to conservative quota_group=None
-        // so they park during any active scoped rate-limit hold (§7.3).
-        let legacy_antigravity = meta.provider == "antigravity"
-            && !policy::release_supports_m2_orchestrator(&meta.provider_version);
-        let group = if legacy_antigravity {
-            None
-        } else {
-            self.quota_group(&meta.id)
-        };
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
             || self.env.admitted(&meta.provider_account_id);
         let input = GateInput {
             admitted,
             control: control.as_ref(),
-            quota_group: group,
-            now_ms: now_ms(),
+            quota_group: self.dispatch_group(meta),
+            now_ms: self.env.now_ms(),
         };
-        let gate = policy::gate(&input);
-        self.compare_quota_shadow(meta, &input, &gate);
-        gate
+        self.decide_quota(meta, &input)
     }
 
     /// Why a governed session's queue stays parked now, from the cache. The
@@ -744,7 +760,7 @@ impl Controls {
         let control = self.cache.control(meta.provider_account_id.as_str());
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
             || self.env.admitted(&meta.provider_account_id);
-        policy::revival_allowed(admitted, control.as_ref(), now_ms())
+        self.decide_revival(meta, admitted, control.as_ref())
             .map_err(|reason| wait(&reason))
     }
 
@@ -803,6 +819,7 @@ impl Controls {
             Some(_) => self.account_machines(&control.account_id).await?,
             None => Vec::new(),
         };
+        let holds = self.begin_quota_write(&control.account_id).await;
         let written = self
             .store
             .set_account_state(&StateChange {
@@ -814,11 +831,26 @@ impl Controls {
                 until_ms,
                 expected_revision,
                 fence: action.map(|action| (action, machines.as_slice())),
-                now_ms: now_ms(),
+                now_ms: self.env.now_ms(),
             })
             .await
             .map_err(|_| "outcome_unknown")?
             .ok_or("revision_conflict")?;
+        // An owner action forgets the limit. A dispatch that settled an ended
+        // one settles the holds itself; every other write leaves them behind
+        // this revision, so they no longer decide.
+        if next == AccountState::Ok && reason != dispatch::RATE_LIMIT_ENDED {
+            self.change_quota_holds(|known| {
+                known.reset(&control.account_id, self.env.now_ms(), written.revision)
+            });
+        } else if let Some(from) = expected_revision
+            && matches!(next, AccountState::Ok | AccountState::RateLimited)
+        {
+            self.cache
+                .quota_holds
+                .lock()
+                .advance(&control.account_id, from, written.revision);
+        }
         // Lifting the kill switch cancels every logout target the Machines
         // were never asked, still under the writer lock (logout delivery
         // decides under it too), so no later block can fire it. Only a
@@ -827,16 +859,10 @@ impl Controls {
             self.cancel_undispatched_logouts(&control.account_id)
                 .await?;
         }
-        // An owner action forgets the limit. The first dispatch after a
-        // limit ended settles the shadow against usage itself.
-        if next == AccountState::Ok && reason != dispatch::RATE_LIMIT_ENDED {
-            self.change_quota_shadow(|shadow| {
-                shadow.reset(&control.account_id, now_ms(), written.revision)
-            });
-        }
         // Refreshed before the lock is released: every reader serialized
         // behind it sees this write.
         let _ = self.refresh().await;
+        drop(holds);
         drop(write);
         tracing::info!(
             account = %control.account_id,
@@ -859,14 +885,14 @@ impl Controls {
         provider: &str,
         transition: &policy::Transition,
     ) -> Result<bool, &'static str> {
-        let now = now_ms();
+        let now = self.env.now_ms();
         let until = (transition.state == AccountState::RateLimited).then(|| {
             transition
                 .until_ms
                 .unwrap_or_else(|| now.saturating_add(policy::DEFAULT_RATE_LIMIT_MS))
         });
         let write = self.cache.writes.lock().await;
-        self.observe_quota_shadow(account);
+        let holds = self.begin_quota_write(account).await;
         let machines = if transition.stop_units {
             self.account_machines(account).await?
         } else {
@@ -881,13 +907,16 @@ impl Controls {
                 state: (transition.state, &transition.reason, until),
                 stop_units: transition.stop_units,
                 machines: &machines,
-                now_ms: now_ms(),
+                now_ms: self.env.now_ms(),
             })
             .await
             .map_err(|_| "outcome_unknown")?;
         let _ = self.refresh().await;
         // Still under the writer lock, so the holds follow commit order.
-        self.record_quota_shadow(account, transition, now, until);
+        if written {
+            self.record_quota_refusal(account, transition, now, until);
+        }
+        drop(holds);
         drop(write);
         if written {
             tracing::info!(
@@ -936,6 +965,7 @@ impl Controls {
                     "until_ms": control.as_ref().and_then(|c| c.until_ms),
                     "updated_at_ms": control.as_ref().map(|c| c.updated_at_ms),
                     "revision": control.as_ref().map_or(0, |c| c.revision),
+                    "quota_holds": self.quota_holds_value(account, control.as_ref()),
                     "fences": self.cache.account_fences(account).iter().map(|fence| json!({
                         "machine_id": fence.machine_id, "action": fence.action,
                         "state": fence.state, "detail": fence.detail,

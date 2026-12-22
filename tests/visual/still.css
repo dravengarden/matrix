@@ -1,0 +1,4 @@
+/* The Provider's activity mark is drawn frame by frame from script. */
+:has(> [data-agent-waiting-label]) {
+  visibility: hidden !important;
+}

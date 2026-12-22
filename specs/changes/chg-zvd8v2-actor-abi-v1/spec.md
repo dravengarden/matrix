@@ -41,7 +41,8 @@ writable for its own sessions. See chg-24jrxg for identity and reachability.
 4. Phase 2 enables the ABI, SDK and Blue/Green after the six tests below.
    Keep old readers usable through trial. If a trial fails, revert routing
    and reconcile recorded intents with their original identities.
-5. Phase 3 moves P1–P4 Provider Packs to per-group quota holds. P5–P8
+5. Phase 3 moves P1–P4 Provider Packs to per-group quota holds. The
+   Controller enforces the same holds itself since 2026-12-22 (req-a8k4mg). P5–P8
    cover streaming, Swarms, Evals/Vela/Zion and MutableDoc/Blitz MCP.
    The widget delta preserves the executable-content prohibition.
 
@@ -185,6 +186,28 @@ snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
 invalid evidence. A snapshot cannot revive deleted work, rewind device
 revocation floors or prove a Class 3 effect unsent.
 
+The daily Hawk backup includes the ledger and its referenced Objects, on and
+off the host. Close these gaps before the transcript moves into the ledger:
+
+- **Size.** Every backup copies all Objects again, within fixed limits (90 s
+  for the snapshot, 60 s for the archive), and keeps 14 days. Copy only new
+  Objects and derive the limits from the size.
+- **Checkpoints.** The online copy holds a read on the ledger, which delays
+  checkpoints while it runs. Measure the WAL under transcript load.
+- **Order.** The host copies the main Store, `evals.sqlite`, then the ledger;
+  the order above omits the main Store. Settle one order that covers it. A
+  session can also change its owner between two copies. Prevent that during a
+  backup, or detect it on restore.
+- **Failure.** A failed ledger snapshot still publishes a set, with
+  `"home": null`. Once the ledger is in use, such a set must not count as
+  complete.
+- **Restore.** Only unit tests and the archive check cover a restore. Restore a
+  full set of the real size into an empty Home, start the Controller on it, and
+  compare counts and digests. The epoch record and the revocation floors are not
+  in the set, so this must also show how a lost host is rebuilt.
+- **Use mark.** A snapshot from before the ledger was put in use restores an
+  unmarked ledger (req-4p2k7j). Define what a restore does then.
+
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::admission_verifies_each_connection_setting_and_single_writer`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::passive_checkpoint_exempts_vacuum_and_drains_after_backup`
 - Verified-by: `test:components/store/src/actor_ledger/tests.rs::cas_crash_ordering_and_grace`
@@ -308,7 +331,9 @@ an agent. A handler counts as one unless it says otherwise. The Controller
 MUST refuse such an effect unsent unless it is Class 3, so an uncertain prompt
 is never repeated. Prompts from actors go out one at a time and at least 30 s
 apart, starting 30 s after startup, so a restart cannot release a burst. The
-handler still sends through the normal dispatch path and its account gates.
+handler still sends through the normal dispatch path and its account gates. It
+can also report that a prompt cannot go out yet, for example because the worker
+is busy. The effect then waits unsent and other prompts pass it.
 
 The ledger schema only grows, and its version stays at the one the previous
 release accepts. After a rollback that release opens the ledger, and what it
@@ -327,10 +352,94 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::an_unverifiable_send_is_never_repeated_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::prompts_go_out_one_by_one_and_are_never_repeated`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_pack_cannot_declare_a_prompt_repeatable`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_panic_elsewhere_does_not_let_a_second_prompt_overlap`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::a_turn_takes_its_delivery_in_the_same_transaction`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
+### ADDED req-ev1a10: The Claude boundary is frozen in the gate
+
+Matrix runs the unmodified official Claude Code client. What starts it, what
+it is told, where its credentials live, how it reaches the network and what
+can make it send a request change only on purpose.
+
+`just claude-boundary-check` compares the sources of this boundary with
+`tools/claude-boundary-baseline.json` and fails on any difference:
+
+- worker launch: command, arguments, environment and unit properties
+- the `claude-code` Plugin with its adapter, relay and usage collector
+- startup instructions and the Matrix MCP tool schema
+- credential custody and egress policy
+- the pinned worker source and `worker-generation.txt`
+- every place in the Controller that can send a prompt, start the usage
+  collector or spend a reset, and the pace of that collector
+
+An intended change updates one group with a reason, and the reviewer of the
+change accepts it. The baseline records what exists, not what is right. The
+usage collector, with its own requests and headers, is existing behavior kept
+by owner decision of 2026-12-22.
+
+The check reads source. It does not see the installed state of a host, runtime
+values or the worker's own code, which the pinned source holds still.
+
+Source: `tools/check-claude-boundary.ts`.
+
+- Verified-by: `check:claude-boundary-check`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_matches_the_recorded_baseline`
+- Verified-by: `test:components/machine/src/machine_broker/worker_launch/claude_baseline_tests.rs::claude_launch_under_a_machine_floor_matches_the_recorded_baseline`
+
+### ADDED req-ev1a11: A runtime migration sends Claude nothing more
+
+Moving sessions from the Hub to actors must not raise the risk to a Claude
+account. A start, a move, a rollback or a reconnect sends no prompt by itself.
+A prompt that may have been sent is never sent again. A restart, or many
+sessions moving at once, sends no more prompts and runs no more turns at the
+same time than before. Usage collection and resets happen no more often.
+
+The cases in `claude_safety_tests` know only a Controller, its durable state and
+a fake Machine. The Hub runs them today; a Session actor runs the same cases
+before it may own a Claude session.
+
+Rollout rules:
+
+1. No migration stage deploys to OVH. Machine host, worker, Claude Plugin and
+   the desired component and Plugin set for OVH stay as they are. A published
+   component can reach a connected Machine by itself, so compare that set
+   before and after every Controller release.
+2. A Controller release of the migration carries no change of
+   `tools/claude-boundary-baseline.json`. Such a change is released alone.
+3. Claude sessions move last, after every other provider has moved and has run
+   for seven days. Move one idle session first, then wait one day. Then move
+   idle sessions one at a time. A busy session, or one with an uncertain prompt,
+   does not move.
+4. Watch these on Hawk before the first move, one hour after each step and once
+   a day, from the Store opened read-only (`mode=ro`) and the Controller logs.
+   Never ask OVH or Claude for them.
+   - `prompt_dispatches` of `claude-code` sessions: prompts per minute, hour and
+     day, `origin`, and more than one dispatch of the same text
+   - `runtime_incidents` of `claude-code` sessions by `classification`
+   - `providers.anthropic` in `usage-rate-limits.json`: collector starts in the
+     last hour, at most 13
+   - `matrix logs --directory /var/lib/matrix/logs analyze`
+5. Stop, return the moved sessions to the Hub and tell the owner on any of:
+   - one new `provider_refusal`, authentication failure or account limit that
+     the week before does not explain
+   - one prompt sent twice, or a prompt with an origin that is new for Claude
+   - more automatic prompts in an hour, or more collector starts, than the
+     highest hour of the seven days before
+   - `runtime_failure`, `transport_failure` or `protocol_failure` in a day above
+     the highest day of the seven days before
+   A return sends nothing. Do not retry the step on the same day.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_uncertain_send_is_never_repeated`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_restart_or_a_mass_move_sends_no_more_than_before`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::restarting_and_reconnecting_send_nothing_by_themselves`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::an_overdue_wakeup_fires_once`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::restarts_and_refreshes_do_not_collect_claude_usage_more_often`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_collection_cut_off_by_a_restart_is_not_repeated_early`
+- Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_scheduled_claude_reset_is_sent_once_across_restarts`
+- Verified-by: manual:Before and after each migration release compare the desired OVH set and the values of rule 4 with the week before.
 
 ### ADDED req-ab5310: History is pruned, receipts and work are not
 
@@ -434,6 +543,27 @@ Source: `components/store/src/actor_ledger/writer.rs`,
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own`
 - Verified-by: manual:Run `home_carries_peak_load_during_a_backup` on the target host and compare its figures with the budget above.
 
+### ADDED req-sw4rm7: Swarm state lives in an actor
+
+The `swarm` Pack keeps one actor per coordinator session, `swarm:<session>`,
+with that session's current swarm: members, tasks, board and read positions.
+Closing a swarm and adding a member starts a new one. A member names its
+Provider, preset and model as plain data that the Pack never interprets.
+
+The Pack proposes `swarm.start_worker`, `swarm.wake_member` and
+`swarm.stop_worker`. The Controller performs them as the coordinator session
+through the durable subagent path, so no Pack gets around admission, account,
+capacity or worktree checks. The Controller refuses a start or wake whose
+member the actor no longer wants. The swarm tables stay in the database, empty
+and unused, until a later migration drops them.
+
+Source: `contracts/actor-sdk-v1/swarm/swarm.ts`,
+`components/server-runtime/src/server/swarms.rs`,
+`components/server-runtime/src/server/swarms/effects.rs`.
+
+- Verified-by: `test:contracts/actor-sdk-v1/swarm/swarm.test.ts::a member starts, is woken, works on a task and is stopped`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/swarm_pack_tests.rs::a_swarm_adds_posts_claims_finishes_and_survives_a_restart`
+
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 
 A runtime variable can never enable a writer. The capability is selected only
@@ -464,48 +594,70 @@ confers writer authority or acknowledges a durable deletion.
 - Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::acknowledged_delete_survives_sigkill_and_a_second_reader_death`
 - Verified-by: manual:Start compatible recovery on a populated journal and verify existing fences hold and durable writes are refused.
 
-### MODIFIED req-a8k4mg @ sha256:5131c6abe375: Rate and usage limits
+### MODIFIED req-a8k4mg @ sha256:ef129ca23323: Rate and usage limits
 
-- `rate_limited` holds until the usage-reported reset. Without one it holds
+- `rate_limited` holds until the usage-reported reset; without one it holds
   `DEFAULT_RATE_LIMIT_MS` (1 h). Resets beyond `MAX_QUOTA_RESET_MS` (8 days)
   are ignored.
-- Until Phase 3 Provider Packs take over, `account_controls.rs` parks
-  the limited group's sessions and unknown-model sessions. A second
-  group's refusal widens the limit to the entire account until the
-  latest reset across the affected groups.
-- Phase 3 Provider Packs replace that widening rule with an independent
-  `QuotaHold` per account and quota group. Park the affected group's
-  sessions and unknown-model sessions while applicable holds remain.
-  A second group refusal adds a separate hold. Unaffected known groups
-  remain eligible. Explicit account-wide limits still govern every group.
-- The first dispatch after expiry clears the limit unless usage shows the
-  quota still exhausted, which extends it.
-- Until the takeover the Controller evaluates the same holds in shadow, in
-  memory, and logs each distinct difference from the enforced limit. The
-  shadow never changes a dispatch. An account found in an account-wide
-  limit at startup is not compared until that limit is gone, unless its
-  actor kept holds for exactly that control revision.
-- A Home that runs the `quota-hold` Pack repeats every shadow change in the
-  account's actor and logs whether the committed holds agree. The queue is
-  bounded and never delays a dispatch or signal; an actor that missed a
-  change first takes over the holds the next one started from.
+- Each refused quota group has a hold with its own end. A hold parks that
+  group's sessions and unknown-model sessions; another known group keeps
+  running. A refusal of an unknown model holds every group.
+- The first dispatch of a group after its hold ends clears the hold, or
+  extends it when usage shows the quota still exhausted. It never settles
+  another group's hold. A refusal that arrives meanwhile outlives it.
+- The durable account record keeps one limit, as before: a second group's
+  refusal widens it to the account and the latest end wins. A dispatch the
+  holds admit never clears or shortens that limit while it runs. An
+  extension that a cleared limit no longer covers is written to it.
+- Holds decide only while they are known: observed by this process, named by
+  a one-group limit, or restored from the account's actor at exactly the
+  current control revision. Otherwise the durable limit decides. No dispatch
+  waits for the actor. Admission and every other account state come first.
+- `accounts.quota_holds` (Service, live, default on) turns this off: the
+  durable limit then decides at once, with nothing to repair.
+- Queue scans, the final handoff, worker revival, the parked reason and the
+  account card (`quota_holds`) use the deciding holds and name the held group.
+  Only an account-wide hold refuses a worker revival. The owner can clear a
+  hold that outlasts the limit.
+- Until 2026-12-22 the holds were only compared with the limit. Now they
+  decide in the Controller, and each difference from the limit is still
+  logged once per control revision.
+- A Home that runs the `quota-hold` Pack repeats every change of the holds in
+  the account's actor and logs whether the committed holds agree. The queue
+  is bounded and never delays a dispatch or signal; an actor that missed a
+  change first takes over the holds the next one started from. At startup
+  the Controller takes over the holds of every `ok` or rate-limited account
+  whose actor accounts for exactly its control revision.
 
 Source: `components/store/src/account_controls.rs`,
-`components/store/src/account_controls/quota_hold.rs`.
+`components/store/src/account_controls/quota_hold.rs`,
+`components/server-accounts/src/server/provider_accounts/controls/quota.rs`.
 
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_group_runs_after_its_own_hold_and_leaves_the_widened_limit_alone`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::an_ended_hold_still_used_up_is_extended_under_a_running_limit`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::an_extension_after_the_limit_was_cleared_is_durable`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_restart_uses_the_actors_holds_or_the_durable_limit`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_refusal_during_a_recovery_outlives_it`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::enforced_dispatch_matches_the_provider_pack_vectors`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::the_real_refusals_replay_like_the_limit_until_a_second_group_is_refused`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::randomized_sequences_never_run_a_refused_group_or_park_another`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::switched_off_every_dispatch_follows_the_durable_limit_exactly`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::every_other_account_state_and_admission_come_before_holds`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::holds_decide_only_for_the_revision_they_account_for`
+- Verified-by: `test:web/src/accountControls.test.ts::known quota holds explain each group's own wait instead of the widened limit`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::req-a8k4mg separate deadlines admit C immediately, A at T1 and unknown models at T2`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an explicit account hold takes precedence, then group deadlines still apply`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::stale and unsafe reset reports still park refused dispatches for one hour`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an exhausted probe extends its group and recovery clears only that group`
 - Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an earlier wake cannot clear a renewed hold, and exhausted usage can omit its reset`
-- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::quota holds match the vectors the Controller's shadow is held to`
-- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::shadow_holds_match_the_provider_pack_vectors`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::quota holds match the vectors the Controller's holds are held to`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::holds_match_the_provider_pack_vectors`
 - Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::independent_holds_only_ever_admit_what_widening_parks`
-- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::the_quota_shadow_keeps_groups_apart_without_changing_the_widened_limit`
-- Verified-by: `test:components/server-runtime/src/server/home_admission_http/pack_deploy_tests.rs::the_quota_hold_pack_repeats_shadow_changes_and_survives_restart`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::an_actors_holds_are_restored_only_at_their_own_revision`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/pack_deploy_tests.rs::the_quota_hold_pack_repeats_changes_and_survives_restart`
 
 ### MODIFIED req-4083bv @ sha256:0db5b9555a0e: Widget documents are typed JSON, never executable apps
 

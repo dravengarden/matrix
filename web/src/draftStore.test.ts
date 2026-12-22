@@ -103,7 +103,13 @@ async function loadPage(storage: Storage): Promise<DraftStore> {
   return await import(`./draftStore.ts?page=${String(generation)}`) as DraftStore;
 }
 
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30));
+/** Waits in the database's own small steps: after a stall, one long timer
+ * could fire before a chain of short ones had finished. */
+async function settle(): Promise<void> {
+  for (let step = 0; step < 15; step += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
 const leavePage = (): void => void globalThis.dispatchEvent(new Event("pagehide"));
 const mirror = (storage: { records: Map<string, string> }, session: string): unknown =>
   JSON.parse(storage.records.get(KEY + session) ?? "null");

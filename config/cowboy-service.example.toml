@@ -113,6 +113,11 @@ schema = 1
 # for the pinned release's bundled agy build, Orchestrator fails closed.
 # array of at most 64 glob strings (`*`, `**`, `?`), each up to 256 characters; applies live.
 # antigravity_orchestrator_grants = []
+# Hold each refused quota group of an Antigravity account by itself.
+# Off, a second group's refusal parks the whole account until the later reset.
+# Switching either way needs no repair; the account-wide limit is always recorded.
+# boolean (true or false); applies live.
+# quota_holds = true
 # Deprecated and ignored: replaced by accounts.antigravity_admitted.
 # Accepted so an older configuration still starts; it admits nothing.
 # Remove it from the file.

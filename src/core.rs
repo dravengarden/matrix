@@ -26,9 +26,11 @@ mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
+use context_rollover::BoundaryEvents as _;
 mod experiments;
 mod mcp_launch;
 mod review_defaults;
+mod rule_inputs;
 pub use review_defaults::LanguageServerTrust;
 mod btw;
 pub mod session_continuation;
@@ -40,8 +42,8 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
 mod hub_config;
-pub use hub_config::config_option_accepts;
-use hub_config::reconcile_config_preferences;
+pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
+use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -49,8 +51,8 @@ pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredP
 mod hub_subagents;
 mod hub_wakeup;
 mod hub_wrap_up;
+use crate::matrix_session_rules::configuration::Previews as ConfigPreviews;
 pub use hub_config::ConfigOptionFilter;
-use hub_config::ConfigPreviews;
 use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
@@ -540,7 +542,7 @@ struct Session {
     trash_pending: bool,
     /// Monotonic proof that no turn has begun in this session lifetime.
     startup_history_only: bool,
-    pending_actions: session_attention::PendingActions,
+    pending_actions: crate::matrix_session_rules::attention::State,
     meta: SessionMeta,
     usage_evidence: Option<context_rollover::UsageEvidence>,
     compaction_usage: context_rollover::CompactionUsage,
@@ -1433,6 +1435,9 @@ pub enum StoreWrite {
         require_claim_release: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
+        /// Delete the wakeup due at this time: this queue holds its prompt.
+        #[serde(default)]
+        consumed_wakeup: Option<i64>,
     },
     /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
     /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
@@ -1688,7 +1693,8 @@ struct HubInner {
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
-    purged_sidebar_continuations: Mutex<HashMap<String, session_parent::PurgedContinuation>>,
+    purged_sidebar_continuations:
+        Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
@@ -1766,7 +1772,6 @@ struct HubInner {
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
-    swarm_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     preference_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
@@ -1920,7 +1925,6 @@ impl Hub {
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
                 subagent_start_leases: Mutex::new(HashMap::new()),
-                swarm_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
                 preference_announcements: Mutex::new(HashMap::new()),
@@ -2079,7 +2083,7 @@ impl Hub {
     }
 
     /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
-    /// — it's already in the DB). An already-overdue one fires immediately
+    /// — it's already in the DB). Already-overdue ones fire one at a time per account
     /// (catch-up for time the daemon was down).
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
         let mut sessions = self.inner.sessions.lock();
@@ -2100,17 +2104,6 @@ impl Hub {
         }
     }
 
-    /// Drop a session's persisted wakeup — called by the scheduler once it has
-    /// consumed (fired or dropped) the pending wakeup, so it won't re-fire on the
-    /// next restart.
-    pub fn clear_persisted_wakeup(&self, session_id: &str) {
-        if let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::DeleteWakeup {
-                session_id: session_id.to_owned(),
-            });
-        }
-    }
-
     /// Tell the scheduler a human turn arrived for a session, resetting its
     /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
     pub fn notify_human_turn(&self, session_id: &str) {
@@ -2124,7 +2117,7 @@ impl Hub {
     /// Arm (or replace) a scheduled DRAFT's timer at absolute `fire_at_ms`. The
     /// draft itself (with its `schedule`) is the persisted record — this only
     /// drives the in-memory timer, so it's used both for a fresh schedule and
-    /// the startup re-arm (an overdue time fires immediately, catch-up).
+    /// the startup re-arm (overdue times fire one at a time per account).
     fn arm_draft_timer(&self, session_id: &str, draft_id: &str, fire_at_ms: i64) {
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::ArmDraft {
@@ -2149,8 +2142,8 @@ impl Hub {
 
     /// Re-arm every persisted scheduled draft on startup (absolute fire times, no
     /// re-persist — they're already in the drafts jsonb). Scans in-memory sessions
-    /// AFTER restore. An already-overdue schedule fires immediately (catch-up for
-    /// downtime), mirroring [`Self::rearm_wakeup`].
+    /// AFTER restore. Already-overdue schedules fire one at a time per account (catch-up
+    /// for downtime), mirroring [`Self::rearm_wakeup`].
     pub fn rearm_scheduled_drafts(&self) {
         let arms: Vec<(String, String, i64)> = {
             let sessions = self.inner.sessions.lock();
@@ -2327,7 +2320,7 @@ impl Hub {
                     last_event_at_ms,
                 } = r;
                 let (mut healed, removed_legacy_continuation) =
-                    self.repair_restored_pending(&mut queue, &mut drafts, &mut seen);
+                    self.repair_restored_pending(&meta.id, &mut queue, &mut drafts, &mut seen);
                 let id = meta.id.clone();
                 let explicit =
                     hub_queue::ExplicitIntent::restored(self, &id, &mut queue, &mut healed);
@@ -2395,9 +2388,7 @@ impl Hub {
                         ),
                         trash_pending: false,
                         startup_history_only,
-                        pending_actions: session_attention::PendingActions::restored(
-                            &log, runtime, &mut meta,
-                        ),
+                        pending_actions: session_attention::restored(&log, runtime, &mut meta),
                         meta,
                         code_incarnation: code_scope::CodeIncarnation::default(),
                         usage_evidence: None,
@@ -3064,7 +3055,7 @@ impl Hub {
                     worker_background: Default::default(),
                     trash_pending: false,
                     startup_history_only: !startup_failure::turn_status(meta.status),
-                    pending_actions: session_attention::PendingActions::default(),
+                    pending_actions: Default::default(),
                     meta: meta.clone(),
                     code_incarnation: code_scope::CodeIncarnation::default(),
                     usage_evidence: None,
@@ -4221,6 +4212,9 @@ mod session_order_merge_tests;
 
 #[cfg(test)]
 mod config_preference_tests;
+
+#[cfg(test)]
+mod hub_wakeup_tests;
 
 #[cfg(test)]
 mod runtime_reconciliation_tests;

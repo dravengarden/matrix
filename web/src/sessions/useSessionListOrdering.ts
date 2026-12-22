@@ -25,13 +25,25 @@ import {
   reorderWorkspaceItems,
 } from "../store";
 import { type SortableDrag, useSortable } from "../useSortable";
-import { useDeferredSidebarOrder } from "./useDeferredSidebarOrder";
+import { type SidebarReading, useDeferredSidebarOrder } from "./useDeferredSidebarOrder";
+
+function siblingFolders(
+  order: readonly string[],
+  rowByKey: ReadonlyMap<string, SessionTreeRow>,
+  parent: string | null,
+): string[] {
+  return order.flatMap((key) => {
+    const row = rowByKey.get(key);
+    return row?.kind === "folder" && row.folder.parent === parent ? [row.folder.id] : [];
+  });
+}
 
 export function useSessionListOrdering({
   tree,
   rowKeys: incomingRowKeys,
   rowByKey,
   sessionFolders,
+  reading,
   mobileDrawer,
   listRef,
   revealMovedRow,
@@ -40,11 +52,17 @@ export function useSessionListOrdering({
   rowKeys: string[];
   rowByKey: ReadonlyMap<string, SessionTreeRow>;
   sessionFolders: SessionFoldersValue;
+  reading: SidebarReading;
   mobileDrawer: boolean;
   listRef: React.RefObject<HTMLUListElement | null>;
   revealMovedRow: (key: string, folder: string | null) => void;
 }) {
-  const { order: rowKeys, allowExplicitOrder } = useDeferredSidebarOrder(incomingRowKeys, rowByKey, listRef);
+  const { order: rowKeys, allowExplicitOrder } = useDeferredSidebarOrder(
+    incomingRowKeys,
+    rowByKey,
+    listRef,
+    reading,
+  );
   const applyRowOrder = (
     order: string[],
     movedKey: string | null,
@@ -55,14 +73,8 @@ export function useSessionListOrdering({
       moved.kind === "session-child-overflow") return;
     allowExplicitOrder(order);
     if (moved.kind === "folder") {
-      const siblings = order
-        .map((key) => rowByKey.get(key))
-        .filter(
-          (row): row is SessionTreeRow & { kind: "folder" } =>
-            row?.kind === "folder" && row.folder.parent === moved.folder.parent,
-        )
-        .map((row) => row.folder.id);
-      reorderSessionFolders(moved.folder.parent, siblings);
+      const { parent } = moved.folder;
+      reorderSessionFolders(parent, siblingFolders(order, rowByKey, parent));
       return;
     }
     const index = order.indexOf(movedKey ?? "");

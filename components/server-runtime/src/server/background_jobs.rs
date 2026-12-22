@@ -843,16 +843,18 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             settled_notices,
             released_claims,
             retired_dispatches,
+            consumed_wakeup,
             ..
         } => {
             store
-                .update_pending_with_notice_ops(
+                .update_pending_consuming_wakeup(
                     session_id,
                     queue,
                     drafts,
                     settled_notices,
                     released_claims,
                     retired_dispatches,
+                    *consumed_wakeup,
                 )
                 .await
         }

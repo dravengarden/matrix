@@ -18,6 +18,7 @@ import type { Status } from "../protocol";
 import { memo, useEffect, useState, useSyncExternalStore } from "react";
 import {
   retrySyncNow,
+  useDesktopSessionsLoaded,
   useDesktopStatusHasSessionItems,
   useHeldDeliveries,
   useSyncStatus,
@@ -655,7 +656,9 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const regionElement = needsRegionElement
     ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
     : null;
-  const hints = inlineRename ? [] : desktopStatusLineHints({
+  // Hints follow the stage readings; before those load they would slide.
+  const loaded = useDesktopSessionsLoaded();
+  const hints = inlineRename || !loaded ? [] : desktopStatusLineHints({
     focusedRegion,
     projection,
     vimEnabled,

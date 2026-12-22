@@ -160,6 +160,7 @@
   },
   "inert": [
     "tools/claude_permission_replay.py",
+    "tools/claude-boundary-baseline.json",
     "plugins/claude-code/USAGE.md",
     "plugins/claude-code/collector/",
     "plugins/claude-code/usage.test.js",

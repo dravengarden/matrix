@@ -95,95 +95,6 @@ async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id:
         .is_ok_and(|remaining| remaining.is_empty())
 }
 
-/// Stop and confirm cleanup for every active, waiting, or unconfirmed Stage 3
-/// Swarm worker belonging to `account_id` so account revocation can complete.
-async fn stop_account_swarms(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
-    let Some(store) = state.store.as_ref() else {
-        return false;
-    };
-    let Ok(rows) = store
-        .active_or_unconfirmed_swarm_members_for_account(account_id)
-        .await
-    else {
-        return false;
-    };
-    if rows.is_empty() {
-        return true;
-    }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let mut all_confirmed = true;
-    let mut touched_swarms = std::collections::BTreeSet::new();
-    for rec in rows {
-        touched_swarms.insert(rec.swarm_id.clone());
-        if state.hub.has_swarm_start_in_flight(&rec.session_id) {
-            let _ = store
-                .mark_swarm_member_stopping(
-                    &rec.swarm_id,
-                    &rec.member_id,
-                    Some("account revoking"),
-                    now_ms,
-                )
-                .await;
-            all_confirmed = false;
-            continue;
-        }
-        if !matches!(
-            rec.state,
-            crate::store::swarms::SwarmMemberState::Stopping
-                | crate::store::swarms::SwarmMemberState::Killed
-                | crate::store::swarms::SwarmMemberState::Failed
-        ) {
-            let _ = store
-                .mark_swarm_member_stopping(
-                    &rec.swarm_id,
-                    &rec.member_id,
-                    Some("account revoking"),
-                    now_ms,
-                )
-                .await;
-        }
-        let _ = state
-            .supervisor
-            .send(&rec.session_id, cowboy::acp::AgentCommand::Cancel);
-        if !close_and_delete_child_confirmed(state, &rec.session_id).await {
-            all_confirmed = false;
-            continue;
-        }
-        let confirmed = if rec.state == crate::store::swarms::SwarmMemberState::Failed {
-            store
-                .confirm_swarm_member_failed(
-                    &rec.member_id,
-                    rec.last_error.as_deref().unwrap_or("account revoking"),
-                    now_ms,
-                )
-                .await
-                .is_ok()
-        } else {
-            store
-                .confirm_swarm_member_killed(&rec.member_id, now_ms)
-                .await
-                .is_ok()
-        };
-        if !confirmed {
-            all_confirmed = false;
-        }
-    }
-    for swarm_id in touched_swarms {
-        let _ = store.mark_swarm_closing(&swarm_id, now_ms).await;
-        let _ = store.try_mark_swarm_closed(&swarm_id, now_ms).await;
-    }
-    if !all_confirmed {
-        return false;
-    }
-    store
-        .active_or_unconfirmed_swarm_members_for_account(account_id)
-        .await
-        .is_ok_and(|remaining| remaining.is_empty())
-}
-
 fn unix_now_ms() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -447,14 +358,12 @@ pub async fn reconcile(
                 .map_err(anyhow::Error::msg)
         },
         |account_id| async move { stop_account_subagents(state, &account_id).await },
-        |account_id| async move { stop_account_swarms(state, &account_id).await },
         |account_id| async move { stop_account_workflows(state, &account_id).await },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
     let ready = report.sessions_stopped()
         && report.background_commands_stopped()
         && report.subagents_stopped()
-        && report.swarms_stopped()
         && report.workflows_stopped();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
@@ -844,7 +753,6 @@ mod tests {
                 },
                 |_| async { true },
                 |_| async { true },
-                |_| async { true },
             ),
             ack_next(&runtime, true)
         );
@@ -863,7 +771,6 @@ mod tests {
             OWNER,
             "revoke",
             |_| std::future::pending::<Result<()>>(),
-            |_| async { true },
             |_| async { true },
             |_| async { true },
         )
@@ -890,7 +797,6 @@ mod tests {
                 "other-owner",
                 "revoke",
                 |_| async { panic!("wrong owner cannot cancel") },
-                |_| async { true },
                 |_| async { true },
                 |_| async { true },
             )

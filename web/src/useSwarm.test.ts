@@ -23,9 +23,9 @@ function makeMember(memberId: string, state: SwarmMemberRecord["state"]): SwarmM
     swarm_id: "swm-1",
     name: `worker-${memberId}`,
     session_id: `sess-${memberId}`,
-    spawned_by_id: "coordinator",
-    spawned_by_name: "coordinator",
-    depth: 1,
+    subagent_id: `sub-${memberId}`,
+    provider: "antigravity",
+    preset: null,
     workspace_mode: "share",
     workspace_path: "/workspace/repo",
     branch_name: null,
@@ -34,14 +34,11 @@ function makeMember(memberId: string, state: SwarmMemberRecord["state"]): SwarmM
     enable_mcp_tools: false,
     channels: ["main"],
     state,
-    cleanup_state: "unconfirmed",
     held: false,
     turn_count: 1,
-    last_post_seq: 0,
     last_error: null,
     created_at_ms: 1,
     updated_at_ms: 1,
-    killed_at_ms: null,
   };
 }
 

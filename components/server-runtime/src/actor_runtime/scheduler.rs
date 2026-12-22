@@ -6,18 +6,14 @@
 //! The Pack picks the class, so the host decides separately which kinds may
 //! prompt an agent. Those must be Class 3, and they run one at a time and
 //! spaced out, so that no fault or restart repeats or bunches prompts.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::{
     sync::watch,
-    task::{JoinSet, spawn_blocking},
+    task::{Id, JoinSet, spawn_blocking},
     time::Instant,
 };
 
@@ -32,6 +28,8 @@ use crate::actor_ledger::{
 };
 
 const CONCURRENCY: usize = 8;
+/// Waiting prompts asked for readiness in one pass.
+const READINESS_CHECKS: usize = 16;
 /// A handler that runs longer is treated as an uncertain send.
 const DEADLINE: Duration = Duration::from_secs(300);
 
@@ -75,6 +73,12 @@ pub enum Reconciled {
 /// outcome is uncertain; report a refusal as `NotApplied`.
 pub trait EffectHandler: Send + Sync + 'static {
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>>;
+
+    /// Whether a prompt could go out now. While it cannot, the effect waits
+    /// unsent and gives up its place to the next prompt.
+    fn ready(&self, _: EffectRequest) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
 
     /// Whether a dispatch can prompt an agent. Say no only if it never does.
     fn sends_prompt(&self) -> bool {
@@ -270,13 +274,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let delay = backoff_ms(effect.attempts);
             again = Some(Duration::from_millis(delay.unsigned_abs()));
             let due = now_ms() + delay;
-            let error = error.to_string();
-            let saved = self
-                .ledger
-                .write_async(WriteClass::Control, move |home| {
-                    home.effect_failed(&id, due, &error)
-                })
-                .await;
+            let saved = self.effect_failed(id, due, error.to_string()).await;
             if saved.is_err() {
                 tracing::error!("could not record an effect's retry");
                 // Do not spin on an effect the ledger still calls due.
@@ -286,6 +284,28 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         // A report may have been queued, or a slot freed.
         self.ledger.wake();
         again
+    }
+
+    /// Look at the effect again at `due_at_ms`.
+    async fn effect_failed(&self, id: String, due_at_ms: i64, error: String) -> Result<()> {
+        self.ledger
+            .write_async(WriteClass::Control, move |home| {
+                home.effect_failed(&id, due_at_ms, &error)
+            })
+            .await
+    }
+
+    /// The unwinding task fenced its effect. Back off before the next try.
+    async fn panicked(&self, id: String, error: &tokio::task::JoinError) {
+        tracing::error!(effect_id = id, %error, "Actor effect task failed");
+        let due = now_ms() + i64::try_from(IDLE.as_millis()).unwrap_or(i64::MAX);
+        if self
+            .effect_failed(id, due, error.to_string())
+            .await
+            .is_err()
+        {
+            tracing::error!("could not record an effect's retry");
+        }
     }
 
     async fn due_effects(
@@ -301,6 +321,43 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         .await?
     }
 
+    /// The next prompt that can go out. The others are looked at again later.
+    async fn next_prompt(
+        self: &Arc<Self>,
+        handlers: &EffectHandlers,
+    ) -> Result<Option<ScheduledEffect>> {
+        for effect in self.due_effects(handlers, true, READINESS_CHECKS).await? {
+            // These are only reported or refused, not sent.
+            if effect.sent
+                || effect.execution == ExecutionState::Abandoned
+                || effect.class != EffectClass::Unverifiable
+            {
+                return Ok(Some(effect));
+            }
+            let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
+                continue;
+            };
+            let (host, observed) = (self.clone(), effect.clone());
+            let ready = async {
+                let request = spawn_blocking(move || host.request(&observed)).await??;
+                // In a task of its own, so that a panic stays there.
+                tokio::spawn(
+                    async move { tokio::time::timeout(POLL, handler.ready(request)).await? },
+                )
+                .await?
+            };
+            let waits = match ready.await {
+                Ok(true) => return Ok(Some(effect)),
+                Ok(false) => "not ready".to_owned(),
+                Err(error) => error.to_string(),
+            };
+            let due = now_ms() + backoff_ms(effect.attempts);
+            self.effect_failed(effect.attempt.effect_id, due, waits)
+                .await?;
+        }
+        Ok(None)
+    }
+
     /// Run until `shutdown`. Dropping a running handler records its effect as
     /// an uncertain send, as a crash would.
     pub(crate) async fn run_effects(
@@ -310,19 +367,17 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     ) {
         let mut committed = self.ledger.committed();
         let mut running = JoinSet::new();
-        let mut active = BTreeSet::new();
-        let mut prompting: Option<String> = None;
+        // Effect IDs by the task that runs them.
+        let mut active = BTreeMap::new();
+        let mut prompting: Option<Id> = None;
         let mut prompt_at = Instant::now() + PROMPT_SPACING;
         let mut retry_at = Instant::now() + POLL;
         loop {
             committed.borrow_and_update();
             let mut due = self.due_effects(&handlers, false, CONCURRENCY * 2).await;
             if prompting.is_none() && Instant::now() >= prompt_at {
-                due = match (self.due_effects(&handlers, true, 1).await, due) {
-                    (Ok(mut prompt), Ok(others)) => {
-                        prompt.extend(others);
-                        Ok(prompt)
-                    }
+                due = match (self.next_prompt(&handlers).await, due) {
+                    (Ok(prompt), Ok(others)) => Ok(prompt.into_iter().chain(others).collect()),
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 };
             }
@@ -330,18 +385,19 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 Ok(due) => {
                     for effect in due {
                         let id = effect.attempt.effect_id.clone();
-                        if running.len() >= CONCURRENCY || active.contains(&id) {
+                        if running.len() >= CONCURRENCY || active.values().any(|other| *other == id)
+                        {
                             continue;
                         }
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
-                        if handler.sends_prompt() {
-                            prompting = Some(id.clone());
+                        let prompt = handler.sends_prompt();
+                        let task = running.spawn(self.clone().try_effect(effect, handler)).id();
+                        active.insert(task, id);
+                        if prompt {
+                            prompting = Some(task);
                         }
-                        active.insert(id.clone());
-                        let task = self.clone().try_effect(effect, handler);
-                        running.spawn(async move { (id, task.await) });
                     }
                 }
                 Err(error) => {
@@ -352,32 +408,39 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             if prompting.is_none() && prompt_at > Instant::now() {
                 retry_at = retry_at.min(prompt_at);
             }
+            let mut failed = None;
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => return,
-                Some(done) = running.join_next() => match done {
-                    Ok((id, again)) => {
-                        active.remove(&id);
-                        if prompting.take_if(|prompt| *prompt == id).is_some() {
-                            prompt_at = Instant::now() + PROMPT_SPACING;
-                        }
-                        if let Some(delay) = again {
-                            retry_at = retry_at.min(Instant::now() + delay);
-                        }
-                    }
-                    Err(error) => {
-                        // The panicking task's ID is unknown. Its effect was
-                        // fenced on unwind, so forget only finished ones.
-                        tracing::error!(%error, "Actor effect task failed");
-                        active.clear();
-                        prompting = None;
+                Some(done) = running.join_next_with_id() => {
+                    // A panic releases its own task only: a prompt can still
+                    // be running beside it.
+                    let task = match &done {
+                        Ok((task, _)) => *task,
+                        Err(error) => error.id(),
+                    };
+                    let effect = active.remove(&task);
+                    if prompting.take_if(|prompt| *prompt == task).is_some() {
                         prompt_at = Instant::now() + PROMPT_SPACING;
+                    }
+                    let again = match (done, effect) {
+                        (Ok((_, again)), _) => again,
+                        (Err(error), effect) => {
+                            failed = effect.map(|effect| (effect, error));
+                            None
+                        }
+                    };
+                    if let Some(delay) = again {
+                        retry_at = retry_at.min(Instant::now() + delay);
                     }
                 },
                 _ = committed.changed() => {}
                 () = tokio::time::sleep_until(retry_at) => {
                     retry_at = Instant::now() + POLL;
                 }
+            }
+            if let Some((effect, error)) = failed {
+                self.panicked(effect, &error).await;
             }
         }
     }

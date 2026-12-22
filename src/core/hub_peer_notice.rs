@@ -143,6 +143,18 @@ impl Hub {
         cmid: String,
         source: &str,
     ) -> super::PromptAdmission {
+        self.submit_automatic_firing(session_id, text, cmid, source, None)
+    }
+
+    /// [`Self::submit_automatic`], using up `wakeup` when the prompt is stored.
+    pub(super) fn submit_automatic_firing(
+        &self,
+        session_id: &str,
+        text: String,
+        cmid: String,
+        source: &str,
+        wakeup: Option<super::hub_wakeup::FiredWakeup>,
+    ) -> super::PromptAdmission {
         let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
         self.submit_inner(
             session_id,
@@ -153,6 +165,7 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
+            wakeup,
         )
     }
 

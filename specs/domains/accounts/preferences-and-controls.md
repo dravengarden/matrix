@@ -139,17 +139,65 @@ Source: `components/store/src/account_controls.rs`,
 - `rate_limited` holds until the usage-reported reset; without one it holds
   `DEFAULT_RATE_LIMIT_MS` (1 h). Resets beyond `MAX_QUOTA_RESET_MS` (8 days)
   are ignored.
-- A quota-group limit parks only that group's sessions plus unknown-model
-  sessions; a second group's refusal widens it to the account, latest end
-  wins.
-- The first dispatch after expiry clears the limit unless usage shows the
-  quota still exhausted, which extends it.
+- Each refused quota group has a hold with its own end. A hold parks that
+  group's sessions and unknown-model sessions; another known group keeps
+  running. A refusal of an unknown model holds every group.
+- The first dispatch of a group after its hold ends clears the hold, or
+  extends it when usage shows the quota still exhausted. It never settles
+  another group's hold. A refusal that arrives meanwhile outlives it.
+- The durable account record keeps one limit, as before: a second group's
+  refusal widens it to the account and the latest end wins. A dispatch the
+  holds admit never clears or shortens that limit while it runs. An
+  extension that a cleared limit no longer covers is written to it.
+- Holds decide only while they are known: observed by this process, named by
+  a one-group limit, or restored from the account's actor at exactly the
+  current control revision. Otherwise the durable limit decides. No dispatch
+  waits for the actor. Admission and every other account state come first.
+- `accounts.quota_holds` (Service, live, default on) turns this off: the
+  durable limit then decides at once, with nothing to repair.
+- Queue scans, the final handoff, worker revival, the parked reason and the
+  account card (`quota_holds`) use the deciding holds and name the held group.
+  Only an account-wide hold refuses a worker revival. The owner can clear a
+  hold that outlasts the limit.
+- Until 2026-12-22 the holds were only compared with the limit. Now they
+  decide in the Controller, and each difference from the limit is still
+  logged once per control revision.
+- A Home that runs the `quota-hold` Pack repeats every change of the holds in
+  the account's actor and logs whether the committed holds agree. The queue
+  is bounded and never delays a dispatch or signal; an actor that missed a
+  change first takes over the holds the next one started from. At startup
+  the Controller takes over the holds of every `ok` or rate-limited account
+  whose actor accounts for exactly its control revision.
 
-Source: `components/store/src/account_controls.rs`.
+Source: `components/store/src/account_controls.rs`,
+`components/store/src/account_controls/quota_hold.rs`,
+`components/server-accounts/src/server/provider_accounts/controls/quota.rs`.
 
 - Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_group_runs_after_its_own_hold_and_leaves_the_widened_limit_alone`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::an_ended_hold_still_used_up_is_extended_under_a_running_limit`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::an_extension_after_the_limit_was_cleared_is_durable`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_restart_uses_the_actors_holds_or_the_durable_limit`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::a_refusal_during_a_recovery_outlives_it`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::enforced_dispatch_matches_the_provider_pack_vectors`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::the_real_refusals_replay_like_the_limit_until_a_second_group_is_refused`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::randomized_sequences_never_run_a_refused_group_or_park_another`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/quota_hold_tests.rs::switched_off_every_dispatch_follows_the_durable_limit_exactly`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::every_other_account_state_and_admission_come_before_holds`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::holds_decide_only_for_the_revision_they_account_for`
+- Verified-by: `test:web/src/accountControls.test.ts::known quota holds explain each group's own wait instead of the widened limit`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::req-a8k4mg separate deadlines admit C immediately, A at T1 and unknown models at T2`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an explicit account hold takes precedence, then group deadlines still apply`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::stale and unsafe reset reports still park refused dispatches for one hour`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an exhausted probe extends its group and recovery clears only that group`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::an earlier wake cannot clear a renewed hold, and exhausted usage can omit its reset`
+- Verified-by: `test:contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts::quota holds match the vectors the Controller's holds are held to`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::holds_match_the_provider_pack_vectors`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::independent_holds_only_ever_admit_what_widening_parks`
+- Verified-by: `test:components/store/src/account_controls/quota_hold_tests.rs::an_actors_holds_are_restored_only_at_their_own_revision`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/pack_deploy_tests.rs::the_quota_hold_pack_repeats_changes_and_survives_restart`
 
 ### req-a8k4mh: History-preserving logout
 

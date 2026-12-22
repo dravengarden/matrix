@@ -86,8 +86,7 @@ pub fn context_only_request_compatible(
 
 /// The single candidate for an explicit request to a context-only agent, or
 /// why the request cannot use that agent. Same-vendor reviews are admitted here
-/// and guarded by `selection::exclude_caller_model` (`same_model` exclusion),
-/// matching Codex and Claude. If the owner configured a Tools target pin for
+/// like those of Codex and Claude. If the owner configured a Tools target pin for
 /// `requested`, its preset/options are inherited.
 pub fn choose_context_only(
     policy: &CallsPolicy,
@@ -107,11 +106,15 @@ pub fn choose_context_only(
         .iter()
         .find(|target| target.agent == requested)
         .cloned()
-        .unwrap_or_else(|| own_target(requested)))
+        .unwrap_or_else(|| plain_target(requested)))
 }
 
 /// Agents of one family (`claude-code`, `claude-deepseek`; `codex`,
-/// `codex-deepseek`) review alike, so an agent never calls its own family.
+/// `codex-deepseek`) review alike: a call within it is a call to oneself.
+///
+/// "Self" is a relation to the session's Provider now, never a stored fact:
+/// settings name concrete agents, so a fork onto another family keeps what it
+/// may call while the agent that counts as itself changes.
 pub fn same_family(left: &str, right: &str) -> bool {
     fn family(agent: &str) -> &str {
         ["claude", "codex"]
@@ -122,21 +125,28 @@ pub fn same_family(left: &str, right: &str) -> bool {
     family(left) == family(right)
 }
 
-/// Whether `caller` may configure `target` as an explicit Tools call target.
-/// Single-vendor families (`claude-*`, `codex-*`) never configure their own
-/// family; Antigravity hosts multiple distinct model families, so an
-/// Antigravity session may explicitly opt Antigravity into Auto while remaining
-/// unchecked by default and guarded by `same_model` exclusion.
-#[must_use]
-pub fn target_allowed_for_caller(target: &str, caller: &str) -> bool {
-    !same_family(target, caller) || (target == "antigravity" && caller == "antigravity")
-}
-
-/// The built-in call targets enabled by default for `caller`'s kind.
-fn callable(caller: &str) -> impl Iterator<Item = &'static str> + '_ {
+/// The default call target that is `caller`'s own family. Antigravity has
+/// none: like any session's, its own calls stay an explicit Tools choice.
+fn own_default(caller: &str) -> Option<&'static str> {
     DEFAULT_CALL_TARGETS
         .into_iter()
-        .filter(move |target| !same_family(target, caller))
+        .find(|target| same_family(target, caller))
+}
+
+/// The built-in call targets enabled by default for `caller`'s kind: other
+/// vendors first, its own family last.
+fn callable(caller: &str) -> Vec<&'static str> {
+    let mut targets = DEFAULT_CALL_TARGETS.to_vec();
+    targets.sort_by_key(|target| same_family(target, caller));
+    targets
+}
+
+/// Whether a session's frozen call grants still admit `agent` as a configured
+/// target. Sessions admitted before the own family was a Tools target hold
+/// only its `standard:` grant, which allowed the same calls.
+pub(super) fn grants_target(grants: &BTreeSet<String>, agent: &str, caller: &str) -> bool {
+    grants.contains(&format!("configured:{agent}"))
+        || (same_family(agent, caller) && grants.contains(&format!("standard:{agent}")))
 }
 const MAX_TARGETS: usize = 8;
 
@@ -175,6 +185,17 @@ pub struct CallsPolicy {
     pub images: bool,
     /// Image calls may also use the caller's own family, and its account.
     pub self_images: bool,
+    /// False only when a person switched the caller's own family off. Targets
+    /// saved before it could be configured never name it, so its absence from
+    /// `targets` alone says nothing ([`AgentTools::for_caller`]). Written only
+    /// when false: every other document stays readable by a predecessor.
+    #[serde(skip_serializing_if = "is_true")]
+    pub self_calls: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Managed calls (reviews included) one session may run at once by default;
@@ -207,6 +228,8 @@ struct CallsPolicyWire {
     images: bool,
     #[serde(default)]
     self_images: bool,
+    #[serde(default = "enabled_by_default")]
+    self_calls: bool,
 }
 
 /// A budget field is either omitted or a number: an explicit `null` is
@@ -229,6 +252,7 @@ impl From<CallsPolicyWire> for CallsPolicy {
                 .unwrap_or(DEFAULT_MAX_PER_TURN),
             images: wire.images,
             self_images: wire.self_images,
+            self_calls: wire.self_calls,
         }
     }
 }
@@ -331,6 +355,8 @@ pub struct CallsOverride {
     pub images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_calls: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +498,14 @@ mod review_preferences_tests {
 mod turn_limit_tests {
     use super::*;
 
+    fn continued(current: SessionTools, source: &str, provider: &str) -> SessionTools {
+        let calls = AgentTools::builtin(source)
+            .overlay(&current)
+            .for_caller(source)
+            .calls;
+        continuation_settings(current, &calls, source, provider, true)
+    }
+
     /// A stored or submitted document as a predecessor wrote it.
     fn legacy_document(cap: serde_json::Value) -> serde_json::Value {
         let mut document = serde_json::to_value(AgentTools::builtin("codex")).unwrap();
@@ -560,9 +594,7 @@ mod turn_limit_tests {
         );
         // A continuation copies an explicit limit with the other preferences.
         assert_eq!(
-            continuation_settings(raised, "claude-code")
-                .calls
-                .max_per_turn,
+            continued(raised, "codex", "claude-code").calls.max_per_turn,
             Some(64)
         );
     }
@@ -739,15 +771,9 @@ fn valid_default(default: &str, targets: &[CallTarget]) -> bool {
 impl AgentTools {
     /// Memory and agent calls are on. Calls cost tokens only when an agent
     /// decides a change needs a second opinion, which its prompt keeps rare.
-    /// Every agent may call the other family, and Auto prefers it.
+    /// Every agent may call the other family, which Auto prefers, and its own.
     pub fn builtin(agent: &str) -> Self {
-        let targets = callable(agent)
-            .map(|target| CallTarget {
-                agent: target.to_owned(),
-                preset: None,
-                options: None,
-            })
-            .collect();
+        let targets = callable(agent).into_iter().map(plain_target).collect();
         Self {
             schema: SCHEMA,
             memory: MemoryTools {
@@ -763,6 +789,7 @@ impl AgentTools {
                 max_per_turn: DEFAULT_MAX_PER_TURN,
                 images: true,
                 self_images: false,
+                self_calls: true,
             },
         }
     }
@@ -776,12 +803,20 @@ impl AgentTools {
             && MAX_PER_TURN.contains(&self.calls.max_per_turn)
     }
 
-    /// Drop targets disallowed for `caller` (e.g. single-vendor own-family
-    /// targets); a default naming one falls back to Auto.
+    /// Make `caller`'s own family explicit in the targets: appended when only
+    /// an older document leaves it out, removed when a person switched it off.
+    /// No targets at all still means no calls at all.
     pub fn for_caller(mut self, caller: &str) -> Self {
-        self.calls
-            .targets
-            .retain(|target| target_allowed_for_caller(&target.agent, caller));
+        let targets = &mut self.calls.targets;
+        if !self.calls.self_calls {
+            targets.retain(|target| !same_family(&target.agent, caller));
+        } else if !targets.is_empty()
+            && targets.len() < MAX_TARGETS
+            && let Some(own) = own_default(caller)
+            && !targets.iter().any(|target| target.agent == own)
+        {
+            targets.push(plain_target(own));
+        }
         if !valid_default(&self.calls.default, &self.calls.targets) {
             AUTO.clone_into(&mut self.calls.default);
         }
@@ -816,6 +851,9 @@ impl AgentTools {
         }
         if let Some(self_images) = session.calls.self_images {
             self.calls.self_images = self_images;
+        }
+        if let Some(self_calls) = session.calls.self_calls {
+            self.calls.self_calls = self_calls;
         }
         if !valid_default(&self.calls.default, &self.calls.targets) {
             AUTO.clone_into(&mut self.calls.default);
@@ -918,7 +956,7 @@ pub(super) async fn admitted_tools(
                         && policy
                             .call_eligibility
                             .as_ref()
-                            .is_none_or(|g| g.contains(&format!("configured:{}", target.agent)))
+                            .is_none_or(|g| grants_target(g, &target.agent, &meta.provider))
                 });
                 if !valid_default(&calls.default, &calls.targets) {
                     calls.default = AUTO.to_owned();
@@ -957,19 +995,33 @@ pub(super) async fn admitted_tools(
 }
 
 /// A delegated session takes the planner's effective switches, not just the
-/// preferences that differ from the planner's Provider defaults. Keep only
-/// call targets compatible with the executor's family, without changing the
-/// calls switch or falling back to the executor's default target list.
+/// preferences that differ from the planner's Provider defaults. The executor
+/// may call exactly the agents the planner may, never its own defaults.
 pub(super) fn delegated_settings(
     state: &AppState,
     source: &crate::core::SessionMeta,
     provider: &str,
 ) -> SessionTools {
-    delegated_override(effective(state, source), provider)
+    delegated_override(
+        effective(state, source),
+        &source.provider,
+        provider,
+        agent_defaults(state, provider).0.calls.self_calls,
+    )
 }
 
-fn delegated_override(tools: AgentTools, provider: &str) -> SessionTools {
-    let tools = tools.for_caller(provider);
+fn delegated_override(
+    tools: AgentTools,
+    source: &str,
+    provider: &str,
+    default_self_calls: bool,
+) -> SessionTools {
+    let default = Some(tools.calls.default)
+        .filter(|default| same_relation(default, source, provider))
+        .unwrap_or_else(|| AUTO.to_owned());
+    // The planner's grant to spend its own account is not one for another's.
+    let self_images = tools.calls.self_images && same_family(source, provider);
+    let self_calls = carried_self_calls(&tools.calls.targets, provider, default_self_calls);
     SessionTools {
         schema: SCHEMA,
         memory: MemoryOverride {
@@ -985,33 +1037,67 @@ fn delegated_override(tools: AgentTools, provider: &str) -> SessionTools {
             }),
             enabled: Some(tools.calls.enabled),
             targets: Some(tools.calls.targets),
-            default: Some(tools.calls.default),
+            default: Some(default),
             max_per_turn: Some(tools.calls.max_per_turn),
             images: Some(tools.calls.images),
-            self_images: Some(tools.calls.self_images),
+            self_images: Some(self_images),
+            self_calls,
         },
     }
 }
 
+/// The own-family switch a copy needs so that `provider` runs with exactly
+/// `targets`; `None` where its defaults already say so, which keeps the
+/// override readable by a predecessor.
+fn carried_self_calls(targets: &[CallTarget], provider: &str, default: bool) -> Option<bool> {
+    own_default(provider)?;
+    let listed = lists_own(targets, provider);
+    (listed != default).then_some(listed)
+}
+
+/// Whether `targets` name `provider`'s own family.
+fn lists_own(targets: &[CallTarget], provider: &str) -> bool {
+    targets
+        .iter()
+        .any(|target| same_family(&target.agent, provider))
+}
+
+/// Whether `agent` is itself, or is another vendor, for both callers. A fixed
+/// default chosen as a second opinion must not become a call to oneself after
+/// a fork, nor the reverse.
+fn same_relation(agent: &str, source: &str, provider: &str) -> bool {
+    agent == AUTO || same_family(agent, source) == same_family(agent, provider)
+}
+
 /// Copy explicit preferences while preserving links to the destination's defaults.
-/// Explicit target restrictions remain restrictive across a family change.
-pub fn continuation_settings(mut current: SessionTools, provider: &str) -> SessionTools {
-    if let Some(targets) = &mut current.calls.targets {
-        let had_targets = !targets.is_empty();
-        targets.retain(|target| target_allowed_for_caller(&target.agent, provider));
-        if had_targets && targets.is_empty() {
-            current.calls.enabled = Some(false);
-        }
+///
+/// Which agent is "itself" changes with the family. An explicit target choice
+/// is therefore copied as the agents `source` could actually call (`calls`,
+/// its effective policy, names its own family), and only the relations are
+/// worked out again: nothing it could not call is added, and nothing it could
+/// is lost.
+fn continuation_settings(
+    mut current: SessionTools,
+    calls: &CallsPolicy,
+    source: &str,
+    provider: &str,
+    default_self_calls: bool,
+) -> SessionTools {
+    if same_family(source, provider) {
+        return current;
+    }
+    if current.calls.targets.is_some() || current.calls.self_calls.is_some() {
+        current.calls.self_calls = carried_self_calls(&calls.targets, provider, default_self_calls);
+        current.calls.targets = Some(calls.targets.clone());
     }
     if current.calls.default.as_ref().is_some_and(|default| {
-        !target_allowed_for_caller(default, provider)
-            || current
-                .calls
-                .targets
-                .as_ref()
-                .is_some_and(|targets| !valid_default(default, targets))
+        !same_relation(default, source, provider) || !valid_default(default, &calls.targets)
     }) {
         current.calls.default = None;
+    }
+    // The grant to spend the source's own account is not one for another's.
+    if current.calls.self_images == Some(true) {
+        current.calls.self_images = None;
     }
     current
 }
@@ -1086,8 +1172,15 @@ fn hub_inherited_settings(
     source: &crate::core::SessionMeta,
     provider: &str,
 ) -> SessionTools {
-    let mut settings = continuation_settings(hub_session_override(hub, &source.id), provider);
     let policy = hub_effective(hub, source).calls;
+    let defaults = hub_agent_defaults(hub, provider).0;
+    let mut settings = continuation_settings(
+        hub_session_override(hub, &source.id),
+        &policy,
+        &source.provider,
+        provider,
+        defaults.calls.self_calls,
+    );
     if !policy.images {
         settings.calls.images = Some(false);
     }
@@ -1096,27 +1189,36 @@ fn hub_inherited_settings(
     }
     // A lower limit the source only inherits must not rise to the
     // destination kind's default.
-    let destination = hub_agent_defaults(hub, provider).0.overlay(&settings);
+    let destination = defaults.overlay(&settings);
     if policy.max_per_turn < destination.calls.max_per_turn {
         settings.calls.max_per_turn = Some(policy.max_per_turn);
     }
     settings
 }
 
-/// Whether a call may run in the caller's own agent family: an image call
-/// with `self_images` on, or a context ask, which reads recorded history for
-/// the caller rather than giving it a second opinion.
-/// Whether a request may run on the caller's own Provider family. Images
-/// follow `self_images`; every other call may, after other vendors (`choose`
-/// orders them first), and a review never runs the caller's own model
-/// (`selection::exclude_caller_model`).
-pub fn own_family(policy: &CallsPolicy, request: &crate::managed_calls::Request) -> bool {
+/// What one request may do with the caller's own Provider family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnFamily {
+    /// Never: an image call without `self_images`.
+    Refused,
+    /// As any other agent: when it is one of the targets.
+    Listed,
+    /// Even when it is no target: an image call with `self_images`, or a
+    /// context ask, which reads recorded history for the caller.
+    Always,
+}
+
+pub fn own_family(policy: &CallsPolicy, request: &crate::managed_calls::Request) -> OwnFamily {
     if request.purpose.is_image() {
-        policy.self_images
+        if policy.self_images {
+            OwnFamily::Always
+        } else {
+            OwnFamily::Refused
+        }
+    } else if request.context.sessions.is_empty() {
+        OwnFamily::Listed
     } else {
-        // Context asks always could; other calls follow the session's
-        // targets, so switching every target off still calls nothing.
-        !request.context.sessions.is_empty() || !policy.targets.is_empty()
+        OwnFamily::Always
     }
 }
 
@@ -1173,23 +1275,18 @@ pub fn allow_once(mut policy: CallsPolicy, caller: &str, requested: &str) -> Cal
 fn widen(targets: &mut Vec<CallTarget>, caller: &str, requested: &str) {
     let missing: Vec<&str> = if requested == AUTO {
         if targets.is_empty() {
-            callable(caller).collect()
+            callable(caller)
         } else {
             Vec::new()
         }
     } else if CALL_TARGETS.contains(&requested)
-        && target_allowed_for_caller(requested, caller)
         && !targets.iter().any(|target| target.agent == requested)
     {
         vec![requested]
     } else {
         Vec::new()
     };
-    targets.extend(missing.into_iter().map(|agent| CallTarget {
-        agent: agent.to_owned(),
-        preset: None,
-        options: None,
-    }));
+    targets.extend(missing.into_iter().map(plain_target));
 }
 
 /// Turn calls on for one session and allow the agents it just asked for.
@@ -1203,6 +1300,9 @@ pub fn allow_session(state: &AppState, meta: &crate::core::SessionMeta, requeste
     }
     session.calls.enabled = Some(true);
     if targets != current.targets {
+        if lists_own(&targets, &meta.provider) && !current.self_calls {
+            session.calls.self_calls = Some(true);
+        }
         session.calls.targets = Some(targets);
     }
     effort_store::store_session(&state.hub, &meta.id, Some(json!(session)));
@@ -1216,31 +1316,34 @@ pub enum Choice {
         selection: &'static str,
     },
     Refused(&'static str),
-    /// Refused with no question to ask: approval cannot grant a family target.
+    /// Refused with no question to ask: approval cannot grant this.
     Closed(&'static str),
 }
 
 /// Resolve `requested` (an agent id or `auto`) under the parent's policy.
-/// `own_family` admits the caller's family for this request (an image call
-/// with `self_images` on); everything else is a second opinion from another.
+/// `own_family` says how this request may use the caller's own family, worked
+/// out from the Provider the session runs now.
 pub fn choose(
     policy: &CallsPolicy,
     parent_agent: &str,
     requested: &str,
-    own_family: bool,
+    own_family: OwnFamily,
 ) -> Choice {
-    // Not a policy question a person could answer: never offered, never asked.
-    if requested != AUTO && !target_allowed_for_caller(requested, parent_agent) {
-        if !own_family {
-            return Choice::Refused("same_agent");
+    let own = |agent: &str| same_family(agent, parent_agent);
+    if requested != AUTO && own(requested) {
+        match own_family {
+            // Not a question a person could answer: never offered, never asked.
+            OwnFamily::Refused => return Choice::Refused("same_agent"),
+            OwnFamily::Always if !policy.enabled => return Choice::Closed("calls_disabled"),
+            OwnFamily::Always => {
+                let listed = policy.targets.iter().find(|t| t.agent == requested);
+                return Choice::Candidates {
+                    targets: vec![listed.cloned().unwrap_or_else(|| plain_target(requested))],
+                    selection: "explicit",
+                };
+            }
+            OwnFamily::Listed => {}
         }
-        if !policy.enabled {
-            return Choice::Closed("calls_disabled");
-        }
-        return Choice::Candidates {
-            targets: vec![own_target(requested)],
-            selection: "explicit",
-        };
     }
     if !policy.enabled {
         return Choice::Refused("calls_disabled");
@@ -1248,10 +1351,12 @@ pub fn choose(
     // The caller's choice is what a replay must match, even when the policy
     // default turns `auto` into one fixed agent.
     let selection = if requested == AUTO { AUTO } else { "explicit" };
-    let requested = if requested == AUTO {
-        policy.default.as_str()
-    } else {
+    let requested = if requested != AUTO {
         requested
+    } else if own_family == OwnFamily::Refused && own(&policy.default) {
+        AUTO
+    } else {
+        policy.default.as_str()
     };
     if requested != AUTO {
         return match policy
@@ -1266,19 +1371,21 @@ pub fn choose(
             None => Choice::Refused("policy_denied"),
         };
     }
-    // Another model reviews more independently; keep the configured order
-    // otherwise.
+    // Another vendor reviews more independently, so the own family is last;
+    // keep the configured order otherwise.
     let mut targets = policy.targets.clone();
-    targets.sort_by_key(|target| target.agent == parent_agent);
-    // Implicit own-family Auto fallback applies only to default call targets;
-    // Antigravity is never spent by Auto without explicit Tools opt-in.
-    if own_family {
-        targets.extend(
-            DEFAULT_CALL_TARGETS
-                .into_iter()
-                .filter(|agent| same_family(agent, parent_agent))
-                .map(own_target),
-        );
+    targets.sort_by_key(|target| own(&target.agent));
+    match own_family {
+        OwnFamily::Refused => targets.retain(|target| !own(&target.agent)),
+        // Antigravity is never spent by Auto without explicit Tools opt-in.
+        OwnFamily::Always => {
+            if let Some(agent) = own_default(parent_agent)
+                && !targets.iter().any(|target| target.agent == agent)
+            {
+                targets.push(plain_target(agent));
+            }
+        }
+        OwnFamily::Listed => {}
     }
     Choice::Candidates {
         targets,
@@ -1286,7 +1393,7 @@ pub fn choose(
     }
 }
 
-fn own_target(agent: &str) -> CallTarget {
+fn plain_target(agent: &str) -> CallTarget {
     CallTarget {
         agent: agent.to_owned(),
         preset: None,
@@ -1423,19 +1530,17 @@ pub fn presets_on(
         .unwrap_or_else(|| json!([]))
 }
 
-/// Targets with their presets; `caller` limits them to the ones it may call.
 /// The embedded review routing table (docs/review-routing.md), shown
 /// read-only in Settings.
 static REVIEW_ROUTING: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../models/routing.json")).unwrap_or_default()
 });
 
-fn catalog(state: &AppState, caller: Option<&str>) -> serde_json::Value {
+/// Every call target with its presets. The Web marks the session's own.
+fn catalog(state: &AppState) -> serde_json::Value {
     json!({
         "review_routing": &*REVIEW_ROUTING,
-        "call_targets": CALL_TARGETS.iter().filter(|agent| {
-            caller.is_none_or(|caller| target_allowed_for_caller(agent, caller))
-        }).map(|agent| json!({
+        "call_targets": CALL_TARGETS.iter().map(|agent| json!({
             "agent": agent,
             "presets": presets(state, agent),
             "options": option_choices(state, agent),
@@ -1508,7 +1613,7 @@ pub async fn list(
             profile,
         );
     }
-    Json(json!({"schema": SCHEMA, "agents": agents, "profiles":profiles.into_values().collect::<Vec<_>>(),"catalog": catalog(&state, None)}))
+    Json(json!({"schema": SCHEMA, "agents": agents, "profiles":profiles.into_values().collect::<Vec<_>>(),"catalog": catalog(&state)}))
         .into_response()
 }
 
@@ -1571,6 +1676,7 @@ pub async fn configure_agent(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let settings = settings.map(|settings| settings.for_caller(&agent));
     if let Err(cause) = effort_store::save_owner_defaults(
         &state,
         &authenticated.principal.user_id,
@@ -1598,7 +1704,7 @@ pub async fn session_view(state: &AppState, meta: &crate::core::SessionMeta) -> 
         "defaults_customized": customized,
         "override": session,
         "effective": admitted_tools(state,meta).await,
-        "catalog": catalog(state, Some(&meta.provider)),
+        "catalog": catalog(state),
     })
 }
 
@@ -1681,39 +1787,199 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delegated_settings_keep_enabled_calls_when_all_targets_are_incompatible() {
+    fn delegated_settings_carry_the_planners_targets_to_another_family() {
         let mut planner = AgentTools::builtin("claude-code");
         planner.calls.default = "codex".into();
         planner.calls.max_per_turn = 7;
         planner.calls.images = false;
+        planner.calls.self_images = true;
         planner.memory.recall = false;
-        let inherited = delegated_override(planner.clone(), "codex");
+        let inherited = delegated_override(planner.clone(), "claude-code", "codex", true);
         assert!(inherited.validate());
-        assert_eq!(inherited.calls.targets, Some(Vec::new()));
-        assert_eq!(inherited.calls.default.as_deref(), Some(AUTO));
+        assert_eq!(inherited.calls.self_calls, None);
         let mut codex = AgentTools::builtin("codex");
         codex.calls.enabled = false;
         codex.memory.tools = false;
+        // The planner's second opinion and its own account are not the
+        // executor's.
+        planner.calls.default = AUTO.into();
+        planner.calls.self_images = false;
+        assert_eq!(codex.overlay(&inherited).for_caller("codex"), planner);
+        // A planner that may not call Codex does not hand it to a Codex executor.
+        planner.calls.targets.retain(|t| t.agent != "codex");
+        let inherited = delegated_override(planner, "claude-code", "codex", true);
+        assert_eq!(inherited.calls.self_calls, Some(false));
+        let effective = AgentTools::builtin("codex")
+            .overlay(&inherited)
+            .for_caller("codex");
+        assert_eq!(names(&effective.calls), ["claude-code"]);
+    }
+
+    fn names(calls: &CallsPolicy) -> Vec<&str> {
+        calls.targets.iter().map(|t| t.agent.as_str()).collect()
+    }
+
+    fn overriding(calls: serde_json::Value) -> SessionTools {
+        let session: SessionTools =
+            serde_json::from_value(json!({"schema":1,"calls":calls})).unwrap();
+        assert!(session.validate());
+        session
+    }
+
+    /// What `source` runs with, and what its fork onto `provider` does.
+    fn forked(source: &str, provider: &str, current: &SessionTools) -> (CallsPolicy, CallsPolicy) {
+        let before = AgentTools::builtin(source)
+            .overlay(current)
+            .for_caller(source)
+            .calls;
+        let copied = continuation_settings(current.clone(), &before, source, provider, true);
+        assert!(copied.validate());
+        let after = AgentTools::builtin(provider)
+            .overlay(&copied)
+            .for_caller(provider)
+            .calls;
+        (before, after)
+    }
+
+    #[test]
+    fn a_fork_works_out_its_own_agent_again() {
+        let auto = |calls: &CallsPolicy, caller: &str| match choose(
+            calls,
+            caller,
+            AUTO,
+            OwnFamily::Listed,
+        ) {
+            Choice::Candidates { targets, .. } => {
+                targets.into_iter().map(|t| t.agent).collect::<Vec<_>>()
+            }
+            Choice::Refused(code) | Choice::Closed(code) => vec![code.to_owned()],
+        };
+        // Saved before the own family was a target: Claude could call both.
+        let pinned = overriding(json!({"targets":[{"agent":"codex","preset":"astra-6-3-high"}]}));
+        let (claude, codex) = forked("claude-code", "codex", &pinned);
+        assert_eq!(auto(&claude, "claude-code"), ["codex", "claude-code"]);
+        assert_eq!(auto(&codex, "codex"), ["claude-code", "codex"]);
+        assert!(codex.enabled);
+        // A pin belongs to its agent, whether or not that is itself now.
+        assert_eq!(codex.targets, claude.targets);
+        // Forking back changes nothing further.
+        let mut back = pinned.clone();
+        back.calls.targets = Some(codex.targets);
         assert_eq!(
-            codex.overlay(&inherited).for_caller("codex"),
-            planner.for_caller("codex")
+            forked("codex", "claude-code", &back).1.targets,
+            claude.targets
         );
+        // Claude switched itself off: the Codex fork may not call Claude, and
+        // Codex, which it could call, is now its own.
+        let off = overriding(json!({"self_calls":false}));
+        let (claude, codex) = forked("claude-code", "codex", &off);
+        assert_eq!(names(&claude), ["codex"]);
+        assert_eq!(names(&codex), ["codex"]);
+        // Claude could call only itself: that stays Claude, not "itself".
+        let only = overriding(json!({"targets":[{"agent":"claude-code"}]}));
+        let (claude, codex) = forked("claude-code", "codex", &only);
+        assert_eq!(names(&claude), ["claude-code"]);
+        assert_eq!(names(&codex), ["claude-code"]);
+        // Nothing stays nothing, and Antigravity is never added by a fork.
+        let none = overriding(json!({"targets":[]}));
+        assert!(forked("claude-code", "codex", &none).1.targets.is_empty());
+        let (_, antigravity) = forked("claude-code", "antigravity", &pinned);
+        assert_eq!(names(&antigravity), ["codex", "claude-code"]);
+    }
+
+    #[test]
+    fn a_fork_drops_choices_whose_meaning_changed_with_its_family() {
+        let copied = |calls, source: &str, provider: &str| {
+            let current = overriding(calls);
+            let before = AgentTools::builtin(source)
+                .overlay(&current)
+                .for_caller(source)
+                .calls;
+            continuation_settings(current, &before, source, provider, true).calls
+        };
+        // Another vendor would become itself, and itself another vendor.
+        for default in ["codex", "claude-code"] {
+            let calls = json!({"default":default});
+            assert_eq!(copied(calls.clone(), "claude-code", "codex").default, None);
+            assert_eq!(
+                copied(calls, "claude-code", "claude-deepseek")
+                    .default
+                    .as_deref(),
+                Some(default)
+            );
+        }
+        // A vendor that is another one for both stays the default.
+        let third = json!({"default":"antigravity","targets":[{"agent":"antigravity"}]});
+        assert_eq!(
+            copied(third, "claude-code", "codex").default.as_deref(),
+            Some("antigravity")
+        );
+        // The grant names the source's own account; a denial is kept.
+        for (value, kept) in [(true, None), (false, Some(false))] {
+            let calls = json!({"self_images":value});
+            assert_eq!(copied(calls, "codex", "claude-code").self_images, kept);
+        }
+    }
+
+    #[test]
+    fn older_settings_keep_the_own_family_until_a_person_switches_it_off() {
+        let mut stored = json!(AgentTools::builtin("codex"));
+        // Written only when off, so a predecessor reads every other document.
+        assert!(stored["calls"].get("self_calls").is_none());
+        stored["calls"]["targets"] = json!([{"agent":"claude-code"}]);
+        let older: AgentTools = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(
+            names(&older.for_caller("codex").calls),
+            ["claude-code", "codex"]
+        );
+        stored["calls"]["self_calls"] = json!(false);
+        let off: AgentTools = serde_json::from_value(stored).unwrap();
+        assert_eq!(json!(off)["calls"]["self_calls"], false);
+        let off = off.for_caller("codex").calls;
+        assert_eq!(names(&off), ["claude-code"]);
+        assert!(matches!(
+            choose(&off, "codex", "codex", OwnFamily::Listed),
+            Choice::Refused("policy_denied")
+        ));
+        // A context ask reads history for the caller, so it still may.
+        assert!(matches!(
+            choose(&off, "codex", "codex", OwnFamily::Always),
+            Choice::Candidates { .. }
+        ));
+    }
+
+    #[test]
+    fn frozen_grants_from_before_the_own_family_was_a_target_still_admit_it() {
+        let grants: BTreeSet<String> = ["configured:claude-code", "standard:codex"]
+            .map(str::to_owned)
+            .into();
+        assert!(grants_target(&grants, "codex", "codex"));
+        assert!(grants_target(&grants, "claude-code", "codex"));
+        // Only its own family had that implicit grant.
+        assert!(!grants_target(&grants, "codex", "claude-code"));
     }
 
     #[test]
     fn continuation_keeps_memory_and_review_choices_without_widening_call_targets() {
         let current: SessionTools = serde_json::from_value(json!({"schema":1,"memory":{"tools":false,"recall":false},"calls":{"targets":[{"agent":"codex","preset":"astra-max"}],"review":{"claude":["opus"]}}})).unwrap();
-        let same = continuation_settings(current.clone(), "claude-code");
+        let calls = AgentTools::builtin("claude-code")
+            .overlay(&current)
+            .for_caller("claude-code")
+            .calls;
+        let copied = |provider| {
+            continuation_settings(current.clone(), &calls, "claude-code", provider, true)
+        };
+        let same = copied("claude-code");
         assert!(same.validate());
         assert_eq!(same, current);
-        let cross = continuation_settings(current, "codex");
+        let cross = copied("codex");
         assert!(cross.validate());
         let effective = AgentTools::builtin("codex")
             .overlay(&cross)
             .for_caller("codex");
         assert!(!effective.memory.tools && !effective.memory.recall);
-        assert!(!effective.calls.enabled);
-        assert!(effective.calls.targets.is_empty());
+        assert!(effective.calls.enabled);
+        assert_eq!(effective.calls.targets, calls.targets);
         assert_eq!(effective.calls.review.claude, vec!["opus"]);
     }
 
@@ -1724,7 +1990,8 @@ mod tests {
             ..SessionTools::default()
         };
         for provider in ["claude-code", "codex"] {
-            let copied = continuation_settings(current.clone(), provider);
+            let calls = AgentTools::builtin("codex").calls;
+            let copied = continuation_settings(current.clone(), &calls, "codex", provider, true);
             assert_eq!(copied, current);
             let mut defaults = AgentTools::builtin(provider);
             assert!(!defaults.clone().overlay(&copied).calls.targets.is_empty());
@@ -1756,7 +2023,7 @@ mod tests {
         assert!(effective.memory.tools && !effective.memory.recall);
     }
     #[test]
-    fn calls_are_on_by_default_and_target_only_other_families() {
+    fn calls_are_on_by_default_and_try_other_families_first() {
         let codex = AgentTools::builtin("codex");
         assert!(codex.validate());
         assert!(codex.memory.tools && codex.memory.recall);
@@ -1769,33 +2036,41 @@ mod tests {
                 .map(|target| target.agent.clone())
                 .collect()
         };
-        assert_eq!(agents(&codex), ["claude-code"]);
-        assert_eq!(agents(&AgentTools::builtin("claude-deepseek")), ["codex"]);
+        assert_eq!(agents(&codex), ["claude-code", "codex"]);
+        assert_eq!(
+            agents(&AgentTools::builtin("claude-deepseek")),
+            ["codex", "claude-code"]
+        );
         let mut disabled = codex.calls.clone();
         disabled.enabled = false;
         assert!(matches!(
-            choose(&disabled, "codex", AUTO, false),
+            choose(&disabled, "codex", AUTO, OwnFamily::Listed),
             Choice::Refused("calls_disabled")
         ));
         let mut enabled = codex.calls.clone();
-        let Choice::Candidates { targets, selection } = choose(&enabled, "codex", AUTO, false)
+        let Choice::Candidates { targets, selection } =
+            choose(&enabled, "codex", AUTO, OwnFamily::Listed)
         else {
             panic!("auto must offer candidates");
         };
         assert_eq!(selection, AUTO);
         assert_eq!(targets[0].agent, "claude-code");
-        // Its own family is never a call, whatever the policy says.
-        assert!(matches!(
-            choose(&enabled, "codex-deepseek", "codex", false),
-            Choice::Refused("same_agent")
-        ));
-        assert!(matches!(
-            choose(&codex.calls, "codex", "codex", false),
-            Choice::Refused("same_agent")
-        ));
+        assert_eq!(targets[1].agent, "codex");
+        // Its own family is a target like any other, pin included.
+        enabled.targets[1].preset = Some("astra-6-3-high".into());
+        for caller in ["codex", "codex-deepseek"] {
+            let Choice::Candidates { targets, selection } =
+                choose(&enabled, caller, "codex", OwnFamily::Listed)
+            else {
+                panic!("{caller} may call codex");
+            };
+            assert_eq!(selection, "explicit");
+            assert_eq!(targets, enabled.targets[1..]);
+        }
         // A fixed default still records the caller's `auto` for replays.
         enabled.default = "claude-code".into();
-        let Choice::Candidates { targets, selection } = choose(&enabled, "codex", AUTO, false)
+        let Choice::Candidates { targets, selection } =
+            choose(&enabled, "codex", AUTO, OwnFamily::Listed)
         else {
             panic!("a fixed default must offer its target");
         };
@@ -1803,14 +2078,11 @@ mod tests {
             (targets.len(), targets[0].agent.as_str(), selection),
             (1, "claude-code", AUTO)
         );
-        // Stored settings naming the own family are cleaned for the caller.
+        // It may be the fixed default, until it is switched off.
         let mut stored = AgentTools::builtin("claude-code");
-        stored.calls.targets.push(CallTarget {
-            agent: "claude-code".into(),
-            preset: None,
-            options: None,
-        });
         stored.calls.default = "claude-code".into();
+        assert_eq!(stored.clone().for_caller("claude-code"), stored);
+        stored.calls.self_calls = false;
         let cleaned = stored.for_caller("claude-code");
         assert_eq!(agents(&cleaned), ["codex"]);
         assert_eq!(cleaned.calls.default, AUTO);
@@ -1847,25 +2119,25 @@ mod tests {
         calls.enabled = false;
         calls.targets.clear();
         assert!(matches!(
-            choose(&calls, "claude-code", "codex", false),
+            choose(&calls, "claude-code", "codex", OwnFamily::Listed),
             Choice::Refused("calls_disabled")
         ));
         let once = allow_once(calls.clone(), "claude-code", "codex");
         assert!(matches!(
-            choose(&once, "claude-code", "codex", false),
+            choose(&once, "claude-code", "codex", OwnFamily::Listed),
             Choice::Candidates {
                 selection: "explicit",
                 ..
             }
         ));
-        // Approval never widens a policy to the caller's own family.
+        // Approving Auto restores the built-in targets, its own family last.
         let once = allow_once(calls, "claude-code", AUTO);
         let agents: Vec<_> = once
             .targets
             .iter()
             .map(|target| target.agent.as_str())
             .collect();
-        assert_eq!(agents, ["codex"]);
+        assert_eq!(agents, ["codex", "claude-code"]);
     }
 
     #[test]
@@ -1889,6 +2161,7 @@ mod tests {
                 max_per_turn: None,
                 images: None,
                 self_images: None,
+                self_calls: None,
             },
         };
         assert!(session.validate());
@@ -1899,7 +2172,12 @@ mod tests {
         assert_eq!(effective.calls.default, AUTO);
         assert!(effective.validate());
         assert!(matches!(
-            choose(&effective.calls, "codex-deepseek", "claude-code", false),
+            choose(
+                &effective.calls,
+                "codex-deepseek",
+                "claude-code",
+                OwnFamily::Listed
+            ),
             Choice::Refused("policy_denied")
         ));
         let mut invalid = AgentTools::builtin("codex");
@@ -2040,7 +2318,7 @@ mod tests {
         );
         // Never a policy target, approval widening or Auto candidate.
         for caller in ["codex", "claude-code", "antigravity"] {
-            assert!(callable(caller).all(|agent| !context_only(agent)));
+            assert!(callable(caller).iter().all(|agent| !context_only(agent)));
             let builtin = AgentTools::builtin(caller).calls;
             assert!(
                 builtin
@@ -2050,7 +2328,7 @@ mod tests {
             );
             // Auto with own_family fallback never adds Antigravity without explicit Tools opt-in.
             assert!(
-                agents(choose(&builtin, caller, AUTO, true))
+                agents(choose(&builtin, caller, AUTO, OwnFamily::Always))
                     .into_iter()
                     .all(|agent| !context_only(&agent)),
                 "caller {caller} auto leaked antigravity"
@@ -2074,28 +2352,40 @@ mod tests {
     #[test]
     fn only_an_image_call_with_self_images_reaches_the_callers_family() {
         let on = policy(true, true);
-        assert_eq!(agents(choose(&on, "codex", "codex", true)), ["codex"]);
         assert_eq!(
-            agents(choose(&on, "codex", "codex", false)),
+            agents(choose(&on, "codex", "codex", OwnFamily::Always)),
+            ["codex"]
+        );
+        let refused = OwnFamily::Refused;
+        assert_eq!(
+            agents(choose(&on, "codex", "codex", refused)),
             ["same_agent"],
-            "a second opinion stays with another family"
+            "the switch decides, not the target list"
+        );
+        assert_eq!(agents(choose(&on, "codex", AUTO, refused)), ["claude-code"]);
+        let mut own_default = on.clone();
+        own_default.default = "codex".to_owned();
+        assert_eq!(
+            agents(choose(&own_default, "codex", AUTO, refused)),
+            ["claude-code"],
+            "a default the image may not use falls back to the others"
         );
         assert_eq!(
-            agents(choose(&on, "codex", AUTO, true)),
+            agents(choose(&on, "codex", AUTO, OwnFamily::Always)),
             ["claude-code", "codex"],
             "Auto keeps its order and tries the own family last"
         );
         let mut fixed = on.clone();
         fixed.default = "claude-code".to_owned();
         assert_eq!(
-            agents(choose(&fixed, "codex", AUTO, true)),
+            agents(choose(&fixed, "codex", AUTO, OwnFamily::Always)),
             ["claude-code"],
             "a fixed default stays fixed"
         );
         let mut off = on;
         off.enabled = false;
         assert!(matches!(
-            choose(&off, "codex", "codex", true),
+            choose(&off, "codex", "codex", OwnFamily::Always),
             Choice::Closed("calls_disabled")
         ));
     }
@@ -2166,7 +2456,7 @@ mod tests {
                 .any(|target| target.agent == "antigravity")
         );
         let Choice::Candidates { targets, selection } =
-            choose(&preserved.calls, "antigravity", AUTO, true)
+            choose(&preserved.calls, "antigravity", AUTO, OwnFamily::Always)
         else {
             panic!("expected candidates");
         };
@@ -2175,25 +2465,11 @@ mod tests {
         assert_eq!(agents.last().copied(), Some("antigravity"));
         assert_eq!(agents.len(), 3);
         // Unchecked Antigravity is still excluded from Auto even when own_family=true.
-        let Choice::Candidates { targets, .. } = choose(&builtin.calls, "antigravity", AUTO, true)
+        let Choice::Candidates { targets, .. } =
+            choose(&builtin.calls, "antigravity", AUTO, OwnFamily::Always)
         else {
             panic!("expected candidates");
         };
         assert!(!targets.iter().any(|target| target.agent == "antigravity"));
-        // Single-vendor families still drop themselves in for_caller.
-        let mut codex_self = AgentTools::builtin("codex");
-        codex_self.calls.targets.push(CallTarget {
-            agent: "codex".into(),
-            preset: None,
-            options: None,
-        });
-        assert!(
-            !codex_self
-                .for_caller("codex")
-                .calls
-                .targets
-                .iter()
-                .any(|target| target.agent == "codex")
-        );
     }
 }

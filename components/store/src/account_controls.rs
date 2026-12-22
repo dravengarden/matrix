@@ -197,6 +197,15 @@ pub struct Control {
     pub revision: i64,
 }
 
+impl Control {
+    /// Whether this is a rate limit whose end has passed.
+    #[must_use]
+    pub fn rate_limit_ended(&self, now_ms: i64) -> bool {
+        self.state == AccountState::RateLimited
+            && self.until_ms.is_some_and(|until| until <= now_ms)
+    }
+}
+
 /// A Machine fence the Controller owes the account's daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -450,11 +459,21 @@ fn describe_rate_limit(scope: Option<&str>) -> String {
     }
 }
 
+/// The visible wait of a dispatch a limit of `scope` holds until `until_ms`.
+fn rate_limit_wait(scope: Option<&str>, until_ms: i64) -> String {
+    format!(
+        "{} until {}",
+        describe_rate_limit(scope),
+        format_utc(until_ms)
+    )
+}
+
 /// What a dispatch of an account's prompt may do now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gate {
     Proceed {
-        /// The first dispatch after a rate limit ended resumes the account.
+        /// A rate limit or quota hold ended: this dispatch settles it against
+        /// the account's usage before it is sent.
         clears_rate_limit: bool,
     },
     Park(String),
@@ -472,7 +491,8 @@ pub struct GateInput<'a> {
     pub now_ms: i64,
 }
 
-/// The dispatch gate of one prompt.
+/// The dispatch gate of one prompt by the account's durable record alone.
+/// [`quota_hold::gate`] decides instead while the account's holds are known.
 #[must_use]
 pub fn gate(input: &GateInput<'_>) -> Gate {
     if !input.admitted {
@@ -497,11 +517,7 @@ pub fn gate(input: &GateInput<'_>) -> Gate {
                         .zip(input.quota_group)
                         .is_some_and(|(scope, group)| scope != group);
                     if !other_group {
-                        return Gate::Park(format!(
-                            "{} until {}",
-                            describe_rate_limit(scope),
-                            format_utc(until)
-                        ));
+                        return Gate::Park(rate_limit_wait(scope, until));
                     }
                 }
             }

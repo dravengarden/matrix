@@ -83,19 +83,11 @@ fn history_refusal(state: &AppState, ledger: &Ledger, request: &Request) -> bool
 /// Why discovery lists `provider` as unavailable before readiness, matching
 /// what admission refuses: a context-only agent needs no Tools target and
 /// may serve its own family, since a context ask reads history for the caller.
-pub fn policy_reason(
-    policy: &CallsPolicy,
-    caller: &str,
-    provider: &str,
-    targeted: bool,
-) -> Option<&'static str> {
+pub fn policy_reason(policy: &CallsPolicy, provider: &str, targeted: bool) -> Option<&'static str> {
     let context_only = agent_tools::context_only(provider);
-    // The caller's own vendor is callable after the others while any target
-    // is on (docs/review-routing.md); reviews exclude its own model.
-    let own = agent_tools::same_family(provider, caller) && !policy.targets.is_empty();
     if !policy.enabled {
         Some("calls_disabled")
-    } else if !targeted && !context_only && !own {
+    } else if !targeted && !context_only {
         Some("policy_denied")
     } else {
         None
@@ -231,28 +223,27 @@ mod tests {
     fn discovery_matches_context_admission() {
         let on = policy(true);
         // Antigravity needs no Tools target and serves its own family.
-        assert_eq!(
-            policy_reason(&on, "antigravity", "antigravity", false),
-            None
-        );
+        assert_eq!(policy_reason(&on, "antigravity", false), None);
         assert!(serves_context_asks(
             &on,
             "antigravity",
             "antigravity",
             false
         ));
-        // A Codex parent may call Codex after the other vendors (reviews then
-        // exclude its own model), while any target is on.
-        assert_eq!(policy_reason(&on, "codex", "codex", true), None);
+        // The caller's own family is a target like any other; a context ask
+        // may use it even when it is switched off.
+        assert!(on.targets.iter().any(|target| target.agent == "codex"));
+        assert_eq!(policy_reason(&on, "codex", true), None);
+        assert_eq!(policy_reason(&on, "codex", false), Some("policy_denied"));
         assert!(serves_context_asks(&on, "codex", "codex", false));
         assert_eq!(
-            policy_reason(&on, "codex", "claude-code", false),
+            policy_reason(&on, "claude-code", false),
             Some("policy_denied")
         );
         assert!(!serves_context_asks(&on, "codex", "claude-code", false));
         let off = policy(false);
         assert_eq!(
-            policy_reason(&off, "codex", "antigravity", false),
+            policy_reason(&off, "antigravity", false),
             Some("calls_disabled")
         );
         assert!(!serves_context_asks(&off, "codex", "antigravity", false));
