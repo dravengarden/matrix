@@ -1,17 +1,19 @@
 //! The transcript tables in `home.sqlite3`.
 //!
-//! These functions take the ledger's own transaction. They never begin or
-//! commit one, so an actor transition can consume a decision, or add a row,
-//! in the commit that acts on it.
+//! The functions that write take the connection of an open [`CoreTx`] and
+//! refuse any other. They never begin or commit a transaction, so an actor
+//! transition can consume a decision, or add a row, in the commit that acts
+//! on it.
 
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::position::Position;
 use super::record::{
     AppliedOp, Commit, Consumption, Decision, Owner, RowWrite, SessionCommit, StoredRow,
-    StoredSession,
+    StoredSession, TranscriptRecord,
 };
+use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter};
 use crate::persistence::blocks::OpenKind;
 
 /// Operations a restarted writer still recognizes in each session.
@@ -32,12 +34,39 @@ fn open_name(kind: OpenKind) -> &'static str {
     }
 }
 
-pub fn create_tables(tx: &Transaction<'_>) -> Result<()> {
-    Ok(tx.execute_batch(include_str!("schema.sql"))?)
+/// The transcript's tables in the ledger. Install them at each start with
+/// [`HomeWriter::install_core`].
+pub struct TranscriptTables;
+
+impl CoreTables for TranscriptTables {
+    const NAME: &'static str = "transcript";
+    const STEPS: &'static [&'static str] = &[include_str!("schema.sql")];
+}
+
+impl TranscriptRecord for HomeWriter {
+    fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
+        self.core(|tx: &CoreTx<'_, TranscriptTables>| load(tx, session_id))
+    }
+
+    /// Success means durable, and the writer acknowledges worker events on
+    /// it. `atomically` refuses to run inside an open commit, which could
+    /// still roll back after this returns.
+    fn commit(&mut self, commit: &Commit) -> Result<()> {
+        self.atomically(|home| home.core(|tx: &CoreTx<'_, TranscriptTables>| apply(tx, commit)))
+    }
+}
+
+fn ensure_open(tx: &Connection) -> Result<()> {
+    ensure!(
+        !tx.is_autocommit(),
+        "transcript write outside a transaction"
+    );
+    Ok(())
 }
 
 /// Apply one group commit. Repeating it changes nothing.
-pub fn apply(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
+pub fn apply(tx: &Connection, commit: &Commit) -> Result<()> {
+    ensure_open(tx)?;
     for session in &commit.sessions {
         apply_session(tx, session, commit.at_ms)
             .with_context(|| format!("transcript commit of {}", session.session_id))?;
@@ -45,11 +74,11 @@ pub fn apply(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
     Ok(())
 }
 
-fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Result<()> {
+fn apply_session(tx: &Connection, commit: &SessionCommit, at_ms: i64) -> Result<()> {
     let id = &commit.session_id;
     let frozen = tx
         .query_row(
-            "SELECT freeze_floor FROM transcript_sessions WHERE session_id=?",
+            "SELECT freeze_floor FROM core_transcript_sessions WHERE session_id=?",
             [id],
             |row| row.get::<_, i64>(0),
         )
@@ -57,7 +86,7 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
         .unwrap_or(0);
     let floor = sql_int(commit.freeze_floor)?;
     tx.execute(
-        "INSERT INTO transcript_sessions(session_id,next_seq,freeze_floor) VALUES(?1,?2,?3)
+        "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor) VALUES(?1,?2,?3)
          ON CONFLICT(session_id) DO UPDATE SET next_seq=max(next_seq,excluded.next_seq),
          freeze_floor=max(freeze_floor,excluded.freeze_floor)",
         params![id, sql_int(commit.next_seq)?, floor],
@@ -65,11 +94,11 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
     for cleared in &commit.cleared {
         let before = sql_int(cleared.before)?;
         tx.execute(
-            "DELETE FROM transcript_rows WHERE session_id=? AND seq>=? AND seq<?",
+            "DELETE FROM core_transcript_rows WHERE session_id=? AND seq>=? AND seq<?",
             params![id, sql_int(cleared.keep_below)?, before],
         )?;
         tx.execute(
-            "UPDATE transcript_sessions SET cleared_before=max(cleared_before,?2)
+            "UPDATE core_transcript_sessions SET cleared_before=max(cleared_before,?2)
              WHERE session_id=?1",
             params![id, before],
         )?;
@@ -79,14 +108,14 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
     }
     for position in &commit.positions {
         tx.execute(
-            "INSERT INTO transcript_positions VALUES(?,?,?)
+            "INSERT INTO core_transcript_positions VALUES(?,?,?)
              ON CONFLICT DO UPDATE SET durable_seq=max(durable_seq,excluded.durable_seq)",
             params![id, position.worker_epoch, sql_int(position.durable)?],
         )?;
     }
     for skipped in &commit.skipped {
         tx.execute(
-            "INSERT INTO transcript_skipped VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            "INSERT INTO core_transcript_skipped VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             params![
                 id,
                 skipped.worker_epoch,
@@ -99,7 +128,7 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
     }
     for decision in &commit.decisions {
         tx.execute(
-            "INSERT INTO transcript_inbox(session_id,source,row_seq,decision,created_at_ms)
+            "INSERT INTO core_transcript_inbox(session_id,source,row_seq,decision,created_at_ms)
              VALUES(?,?,?,?,?) ON CONFLICT(session_id,source) DO NOTHING",
             params![
                 id,
@@ -112,7 +141,7 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
     }
     for op in &commit.ops {
         tx.execute(
-            "INSERT INTO transcript_ops(session_id,op_id,seq) VALUES(?,?,?)
+            "INSERT INTO core_transcript_ops(session_id,op_id,seq) VALUES(?,?,?)
              ON CONFLICT(session_id,op_id) DO NOTHING",
             params![id, op.op_id, sql_int(op.seq)?],
         )?;
@@ -121,7 +150,7 @@ fn apply_session(tx: &Transaction<'_>, commit: &SessionCommit, at_ms: i64) -> Re
 }
 
 fn apply_row(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     session_id: &str,
     row: &RowWrite,
     frozen: i64,
@@ -132,7 +161,7 @@ fn apply_row(
     let Some(payload) = &row.payload else {
         ensure!(
             tx.execute(
-                "UPDATE transcript_rows SET open_kind=?,updated_at_ms=? WHERE session_id=? AND seq=?",
+                "UPDATE core_transcript_rows SET open_kind=?,updated_at_ms=? WHERE session_id=? AND seq=?",
                 params![open, at_ms, session_id, at],
             )? == 1,
             "the row to close is not stored"
@@ -144,7 +173,7 @@ fn apply_row(
         // A repeated commit may bring the same content again.
         let same: Option<bool> = tx
             .query_row(
-                "SELECT payload=? FROM transcript_rows WHERE session_id=? AND seq=?",
+                "SELECT payload=? FROM core_transcript_rows WHERE session_id=? AND seq=?",
                 params![payload, session_id, at],
                 |row| row.get(0),
             )
@@ -158,7 +187,7 @@ fn apply_row(
     let first = consumed.map(|range| sql_int(range.first)).transpose()?;
     let last = consumed.map(|range| sql_int(range.last)).transpose()?;
     tx.execute(
-        "INSERT INTO transcript_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+        "INSERT INTO core_transcript_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
          ON CONFLICT(session_id,seq) DO UPDATE SET
          open_kind=excluded.open_kind,anchor_key=excluded.anchor_key,payload=excluded.payload,
          first_runtime_seq=CASE
@@ -188,7 +217,7 @@ fn apply_row(
 pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> {
     let Some((next_seq, freeze_floor)) = db
         .query_row(
-            "SELECT next_seq,freeze_floor FROM transcript_sessions WHERE session_id=?",
+            "SELECT next_seq,freeze_floor FROM core_transcript_sessions WHERE session_id=?",
             [session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -202,7 +231,7 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
         ..StoredSession::default()
     };
     let mut open = db.prepare_cached(
-        "SELECT seq,open_kind,payload FROM transcript_rows
+        "SELECT seq,open_kind,payload FROM core_transcript_rows
          WHERE session_id=? AND open_kind IS NOT NULL ORDER BY seq",
     )?;
     let mut rows = open.query([session_id])?;
@@ -217,9 +246,9 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
         });
     }
     let mut anchors = db.prepare_cached(
-        "SELECT anchor_key,max(seq) FROM transcript_rows
+        "SELECT anchor_key,max(seq) FROM core_transcript_rows
          WHERE session_id=?1 AND anchor_key IS NOT NULL AND seq>=
-             (SELECT cleared_before FROM transcript_sessions WHERE session_id=?1)
+             (SELECT cleared_before FROM core_transcript_sessions WHERE session_id=?1)
          GROUP BY anchor_key",
     )?;
     let mut rows = anchors.query([session_id])?;
@@ -227,7 +256,7 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
         stored.anchors.push((row.get(0)?, seq(row.get(1)?)?));
     }
     let mut positions = db.prepare_cached(
-        "SELECT worker_epoch,durable_seq FROM transcript_positions WHERE session_id=?",
+        "SELECT worker_epoch,durable_seq FROM core_transcript_positions WHERE session_id=?",
     )?;
     let mut rows = positions.query([session_id])?;
     while let Some(row) = rows.next()? {
@@ -237,7 +266,7 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
         });
     }
     let mut ops = db.prepare_cached(
-        "SELECT op_id,seq FROM transcript_ops WHERE session_id=? ORDER BY id DESC LIMIT ?",
+        "SELECT op_id,seq FROM core_transcript_ops WHERE session_id=? ORDER BY id DESC LIMIT ?",
     )?;
     let mut rows = ops.query(params![session_id, i64::try_from(RECENT_OPS)?])?;
     while let Some(row) = rows.next()? {
@@ -252,16 +281,17 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
 
 /// Delete a session's transcript with its positions and inbox. Refused while
 /// a fork may read some of its rows.
-pub fn delete(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
+pub fn delete(tx: &Connection, session_id: &str) -> Result<()> {
+    ensure_open(tx)?;
     let frozen: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transcript_sessions s JOIN transcript_rows r
+        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions s JOIN core_transcript_rows r
          ON r.session_id=s.session_id AND r.seq<s.freeze_floor WHERE s.session_id=?)",
         [session_id],
         |row| row.get(0),
     )?;
     ensure!(!frozen, "a fork may still read rows of {session_id}");
     tx.execute(
-        "DELETE FROM transcript_sessions WHERE session_id=?",
+        "DELETE FROM core_transcript_sessions WHERE session_id=?",
         [session_id],
     )?;
     Ok(())
@@ -271,7 +301,7 @@ pub fn delete(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
 pub fn pending(db: &Connection, owner: Owner, after: i64, limit: u32) -> Result<Vec<Decision>> {
     let mut query = db.prepare_cached(
         "SELECT id,i.session_id,source,row_seq,decision,created_at_ms
-         FROM transcript_inbox i JOIN transcript_sessions s USING(session_id)
+         FROM core_transcript_inbox i JOIN core_transcript_sessions s USING(session_id)
          WHERE consumed_at_ms IS NULL AND id>? AND owner=? ORDER BY id LIMIT ?",
     )?;
     let mut rows = query.query(params![after, owner.as_str(), limit])?;
@@ -291,11 +321,12 @@ pub fn pending(db: &Connection, owner: Owner, after: i64, limit: u32) -> Result<
 
 /// Mark a decision consumed by `owner`. Only [`Consumption::First`] may act,
 /// and its effects belong in this same transaction.
-pub fn consume(tx: &Transaction<'_>, id: i64, owner: Owner, at_ms: i64) -> Result<Consumption> {
+pub fn consume(tx: &Connection, id: i64, owner: Owner, at_ms: i64) -> Result<Consumption> {
+    ensure_open(tx)?;
     let consumed: Option<bool> = tx
         .query_row(
             "SELECT consumed_at_ms IS NOT NULL
-             FROM transcript_inbox JOIN transcript_sessions USING(session_id)
+             FROM core_transcript_inbox JOIN core_transcript_sessions USING(session_id)
              WHERE id=? AND (owner=? OR consumed_at_ms IS NOT NULL)",
             params![id, owner.as_str()],
             |row| row.get(0),
@@ -306,7 +337,7 @@ pub fn consume(tx: &Transaction<'_>, id: i64, owner: Owner, at_ms: i64) -> Resul
         Some(true) => Consumption::Repeated,
         Some(false) => {
             tx.execute(
-                "UPDATE transcript_inbox SET consumed_at_ms=? WHERE id=?",
+                "UPDATE core_transcript_inbox SET consumed_at_ms=? WHERE id=?",
                 params![at_ms, id],
             )?;
             Consumption::First
@@ -316,14 +347,15 @@ pub fn consume(tx: &Transaction<'_>, id: i64, owner: Owner, at_ms: i64) -> Resul
 
 /// Hand a session's decisions to another owner, including the ones it has not
 /// consumed. Returns whether `to` owns the session afterwards.
-pub fn transfer(tx: &Transaction<'_>, session_id: &str, from: Owner, to: Owner) -> Result<bool> {
+pub fn transfer(tx: &Connection, session_id: &str, from: Owner, to: Owner) -> Result<bool> {
+    ensure_open(tx)?;
     tx.execute(
-        "UPDATE transcript_sessions SET owner=? WHERE session_id=? AND owner=?",
+        "UPDATE core_transcript_sessions SET owner=? WHERE session_id=? AND owner=?",
         params![to.as_str(), session_id, from.as_str()],
     )?;
     Ok(tx
         .query_row(
-            "SELECT owner=? FROM transcript_sessions WHERE session_id=?",
+            "SELECT owner=? FROM core_transcript_sessions WHERE session_id=?",
             params![to.as_str(), session_id],
             |row| row.get(0),
         )
@@ -333,9 +365,10 @@ pub fn transfer(tx: &Transaction<'_>, session_id: &str, from: Owner, to: Owner) 
 
 /// Forget consumed decisions. Keep them longer than any commit is repeated,
 /// or a repeated commit would raise them again.
-pub fn prune_consumed(tx: &Transaction<'_>, before_ms: i64) -> Result<usize> {
+pub fn prune_consumed(tx: &Connection, before_ms: i64) -> Result<usize> {
+    ensure_open(tx)?;
     Ok(tx.execute(
-        "DELETE FROM transcript_inbox WHERE consumed_at_ms<?",
+        "DELETE FROM core_transcript_inbox WHERE consumed_at_ms<?",
         [before_ms],
     )?)
 }

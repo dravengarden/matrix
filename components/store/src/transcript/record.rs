@@ -184,7 +184,7 @@ pub enum Consumption {
 pub trait TranscriptRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>>;
 
-    /// All of it or nothing. An error may also mean that the reply was lost,
+    /// All of it or nothing, and durable on success. An error may also mean that the reply was lost,
     /// so the writer repeats the identical commit.
     fn commit(&mut self, commit: &Commit) -> Result<()>;
 }

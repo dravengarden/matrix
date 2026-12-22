@@ -20,6 +20,8 @@ use crate::transcript::record::TranscriptRecord as _;
 use crate::transcript::writer::{HubChange, MachineOutcome, TranscriptWriter, WriterPolicy};
 
 const CASES: u64 = 1_500;
+/// Every commit of a real ledger reaches the disk, so it gets fewer cases.
+const LEDGER_CASES: u64 = 40;
 const SESSIONS: [&str; 2] = ["a", "b"];
 
 #[derive(Debug, Clone)]
@@ -161,12 +163,12 @@ struct Counts {
 }
 
 fn run(
+    mut record: TestRecord,
     scripts: &[Vec<Entry>; 2],
     rng: &mut StdRng,
     faulty: bool,
     counts: &mut Counts,
 ) -> TestRecord {
-    let mut record = TestRecord::new();
     let mut writer = TranscriptWriter::new(WriterPolicy::default());
     open_all(&mut writer, &mut record);
     let mut sources = scripts.clone().map(Source::new);
@@ -220,6 +222,7 @@ fn run(
             counts.crashes += 1;
             counts.mid_history += u64::from(!done);
             writer = TranscriptWriter::new(WriterPolicy::default());
+            record.reopen();
             open_all(&mut writer, &mut record);
             sources.iter_mut().for_each(Source::crash);
         } else if done && writer.next_due_ms().is_none() {
@@ -270,7 +273,7 @@ fn stored_rows(record: &TestRecord, session: &str) -> BTreeMap<u64, String> {
     let mut query = record
         .db
         .prepare(
-            "SELECT seq,payload FROM transcript_rows r JOIN transcript_sessions USING(session_id)
+            "SELECT seq,payload FROM core_transcript_rows r JOIN core_transcript_sessions USING(session_id)
              WHERE r.session_id=? AND seq>=cleared_before",
         )
         .unwrap();
@@ -283,16 +286,15 @@ fn stored_rows(record: &TestRecord, session: &str) -> BTreeMap<u64, String> {
         .collect()
 }
 
-#[test]
-fn any_split_into_crash_and_resume_stores_the_same_record() {
+fn check(cases: u64, new_record: fn() -> TestRecord) {
     let mut counts = Counts::default();
     let mut entries = 0;
-    for seed in 0..CASES {
+    for seed in 0..cases {
         let mut rng = StdRng::seed_from_u64(seed);
         let scripts = [script(&mut rng), script(&mut rng)];
         entries += scripts[0].len() + scripts[1].len();
-        let reference = run(&scripts, &mut rng, false, &mut counts);
-        let crashed = run(&scripts, &mut rng, true, &mut counts);
+        let reference = run(new_record(), &scripts, &mut rng, false, &mut counts);
+        let crashed = run(new_record(), &scripts, &mut rng, true, &mut counts);
         // Decisions and operations keep their order within a session.
         assert_eq!(reference.dump(), crashed.dump(), "seed {seed}");
         for (session, script) in SESSIONS.iter().zip(&scripts) {
@@ -303,10 +305,20 @@ fn any_split_into_crash_and_resume_stores_the_same_record() {
             );
         }
     }
-    println!("{CASES} cases, {entries} entries, {counts:?}");
+    println!("{cases} cases, {entries} entries, {counts:?}");
     // The run is worthless if the faults it is about never happen.
-    assert!(counts.mid_history > CASES, "{counts:?}");
-    assert!(counts.failures > CASES / 2, "{counts:?}");
-    assert!(counts.lost_replies > CASES / 4, "{counts:?}");
-    assert!(counts.lost_acks > CASES / 2, "{counts:?}");
+    assert!(counts.mid_history > cases, "{counts:?}");
+    assert!(counts.failures > cases / 2, "{counts:?}");
+    assert!(counts.lost_replies > cases / 4, "{counts:?}");
+    assert!(counts.lost_acks > cases / 2, "{counts:?}");
+}
+
+#[test]
+fn any_split_into_crash_and_resume_stores_the_same_record() {
+    check(CASES, TestRecord::new);
+}
+
+#[test]
+fn a_home_ledger_stores_the_same_record_over_restarts() {
+    check(LEDGER_CASES, TestRecord::in_ledger);
 }
