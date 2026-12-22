@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.186",
+  "version": "3.20.187",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -54,7 +54,7 @@
     {
       "id": "sonnet-xhigh",
       "name": "Sonnet · XHigh",
-      "detail": "Sonnet 5.5 · Extra high effort",
+      "detail": "Sonnet 5.6 · Extra high effort",
       "is_default": false,
       "values": {
         "model": "sonnet",
@@ -64,7 +64,7 @@
     {
       "id": "sonnet-medium",
       "name": "Sonnet · Medium",
-      "detail": "Sonnet 5.5 · Medium effort",
+      "detail": "Sonnet 5.6 · Medium effort",
       "is_default": false,
       "values": {
         "model": "sonnet",
@@ -74,7 +74,7 @@
     {
       "id": "opus-max",
       "name": "Opus · Max",
-      "detail": "Opus 5.5 (1M context) · Max effort",
+      "detail": "Opus 5.6 (1M context) · Max effort",
       "is_default": false,
       "values": {
         "model": "opus",
@@ -84,7 +84,7 @@
     {
       "id": "opus-high",
       "name": "Opus · High",
-      "detail": "Opus 5.5 (1M context) · High effort",
+      "detail": "Opus 5.6 (1M context) · High effort",
       "is_default": false,
       "values": {
         "model": "opus",
@@ -94,7 +94,7 @@
     {
       "id": "opus-default",
       "name": "Opus · Recommended",
-      "detail": "Opus 5.5 (1M context) · Model default effort",
+      "detail": "Opus 5.6 (1M context) · Model default effort",
       "is_default": true,
       "values": {
         "model": "opus",
@@ -333,9 +333,9 @@
       },
       {
         "id": "anthropic-claude-code",
-        "version": "2.1.353",
-        "source": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.353.tgz",
-        "integrity": "sha512-bBT0iIYSrKzLLmCLj/dDVHGgTuofL7E5jlVm3agjgkTiMK+BXxnlWgHzt17rBNyaGyivaQWBLTGEStTWiYEEtw==",
+        "version": "2.1.354",
+        "source": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.354.tgz",
+        "integrity": "sha512-dAmxxACA5GCdVTKSOaCAVYEQE6Ni7rDi9eDGBHdIIP0psf/d4u3IobnpmMTINtMmbu6Svkn4My8G01H5PjhOGA==",
         "private": true
       },
       {

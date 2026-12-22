@@ -181,17 +181,13 @@
           "billing": "subscription_quota",
           "relative_quota": null
         },
-        "claude-code": {
-          "billing": null,
-          "relative_quota": null
-        },
         "matrix-pi-anthropic": {
           "billing": "api",
           "relative_quota": null
         }
       },
       "verified_at": "2026-12-10",
-      "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Claude Opus 5.5 \u00b7 High thinking \u00b7 on the Google account's quota; plugins/claude-code/provider.json Opus 5.5 (1M context) \u00b7 Max effort; plugins/claude-code/provider.json Opus 5.5 (1M context) \u00b7 High effort; plugins/claude-code/provider.json Opus 5.5 (1M context) \u00b7 Model default effort"
+      "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Claude Opus 5.5 \u00b7 High thinking \u00b7 on the Google account's quota"
     },
     "claude-sonnet-5-5": {
       "vendor": "anthropic",
@@ -218,17 +214,13 @@
           "billing": "subscription_quota",
           "relative_quota": null
         },
-        "claude-code": {
-          "billing": null,
-          "relative_quota": null
-        },
         "matrix-pi-anthropic": {
           "billing": "api",
           "relative_quota": null
         }
       },
       "verified_at": "2026-12-10",
-      "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Claude Sonnet 5.5 \u00b7 High thinking \u00b7 on the Google account's quota; plugins/claude-code/provider.json Sonnet 5.5 \u00b7 Extra high effort; plugins/claude-code/provider.json Sonnet 5.5 \u00b7 Medium effort"
+      "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Claude Sonnet 5.5 \u00b7 High thinking \u00b7 on the Google account's quota"
     },
     "gemini-4-neon": {
       "vendor": "google",
@@ -606,15 +598,74 @@
       },
       "verified_at": "2026-12-12",
       "source": "plugins/matrix-pi-anthropic/provider.json"
+    },
+    "claude-opus-5-6": {
+      "vendor": "anthropic",
+      "family": "opus",
+      "generation": 5.6,
+      "released": "2026-12-21",
+      "context_window": 1000000,
+      "efforts": [
+        "max",
+        "high",
+        "default",
+        "xhigh",
+        "medium"
+      ],
+      "default_effort": "medium",
+      "omission_semantics": "unverified",
+      "adaptive_thinking": null,
+      "effort_change_keeps_prefix_cache": {
+        "value": null,
+        "evidence": []
+      },
+      "behaviours": [],
+      "offered_by": {
+        "claude-code": {
+          "billing": null,
+          "relative_quota": null
+        }
+      },
+      "verified_at": "2026-12-22",
+      "source": "models/targets.toml; anthropics/claude-code CHANGELOG 2.1.354: default opus alias, 1M context, $4/$20 per Mtok, effort starts at medium; plugins/claude-code/provider.json Opus 5.6 (1M context) \u00b7 Max effort; plugins/claude-code/provider.json Opus 5.6 (1M context) \u00b7 High effort; plugins/claude-code/provider.json Opus 5.6 (1M context) \u00b7 Model default effort"
+    },
+    "claude-sonnet-5-6": {
+      "vendor": "anthropic",
+      "family": "sonnet",
+      "generation": 5.6,
+      "released": "2026-12-21",
+      "context_window": 1000000,
+      "efforts": [
+        "xhigh",
+        "medium",
+        "high",
+        "max"
+      ],
+      "default_effort": "medium",
+      "omission_semantics": "unverified",
+      "adaptive_thinking": null,
+      "effort_change_keeps_prefix_cache": {
+        "value": null,
+        "evidence": []
+      },
+      "behaviours": [],
+      "offered_by": {
+        "claude-code": {
+          "billing": null,
+          "relative_quota": null
+        }
+      },
+      "verified_at": "2026-12-22",
+      "source": "models/targets.toml; anthropics/claude-code CHANGELOG 2.1.354: default sonnet alias, 1M context, $2/$10 per Mtok, effort starts at medium; plugins/claude-code/provider.json Sonnet 5.6 \u00b7 Extra high effort; plugins/claude-code/provider.json Sonnet 5.6 \u00b7 Medium effort"
     }
   },
   "aliases": {
     "antigravity/orchestrator-neon": "gemini-pro-orchestrator-neon",
-    "claude-code/sonnet-xhigh": "claude-sonnet-5-5",
-    "claude-code/sonnet-medium": "claude-sonnet-5-5",
-    "claude-code/opus-max": "claude-opus-5-5",
-    "claude-code/opus-high": "claude-opus-5-5",
-    "claude-code/opus-default": "claude-opus-5-5",
+    "claude-code/sonnet-xhigh": "claude-sonnet-5-6",
+    "claude-code/sonnet-medium": "claude-sonnet-5-6",
+    "claude-code/opus-max": "claude-opus-5-6",
+    "claude-code/opus-high": "claude-opus-5-6",
+    "claude-code/opus-default": "claude-opus-5-6",
     "claude-code/fable-high": "claude-fable-5-2",
     "claude-code/fable-max": "claude-fable-5-2",
     "claude-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",

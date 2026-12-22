@@ -1,5 +1,5 @@
 {
- "claude_version": "2.1.296",
+ "claude_version": "2.1.354",
  "source": "tools/claude_shell_native_probe.py on native-local Bash, normalized by claude_shell_cases.normalize",
  "results": {
   "echo": {
@@ -88,7 +88,7 @@
   },
   "nul": {
    "is_error": false,
-   "content": "a\u0000b"
+   "content": "a b"
   },
   "ansi": {
    "is_error": false,

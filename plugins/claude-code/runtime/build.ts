@@ -33,7 +33,7 @@ const matrixPath = `${output}/runtime-artifacts.json`;
 const manifest = JSON.parse(await readFile(`${root}/../provider.json`, "utf8"));
 if (
   manifest.runtime.dependencies.find((item: { id: string }) => item.id === "anthropic-claude-code")
-    ?.version !== "2.1.353"
+    ?.version !== "2.1.354"
 ) {
   throw new Error("Claude execution requires the accepted exact native version");
 }
@@ -229,7 +229,7 @@ try {
       JSON.stringify(
         {
           schema: "cowboy.claude-execution/v1",
-          native_version: "2.1.353",
+          native_version: "2.1.354",
           adapter: {
             upstream: adapter.upstream.commit,
             archive_sha256: adapter.upstream.archive_sha256,

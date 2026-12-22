@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

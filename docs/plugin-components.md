@@ -83,6 +83,17 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.270.0 records provider-runtime 1.3.125 with the native
+Claude Code CLI 2.1.354 (ACP 0.118.1 unchanged). That CLI makes Claude Opus 5.6
+and Sonnet 5.6 the default `opus` and `sonnet` models, so Claude Code 3.20.187
+keeps its preset aliases and only names the new generation in preset details;
+Claude DeepSeek 3.1.196 follows the shared CLI pin. All 11 native probes ran
+offline against the pinned binary: Monitor's description changed, shell
+snapshot names lost their timestamp (probe normalization accepts both), and
+tool results now carry NUL as a space in Read, Bash and image reads; the
+baselines follow. The other 9 Plugins pinning provider-runtime advance one
+patch version.
+
 Component release 3.269.0 records Zed 1.39.26. Its private server keeps the
 1.15.0 source but builds with its own stable Rust 1.98.1 pin, independent of the
 workspace toolchain, and compiles its static C libraries from vendored source.

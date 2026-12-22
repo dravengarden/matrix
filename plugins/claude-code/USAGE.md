@@ -119,3 +119,10 @@ default Opus model, so the Agent model list and the session model control pick
 it up from the pinned runtime; no Cowboy contract or preset changes with it. The
 native usage interface is unchanged and still requires a live subscriber refresh
 after Machine activation.
+
+The 2026-12-22 dependency release advances the runtime to CLI 2.1.354 (ACP
+0.118.1 unchanged). That CLI adds Claude Opus 5.6 (`claude-opus-5-6`) and
+Sonnet 5.6 (`claude-sonnet-5-6`) and makes them the default `opus` and `sonnet`
+models, so the unchanged preset aliases now select 5.6; only the preset details
+name the new generation. Native effort starts at medium on 5.6 and a level saved
+for 5.5 does not carry over; the presets always pass an explicit effort.

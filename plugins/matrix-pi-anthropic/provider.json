@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-anthropic",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

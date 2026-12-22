@@ -121,15 +121,65 @@ provider = "claude-code"
 preset = "fable-high"
 values = { model = "claude-fable-5-2[1m]", effort = "high" }
 
+# Claude Code 2.1.354 resolves the `opus` and `sonnet` aliases to 5.6, so the
+# signed presets bind the 5.6 targets; the 5.5 rows remain market research
+# for their existing observations.
+[[targets]]
+id = "claude-opus-5-6:max"
+vendor = "anthropic"
+model = "claude-opus-5-6"
+effort = "max"
+released = "2026-12-21"
+provider = "claude-code"
+preset = "opus-max"
+values = { model = "opus", effort = "max" }
+
+[[targets]]
+id = "claude-opus-5-6:high"
+vendor = "anthropic"
+model = "claude-opus-5-6"
+effort = "high"
+released = "2026-12-21"
+provider = "claude-code"
+preset = "opus-high"
+values = { model = "opus", effort = "high" }
+
+[[targets]]
+id = "claude-opus-5-6:default"
+vendor = "anthropic"
+model = "claude-opus-5-6"
+effort = "default"
+released = "2026-12-21"
+provider = "claude-code"
+preset = "opus-default"
+values = { model = "opus", effort = "default" }
+
+[[targets]]
+id = "claude-sonnet-5-6:xhigh"
+vendor = "anthropic"
+model = "claude-sonnet-5-6"
+effort = "xhigh"
+released = "2026-12-21"
+provider = "claude-code"
+preset = "sonnet-xhigh"
+values = { model = "sonnet", effort = "xhigh" }
+
+[[targets]]
+id = "claude-sonnet-5-6:medium"
+vendor = "anthropic"
+model = "claude-sonnet-5-6"
+effort = "medium"
+released = "2026-12-21"
+provider = "claude-code"
+preset = "sonnet-medium"
+values = { model = "sonnet", effort = "medium" }
+
 [[targets]]
 id = "claude-opus-5-5:max"
 vendor = "anthropic"
 model = "claude-opus-5-5"
 effort = "max"
 released = "2026-09-22"
-provider = "claude-code"
-preset = "opus-max"
-values = { model = "opus", effort = "max" }
 
 [[targets]]
 id = "claude-opus-5-5:high"
@@ -137,9 +187,6 @@ vendor = "anthropic"
 model = "claude-opus-5-5"
 effort = "high"
 released = "2026-09-22"
-provider = "claude-code"
-preset = "opus-high"
-values = { model = "opus", effort = "high" }
 
 [[targets]]
 id = "claude-opus-5-5:default"
@@ -147,9 +194,6 @@ vendor = "anthropic"
 model = "claude-opus-5-5"
 effort = "default"
 released = "2026-09-22"
-provider = "claude-code"
-preset = "opus-default"
-values = { model = "opus", effort = "default" }
 
 [[targets]]
 id = "claude-sonnet-5-5:xhigh"
@@ -157,9 +201,6 @@ vendor = "anthropic"
 model = "claude-sonnet-5-5"
 effort = "xhigh"
 released = "2026-09-28"
-provider = "claude-code"
-preset = "sonnet-xhigh"
-values = { model = "sonnet", effort = "xhigh" }
 
 [[targets]]
 id = "claude-sonnet-5-5:medium"
@@ -167,9 +208,6 @@ vendor = "anthropic"
 model = "claude-sonnet-5-5"
 effort = "medium"
 released = "2026-09-28"
-provider = "claude-code"
-preset = "sonnet-medium"
-values = { model = "sonnet", effort = "medium" }
 
 # Providers whose hosted model another Provider may share. One harness per
 # Provider, so each binding is its own target even when the hosted model is

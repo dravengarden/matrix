@@ -1,5 +1,5 @@
 {
- "claude_version": "2.1.353",
+ "claude_version": "2.1.354",
  "source": "tools/claude_file_native_probe.py on native-local Read/Write/Edit",
  "results": {
   "read_exec": {
@@ -68,7 +68,7 @@
   },
   "read_nul": {
    "is_error": false,
-   "content": "1\told\u0000text\n2\t\n\n[This file has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs. Edit and Write will refuse it: to change it, use a shell command that keeps its encoding and other bytes, or ask the user whether to convert it to UTF-8 or repair it.]"
+   "content": "1\told text\n2\t\n\n[This file has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs. Edit and Write will refuse it: to change it, use a shell command that keeps its encoding and other bytes, or ask the user whether to convert it to UTF-8 or repair it.]"
   },
   "edit_nul": {
    "is_error": true,
