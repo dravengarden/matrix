@@ -27,6 +27,13 @@ const CAPACITY_BACKOFF_MS = 60_000;
 /** Uses one of the host's run slots. */
 const OCCUPYING: readonly RunPhase[] = ["admitted", ...LIVE, "stopping", "settling"];
 const PRIMARY: readonly RunPhase[] = [...OCCUPYING, "deferred_quota", "deferred_capacity"];
+const DEFERRABLE: readonly RunPhase[] = [
+  "admitted",
+  "deferred_quota",
+  "deferred_capacity",
+  "preflight_running",
+  "session_starting",
+];
 const REPORTABLE: readonly RunPhase[] = ["running", "awaiting_input", "settling"];
 
 function capacityBlock({ s }: Draft, run: Run, capacity: Capacity): string | null {
@@ -334,7 +341,8 @@ function settle(draft: Draft, run: Run, input: Of<"settle">): Json {
     });
   let promoted: string | null = null;
   if (opened || wasLatched || ["paused", "archived", "circuit_open"].includes(automation.state)) {
-    cancelQueued(draft, opened ? "circuit_opened" : "automation_not_active", now);
+    const circuit = opened || wasLatched;
+    cancelQueued(draft, circuit ? "circuit_opened" : "automation_not_active", now);
   } else {
     const queued = s.runs.find((other) => other.state === "queued_followup");
     if (queued) {
@@ -381,12 +389,7 @@ export function onRun(
       run.state = "settling";
       break;
     case "defer":
-      if (
-        !["admitted", "deferred_quota", "deferred_capacity", "preflight_running"].includes(
-          run.state,
-        )
-      )
-        return false;
+      if (!DEFERRABLE.includes(run.state)) return false;
       defer(run, input.state, input.until_ms, input.expires_at_ms, input.reason);
       break;
     case "stop":
