@@ -12,6 +12,7 @@
 //! See `README.md` for the families that have moved and those that remain.
 
 pub mod attention;
+pub mod configuration;
 pub mod context;
 pub mod fork;
 mod kernel;

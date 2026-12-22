@@ -59,7 +59,7 @@ the dependency, and replace the `#[path]` module with
 | Turn shape: fork points, turn end, renewal still unanswered | `transcript` | `rule_inputs.rs` (`rule_row`) | done |
 | Native fork life | `fork` | `session_fork.rs` | done; staging and lineage storage remain in the Hub |
 | History capture against Clear and unstored rows | `lineage` | `session_lineage.rs` | done; the authorization parent index remains |
-| Configuration | - | `hub_config.rs` | remaining, piece A |
+| Selected options, unanswered selections, previews | `configuration` | `hub_config.rs` | done; projecting a Provider's own controls is worker code and stays |
 | Provider pins, repins, auth recovery | - | `hub_provider_pins.rs` | remaining, piece B |
 | Reload and rollback | - | `hub_provider_pins/reload_rollback.rs` | remaining, piece B |
 | Parents and children in the sidebar | - | `session_parent.rs` | remaining, piece C |
@@ -78,8 +78,8 @@ residency of the hot tail (`session_residency.rs`), and per-process observations
 
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. A, B, C, F and
-I (without Clear's queue part) touch disjoint files and can run at the same time.
+Each piece owns its Hub files, one module and one test file here. B, C, F and I
+(without Clear's queue part) touch disjoint files and can run at the same time.
 D follows C. After F, pieces E, G and H can run beside each other. Status
 transitions come last.
 

@@ -42,8 +42,8 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
 mod hub_config;
-pub use hub_config::config_option_accepts;
-use hub_config::reconcile_config_preferences;
+pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
+use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -52,7 +52,7 @@ mod hub_subagents;
 mod hub_wakeup;
 mod hub_wrap_up;
 pub use hub_config::ConfigOptionFilter;
-use hub_config::ConfigPreviews;
+use crate::matrix_session_rules::configuration::Previews as ConfigPreviews;
 use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
