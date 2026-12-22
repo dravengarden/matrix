@@ -109,7 +109,7 @@ fn unresolved_crash_for_session(session: &super::Session) -> Option<(u64, &str)>
             Event::Lifecycle {
                 status: Status::Crashed,
                 detail: Some(detail),
-            } => return Some((envelope.seq, detail)),
+            } if detail != super::hub_queue::HELD_DETAIL => return Some((envelope.seq, detail)),
             _ => {}
         }
     }

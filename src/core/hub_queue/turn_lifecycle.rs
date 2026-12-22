@@ -69,6 +69,9 @@ impl Hub {
     ) -> bool {
         s.exit_flags = decided.state;
         for event in decided.events {
+            if event == stop::Event::Failed(false) {
+                self.automatic_restart_started(session_id);
+            }
             let (prefix, on) = match event {
                 stop::Event::Hibernated(on) => (settings_keys::SESSION_HIBERNATED_PREFIX, on),
                 stop::Event::Failed(on) => (settings_keys::SESSION_FAILURE_HOLD_PREFIX, on),

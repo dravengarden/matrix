@@ -6,6 +6,8 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod btw;
+#[cfg(test)]
+pub(in crate::server) use btw::handle as side_question;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;
@@ -936,7 +938,7 @@ fn handle_synchronous_command(
             ControlFlow::Continue(result) => result,
         },
         Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, cmd),
-        Inbound::Cancel { session_id } => cancel_session_command(state, &session_id),
+        Inbound::Cancel { session_id } => cancel_session_command(state, caller, &session_id),
         Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
             unreachable!("asynchronous commands settle before synchronous dispatch")
         }
@@ -1031,7 +1033,14 @@ fn handle_synchronous_command(
     report_ws_result(state, session_id_for_err, result)
 }
 
-fn cancel_session_command(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
+fn cancel_session_command(
+    state: &Arc<AppState>,
+    caller: &crate::prompt_origin::RequestCaller,
+    session_id: &str,
+) -> Result<(), String> {
+    if caller.is_person() {
+        state.hub.lift_automatic_hold(session_id);
+    }
     let st = Arc::clone(state);
     let sid = session_id.to_owned();
     tokio::spawn(async move {

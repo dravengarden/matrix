@@ -553,6 +553,86 @@ async fn a_prompt_is_sent_once_and_never_after_a_restart() {
     home.close().await;
 }
 
+/// Fails if `work` waits for something that is never released.
+async fn soon<T>(work: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, work).await.expect("blocked")
+}
+
+async fn write_store(ledger: &Ledger, key: &str) {
+    let sql = format!("INSERT INTO settings(key,value,updated_at_ms) VALUES('{key}','1',1)");
+    ledger.store.execute_for_test(&sql).await.unwrap();
+}
+
+/// The lock orders decisions only: neither the Store nor a run that is under
+/// way waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_lock_delays_only_other_decisions() {
+    let (fixture, home) = rig().await;
+    let ledger = ledger(&fixture.state);
+    let run = prepared(ledger, "running").await;
+    let held = ledger.lock().await;
+
+    let input = stage_input(OWNER_ID, "next", "next", &manual());
+    let mut stage = std::pin::pin!(ledger.stage_automation_revision(&input));
+    let early = tokio::time::timeout(Duration::from_millis(200), stage.as_mut()).await;
+    assert!(early.is_err());
+
+    soon(write_store(ledger, "beside-a-decision")).await;
+    let end = settle(&run, RunState::Completed);
+    soon(ledger.settle_automation_run_terminal(&end))
+        .await
+        .unwrap();
+    let ended = soon(ledger.get_automation_run(&run)).await.unwrap();
+    assert_eq!(ended.unwrap().state, RunState::Completed);
+
+    drop(held);
+    soon(stage).await.unwrap();
+    home.close().await;
+}
+
+/// While a prompt is on its way, decisions and the Store go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_prompt_holds_neither_the_lock_nor_the_store() {
+    let (_first, home) = rig().await;
+    let second = fixture().await;
+    let state = &second.state;
+    let (home, stop) = home.restart(state).await;
+    let ledger = ledger(state);
+    let run = prepared(ledger, "slow").await;
+    let (sending, mut sent) = tokio::sync::oneshot::channel();
+    let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+    let start = Box::new(move || {
+        Box::pin(async move {
+            sending.send(()).unwrap();
+            answered.await.unwrap();
+            Ok(())
+        }) as BoxFuture<'static, _>
+    });
+    state.automations.launches.lock().insert(run.clone(), start);
+    assert!(ledger.start_automation_run(&run, NOW + 20).await.unwrap());
+    soon(&mut sent).await.unwrap();
+
+    // Staging, approval, admission and dispatch of another automation, and
+    // the check an Agent edit makes, all take the lock.
+    let other = soon(prepared(ledger, "other")).await;
+    assert_ne!(other, run);
+    drop(soon(ledger.agent_use(OWNER_ID, "agt-none")).await.unwrap());
+    soon(write_store(ledger, "beside-a-prompt")).await;
+    let effect = format!("{run}:start");
+    assert_eq!(home.effect(&effect).unwrap().0, "Unknown");
+
+    answer.send(()).unwrap();
+    until("the answer", async || {
+        home.effect(&effect)
+            .is_some_and(|(outcome, _)| outcome == "Applied")
+    })
+    .await;
+    assert_eq!(home.effect(&effect).unwrap().1, 1);
+    stop.send_replace(true);
+    home.close().await;
+}
+
 /// Downtime over many slots: the scheduler of the next start runs at most one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missed_slots_run_at_most_once() {

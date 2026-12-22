@@ -571,6 +571,12 @@ activate it. If one must run, a person has to export the rows first. No such
 export is built. The transcripts have a format of their own, 3. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
+**Known gap.** The host's floor file must stay. If it is deleted after the move,
+the host starts and activates any release again. A release from `2c7ef4d0e` on
+still refuses by itself, because it reads the mark in the ledger. An older one has
+no such check and would show the old rows. No code covers this: do not delete the
+file, and restore it with floor 2 before any release is activated.
+
 A restore of only one database is closed too: main tables marked as moved without
 the domain in the ledger are **lost**, and preferences stay unavailable until the
 matching ledger is restored.
@@ -723,7 +729,10 @@ Three domains wait, although their tables are empty or small:
   to its parent are one SQL transaction today, and the notice uses the delivery
   of call notices. Capacity and account checks share transactions with
   subagents and calls, and large bodies need Objects. Moving it earlier would
-  need a bridge that Stage 9 deletes again.
+  need a bridge that Stage 9 deletes again. Clearing a transcript also updates
+  workflow rows, in the transaction that clears every session, Claude's
+  included. Account revocation counts them too. All five tables are empty and
+  no session is offered workflows, so an earlier move would gain nothing.
 - **Preferences wait for Rust slots.** The `principal` actor is a Rust slot, and
   the runtime loads only Packs so far. The Supervisor also reads preferences
   inside the Controller, so a Pack would put a workerd call on that path.

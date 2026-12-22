@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod usage_batch;
+
 /// Bounded per-connection job queue for off-loop Provider usage ingestion so
 /// SQLite write waits never stall Machine heartbeat or Pong intake.
 const USAGE_BATCH_QUEUE_CAPACITY: usize = 8;
@@ -27,7 +29,7 @@ pub fn spawn_usage_worker(
 ) -> (mpsc::Sender<UsageBatchJob>, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<UsageBatchJob>(USAGE_BATCH_QUEUE_CAPACITY);
     let task = tokio::spawn(async move {
-        let mut declined_usage_batch: Option<(String, u64)> = None;
+        let mut declined_usage_batch = None;
         while let Some(job) = rx.recv().await {
             if !state.machine_control.is_current(&connection) {
                 break;
@@ -56,8 +58,19 @@ pub fn spawn_usage_worker(
     (tx, task)
 }
 
-/// Validate and ingest one Provider usage batch from a Machine and acknowledge it;
-/// a batch this Controller cannot accept stays unacknowledged and is reported once.
+/// The usage a Machine keeps because this Controller cannot take it, already
+/// reported on this connection.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeclinedUsage {
+    producer_id: String,
+    first_sequence: u64,
+    /// The end of the batch when all it can take is stored; `None` to retry.
+    stored_through: Option<u64>,
+}
+
+/// Store what this Controller can take of one Provider usage batch from a
+/// Machine and acknowledge it up to the first event that must wait; that one is
+/// reported once and stays on the Machine.
 #[allow(clippy::too_many_arguments)]
 pub async fn ingest_machine_usage_batch(
     state: &Arc<AppState>,
@@ -67,7 +80,7 @@ pub async fn ingest_machine_usage_batch(
     connection: &crate::machine_control::ConnectionToken,
     liveness: &machine_connection::MachineLivenessHandle,
     current_providers: &[crate::machine_protocol::PluginInventory],
-    declined_usage_batch: &mut Option<(String, u64)>,
+    declined_usage_batch: &mut Option<DeclinedUsage>,
     producer_id: String,
     first_sequence: u64,
     last_sequence: u64,
@@ -79,18 +92,12 @@ pub async fn ingest_machine_usage_batch(
         .map_or_else(BTreeSet::new, |runtime| {
             provider_usage_shared_gateways(current_providers, runtime, &state.provider_catalog)
         });
-    let bounded = plugin_runtime.as_ref().is_some_and(|runtime| {
-        events.len() <= 200
-            && events
-                .first()
-                .is_some_and(|event| event.sequence == first_sequence)
-            && events
-                .last()
-                .is_some_and(|event| event.sequence == last_sequence)
-            && events
-                .windows(2)
-                .all(|pair| pair[0].sequence < pair[1].sequence)
-            && events.iter().all(|event| {
+    let sorted = usage_batch::sort(
+        &producer_id,
+        (first_sequence, last_sequence),
+        events,
+        |event| {
+            plugin_runtime.as_ref().is_some_and(|runtime| {
                 provider_usage_source_is_authorized(
                     current_providers,
                     runtime,
@@ -100,61 +107,103 @@ pub async fn ingest_machine_usage_batch(
                     &event.agent,
                 )
             })
-    });
+        },
+    );
     let mut result = Ok(());
-    let declined = if !bounded {
-        Some("invalid provider usage sequence envelope".to_owned())
-    } else {
-        match store
-            .ingest_provider_usage_for_epoch(machine_id, connection_epoch, &producer_id, &events)
-            .await
-        {
-            Ok(Some(acknowledged)) => {
-                let ack = crate::machine_protocol::MachineCommand::ProviderUsageAck {
+    let declined = match sorted {
+        Err(reason) => Some((first_sequence, reason.to_owned(), None)),
+        Ok(batch) => {
+            let held = batch.held.clone().map(|(sequence, reason)| {
+                let declined = DeclinedUsage {
                     producer_id: producer_id.clone(),
-                    sequence: acknowledged,
+                    first_sequence: sequence,
+                    stored_through: Some(last_sequence),
                 };
-                if state
-                    .machine_control
-                    .send_command_if_current(connection, ack)
-                {
-                    liveness.touch();
-                    result = Ok(());
-                } else {
-                    result = Err(anyhow::anyhow!(
-                        "Machine connection retired before acknowledging provider usage"
+                (declined, reason)
+            });
+            // The Machine repeats what waits; the events behind it are stored.
+            if held.as_ref().is_some_and(|(declined, _)| {
+                declined.first_sequence == first_sequence
+                    && declined_usage_batch.as_ref() == Some(declined)
+            }) {
+                return Ok(());
+            }
+            match usage_batch::settle(store, machine_id, connection_epoch, &producer_id, &batch)
+                .await
+            {
+                Ok(usage_batch::Settled::Stored(acknowledged)) => {
+                    if let Some(sequence) = acknowledged {
+                        result =
+                            acknowledge_usage(state, connection, liveness, &producer_id, sequence);
+                    }
+                    held.map(|(declined, reason)| {
+                        (declined.first_sequence, reason, declined.stored_through)
+                    })
+                }
+                Ok(usage_batch::Settled::Superseded) => {
+                    return Err(anyhow::anyhow!(
+                        "Machine epoch superseded or revoked during provider usage ingestion"
                     ));
                 }
-                None
+                Err(error) => Some((first_sequence, format!("{error:#}"), None)),
             }
-            Ok(None) => {
-                return Err(anyhow::anyhow!(
-                    "Machine epoch superseded or revoked during provider usage ingestion"
-                ));
-            }
-            Err(error) => Some(format!("{error:#}")),
         }
     };
-    // A batch this Controller cannot accept stays unacknowledged in
-    // the Machine's spool and the connection is kept: under release
-    // skew a newer Machine's usage would otherwise reconnect-loop
-    // every session there. Report each declined batch once.
-    if let Some(reason) = declined {
-        let batch = (producer_id, first_sequence);
-        if declined_usage_batch.as_ref() != Some(&batch) {
-            tracing::warn!(
-                machine = %machine_id,
-                producer_id = %batch.0,
-                first_sequence,
-                last_sequence,
-                events = events.len(),
-                %reason,
-                "provider usage batch declined; left unacknowledged on the Machine"
-            );
-            *declined_usage_batch = Some(batch);
-        }
+    if let Some((first_sequence, reason, stored_through)) = declined {
+        let declined = DeclinedUsage {
+            producer_id,
+            first_sequence,
+            stored_through,
+        };
+        report_declined_usage(machine_id, declined, &reason, declined_usage_batch);
     }
     result
+}
+
+fn acknowledge_usage(
+    state: &Arc<AppState>,
+    connection: &crate::machine_control::ConnectionToken,
+    liveness: &machine_connection::MachineLivenessHandle,
+    producer_id: &str,
+    sequence: u64,
+) -> anyhow::Result<()> {
+    let ack = crate::machine_protocol::MachineCommand::ProviderUsageAck {
+        producer_id: producer_id.to_owned(),
+        sequence,
+    };
+    anyhow::ensure!(
+        state
+            .machine_control
+            .send_command_if_current(connection, ack),
+        "Machine connection retired before acknowledging provider usage"
+    );
+    liveness.touch();
+    Ok(())
+}
+
+/// What this Controller cannot accept stays unacknowledged in the Machine's
+/// spool and the connection is kept: under release skew a newer Machine's
+/// usage would otherwise reconnect-loop every session there. Report it once
+/// per connection.
+fn report_declined_usage(
+    machine_id: &str,
+    declined: DeclinedUsage,
+    reason: &str,
+    known: &mut Option<DeclinedUsage>,
+) {
+    let reported = known.as_ref().is_some_and(|known| {
+        known.producer_id == declined.producer_id && known.first_sequence == declined.first_sequence
+    });
+    if !reported {
+        tracing::warn!(
+            machine = %machine_id,
+            producer_id = %declined.producer_id,
+            first_sequence = declined.first_sequence,
+            %reason,
+            "provider usage declined; left unacknowledged on the Machine"
+        );
+    }
+    *known = Some(declined);
 }
 
 /// Promote a temporary Provider login a Machine completed for a Service request,

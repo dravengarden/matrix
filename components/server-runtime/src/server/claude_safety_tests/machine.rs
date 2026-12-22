@@ -63,6 +63,10 @@ struct State {
     launches: usize,
     /// Messages for a turn that was running.
     steered: usize,
+    /// Turns the Controller asked to cancel.
+    cancelled: usize,
+    /// Questions beside a running turn.
+    asked_aside: usize,
     refused_starts: BTreeMap<String, (Reported, String)>,
     frames: Vec<String>,
     connection: Option<mpsc::UnboundedSender<Frame>>,
@@ -134,6 +138,10 @@ impl State {
             "config_options": [],
             // An idle worker says that no background task keeps it.
             "supports_current_turn": true, "delivery_controls": {"version": 1},
+            "btw": {
+                "supported": true, "streaming": true, "multi_turn": true, "cancel": true,
+                "promote_native": false,
+            },
             "reports_worker_pins": true, "worker_pinned_background_tasks": 0,
         }))
         .unwrap();
@@ -234,6 +242,14 @@ impl Machine {
 
     pub(super) fn steered(&self) -> usize {
         self.0.lock().steered
+    }
+
+    pub(super) fn cancelled(&self) -> usize {
+        self.0.lock().cancelled
+    }
+
+    pub(super) fn asked_aside(&self) -> usize {
+        self.0.lock().asked_aside
     }
 
     /// Whether the Machine receives `count` prompts within a minute.
@@ -415,6 +431,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
             });
         }
         CoreCommand::Steer { .. } => state.steered += 1,
+        CoreCommand::CancelTurn { .. } => state.cancelled += 1,
+        CoreCommand::BtwAsk { .. } => state.asked_aside += 1,
         CoreCommand::Prompt {
             session_id,
             command_id,
