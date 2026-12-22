@@ -357,6 +357,42 @@ async fn a_crash_after_the_handoff_reports_a_cancel_as_uncertain() {
     assert_eq!(next.told().last().unwrap(), CANCELLED);
 }
 
+/// A crash can leave both the queue copy and the handoff record of one prompt.
+/// Its cancel gets exactly one answer, "uncertain", and nothing is sent again.
+#[tokio::test]
+async fn a_cancelled_prompt_stored_twice_is_only_uncertain() {
+    let mut first = Controller::start_with("claude-code").await;
+    first.submit("cancelled");
+    let req = first.dispatched().await;
+    let (queue, drafts) = first.hub.durable_pending_snapshot(SESSION).unwrap();
+    first.hand_off(&req).await;
+    first.cancel("cancelled");
+    first.saved().await;
+    let store = &first.store;
+    store
+        .update_pending(SESSION, &queue, &drafts)
+        .await
+        .unwrap();
+    let stored = store.load_all().await.unwrap().remove(0).queue;
+    let record = store.load_in_flight_prompt_state(SESSION).await.unwrap();
+    assert_eq!((stored.len(), record.prompts.len()), (1, 1));
+
+    let mut next = first.crash().await;
+    for restart in 0..2 {
+        assert_eq!(next.told(), [UNCERTAIN], "restart {restart}");
+        let (queue, drafts) = next.hub.queue_and_drafts(SESSION, |_| true).unwrap();
+        assert!(queue.is_empty());
+        assert_eq!(drafts.len(), 1, "only a person can send it");
+        // A late word of the worker adds no second answer.
+        assert!(!next.hub.settle_cancelled_return(SESSION, "cancelled"));
+        next.hub.set_status(SESSION, Status::Exited, None);
+        next.hub.set_status(SESSION, Status::Running, None);
+        next.hub.retry_resource_wait(SESSION);
+        assert!(next.dispatches.try_recv().is_err());
+        next = next.crash().await;
+    }
+}
+
 /// Owner rule for provider accounts: a prompt that may have reached a Claude
 /// session is never sent again by a restart, while one that provably never
 /// left the Controller is dispatched once, by the ordinary gated drain.

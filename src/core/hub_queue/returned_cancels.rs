@@ -215,6 +215,8 @@ impl Hub {
                 let rows = rows.iter().filter(|row| holds(row));
                 rows.filter_map(|row| row.cmid.clone()).collect()
             };
+            // `repair_restored_pending` has parked every row whose handoff is
+            // on record, so a row still queued here provably never left.
             let steers = &s.steer_reservations;
             let unsent = |row: &mut QueuedMessage| {
                 holds(row) && !steers.values().any(|r| r.row_id == row.id)
