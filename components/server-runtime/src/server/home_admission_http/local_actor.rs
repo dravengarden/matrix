@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     actor_ledger::{Ledger, Receipt},
-    actor_runtime::{CoreRows, EffectHandlers},
+    actor_runtime::{CoreRows, EffectHandlers, TurnOutcome},
 };
 
 impl HomeAdmissionHttpService {
@@ -51,7 +51,20 @@ impl HomeAdmissionHttpService {
         rows: Option<CoreRows>,
     ) -> anyhow::Result<Receipt> {
         let foreground = TransitionPriority::Foreground;
-        self.commit_local(Some(component), actor, op_id, input, foreground, rows)
+        let committed = self.commit_local(Some(component), actor, op_id, input, foreground, rows);
+        Ok(committed.await?.receipt)
+    }
+
+    /// Give a Rust actor one command of a user and return its answer.
+    pub async fn command(
+        &self,
+        component: &str,
+        actor: &str,
+        op_id: &str,
+        command: Value,
+    ) -> anyhow::Result<TurnOutcome> {
+        let foreground = TransitionPriority::Foreground;
+        self.commit_local(Some(component), actor, op_id, command, foreground, None)
             .await
     }
 
@@ -68,7 +81,7 @@ impl HomeAdmissionHttpService {
         input: Value,
         priority: TransitionPriority,
         rows: Option<CoreRows>,
-    ) -> anyhow::Result<Receipt> {
+    ) -> anyhow::Result<TurnOutcome> {
         let (service, scope) = self.local().await;
         let epoch = service
             .ledger()

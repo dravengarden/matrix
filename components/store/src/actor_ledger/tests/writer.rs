@@ -293,3 +293,45 @@ fn pruning_lets_a_command_pass_and_stops_for_a_backup() -> Result<()> {
     assert_eq!(ledger.read(released)?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_stream_is_stored_while_a_backup_stops_background_work() -> Result<()> {
+    let dir = tempdir()?;
+    let ledger = Ledger::start(HomeWriter::open(dir.path(), 10, 2, Startup::Live, EMPTY)?);
+    ledger.install_core::<Rows>()?;
+    let mut backup = ledger.backup()?;
+    let tx = backup.db.transaction()?;
+    tx.query_row("SELECT count(*) FROM core_rows_log", [], |_| Ok(()))?;
+    ledger.write(WriteClass::Control, |home| insert(home, b"a"))?;
+    assert!(ledger.checkpoints().status().background_writes_paused);
+    let refused = ledger.write(BACKGROUND, |home| insert(home, b"-"));
+    assert!(refused.unwrap_err().is::<BackgroundWritesPaused>());
+
+    // The caller stages a large row. Until the commit only its handle keeps
+    // the file, however old that is.
+    let object = ledger.cas().stage(b"large")?;
+    let digest = object.digest().to_owned();
+    let path = dir.path().join("objects").join(&digest);
+    age(&path, 30)?;
+    drop(tx);
+    drop(backup);
+    assert_eq!(ledger.collect_orphans()?, 0);
+    let mut backup = ledger.backup()?;
+    let tx = backup.db.transaction()?;
+    tx.query_row("SELECT count(*) FROM core_rows_log", [], |_| Ok(()))?;
+    assert!(ledger.checkpoints().status().background_writes_paused);
+    let stream = WriteClass::Stream { bytes: 100 };
+    ledger
+        .core::<Rows, _>(stream, move |tx| {
+            tx.execute("INSERT INTO core_rows_log(body) VALUES(x'62')", [])?;
+            tx.hold("row/2", object)
+        })
+        .await?;
+    // Durable once it returns, and seen by every new reader.
+    assert_eq!(bodies(&ledger)?, "ab");
+    drop(tx);
+    drop(backup);
+    age(&path, 30)?;
+    assert_eq!(ledger.collect_orphans()?, 0, "now the row keeps it");
+    Ok(())
+}

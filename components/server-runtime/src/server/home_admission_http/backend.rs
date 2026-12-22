@@ -2,8 +2,8 @@
 use super::*;
 use crate::home_admission::SessionAdmissionReceipt;
 use crate::{
-    actor_ledger::{Ledger, ParkedDelivery, Receipt},
-    actor_runtime::{CoreRows, EffectHandlers, RuntimeDiagnostics},
+    actor_ledger::{Ledger, ParkedDelivery},
+    actor_runtime::{CoreRows, EffectHandlers, RuntimeDiagnostics, TurnOutcome},
 };
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::DrainOutcome;
@@ -34,7 +34,7 @@ pub(super) trait HomeAdmissionBackend: Send + Sync {
         &'a self,
         _: &'a Turn<'a>,
         _rows: Option<CoreRows>,
-    ) -> BoxFuture<'a, anyhow::Result<Receipt>> {
+    ) -> BoxFuture<'a, anyhow::Result<TurnOutcome>> {
         Box::pin(async { Err(AdmissionError::NotSessionHome.into()) })
     }
 
@@ -157,8 +157,8 @@ impl<B: PoolBackend, E: ActorPackExecutor + 'static> HomeAdmissionBackend
         &'a self,
         turn: &'a Turn<'a>,
         rows: Option<CoreRows>,
-    ) -> BoxFuture<'a, anyhow::Result<Receipt>> {
-        Box::pin(self.turn_with(turn, rows))
+    ) -> BoxFuture<'a, anyhow::Result<TurnOutcome>> {
+        Box::pin(self.turn_reply(turn, rows))
     }
 
     fn ledger(&self) -> Option<Ledger> {

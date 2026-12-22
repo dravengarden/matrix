@@ -19,19 +19,19 @@ use crate::actor_ledger::{
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Proposal {
-    actor_id: String,
-    expected_version: i64,
-    op_id: String,
+pub(super) struct Proposal {
+    pub actor_id: String,
+    pub expected_version: i64,
+    pub op_id: String,
     #[serde(default, deserialize_with = "explicit_state")]
-    state: Option<Value>,
-    events: Vec<Value>,
-    messages: Vec<Outgoing>,
-    wakes: Vec<Timer>,
-    effects: Vec<Intent>,
-    reservations: Vec<Hold>,
-    resources: Vec<ResourceChange>,
-    objects: Vec<Blob>,
+    pub state: Option<Value>,
+    pub events: Vec<Value>,
+    pub messages: Vec<Outgoing>,
+    pub wakes: Vec<Timer>,
+    pub effects: Vec<Intent>,
+    pub reservations: Vec<Hold>,
+    pub resources: Vec<ResourceChange>,
+    pub objects: Vec<Blob>,
 }
 
 // An explicit JSON null replaces state. Only absence preserves it.
@@ -41,32 +41,47 @@ fn explicit_state<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Valu
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Outgoing {
-    recipient: String,
-    payload: Value,
+pub(super) struct Outgoing {
+    pub recipient: String,
+    pub payload: Value,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Timer {
-    at_ms: i64,
-    payload: Value,
+pub(super) struct Timer {
+    pub at_ms: i64,
+    pub payload: Value,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Intent {
-    effect_id: String,
-    class: String,
-    payload: Value,
+pub(super) struct Intent {
+    pub effect_id: String,
+    pub class: String,
+    pub payload: Value,
 }
+impl From<super::NewEffect> for Intent {
+    fn from(effect: super::NewEffect) -> Self {
+        let class = match effect.class {
+            EffectClass::Idempotent => "idempotent",
+            EffectClass::Authoritative => "authoritative",
+            EffectClass::Unverifiable => "unverifiable",
+        };
+        Self {
+            effect_id: effect.effect_id,
+            class: class.into(),
+            payload: effect.payload,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Hold {
+pub(super) struct Hold {
     effect_id: String,
     reserved_minor: i64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Blob {
+pub(super) struct Blob {
     sha256: String,
     size_bytes: i64,
     content_type: Option<String>,
@@ -78,6 +93,11 @@ pub struct ActorSnapshot {
     pub actor_id: String,
     pub version: i64,
     pub state: Value,
+}
+
+/// What a Pack answered.
+pub(super) fn proposal(output: Value) -> Result<Proposal> {
+    Ok(serde_json::from_value(output)?)
 }
 
 pub(super) fn amount(n: i64) -> Result<()> {
@@ -183,11 +203,10 @@ impl Admitted {
         turn: Arc<TurnContext>,
         snapshot: ActorSnapshot,
         input: &Value,
-        output: Value,
+        t: Proposal,
         request_digest: [u8; 32],
         admitted_now: i64,
     ) -> Result<Self> {
-        let t: Proposal = serde_json::from_value(output)?;
         ensure!(
             t.actor_id == turn.actor && t.op_id == turn.op_id,
             "Pack changed turn identity"
