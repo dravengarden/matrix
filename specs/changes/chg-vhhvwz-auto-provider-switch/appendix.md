@@ -93,7 +93,7 @@ Conservative cache-miss estimate (1,500 input + 128 output tokens, `thinking: di
 | 20 / day (initial host cap) | $0.00604 | $0.01207 | Fits inside **$0.02/day** Rust cap (session cap: $0.002/day, 2 calls) |
 | 100 / day (stress) | $0.03018 | $0.06036 | ~100× fewer tokens than legacy `superagent` (~222k tokens/eval) |
 
-**Offline blind benchmark (required before live `record_only`):**
+**Offline blind benchmark (Slice 5, required before live `record_only`):**
 - **Dataset:** All 118 normal-`EndTurn` short-continue cases + ≥ 118 matched
   non-continued control turns + synthetic `waiting`/`done`/`unfinished`
   counterexamples, split by session/root-task, seeing **only** pre-turn state
@@ -107,3 +107,27 @@ Conservative cache-miss estimate (1,500 input + 128 output tokens, `thinking: di
   over deterministic baseline; valid `JudgeOutputV1` JSON **≥ 98%**; p95
   latency **≤ 10 s**. Unless redacted tail proves a clear gain over facts-only,
   never transmit conversation text.
+
+## 5. Switching Strategy Threshold Grounding & R0 Replay Matrix (Slice 2)
+
+Empirical values backing the ordered 4-step policy in [spec.md](spec.md):
+
+| Parameter | Value in `spec.md` | Grounded Source |
+| --- | --- | --- |
+| Interactive wait cutoff (small/cold) | **≤ 15 min** (grey zone 15–60 m; > 60 m switch) | `history-facts.md` (185 answered permissions: median 104 s, **p90 20 m**; 118 normal-end short prompts: **median 10 m**); `account_controls.rs:32` (`DEFAULT_RATE_LIMIT_MS = 1 h`). |
+| Warm large-context cutoff & TTL | **≥ 80k tokens**, wait **≤ 45 m** while `idle + reset ≤ TTL` (**60 m** Claude/Antigravity, **240 m** Codex) | `docs/context-rollover.md` (`min_context_tokens = 80k`; Claude 30–60 m mean 40k vs 1–3 h 336k); `models/cache-and-telemetry.json` (Antigravity 45–60 m 81k vs 60–90 m 333k; Codex 98.8–99.6% warm through 4 h). |
+| Non-Claude admission headroom | **≥ 20%** remaining (`easy`/`routine`), **≥ 30%** (`hard`), snapshot **≤ 15 m** fresh | `docs/review-routing.md:152` (`quota_ample` `min_remaining_percent: 20`); `models/routing.json` (`opus:high` median 2.4M tokens vs `analysis` 59k); `session_supervisor/snapshot.rs:17` (`MAX_CACHED_USAGE_AGE_MS = 15 m`). |
+| Scarcity pace threshold | `expiring_surplus`: `remaining > time_left + 15%` & `reset ≤ 24 h` (or 5h `≥ 40%` & `≤ 2 h`) | Generalizes `docs/review-routing.md:152` linear pace check (`remaining >= remaining_time_percent`) across 5h (`300 m`) and weekly (`10080 m`) buckets (`plugins/{claude-code,codex}/host.json`, `antigravity-acp/usage.test.mjs`). |
+| L2b parent warm-cache gate | `idle ≤ 5 min` + non-Claude + non-Antigravity + idle | `components/server-runtime/src/server/peer_notices.rs:60` (`IDLE_PARENT_ALERT_AFTER = 5 m`). |
+| Hysteresis `min_stay` / `pair_cooldown` | **15 m or 2 turns** / **30 m + post-reset reading** | `history-facts.md` (10 m median follow-up) + `docs/context-rollover.md` (avoid paying two cold-cache writes within one session burst). |
+| R0 offline replay budget | **≤ $0.02** across ≥ 50 real + adversarial vectors | 50 facts-only calls × ~800 in / 128 out tokens on `deepseek-flash` peak ($0.30/$1.20 per 1M) ≈ **$0.0197** worst-case cache miss (**~$0.010** off-peak). |
+
+**R0 replay corpus (required before R1 live `Suggest`):** All Hawk Store
+historical quota/hold rows (`history-facts.md`: 7 Antigravity `rate_limited`,
+12 `resource_exhaustion`, cached usage transitions) plus ≥ 50 deterministic
+adversarial vectors covering: short vs multi-day resets (40 m warm/cold vs 3 d),
+easy+strong-only (scarce vs expiring surplus), hard+weak-only (no silent
+downgrade), Claude hold vs weak auto-pause vs threshold exceeded, 12-session
+single-cause group contention, direct & multi-hop same-vendor rotation attempts,
+DeepSeek HTTP 401/402/429/503/timeout/whitespace-JSON/hallucinated-ID faults,
+and parent escalation (warm vs idle/Claude/exhausted).

@@ -6,7 +6,10 @@ export default defineSpecChange({
   title: "General optional session Supervisor and automatic provider switching",
   kind: "architecture",
   areas: [],
-  targets: ["specs/architecture/session-supervisor.md"],
+  targets: [
+    "specs/architecture/session-supervisor.md",
+    "specs/domains/accounts/provider-account-admission-and-acceptance.md",
+  ],
   created: "2026-12-22T10:56:27.047Z",
   refs: [
     "chg-y04py9",
