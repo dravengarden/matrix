@@ -27,11 +27,9 @@ pub const PREFERENCES: u32 = 2;
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
 /// The formats this release puts in use. A newer one does not imply an older.
-pub const WRITES: &[u32] = &[];
+pub const WRITES: &[u32] = &[PREFERENCES];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
-// Always true while nothing is written.
-#[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
 
 const fn newest(formats: &[u32]) -> u32 {
