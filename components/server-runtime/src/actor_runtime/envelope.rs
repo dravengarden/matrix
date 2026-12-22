@@ -1,15 +1,20 @@
 //! Translation between the Actor SDK's JSON proposal and the borrowed K1 inputs.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{CrashPoint, Turn, now_ms, turn::TurnContext};
+use super::{
+    CoreRows, Turn, admission::RevokedDevices, now_ms, resources::ResourceChange, turn::TurnContext,
+};
 use crate::actor_ledger::{
-    Authority, EffectClass, EffectIntent, HomeWriter, LocalCas, Message, ObjectRef, Receipt,
-    Transition, TurnMeta, Wake, is_reserved,
+    Authority, EffectClass, EffectIntent, HomeWriter, Ledger, LedgerReads, LocalCas, Message,
+    ObjectRef, Receipt, Transition, TransitionPriority, TurnMeta, Wake, WriteClass, is_reserved,
 };
 
 #[derive(Deserialize)]
@@ -25,7 +30,7 @@ struct Proposal {
     wakes: Vec<Timer>,
     effects: Vec<Intent>,
     reservations: Vec<Hold>,
-    resources: Vec<super::resources::ResourceChange>,
+    resources: Vec<ResourceChange>,
     objects: Vec<Blob>,
 }
 
@@ -101,12 +106,12 @@ pub(super) fn pin(cas: &LocalCas, digest: &str) -> Result<ObjectRef> {
 }
 
 pub(super) fn snapshot(
-    writer: &HomeWriter,
+    ledger: &Ledger,
     turn: &TurnContext,
     auth: Authority<'_>,
 ) -> Result<ActorSnapshot> {
     let now = now_ms();
-    ensure!(turn.home_epoch == writer.epoch()?, "stale Home epoch");
+    ensure!(turn.home_epoch == ledger.epoch(), "stale Home epoch");
     ensure!(
         (now - 30 * 86_400_000..=now).contains(&turn.created_at_ms),
         "expired or future envelope"
@@ -116,7 +121,7 @@ pub(super) fn snapshot(
         "missing identity"
     );
     ensure!(!is_reserved(&turn.actor), "actor unavailable");
-    writer.checkpoints().with_reader(|db| {
+    ledger.read(|db| {
         let (allowed, version, bytes) = db.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM deleted WHERE actor=?1)
                 AND NOT EXISTS(SELECT 1 FROM revoked WHERE device=?2 AND generation>=?3)
@@ -150,94 +155,202 @@ pub(super) fn snapshot(
     })
 }
 
-/// Commit what a Pack made (`output`) of a turn's `input`.
-pub(super) fn commit(
-    home: &mut super::Home,
-    auth: Authority<'_>,
-    turn: &TurnContext,
-    snapshot: ActorSnapshot,
-    (input, output): (&Value, Value),
+struct OwnedEffect {
+    id: String,
+    class: EffectClass,
+    payload: Vec<u8>,
+    reservation: i64,
+}
+
+/// A valid proposal with its Objects staged, ready for the ledger's writer.
+pub(super) struct Admitted {
+    turn: Arc<TurnContext>,
+    expected_revision: i64,
     request_digest: [u8; 32],
     admitted_now: i64,
-) -> Result<Receipt> {
-    ensure!(!home.resources_fenced, "reopen Home after K3 failure");
-    let writer = &mut home.writer;
-    let t: Proposal = serde_json::from_value(output)?;
-    ensure!(
-        t.actor_id == turn.actor && t.op_id == turn.op_id,
-        "Pack changed turn identity"
-    );
-    amount(t.expected_version)?;
-    ensure!(t.expected_version == snapshot.version, "stale revision");
-    super::resources::validate(writer, &turn.actor, &t.resources, admitted_now)?;
-    let state = serde_json::to_vec(&json!({
-        "state": t.state.unwrap_or(snapshot.state), "atMs": admitted_now, "opId": t.op_id
-    }))?;
-    let record = serde_json::to_vec(&json!({
-        "input": input, "resources": t.resources, "events": t.events, "atMs": admitted_now
-    }))?;
+    state: Vec<u8>,
+    record: Vec<u8>,
+    messages: Vec<(String, Vec<u8>)>,
+    wakes: Vec<(i64, Vec<u8>)>,
+    effects: Vec<OwnedEffect>,
+    resources: Vec<ResourceChange>,
+    objects: Vec<ObjectRef>,
+}
+
+impl Admitted {
+    pub(super) fn new(
+        cas: &LocalCas,
+        turn: Arc<TurnContext>,
+        snapshot: ActorSnapshot,
+        input: &Value,
+        output: Value,
+        request_digest: [u8; 32],
+        admitted_now: i64,
+    ) -> Result<Self> {
+        let t: Proposal = serde_json::from_value(output)?;
+        ensure!(
+            t.actor_id == turn.actor && t.op_id == turn.op_id,
+            "Pack changed turn identity"
+        );
+        amount(t.expected_version)?;
+        ensure!(t.expected_version == snapshot.version, "stale revision");
+        let state = serde_json::to_vec(&json!({
+            "state": t.state.unwrap_or(snapshot.state), "atMs": admitted_now, "opId": t.op_id
+        }))?;
+        let record = serde_json::to_vec(&json!({
+            "input": input, "resources": t.resources, "events": t.events, "atMs": admitted_now
+        }))?;
+        let mut messages = Vec::new();
+        for m in t.messages {
+            ensure!(!m.recipient.trim().is_empty(), "missing recipient");
+            messages.push((m.recipient, serde_json::to_vec(&m.payload)?));
+        }
+        let mut wakes = Vec::new();
+        for w in t.wakes {
+            amount(w.at_ms)?;
+            wakes.push((w.at_ms, serde_json::to_vec(&w.payload)?));
+        }
+        Ok(Self {
+            expected_revision: t.expected_version,
+            request_digest,
+            admitted_now,
+            state,
+            record,
+            messages,
+            wakes,
+            effects: effects(t.effects, t.reservations)?,
+            resources: t.resources,
+            objects: stage(cas, &t.objects)?,
+            turn,
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        let payloads = self.messages.iter().map(|(_, payload)| payload.len());
+        let effects = self.effects.iter().map(|effect| effect.payload.len());
+        self.state.len() + self.record.len() + payloads.sum::<usize>() + effects.sum::<usize>()
+    }
+
+    /// Blocking.
+    pub(super) fn commit(
+        self,
+        ledger: &Ledger,
+        revoked: RevokedDevices,
+        rows: Option<CoreRows>,
+    ) -> Result<Receipt> {
+        let class = match self.turn.priority {
+            TransitionPriority::Foreground => WriteClass::Command,
+            TransitionPriority::Background => WriteClass::Background {
+                bytes: self.bytes(),
+            },
+        };
+        ledger.write(class, move |home| {
+            let receipt = self.write(home, &revoked)?;
+            if let Some(rows) = rows
+                && !receipt.replay
+            {
+                rows(home, &receipt)?;
+            }
+            home.keep(self.objects);
+            Ok(receipt)
+        })
+    }
+
+    fn write(&self, home: &mut HomeWriter, revoked: &RevokedDevices) -> Result<Receipt> {
+        let turn = &self.turn;
+        let authority = turn.peer.authority(&turn.owner_scope)?;
+        // The device may have been revoked while the Pack ran.
+        revoked.check(authority)?;
+        let messages: Vec<_> = self
+            .messages
+            .iter()
+            .map(|(recipient, payload)| Message { recipient, payload })
+            .collect();
+        let wakes: Vec<_> = self
+            .wakes
+            .iter()
+            .map(|(at_ms, payload)| Wake {
+                at_ms: *at_ms,
+                payload,
+            })
+            .collect();
+        let effects: Vec<_> = self
+            .effects
+            .iter()
+            .map(|effect| EffectIntent {
+                effect_id: &effect.id,
+                class: effect.class,
+                payload: &effect.payload,
+                reservation: effect.reservation,
+            })
+            .collect();
+        let transition = Transition {
+            priority: turn.priority,
+            authority,
+            actor: &turn.actor,
+            home_epoch: turn.home_epoch,
+            expected_revision: self.expected_revision,
+            op_id: &turn.op_id,
+            request_digest: self.request_digest,
+            created_at_ms: turn.created_at_ms,
+            state: &self.state,
+            messages: &messages,
+            wakes: &wakes,
+            effects: &effects,
+            objects: &self.objects,
+        };
+        let meta = TurnMeta {
+            component: Some(&turn.component),
+            delivery: turn.delivery,
+            record: Some(&self.record),
+        };
+        let receipt = home.commit_turn(&transition, meta)?;
+        if !receipt.replay {
+            let (now, changes) = (self.admitted_now, &self.resources);
+            super::resources::validate(home.db(), &turn.actor, changes, now)?;
+            super::resources::activate(home, &turn.actor, turn.home_epoch, changes, now)?;
+        }
+        Ok(receipt)
+    }
+}
+
+fn effects(intents: Vec<Intent>, reservations: Vec<Hold>) -> Result<Vec<OwnedEffect>> {
     let mut holds = BTreeMap::new();
-    for hold in &t.reservations {
+    for hold in reservations {
         amount(hold.reserved_minor)?;
         ensure!(
-            holds.insert(&hold.effect_id, hold.reserved_minor).is_none(),
+            holds.insert(hold.effect_id, hold.reserved_minor).is_none(),
             "duplicate reservation"
         );
     }
     let mut ids = BTreeSet::new();
     let mut effects = Vec::new();
-    let mut messages = Vec::new();
-    let mut wakes = Vec::new();
-    let encode = |value: &Value| serde_json::to_vec(value);
-    let payloads = t
-        .effects
-        .iter()
-        .map(|e| encode(&e.payload))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (e, payload) in t.effects.iter().zip(&payloads) {
+    for e in intents {
         ensure!(
-            !e.effect_id.trim().is_empty() && ids.insert(&e.effect_id),
+            !e.effect_id.trim().is_empty() && ids.insert(e.effect_id.clone()),
             "invalid effect identity"
         );
-        effects.push(EffectIntent {
-            effect_id: &e.effect_id,
+        effects.push(OwnedEffect {
             class: match e.class.as_str() {
                 "idempotent" => EffectClass::Idempotent,
                 "authoritative" => EffectClass::Authoritative,
                 "unverifiable" => EffectClass::Unverifiable,
                 _ => anyhow::bail!("invalid effect class"),
             },
-            payload,
+            payload: serde_json::to_vec(&e.payload)?,
             reservation: holds.remove(&e.effect_id).unwrap_or_default(),
+            id: e.effect_id,
         });
     }
     ensure!(holds.is_empty(), "reservation without effect");
-    let message_bytes = t
-        .messages
-        .iter()
-        .map(|m| encode(&m.payload))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (m, payload) in t.messages.iter().zip(&message_bytes) {
-        ensure!(!m.recipient.trim().is_empty(), "missing recipient");
-        messages.push(Message {
-            recipient: &m.recipient,
-            payload,
-        });
-    }
-    let wake_bytes = t
-        .wakes
-        .iter()
-        .map(|w| encode(&w.payload))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (w, payload) in t.wakes.iter().zip(&wake_bytes) {
-        amount(w.at_ms)?;
-        wakes.push(Wake {
-            at_ms: w.at_ms,
-            payload,
-        });
-    }
+    Ok(effects)
+}
+
+/// Pin published Objects until the commit. The disk work is done here, beside
+/// the writer.
+fn stage(cas: &LocalCas, blobs: &[Blob]) -> Result<Vec<ObjectRef>> {
     let mut objects = Vec::new();
-    for blob in &t.objects {
+    for blob in blobs {
         amount(blob.size_bytes)?;
         ensure!(
             blob.content_type
@@ -245,52 +358,24 @@ pub(super) fn commit(
                 .is_none_or(|s| !s.trim().is_empty()),
             "invalid content type"
         );
-        let bytes = writer.cas().read(&blob.sha256)?;
+        let bytes = cas.read(&blob.sha256)?;
         ensure!(
             i64::try_from(bytes.len())? == blob.size_bytes,
             "CAS size mismatch"
         );
-        objects.push(writer.cas().stage(&bytes)?);
+        objects.push(cas.stage(&bytes)?);
     }
-    CrashPoint::BeforeCommit.hit();
-    let transition = Transition {
-        priority: turn.priority,
-        authority: auth,
-        actor: &turn.actor,
-        home_epoch: turn.home_epoch,
-        expected_revision: t.expected_version,
-        op_id: &turn.op_id,
-        request_digest,
-        created_at_ms: turn.created_at_ms,
-        state: &state,
-        messages: &messages,
-        wakes: &wakes,
-        effects: &effects,
-        objects: &objects,
-    };
-    let receipt = writer.commit_turn(
-        &transition,
-        TurnMeta {
-            component: Some(&turn.component),
-            delivery: turn.delivery,
-            record: Some(&record),
-        },
-    )?;
-    CrashPoint::AfterCommit.hit();
-    if !receipt.replay {
-        home.activate(&turn.actor, turn.home_epoch, &t.resources, admitted_now)?;
-    }
-    Ok(receipt)
+    Ok(objects)
 }
 
 // Avoid re-executing a Pack after a lost ACK, even across a generation
 // change. HomeWriter repeats the comparison transactionally for racing turns.
 pub(super) fn replay(
-    writer: &HomeWriter,
+    ledger: &Ledger,
     turn: &TurnContext,
     digest: [u8; 32],
 ) -> Result<Option<Receipt>> {
-    writer.checkpoints().with_reader(|db| {
+    ledger.read(|db| {
         let mut query = db.prepare("SELECT receipt,revision,actor,request_digest FROM seen_ops
             JOIN log USING(receipt) WHERE owner_scope=?1 AND op_id=?2 AND
             (created_at_ms>=?3 OR EXISTS(SELECT 1 FROM effects e WHERE e.receipt=seen_ops.receipt AND charged IS NULL))")?;

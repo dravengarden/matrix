@@ -429,21 +429,24 @@ async fn turn(ingress: Ingress, body: Result<Json<TurnPayload>, JsonRejection>) 
         })
         .await?;
     let receipt = service
-        .run_turn(&Turn {
-            actor: &payload.actor,
-            component: payload.component_id.as_deref(),
-            delivery: None,
-            owner_scope: &owner_scope,
-            op_id: &payload.op_id,
-            origin: origin.borrowed(),
-            home_epoch,
-            created_at_ms: chrono::Utc::now().timestamp_millis(),
-            priority: match payload.priority {
-                Priority::Foreground => TransitionPriority::Foreground,
-                Priority::Background => TransitionPriority::Background,
+        .run_turn(
+            &Turn {
+                actor: &payload.actor,
+                component: payload.component_id.as_deref(),
+                delivery: None,
+                owner_scope: &owner_scope,
+                op_id: &payload.op_id,
+                origin: origin.borrowed(),
+                home_epoch,
+                created_at_ms: chrono::Utc::now().timestamp_millis(),
+                priority: match payload.priority {
+                    Priority::Foreground => TransitionPriority::Foreground,
+                    Priority::Background => TransitionPriority::Background,
+                },
+                input: payload.input,
             },
-            input: payload.input,
-        })
+            None,
+        )
         .await
         .map_err(ApiError::turn)?;
     Ok(reply(

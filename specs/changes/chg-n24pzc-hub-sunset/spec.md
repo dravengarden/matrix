@@ -134,7 +134,8 @@ Live numbers from Hawk, seven days to 2026-12-22, counted per minute:
 | Turns, dispatches | 2,386 and 2,971 in seven days; at most 7 dispatches per minute |
 
 Benchmark on a scratch ledger. It is one run of a Bun script on a loaded host,
-not the Rust host, so Stage 1 repeats it there:
+not the Rust host. Stage 1 repeated it there. Its figures and what is still open
+are in req-ab5312:
 
 | Step | p50 ms | p99 ms |
 | --- | --- | --- |

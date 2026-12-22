@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    actor_ledger::HomeWriter,
+    actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
 };
 use crate::{
@@ -689,7 +689,7 @@ fn open_parts(
         home_id: config.home_id,
         role: NodeRole::SessionHome,
         daily_budget_cap_minor: config.daily_budget_cap_minor,
-        wal_cap_frames: 1024,
+        wal_cap_frames: DEFAULT_WAL_CAP_FRAMES,
     };
     let startup = epoch_record::startup(&config.state_dir, &settings.home_id)?;
     let writer = HomeWriter::open(

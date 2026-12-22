@@ -5,14 +5,18 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{ActorRuntimeHost, now_ms};
-use crate::actor_ledger::{EffectClass, EffectIntent, Transition, TransitionPriority};
+use super::{ActorRuntimeHost, now_ms, turn::Peer};
+use crate::actor_ledger::{EffectClass, EffectIntent, Transition, TransitionPriority, WriteClass};
 use crate::home_admission::{
     AdmissionError, AdmissionOrigin, SessionAdmissionReceipt, SessionCreateRequest,
 };
 
 // Mirror HomeAdmissionService's private K1 translation at the commit boundary.
 fn commit_error(error: anyhow::Error) -> AdmissionError {
+    let error = match error.downcast::<AdmissionError>() {
+        Ok(refused) => return refused,
+        Err(error) => error,
+    };
     match error.to_string().as_str() {
         "operation conflict" => AdmissionError::IdempotencyConflict,
         "daily budget exhausted" => AdmissionError::DailyBudgetExceeded,
@@ -46,14 +50,12 @@ impl<B, E> ActorRuntimeHost<B, E> {
         origin: AdmissionOrigin<'_>,
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<SessionAdmissionReceipt, AdmissionError> {
-        let mut home = self.home.lock();
-        if home.resources_fenced {
-            return Err(AdmissionError::HomeUnavailable {
-                home_id: home_id.into(),
-            });
-        }
-        let now = now();
-        let authority = home.admission.authorize(home_id, &origin, now)?;
+        let now = {
+            let mut admission = self.admission.lock();
+            let now = now();
+            admission.authorize(home_id, &origin, now)?;
+            now
+        };
         if [
             request.create_request_id,
             request.actor_id,
@@ -73,29 +75,42 @@ impl<B, E> ActorRuntimeHost<B, E> {
         let payload = canonical(home_id, request)?;
         let request_digest: [u8; 32] = Sha256::digest(&payload).into();
         let op_id = format!("session-create:{}", request.create_request_id);
-        let epoch = home.writer.epoch().map_err(AdmissionError::Ledger)?;
-        let receipt = home
-            .writer
-            .commit(&Transition {
-                priority: TransitionPriority::Foreground,
-                authority,
-                actor: request.actor_id,
-                home_epoch: epoch,
-                expected_revision: 0,
-                op_id: &op_id,
-                request_digest,
-                created_at_ms: request.created_at_ms.min(now),
-                state: &serde_json::to_vec(&(request_digest, request))
-                    .map_err(AdmissionError::Encoding)?,
-                messages: &[],
-                wakes: &[],
-                objects: &[],
-                effects: &[EffectIntent {
-                    effect_id: &op_id,
-                    class: EffectClass::Unverifiable,
-                    payload: &payload,
-                    reservation: request.budget_minor,
-                }],
+        let state =
+            serde_json::to_vec(&(request_digest, request)).map_err(AdmissionError::Encoding)?;
+        let created_at_ms = request.created_at_ms.min(now);
+        let reservation = request.budget_minor;
+        let (peer, scope, actor) = (
+            Peer::of(&origin),
+            home_id.to_owned(),
+            request.actor_id.to_owned(),
+        );
+        let (revoked, epoch) = (self.revoked.clone(), self.ledger.epoch());
+        let id = op_id.clone();
+        let receipt = self
+            .ledger
+            .write(WriteClass::Command, move |home| {
+                let authority = peer.authority(&scope)?;
+                revoked.check(authority)?;
+                home.commit(&Transition {
+                    priority: TransitionPriority::Foreground,
+                    authority,
+                    actor: &actor,
+                    home_epoch: epoch,
+                    expected_revision: 0,
+                    op_id: &id,
+                    request_digest,
+                    created_at_ms,
+                    state: &state,
+                    messages: &[],
+                    wakes: &[],
+                    objects: &[],
+                    effects: &[EffectIntent {
+                        effect_id: &id,
+                        class: EffectClass::Unverifiable,
+                        payload: &payload,
+                        reservation,
+                    }],
+                })
             })
             .map_err(commit_error)?;
         Ok(SessionAdmissionReceipt {

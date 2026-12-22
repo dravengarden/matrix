@@ -145,9 +145,10 @@ connections. Keep realtime stream data off SQLite.
 Verify `sqlite_version() >= 3.54.1`, `journal_mode=WAL`,
 `synchronous=FULL` and `foreign_keys=ON` at startup on the relevant
 connections. Refuse write admission on mismatch. Use a read-only pool
-alongside the single writer. The `PASSIVE` checkpoint controller exempts
-backup connections from reader cancellation. Pause background writes at
-the WAL cap instead of cancelling `VACUUM INTO`.
+alongside the single writer of req-ab5312. The `PASSIVE` checkpoint
+controller exempts backup connections from reader cancellation. A backup
+pins the WAL while it runs. The WAL may grow to 256 MiB meanwhile. At that
+cap background writes pause instead of cancelling `VACUUM INTO`.
 
 Keep Plain Local CAS under a UID-isolated `0700` root. For each new blob
 use `write temp → digest → fsync(file) → atomic publish → fsync(dir) →
@@ -162,8 +163,10 @@ rebuilt and never participates in admission. Back up sequentially using
 snapshot references from collection through copy. Publish a manifest
 only for a complete set and validate it and referenced bytes on restore.
 
-While it serves, the Controller checkpoints the ledger and collects
-unreferenced Objects every five minutes.
+A checkpoint starts whenever 16 MiB have gathered in the WAL. It copies them
+beside the writer, which then copies only what came since. The Controller
+also checkpoints the ledger and collects unreferenced Objects every five
+minutes.
 
 A backup marks its copy of the ledger as a snapshot. It leaves out the
 revocation floors, the epoch record and the Pack deployment store, which stay
@@ -189,8 +192,11 @@ off the host. Close these gaps before the transcript moves into the ledger:
 - **Size.** Every backup copies all Objects again, within fixed limits (90 s
   for the snapshot, 60 s for the archive), and keeps 14 days. Copy only new
   Objects and derive the limits from the size.
+- **Disk.** The same unit copies the main Store (3 GB) and `evals.sqlite` at full
+  speed on the ledger's disk. Pace those copies as well.
 - **Checkpoints.** The online copy holds a read on the ledger, which delays
-  checkpoints while it runs. Measure the WAL under transcript load.
+  checkpoints while it runs. The Controller does not see that copy, so the WAL
+  cap does not apply to it. Measure the WAL under transcript load.
 - **Order.** The host copies the main Store, `evals.sqlite`, then the ledger;
   the order above omits the main Store. Settle one order that covers it. A
   session can also change its owner between two copies. Prevent that during a
@@ -354,7 +360,6 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
-||||||| parent of c27728ccd (Freeze what Claude sees and test what a restart sends it)
 
 ### ADDED req-ev1a10: The Claude boundary is frozen in the gate
 
@@ -457,7 +462,11 @@ the last one and prunes the rest every five minutes, in small transactions.
   and backups protect bytes as in req-ab5305.
 - A settled effect keeps its identity for good. Its payload goes once its
   operation can no longer be repeated.
-- A deleted actor keeps no history.
+- A deleted actor keeps no history. It is fenced in the commit that deletes
+  it. Its queue entries and unsent effects are cleared in the same small steps,
+  and nothing of it runs meanwhile.
+- Pruning runs as background work of req-ab5312. User commands pass it, and it
+  stops for the next pass while a backup keeps the WAL at its cap.
 
 The schema only grows, so the previous release opens the ledger, reads its
 receipts and work, and keeps committing. States it writes to `log` move to the
@@ -470,6 +479,8 @@ Source: `components/store/src/actor_ledger/history.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_object_in_undelivered_work_survives_pruning`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_earlier_release_keeps_a_released_object_for_its_grace`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::expired_releases_go_in_bounded_steps`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_is_fenced_at_once_and_cleared_in_steps`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::pruning_lets_a_command_pass_and_stops_for_a_backup`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_leaves_no_history`
 - Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_message_to_a_deleted_actor_answers_the_sender`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
@@ -494,6 +505,95 @@ Source: `components/store/src/actor_ledger/core_rows.rs`.
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::each_scope_and_component_has_a_core_sender_of_its_own`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_panic_leaves_no_transaction_open`
 - Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_hold_and_release_objects`
+
+### ADDED req-ab5312: One thread writes the ledger and shares its commits
+
+One thread per Home owns the writing connection. Turns, effect updates and
+Core rows reach it as jobs. Jobs that wait together share one commit and one
+fsync. Each is a savepoint, so a refused job leaves nothing behind and does
+not affect its neighbours. No caller hears of success before the commit is
+durable. If the shared commit fails, every caller in it is told so.
+
+- User commands and the host's own bookkeeping commit at once, ahead of
+  background work. Background work waits at most 5 ms for company, and one
+  commit takes at most 128 background jobs or 1 MiB of them.
+- At most 256 commands, and 1024 background jobs or 16 MiB, wait. Beyond that
+  a job is refused with `LedgerBusy` before anything is written. Bookkeeping,
+  such as the outcome of an effect or a revocation, is never refused.
+- Pack calls, Object staging and reads of a snapshot happen outside the
+  writer. A job that was accepted is written even if its caller has gone or
+  the Home is closing.
+
+Turns of one actor run one at a time, so they queue instead of failing on a
+stale revision. A user's turn goes ahead of waiting background turns of the
+same actor. Different actors do not wait for each other. K1 and K3 changes of
+a turn share its commit, so there is no state between them to recover.
+
+A Home MUST carry 20 user turns per second beside 300 appends per second of
+Core rows while a backup runs. A turn commits within 10 ms at the median and
+50 ms at the 99th percentile, an append within 25 ms at the 99th percentile.
+
+**The median meets the budget. The 99th percentile follows the sync latency of
+the disk and misses it under build load.** Every run of 2026-12-22 on Hawk was on fast0
+(XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
+the second minute. All values are milliseconds, p50 / p99.
+
+| Run | Load average | Turn, no backup | Turn, backups | Append, no backup | Append, backups |
+| --- | --- | --- | --- | --- | --- |
+| Backups at full speed | 19–26 | not run | 41 / 183 | not run | 39 / 189 |
+| Backups at 128 MiB/s | 16–25 | 4.7 / 131 | 4.3 / 124 | 5.9 / 133 | 6.2 / 124 |
+| The same, traced | 14–38 | 5.9 / 159 | 3.9 / 49.2 | 6.7 / 158 | 5.8 / 48.9 |
+
+The disk causes the slow commits. In the traced run an unrelated process
+overwrote 8 KiB and synced it every 10 ms on the same disk. Of 171 commits
+over 20 ms in the first minute, 148 overlapped a sync of that process that took
+over 10 ms. Of 7581 commits under 5 ms, none did. Other work wrote most of the
+365 MiB/s. In 11.5 s without a stall, at load 30–35, commands took 0.6 / 2.8 and
+appends 3.5 / 7.1 in the writer.
+
+The live ledger is on the root disk (ext4), not on fast0. Two probes of five
+minutes compared both disks at the same time, with an 8 KiB overwrite and a
+sync every 10 ms:
+
+| Disk and call | Load average | p50 | p99 | p99.9 | Maximum | Over 50 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Root, `fdatasync` | 10–26 | 0.07 | 0.41 | 12.3 | 28 | 0 |
+| fast0, `fdatasync` | 10–26 | 0.07 | 27.6 | 33.6 | 48 | 0 |
+| Root, `fsync` | 7–18 | 0.15 | 0.79 | 19.4 | 44 | 0 |
+| Root, `fdatasync` | 7–18 | 0.06 | 0.28 | 9.5 | 26 | 0 |
+| fast0, `fsync` | 7–18 | 0.22 | 9.7 | 74.6 | 264 | 106 of 27623 |
+| fast0, `fdatasync` | 7–18 | 0.07 | 18.0 | 28.5 | 36 | 0 |
+
+The bundled SQLite calls `fsync`. Do not tune the writer any further against the
+host's disk, and do not move the ledger to fast0.
+
+Stage 6 measures the commit time on the live ledger while sessions move. If the
+99th percentile of a turn stays above 50 ms for a day:
+
+1. Move no further session. Sessions that have moved stay, because a slow
+   commit delays an answer but loses nothing and repeats nothing.
+2. Run a sync probe beside the ledger, with a file of its own on the same disk.
+   If it is fast while commits are slow, the fault is ours: fix it before the
+   next move.
+3. If the disk is slow, find what writes to it and slow that down or move it
+   away, backups and builds first.
+4. If that is not enough, ask the owner of Hawk for a disk share for Matrix.
+   `matrix.service` has `IOWeight=2000`, but no I/O controller uses it today.
+   Building SQLite with `fdatasync` also shortens each sync. It rebuilds the
+   worker and Machine too, so it is a release of its own.
+
+Source: `components/store/src/actor_ledger/writer.rs`,
+`components/server-runtime/src/actor_runtime/lanes.rs`
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::waiting_jobs_share_one_commit_and_commands_go_first`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_full_queue_refuses_commands_but_never_bookkeeping`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::a_lost_transaction_fails_everyone_in_it_and_nobody_after`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::closing_writes_what_was_accepted_and_frees_the_home`
+- Verified-by: `test:components/store/src/actor_ledger/tests/writer.rs::checkpoints_keep_up_and_survive_a_long_reader`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/lanes.rs::commands_pass_background_work_and_abandoned_turns_are_skipped`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::turns_on_one_actor_queue_instead_of_racing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own`
+- Verified-by: manual:Run `home_carries_peak_load_during_a_backup` on the target host and compare its figures with the budget above.
 
 ### ADDED req-sw4rm7: Swarm state lives in an actor
 

@@ -1,7 +1,11 @@
 //! Rows that Rust Core keeps in the ledger, such as a transcript. They
 //! commit together with a message to an actor, or with the actor's own
 //! transition, so neither can exist without the other (req-ab5311).
-use std::{cell::RefCell, marker::PhantomData, ops::Deref};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    ops::Deref,
+};
 
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -68,6 +72,7 @@ pub struct CoreTx<'a, D> {
     cas: &'a LocalCas,
     /// Pinned until the commit, or a collector could take the bytes first.
     pins: &'a RefCell<Vec<ObjectRef>>,
+    sent: &'a Cell<bool>,
     tables: PhantomData<D>,
 }
 
@@ -178,6 +183,7 @@ impl<D: CoreTables> CoreTx<'_, D> {
         self.db
             .prepare_cached("INSERT INTO messages VALUES(?,?,?)")?
             .execute(params![receipt, recipient, payload])?;
+        self.sent.set(true);
         Ok(true)
     }
 }
@@ -233,17 +239,19 @@ impl HomeWriter {
         &mut self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T>,
     ) -> Result<T> {
-        let pins = RefCell::default();
+        let (pins, sent) = (RefCell::default(), Cell::new(false));
         let cas = self.cas().clone();
         let tx = self.immediate()?;
         let written = write(&CoreTx {
             db: &tx,
             cas: &cas,
             pins: &pins,
+            sent: &sent,
             tables: PhantomData,
         })?;
         tx.commit()?;
         self.keep(pins.into_inner());
+        self.work_queued |= sent.get();
         Ok(written)
     }
 }
