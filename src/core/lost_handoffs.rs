@@ -63,12 +63,27 @@ fn has_ledger(cmid: &str) -> bool {
         || (Hub::tracks_delivery(cmid) && !Hub::is_client_cmid(cmid))
 }
 
+/// Such a prompt, as its in-flight record has it.
+pub struct LostHandoff {
+    pub session: SessionMeta,
+    command_id: String,
+    handoff: Handoff,
+}
+
+impl LostHandoff {
+    #[must_use]
+    pub fn cmid(&self) -> &str {
+        &self.handoff.cmid
+    }
+}
+
 impl Hub {
-    /// Settle every such prompt whose fate is decided. Whether some are left.
-    pub fn settle_lost_handoffs(&self, owner: impl Fn(&SessionMeta) -> HandoffOwner) -> bool {
-        let mut left = false;
-        for meta in self.session_list() {
-            let stored = self.setting(&persisted_in_flight_key(&meta.id));
+    /// Every such prompt whose fate is still open here. A cold session does
+    /// not know what its transcript has: ask that before giving one up.
+    pub fn lost_handoffs(&self) -> Vec<LostHandoff> {
+        let mut lost = Vec::new();
+        for session in self.session_list() {
+            let stored = self.setting(&persisted_in_flight_key(&session.id));
             for row in parse_persisted_in_flight_state(stored.as_ref()).prompts {
                 let Ok(handoff) = serde_json::from_value::<Handoff>(row.prompt) else {
                     continue;
@@ -78,30 +93,55 @@ impl Hub {
                 {
                     continue;
                 }
-                if self.is_cmid_already_echoed(&meta.id, &handoff.cmid)
-                    || self.recovery_draft_stored(&meta.id, &handoff.cmid)
+                let one = LostHandoff {
+                    session: session.clone(),
+                    command_id: row.command_id,
+                    handoff,
+                };
+                if self.is_cmid_already_echoed(&session.id, one.cmid())
+                    || self.recovery_draft_stored(&session.id, one.cmid())
                 {
-                    self.mutate_in_flight_prompts(
-                        &meta.id,
-                        InFlightPromptMutation::RetireCommand {
-                            command_id: row.command_id,
-                        },
-                    );
-                    continue;
-                }
-                left = true;
-                // A parked prompt keeps its record until the draft is stored.
-                if !self.is_cmid_parked_or_fenced(&meta.id, &handoff.cmid)
-                    && !owner(&meta).may_have(&handoff.turn_id)
-                {
-                    self.park_lost_handoff(&meta.id, handoff);
+                    self.retire_lost_handoff(&one);
+                } else {
+                    lost.push(one);
                 }
             }
         }
-        left
+        lost
     }
 
-    fn park_lost_handoff(&self, session: &str, handoff: Handoff) {
+    /// Whether its worker, or the draft on its way to the store, decides.
+    #[must_use]
+    pub fn lost_handoff_waits(&self, lost: &LostHandoff, owner: &HandoffOwner) -> bool {
+        self.is_cmid_parked_or_fenced(&lost.session.id, lost.cmid())
+            || owner.may_have(&lost.handoff.turn_id)
+    }
+
+    /// The prompt is in the transcript or in a stored draft.
+    pub fn retire_lost_handoff(&self, lost: &LostHandoff) {
+        // The echo or the draft answers a cancel that came too late.
+        self.forget_cancel(&lost.session.id, lost.cmid());
+        self.mutate_in_flight_prompts(
+            &lost.session.id,
+            InFlightPromptMutation::RetireCommand {
+                command_id: lost.command_id.clone(),
+            },
+        );
+    }
+
+    /// The transcript does not have it. The prompt keeps its record until the
+    /// draft is stored. The draft answers a cancel.
+    pub fn park_lost_handoff(&self, lost: LostHandoff) {
+        let LostHandoff {
+            session, handoff, ..
+        } = lost;
+        let session = session.id.as_str();
+        // The worker may have spoken while the transcript was read.
+        if !self.handed_over(session, &handoff.cmid)
+            || self.is_cmid_already_echoed(session, &handoff.cmid)
+        {
+            return;
+        }
         let cmid = Some(handoff.cmid);
         let content = crate::session_context::without_preamble(
             self,

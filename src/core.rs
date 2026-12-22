@@ -100,7 +100,7 @@ pub use session_residency::ColdRestoreProjection;
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
-pub use lost_handoffs::HandoffOwner;
+pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;

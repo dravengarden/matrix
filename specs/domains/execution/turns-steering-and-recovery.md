@@ -207,7 +207,10 @@ acknowledged. Neither the queue nor the drafts nor the transcript shows it.
 Shortly after the Machine has reported its workers, or after ten minutes
 without the Machine, each such prompt of any provider is visible again. It is
 in the transcript when its worker has it. Otherwise it becomes one recovery
-draft, with a note that its delivery is unknown. While a worker may still show
+draft, with a note that its delivery is unknown. The stored transcript decides
+this, also for a session that is not in memory. A prompt it has becomes no
+draft, and while it cannot be read the prompt keeps its record and no draft is
+made. A cancel of the prompt gets one answer. While a worker may still show
 that it has the prompt, the prompt waits for that answer. It is never sent by
 itself, and a client that submits it again adds nothing. When the worker shows
 the prompt after the draft was made, the same Controller process removes the
@@ -287,6 +290,12 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echoed_prompt_of_a_cold_session_becomes_no_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echo_before_the_restored_tail_is_found`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_prompt_the_transcript_does_not_have_becomes_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_unreadable_transcript_keeps_the_record`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_cancelled_prompt_without_a_worker_becomes_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_cancel_after_the_restart_is_answered_once`
 
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
 
