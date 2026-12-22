@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.272.0 records Machine browser 1.1.3 with Google Chrome
+159.0.8154.112 (from 157.0.8103.38) and the current Ubuntu 26.04 runtime
+closure. The patched display server, policies and launcher behavior are
+unchanged. A profile opened by this runtime needs Reset on an older one.
+No shared component changes.
+
 Component release 3.271.0 records provider-runtime 1.3.126 with
 claude-agent-acp 0.119.0 (Claude Agent SDK 0.3.353). Claude Code 3.20.188
 builds it from source with all 5 deltas rebased without conflict; Claude

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-08T12:47:51Z",
+  "generated_at": "2026-12-22T04:50:04Z",
   "distribution": {
     "id": "ubuntu",
     "version_id": "26.04",
@@ -10,12 +10,12 @@
   },
   "browser": {
     "package": "google-chrome-stable",
-    "version": "157.0.8103.38-1",
-    "browser_version": "157.0.8103.38",
-    "size": 147633324,
-    "sha256": "a62b277dc03da2cff50cc04589deb66f6875be339c066d46adb49b49eedb629d",
+    "version": "159.0.8154.112-1",
+    "browser_version": "159.0.8154.112",
+    "size": 151773312,
+    "sha256": "41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84",
     "urls": [
-      "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_157.0.8103.38-1_amd64.deb",
+      "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb",
       "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
     ]
   },
@@ -460,13 +460,13 @@
     },
     {
       "name": "gcc-16-base",
-      "version": "16-20260322-1ubuntu1",
-      "filename": "pool/main/g/gcc-16/gcc-16-base_16-20260322-1ubuntu1_amd64.deb",
-      "size": 38296,
-      "sha256": "281b3188840a7abdca85a02eb2609b0efad852e8994b3804a0e4227ec4ec3f90",
+      "version": "16-20260322-1ubuntu1.1",
+      "filename": "pool/main/g/gcc-16/gcc-16-base_16-20260322-1ubuntu1.1_amd64.deb",
+      "size": 38432,
+      "sha256": "8a023eac6371ce5e088911eeccf40b185c99b769bb9c44c498d877781cda716d",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/gcc-16-base_16-20260322-1ubuntu1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/gcc-16-base_16-20260322-1ubuntu1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/gcc-16-base_16-20260322-1ubuntu1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/gcc-16-base_16-20260322-1ubuntu1.1_amd64.deb"
       ]
     },
     {
@@ -515,24 +515,24 @@
     },
     {
       "name": "libasound2-data",
-      "version": "1.2.15.3-1ubuntu1.1",
-      "filename": "pool/main/a/alsa-lib/libasound2-data_1.2.15.3-1ubuntu1.1_all.deb",
-      "size": 19568,
-      "sha256": "aad0eb27b9fab12c9fa9ed0b223c7ce871003fd3a564ad8eca4ecdea978ac347",
+      "version": "1.2.15.3-1ubuntu1.3",
+      "filename": "pool/main/a/alsa-lib/libasound2-data_1.2.15.3-1ubuntu1.3_all.deb",
+      "size": 19924,
+      "sha256": "5e5da9b434af4d26d61ad9abe5446242504c78e7f14340d268e2efb45f1f6026",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/libasound2-data_1.2.15.3-1ubuntu1.1_all.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libasound2-data_1.2.15.3-1ubuntu1.1_all.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/libasound2-data_1.2.15.3-1ubuntu1.3_all.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libasound2-data_1.2.15.3-1ubuntu1.3_all.deb"
       ]
     },
     {
       "name": "libasound2t64",
-      "version": "1.2.15.3-1ubuntu1.1",
-      "filename": "pool/main/a/alsa-lib/libasound2t64_1.2.15.3-1ubuntu1.1_amd64.deb",
-      "size": 415812,
-      "sha256": "96e20cf5c9095ef54ba46fccffea5c01cf2de17a1012c5683a67e43504a6d726",
+      "version": "1.2.15.3-1ubuntu1.3",
+      "filename": "pool/main/a/alsa-lib/libasound2t64_1.2.15.3-1ubuntu1.3_amd64.deb",
+      "size": 416402,
+      "sha256": "821e9229e2161646445bd6a885b702da2de06b210d5a66aa500de354c2da6dda",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/libasound2t64_1.2.15.3-1ubuntu1.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libasound2t64_1.2.15.3-1ubuntu1.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/libasound2t64_1.2.15.3-1ubuntu1.3_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libasound2t64_1.2.15.3-1ubuntu1.3_amd64.deb"
       ]
     },
     {
@@ -559,13 +559,13 @@
     },
     {
       "name": "libatomic1",
-      "version": "16-20260322-1ubuntu1",
-      "filename": "pool/main/g/gcc-16/libatomic1_16-20260322-1ubuntu1_amd64.deb",
-      "size": 11396,
-      "sha256": "82fa61135e7154d7958feaa91ec1808a688eb1e0e06822ab35e99e2480feb148",
+      "version": "16-20260322-1ubuntu1.1",
+      "filename": "pool/main/g/gcc-16/libatomic1_16-20260322-1ubuntu1.1_amd64.deb",
+      "size": 11404,
+      "sha256": "1d9603234c6caf7ecb6b14f2bff93b608620065b8cf5560f42bd8401b651e81b",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libatomic1_16-20260322-1ubuntu1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libatomic1_16-20260322-1ubuntu1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libatomic1_16-20260322-1ubuntu1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libatomic1_16-20260322-1ubuntu1.1_amd64.deb"
       ]
     },
     {
@@ -603,46 +603,46 @@
     },
     {
       "name": "libavahi-client3",
-      "version": "0.8-18ubuntu1.1",
-      "filename": "pool/main/a/avahi/libavahi-client3_0.8-18ubuntu1.1_amd64.deb",
-      "size": 27220,
-      "sha256": "a0677750521663c898d25ddd0566127712ff4803108ec67182330a27fce85774",
+      "version": "0.8-18ubuntu1.1.26.04.1",
+      "filename": "pool/main/a/avahi/libavahi-client3_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+      "size": 27234,
+      "sha256": "1fa1147d591478f10dad499623b749cb78853139a19bd2a195916181ec7b831e",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-client3_0.8-18ubuntu1.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-client3_0.8-18ubuntu1.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-client3_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-client3_0.8-18ubuntu1.1.26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libavahi-common-data",
-      "version": "0.8-18ubuntu1.1",
-      "filename": "pool/main/a/avahi/libavahi-common-data_0.8-18ubuntu1.1_amd64.deb",
-      "size": 27194,
-      "sha256": "db013cab614418c47073faac4e16f652cb4532458cd8b919f70c717f235d1091",
+      "version": "0.8-18ubuntu1.1.26.04.1",
+      "filename": "pool/main/a/avahi/libavahi-common-data_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+      "size": 27304,
+      "sha256": "46f37ba45d958ae0c9fc3b6aab9a50c69f01bdac0114a912ba05d58cb23b3737",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-common-data_0.8-18ubuntu1.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-common-data_0.8-18ubuntu1.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-common-data_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-common-data_0.8-18ubuntu1.1.26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libavahi-common3",
-      "version": "0.8-18ubuntu1.1",
-      "filename": "pool/main/a/avahi/libavahi-common3_0.8-18ubuntu1.1_amd64.deb",
-      "size": 23580,
-      "sha256": "2213977fd25dab90f3566d3163576955eb74dc89954c48ba6e2bd960fdcd45e2",
+      "version": "0.8-18ubuntu1.1.26.04.1",
+      "filename": "pool/main/a/avahi/libavahi-common3_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+      "size": 23610,
+      "sha256": "6bb7843543870227b84aa12f139f90a35bd190d0662bb4034c58434dd62468f3",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-common3_0.8-18ubuntu1.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-common3_0.8-18ubuntu1.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/a/avahi/libavahi-common3_0.8-18ubuntu1.1.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libavahi-common3_0.8-18ubuntu1.1.26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libblkid1",
-      "version": "2.41.3-3ubuntu2.2",
-      "filename": "pool/main/u/util-linux/libblkid1_2.41.3-3ubuntu2.2_amd64.deb",
-      "size": 126098,
-      "sha256": "929ebedb610fa4dfa16cada763cea7e8ed4bd37c68573563410614189bd4e537",
+      "version": "2.41.3-3ubuntu2.4",
+      "filename": "pool/main/u/util-linux/libblkid1_2.41.3-3ubuntu2.4_amd64.deb",
+      "size": 125996,
+      "sha256": "7d84426bbda16a1dcd0f971b33d3f153f216f031cc02ebf65ce6161d9e26974c",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libblkid1_2.41.3-3ubuntu2.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libblkid1_2.41.3-3ubuntu2.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libblkid1_2.41.3-3ubuntu2.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libblkid1_2.41.3-3ubuntu2.4_amd64.deb"
       ]
     },
     {
@@ -680,35 +680,35 @@
     },
     {
       "name": "libc-bin",
-      "version": "2.43-2ubuntu2.4",
-      "filename": "pool/main/g/glibc/libc-bin_2.43-2ubuntu2.4_amd64.deb",
-      "size": 700954,
-      "sha256": "bc4f50a0aebbb348598749c291a3742f9485d94b044715d382388607b9159a1b",
+      "version": "2.43-2ubuntu2.8",
+      "filename": "pool/main/g/glibc/libc-bin_2.43-2ubuntu2.8_amd64.deb",
+      "size": 701106,
+      "sha256": "f890c70313734279294846091b35cfe51d02a462795e86b7768b22535bb2defb",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-bin_2.43-2ubuntu2.4_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libc-bin_2.43-2ubuntu2.4_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-bin_2.43-2ubuntu2.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libc-bin_2.43-2ubuntu2.8_amd64.deb"
       ]
     },
     {
       "name": "libc-gconv-modules-extra",
-      "version": "2.43-2ubuntu2.4",
-      "filename": "pool/main/g/glibc/libc-gconv-modules-extra_2.43-2ubuntu2.4_amd64.deb",
-      "size": 1362202,
-      "sha256": "c2194b87c7f628722036bbe9f9bbdf20c1ebdb05ecd68b7a3a52dd1a76f3c5d6",
+      "version": "2.43-2ubuntu2.8",
+      "filename": "pool/main/g/glibc/libc-gconv-modules-extra_2.43-2ubuntu2.8_amd64.deb",
+      "size": 1363280,
+      "sha256": "bc4cc8e34b91444100fe7b5e184efbe41bb2fb1cff8bcbcb3f401b8f8a773a61",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-gconv-modules-extra_2.43-2ubuntu2.4_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libc-gconv-modules-extra_2.43-2ubuntu2.4_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-gconv-modules-extra_2.43-2ubuntu2.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libc-gconv-modules-extra_2.43-2ubuntu2.8_amd64.deb"
       ]
     },
     {
       "name": "libc6",
-      "version": "2.43-2ubuntu2.4",
-      "filename": "pool/main/g/glibc/libc6_2.43-2ubuntu2.4_amd64.deb",
-      "size": 2104056,
-      "sha256": "a613b457f3ff9c84ebd28af8a05afdec22605ad9aed87c71e3a6ae5170aeb9ca",
+      "version": "2.43-2ubuntu2.8",
+      "filename": "pool/main/g/glibc/libc6_2.43-2ubuntu2.8_amd64.deb",
+      "size": 2104972,
+      "sha256": "1e4e2e2194a5fb6261d733097117a9df7437211d14bbe05c573c1047ce2b549e",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.43-2ubuntu2.4_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.43-2ubuntu2.4_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.43-2ubuntu2.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.43-2ubuntu2.8_amd64.deb"
       ]
     },
     {
@@ -790,24 +790,24 @@
     },
     {
       "name": "libcups2t64",
-      "version": "2.4.16-1ubuntu1.3",
-      "filename": "pool/main/c/cups/libcups2t64_2.4.16-1ubuntu1.3_amd64.deb",
-      "size": 268968,
-      "sha256": "2617a78cbd830310e31813420ea34159347f1121709d2f00c93a87fa666bfcda",
+      "version": "2.4.16-1ubuntu1.6",
+      "filename": "pool/main/c/cups/libcups2t64_2.4.16-1ubuntu1.6_amd64.deb",
+      "size": 271142,
+      "sha256": "7f5bf56a2ec8e80279d78ddf0eb623b2cbe0ab7ab90dc908a16a47fbbb2cf347",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/c/cups/libcups2t64_2.4.16-1ubuntu1.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libcups2t64_2.4.16-1ubuntu1.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/c/cups/libcups2t64_2.4.16-1ubuntu1.6_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libcups2t64_2.4.16-1ubuntu1.6_amd64.deb"
       ]
     },
     {
       "name": "libcurl3t64-gnutls",
-      "version": "8.18.0-1ubuntu2.8",
-      "filename": "pool/main/c/curl/libcurl3t64-gnutls_8.18.0-1ubuntu2.8_amd64.deb",
-      "size": 421066,
-      "sha256": "8db913e1fa5a694ca6ba7b828bd18c5204e6853ac07fe7ed9c6e1f94e3444d8e",
+      "version": "8.18.0-1ubuntu2.9",
+      "filename": "pool/main/c/curl/libcurl3t64-gnutls_8.18.0-1ubuntu2.9_amd64.deb",
+      "size": 422646,
+      "sha256": "769cfaf793ab8a6f8c01e12dd5cf77f085719bcfe74e66bbb23eb815ada59cbb",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/c/curl/libcurl3t64-gnutls_8.18.0-1ubuntu2.8_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libcurl3t64-gnutls_8.18.0-1ubuntu2.8_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/c/curl/libcurl3t64-gnutls_8.18.0-1ubuntu2.9_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libcurl3t64-gnutls_8.18.0-1ubuntu2.9_amd64.deb"
       ]
     },
     {
@@ -845,13 +845,13 @@
     },
     {
       "name": "libdbus-1-3",
-      "version": "1.16.2-2ubuntu4",
-      "filename": "pool/main/d/dbus/libdbus-1-3_1.16.2-2ubuntu4_amd64.deb",
-      "size": 186306,
-      "sha256": "af7be2be588d15a16c696ab43ba3e92bd5f9a6850e8780234059b02a67716e58",
+      "version": "1.16.2-2ubuntu4.1",
+      "filename": "pool/main/d/dbus/libdbus-1-3_1.16.2-2ubuntu4.1_amd64.deb",
+      "size": 180924,
+      "sha256": "a85cc6d27b993ed740898191953646d447d0b9d766491462aed331800223b1a6",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/d/dbus/libdbus-1-3_1.16.2-2ubuntu4_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libdbus-1-3_1.16.2-2ubuntu4_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/d/dbus/libdbus-1-3_1.16.2-2ubuntu4.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libdbus-1-3_1.16.2-2ubuntu4.1_amd64.deb"
       ]
     },
     {
@@ -867,46 +867,46 @@
     },
     {
       "name": "libdrm-amdgpu1",
-      "version": "2.4.131-1",
-      "filename": "pool/main/libd/libdrm/libdrm-amdgpu1_2.4.131-1_amd64.deb",
-      "size": 23178,
-      "sha256": "f992d3b87be69d160d433626e2144f6446946143cb83bdc71adef71766783de0",
+      "version": "2.4.134-3~ubuntu0.26.04.1",
+      "filename": "pool/main/libd/libdrm/libdrm-amdgpu1_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
+      "size": 23242,
+      "sha256": "26e3fadee04545c2f33e4ef9f947e1b0b7df0825c73317ad3a8817b7b51ee763",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.131-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-amdgpu1_2.4.131-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-amdgpu1_2.4.134-3~ubuntu0.26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libdrm-common",
-      "version": "2.4.131-1",
-      "filename": "pool/main/libd/libdrm/libdrm-common_2.4.131-1_all.deb",
-      "size": 9774,
-      "sha256": "a32b8d623c04310d049cde28cdbbd339575cdc26c8dc741d7de708a954eff528",
+      "version": "2.4.134-3~ubuntu0.26.04.1",
+      "filename": "pool/main/libd/libdrm/libdrm-common_2.4.134-3~ubuntu0.26.04.1_all.deb",
+      "size": 8438,
+      "sha256": "8ce768d299c8bce7b12f10cb2547cabb51b4f85263e9e84995dfaaf687d41980",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-common_2.4.131-1_all.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-common_2.4.131-1_all.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-common_2.4.134-3~ubuntu0.26.04.1_all.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-common_2.4.134-3~ubuntu0.26.04.1_all.deb"
       ]
     },
     {
       "name": "libdrm-intel1",
-      "version": "2.4.131-1",
-      "filename": "pool/main/libd/libdrm/libdrm-intel1_2.4.131-1_amd64.deb",
+      "version": "2.4.134-3~ubuntu0.26.04.1",
+      "filename": "pool/main/libd/libdrm/libdrm-intel1_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
       "size": 66680,
-      "sha256": "77411c3b93c8756862a18ccaa4413a65777f40819abdd1468954ba859c8aa740",
+      "sha256": "ef06c478d7452b3f871a582000b42824ea993ce4e8b61f644ab57c542ead0c8f",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-intel1_2.4.131-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-intel1_2.4.131-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm-intel1_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-intel1_2.4.134-3~ubuntu0.26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libdrm2",
-      "version": "2.4.131-1",
-      "filename": "pool/main/libd/libdrm/libdrm2_2.4.131-1_amd64.deb",
-      "size": 42304,
-      "sha256": "b87e6f715d0795a88b53fbe268004a1acbd0d728da0cc0ab9108aff5ab4e1929",
+      "version": "2.4.134-3~ubuntu0.26.04.1",
+      "filename": "pool/main/libd/libdrm/libdrm2_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
+      "size": 41014,
+      "sha256": "dffb657f7f1b31d7b8510e486ed36bebd3a01984dd6d4d57f748860241be6779",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm2_2.4.131-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm2_2.4.131-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm2_2.4.134-3~ubuntu0.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm2_2.4.134-3~ubuntu0.26.04.1_amd64.deb"
       ]
     },
     {
@@ -922,13 +922,13 @@
     },
     {
       "name": "libegl-mesa0",
-      "version": "26.0.8-1ubuntu0.3",
-      "filename": "pool/main/m/mesa/libegl-mesa0_26.0.8-1ubuntu0.3_amd64.deb",
-      "size": 133774,
-      "sha256": "938813d9d6bb7ccf8315af1f8bb2770ad4b9d240ad177f0da420db3e94600d6b",
+      "version": "26.2.4-1ubuntu1~26.04.1",
+      "filename": "pool/main/m/mesa/libegl-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+      "size": 134946,
+      "sha256": "27b9681671621096e8f39f0a7ae2b1608e3e359ed0b47d6dfa62fe3174fdea21",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libegl-mesa0_26.0.8-1ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libegl-mesa0_26.0.8-1ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libegl-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libegl-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb"
       ]
     },
     {
@@ -966,13 +966,13 @@
     },
     {
       "name": "libexpat1",
-      "version": "2.7.4-1ubuntu0.2",
-      "filename": "pool/main/e/expat/libexpat1_2.7.4-1ubuntu0.2_amd64.deb",
-      "size": 98836,
-      "sha256": "0063e68d742facfd3c46d7d7df9eb0d85f13e0fc294908a4f138d45557607837",
+      "version": "2.7.4-1ubuntu0.5",
+      "filename": "pool/main/e/expat/libexpat1_2.7.4-1ubuntu0.5_amd64.deb",
+      "size": 102294,
+      "sha256": "dad080f7263c7f2298c03f8909e2e32f60aec8a3ed6201fcaf71b15d6b3fb9fc",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.7.4-1ubuntu0.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libexpat1_2.7.4-1ubuntu0.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.7.4-1ubuntu0.5_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libexpat1_2.7.4-1ubuntu0.5_amd64.deb"
       ]
     },
     {
@@ -1032,24 +1032,24 @@
     },
     {
       "name": "libgbm1",
-      "version": "26.0.8-1ubuntu0.3",
-      "filename": "pool/main/m/mesa/libgbm1_26.0.8-1ubuntu0.3_amd64.deb",
-      "size": 49194,
-      "sha256": "5d2d1eaf0f72c5a2c4aef692e5660c6fa61e46542c4d9cb5593ba8bd020b2eea",
+      "version": "26.2.4-1ubuntu1~26.04.1",
+      "filename": "pool/main/m/mesa/libgbm1_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+      "size": 50316,
+      "sha256": "9463c8f952271f212b1b735bdff4071073e4d4bf3082417462a00a33215e7148",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libgbm1_26.0.8-1ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libgbm1_26.0.8-1ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libgbm1_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libgbm1_26.2.4-1ubuntu1~26.04.1_amd64.deb"
       ]
     },
     {
       "name": "libgcc-s1",
-      "version": "16-20260322-1ubuntu1",
-      "filename": "pool/main/g/gcc-16/libgcc-s1_16-20260322-1ubuntu1_amd64.deb",
-      "size": 80312,
-      "sha256": "2fb4d81c14fdf34251639ae82f5181f9f98480ea16125d535571ac1be9db3065",
+      "version": "16-20260322-1ubuntu1.1",
+      "filename": "pool/main/g/gcc-16/libgcc-s1_16-20260322-1ubuntu1.1_amd64.deb",
+      "size": 80306,
+      "sha256": "834fc1d3daaf53ed5dda13a9ac16695f48cc54797557dbb86db90db64e4f7c5e",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libgcc-s1_16-20260322-1ubuntu1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libgcc-s1_16-20260322-1ubuntu1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libgcc-s1_16-20260322-1ubuntu1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libgcc-s1_16-20260322-1ubuntu1.1_amd64.deb"
       ]
     },
     {
@@ -1087,13 +1087,13 @@
     },
     {
       "name": "libgl1-mesa-dri",
-      "version": "26.0.8-1ubuntu0.3",
-      "filename": "pool/main/m/mesa/libgl1-mesa-dri_26.0.8-1ubuntu0.3_amd64.deb",
-      "size": 38166,
-      "sha256": "585dfac64d7ca95a9813faad9f14c361d788069b7578859fb426c657dd528f08",
+      "version": "26.2.4-1ubuntu1~26.04.1",
+      "filename": "pool/main/m/mesa/libgl1-mesa-dri_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+      "size": 31456,
+      "sha256": "842e0e0329dbf48e3a81c87c054828f8667ebac130f650f8154699c7827d7548",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libgl1-mesa-dri_26.0.8-1ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libgl1-mesa-dri_26.0.8-1ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libgl1-mesa-dri_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libgl1-mesa-dri_26.2.4-1ubuntu1~26.04.1_amd64.deb"
       ]
     },
     {
@@ -1131,13 +1131,13 @@
     },
     {
       "name": "libglx-mesa0",
-      "version": "26.0.8-1ubuntu0.3",
-      "filename": "pool/main/m/mesa/libglx-mesa0_26.0.8-1ubuntu0.3_amd64.deb",
-      "size": 125602,
-      "sha256": "17ff6239daaf75337d3697c1e5f1ef3e190c4c2dd73a9f0edfc36868ef41905c",
+      "version": "26.2.4-1ubuntu1~26.04.1",
+      "filename": "pool/main/m/mesa/libglx-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+      "size": 127178,
+      "sha256": "a45ed187c5d67b840b81f9511603fb0eae341efdae4f70c600b19a1a6f48b3d6",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libglx-mesa0_26.0.8-1ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libglx-mesa0_26.0.8-1ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/libglx-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libglx-mesa0_26.2.4-1ubuntu1~26.04.1_amd64.deb"
       ]
     },
     {
@@ -1197,13 +1197,13 @@
     },
     {
       "name": "libgssapi-krb5-2",
-      "version": "1.22.1-2ubuntu4.1",
-      "filename": "pool/main/k/krb5/libgssapi-krb5-2_1.22.1-2ubuntu4.1_amd64.deb",
-      "size": 146908,
-      "sha256": "d156dd940bff6dec8b6880cd0da4d515398d03d7b2e8b3163a935e701f80aa27",
+      "version": "1.22.1-2ubuntu4.4",
+      "filename": "pool/main/k/krb5/libgssapi-krb5-2_1.22.1-2ubuntu4.4_amd64.deb",
+      "size": 146922,
+      "sha256": "b86c8ab24f3b09b62f58322baa5e4800ce84b36a72203d117358fccbe73308e0",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libgssapi-krb5-2_1.22.1-2ubuntu4.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libgssapi-krb5-2_1.22.1-2ubuntu4.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libgssapi-krb5-2_1.22.1-2ubuntu4.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libgssapi-krb5-2_1.22.1-2ubuntu4.4_amd64.deb"
       ]
     },
     {
@@ -1241,35 +1241,35 @@
     },
     {
       "name": "libheif-plugin-aomdec",
-      "version": "1.21.2-3ubuntu0.6",
-      "filename": "pool/main/libh/libheif/libheif-plugin-aomdec_1.21.2-3ubuntu0.6_amd64.deb",
-      "size": 15510,
-      "sha256": "502594310c052b626cb4ab0fcfaa2a9e7132cd073809f2603ef8b2334a490475",
+      "version": "1.21.2-3ubuntu0.8",
+      "filename": "pool/main/libh/libheif/libheif-plugin-aomdec_1.21.2-3ubuntu0.8_amd64.deb",
+      "size": 16206,
+      "sha256": "dff54951937af159821c9e8ebf3634f8c93653dbb0446b0d04254e756f26905c",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libh/libheif/libheif-plugin-aomdec_1.21.2-3ubuntu0.6_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif-plugin-aomdec_1.21.2-3ubuntu0.6_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libh/libheif/libheif-plugin-aomdec_1.21.2-3ubuntu0.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif-plugin-aomdec_1.21.2-3ubuntu0.8_amd64.deb"
       ]
     },
     {
       "name": "libheif-plugin-dav1d",
-      "version": "1.21.2-3ubuntu0.6",
-      "filename": "pool/universe/libh/libheif/libheif-plugin-dav1d_1.21.2-3ubuntu0.6_amd64.deb",
-      "size": 11120,
-      "sha256": "e17eeb37687a5505c6c911e46ac3ba61ecd2ca238d15943cd93ae16305ea5202",
+      "version": "1.21.2-3ubuntu0.8",
+      "filename": "pool/universe/libh/libheif/libheif-plugin-dav1d_1.21.2-3ubuntu0.8_amd64.deb",
+      "size": 11118,
+      "sha256": "40723af622a81b57514677d6ffd589e351e72127e8bf1c74b2142f519d42c8e0",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/universe/libh/libheif/libheif-plugin-dav1d_1.21.2-3ubuntu0.6_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif-plugin-dav1d_1.21.2-3ubuntu0.6_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/universe/libh/libheif/libheif-plugin-dav1d_1.21.2-3ubuntu0.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif-plugin-dav1d_1.21.2-3ubuntu0.8_amd64.deb"
       ]
     },
     {
       "name": "libheif1",
-      "version": "1.21.2-3ubuntu0.6",
-      "filename": "pool/main/libh/libheif/libheif1_1.21.2-3ubuntu0.6_amd64.deb",
-      "size": 550142,
-      "sha256": "a7971dc57fc86dbdfe646100be4fffcca099fed1d69d092f9303b321ae11ff17",
+      "version": "1.21.2-3ubuntu0.8",
+      "filename": "pool/main/libh/libheif/libheif1_1.21.2-3ubuntu0.8_amd64.deb",
+      "size": 551952,
+      "sha256": "853f2f37dec47dbdee57a1752b532b79fb2875239a5b669cc9241cf34d3e32c4",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libh/libheif/libheif1_1.21.2-3ubuntu0.6_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif1_1.21.2-3ubuntu0.6_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libh/libheif/libheif1_1.21.2-3ubuntu0.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libheif1_1.21.2-3ubuntu0.8_amd64.deb"
       ]
     },
     {
@@ -1351,24 +1351,24 @@
     },
     {
       "name": "libjxl0.11",
-      "version": "0.11.1-6ubuntu4.2",
-      "filename": "pool/main/j/jpeg-xl/libjxl0.11_0.11.1-6ubuntu4.2_amd64.deb",
-      "size": 1269230,
-      "sha256": "ad047c32784c7e3d1119f32c164876ae8f60c545c25354c9d673a958eef183df",
+      "version": "0.11.1-6ubuntu4.4",
+      "filename": "pool/main/j/jpeg-xl/libjxl0.11_0.11.1-6ubuntu4.4_amd64.deb",
+      "size": 1269460,
+      "sha256": "534eb3472f8089f3c60838b2f16993b7423530158bb1ed52752a14f252925fdd",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/j/jpeg-xl/libjxl0.11_0.11.1-6ubuntu4.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libjxl0.11_0.11.1-6ubuntu4.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/j/jpeg-xl/libjxl0.11_0.11.1-6ubuntu4.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libjxl0.11_0.11.1-6ubuntu4.4_amd64.deb"
       ]
     },
     {
       "name": "libk5crypto3",
-      "version": "1.22.1-2ubuntu4.1",
-      "filename": "pool/main/k/krb5/libk5crypto3_1.22.1-2ubuntu4.1_amd64.deb",
-      "size": 81998,
-      "sha256": "8e99ef104a6bf49bea708747fdf4c28eb4fcebd6dba9e55ecfa919211eb5ab75",
+      "version": "1.22.1-2ubuntu4.4",
+      "filename": "pool/main/k/krb5/libk5crypto3_1.22.1-2ubuntu4.4_amd64.deb",
+      "size": 82038,
+      "sha256": "74488bb9511e4f6f0e9af71caaab66f8b45f7d5edb770725e6057cd41117fdc8",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libk5crypto3_1.22.1-2ubuntu4.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libk5crypto3_1.22.1-2ubuntu4.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libk5crypto3_1.22.1-2ubuntu4.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libk5crypto3_1.22.1-2ubuntu4.4_amd64.deb"
       ]
     },
     {
@@ -1384,24 +1384,24 @@
     },
     {
       "name": "libkrb5-3",
-      "version": "1.22.1-2ubuntu4.1",
-      "filename": "pool/main/k/krb5/libkrb5-3_1.22.1-2ubuntu4.1_amd64.deb",
-      "size": 360714,
-      "sha256": "54612a2019863c44d80218f40d40670c3684108f4b2a760aae644ab68457e239",
+      "version": "1.22.1-2ubuntu4.4",
+      "filename": "pool/main/k/krb5/libkrb5-3_1.22.1-2ubuntu4.4_amd64.deb",
+      "size": 361446,
+      "sha256": "ee7da68d1bfebc6149655a93426259ccb7b8ef0ee3c8a8b883bf2b22d6ebe83f",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libkrb5-3_1.22.1-2ubuntu4.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libkrb5-3_1.22.1-2ubuntu4.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libkrb5-3_1.22.1-2ubuntu4.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libkrb5-3_1.22.1-2ubuntu4.4_amd64.deb"
       ]
     },
     {
       "name": "libkrb5support0",
-      "version": "1.22.1-2ubuntu4.1",
-      "filename": "pool/main/k/krb5/libkrb5support0_1.22.1-2ubuntu4.1_amd64.deb",
-      "size": 33546,
-      "sha256": "127d735efece139dfb7109ac3709da7eb8923bef090c20a10dbaf4c4fa45001d",
+      "version": "1.22.1-2ubuntu4.4",
+      "filename": "pool/main/k/krb5/libkrb5support0_1.22.1-2ubuntu4.4_amd64.deb",
+      "size": 35150,
+      "sha256": "9d82b8e581f7cab4ca79a740bef747e199768ea4ab49065f5982255f06738faa",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libkrb5support0_1.22.1-2ubuntu4.1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libkrb5support0_1.22.1-2ubuntu4.1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/k/krb5/libkrb5support0_1.22.1-2ubuntu4.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libkrb5support0_1.22.1-2ubuntu4.4_amd64.deb"
       ]
     },
     {
@@ -1417,35 +1417,35 @@
     },
     {
       "name": "libldap-common",
-      "version": "2.6.10+dfsg-1ubuntu5",
-      "filename": "pool/main/o/openldap/libldap-common_2.6.10+dfsg-1ubuntu5_all.deb",
-      "size": 36036,
-      "sha256": "919b209f5040c1dca1d9c3912521e4bc476028c2e16905ab09347004a599a722",
+      "version": "2.6.13+dfsg-0ubuntu0.26.04.1",
+      "filename": "pool/main/o/openldap/libldap-common_2.6.13+dfsg-0ubuntu0.26.04.1_all.deb",
+      "size": 25838,
+      "sha256": "704cf2c9f4958609b0c5317207049cac715f9361c161c9013d3e8a50c6d8fbdc",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/o/openldap/libldap-common_2.6.10+dfsg-1ubuntu5_all.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libldap-common_2.6.10+dfsg-1ubuntu5_all.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/o/openldap/libldap-common_2.6.13+dfsg-0ubuntu0.26.04.1_all.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libldap-common_2.6.13+dfsg-0ubuntu0.26.04.1_all.deb"
       ]
     },
     {
       "name": "libldap2",
-      "version": "2.6.10+dfsg-1ubuntu5",
-      "filename": "pool/main/o/openldap/libldap2_2.6.10+dfsg-1ubuntu5_amd64.deb",
-      "size": 204284,
-      "sha256": "8d3a361e8655a0ff4a390243059949fa6f22d42d0e266f58b57c124eb21d2993",
+      "version": "2.6.13+dfsg-0ubuntu0.26.04.1",
+      "filename": "pool/main/o/openldap/libldap2_2.6.13+dfsg-0ubuntu0.26.04.1_amd64.deb",
+      "size": 194106,
+      "sha256": "5778309ad5239bea3e2b5e2ffc7549943a558e66e5f453b08efa8c9e0b499dd5",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/o/openldap/libldap2_2.6.10+dfsg-1ubuntu5_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libldap2_2.6.10+dfsg-1ubuntu5_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/o/openldap/libldap2_2.6.13+dfsg-0ubuntu0.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libldap2_2.6.13+dfsg-0ubuntu0.26.04.1_amd64.deb"
       ]
     },
     {
-      "name": "libllvm21",
-      "version": "1:21.1.8-6ubuntu1",
-      "filename": "pool/main/l/llvm-toolchain-21/libllvm21_21.1.8-6ubuntu1_amd64.deb",
-      "size": 30710558,
-      "sha256": "9e758998dcb4aa27abbe64f2dee7bc490d9eb0721afa334a82a2b1bf6c7648f9",
+      "name": "libllvm22",
+      "version": "1:22.1.2-1ubuntu1",
+      "filename": "pool/universe/l/llvm-toolchain-22/libllvm22_22.1.2-1ubuntu1_amd64.deb",
+      "size": 32105218,
+      "sha256": "c7724b2a524e3bbeadd997beeafccf44349d4b6f704f6af1bf76036223f5b342",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/l/llvm-toolchain-21/libllvm21_21.1.8-6ubuntu1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libllvm21_21.1.8-6ubuntu1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/universe/l/llvm-toolchain-22/libllvm22_22.1.2-1ubuntu1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libllvm22_22.1.2-1ubuntu1_amd64.deb"
       ]
     },
     {
@@ -1483,13 +1483,13 @@
     },
     {
       "name": "libmount1",
-      "version": "2.41.3-3ubuntu2.2",
-      "filename": "pool/main/u/util-linux/libmount1_2.41.3-3ubuntu2.2_amd64.deb",
-      "size": 159292,
-      "sha256": "7b8f05d4346049c50d846e1947ec12aff36f3dd44cbd5ee4e8505245cd86b461",
+      "version": "2.41.3-3ubuntu2.4",
+      "filename": "pool/main/u/util-linux/libmount1_2.41.3-3ubuntu2.4_amd64.deb",
+      "size": 159656,
+      "sha256": "5f11b997b46069bc82bf11f9f368f505ae57139d369be071c8edf12b6d561707",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libmount1_2.41.3-3ubuntu2.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libmount1_2.41.3-3ubuntu2.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libmount1_2.41.3-3ubuntu2.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libmount1_2.41.3-3ubuntu2.4_amd64.deb"
       ]
     },
     {
@@ -1538,13 +1538,13 @@
     },
     {
       "name": "libnghttp2-14",
-      "version": "1.68.0-2ubuntu0.2",
-      "filename": "pool/main/n/nghttp2/libnghttp2-14_1.68.0-2ubuntu0.2_amd64.deb",
-      "size": 71038,
-      "sha256": "9c92ca4435998b7981cf81f957177b71079563b022c282a4b8b7829113a5d08e",
+      "version": "1.68.0-2ubuntu0.3",
+      "filename": "pool/main/n/nghttp2/libnghttp2-14_1.68.0-2ubuntu0.3_amd64.deb",
+      "size": 71162,
+      "sha256": "850c0a3cb7c2b5b5b909acab0e343e60e59a81e985e03a84b3f0bacb45c67b6c",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/n/nghttp2/libnghttp2-14_1.68.0-2ubuntu0.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libnghttp2-14_1.68.0-2ubuntu0.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/n/nghttp2/libnghttp2-14_1.68.0-2ubuntu0.3_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libnghttp2-14_1.68.0-2ubuntu0.3_amd64.deb"
       ]
     },
     {
@@ -1593,46 +1593,46 @@
     },
     {
       "name": "libpango-1.0-0",
-      "version": "1.57.0-1",
-      "filename": "pool/main/p/pango1.0/libpango-1.0-0_1.57.0-1_amd64.deb",
-      "size": 240576,
-      "sha256": "309f30a8ea77e0264a3c8b66811188f5b788fe87b33be3cafd97c8f221235591",
+      "version": "1.57.0-1ubuntu0.1",
+      "filename": "pool/main/p/pango1.0/libpango-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+      "size": 235270,
+      "sha256": "aaca1e97c2c6c1149bb3f4ce8f85175a58fbc5ec1d7e01afeec3eedc15c3a3b2",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpango-1.0-0_1.57.0-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libpango-1.0-0_1.57.0-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpango-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpango-1.0-0_1.57.0-1ubuntu0.1_amd64.deb"
       ]
     },
     {
       "name": "libpangocairo-1.0-0",
-      "version": "1.57.0-1",
-      "filename": "pool/main/p/pango1.0/libpangocairo-1.0-0_1.57.0-1_amd64.deb",
-      "size": 29026,
-      "sha256": "a989e666bb0d64636a10a1253c949f92a282782d79d1725e0e1acc17282909a5",
+      "version": "1.57.0-1ubuntu0.1",
+      "filename": "pool/main/p/pango1.0/libpangocairo-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+      "size": 29030,
+      "sha256": "048b2422f81638d0d617a9bf0d6a21fd297374015f703460f128161e1e861851",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangocairo-1.0-0_1.57.0-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangocairo-1.0-0_1.57.0-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangocairo-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangocairo-1.0-0_1.57.0-1ubuntu0.1_amd64.deb"
       ]
     },
     {
       "name": "libpangoft2-1.0-0",
-      "version": "1.57.0-1",
-      "filename": "pool/main/p/pango1.0/libpangoft2-1.0-0_1.57.0-1_amd64.deb",
-      "size": 53260,
-      "sha256": "c1e08ebf03feded26a42a0f07f94789e5995b402d704d2faafdc86fffda0b28b",
+      "version": "1.57.0-1ubuntu0.1",
+      "filename": "pool/main/p/pango1.0/libpangoft2-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+      "size": 53282,
+      "sha256": "893abae8b9c4370d1ac3bc2f1ab9c941b6ac3babcc1be2d9a12a7150d79b3ac4",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangoft2-1.0-0_1.57.0-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangoft2-1.0-0_1.57.0-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangoft2-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangoft2-1.0-0_1.57.0-1ubuntu0.1_amd64.deb"
       ]
     },
     {
       "name": "libpangoxft-1.0-0",
-      "version": "1.57.0-1",
-      "filename": "pool/main/p/pango1.0/libpangoxft-1.0-0_1.57.0-1_amd64.deb",
-      "size": 20562,
-      "sha256": "8d2b4be34ebc5aeeae0b92506a8a13941a47fe39e5ef4ea767981b50ac638a61",
+      "version": "1.57.0-1ubuntu0.1",
+      "filename": "pool/main/p/pango1.0/libpangoxft-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+      "size": 20566,
+      "sha256": "c284803a864dc61ac6f36180f44d14c0bb7aa42c914a1b2e989a819c8593c045",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangoxft-1.0-0_1.57.0-1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangoxft-1.0-0_1.57.0-1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangoxft-1.0-0_1.57.0-1ubuntu0.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpangoxft-1.0-0_1.57.0-1ubuntu0.1_amd64.deb"
       ]
     },
     {
@@ -1736,24 +1736,24 @@
     },
     {
       "name": "libsasl2-2",
-      "version": "2.1.28+dfsg1-9ubuntu3",
-      "filename": "pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-9ubuntu3_amd64.deb",
-      "size": 53984,
-      "sha256": "11b9b2ce6702d86dd3dea60e08bd15255d7fd9545431a9e555eec47770404de0",
+      "version": "2.1.28+dfsg1-9ubuntu3.1",
+      "filename": "pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-9ubuntu3.1_amd64.deb",
+      "size": 53992,
+      "sha256": "b13380220012e9d1a3f7e871dedf8d2d3195d80e7e5977897b5e9187a015f28b",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-9ubuntu3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libsasl2-2_2.1.28+dfsg1-9ubuntu3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-9ubuntu3.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libsasl2-2_2.1.28+dfsg1-9ubuntu3.1_amd64.deb"
       ]
     },
     {
       "name": "libsasl2-modules-db",
-      "version": "2.1.28+dfsg1-9ubuntu3",
-      "filename": "pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3_amd64.deb",
-      "size": 21098,
-      "sha256": "1de7b83844537091315210afb466ff2cd022874db5a6a785ce06b41bd3507eb3",
+      "version": "2.1.28+dfsg1-9ubuntu3.1",
+      "filename": "pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3.1_amd64.deb",
+      "size": 18538,
+      "sha256": "372a12773425159e9db31992be06434d88d20be3163a147a41d17168834293af",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libsasl2-modules-db_2.1.28+dfsg1-9ubuntu3.1_amd64.deb"
       ]
     },
     {
@@ -1857,24 +1857,24 @@
     },
     {
       "name": "libsmartcols1",
-      "version": "2.41.3-3ubuntu2.2",
-      "filename": "pool/main/u/util-linux/libsmartcols1_2.41.3-3ubuntu2.2_amd64.deb",
-      "size": 84936,
-      "sha256": "aa2239ba7efd848bbdd5dcb11da9d4a91c81638414fe380f491d030d78f09ffb",
+      "version": "2.41.3-3ubuntu2.4",
+      "filename": "pool/main/u/util-linux/libsmartcols1_2.41.3-3ubuntu2.4_amd64.deb",
+      "size": 85140,
+      "sha256": "5a7dc990bec3f90c09d457ebbf6d1a4b6737001d8c6bd119830dcda8ad91b98b",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libsmartcols1_2.41.3-3ubuntu2.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libsmartcols1_2.41.3-3ubuntu2.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libsmartcols1_2.41.3-3ubuntu2.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libsmartcols1_2.41.3-3ubuntu2.4_amd64.deb"
       ]
     },
     {
       "name": "libsqlite3-0",
-      "version": "3.46.1-9ubuntu0.3",
-      "filename": "pool/main/s/sqlite3/libsqlite3-0_3.46.1-9ubuntu0.3_amd64.deb",
-      "size": 719538,
-      "sha256": "ff4b5a1e7c028a4bcc30076e4d8197aad1a910df44f4dc8dcf253e9ee9a3a367",
+      "version": "3.46.1-9ubuntu0.5",
+      "filename": "pool/main/s/sqlite3/libsqlite3-0_3.46.1-9ubuntu0.5_amd64.deb",
+      "size": 720300,
+      "sha256": "05cc6338ca5a99ade2db5318ec8f49fe806013ae3aad5ef1584bbeca0019bca1",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/s/sqlite3/libsqlite3-0_3.46.1-9ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libsqlite3-0_3.46.1-9ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/s/sqlite3/libsqlite3-0_3.46.1-9ubuntu0.5_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libsqlite3-0_3.46.1-9ubuntu0.5_amd64.deb"
       ]
     },
     {
@@ -1890,13 +1890,13 @@
     },
     {
       "name": "libssl3t64",
-      "version": "3.5.5-1ubuntu3.7",
-      "filename": "pool/main/o/openssl/libssl3t64_3.5.5-1ubuntu3.7_amd64.deb",
-      "size": 2368026,
-      "sha256": "3ff73e121f6cd4f19e80ab4329dfd914108b3936c9db3708200203a9b245b34d",
+      "version": "3.5.5-1ubuntu3.8",
+      "filename": "pool/main/o/openssl/libssl3t64_3.5.5-1ubuntu3.8_amd64.deb",
+      "size": 2367892,
+      "sha256": "db84746b7efdaf19e9466578366e27c7510ba38cebaa44221fe3d270bbe6d67e",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.5.5-1ubuntu3.7_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.5.5-1ubuntu3.7_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.5.5-1ubuntu3.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.5.5-1ubuntu3.8_amd64.deb"
       ]
     },
     {
@@ -1912,13 +1912,13 @@
     },
     {
       "name": "libstdc++6",
-      "version": "16-20260322-1ubuntu1",
-      "filename": "pool/main/g/gcc-16/libstdc++6_16-20260322-1ubuntu1_amd64.deb",
-      "size": 842676,
-      "sha256": "a32b9ad585e39bdc7bd15d1eae6293461e6d466859a1dd2f7862d1e40f89b9d8",
+      "version": "16-20260322-1ubuntu1.1",
+      "filename": "pool/main/g/gcc-16/libstdc++6_16-20260322-1ubuntu1.1_amd64.deb",
+      "size": 842572,
+      "sha256": "c5ec55659cb6ec16583cc929ec4fe4b2ef179708788120d98f0991745382a0a1",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libstdc++6_16-20260322-1ubuntu1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libstdc++6_16-20260322-1ubuntu1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/libstdc++6_16-20260322-1ubuntu1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libstdc++6_16-20260322-1ubuntu1.1_amd64.deb"
       ]
     },
     {
@@ -2011,13 +2011,13 @@
     },
     {
       "name": "libuuid1",
-      "version": "2.41.3-3ubuntu2.2",
-      "filename": "pool/main/u/util-linux/libuuid1_2.41.3-3ubuntu2.2_amd64.deb",
-      "size": 36688,
-      "sha256": "77e7078fbdb994e3c9c84ce6fc464f0451580d7f0b46c8770d0189b46959ad43",
+      "version": "2.41.3-3ubuntu2.4",
+      "filename": "pool/main/u/util-linux/libuuid1_2.41.3-3ubuntu2.4_amd64.deb",
+      "size": 36886,
+      "sha256": "0b5a224a741df07ada365da4c51962e28f21c467884e13d271cad68119efe7ed",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libuuid1_2.41.3-3ubuntu2.2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libuuid1_2.41.3-3ubuntu2.2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libuuid1_2.41.3-3ubuntu2.4_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libuuid1_2.41.3-3ubuntu2.4_amd64.deb"
       ]
     },
     {
@@ -2330,13 +2330,13 @@
     },
     {
       "name": "libxi6",
-      "version": "2:1.8.2-2",
-      "filename": "pool/main/libx/libxi/libxi6_1.8.2-2_amd64.deb",
-      "size": 33120,
-      "sha256": "b975dd89cac8c32a3cf622e1b7f5434db59f37eda87dfee399d0806d9953db0a",
+      "version": "2:1.8.2-2ubuntu0.26.04.2",
+      "filename": "pool/main/libx/libxi/libxi6_1.8.2-2ubuntu0.26.04.2_amd64.deb",
+      "size": 34434,
+      "sha256": "82c73debe1fe9a4f164fec8816dd01d25589bc62cf23a7101a490c6e817bb52a",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi6_1.8.2-2_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libxi6_1.8.2-2_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi6_1.8.2-2ubuntu0.26.04.2_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libxi6_1.8.2-2ubuntu0.26.04.2_amd64.deb"
       ]
     },
     {
@@ -2429,13 +2429,13 @@
     },
     {
       "name": "libxrender1",
-      "version": "1:0.9.12-1build1",
-      "filename": "pool/main/libx/libxrender/libxrender1_0.9.12-1build1_amd64.deb",
-      "size": 19204,
-      "sha256": "60b2f01e8124318e2a11049b82c764fd4c05c21adba11312e93ab116d6594f1e",
+      "version": "1:0.9.12-1ubuntu0.26.04.1",
+      "filename": "pool/main/libx/libxrender/libxrender1_0.9.12-1ubuntu0.26.04.1_amd64.deb",
+      "size": 19336,
+      "sha256": "f21f8a133c869b93bf7ff91bdf631bd039adef005babe79a4e4fbcda3cadc669",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxrender/libxrender1_0.9.12-1build1_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libxrender1_0.9.12-1build1_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxrender/libxrender1_0.9.12-1ubuntu0.26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libxrender1_0.9.12-1ubuntu0.26.04.1_amd64.deb"
       ]
     },
     {
@@ -2483,14 +2483,25 @@
       ]
     },
     {
-      "name": "libzstd1",
-      "version": "1.5.7+dfsg-3",
-      "filename": "pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-3_amd64.deb",
-      "size": 308174,
-      "sha256": "34365d611ccf1f717f90a92fbe52ed96ae1829ab9be363c68a83563322797f8f",
+      "name": "libz3-4",
+      "version": "4.13.3-1build1",
+      "filename": "pool/universe/z/z3/libz3-4_4.13.3-1build1_amd64.deb",
+      "size": 6887480,
+      "sha256": "40390573227a6965210a477554d6c9aa0ab51edcc0daad51db9352a6b9bfdeb4",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/libzstd1_1.5.7+dfsg-3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/universe/z/z3/libz3-4_4.13.3-1build1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libz3-4_4.13.3-1build1_amd64.deb"
+      ]
+    },
+    {
+      "name": "libzstd1",
+      "version": "1.5.7+dfsg-3ubuntu0.1",
+      "filename": "pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-3ubuntu0.1_amd64.deb",
+      "size": 304480,
+      "sha256": "12d958379a71fc393867e74934ad9b8ef48dbf0cf6fc52f6ca70543fcbc06697",
+      "urls": [
+        "http://archive.ubuntu.com/ubuntu/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-3ubuntu0.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libzstd1_1.5.7+dfsg-3ubuntu0.1_amd64.deb"
       ]
     },
     {
@@ -2506,24 +2517,24 @@
     },
     {
       "name": "mesa-libgallium",
-      "version": "26.0.8-1ubuntu0.3",
-      "filename": "pool/main/m/mesa/mesa-libgallium_26.0.8-1ubuntu0.3_amd64.deb",
-      "size": 11241306,
-      "sha256": "7f123a545774034793ba3516c5fad0be88de68ad91319a4b220d98b32a289451",
+      "version": "26.2.4-1ubuntu1~26.04.1",
+      "filename": "pool/main/m/mesa/mesa-libgallium_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+      "size": 12328482,
+      "sha256": "1fbcda09c805ddab93cb727d635ef9d7ee6baa5b0e0e6e942819de9905b9ddf9",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa-libgallium_26.0.8-1ubuntu0.3_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/mesa-libgallium_26.0.8-1ubuntu0.3_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa-libgallium_26.2.4-1ubuntu1~26.04.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/mesa-libgallium_26.2.4-1ubuntu1~26.04.1_amd64.deb"
       ]
     },
     {
       "name": "openssl-provider-legacy",
-      "version": "3.5.5-1ubuntu3.7",
-      "filename": "pool/main/o/openssl/openssl-provider-legacy_3.5.5-1ubuntu3.7_amd64.deb",
-      "size": 39682,
-      "sha256": "51cf418571059831096abd40e0bd5debaa1ae48a6f8d87d9e4e5f7f12aa4db52",
+      "version": "3.5.5-1ubuntu3.8",
+      "filename": "pool/main/o/openssl/openssl-provider-legacy_3.5.5-1ubuntu3.8_amd64.deb",
+      "size": 39676,
+      "sha256": "1cb7d6349ae57a98d4ef91f0b39d61bfc96ebc029814c0d13923faec538b9723",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl-provider-legacy_3.5.5-1ubuntu3.7_amd64.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/openssl-provider-legacy_3.5.5-1ubuntu3.7_amd64.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl-provider-legacy_3.5.5-1ubuntu3.8_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/openssl-provider-legacy_3.5.5-1ubuntu3.8_amd64.deb"
       ]
     },
     {
@@ -2561,13 +2572,13 @@
     },
     {
       "name": "tzdata",
-      "version": "2026e-0ubuntu0.26.04.1",
-      "filename": "pool/main/t/tzdata/tzdata_2026e-0ubuntu0.26.04.1_all.deb",
-      "size": 193180,
-      "sha256": "8859c96f6169bd81d6d4ec757929b9f92d56a0a906fde6fbd96f54bee476c742",
+      "version": "2026f-0ubuntu0.26.04.1",
+      "filename": "pool/main/t/tzdata/tzdata_2026f-0ubuntu0.26.04.1_all.deb",
+      "size": 193408,
+      "sha256": "4310a039863c3dbc4924c4c9521abe7810f8b73b41c166ff421fa09b4c123afa",
       "urls": [
-        "http://archive.ubuntu.com/ubuntu/pool/main/t/tzdata/tzdata_2026e-0ubuntu0.26.04.1_all.deb",
-        "https://launchpad.net/ubuntu/+archive/primary/+files/tzdata_2026e-0ubuntu0.26.04.1_all.deb"
+        "http://archive.ubuntu.com/ubuntu/pool/main/t/tzdata/tzdata_2026f-0ubuntu0.26.04.1_all.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/tzdata_2026f-0ubuntu0.26.04.1_all.deb"
       ]
     },
     {
