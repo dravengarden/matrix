@@ -1,8 +1,8 @@
 //! The drain policy as a table: each hold reason, its order, and which
 //! holds a manual send overrides.
 
-use super::DrainDecision;
 use super::*;
+use crate::matrix_session_rules::queue::Decision as DrainDecision;
 
 fn session_with_queue(id: &str) -> Hub {
     let hub = Hub::new();

@@ -43,6 +43,9 @@ trait Controller: Sized {
     async fn stall_account_writes(&self) -> Box<dyn std::any::Any>;
     /// Every waiting session waits for memory now, whatever it waited for.
     async fn run_short_of_memory(&self);
+    /// Sessions of one account need not start in turn after an outage. For the
+    /// cases that count what many sessions send.
+    fn start_without_gap(&self);
     /// The owner releases the account's hold.
     async fn release_account(&self);
     /// Lose the Machine connection and connect again.
@@ -102,6 +105,10 @@ macro_rules! suite {
             #[tokio::test]
             async fn released_sessions_start_in_turn_whatever_they_wait_for() {
                 cases::released_sessions_start_in_turn_whatever_they_wait_for::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn() {
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>().await;
             }
             #[tokio::test]
             async fn an_ordinary_failure_holds_no_other_session() {

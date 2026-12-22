@@ -1860,7 +1860,9 @@ impl Store {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        dispatch_storage!(self, delete_session(session_id))
+        dispatch_storage!(self, delete_session(session_id))?;
+        self.forget_deleted_session(session_id).await;
+        Ok(())
     }
 
     /// Hand free database pages back to the filesystem after a purge. Only

@@ -1232,6 +1232,7 @@ fn install_machine_runtime(
             let _ = teardown_hub.wake_queued_call_notice(session_id, completion_id);
         }
     }));
+    super::provider_accounts::controls::machine_connects(&state.accounts, &machine_id);
     if !router.install_if(machine_id.clone(), Arc::clone(&runtime), || {
         state.machine_control.is_current(connection)
     }) {

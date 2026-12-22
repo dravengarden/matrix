@@ -6,39 +6,17 @@
 //! reorder, removal or requeue can never leave an intent bound to the wrong
 //! row, and a Controller crash between two writes cannot split them. Only the
 //! head row carries one; every queue write ends any other row's intent.
+//!
+//! The rules live in [`request`]; this file keeps the rows, the settings and
+//! the order of their writes.
 use super::*;
-
-/// The resource wait of an admitted prompt whose execution Machine is offline
-/// or booting. While it is recorded, only the maintenance retry, which first
-/// checks that Machine, delivers the session's queue head.
-pub const TARGET_WAIT_REASON: &str = "the execution Machine is not ready";
-
-/// The persisted wait field that keeps an admitted prompt's right to the
-/// maintenance retry once its execution Machine is back but another resource
-/// (a worker slot, memory) now blocks it: the displayed reason changes, the
-/// retry eligibility does not.
-pub const TARGET_RETRY_FIELD: &str = "retry_target";
-
-/// How long a client may replay a held Send now whose reply it lost. A replay
-/// issued earlier is refused without effect; the Controller remembers every
-/// ended held command at least this long (plus [`HELD_SEND_CLOCK_SKEW_MS`]),
-/// so no replay inside it is mistaken for a new send.
-pub const HELD_SEND_REPLAY_HORIZON_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// How far ahead of the Controller a client clock may run. A command stamped
-/// further ahead is refused, so no replay can outlive the receipts.
-pub const HELD_SEND_CLOCK_SKEW_MS: i64 = 60 * 60 * 1000;
-
-/// The longest Send now command id a receipt records (client ids are ~40).
-pub const MAX_HELD_COMMAND_BYTES: usize = 128;
-
-/// Unexpired receipts one session may hold. Never evicted: past this a new
-/// Send now command is refused, so the ledger stays one bounded store write.
-const MAX_RECEIPTS: usize = 4096;
-
-/// How long an ended held command is remembered: every replay the window
-/// admits finds its receipt. Never evicted by count.
-const RECEIPT_RETENTION_MS: i64 = HELD_SEND_REPLAY_HORIZON_MS + HELD_SEND_CLOCK_SKEW_MS;
+use crate::matrix_session_rules::request::{self, Receipts, Request};
+use crate::matrix_session_rules::{Rules, queue, settled};
+pub use request::{
+    CLOCK_SKEW_MS as HELD_SEND_CLOCK_SKEW_MS, MAX_COMMAND_BYTES as MAX_HELD_COMMAND_BYTES,
+    REPLAY_HORIZON_MS as HELD_SEND_REPLAY_HORIZON_MS, RETRY_FIELD as TARGET_RETRY_FIELD,
+    TARGET_REASON as TARGET_WAIT_REASON, awaits_target as wait_awaits_target,
+};
 
 /// What a held Send now did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,185 +32,84 @@ pub enum HoldOutcome {
 /// The session's explicit-send bookkeeping beside its rows' intents.
 #[derive(Default)]
 pub(in crate::core) struct ExplicitIntent {
-    /// Command ids of held Send nows whose intent ended (sent, superseded,
-    /// removed), with when. A replay of one sends nothing. Persisted.
-    settled: VecDeque<(String, i64)>,
-    /// `settled` changed since it was last written.
-    settled_dirty: bool,
-    /// A dispatch ended a command: its receipt follows the queue write that
-    /// takes the row out, so a crash between them leaves it replayable.
-    receipts_after_queue: bool,
-    /// The held command the head carried at the last queue write. Once no
-    /// row carries it (the row was removed, cleared or edited away), it ended.
-    held: Option<String>,
-    /// The prompt cmid a held send was dispatched under, and its command id:
-    /// a transient refusal that requeues that prompt gives the command back.
-    dispatched: Option<(String, String)>,
-    /// The persisted wait is for the execution Machine (see
-    /// [`TARGET_WAIT_REASON`]), or keeps that retry right. Kept with the queue
-    /// so a drain checks it under the same lock that takes the head; written
-    /// with the wait itself.
-    pub(in crate::core) awaits_target: bool,
+    state: request::State,
+    /// Held commands that ended, as persisted.
+    receipts: Receipts,
 }
 
 /// The persisted wait that `reason` blocks next, after `current`: it keeps
 /// when the wait began and the execution-Machine retry right.
 pub fn next_wait(current: Option<&serde_json::Value>, reason: &str) -> serde_json::Value {
-    let since = current
-        .and_then(|v| v.get("since_ms").and_then(serde_json::Value::as_i64))
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    let mut wait = serde_json::json!({"reason": reason, "since_ms": since});
-    // A second blocker may change the displayed reason while the same
-    // undelivered head still owns the retry.
-    if let Some(cmid) = current.and_then(|value| value.get("retry_dispatch")) {
-        wait["retry_dispatch"] = cmid.clone();
-    }
-    if reason == TARGET_WAIT_REASON || current.is_some_and(wait_awaits_target) {
-        wait[TARGET_RETRY_FIELD] = serde_json::Value::Bool(true);
-    }
-    wait
-}
-
-/// Whether a persisted wait keeps the execution-Machine retry right.
-pub fn wait_awaits_target(wait: &serde_json::Value) -> bool {
-    wait.get("reason").and_then(serde_json::Value::as_str) == Some(TARGET_WAIT_REASON)
-        || wait
-            .get(TARGET_RETRY_FIELD)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+    request::next_wait(current, reason, rule_now())
 }
 
 impl ExplicitIntent {
-    /// A restored session's bookkeeping. A wait persisted before intents moved
-    /// onto rows names its row: that head takes the intent back (`migrated`,
-    /// so the queue is written with it).
+    /// A restored session's bookkeeping. Sets `migrated` when a row's intent
+    /// was corrected, so the queue is written with it.
     pub(in crate::core) fn restored(
         hub: &Hub,
         session_id: &str,
         queue: &mut [QueuedMessage],
         migrated: &mut bool,
     ) -> Self {
-        let wait = hub.setting(&format!(
-            "{}{session_id}",
-            settings_keys::SESSION_RESOURCE_WAIT_PREFIX
-        ));
-        let field = |name: &str| {
-            wait.as_ref()
-                .and_then(|value| value.get(name))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let now = chrono::Utc::now().timestamp_millis();
-        let settled = hub
-            .setting(&held_sends_key(session_id))
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|entry| match entry {
-                // Before receipts carried a time: keep them a full horizon.
-                serde_json::Value::String(cmid) if cmid.len() <= MAX_HELD_COMMAND_BYTES => {
-                    Some((cmid, now))
-                }
-                serde_json::Value::String(_) => None,
-                entry => Some((
-                    entry.get("cmid")?.as_str()?.to_owned(),
-                    entry.get("at_ms")?.as_i64()?,
-                )),
+        let now = rule_now();
+        let stored = hub.setting(&held_sends_key(session_id));
+        let mut receipts = Receipts::restored(stored.as_ref(), now);
+        let mut rows: Vec<_> = queue
+            .iter()
+            .map(|row| request::Row {
+                id: row.id.clone(),
+                request: row.explicit.clone().map(|held| Request {
+                    command: held.command,
+                }),
             })
             .collect();
-        let mut intent = Self {
-            settled,
-            settled_dirty: false,
-            receipts_after_queue: false,
-            held: None,
-            dispatched: None,
-            awaits_target: wait.as_ref().is_some_and(wait_awaits_target),
-        };
-        intent.prune(now);
-        // Receipts are written ahead of the queue snapshot that ended them: a
-        // head whose command already settled lost that later queue write.
-        if let Some(head) = queue.first_mut()
-            && head
-                .explicit
-                .as_ref()
-                .and_then(|held| held.command.as_deref())
-                .is_some_and(|command| intent.is_settled(command))
-        {
-            head.explicit = None;
+        let wait = hub.setting(&resource_wait_key(session_id));
+        let (state, corrected) = request::restore(&mut receipts, wait.as_ref(), &mut rows, now);
+        if corrected {
+            for (row, restored) in queue.iter_mut().zip(rows) {
+                row.explicit = restored.request.map(explicit_send);
+            }
             *migrated = true;
         }
-        // A wait persisted before intents moved onto rows names its row: that
-        // head takes the intent back once (maintenance rewrites the wait
-        // without the binding); a command that already ended stays ended.
-        let legacy = wait
-            .as_ref()
-            .and_then(|value| value.get("explicit"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        if legacy && field("cmid").is_none_or(|command| !intent.is_settled(&command)) {
-            let named = |head: &QueuedMessage| field("row").is_none_or(|row| row == head.id);
-            match queue.first_mut() {
-                // An earlier restore already moved it onto this head.
-                Some(head)
-                    if named(head)
-                        && head
-                            .explicit
-                            .as_ref()
-                            .is_some_and(|held| held.command == field("cmid")) => {}
-                Some(head) if head.explicit.is_none() && named(head) => {
-                    head.explicit = Some(ExplicitSend {
-                        command: field("cmid"),
-                    });
-                    *migrated = true;
-                }
-                _ => {
-                    if let Some(command) = field("cmid") {
-                        intent.settle(command);
-                    }
-                }
+        Self { state, receipts }
+    }
+
+    /// Decide `command` and carry out its effects on the receipts. Returns the
+    /// request a returned row carries again.
+    fn settle(&mut self, command: request::Command) -> Option<Request> {
+        let now = rule_now();
+        let decided = settled(request::Requests::decide(&self.state, command, now));
+        self.state = decided.state;
+        for effect in decided.effects {
+            match effect {
+                request::Effect::End { command } => self.receipts.end(command, now),
+                request::Effect::Reopen { command } => self.receipts.reopen(&command),
             }
         }
-        // Only the head carries an intent; a displaced one persisted by a
-        // direct commit ends here, with its receipt.
-        for row in queue.iter_mut().skip(1) {
-            if row.explicit.is_some() {
-                Session::end_row_intent(&mut intent, row);
-                *migrated = true;
-            }
-        }
-        intent.held = queue
-            .first()
-            .and_then(|head| head.explicit.as_ref())
-            .and_then(|held| held.command.clone());
-        intent
+        decided.events.into_iter().next().map(|event| match event {
+            request::Event::Restored { request } => request,
+        })
     }
 
-    fn prune(&mut self, now: i64) {
-        let before = self.settled.len();
-        self.settled
-            .retain(|(_, at)| now.saturating_sub(*at) <= RECEIPT_RETENTION_MS);
-        self.settled_dirty |= before != self.settled.len();
+    /// The session waits for its execution Machine. Kept with the queue so a
+    /// drain checks it under the same lock that takes the head; written with
+    /// the wait itself.
+    pub(in crate::core) fn awaits_target(&self) -> bool {
+        self.state.awaits_target
     }
+}
 
-    fn settle(&mut self, cmid: String) {
-        let now = chrono::Utc::now().timestamp_millis();
-        self.settled.retain(|(settled, _)| settled != &cmid);
-        self.settled.push_back((cmid, now));
-        self.settled_dirty = true;
-        self.prune(now);
+fn explicit_send(request: Request) -> ExplicitSend {
+    ExplicitSend {
+        command: request.command,
     }
+}
 
-    fn unsettle(&mut self, cmid: &str) {
-        let before = self.settled.len();
-        self.settled.retain(|(settled, _)| settled != cmid);
-        self.settled_dirty |= before != self.settled.len();
-    }
-
-    fn is_settled(&self, cmid: &str) -> bool {
-        let now = chrono::Utc::now().timestamp_millis();
-        self.settled
-            .iter()
-            .any(|(settled, at)| settled == cmid && now.saturating_sub(*at) <= RECEIPT_RETENTION_MS)
+fn head_facts(head: &QueuedMessage) -> request::Head<'_> {
+    request::Head {
+        cmid: head.cmid.as_deref(),
+        requested: head.explicit.is_some(),
     }
 }
 
@@ -264,43 +141,35 @@ impl Session {
             .is_some_and(|head| head.explicit.is_some())
     }
 
-    /// End `row`'s intent; its held command id is remembered, so a client
-    /// replaying that command after a reconnect sends nothing.
-    fn end_row_intent(explicit: &mut ExplicitIntent, row: &mut QueuedMessage) {
-        if let Some(command) = row.explicit.take().and_then(|intent| intent.command) {
-            explicit.settle(command);
-        }
+    /// The held command the head carries.
+    fn head_command(&self) -> Option<String> {
+        self.queue.first()?.explicit.as_ref()?.command.clone()
     }
 
     /// Record the head's held command as ended while its row keeps the intent
     /// in memory: a previewed commit that displaces it is in flight.
     pub(in crate::core) fn settle_head_command(&mut self) {
-        if let Some(command) = self
-            .queue
-            .first()
-            .and_then(|head| head.explicit.as_ref())
-            .and_then(|held| held.command.clone())
-        {
-            self.explicit.settle(command);
+        if let Some(command) = self.head_command() {
+            self.explicit.receipts.end(command, rule_now());
         }
     }
 
     /// Undo [`Self::settle_head_command`]: the displacing commit failed.
     pub(in crate::core) fn unsettle_head_command(&mut self) {
-        if let Some(command) = self
-            .queue
-            .first()
-            .and_then(|head| head.explicit.as_ref())
-            .and_then(|held| held.command.clone())
-        {
-            self.explicit.unsettle(&command);
+        if let Some(command) = self.head_command() {
+            self.explicit.receipts.reopen(&command);
         }
     }
 
-    /// End the head row's explicit send intent.
+    /// End the head row's explicit send intent. A client replaying its held
+    /// command after a reconnect sends nothing.
     pub(in crate::core) fn end_explicit_intent(&mut self) {
-        if let Some(head) = self.queue.first_mut() {
-            Self::end_row_intent(&mut self.explicit, head);
+        let ended = self
+            .queue
+            .first_mut()
+            .and_then(|head| head.explicit.take()?.command);
+        if let Some(command) = ended {
+            self.explicit.receipts.end(command, rule_now());
         }
     }
 
@@ -309,24 +178,16 @@ impl Session {
     /// its intent (another row's Send now superseded it). Run before every
     /// queue write, so the intent commits with the order that ended it.
     pub(in crate::core) fn normalize_explicit_intents(&mut self) {
-        let Self {
-            queue,
-            drafts,
-            explicit,
-            ..
-        } = self;
-        for row in queue.iter_mut().skip(1).chain(drafts.iter_mut()) {
-            Self::end_row_intent(explicit, row);
-        }
-        let held = queue
-            .first()
-            .and_then(|head| head.explicit.as_ref())
-            .and_then(|intent| intent.command.clone());
-        if let Some(ended) = std::mem::replace(&mut explicit.held, held.clone())
-            && Some(&ended) != held.as_ref()
-        {
-            explicit.settle(ended);
-        }
+        let displaced: Vec<_> = self
+            .queue
+            .iter_mut()
+            .skip(1)
+            .chain(&mut self.drafts)
+            .filter_map(|row| row.explicit.take()?.command)
+            .collect();
+        let head = self.head_command();
+        self.explicit
+            .settle(request::Command::QueueChanged { displaced, head });
     }
 
     /// The head row leaves the queue as prompt `dispatch_cmid`. Its intent
@@ -340,73 +201,38 @@ impl Session {
         dispatch_cmid: &str,
         live: Option<&str>,
     ) -> bool {
-        self.explicit.dispatched = None;
         let intent = head.explicit.take();
         let carried = intent.is_some();
-        if let Some(command) = intent
-            .and_then(|intent| intent.command)
-            .or_else(|| live.map(str::to_owned))
-        {
-            self.explicit.settle(command.clone());
-            self.explicit.receipts_after_queue = true;
-            self.explicit.dispatched = Some((dispatch_cmid.to_owned(), command));
-        }
+        self.explicit.settle(request::Command::Dispatched {
+            cmid: dispatch_cmid.to_owned(),
+            command: intent
+                .and_then(|intent| intent.command)
+                .or_else(|| live.map(str::to_owned)),
+        });
         carried
     }
 
     /// A prompt that left as `cmid` is back at `index`. Only an explicit one
-    /// returned to the head keeps its intent, with its held command.
+    /// returned to the head keeps its intent, with its held command. An
+    /// ordinary return never touches a hold installed meanwhile.
     pub(in crate::core) fn restore_dispatch_intent(
         &mut self,
         index: usize,
         cmid: Option<&str>,
         explicit: bool,
     ) {
-        let command = self
-            .explicit
-            .dispatched
-            .take_if(|(dispatched, _)| cmid == Some(dispatched.as_str()))
-            .map(|(_, command)| command);
         let Some(row) = self.queue.get_mut(index) else {
             return;
         };
-        // An ordinary return never touches a hold installed meanwhile.
-        if !explicit || index != 0 {
-            return;
+        let restored = self.explicit.settle(request::Command::Returned {
+            cmid: cmid.map(str::to_owned),
+            first: index == 0,
+            requested: explicit,
+            occupied: row.explicit.is_some(),
+        });
+        if let Some(request) = restored {
+            row.explicit = Some(explicit_send(request));
         }
-        if row.explicit.is_some() {
-            return;
-        }
-        if let Some(command) = &command {
-            self.explicit.unsettle(command);
-        }
-        row.explicit = Some(ExplicitSend { command });
-    }
-
-    /// Whether only a retry that checked the session's eligibility may take
-    /// the head: the session waits for its execution Machine, or the head is
-    /// a held explicit send (an account park or offline target holds it; a
-    /// held row whose wait record is missing gets one back from maintenance).
-    /// Any other automatic drain would take it out only for the dispatcher to
-    /// refuse it and requeue it under a new id, which a terminal holding an
-    /// edit of that row reads as a sent message and parks as a draft beside
-    /// the original.
-    pub(in crate::core) fn head_awaits_retry(&self) -> bool {
-        self.explicit.awaits_target || self.explicit_head()
-    }
-
-    /// The remembered held commands to write, once they changed.
-    pub(in crate::core) fn take_settled_receipts(&mut self) -> Option<serde_json::Value> {
-        if !std::mem::take(&mut self.explicit.settled_dirty) {
-            return None;
-        }
-        Some(serde_json::Value::Array(
-            self.explicit
-                .settled
-                .iter()
-                .map(|(cmid, at)| serde_json::json!({"cmid": cmid, "at_ms": at}))
-                .collect(),
-        ))
     }
 }
 
@@ -440,7 +266,7 @@ impl Hub {
     /// never finds an intent whose command already settled.
     pub(in crate::core) fn settle_explicit_locked(&self, session_id: &str, s: &mut Session) {
         s.normalize_explicit_intents();
-        if !s.explicit.receipts_after_queue {
+        if !s.explicit.state.receipt_last {
             self.write_receipts_locked(session_id, s);
         }
     }
@@ -448,8 +274,8 @@ impl Hub {
     /// Write the session's remembered held commands if they changed. A
     /// dispatch's receipts are written here, after its queue snapshot.
     pub(in crate::core) fn write_receipts_locked(&self, session_id: &str, s: &mut Session) {
-        s.explicit.receipts_after_queue = false;
-        let Some(value) = s.take_settled_receipts() else {
+        s.explicit.settle(request::Command::ReceiptsWritten);
+        let Some(value) = s.explicit.receipts.take_unwritten() else {
             return;
         };
         let key = held_sends_key(session_id);
@@ -478,21 +304,17 @@ impl Hub {
         }) {
             return Some(true);
         }
-        s.explicit.is_settled(cmid).then_some(false)
+        (s.explicit.receipts.knows(cmid, rule_now())).then_some(false)
     }
 
     /// Whether the session may admit another Send now command: its receipt
-    /// ledger has room within [`MAX_RECEIPTS`].
+    /// ledger has room.
     pub fn held_sends_admit(&self, session_id: &str) -> bool {
         self.inner
             .sessions
             .lock()
             .get_mut(session_id)
-            .is_none_or(|s| {
-                // Expired receipts never hold a place: a full ledger frees itself.
-                s.explicit.prune(chrono::Utc::now().timestamp_millis());
-                s.explicit.settled.len() < MAX_RECEIPTS
-            })
+            .is_none_or(|s| s.explicit.receipts.admit(rule_now()))
     }
 
     /// Whether an edit holds back what a retry of this wait would send: the
@@ -569,7 +391,7 @@ impl Hub {
         let held = {
             let mut sessions = self.inner.sessions.lock();
             sessions.get_mut(session_id).is_some_and(|s| {
-                if s.steer_reservations.values().any(|r| r.row_id == id) {
+                if self.refuses_edit(s, queue::Edit::Hold, Some(id)) {
                     return false;
                 }
                 let Some(pos) = s.queue.iter().position(|m| m.id == id) else {
@@ -578,7 +400,7 @@ impl Hub {
                 let mut row = s.queue.remove(pos);
                 row.initiator = Some(trigger);
                 if let Some(old) = row.explicit.take().and_then(|intent| intent.command) {
-                    s.explicit.settle(old);
+                    s.explicit.receipts.end(old, rule_now());
                 }
                 row.explicit = Some(ExplicitSend {
                     command: command.map(str::to_owned),
@@ -602,10 +424,10 @@ impl Hub {
     /// Resolve its current row id since requeueing assigns a new one.
     pub fn returned_dispatch_head(&self, id: &str) -> Option<String> {
         let wait = self.setting(&resource_wait_key(id))?;
-        let cmid = wait.get("retry_dispatch")?.as_str()?;
         self.inspect_session(id, |session| {
             let head = session.queue.first()?;
-            (session.meta.status == Status::Crashed && head.cmid.as_deref() == Some(cmid))
+            let status = rule_status(session.meta.status);
+            request::returned_dispatch(Some(&wait), status, head_facts(head))
                 .then(|| head.id.clone())
         })?
     }
@@ -634,20 +456,16 @@ impl Hub {
     pub fn clear_idle_resource_wait(&self, session_id: &str) -> bool {
         let _serial = wait_serial();
         let wait = self.setting(&resource_wait_key(session_id));
-        let returned = wait
-            .as_ref()
-            .and_then(|v| v.get("retry_dispatch")?.as_str());
-        if self.inner.sessions.lock().get(session_id).is_some_and(|s| {
-            s.in_flight
-                || s.queue.first().is_some_and(|head| {
-                    !matches!(s.meta.status, Status::Crashed | Status::Interrupted)
-                        || s.explicit.awaits_target
-                        || s.explicit_head()
-                        || (s.meta.status == Status::Crashed
-                            && returned.is_some()
-                            && head.cmid.as_deref() == returned)
-                })
-        }) {
+        let live = self.inner.sessions.lock().get(session_id).is_some_and(|s| {
+            !request::retires(
+                wait.as_ref(),
+                rule_status(s.meta.status),
+                s.in_flight,
+                s.explicit.awaits_target(),
+                s.queue.first().map(head_facts),
+            )
+        });
+        if live {
             return false;
         }
         self.set_resource_wait(session_id, None);
@@ -682,15 +500,11 @@ impl Hub {
     ) {
         let key = resource_wait_key(session_id);
         let current = self.setting(&key);
-        let mut edited = edit(current.clone());
-        // The intent binding moved onto the rows; a legacy one is dropped.
-        if let Some(serde_json::Value::Object(wait)) = &mut edited {
-            for legacy in ["explicit", "row", "cmid"] {
-                wait.remove(legacy);
-            }
-        }
+        let edited = edit(current.clone()).map(request::without_legacy);
+        let awaits_target = edited.as_ref().is_some_and(wait_awaits_target);
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
-            s.explicit.awaits_target = edited.as_ref().is_some_and(wait_awaits_target);
+            s.explicit
+                .settle(request::Command::WaitChanged { awaits_target });
         }
         match edited {
             Some(wait) if current.as_ref() != Some(&wait) => self.set_setting(key, wait),

@@ -65,10 +65,15 @@ the dependency, and replace the `#[path]` module with
 | Parents and children in the sidebar | `parent` | `session_parent.rs` | done; which rows are ordinary ones, folder placement and broadcasts stay |
 | Trash and restore | - | `session_trash.rs` | remaining, piece D; membership comes from `parent` |
 | Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
-| Queue, drafts, holds, dispatch | - | `hub_queue.rs`, `hub_queue/`, `hub_in_flight.rs`, `hub_dispatch_origin.rs`, `src/scheduler.rs` | remaining, piece F; accepted prompts became durable first, so it starts from that shape |
-| Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; waits for F, because each of them queues or steers |
-| Managed calls and subagents | - | `hub_managed_calls.rs` and its directory, `hub_subagents.rs`, `hub_superagent.rs` | remaining, piece H; needs F for the prompt outbox |
-| Clear, worker epochs, restart reconciliation, lost execution | - | `clear_conversation.rs`, `runtime_epoch_fence.rs`, `runtime_reconciliation.rs`, `lost_execution.rs`, `session_agent_advance.rs`, `worker_background.rs` | remaining, piece I; Clear also withdraws queue rows, so that part waits for F |
+| The prompt on its way or running; recent dispatches | `flight` | `hub_in_flight.rs` (`settle_flight`), `hub_queue/turn_lifecycle.rs` | done; the durable handoff and salvage commits stay |
+| How the worker stopped, and revival for the queue | `stop` | `hub_queue/turn_lifecycle.rs` | done |
+| What holds the queue, who may drain it, where a new prompt goes, what an edit respects | `queue` | `hub_queue.rs`, `hub_queue/submit.rs`, `hub_queue/drafts.rs` | done; the rows, their text and finding a message id among them stay |
+| Requests that had to wait, their receipts, the stored wait | `request` | `hub_queue/explicit_intent.rs` | done |
+| Timers of wakeups and scheduled drafts | `schedule` | `src/scheduler.rs`, `hub_queue/drafts.rs` | done; the timer table spans sessions, so it stays with its task |
+| Draft activation, transfer and recovery commits; provenance of a dispatch | - | `hub_queue/drafts.rs`, `hub_queue/draft_transfers.rs`, `hub_dispatch_origin.rs` | not rules yet: they order store commits around rows, and become ledger transitions with the store |
+| Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; each of them queues or steers |
+| Managed calls and subagents | - | `hub_managed_calls.rs` and its directory, `hub_subagents.rs`, `hub_superagent.rs` | remaining, piece H; its many copies of "return this prompt" become `flight::Command::Return` |
+| Clear, worker epochs, restart reconciliation, lost execution | - | `clear_conversation.rs`, `runtime_epoch_fence.rs`, `runtime_reconciliation.rs`, `lost_execution.rs`, `session_agent_advance.rs`, `worker_background.rs` | remaining, piece I; Clear also withdraws queue rows |
 | Status and lifecycle transitions | - | `hub_events.rs`, `src/core.rs` | remaining, last: every family observes them |
 
 Not rules, and not meant for this crate: broadcast and synchronization
@@ -76,19 +81,38 @@ Not rules, and not meant for this crate: broadcast and synchronization
 residency of the hot tail (`session_residency.rs`), and per-process observations
 (`btw.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
 
-## Known behaviour, kept as it was
-
-- `context`: a second "compaction completed" update without a new start marks a
-  correct context reading as outdated until the agent reports again. The Hub
-  always did this; whether an agent ever sends the update twice is not known.
-
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. D, F and I
-(without Clear's queue part) touch disjoint files and can run at the same time.
-After F, pieces E, G and H can run beside each other. Status
-transitions come last.
+Each piece owns its Hub files, one module and one test file here. D, E, G, H
+and I touch disjoint Hub files and can run at the same time. Status transitions
+come last.
 
 Files that every piece edits, in one or two lines each: `src/lib.rs` here (one
 `pub mod`), the table above, and `src/core/rule_inputs.rs`. `src/core.rs` is at
 its size limit: replace a field's type there, do not add code.
+
+## Doubtful behaviour that moved unchanged
+
+Each has a test marked "Known gap" in
+`src/core/hub_queue/characterization_tests.rs`, or an entry in a rule's table.
+Changing one is a decision of its own.
+
+- `Edit::Withdraw` respects nothing: a client can withdraw a row that is being
+  steered into the running turn, and is told it was cancelled although it is
+  delivered.
+- A cancel that finds the prompt on its way to the worker is not remembered. If
+  the dispatcher then returns the prompt, it is queued again.
+- `wakes_for_notice` does not look at a Clear, a move or a fork in progress, and
+  `interrupts` does not look at the Trash.
+- An automatic prompt (wakeup, scheduled draft) starts a crashed session again
+  when the queue is empty, as the owner's own send does.
+- One prompt per turn is a limit per session. After an outage, sessions of one
+  account that still have a worker hand their heads to the dispatcher together.
+  For a named Claude account the dispatcher lets them start in turn; other
+  providers get them at once, and only overdue timers are spaced.
+- A turn end reported again after the next prompt left drops the stored copy of
+  that prompt. A crash before the worker has it loses the prompt. It is never
+  sent twice.
+- Receipts are bounded by 25 hours and 4096 entries, far more than a session
+  snapshot may hold. They need a record of their own on the ledger, as they have
+  a setting of their own now.

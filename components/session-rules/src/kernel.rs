@@ -110,3 +110,11 @@ pub enum Status {
     Crashed,
     Interrupted,
 }
+
+impl Status {
+    /// No worker runs.
+    #[must_use]
+    pub const fn stopped(self) -> bool {
+        matches!(self, Self::Exited | Self::Crashed | Self::Interrupted)
+    }
+}

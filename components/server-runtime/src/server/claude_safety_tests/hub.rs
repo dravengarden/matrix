@@ -64,6 +64,7 @@ impl HubController {
             provider_accounts::controls::send_gate(&state.accounts),
             provider_accounts::controls::refusal_recorder(&state.accounts),
         );
+        provider_accounts::controls::machine_connects(&state.accounts, MACHINE);
         state
             .runtime_router
             .install(MACHINE.into(), Arc::clone(&runtime));
@@ -239,6 +240,10 @@ impl Controller for HubController {
                 session_maintenance::wait(hub, &session.id, "waiting for memory");
             }
         }
+    }
+
+    fn start_without_gap(&self) {
+        provider_accounts::controls::set_start_gap(&self.fixture.state.accounts, Duration::ZERO);
     }
 
     async fn release_account(&self) {

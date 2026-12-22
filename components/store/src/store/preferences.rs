@@ -7,9 +7,17 @@ use serde_json::{Value, json};
 #[cfg(any(test, feature = "test-support"))]
 mod approval_fixture;
 pub mod doc_translation;
+#[cfg(any(test, feature = "test-support"))]
+pub mod faults;
+mod home_write;
 pub mod portable;
+pub mod rows;
+pub mod rules;
+#[cfg(any(test, feature = "test-support"))]
+pub mod sequence;
 pub mod session_supervisor;
 pub mod skills;
+pub mod source;
 mod superagent;
 pub use doc_translation::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
 pub use session_supervisor::SESSION_SUPERVISOR_SCOPE;
@@ -225,64 +233,42 @@ pub fn approval_digest(
     ))?))
 }
 
-/// Run after receipt lookup and revision CAS under the owner's write lock.
-/// A proof can confirm a permitted widening, never supply missing authority.
-fn check_authority(
-    current: &Preferences,
-    change: &PreferenceChange,
-    agent_session: Option<&str>,
-    commit: Option<super::portolan::BlueprintCommit<'_>>,
-    card: bool,
-    capture: bool,
-) -> Result<bool, &'static str> {
-    let scope = change.scope.as_str();
-    let execution = matches!(
-        scope,
-        "context_rollover" | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
-    );
-    let privileged =
-        (execution || scope == "trash") && !portable::narrowing(current, &change.changes);
-    if privileged && (agent_session.is_some() || commit.is_none_or(|c| c.confirmation.is_none())) {
-        return Err("step_up_required");
-    }
-    if agent_session.is_some() && person_only_scope(scope) {
-        return Err("owner_only_preference");
-    }
-    if card {
-        if !privileged {
-            return Err("step_up_not_applicable");
+/// Whether a repeated operation carries the plan it was committed with.
+macro_rules! known_commit {
+    ($db:expr, $owner:expr, $operation:expr, $agent_session:expr, $commit:expr) => {{
+        let prior: Option<(String, String)> = sql::query_as(
+            "SELECT digest,actor FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2",
+        )
+        .bind($owner)
+        .bind($operation)
+        .fetch_optional($db)
+        .await?;
+        let actor = crate::digest::hex_sha256(&serde_json::to_vec(&($owner, $agent_session))?);
+        if prior == Some(($commit.digest.into(), actor)) {
+            true
+        } else {
+            let approved: Option<String> = sql::query_scalar(
+                "SELECT digest FROM portolan_approvals WHERE owner_id=$1 AND operation_id=$2",
+            )
+            .bind($owner)
+            .bind($operation)
+            .fetch_optional($db)
+            .await?;
+            $agent_session.is_none() && approved.as_deref() == Some($commit.digest)
         }
-    } else if commit.is_some() {
-        if !capture || !(execution || matches!(scope, "about" | "trash")) {
-            return Err("blueprint_unavailable");
-        }
-        if execution && portable::blueprint_limits(current, &change.changes).is_none() {
-            return Err("unresolved_preference_authority");
-        }
-    }
-    Ok(privileged)
+    }};
 }
+use known_commit;
 
 impl Store {
     pub async fn preferences(&self, owner: &str, scope: &str) -> Result<Option<Preferences>> {
         let Some(default) = defaults(scope) else {
             return Ok(None);
         };
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_scalar::<_, String>(
-                    "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
-                )
-                .bind(owner)
-                .bind(scope)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = self
+            .preference_document(owner, scope, source::Part::Value)
+            .await?
+            .flatten();
         let mut preferences: Preferences = value
             .map(|v| serde_json::from_str(&v))
             .transpose()?
@@ -302,20 +288,10 @@ impl Store {
     /// retirement compares its revision. A revision-zero empty value when the
     /// owner never wrote one. Nothing writes this scope any more.
     pub async fn retired_subscriptions_preferences(&self, owner: &str) -> Result<Preferences> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_scalar::<_, String>(
-                    "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope='subscriptions'",
-                )
-                .bind(owner)
-                .fetch_optional(&$db.pool)
-                .await?
-            };
-        }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
+        let value = self
+            .preference_document(owner, "subscriptions", source::Part::Value)
+            .await?
+            .flatten();
         Ok(match value {
             Some(value) => serde_json::from_str(&value)?,
             None => Preferences {
@@ -331,15 +307,8 @@ impl Store {
         owner: &str,
         operation: &str,
     ) -> Result<Option<Preferences>> {
-        macro_rules! read { ($db:expr) => {
-            sql::query_scalar::<_, String>("SELECT result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
-                .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
-        }; }
-        let value = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
-        Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
+        let value = self.preference_operation(owner, operation).await?;
+        Ok(value.map(|(_, v)| serde_json::from_str(&v)).transpose()?)
     }
 
     pub async fn update_preferences(
@@ -376,24 +345,44 @@ impl Store {
             return Ok(PreferenceResult::Invalid("invalid_preferences"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(change)?);
+        let authority = rules::Authority {
+            agent: agent_session.is_some(),
+            commit: commit.is_some(),
+            confirmed: commit.is_some_and(|commit| commit.confirmation.is_some()),
+            card,
+            capture: barrier.enabled,
+        };
+        match self.portolan.preferences.current().await {
+            source::Source::Main => {}
+            source::Source::Home(home) => {
+                let request = home_write::Request {
+                    owner,
+                    operation,
+                    change,
+                    hash: &hash,
+                    agent_session,
+                    commit,
+                    authority,
+                };
+                return self.update_in_home(&home, &barrier, request).await;
+            }
+            source::Source::Lost(reason) => {
+                anyhow::bail!("preferences unavailable: {reason}")
+            }
+        }
         macro_rules! write { ($db:expr) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // Acquire the owner's writer lock before reading, including on SQLite.
             sql::query("INSERT INTO user_preference_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision=user_preference_owners.revision+1")
                 .bind(owner).execute(&mut *tx).await?;
+            source::unmoved(sql::query_scalar("SELECT revision FROM user_preference_owners WHERE owner_user_id=$1")
+                .bind(source::MARK).fetch_optional(&mut *tx).await?)?;
             let receipt: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = receipt {
                 if agent_session.is_some() && person_only_scope(&change.scope) {return Ok(PreferenceResult::Invalid("owner_only_preference"));}
-                if let Some(c)=commit {
-                    let prior:Option<(String,String)>=sql::query_as("SELECT digest,actor FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2")
-                        .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                    let actor=crate::digest::hex_sha256(&serde_json::to_vec(&(owner,agent_session))?);
-                    if prior!=Some((c.digest.into(),actor)){
-                        let approved:Option<String>=sql::query_scalar("SELECT digest FROM portolan_approvals WHERE owner_id=$1 AND operation_id=$2")
-                            .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                        if agent_session.is_some() || approved.as_deref()!=Some(c.digest){return Ok(PreferenceResult::Invalid("operation_reused"));}
-                    }
+                if let Some(c)=commit && !known_commit!(&mut *tx, owner, operation, agent_session, c) {
+                    return Ok(PreferenceResult::Invalid("operation_reused"));
                 }
                 return Ok(if hash == old_hash { PreferenceResult::Applied(serde_json::from_str(&result)?) }
                     else { PreferenceResult::Invalid("operation_reused") });
@@ -401,37 +390,12 @@ impl Store {
             // Receipt lookup (including the exact old request hash) must
             // precede retirement. The transaction rolls back on either
             // replay or refusal; no new delegation preference is committed.
-            if change.scope == DELEGATION_SCOPE {
-                return Ok(PreferenceResult::Invalid("operation_retired"));
-            }
-            if !valid(change) {
-                return Ok(PreferenceResult::Invalid("invalid_preferences"));
-            }
             let value: Option<String> = sql::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
                 .bind(owner).bind(&change.scope).fetch_optional(&mut *tx).await?;
-            let mut next: Preferences = value.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_else(|| defaults(&change.scope).unwrap());
-            if change.scope == SKILLS_SCOPE && skills::SkillsPreferences::decode(&next).is_err() {
-                return Ok(PreferenceResult::Invalid("preferences_unavailable"));
-            }
-            if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            let privileged=match check_authority(&next,change,agent_session,commit,card,barrier.enabled) {
-                Ok(privileged)=>privileged,
-                Err(code)=>return Ok(PreferenceResult::Invalid(code)),
+            let (next, privileged) = match rules::decide(value.as_deref(), change, authority)? {
+                rules::Decided::Answer(answer) => return Ok(answer),
+                rules::Decided::Store { next, privileged } => (next, privileged),
             };
-            if change.scope == SKILLS_SCOPE {
-                match skills::patch(&next, &change.changes) {
-                    Ok(values) => next.values = values,
-                    Err(code) => return Ok(PreferenceResult::Invalid(code)),
-                }
-            } else if change.scope == crate::superagent::SCOPE {
-                match crate::superagent::Settings::patch_value(&next.values["configuration"], &change.changes) {
-                    Ok(configuration) => next.values["configuration"] = serde_json::to_value(configuration)?,
-                    Err(code) => return Ok(PreferenceResult::Invalid(code)),
-                }
-            } else {
-                for (key,value) in change.changes.as_object().unwrap() { next.values[key] = value.clone(); }
-            }
-            next.revision += 1;
             let encoded = serde_json::to_string(&next)?;
             sql::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id,scope) DO UPDATE SET value=excluded.value")
                 .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;

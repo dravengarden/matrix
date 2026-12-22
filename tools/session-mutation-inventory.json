@@ -29,6 +29,9 @@
     "ordering:sessions": 4,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1
   },
+  "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
+    "ordering:sessions": 1
+  },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
     "call:put_setting": 1,
     "call:record_control_logout": 1,
@@ -1503,13 +1506,31 @@
     "sql:insert_into:settings": 2
   },
   "components/store/src/store/preferences.rs": {
+    "call:update_in_home": 1,
     "call:update_preferences_as": 1
+  },
+  "components/store/src/store/preferences/home_write.rs": {
+    "call:move_preferences_as": 2,
+    "call:set_preference_mark": 3,
+    "call:settle_preferences": 1,
+    "call:write_with_main": 1
   },
   "components/store/src/store/preferences/portable.rs": {
     "call:trash_retention_days": 1
   },
+  "components/store/src/store/preferences/sequence.rs": {
+    "call:insert_user": 1,
+    "call:update_preferences": 1,
+    "call:update_preferences_as": 2
+  },
   "components/store/src/store/preferences/session_supervisor.rs": {
+    "call:edit_opt_ins": 3,
     "call:set_session_supervisor_opt_in_with_revision": 1
+  },
+  "components/store/src/store/preferences/source.rs": {
+    "call:move_preferences": 1,
+    "call:set_preference_mark": 2,
+    "call:settle_preferences": 2
   },
   "components/store/src/store/prompt_dispatches.rs": {
     "call:record_prompt_dispatch_inserted": 2,
@@ -1904,10 +1925,12 @@
     "call:set_provider_update_when_idle": 1,
     "call:set_setting": 3,
     "call:set_status_if_revision": 1,
+    "call:settle_flight": 2,
+    "call:settle_stop": 1,
+    "call:stop_after": 1,
     "call:submit_automatic": 1,
     "call:sync_emit": 2,
     "call:sync_worker_background_for_status": 1,
-    "call:update_exit_revive_flags": 1,
     "ordering:folders": 2,
     "ordering:sessions": 40,
     "ordering:settings": 4,
@@ -1960,7 +1983,6 @@
   "src/core/context_rollover.rs": {
     "call:settle_context_usage": 2,
     "ordering:sessions": 14,
-    "setting:SESSION_HIBERNATED_PREFIX": 1,
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/experiments.rs": {
@@ -2008,6 +2030,7 @@
     "call:release_matching_in_flight_guard": 2,
     "call:remove_pending_echo": 1,
     "call:settle_explicit_locked": 1,
+    "call:settle_flight": 2,
     "call:write_receipts_locked": 1,
     "ordering:DispatchOwnership": 1,
     "ordering:pending_commit_lock": 1,
@@ -2031,7 +2054,6 @@
     "store_write:UpdatePending": 2
   },
   "src/core/hub_managed_calls/withdrawals.rs": {
-    "call:clear_durable_handoff_head_if_matching": 1,
     "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
     "call:finish_committed_recovery_park": 2,
@@ -2042,6 +2064,7 @@
     "call:record_parked_recovery_cmid": 1,
     "call:remove_pending_echo": 2,
     "call:settle_explicit_locked": 1,
+    "call:settle_flight": 1,
     "ordering:pending_commit_lock": 2,
     "ordering:sessions": 15
   },
@@ -2086,7 +2109,6 @@
   },
   "src/core/hub_queue.rs": {
     "call:cancel_draft_timer": 1,
-    "call:clear_durable_handoff_head_if_matching": 2,
     "call:drain_decision": 1,
     "call:drain_head": 4,
     "call:drain_head_inner": 4,
@@ -2106,6 +2128,7 @@
     "call:set_resource_wait": 1,
     "call:set_setting": 1,
     "call:settle_explicit_locked": 2,
+    "call:settle_flight": 4,
     "call:take_dispatch_intent": 1,
     "call:take_due_deferred_drafts": 3,
     "call:take_requeue_claim_release": 1,
@@ -2150,11 +2173,10 @@
     "call:set_resource_wait": 5,
     "call:set_setting": 2,
     "call:settle_explicit_locked": 1,
-    "call:take_settled_receipts": 1,
     "call:write_receipts_locked": 1,
     "ordering:sessions": 9,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
-    "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "store_write:PutSetting": 1
   },
   "src/core/hub_queue/retry.rs": {
@@ -2175,17 +2197,17 @@
     "ordering:sessions": 10
   },
   "src/core/hub_queue/turn_lifecycle.rs": {
-    "call:clear_durable_handoff_head_if_matching": 1,
     "call:emit_pending": 1,
     "call:project_runtime_status": 1,
     "call:record_restart_interruption_at": 1,
     "call:reset_worker_background": 1,
-    "call:set_setting": 2,
+    "call:set_setting": 1,
     "call:set_status": 1,
     "call:set_status_if_revision": 3,
+    "call:settle_flight": 6,
     "ordering:sessions": 6,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 2,
-    "setting:SESSION_HIBERNATED_PREFIX": 1
+    "setting:SESSION_HIBERNATED_PREFIX": 2
   },
   "src/core/hub_subagents.rs": {
     "call:set_setting": 7,
@@ -2200,6 +2222,7 @@
   "src/core/hub_superagent.rs": {
     "call:note_dispatched": 1,
     "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
     "ordering:DispatchOwnership": 1,
     "ordering:sessions": 5
   },

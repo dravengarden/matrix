@@ -14,14 +14,19 @@
 pub mod attention;
 pub mod configuration;
 pub mod context;
+pub mod flight;
 pub mod fork;
 mod kernel;
 pub mod lineage;
 pub mod parent;
+pub mod queue;
 pub mod release;
 pub mod reload;
+pub mod request;
+pub mod schedule;
 pub mod snapshot;
 pub mod startup;
+pub mod stop;
 pub mod transcript;
 
 pub use kernel::{Never, Now, Outcome, Rules, Status, settled};

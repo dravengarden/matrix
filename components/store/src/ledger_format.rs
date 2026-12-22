@@ -11,11 +11,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde::Deserialize;
 
+/// The preferences of all owners are in the ledger, no longer in the main
+/// Store.
+pub const PREFERENCES: u32 = 2;
+
 /// The newest format this release reads.
-pub const READER: u32 = 1;
+pub const READER: u32 = PREFERENCES;
 /// The newest format this release puts in use; 0 while it uses none.
 pub const WRITER: u32 = 0;
 // Always true while nothing is written.
@@ -125,11 +129,12 @@ pub fn required_reader(db: &Connection) -> Result<Option<u32>> {
 /// # Errors
 /// `rollback_release_unverified` until the host refuses every release that
 /// cannot read `format`.
-pub fn mark_in_use(tx: &Transaction<'_>, floor: &Path, format: u32) -> Result<()> {
+pub fn mark_in_use(tx: &Connection, floor: &Path, format: u32) -> Result<()> {
     mark_as(tx, floor, format, WRITER)
 }
 
-fn mark_as(tx: &Transaction<'_>, floor: &Path, format: u32, writer: u32) -> Result<()> {
+/// `mark_in_use` for a release that writes formats up to `writer`.
+pub(crate) fn mark_as(tx: &Connection, floor: &Path, format: u32, writer: u32) -> Result<()> {
     ensure!(
         (1..=writer).contains(&format),
         "this release does not write ledger format {format}"

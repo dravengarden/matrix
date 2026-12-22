@@ -6,7 +6,8 @@
 //! once more where a command goes to the Machine. Running turns go on. Nothing here
 //! asks Anthropic anything: a rejected sign-in is over once the store holds a
 //! newer completed one, and every other hold is released by the owner's
-//! `clear`. The sessions of a released account start in turn (`claude_pace`).
+//! `clear`. The sessions of a released account start in turn, and so do those of
+//! an account whose Controller or Machine was away (`claude_pace`).
 use super::claude_pace::Pace;
 use super::reconcile::TICK;
 use super::*;
@@ -25,6 +26,12 @@ const NEXT_START: &str = "other sessions of this account start first";
 pub(super) struct Paces {
     dispatch: Pace,
     transport: Pace,
+}
+
+impl Paces {
+    pub(super) fn both(&self) -> [&Pace; 2] {
+        [&self.dispatch, &self.transport]
+    }
 }
 
 /// Stores the hold of a refused account. The account is parked as soon as the
@@ -84,15 +91,61 @@ pub fn hold_reason(state: &Arc<AppState>, session: &str) -> Option<String> {
     of(state)?.refusal(&meta)
 }
 
-/// Why the session's queue waits although its account was released: another
-/// one started just now. `take` starts it.
+/// Why the session's queue waits although its account is open: another one
+/// started just now. `take` starts it. The Machine write asks its own pace
+/// again; what that would refuse stays in the queue, where a restart finds it.
 pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Option<&'static str> {
     if !holds(meta) {
         return None;
     }
     let controls = of(state)?;
-    let pace = &controls.cache.claude_paces.dispatch;
-    controls.next_start(pace, meta, take).map(|_| NEXT_START)
+    let paces = &controls.cache.claude_paces;
+    if !take {
+        paces.dispatch.wanted(meta);
+    }
+    controls
+        .next_start(&paces.transport, meta, false)
+        .or_else(|| controls.next_start(&paces.dispatch, meta, take))
+        .map(|_| NEXT_START)
+}
+
+/// The queue of `meta` waits because its Machine cannot be reached.
+pub fn cut_off(state: &Arc<AppState>, meta: &SessionMeta) {
+    if holds(meta)
+        && let Some(controls) = of(state)
+    {
+        let now = controls.env.now_ms();
+        for pace in controls.cache.claude_paces.both() {
+            pace.cut_off(meta, now);
+        }
+    }
+}
+
+/// `machine` connects. Everything that waited for it may want to start now,
+/// so call this before the connection carries anything.
+pub fn machine_connects(state: &Arc<AppState>, machine: &str) {
+    let Some(controls) = of(state) else { return };
+    let accounts: HashSet<_> = controls
+        .env
+        .sessions()
+        .into_iter()
+        .filter(|meta| holds(meta) && meta.machine_id == machine)
+        .map(|meta| meta.provider_account_id)
+        .collect();
+    let now = controls.env.now_ms();
+    for pace in controls.cache.claude_paces.both() {
+        for account in &accounts {
+            pace.recover(account.as_str(), now);
+        }
+    }
+}
+
+/// Space the starts of every Claude account by `gap` instead.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_start_gap(state: &AppState, gap: std::time::Duration) {
+    for pace in state.account_controls.claude_paces.both() {
+        pace.set_gap(gap);
+    }
 }
 
 fn holds(meta: &SessionMeta) -> bool {
