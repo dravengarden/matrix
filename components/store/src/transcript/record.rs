@@ -4,8 +4,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::position::{Consumed, Position, Skipped};
+use super::projection::ProjectionState;
 use crate::agent_model::{Event, Status};
 use crate::persistence::blocks::OpenKind;
+use crate::transcript_anchors::SnapshotMark;
 
 /// One row of a commit.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,13 +90,14 @@ pub struct AppliedOp {
     pub seq: u64,
 }
 
-/// A cleared conversation. Its rows are deleted, except the ones a fork reads:
-/// those stay stored but no longer belong to this session's transcript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cleared {
-    /// The freeze floor at that moment. Rows below it stay.
-    pub keep_below: u64,
-    /// The next sequence at that moment. The transcript now starts here.
+/// Rows of this session that a fork reads. The fork may read them once the
+/// commit is durable, and they stay until it gives them up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkHold {
+    /// The session that reads the rows.
+    pub fork_id: String,
+    /// Where the transcript began at that moment.
+    pub from: u64,
     pub before: u64,
 }
 
@@ -102,10 +105,14 @@ pub struct Cleared {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCommit {
     pub session_id: String,
-    /// Apply these before `rows`.
-    pub cleared: Vec<Cleared>,
+    /// The conversation was cleared: the transcript now starts here. Older
+    /// rows are deleted, except the ones a fork reads.
+    pub cleared_before: Option<u64>,
     pub next_seq: u64,
     pub freeze_floor: u64,
+    /// The state after every event up to the positions below.
+    pub projection: ProjectionState,
+    pub forks: Vec<ForkHold>,
     pub rows: Vec<RowWrite>,
     pub positions: Vec<Position>,
     pub skipped: Vec<Skipped>,
@@ -127,18 +134,52 @@ pub struct StoredRow {
     pub open: OpenKind,
 }
 
+/// The newest row of an anchor key since the last clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredAnchor {
+    pub key: String,
+    pub seq: u64,
+    /// For a subagent: its snapshot in that row.
+    pub snapshot: Option<SnapshotMark>,
+}
+
 /// What the writer needs to continue a session. Closed rows are not part of
 /// it, so its size does not grow with the transcript.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StoredSession {
     pub next_seq: u64,
     pub freeze_floor: u64,
+    pub cleared_before: u64,
+    pub projection: ProjectionState,
     pub open_rows: Vec<StoredRow>,
-    /// The newest row of every anchor key since the last clear.
-    pub anchors: Vec<(String, u64)>,
+    pub anchors: Vec<StoredAnchor>,
     pub positions: Vec<Position>,
     /// The most recent operations, oldest first.
     pub ops: Vec<AppliedOp>,
+}
+
+/// The content of a stored row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Inline(serde_json::Value),
+    /// The digest of an Object that holds the JSON. Read it from the CAS
+    /// after the ledger's lock is released.
+    Object(String),
+}
+
+/// Who reads a page of a session's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader<'a> {
+    /// The session itself, from its last clear on.
+    Session,
+    /// The fork with this session ID, only the rows held for it.
+    Fork(&'a str),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRow {
+    pub seq: u64,
+    pub body: Body,
 }
 
 /// Who consumes a session's decisions.
@@ -184,7 +225,7 @@ pub enum Consumption {
 pub trait TranscriptRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>>;
 
-    /// All of it or nothing. An error may also mean that the reply was lost,
+    /// All of it or nothing, and durable on success. An error may also mean that the reply was lost,
     /// so the writer repeats the identical commit.
     fn commit(&mut self, commit: &Commit) -> Result<()>;
 }

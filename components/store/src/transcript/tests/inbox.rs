@@ -1,12 +1,16 @@
+use anyhow::{Result, bail};
+
 use super::{TestRecord, text, tool, turn_end};
+use crate::actor_ledger::CoreTx;
 use crate::agent_model::{Event, Status};
 use crate::persistence::blocks::OpenKind;
 use crate::transcript::position::Position;
+use crate::transcript::projection::ProjectionState;
 use crate::transcript::record::{
     Commit, Consumption, DecisionKind, NewDecision, Owner, RowWrite, SessionCommit,
-    TranscriptRecord as _,
+    TranscriptRecord,
 };
-use crate::transcript::sqlite;
+use crate::transcript::sqlite::{self, TranscriptTables};
 
 fn row(seq: u64, payload: Option<Event>, open: Option<OpenKind>) -> RowWrite {
     RowWrite {
@@ -23,9 +27,11 @@ fn commit(rows: Vec<RowWrite>, floor: u64, decisions: Vec<NewDecision>) -> Commi
         at_ms: 1,
         sessions: vec![SessionCommit {
             session_id: "s".to_owned(),
-            cleared: Vec::new(),
+            cleared_before: None,
             next_seq: 10,
             freeze_floor: floor,
+            projection: ProjectionState::default(),
+            forks: Vec::new(),
             rows,
             positions: vec![Position {
                 worker_epoch: "e".to_owned(),
@@ -109,8 +115,10 @@ fn a_decision_is_consumed_once_and_a_repeated_commit_does_not_raise_it_again() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(record.write(|tx| sqlite::prune_consumed(tx, 5)), 0);
-    assert_eq!(record.write(|tx| sqlite::prune_consumed(tx, 6)), 1);
+    let due = 5 + sqlite::CONSUMED_RETENTION_MS;
+    assert_eq!(record.write(|tx| sqlite::prune_consumed(tx, due, 9)), 0);
+    let mut prune = |limit| record.write(|tx| sqlite::prune_consumed(tx, due + 1, limit));
+    assert_eq!((prune(0), prune(9)), (0, 1));
     let gone = record.write(|tx| sqlite::consume(tx, id, Owner::Hub, 7));
     assert_eq!(gone, Consumption::Refused);
 }
@@ -120,12 +128,11 @@ fn a_rolled_back_consumer_leaves_the_decision_pending() {
     let mut record = TestRecord::new();
     let rows = vec![row(3, Some(turn_end()), None)];
     record.commit(&commit(rows, 0, vec![ended("a")])).unwrap();
-    let tx = record.db.transaction().unwrap();
-    assert_eq!(
-        sqlite::consume(&tx, 1, Owner::Hub, 5).unwrap(),
-        Consumption::First
-    );
-    drop(tx);
+    let failed: Result<()> = record.ledger().core(|tx: &CoreTx<'_, TranscriptTables>| {
+        assert_eq!(sqlite::consume(tx, 1, Owner::Hub, 5)?, Consumption::First);
+        bail!("the effect failed")
+    });
+    assert!(failed.is_err());
     assert_eq!(
         sqlite::pending(&record.db, Owner::Hub, 0, 10)
             .unwrap()
@@ -186,19 +193,15 @@ fn a_frozen_row_can_close_but_never_change() {
 }
 
 #[test]
-fn deleting_a_session_removes_everything() {
+fn a_commit_never_joins_one_that_may_still_roll_back() {
     let mut record = TestRecord::new();
-    let rows = vec![row(3, Some(turn_end()), None)];
-    record.commit(&commit(rows, 0, vec![ended("a")])).unwrap();
-    let frozen = commit(Vec::new(), 4, Vec::new());
-    let mut forked = TestRecord::new();
-    let rows = vec![row(3, Some(turn_end()), None)];
-    forked.commit(&commit(rows, 0, Vec::new())).unwrap();
-    forked.commit(&frozen).unwrap();
-    let tx = forked.db.transaction().unwrap();
-    assert!(sqlite::delete(&tx, "s").is_err(), "a fork may read row 3");
-
-    record.write(|tx| sqlite::delete(tx, "s"));
+    let commit = commit(vec![row(3, Some(turn_end()), None)], 0, vec![ended("a")]);
+    // The writer would acknowledge worker events that are not durable.
+    let joined = record
+        .ledger()
+        .atomically(|home| TranscriptRecord::commit(home, &commit));
+    assert!(joined.is_err());
     assert!(record.dump().is_empty());
-    assert_eq!(record.load("s").unwrap(), None);
+    record.commit(&commit).unwrap();
+    assert_eq!(record.durable("s", "e"), 3);
 }

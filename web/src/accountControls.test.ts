@@ -37,6 +37,11 @@ test("the account card names every state, its reason and the rate-limit end", ()
   assertStringIncludes(accountStateBadge(control({ state: "rate_limited", until_ms: until }), undefined, until + 1).label, "resumes with the next prompt");
   assertEquals(accountStateBadge(control({ state: "needs_attention", reason: "policy_violation:read_file" }), undefined).detail,
     "A built-in tool ran (read_file)");
+  // Signing in ends this hold; clearing it by hand is the exception.
+  assertStringIncludes(accountStateBadge(control({ state: "verification_required", reason: "login_rejected:4:ovh" }), undefined).detail ?? "",
+    "Sign in again to resume");
+  assertStringIncludes(accountStateBadge(control({ state: "verification_required", reason: "unknown_login_rejected" }), undefined).detail ?? "",
+    "Sign in again, then clear");
   assertEquals(signInObservation({ reason: "native_login_required" }), "not_signed_in");
   assertEquals(signInObservation({ available: true }), "signed_in");
   assertEquals(signInObservation(undefined), undefined);

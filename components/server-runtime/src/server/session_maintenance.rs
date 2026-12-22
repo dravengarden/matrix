@@ -325,6 +325,16 @@ fn account_parked(state: &Arc<AppState>, meta: &crate::core::SessionMeta) -> boo
     reason.is_some()
 }
 
+/// The sessions of a released Claude account start one after another: show
+/// that this one waits for its turn and skip it. `take` takes the turn.
+fn start_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, take: bool) -> bool {
+    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take);
+    if let Some(reason) = reason {
+        wait(&state.hub, &meta.id, reason);
+    }
+    reason.is_some()
+}
+
 /// End the session's wait, and the explicit intent of a send it held.
 pub fn clear_wait(hub: &Hub, session: &str) {
     hub.clear_resource_wait(session);
@@ -434,7 +444,7 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             continue;
         }
         if retries_wait(meta, retry, explicit) {
-            if retry_blocked(state, meta, explicit) {
+            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false) {
                 continue;
             }
             if holds_worker_slot(&state.runtime_router, meta) {
@@ -453,6 +463,9 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
                 {
                     continue;
                 }
+            }
+            if start_waits(state, meta, true) {
+                continue;
             }
             if explicit {
                 state.hub.retry_explicit_wait(&meta.id);

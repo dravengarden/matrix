@@ -318,3 +318,72 @@ fn a_message_to_a_deleted_actor_answers_the_sender() -> Result<()> {
     assert!(due.iter().any(|d| d.actor == "user" && d.undelivered));
     Ok(())
 }
+
+#[test]
+fn a_deleted_actor_is_fenced_at_once_and_cleared_in_steps() -> Result<()> {
+    const MANY: usize = 600;
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let backlog: Vec<_> = (0..MANY)
+        .map(|_| Message {
+            recipient: "gone",
+            payload: b"1",
+        })
+        .collect();
+    home.commit(&Transition {
+        messages: &backlog,
+        ..step(0)
+    })?;
+    // It also leaves input for a living actor, and effects.
+    let ids: Vec<_> = (0..MANY).map(|n| format!("effect-{n}")).collect();
+    let effects: Vec<_> = ids
+        .iter()
+        .map(|effect_id| EffectIntent {
+            effect_id,
+            reservation: 0,
+            ..INTENT
+        })
+        .collect();
+    let input: Vec<_> = (0..MANY)
+        .map(|_| Message {
+            recipient: "next",
+            payload: b"2",
+        })
+        .collect();
+    home.commit(&Transition {
+        actor: "gone",
+        op_id: "theirs",
+        messages: &input,
+        effects: &effects,
+        ..step(0)
+    })?;
+    let left = |home: &HomeWriter| {
+        [
+            "SELECT count(*) FROM deliveries WHERE recipient IN ('gone','next')",
+            "SELECT count(*) FROM effects WHERE charged IS NULL",
+            "SELECT count(*) FROM messages WHERE payload IN (x'31',x'32')",
+        ]
+        .map(|sql| scalar(home, sql))
+    };
+    assert_eq!(left(&home), [1200, 600, 1200]);
+    home.replay_journal(RecoveryEvidence {
+        deleted: &["gone"],
+        revoked: &[],
+    })?;
+    assert_eq!(left(&home), [1200 - 256, 600 - 256, 1200 - 256]);
+    // Nothing that is left can run, or keeps the driver awake.
+    let due = home.due_deliveries(now_ms(), 10)?;
+    assert_eq!(due.len(), 1);
+    assert_eq!((due[0].actor.as_str(), due[0].undelivered), ("user", true));
+    home.db
+        .execute("DELETE FROM deliveries WHERE recipient='user'", [])?;
+    assert_eq!(home.next_delivery_at()?, None);
+    assert!(home.due_deliveries(now_ms(), 10)?.is_empty());
+
+    home.prune()?;
+    assert_eq!(left(&home), [0; 3]);
+    let answers = "SELECT count(*) FROM deliveries WHERE recipient='user' AND undelivered";
+    assert_eq!(scalar(&home, answers), 600 - 256, "one for each message");
+    check_references(&home);
+    Ok(())
+}

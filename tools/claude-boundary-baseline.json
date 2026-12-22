@@ -129,7 +129,7 @@
       }
     },
     "prompt-sources": {
-      "reason": "Swarm moved onto its actor: its prompts now go through the recorded subagent path, tried once and spaced 30 s apart. Effect handlers are recorded too, because an actor can prompt through them.",
+      "reason": "The rule that marks an unknown worker prompt as unverified_worker moved unchanged from the Hub to the transcript projection",
       "entries": {
         "components/server-agent-api/src/server/agent_api/widget_app_messages.rs#owner prompt": 1,
         "components/server-agent-api/src/server/agent_api/widget_interactions.rs#owner prompt": 2,
@@ -156,13 +156,13 @@
         "components/server-runtime/src/server/workflows/spawn.rs#worker prompt": 1,
         "components/store/src/delivery_origin.rs#origin \"legacy_queue\"": 1,
         "components/store/src/store/agent_api_operations/peer_watches.rs#origin \"session_notice\"": 1,
+        "components/store/src/transcript/projection.rs#origin \"unverified_worker\"": 1,
         "components/wire/src/runtime_wire.rs#worker prompt": 1,
         "src/acp.rs#worker prompt": 6,
         "src/acp_v2/oneshot.rs#worker prompt": 1,
         "src/core.rs#automatic prompt": 1,
         "src/core.rs#hub dispatch": 1,
         "src/core.rs#managed prompt": 1,
-        "src/core/hub_dispatch_origin.rs#origin \"unverified_worker\"": 2,
         "src/core/hub_in_flight.rs#hub dispatch": 2,
         "src/core/hub_managed_calls.rs#managed prompt": 1,
         "src/core/hub_managed_calls.rs#origin \"managed_call\"": 7,

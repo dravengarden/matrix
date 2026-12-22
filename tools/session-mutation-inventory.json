@@ -1993,7 +1993,6 @@
     "store_write:UpdateConfigPreferences": 2
   },
   "src/core/hub_dispatch_origin.rs": {
-    "call:take_linked_replay": 1,
     "ordering:sessions": 14
   },
   "src/core/hub_events.rs": {
@@ -2007,6 +2006,7 @@
     "call:observe_compaction": 1,
     "call:observe_startup_history": 1,
     "call:persist_pushed_envelope_locked": 1,
+    "call:project_event": 1,
     "call:publish_frame": 2,
     "call:push_tagged": 1,
     "call:push_tagged_inner": 4,

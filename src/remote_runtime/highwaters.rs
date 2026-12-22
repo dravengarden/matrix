@@ -541,6 +541,7 @@ async fn try_handle_new_worker_event(
     diagnostics: &[SpanRecord],
     agent_no: Option<u32>,
 ) -> Result<EventAttempt> {
+    super::account_gate::record_event(shared, &key.0, &key.1, event).await?;
     let task_report = record_before_projection(shared, highwaters, key, runtime_seq, event).await?;
     if let Some(early) = prepare_admitted_worker_images(shared, key, event).await? {
         return Ok(early);

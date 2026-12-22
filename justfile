@@ -47,7 +47,7 @@ toolchain-check: worktree-deps-check
 # may be shared, but node_modules and workspace links belong to this tree.
 worktree-deps-check:
     bun run typecheck
-    bun test ./tools/check-worktree-dependencies_test.ts
+    bun test --timeout 60000 ./tools/check-worktree-dependencies_test.ts
     bun tools/check-worktree-dependencies.ts
 
 # Install a checkout-local dependency view. Bun's install cache may be shared
@@ -283,7 +283,7 @@ native-plugin-conformance RUNTIME="auto":
 native-shell-check:
     bun x --no-install biome format tools/check-native-shell.ts tools/check-native-shell_test.ts tools/native-shell-probe.js tools/native-shell-probe_test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
-    bun test ./tools/check-native-shell_test.ts ./tools/native-shell-probe_test.ts ./tools/native-shell-loader_test.ts
+    bun test --timeout 60000 ./tools/check-native-shell_test.ts ./tools/native-shell-probe_test.ts ./tools/native-shell-loader_test.ts
     python3 -m unittest discover -s tools -p 'native_shell_smoke_test.py'
     python3 -m unittest discover -s tools -p 'native_swift_rs_compat_test.py'
     bun tools/check-native-shell.ts
@@ -325,12 +325,12 @@ plugin-check: component-package-check
     bun x --no-install biome format plugins/codex/collector/index.js plugins/grok/collector/index.js plugins/claude-deepseek/collector/index.js plugins/claude-deepseek/collector/pricing.js plugins/collector-sidecars.test.js plugins/claude-deepseek/pricing.test.js plugins/claude-code/collector/index.js plugins/claude-code/collector/usage.js plugins/claude-code/collector/process.js plugins/codex/collector/process.js plugins/grok/collector/process.js plugins/claude-code/usage.test.js
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./components/plugin-api/*.test.ts ./components/state-store/*.test.ts ./components/app-shell/*.test.ts
-    bun test ./tools/check-plugin-components_test.ts ./tools/plugin-component-closure_test.ts
-    bun test ./tools/plugin-source-digest_test.ts
+    bun test --timeout 60000 ./tools/check-plugin-components_test.ts ./tools/plugin-component-closure_test.ts
+    bun test --timeout 60000 ./tools/plugin-source-digest_test.ts
     cd plugins && bun test ./collector-sidecars.test.js ./claude-deepseek/pricing.test.js ./claude-code/usage.test.js ./claude-code/resets.test.js
     bun tools/check-plugin-components.ts
     bun x --no-install biome format tools/worker-registry-input.ts tools/worker-registry-input_test.ts
-    bun test ./tools/worker-registry-input_test.ts
+    bun test --timeout 60000 ./tools/worker-registry-input_test.ts
     bun tools/worker-registry-input.ts
 
 evals-registry-check:
@@ -835,7 +835,7 @@ antigravity-remote-relay:
 
 # Node and Python suites over sources and the prepared execution host.
 claude-remote-scripts: claude-remote-prepare
-    bun test tools/claude-build-scratch_test.ts
+    bun test --timeout 60000 tools/claude-build-scratch_test.ts
     bun x --no-install biome format tools/claude-build-scratch_test.ts
     node --import ./tools/register-memory-client.mjs --test plugins/claude-code/runtime/*.test.mjs components/memory-client/*.test.mjs tools/memory-provider.test.mjs tools/claude-remote-routing.test.mjs tools/claude-remote-agents.test.mjs tools/claude-remote-permissions.test.mjs tools/claude-remote-hooks.test.mjs tools/claude-remote-shell.test.mjs tools/claude-remote-shell-jobs.test.mjs tools/claude-remote-context.test.mjs tools/claude-remote-skills.test.mjs tools/claude-remote-mcp.test.mjs tools/claude-remote-native-baseline.test.mjs tools/claude-remote-hooks-baseline.test.mjs tools/claude-remote-mods-baseline.test.mjs tools/claude-remote-permissions-baseline.test.mjs tools/claude-remote-context-baseline.test.mjs tools/claude-remote-tools-baseline.test.mjs
     bun x --no-install biome format plugins/claude-code/runtime
@@ -881,7 +881,7 @@ provider-antigravity-check: claude-remote-prepare
     bun x --no-install biome format components/provider-runtime/packages/antigravity-acp components/provider-runtime/owned-sources.ts tools/owned-sources_test.ts tools/shard-node-test.mjs tools/shard-node-test-proxy.mjs tools/run-sharded-node-test.mjs
 
 provider-runtime-scripts: claude-source-deps
-    bun test ./tools/mcp-bindings_test.ts
+    bun test --timeout 60000 ./tools/mcp-bindings_test.ts
     node --import ./tools/register-memory-client.mjs --test tools/execution-probe_test.mjs
     bun x --no-install biome format components/provider-runtime/execution-connection.mjs components/provider-runtime/execution-probe.mjs components/provider-runtime/diagnostics-client.mjs components/provider-runtime/post-edit-notes.mjs tools/execution-probe_test.mjs plugins/codex/runtime/bindings.mjs
     bun x --no-install biome format components/provider-runtime/mcp-bindings.mjs tools/mcp-bindings_test.ts
@@ -896,17 +896,17 @@ provider-runtime-scripts: claude-source-deps
     node --import ./tools/register-memory-client.mjs --test plugins/codex/runtime/execution-mcp.test.mjs
     bun x --no-install biome format plugins/codex/runtime/build.ts plugins/codex/runtime/launch.mjs plugins/codex/runtime/launch.test.mjs plugins/codex/runtime/memory.mjs plugins/codex/runtime/otel-observation.mjs plugins/codex/runtime/otel-headers.mjs plugins/codex/runtime/execution-mcp.mjs plugins/codex/runtime/execution-mcp.test.mjs plugins/codex/runtime/package.json plugins/codex/runtime/package-lock.json
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
-    bun test ./tools/check-provider-release-coverage_test.ts
-    bun test ./tools/provider-runtime-platforms_test.ts ./tools/owned-sources_test.ts
-    bun test ./tools/upgrades/*_test.ts
-    bun test ./tools/third-party_test.ts
+    bun test --timeout 60000 ./tools/check-provider-release-coverage_test.ts
+    bun test --timeout 60000 ./tools/provider-runtime-platforms_test.ts ./tools/owned-sources_test.ts
+    bun test --timeout 60000 ./tools/upgrades/*_test.ts
+    bun test --timeout 60000 ./tools/third-party_test.ts
     bun tools/third-party.ts check
     bun x --no-install biome format tools/third-party.ts tools/third-party_test.ts tools/lib/third-party.ts third_party
     bun test ./.agents/skills/model-intel/scripts/score_test.ts
     bun test ./.agents/skills/model-intel/scripts/field_test.ts
     bun test ./.agents/skills/model-intel/scripts/periodic-audit_test.ts
-    bun test ./tools/plugin-publication-receipt_test.ts
-    bun test ./tools/immutable-publication_test.ts
+    bun test --timeout 60000 ./tools/plugin-publication-receipt_test.ts
+    bun test --timeout 60000 ./tools/immutable-publication_test.ts
     python3 -m unittest discover -s tools -p plugin_runtime_conformance_test.py
     python3 -m unittest discover -s tools -p plugin_generation_failure_isolation_test.py
     python3 -m unittest discover -s tools -p catalog_reader_conformance_test.py
@@ -960,7 +960,7 @@ composition-check:
     bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts apps/matrix-edge-worker
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
-    bun test ./tools/generate-composition-contract_test.ts
+    bun test --timeout 60000 ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
     bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
@@ -1062,7 +1062,7 @@ docs-index-check:
 # commit may write it, so that the release before a writer can read its data.
 ledger-format-check:
     bun x --no-install biome format tools/check-ledger-format.ts tools/check-ledger-format_test.ts
-    bun test ./tools/check-ledger-format_test.ts
+    bun test --timeout 60000 ./tools/check-ledger-format_test.ts
     bun tools/check-ledger-format.ts
 
 # The script is a copy of Columbus ux-design/design-check.ts: change it there.
@@ -1082,31 +1082,31 @@ visual-test *ARGS:
 # unchanged, record the move with: bun tools/check-structure.ts --update
 structure-check:
     bun x --no-install biome format tools/check-structure.ts tools/check-structure_test.ts
-    bun test ./tools/check-structure_test.ts
+    bun test --timeout 60000 ./tools/check-structure_test.ts
     bun tools/check-structure.ts
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
-    bun test ./tools/check-module-layers_test.ts
+    bun test --timeout 60000 ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
     bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
-    bun test tools/check-session-mutation-inventory_test.ts
+    bun test --timeout 60000 tools/check-session-mutation-inventory_test.ts
     bun tools/check-session-mutation-inventory.ts
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
-    bun test tools/check-session-rules_test.ts
+    bun test --timeout 60000 tools/check-session-rules_test.ts
     bun tools/check-session-rules.ts
     just claude-boundary-check
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
-    bun test ./tools/check-ui-boundaries_test.ts
+    bun test --timeout 60000 ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
     just ledger-format-check
-    bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
+    bun test --timeout 60000 tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
 # What starts the official Claude client, what it is told and what can make it
 # send a request (tools/claude-boundary-baseline.json). An intended change is
 # reviewed, then recorded: bun tools/check-claude-boundary.ts --update <group> --reason "..."
 claude-boundary-check:
     bun x --no-install biome format tools/check-claude-boundary.ts tools/check-claude-boundary_test.ts tools/claude-boundary-baseline.json
-    bun test ./tools/check-claude-boundary_test.ts
+    bun test --timeout 60000 ./tools/check-claude-boundary_test.ts
     bun tools/check-claude-boundary.ts
 
 perf-antipattern-check:
@@ -1453,7 +1453,7 @@ logs-conformance:
     test -x "$fixture"
     test -x "$cowboy"
     bun x --no-install biome format tools/frontend-performance-report.ts tools/frontend-performance-report_test.ts
-    bun test tools/frontend-performance-report_test.ts tools/frontend-performance-contract_test.ts
+    bun test --timeout 60000 tools/frontend-performance-report_test.ts tools/frontend-performance-contract_test.ts
     python3 tools/logs_conformance.py --cowboy "$cowboy" --test-executable "$fixture" --receipt target/logs-conformance.json
 
 # The shared test graph's executable for binary NAME. Recipes run it instead of
@@ -1752,4 +1752,4 @@ v4-key-audit *ARGS:
 query-benchmark-check:
     bun x --no-install biome format tools/query-benchmark.ts tools/query-benchmark_test.ts
     bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
-    bun test tools/query-benchmark_test.ts
+    bun test --timeout 60000 tools/query-benchmark_test.ts

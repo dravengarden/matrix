@@ -1,18 +1,39 @@
 //! The transport supplies the verified peer identity, never a Pack field.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Result, ensure};
 use matrix_server_auth::netmap::{Netmap, NetmapFloorState, OwnerKeyPins};
+use parking_lot::RwLock;
 
 use super::ActorRuntimeHost;
-use crate::actor_ledger::{Authority, HomeWriter, RecoveryEvidence};
+use crate::actor_ledger::{Authority, Ledger, RecoveryEvidence, WriteClass};
 use crate::home_admission::{AdmissionError, AdmissionOrigin, NetmapApplyError, NetmapVerifier};
+
+/// The device floors, which every write checks again at its commit. They hold
+/// even before the first map after a restore, and while either durable store
+/// is unavailable. Never wait for anything with this lock held.
+#[derive(Clone)]
+pub(super) struct RevokedDevices(Arc<RwLock<BTreeMap<String, u64>>>);
+
+impl RevokedDevices {
+    pub(super) fn check(&self, auth: Authority<'_>) -> Result<()> {
+        ensure!(
+            self.0
+                .read()
+                .get(auth.device)
+                .is_none_or(|&floor| auth.generation > i64::try_from(floor).unwrap_or(i64::MAX)),
+            AdmissionError::PeerRevoked
+        );
+        Ok(())
+    }
+}
 
 pub struct TurnAdmission {
     verifier: NetmapVerifier,
-    // K2 checks device floors even before the first map after restore and
-    // while either durable store is unavailable.
-    revoked: BTreeMap<String, u64>,
+    revoked: RevokedDevices,
     projection_pending: bool,
     pending_disconnects: BTreeSet<String>,
 }
@@ -28,7 +49,7 @@ impl TurnAdmission {
         persist: impl Fn(&NetmapFloorState) -> Result<()> + Send + Sync + 'static,
     ) -> Result<Self> {
         Ok(Self {
-            revoked: floors.revoked_generations.clone(),
+            revoked: RevokedDevices(Arc::new(RwLock::new(floors.revoked_generations.clone()))),
             verifier: NetmapVerifier::new(OwnerKeyPins::new(rp_id, origin, keys)?, floors, persist),
             projection_pending: false,
             pending_disconnects: BTreeSet::new(),
@@ -37,7 +58,7 @@ impl TurnAdmission {
 
     fn apply(
         &mut self,
-        writer: &mut HomeWriter,
+        ledger: &Ledger,
         map: Netmap,
         now: i64,
     ) -> Result<Vec<String>, NetmapApplyError> {
@@ -52,19 +73,22 @@ impl TurnAdmission {
             .verifier
             .authenticated_status(AdmissionOrigin::LocalLoopback, now)
             .map_err(|error| NetmapApplyError::Persistence(error.into()))?;
-        self.revoked.clone_from(&floors.revoked_generations);
+        let floors = floors.revoked_generations.clone();
+        self.revoked.0.write().clone_from(&floors);
         self.pending_disconnects.extend(applied?);
-        let revoked: Vec<_> = self
-            .revoked
-            .iter()
-            .filter(|(id, generation)| !id.is_empty() && **generation > 0)
-            .map(|(id, generation)| (id.as_str(), i64::try_from(*generation).unwrap_or(i64::MAX)))
+        let revoked: Vec<_> = floors
+            .into_iter()
+            .filter(|(id, generation)| !id.is_empty() && *generation > 0)
+            .map(|(id, generation)| (id, i64::try_from(generation).unwrap_or(i64::MAX)))
             .collect();
         if !revoked.is_empty() {
-            writer
-                .replay_journal(RecoveryEvidence {
-                    deleted: &[],
-                    revoked: &revoked,
+            ledger
+                .write(WriteClass::Control, move |home| {
+                    let revoked: Vec<_> = revoked.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+                    home.replay_journal(RecoveryEvidence {
+                        deleted: &[],
+                        revoked: &revoked,
+                    })
                 })
                 .map_err(NetmapApplyError::Persistence)?;
         }
@@ -74,14 +98,8 @@ impl TurnAdmission {
             .collect())
     }
 
-    pub(super) fn check_device(&self, auth: Authority<'_>) -> Result<()> {
-        ensure!(
-            self.revoked
-                .get(auth.device)
-                .is_none_or(|&floor| auth.generation > i64::try_from(floor).unwrap_or(i64::MAX)),
-            AdmissionError::PeerRevoked
-        );
-        Ok(())
+    pub(super) fn revoked(&self) -> RevokedDevices {
+        self.revoked.clone()
     }
 
     fn status(
@@ -143,8 +161,8 @@ impl<B, E> ActorRuntimeHost<B, E> {
         origin: AdmissionOrigin<'_>,
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<(NetmapFloorState, bool), AdmissionError> {
-        let mut home = self.home.lock();
-        let (floors, fresh) = home.admission.status(origin, now())?;
+        let mut admission = self.admission.lock();
+        let (floors, fresh) = admission.status(origin, now())?;
         Ok((floors.clone(), fresh))
     }
 
@@ -153,10 +171,7 @@ impl<B, E> ActorRuntimeHost<B, E> {
         map: Netmap,
         now: &(dyn Fn() -> i64 + Sync),
     ) -> Result<Vec<String>, NetmapApplyError> {
-        let mut home = self.home.lock();
-        let super::Home {
-            writer, admission, ..
-        } = &mut *home;
-        admission.apply(writer, map, now())
+        let mut admission = self.admission.lock();
+        admission.apply(&self.ledger, map, now())
     }
 }

@@ -118,6 +118,50 @@ actor runs behind `ActorPackExecutor`. Today every slot needs a workerd process
 `swarm-actor`); a slot becomes either a Pack pool or a Rust function. Both
 commit through the same K1, K2 and K3.
 
+#### Interface of a Rust slot
+
+The rules crate knows nothing of the host. A small adapter in the Controller
+implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
+
+| Part | Meaning |
+| --- | --- |
+| `COMPONENT`, `PREFIX` | The component's name, and how all its actors' names start. No other component can create or run an actor with such a name, and this one runs no other |
+| `State`, `Command`, `Reply` | Its own types, stored and sent as JSON |
+| `facts(db, call, input)` | Reads committed data the rules need besides their own state. It can be out of date when the turn commits |
+| `apply(call, state, input, facts)` | Decides, without side effects. An error refuses the input and writes nothing |
+| `Decision` | New state or none, reply, events, messages, wakes, effects, and Core rows |
+
+- A turn takes the actor's lane, reads its state, decides beside the writer and
+  commits like a Pack's turn. `call` holds the actor, scope, operation ID and the
+  only clock.
+- What must still be true at the commit is checked in the rows, which run inside
+  it and can refuse the whole turn.
+- `input` is either a command or something the queue delivered: a message, a
+  wake, an effect's outcome or an undelivered message. A caller cannot claim to
+  be the queue.
+- The reply comes back from the first commit only. A repeated operation ID
+  returns its receipt without a reply, and the caller reads the state.
+- A state that cannot be read is an error, never an empty state. A panic counts
+  as the input's own failure, so a bad message is parked and does not repeat.
+- Only the Controller gives commands. The HTTP turn endpoint reaches Packs only.
+- Effects run through the same handlers and rules as those of a Pack. A prompt
+  is Class 3, goes out once and spaced, and passes the account gates.
+- Rust slots do not appear among the Pack components in the diagnostics, because
+  they have no generations. They work while no Pack is deployed.
+
+Not included until an actor needs them: Objects and resource leases in a
+decision (rows can already hold Objects), and a stored reply.
+
+Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
+
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_command_answers_once_and_its_state_survives_a_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_refusal_a_panic_or_a_failed_row_writes_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_unreadable_state_is_refused_and_kept`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::names_decide_who_evaluates_an_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_message_that_panics_counts_as_failed_and_is_parked`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_effect_of_a_rust_actor_runs_once_and_reports_back`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_rust_actor_needs_no_pack`
+
 Sessions therefore do not depend on workerd. Stop works in Core: it fences the
 worker generation, stops the process and then tells the actor.
 
@@ -134,7 +178,8 @@ Live numbers from Hawk, seven days to 2026-12-22, counted per minute:
 | Turns, dispatches | 2,386 and 2,971 in seven days; at most 7 dispatches per minute |
 
 Benchmark on a scratch ledger. It is one run of a Bun script on a loaded host,
-not the Rust host, so Stage 1 repeats it there:
+not the Rust host. Stage 1 repeated it there. Its figures and what is still open
+are in req-ab5312:
 
 | Step | p50 ms | p99 ms |
 | --- | --- | --- |
@@ -163,8 +208,8 @@ it accepts new output.
 **Acknowledgement.** `D` is the last Machine sequence number of a worker epoch
 whose effect is stored. One commit writes all changed rows and moves `D`.
 The acknowledgement follows later on its own path and never blocks the frame
-reader. New epochs start at 1, so their `D` has no gap. Epochs that were already
-running at the switch keep today's rule until they end.
+reader. New epochs start at 1, so their `D` has no gap. A worker that is already
+running at the switch follows [Moving a transcript](#moving-a-transcript).
 
 **Inbox.** Some Machine events need a decision: turn start and end, permission,
 undelivered prompt, native ID, crash. Their commit also adds an inbox entry. The
@@ -383,6 +428,117 @@ same rules. The Hub stores its reservation before it answers.
 **Domains.** A domain moves as a whole: fence writes, check, import, compare,
 one ledger commit. "Empty" is checked behind the fence. If rows exist, the
 import runs. Every domain has a tested import, also those that are empty now.
+
+### Moving a transcript
+
+In Stage 6 the transcript of a session moves to the ledger while the Hub still
+owns the session. The hard part is a worker that runs at that moment: the Hub
+has acknowledged some of its events and the worker has dropped them, so the
+ledger can never receive them. The move decides exactly where the Hub stops and
+the writer starts.
+
+**One path per session.** The ledger records, in the import commit, that the
+transcript of a session has moved. No record means the Hub. Only the named path
+stores and acknowledges the output, for all worker epochs of the session. The
+worker is not restarted, asked or told anything.
+
+**Which workers may move.** All of these hold:
+
+- The Machine's broker sends the oldest unacknowledged event first after a
+  reconnect (`replay_gate`, since 2026-11-24). Without it a normal reconnect
+  looks like lost output. The release on each Machine is checked before the
+  switch.
+- The worker is idle: no turn or native cycle, no prompt on its way, no open
+  permission, no running background work, not draining or crashed.
+- This Controller process has projected at least one event of the epoch, so it
+  knows `H`, the last event that the Hub projected. After a Controller restart
+  `H` is unknown until the worker sends something. The Hub then keeps the
+  worker. That costs nothing, because an idle worker produces no output.
+
+A session without a worker can move at any time. Its next worker starts a new
+epoch at 1 and needs no `H`.
+
+**The moment.** Under the session's advance gate, which already orders its
+prompts and its worker events:
+
+1. Check the conditions again. New events and prompts wait at the gate.
+2. Empty the Hub's write queue for this session. A failed write stops the move.
+3. Import the rows, anchors, freeze floors and open rows. Compare count and
+   digest with the main Store.
+4. One ledger commit stores the import, the next sequence number, `D = H` with
+   the reason `handover` for events 1 to `H`, and the record of the move. **This
+   decides.**
+5. Release the gate. The next event is `H + 1`. An event up to `H` that the
+   worker sends again is acknowledged and not projected again.
+
+A crash before step 4 leaves the Hub in charge, and the import is thrown away. A
+crash after it continues from `D`. Large transcripts are copied before the gate
+is taken; under the gate only the rows that changed since then are copied.
+
+**A running turn** never moves and is never stopped or hurried. It ends on the
+Hub's path, with its last event, and the session is checked again at the next
+idle point. If the worker crashes during the turn, the Hub handles the crash and
+the session can move when no worker is left. Decisions that the Hub took before
+the move are finished. The import creates no inbox entries for old rows, so no
+old turn end is handled twice.
+
+**Going back** uses the same gate and the same idle condition. The writer commits
+everything, so `D` is the last event it took. The rows since the move are written
+to the main Store and compared, the Hub takes `D` as its `H`, and one ledger
+commit gives the path back.
+
+**Order.** New sessions first, then sessions without a worker, then idle workers;
+Hawk before Falcon, one provider after the other. Sessions of the Anthropic
+vendor, including `matrix-pi-anthropic`, move last, in Stage 8, after every other
+provider has moved and works. The same rules apply to them, and three more:
+
+- One idle session moves first, and the Claude check compares every command that
+  its Machine receives. The move itself must send none.
+- No Claude worker is stopped, restarted or prompted to make it idle or to learn
+  `H`. If the broker on OVH does not meet the first condition, its sessions wait;
+  the broker is not updated for this.
+- The worker on OVH keeps its output without a limit until it is acknowledged.
+  Its acknowledgement now waits for the commit, so the switch alarms when `D`
+  stays behind for more than a minute.
+
+### What the live switch still needs
+
+The writer, its tables and the projection exist and no live path uses them.
+Stage 6 connects them. It needs the following from the other tracks.
+
+**From the ledger** (`matrix/ledger-volume`):
+
+| Need | Why |
+| --- | --- |
+| `Ledger::core` with `sqlite::apply`, `Ledger::read`, `Ledger::install_core` | `prepare` and `settled` stay in the host; only the commit goes to the writer thread. One commit is in flight at a time. `HomeWriter::commit` of today cannot run there, because it refuses an open shared commit |
+| `sqlite::stage` in the caller, before `Ledger::core` | It writes and syncs large rows as Objects and would hold the writer thread. The collector must not remove them in between |
+| A decided write class for transcript commits | `Background` is refused while a backup holds the WAL at its cap. Then `D` stands still, acknowledgements wait and the worker's buffer grows, on OVH without a limit. A refusal must reach `failed`, which keeps the input and tries again |
+| `turn_with` with `CoreRows` | After Stage 7 the actor consumes a decision in the commit of its turn |
+
+**From the queue rules** (`matrix/session-rules-queue`):
+
+| Need | Why |
+| --- | --- |
+| The dispatch rule returns "arm this `cmid`, origin and block count" as an effect before the send, and "withdraw" when the send did not happen | `HubChange::Dispatch` has to be durable before the prompt leaves. Otherwise the echo after a crash shows the owner's prompt as unverified |
+| An uncertain send is a state of its own that neither withdraws nor sends again | Withdraw would disown an echo that still comes; a second send is forbidden |
+| Turn end, permission and worker stop as commands with the decision's `source` as identity, and a repeated command changes nothing | The Hub keeps its cursor in the main Store, so after a crash it can read one decision again |
+| No decision starts more than one dispatch, and decisions read after a restart start none by themselves | A backlog in the inbox must not become a burst of prompts |
+| `next_seq` and the log out of `Session` | The writer assigns the sequence |
+
+**Still open in this track:**
+
+- The inbox has turn end, permission and worker stop. Turn start, undelivered
+  prompt and native ID are listed under **Inbox** above and have no kind yet.
+- The Hub changes a status before the projection (refusal hold, clean recycle,
+  lost sandbox). A replay has to give the same answer, so its inputs must be in
+  the event or in stored state, not in the Hub's memory.
+- Images become artifacts before the projection. The host does that outside the
+  session's order today and must keep one result for each event.
+- Today three failed admissions discard an event for good. The writer needs that
+  as a stored fact, or a replay brings the event back.
+- `Missing` holds a session's output. The owner needs to see it and to accept the
+  gap (`accept_missing`); nothing accepts it automatically.
+- The import, and the comparison of an import with memory.
 
 ### Backup and restore
 

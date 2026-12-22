@@ -262,6 +262,11 @@ pub(super) async fn snapshot(
     worker: &WorkerSnapshot,
     project: impl FnOnce() + Send,
 ) -> bool {
+    if let Err(error) = super::account_gate::record_snapshot(shared, worker).await {
+        tracing::warn!(session = %worker.session_id, %error, "withholding a crashed worker's snapshot");
+        mark_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
+        return false;
+    }
     let awaiting_evidence = awaiting_evidence::begin(shared, worker);
     let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
     if awaiting_evidence {
@@ -733,6 +738,7 @@ fn reserve_for_write(
     expected: Option<(&str, u64)>,
     command: &CoreCommand,
 ) -> bool {
+    let subject = super::account_gate::subject(shared, command);
     let startups = shared.config_startups.lock();
     let recovery_fences = shared.recovery_fences.lock();
     let mut pending = shared.pending.lock();
@@ -744,6 +750,14 @@ fn reserve_for_write(
             || shared.fenced_commands.lock().contains(key)
             || matches!(command, CoreCommand::Prompt { session_id, .. }
                 if startups.contains(session_id) || recovery_fences.contains_key(session_id))
+        {
+            return false;
+        }
+        // The last step that can still keep it: an attempted command may
+        // already be with the worker and is only settled, never withheld.
+        if let Some(meta) = &subject
+            && !shared.attempted_sends.lock().contains(key)
+            && !super::account_gate::admits(shared, meta, command, true)
         {
             return false;
         }

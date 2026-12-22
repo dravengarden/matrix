@@ -1,6 +1,7 @@
 use super::*;
 mod driver;
 mod regressions;
+mod rust_actor;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,
@@ -184,15 +185,12 @@ fn reference(turn: &mut Turn<'_>) {
 
 impl Host {
     pub(crate) fn writer_locked(&self) -> bool {
-        self.home.is_locked()
+        self.admission.is_locked()
     }
 
     pub(crate) fn scalar(&self, sql: &str) -> i64 {
-        self.home
-            .lock()
-            .writer
-            .checkpoints()
-            .with_reader(|db| Ok(db.query_row(sql, [], |r| r.get(0))?))
+        self.ledger
+            .read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?))
             .unwrap()
     }
     fn budget(&self) -> (i64, i64) {

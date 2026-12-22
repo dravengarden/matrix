@@ -28,7 +28,7 @@ fn send(
     event: Event,
     now: i64,
 ) -> Vec<Live> {
-    let project = || Ok(vec![(event, None)]);
+    let project = || Ok(vec![event.into()]);
     match writer
         .machine(session, (EPOCH, seq), Arrival::Later, now, project)
         .unwrap()
@@ -40,6 +40,13 @@ fn send(
 
 fn hub(writer: &mut TranscriptWriter, op: &str, change: HubChange) -> HubOutcome {
     writer.hub("s", op, change, 0).unwrap()
+}
+
+fn freeze(before_seq: u64) -> HubChange {
+    HubChange::Freeze {
+        before_seq,
+        fork_id: "fork".to_owned(),
+    }
 }
 
 fn delta(live: &[Live]) -> &str {
@@ -173,7 +180,7 @@ fn a_discarded_event_moves_the_position_without_a_row() {
         .unwrap();
     writer.write_due(&mut record, 1_500);
     assert_eq!(record.durable("s", EPOCH), 1);
-    assert_eq!(record.rows("SELECT * FROM transcript_rows").len(), 0);
+    assert_eq!(record.rows("SELECT * FROM core_transcript_rows").len(), 0);
 }
 
 #[test]
@@ -193,7 +200,7 @@ fn missing_events_hold_the_output_until_they_are_accepted() {
     send(&mut writer, "s", 42, text("late"), 0);
     writer.write_due(&mut record, 0);
     assert_eq!(record.durable("s", EPOCH), 42);
-    let skipped = record.rows("SELECT first_seq,through_seq,reason FROM transcript_skipped");
+    let skipped = record.rows("SELECT first_seq,through_seq,reason FROM core_transcript_skipped");
     assert_eq!(skipped, ["[Integer(1), Integer(41), Text(\"handover\")]"]);
 }
 
@@ -208,16 +215,16 @@ fn a_clear_keeps_the_rows_a_fork_reads() {
         if saved {
             writer.write_due(&mut record, 0);
         }
-        hub(&mut writer, "fork", HubChange::Freeze { before_seq: 2 });
+        hub(&mut writer, "fork", freeze(2));
         send(&mut writer, "s", 3, text("gone"), 0);
         hub(&mut writer, "clear", HubChange::Clear);
         assert!(writer.write_due(&mut record, 0).errors.is_empty());
-        let rows = || record.rows("SELECT seq,open_kind FROM transcript_rows ORDER BY 1");
+        let rows = || record.rows("SELECT seq,open_kind FROM core_transcript_rows ORDER BY 1");
         let prefix = ["[Integer(0), Null]", "[Integer(1), Null]"];
         assert_eq!(rows(), prefix, "saved {saved}");
 
         // The new conversation inherits nothing, here or after a restart.
-        let stored = sqlite::load(&record.db, "s").unwrap().unwrap();
+        let stored = record.load("s").unwrap().unwrap();
         assert!(stored.open_rows.is_empty() && stored.anchors.is_empty());
         send(&mut writer, "s", 4, Event::Update { update: call() }, 0);
         send(
@@ -228,7 +235,7 @@ fn a_clear_keeps_the_rows_a_fork_reads() {
             0,
         );
         assert!(writer.write_due(&mut record, 0).errors.is_empty());
-        let new = record.rows("SELECT seq FROM transcript_rows WHERE seq>1 ORDER BY 1");
+        let new = record.rows("SELECT seq FROM core_transcript_rows WHERE seq>1 ORDER BY 1");
         assert_eq!(new, ["[Integer(3)]", "[Integer(4)]"]);
     }
 }
@@ -242,6 +249,7 @@ fn controller_operations_apply_once_even_after_a_restart() {
                 "content": {"type": "text", "text": "hi\0"}}),
         },
         cmid: Some("c1".to_owned()),
+        origin: None,
     };
     let first = hub(&mut writer, "op", row());
     assert!(!first.repeated && first.live.len() == 1);
@@ -271,7 +279,7 @@ fn a_clear_deletes_rows_but_keeps_positions_and_decisions() {
     send(&mut writer, "s", 3, text("kept"), 1);
     writer.flush();
     writer.write_due(&mut record, 1);
-    let rows = record.rows("SELECT seq FROM transcript_rows");
+    let rows = record.rows("SELECT seq FROM core_transcript_rows");
     assert_eq!(rows, ["[Integer(2)]"]);
     assert_eq!(record.durable("s", EPOCH), 3);
     let pending = sqlite::pending(&record.db, Owner::Hub, 0, 10).unwrap();
@@ -283,10 +291,10 @@ fn a_freeze_splits_later_updates_into_new_rows() {
     let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
     send(&mut writer, "s", 1, tool("tool_call", "t", "pending"), 0);
     send(&mut writer, "s", 2, text("a"), 0);
-    hub(&mut writer, "fork", HubChange::Freeze { before_seq: 2 });
+    hub(&mut writer, "fork", freeze(2));
     let report = writer.write_due(&mut record, 0);
     assert_eq!(report.settled[0].ops, ["fork"], "the fork may read now");
-    let prefix = record.rows("SELECT seq,payload FROM transcript_rows WHERE seq<2");
+    let prefix = record.rows("SELECT seq,payload FROM core_transcript_rows WHERE seq<2");
 
     // Restart in between: the stored floor still holds.
     let stored = record.load("s").unwrap().unwrap();
@@ -302,7 +310,7 @@ fn a_freeze_splits_later_updates_into_new_rows() {
         0,
     );
     assert!(writer.write_due(&mut record, 0).errors.is_empty());
-    let after = record.rows("SELECT seq,payload FROM transcript_rows WHERE seq<2");
+    let after = record.rows("SELECT seq,payload FROM core_transcript_rows WHERE seq<2");
     assert_eq!(prefix, after);
     assert_eq!(
         record.payload("s", 2).unwrap()["update"]["content"]["text"],
@@ -312,7 +320,7 @@ fn a_freeze_splits_later_updates_into_new_rows() {
         record.payload("s", 3).unwrap()["update"]["status"],
         "completed"
     );
-    let ahead = HubChange::Freeze { before_seq: 99 };
+    let ahead = freeze(99);
     assert!(writer.hub("s", "ahead", ahead, 0).is_err());
 }
 

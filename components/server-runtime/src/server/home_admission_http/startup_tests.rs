@@ -619,7 +619,7 @@ async fn a_restored_ledger_is_recovered_past_every_epoch_the_home_issued() -> Re
 
     let opened = start().await?;
     assert_eq!(epoch_of(&opened)?, 1);
-    let backup = opened.runtime()?.backup()?;
+    let mut backup = opened.runtime()?.backup()?;
     backup.vacuum_into(&marked)?;
     drop(backup);
     drop(opened);

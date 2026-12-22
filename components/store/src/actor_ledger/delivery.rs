@@ -5,7 +5,16 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{Attempt, EffectClass, ExecutionState, HomeWriter, core_rows, ledger::check_epoch};
+use super::{
+    Attempt, Authority, Effect, EffectClass, ExecutionState, HomeWriter, ResourceBinding,
+    core_rows, effects,
+    ledger::{check_epoch, now_ms},
+    resources,
+};
+
+/// Entries of deleted actors that one commit clears, and their payload.
+const STEP: usize = 256;
+const STEP_BYTES: usize = 1024 * 1024;
 
 /// What the host adds to a transition that it runs as a turn.
 #[derive(Clone, Copy, Default)]
@@ -164,31 +173,69 @@ fn return_to(
     Ok(())
 }
 
-/// Input to or from a deleted actor, after answering whoever still waits for
-/// it. Repeated at every open, because an earlier release records deletions
-/// without this queue.
-pub(super) fn drop_deleted(tx: &Connection) -> Result<()> {
-    let mut waiting = tx.prepare(
-        "SELECT receipt,l.actor,recipient,payload FROM deliveries JOIN log l USING(receipt)
-         WHERE kind='message' AND undelivered=0 AND recipient IN (SELECT actor FROM deleted)
-            AND l.actor NOT IN (SELECT actor FROM deleted) ORDER BY id",
+/// An entry that no turn may take, because its actor or sender is deleted.
+const FENCED: &str = "(d.recipient IN (SELECT actor FROM deleted)
+    OR EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor) WHERE s.receipt=d.receipt))";
+
+/// What is left of deleted actors in the queue and the tables that fed it.
+/// Repeated at every open and prune, because an earlier release records
+/// deletions without this queue.
+const OF_DELETED: &str = "(recipient IN (SELECT actor FROM deleted)
+    OR receipt IN (SELECT receipt FROM log JOIN deleted USING(actor)))";
+const WAKES_OF_DELETED: &str = "receipt IN (SELECT receipt FROM log JOIN deleted USING(actor))";
+
+pub(super) fn has_deleted(db: &Connection) -> Result<bool> {
+    let left: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE {OF_DELETED})
+                OR EXISTS(SELECT 1 FROM messages WHERE {OF_DELETED})
+                OR EXISTS(SELECT 1 FROM wakes WHERE {WAKES_OF_DELETED})"
+        ),
+        [],
+        |row| row.get(0),
     )?;
-    let waiting: Vec<(i64, String, String, Vec<u8>)> = waiting
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    for (receipt, sender, recipient, payload) in waiting {
+    Ok(left || effects::has_deleted(db)?)
+}
+
+/// Clear one bounded step of that, answering whoever still waits for a
+/// deleted actor. Until its turn comes an entry is fenced.
+pub(super) fn drop_deleted(tx: &Connection) -> Result<()> {
+    effects::cancel_deleted(tx, STEP)?;
+    let mut entries = tx.prepare(&format!(
+        "SELECT id,receipt,l.actor,recipient,payload,kind='message' AND undelivered=0
+            AND l.actor NOT IN (SELECT actor FROM deleted)
+         FROM deliveries JOIN log l USING(receipt) WHERE {OF_DELETED} ORDER BY id LIMIT {STEP}"
+    ))?;
+    let mut rows = entries.query([])?;
+    let mut taken = Vec::new();
+    let mut bytes = 0;
+    while bytes < STEP_BYTES
+        && let Some(row) = rows.next()?
+    {
+        let payload: Vec<u8> = row.get(4)?;
+        bytes += payload.len();
+        let (sender, recipient): (String, String) = (row.get(2)?, row.get(3)?);
+        let answer: bool = row.get(5)?;
+        taken.push((row.get(0)?, row.get(1)?, sender, recipient, payload, answer));
+    }
+    let taken: Vec<(i64, i64, String, String, Vec<u8>, bool)> = taken;
+    for (id, receipt, sender, recipient, payload, answer) in taken {
         // Core made the deletion and needs no answer.
-        if !core_rows::is_core(&sender) {
+        if answer && !core_rows::is_core(&sender) {
             send(tx, receipt, &sender, &recipient, &payload)?;
         }
+        tx.prepare_cached("DELETE FROM deliveries WHERE id=?")?
+            .execute([id])?;
     }
-    tx.execute(
-        "DELETE FROM deliveries WHERE recipient IN (SELECT actor FROM deleted)
-         OR receipt IN (SELECT receipt FROM log JOIN deleted USING(actor))",
-        [],
-    )?;
+    for (table, condition) in [("messages", OF_DELETED), ("wakes", WAKES_OF_DELETED)] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE rowid IN
+                 (SELECT rowid FROM {table} WHERE {condition} LIMIT {STEP})"
+            ),
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -243,10 +290,13 @@ pub(super) fn report(tx: &Connection, effect_id: &str, payload: &[u8]) -> Result
     Ok(())
 }
 
-impl HomeWriter {
+/// Queries over committed work, on a reader or inside an open write.
+pub trait LedgerReads {
+    fn db(&self) -> &Connection;
+
     /// At most one due entry per actor, oldest first.
-    pub fn due_deliveries(&self, now: i64, limit: usize) -> Result<Vec<Delivery>> {
-        let mut query = self.db.prepare_cached(
+    fn due_deliveries(&self, now: i64, limit: usize) -> Result<Vec<Delivery>> {
+        let mut query = self.db().prepare_cached(
             "SELECT d.id,d.epoch,d.kind,d.recipient,l.actor,sender.owner_scope,
                 coalesce(rc.component,CASE WHEN recipient.actor IS NULL THEN sc.component END),
                 d.payload,d.at_ms,d.attempts,d.undelivered
@@ -254,8 +304,12 @@ impl HomeWriter {
                 LEFT JOIN actors recipient ON recipient.actor=d.recipient
                 LEFT JOIN actor_components rc ON rc.actor=d.recipient
                 LEFT JOIN actor_components sc ON sc.actor=l.actor
-             WHERE d.parked=0 AND d.due_at_ms<=?1 AND d.id=(SELECT id FROM deliveries first
+             WHERE d.parked=0 AND d.due_at_ms<=?1
+                AND d.recipient NOT IN (SELECT actor FROM deleted)
+                AND d.id=(SELECT id FROM deliveries first
                 WHERE first.recipient=d.recipient AND first.parked=0 AND first.due_at_ms<=?1
+                    AND NOT EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor)
+                        WHERE s.receipt=first.receipt)
                 ORDER BY first.due_at_ms,first.id LIMIT 1)
              ORDER BY d.due_at_ms,d.id LIMIT ?2",
         )?;
@@ -285,16 +339,17 @@ impl HomeWriter {
     }
 
     /// When the queue next has something to do.
-    pub fn next_delivery_at(&self) -> Result<Option<i64>> {
-        Ok(self.db.query_row(
-            "SELECT min(due_at_ms) FROM deliveries WHERE parked=0",
-            [],
-            |row| row.get(0),
-        )?)
+    fn next_delivery_at(&self) -> Result<Option<i64>> {
+        let sql = format!(
+            "SELECT due_at_ms FROM deliveries d WHERE parked=0 AND NOT {FENCED}
+             ORDER BY due_at_ms,id LIMIT 1"
+        );
+        let next = self.db().query_row(&sql, [], |row| row.get(0));
+        Ok(next.optional()?)
     }
 
-    pub fn delivery_counts(&self) -> Result<DeliveryCounts> {
-        Ok(self.db.query_row(
+    fn delivery_counts(&self) -> Result<DeliveryCounts> {
+        Ok(self.db().query_row(
             "SELECT count(*)-coalesce(sum(parked),0),coalesce(sum(parked),0) FROM deliveries",
             [],
             |row| {
@@ -306,31 +361,8 @@ impl HomeWriter {
         )?)
     }
 
-    /// Try `id` again at `due_at_ms`. Only a failure `attempts` counts
-    /// towards parking; an entry a turn has taken meanwhile is gone.
-    pub fn delivery_failed(
-        &mut self,
-        id: i64,
-        attempts: i64,
-        due_at_ms: i64,
-        park: bool,
-        error: &str,
-    ) -> Result<()> {
-        self.db.execute(
-            "UPDATE deliveries SET attempts=?2,due_at_ms=?3,parked=?4,error=?5 WHERE id=?1",
-            params![id, attempts, due_at_ms, park, bounded(error)],
-        )?;
-        Ok(())
-    }
-
-    /// The turn for `id` had already committed.
-    pub fn delivery_done(&mut self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM deliveries WHERE id=?", [id])?;
-        Ok(())
-    }
-
-    pub fn parked_deliveries(&self, limit: usize) -> Result<Vec<ParkedDelivery>> {
-        let mut query = self.db.prepare(
+    fn parked_deliveries(&self, limit: usize) -> Result<Vec<ParkedDelivery>> {
+        let mut query = self.db().prepare(
             "SELECT id,kind,recipient,attempts,error FROM deliveries WHERE parked=1
              ORDER BY id LIMIT ?",
         )?;
@@ -346,25 +378,15 @@ impl HomeWriter {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Queue a parked entry again, or drop it. False if it is not parked.
-    pub fn resolve_parked(&mut self, id: i64, retry: bool) -> Result<bool> {
-        let sql = if retry {
-            "UPDATE deliveries SET parked=0,attempts=0,due_at_ms=0 WHERE id=? AND parked=1"
-        } else {
-            "DELETE FROM deliveries WHERE id=? AND parked=1"
-        };
-        Ok(self.db.execute(sql, [id])? == 1)
-    }
-
     /// Unsettled effects whose component and payload `kind` the host handles.
     /// `handled` holds those pairs. Everything else is left alone.
-    pub fn due_effects(
+    fn due_effects(
         &self,
         handled: &[(&str, &str)],
         now: i64,
         limit: usize,
     ) -> Result<Vec<ScheduledEffect>> {
-        let mut query = self.db.prepare_cached(
+        let mut query = self.db().prepare_cached(
             "WITH pending AS (
                 SELECT e.*,l.actor,CASE WHEN json_valid(CAST(e.payload AS TEXT))
                     THEN json_extract(CAST(e.payload AS TEXT),'$.kind') END AS kind
@@ -389,8 +411,8 @@ impl HomeWriter {
                     home_epoch: row.get(1)?,
                     attempt_generation: row.get(2)?,
                 },
-                class: super::effects::class(row.get(3)?)?,
-                execution: super::effects::execution(&row.get::<_, String>(4)?)?,
+                class: effects::class(row.get(3)?)?,
+                execution: effects::execution(&row.get::<_, String>(4)?)?,
                 sent: row.get(5)?,
                 kind: row.get(6)?,
                 actor: row.get(7)?,
@@ -400,6 +422,65 @@ impl HomeWriter {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `id` as the holder of `auth` may see it. The ledger's own check only;
+    /// the host also checks its device floors.
+    fn effect(&self, auth: Authority<'_>, id: &str) -> Result<Effect> {
+        effects::find(self.db(), auth, id)
+    }
+
+    fn validate_binding(&self, binding: &ResourceBinding) -> Result<()> {
+        resources::validate(self.db(), binding, now_ms()).map(|_| ())
+    }
+}
+
+impl LedgerReads for Connection {
+    fn db(&self) -> &Connection {
+        self
+    }
+}
+
+impl LedgerReads for HomeWriter {
+    fn db(&self) -> &Connection {
+        &self.db
+    }
+}
+
+impl HomeWriter {
+    /// Try `id` again at `due_at_ms`. Only a failure `attempts` counts
+    /// towards parking; an entry a turn has taken meanwhile is gone.
+    pub fn delivery_failed(
+        &mut self,
+        id: i64,
+        attempts: i64,
+        due_at_ms: i64,
+        park: bool,
+        error: &str,
+    ) -> Result<()> {
+        self.db.execute(
+            "UPDATE deliveries SET attempts=?2,due_at_ms=?3,parked=?4,error=?5 WHERE id=?1",
+            params![id, attempts, due_at_ms, park, bounded(error)],
+        )?;
+        Ok(())
+    }
+
+    /// The turn for `id` had already committed.
+    pub fn delivery_done(&mut self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM deliveries WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    /// Queue a parked entry again, or drop it. False if it is not parked.
+    pub fn resolve_parked(&mut self, id: i64, retry: bool) -> Result<bool> {
+        let sql = if retry {
+            "UPDATE deliveries SET parked=0,attempts=0,due_at_ms=0 WHERE id=? AND parked=1"
+        } else {
+            "DELETE FROM deliveries WHERE id=? AND parked=1"
+        };
+        let resolved = self.db.execute(sql, [id])? == 1;
+        self.work_queued |= resolved && retry;
+        Ok(resolved)
     }
 
     pub fn effect_failed(&mut self, id: &str, due_at_ms: i64, error: &str) -> Result<()> {
@@ -428,6 +509,7 @@ impl HomeWriter {
         );
         report(&tx, &attempt.effect_id, payload)?;
         tx.commit()?;
+        self.work_queued = true;
         Ok(())
     }
 }
