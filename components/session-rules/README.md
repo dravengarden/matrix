@@ -76,12 +76,6 @@ Not rules, and not meant for this crate: broadcast and synchronization
 residency of the hot tail (`session_residency.rs`), and per-process observations
 (`btw.rs`, `code_scope.rs`, `product_permissions.rs`, `mcp_launch.rs`).
 
-## Known behaviour, kept as it was
-
-- `context`: a second "compaction completed" update without a new start marks a
-  correct context reading as outdated until the agent reports again. The Hub
-  always did this; whether an agent ever sends the update twice is not known.
-
 ## Splitting the remaining work
 
 Each piece owns its Hub files, one module and one test file here. D, F and I

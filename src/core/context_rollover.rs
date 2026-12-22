@@ -93,7 +93,7 @@ impl Hub {
             let command = command(&s.meta);
             let state = context::State {
                 usage: s.meta.usage.clone().map(reading),
-                compaction: s.compaction_usage,
+                compaction: std::mem::take(&mut s.compaction_usage),
                 evidence: s.usage_evidence.take(),
             };
             let outcome = settled(ContextUsage::decide(&state, command, rule_now()));
