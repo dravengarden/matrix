@@ -501,6 +501,81 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### Moving preferences
+
+Preferences move as one domain, for all owners at once. Three tables of the main
+Store move: `user_preferences`, `user_preference_operations` (receipts, kept for
+ever) and `user_preference_owners` (only the owner's write lock today).
+
+**Writers.** There is one: `Store::update_preferences_as`. HTTP, MCP and the
+Portolan import all end there. It holds the configuration barrier of the process,
+so preference writes already run one after the other. `store/copy.rs` copies the
+tables to another database.
+
+**Readers.**
+
+| Reader | When | On an error today |
+| --- | --- | --- |
+| Context renewal (`session_context/rollover.rs`) | **Hot:** before each dispatch | No renewal |
+| Superagent projects (`superagent.rs`) | **Hot:** each routine MCP authorization; reads one JSON path of a document of 90 KB | The call is refused |
+| Superagent settings and owners | Wake scan, editing, supervision | No wake, or refused |
+| Skill settings (`cowboy_skills.rs`, `agents/migration.rs`) | Review and delegation routing | `preferences_unavailable` |
+| Admission ceilings and budgets (`p10_management`) | Admission of agent work | Refused |
+| Trash retention, document translation | Sweep; translation of a page | Nothing deleted; translation off |
+| Portolan baseline | Start, before the Home opens | Start fails |
+| Retired card labels, receipts, HTTP and MCP reads, step-up | On request | Unavailable |
+
+All are asynchronous reads of the Store. No synchronous path and no cache reads
+them. Several run before the Home opens, so the new place must be readable then.
+
+**Shape.** One Rust actor per owner, `principal:<user>`. Its state is only a
+write counter: one document is 90 KB today, above the 64 KiB limit of a state, and a hot
+read needs one document or one path of it. The documents and receipts are Core
+rows (`core_preferences_*`), written by the actor's own transition. The rules are
+one pure function (`store/preferences/rules.rs`) that the SQL path and the actor
+both call, so old and new cannot differ. It stays in the Store crate, because it
+needs the rules of the renewal, skill and superagent documents that live there.
+
+`Store` keeps its interface. It has one source for preferences: the main tables,
+the Home ledger, or **lost**. The ledger is read through its own read-only
+connections, which work before the Home opens. Writes need the open Home and
+otherwise fail without an effect. A moved domain that cannot be read is an error
+for every reader. It never falls back to the old rows or to the defaults.
+
+**The move.** With the barrier held, one main transaction sets a mark (the
+reserved owner `matrix.preferences` in `user_preference_owners`: 1 moving, 2
+moved) and reads all rows. One ledger commit then stores the rows unchanged,
+compares them with what was read, records the counts and a digest, and marks the
+ledger as used with its format. **This decides.** Each read of the main tables
+checks the mark in the same statement, each write in the same transaction. A
+failure before the ledger commit removes the mark, and the move can be repeated.
+At start the ledger decides: if it has the domain, the mark is set again; if it
+does not, mark 1 is removed and mark 2 means lost. The old rows stay as they are.
+
+**Confirmations and Portolan.** An approved change also writes an approval, and
+with Portolan an audit row, in the main Store. The ledger commit decides. It
+carries these rows as an open item. The main transaction commits next and the item
+is closed. After a crash between the two, the item is completed before the next
+preference write and at start. Until then only the approval or the export is late.
+
+**Way back.** The move needs ledger format 2, "preferences are in the ledger".
+A release first ships as a reader of format 2 (`READER` 2, `WRITER` 0) and does
+not move anything. A later release sets `WRITER` 2. The host then records floor 2
+and refuses every release that cannot read format 2; without that floor the move
+is refused. From the move on, the way back is a release that reads format 2. A
+release from before that would show the old rows, so the host does not
+activate it. If one must run, a person has to export the rows first. No such
+export is built.
+
+A restore of only one database is closed too: main tables marked as moved without
+the domain in the ledger are **lost**, and preferences stay unavailable until the
+matching ledger is restored.
+
+**The Supervisor scope.** `session_supervisor` is one more scope for the same
+rules. Its branch writes the table with its own SQL and reads all owners. After
+the merge its writer has to call `update_preferences`, and its reader
+`preference_documents(scope)`. A direct write would be refused by nothing and lost.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 mod approval_fixture;
 pub mod doc_translation;
 pub mod portable;
+#[cfg(any(test, feature = "test-support"))]
+pub mod sequence;
 pub mod skills;
 mod superagent;
 pub use doc_translation::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
