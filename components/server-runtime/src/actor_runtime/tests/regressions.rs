@@ -24,7 +24,7 @@ async fn lease_expiring_during_k1_does_not_fence_other_actors() -> Result<()> {
             AUTH,
             &context,
             snapshot,
-            turn.input.clone(),
+            (&turn.input, turn.input.clone()),
             envelope::digest(&turn)?,
             admitted_now,
         )?

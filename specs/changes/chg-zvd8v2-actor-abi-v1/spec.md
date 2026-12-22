@@ -289,7 +289,10 @@ the entry, so a crash leaves it either taken or still queued.
   parks the entry. The operator lists parked
   entries and retries or discards them. A missing Pack, a spent budget or a
   backup in progress is retried without counting as a failure.
-- Entries of a deleted actor are dropped. Entries queued before a restore are
+- A message to a deleted actor does not abort the sender's commit. The
+  sender gets a `matrix.undelivered` input with the recipient and the original
+  payload, also for a message that was still queued. Other entries of a
+  deleted actor are dropped. Entries queued before a restore are
   delivered under the new Home epoch with their original operation ID.
 
 The Controller dispatches only effect kinds it registered for that component,
@@ -324,6 +327,55 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
+### ADDED req-ab5310: History is pruned, receipts and work are not
+
+A receipt is one small `log` row. It stays while an operation, effect, queue
+entry, Object reference or history row needs it, and none of these needs the
+history. History holds each transition's input and events, and the whole state
+once every 64 revisions. The Controller keeps what follows the snapshot before
+the last one and prunes the rest every five minutes, in small transactions.
+
+- An Object reference ends when its transition is pruned, has no work left and
+  neither the actor's state nor a kept snapshot contains the digest. A Pack
+  must therefore keep the digest itself in its state, and an actor that takes
+  over a digest from a message must reference the Object in its own turn.
+- `refcount` always equals the number of references. The seven days of grace
+  start when the last one ends, or at publication if that is later. Pins and
+  backups protect bytes as in req-ab5305.
+- A settled effect keeps its identity for good. Its payload goes once its
+  operation can no longer be repeated.
+- A deleted actor keeps no history.
+
+The schema only grows, so the previous release opens the ledger, reads its
+receipts and work, and keeps committing. States it writes to `log` move to the
+history when this release returns.
+
+Source: `components/store/src/actor_ledger/history.rs`.
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::pruning_keeps_two_snapshots_receipts_and_outstanding_work`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::replaced_objects_are_collected_after_grace_and_kept_ones_are_not`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::an_object_in_undelivered_work_survives_pruning`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_deleted_actor_leaves_no_history`
+- Verified-by: `test:components/store/src/actor_ledger/tests/history.rs::a_message_to_a_deleted_actor_answers_the_sender`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
+### ADDED req-ab5311: Core rows commit with the message they cause
+
+Rust Core can keep its own tables in the ledger, named `core_<domain>_*`. A
+domain declares them as an ordered list of additive steps. Core rows, messages
+to actors and Object references of one write commit together or not at all, and
+can also join an actor's transition. A recipient sees an ordinary
+`matrix.message` from `matrix.core`. No Pack can run or send as that sender. A
+message to a deleted actor is not queued, Core is told, and the rows still
+commit.
+
+Source: `components/store/src/actor_ledger/core_rows.rs`.
+
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_commit_with_their_message_or_not_at_all`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::a_transition_and_core_rows_share_one_commit`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_messages_respect_scope_deletion_and_reserved_senders`
+- Verified-by: `test:components/store/src/actor_ledger/tests/core_rows.rs::core_rows_hold_and_release_objects`
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 

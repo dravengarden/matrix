@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, ensure};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use tempfile::NamedTempFile;
 
 use crate::digest::hex_sha256;
 
-const GRACE: Duration = Duration::from_secs(7 * 86400);
+pub(super) const GRACE_MS: i64 = 7 * 86_400_000;
+const GRACE: Duration = Duration::from_millis(GRACE_MS.unsigned_abs());
 
 #[derive(Clone)]
 pub struct LocalCas {
@@ -162,8 +163,11 @@ impl LocalCas {
             if old
                 && file.try_lock().is_ok()
                 && !db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM objects WHERE digest=? AND refcount>0)",
-                    [name],
+                    // The file dates from publication. Grace also counts from
+                    // the moment the last reference went away.
+                    "SELECT EXISTS(SELECT 1 FROM objects WHERE digest=?1 AND refcount>0)
+                     OR EXISTS(SELECT 1 FROM released_objects WHERE digest=?1 AND at_ms>?2)",
+                    params![name, super::ledger::now_ms() - GRACE_MS],
                     |row| row.get::<_, bool>(0),
                 )?
             {
