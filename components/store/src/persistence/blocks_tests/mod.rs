@@ -39,10 +39,10 @@ fn the_pure_reducer_writes_the_same_rows_as_the_original() {
         let mut rng = StdRng::seed_from_u64(seed);
         // A tiny index makes anchor eviction part of the comparison; a larger
         // one lets most snapshots find their row.
-        let capacity = *[1, 2, 3, 5, 16, 64].choose(&mut rng).unwrap();
+        let capacity = *[1, 2, 3, 5, 16, 64, 64, 64].choose(&mut rng).unwrap();
         let mut old = legacy_oracle::EventReducer::with_anchor_capacity(capacity);
         let mut new = EventReducer::with_anchor_capacity(capacity);
-        for seq in 1..=rng.gen_range(1..80u64) {
+        for seq in 1..=rng.gen_range(1..160u64) {
             let session = if rng.gen_bool(0.8) { "a" } else { "b" };
             match rng.gen_range(0..40) {
                 0 => {
@@ -106,8 +106,8 @@ fn the_pure_reducer_writes_the_same_rows_as_the_original() {
     }
     println!("{events} events, {widget_rows} widget rows, {widget_replaced} replaced in place");
     assert!(events > 50_000, "only {events} events were compared");
-    assert!(widget_rows > 2_000, "only {widget_rows} widget rows");
-    assert!(widget_replaced > 500, "only {widget_replaced} replaced");
+    assert!(widget_rows > 6_000, "only {widget_rows} widget rows");
+    assert!(widget_replaced > 2_000, "only {widget_replaced} replaced");
 }
 
 /// `closed` and `row` alone carry every row: a writer that ignores open rows

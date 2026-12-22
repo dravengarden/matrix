@@ -128,10 +128,10 @@ fn other(rng: &mut StdRng) -> Value {
 
 pub fn random_event(rng: &mut StdRng) -> Event {
     let update = match rng.gen_range(0..100) {
-        0..=39 => text_chunk(rng),
-        40..=59 => tool(rng),
-        60..=66 => anchored(rng),
-        67..=74 => notice(rng),
+        0..=34 => text_chunk(rng),
+        35..=52 => tool(rng),
+        53..=59 => anchored(rng),
+        60..=74 => notice(rng),
         75..=86 => other(rng),
         87..=90 => {
             return Event::TurnEnd {
