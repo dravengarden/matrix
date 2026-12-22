@@ -4,7 +4,7 @@
 //! transaction, so an actor transition can consume a decision, or add a row,
 //! in the commit that acts on it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -13,10 +13,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::position::Position;
 use super::record::{
-    AppliedOp, Body, Commit, Consumption, Decision, NewDecision, Owner, PageRow, Reader, RowWrite,
-    SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
+    AppliedOp, Body, Commit, Consumption, Decision, DecisionKind, NewDecision, Owner, PageRow,
+    Reader, RowWrite, SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
 };
 use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass};
+use crate::artifacts::collect_references;
 use crate::persistence::blocks::OpenKind;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
@@ -266,8 +267,17 @@ fn apply_decision(
             object.as_ref().map(ObjectRef::digest),
             at_ms
         ])?;
-    if let Some(object) = object.filter(|_| added > 0) {
+    if added == 0 {
+        return Ok(());
+    }
+    if let Some(object) = object {
         tx.hold(&decision_holder(session_id, &decision.source), object)?;
+    }
+    if let DecisionKind::PromptUndelivered { content, .. } = &decision.kind {
+        for name in images_in(content) {
+            tx.prepare_cached("INSERT INTO core_transcript_inbox_images VALUES(?,?,?)")?
+                .execute(params![session_id, decision.source, name])?;
+        }
     }
     Ok(())
 }
@@ -318,7 +328,7 @@ fn apply_row(
         // A repeated commit: its clear already deleted the row.
         return Ok(());
     }
-    let Some(payload) = payload else {
+    let (Some(payload), Some(content)) = (payload, &row.payload) else {
         ensure!(old.is_some(), "the row to close is not stored");
         tx.prepare_cached(
             "UPDATE core_transcript_rows SET open_kind=?,updated_at_ms=?
@@ -328,6 +338,7 @@ fn apply_row(
         return Ok(());
     };
     let digest = object.as_ref().map(|object| object.digest().to_owned());
+    let existed = old.is_some();
     let (same_text, old_object) = old.unwrap_or_default();
     let same_object = old_object.is_some() && old_object == digest;
     ensure!(
@@ -372,7 +383,38 @@ fn apply_row(
         digest,
         at_ms
     ])?;
+    if existed {
+        tx.prepare_cached("DELETE FROM core_transcript_images WHERE session_id=? AND seq=?")?
+            .execute(params![session_id, at])?;
+    }
+    keep_images(tx, session_id, at, content)
+}
+
+fn images_in(content: &[serde_json::Value]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for value in content {
+        collect_references(value, &mut names);
+    }
+    names
+}
+
+/// Record which images a row names, so that the collector keeps them.
+fn keep_images(tx: &Tx<'_>, session_id: &str, seq: i64, content: &serde_json::Value) -> Result<()> {
+    for name in images_in(std::slice::from_ref(content)) {
+        tx.prepare_cached("INSERT INTO core_transcript_images VALUES(?,?,?)")?
+            .execute(params![session_id, seq, name])?;
+    }
     Ok(())
+}
+
+/// The images that any stored row or decision names. The collector has to keep them, and
+/// must not run when this fails.
+pub fn images(db: &Connection) -> Result<HashSet<String>> {
+    let mut query = db.prepare(
+        "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
+    )?;
+    let names = query.query_map([], |row| row.get(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
 }
 
 /// Delete the rows of a session that nobody reads: not the session itself, as

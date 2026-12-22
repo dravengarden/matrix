@@ -17,6 +17,7 @@
 //! so one transcript commit stays at about 1 MiB. Nothing in production uses this
 //! module yet.
 
+pub mod images;
 pub mod position;
 pub mod projection;
 pub mod record;

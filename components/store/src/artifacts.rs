@@ -36,8 +36,22 @@ static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static EVENT_PINS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, usize>>> =
     std::sync::LazyLock::new(std::sync::Mutex::default);
 
+/// Keeps artifacts from the collector until the row that names them is stored.
 #[derive(Default)]
-pub(crate) struct EventPins(HashSet<String>);
+pub struct EventPins(HashSet<String>);
+
+impl EventPins {
+    /// Call with [`PIN_LOCK`] held.
+    fn new(names: HashSet<String>) -> Self {
+        let mut pins = EVENT_PINS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in &names {
+            *pins.entry(name.clone()).or_default() += 1;
+        }
+        Self(names)
+    }
+}
 
 impl Drop for EventPins {
     fn drop(&mut self) {
@@ -141,13 +155,29 @@ impl ArtifactStore {
             self.externalize_images_for(value, ArtifactCaller::EventBatch)?;
             collect_references(value, &mut names);
         }
-        let mut pins = EVENT_PINS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for name in &names {
-            *pins.entry(name.clone()).or_default() += 1;
+        Ok(EventPins::new(names))
+    }
+
+    /// Give `value`, a part of one event, its final images, and keep all images
+    /// that it names until the pins are dropped. The result depends on the
+    /// content alone, because a URL is the digest of the image.
+    ///
+    /// An image that cannot be stored is an error, and `value` is then
+    /// unusable. Blocking.
+    pub fn prepare_images(&self, value: &mut serde_json::Value) -> Result<EventPins> {
+        let caller = ArtifactCaller::HubEvent;
+        let _pin = self.pin_guard(caller);
+        let force = crate::managed_calls::media::generated_update(value);
+        self.externalize(value, force, Failure::Reported, caller)?;
+        let mut names = HashSet::new();
+        collect_references(value, &mut names);
+        // An event can name an image that is older than itself. Until its row
+        // is stored the pin keeps it; afterwards a sweep that read the rows too
+        // early sees that it is new.
+        for path in names.iter().filter_map(|name| self.path(name)) {
+            refresh_age(&path)?;
         }
-        Ok(EventPins(names))
+        Ok(EventPins::new(names))
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
@@ -164,6 +194,7 @@ impl ArtifactStore {
         self.externalize(
             value,
             crate::managed_calls::media::generated_update(value),
+            Failure::Noted,
             caller,
         )
     }
@@ -172,13 +203,14 @@ impl ArtifactStore {
         &self,
         value: &mut serde_json::Value,
         force: bool,
+        failure: Failure,
         caller: ArtifactCaller,
     ) -> Result<()> {
         let force = force || crate::managed_calls::media::generated_update(value);
         match value {
             serde_json::Value::Array(values) => {
                 for value in values {
-                    self.externalize(value, force, caller)?;
+                    self.externalize(value, force, failure, caller)?;
                 }
             }
             serde_json::Value::Object(object) => {
@@ -189,18 +221,18 @@ impl ArtifactStore {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("image/png")
                         .to_owned();
-                    externalize_object(self, object, &mime, force, caller)?;
+                    externalize_object(self, object, &mime, force, failure, caller)?;
                     if let Some(serde_json::Value::Object(source)) = object.get_mut("source") {
                         let source_mime = source
                             .get("media_type")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or(&mime)
                             .to_owned();
-                        externalize_object(self, source, &source_mime, force, caller)?;
+                        externalize_object(self, source, &source_mime, force, failure, caller)?;
                     }
                 }
                 for child in object.values_mut() {
-                    self.externalize(child, force, caller)?;
+                    self.externalize(child, force, failure, caller)?;
                 }
             }
             _ => {}
@@ -765,11 +797,20 @@ pub fn valid_artifact_name(name: &str) -> bool {
         && matches!(extension, "png" | "jpg" | "webp" | "gif" | "avif")
 }
 
+/// What happens when a generated image cannot be stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// The event says so in place of the image, and is lost for good.
+    Noted,
+    Reported,
+}
+
 fn externalize_object(
     store: &ArtifactStore,
     object: &mut serde_json::Map<String, serde_json::Value>,
     mime: &str,
     force: bool,
+    failure: Failure,
     caller: ArtifactCaller,
 ) -> Result<()> {
     let Some(data) = object.get("data").and_then(serde_json::Value::as_str) else {
@@ -778,6 +819,10 @@ fn externalize_object(
     let url = if force {
         match store_generated_image(store, data, mime, caller) {
             Ok(url) => Some(url),
+            // The one code that says nothing about the image itself.
+            Err("artifact_storage_failed") if failure == Failure::Reported => {
+                anyhow::bail!("a generated image cannot be stored")
+            }
             Err(code) => {
                 // One rejected image must never poison the shared event batch.
                 // Keep a valid, bounded ACP text block and a closed failure code.
@@ -968,6 +1013,34 @@ mod tests {
             "an unknown digest is never resolved"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepared_images_have_one_result_or_none() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![9_u8; 40_000]);
+        let image = serde_json::json!({"type": "image", "data": data, "mimeType": "image/png"});
+        let chunk = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": image});
+        let mut generated = serde_json::json!({"sessionUpdate": "tool_call_update",
+            "toolCallId": "t", "status": "completed", "content": [image]});
+        generated[crate::managed_calls::media::ARTIFACT_MARKER] = true.into();
+        for value in [chunk, generated] {
+            FAIL_STAGE.with(|fail| fail.set(true));
+            let failed = store.prepare_images(&mut value.clone());
+            FAIL_STAGE.with(|fail| fail.set(false));
+            assert!(failed.is_err(), "no note that the image is lost");
+            let (mut first, mut again) = (value.clone(), value);
+            let pins = store.prepare_images(&mut first).unwrap();
+            drop(store.prepare_images(&mut again).unwrap());
+            assert_eq!(first, again);
+            let text = first.to_string();
+            assert!(text.contains("/api/artifacts/") && !text.contains(&data));
+            let sweep = || store.prune_unreferenced(&HashSet::new(), Duration::ZERO);
+            assert_eq!(sweep().unwrap(), 0, "kept until the row is stored");
+            drop(pins);
+            assert_eq!(sweep().unwrap(), 1);
+        }
     }
 
     #[test]

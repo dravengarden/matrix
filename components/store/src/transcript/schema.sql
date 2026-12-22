@@ -29,6 +29,12 @@ CREATE INDEX core_transcript_open_rows ON core_transcript_rows(session_id,seq)
     WHERE open_kind IS NOT NULL;
 CREATE INDEX core_transcript_anchor_rows ON core_transcript_rows(session_id,anchor_key,seq)
     WHERE anchor_key IS NOT NULL;
+-- The images that a row names. The collector of images keeps these.
+CREATE TABLE core_transcript_images (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(session_id,seq,name),
+    FOREIGN KEY(session_id,seq) REFERENCES core_transcript_rows ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE TABLE core_transcript_positions (
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
     worker_epoch TEXT NOT NULL,
@@ -62,6 +68,13 @@ CREATE TABLE core_transcript_inbox (
     UNIQUE(session_id,source),
     CHECK((decision IS NULL)<>(object IS NULL))
 ) STRICT;
+-- The same as core_transcript_images, for the content of a decision.
+CREATE TABLE core_transcript_inbox_images (
+    session_id TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(session_id,source,name),
+    FOREIGN KEY(session_id,source)
+        REFERENCES core_transcript_inbox(session_id,source) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE INDEX core_transcript_pending ON core_transcript_inbox(id) WHERE consumed_at_ms IS NULL;
 -- The rows of `session_id` that the session `fork_id` reads. They stay until
 -- the fork gives them up, also when `session_id` is cleared or deleted.

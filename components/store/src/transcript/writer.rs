@@ -21,6 +21,7 @@ use super::record::{
 };
 use super::sqlite::{self, RECENT_OPS};
 use crate::agent_model::Event;
+use crate::artifacts::EventPins;
 use crate::model::Envelope;
 use crate::persistence::blocks::{Input, OpenBlocks, RowChange, Step};
 use crate::persistence::{compact_inbound_event, persisted_event_payload, take_persisted_cmid};
@@ -168,6 +169,8 @@ enum CommitState {
 
 struct Outstanding {
     commit: SessionCommit,
+    /// Held until the rows that name them are durable.
+    _images: Vec<EventPins>,
     bytes: usize,
     state: CommitState,
     failures: u32,
@@ -202,6 +205,8 @@ struct SessionWriter {
     /// What each unsaved row will write, and the sum of all unsaved changes.
     unsaved: BTreeMap<u64, usize>,
     unsaved_bytes: usize,
+    /// The images of unsaved rows.
+    images: Vec<EventPins>,
 }
 
 /// What an unsaved change writes beside the content of rows.
@@ -476,6 +481,7 @@ impl SessionWriter {
         };
         self.outstanding.push_back(Outstanding {
             commit,
+            _images: std::mem::take(&mut self.images),
             bytes,
             state: CommitState::Ready { at_ms: now_ms },
             failures: 0,
@@ -564,6 +570,13 @@ impl TranscriptWriter {
         self.sessions
             .get_mut(session_id)
             .with_context(|| format!("transcript of {session_id} is not open"))
+    }
+
+    /// Keep the images of the next event from the collector until its row is
+    /// durable. Call it right before the event itself.
+    pub fn keep_images(&mut self, session_id: &str, images: EventPins) -> Result<()> {
+        self.session(session_id)?.images.push(images);
+        Ok(())
     }
 
     /// Take one worker event. `read` says what it means for the transcript and

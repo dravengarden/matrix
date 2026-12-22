@@ -52,7 +52,15 @@ struct Script {
 /// Now and then a text or a tool call that is stored as an Object.
 fn event(rng: &mut StdRng) -> Event {
     match rng.gen_range(0..1000) {
-        0..=984 => random_event(rng),
+        0..=969 => random_event(rng),
+        970..=984 => {
+            let name = format!("{:064x}.png", rng.gen_range(0..3));
+            let image = json!({"type": "image", "url": format!("/api/artifacts/{name}")});
+            Event::Update {
+                update: json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                    "content": [{"type": "content", "content": image}]}),
+            }
+        }
         985..=992 => {
             super::text(&"x".repeat(LARGE_ROW * rng.gen_range(1..5) + rng.gen_range(0..10)))
         }

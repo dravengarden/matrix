@@ -1,10 +1,15 @@
+use std::time::Duration;
+
 use anyhow::{Result, bail};
 use serde_json::json;
 
 use super::{Fault, TestRecord, text, tool, turn_end};
 use crate::agent_model::Event;
+use crate::artifacts::ArtifactStore;
+use crate::transcript::images;
 use crate::transcript::position::{Arrival, MissingReason};
 use crate::transcript::record::{Owner, StoredSession, TranscriptRecord as _};
+use crate::transcript::sqlite;
 use crate::transcript::writer::{
     HubChange, HubOutcome, Live, MachineOutcome, TranscriptWriter, WriterPolicy,
 };
@@ -335,4 +340,37 @@ fn a_session_closes_only_when_nothing_is_owed() {
     }
     assert!(writer.close("s"));
     assert!(!writer.is_open("s"));
+}
+
+/// An image is only a file until a stored row names it.
+#[test]
+fn the_images_of_a_row_are_kept_from_the_event_to_the_end_of_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactStore::new(dir.path().to_owned()).unwrap();
+    let image = json!({"type": "image", "data": "A".repeat(40_000), "mimeType": "image/png"});
+    let event = Event::Update {
+        update: json!({"sessionUpdate": "tool_call", "toolCallId": "t", "status": "completed",
+            "content": [{"type": "content", "content": image}]}),
+    };
+    let sweep = |record: &TestRecord| {
+        let named = sqlite::images(&record.db).unwrap();
+        artifacts
+            .prune_unreferenced(&named, Duration::ZERO)
+            .unwrap()
+    };
+    let (mut writer, mut record) = (writer(&["s"]), TestRecord::new());
+    let (event, pins) = images::prepare(&artifacts, event).unwrap();
+    writer.keep_images("s", pins).unwrap();
+    send(&mut writer, "s", 1, event, 0);
+    assert_eq!(sweep(&record), 0, "unsaved");
+    record.fault = Fault::Before;
+    assert_eq!(writer.write_due(&mut record, 0).errors.len(), 1);
+    record.fault = Fault::None;
+    assert_eq!(sweep(&record), 0, "the commit is repeated later");
+    writer.write_due(&mut record, 9_999);
+    assert_eq!(writer.next_due_ms(), None);
+    assert_eq!(sweep(&record), 0, "the row names it");
+    hub(&mut writer, "clear", HubChange::Clear);
+    writer.write_due(&mut record, 9_999);
+    assert_eq!(sweep(&record), 1);
 }
