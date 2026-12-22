@@ -171,3 +171,28 @@ Mark stale values, distinguish unknown from zero and omit unsupported windows.
 Use cached reads only. Preserve explicit refresh admission under req-y20002.
 
 - Verified-by: manual:Render Husky, Lark and Pika at wide and narrow widths, reorder and reload, then replay missing, stale and zero windows without starting collectors.
+
+### req-b7n3qd: One refused usage event neither blocks nor loses others
+
+A shared gateway may report for the agent its consumer's signed package names
+in the sidecar's `--agent`, or for the consumer's adapter slot when none is
+named. The Controller settles each event of a batch on its own:
+
+- An event it may count is stored, whatever stands before it.
+- An event that is broken for every Controller is kept whole, once, as a
+  runtime incident `provider_usage_invalid`, and then leaves the Machine.
+- An event of an unknown source or a newer format stays on the Machine, and so
+  does everything after it, because an acknowledgement covers all before it.
+  Storing the later events again when the batch repeats counts nothing twice.
+  The log names the event and the reason once per connection.
+
+A batch whose sequence envelope contradicts its events is not judged and stays
+on the Machine.
+
+Source: `components/server-runtime/src/server/machine_events/usage_batch.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/provider_usage_source_tests.rs::a_shared_gateway_reports_for_the_agent_its_package_names`
+- Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::unknown_usage_waits_without_blocking_or_losing_other_usage`
+- Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::broken_usage_is_kept_once_as_an_incident_and_leaves_the_queue`
+- Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::a_newer_format_waits_for_a_newer_controller`
+- Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::a_batch_that_contradicts_its_envelope_is_not_judged`
