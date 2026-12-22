@@ -124,6 +124,7 @@ export function useNavigatorState({
     rowKeys: state.rowKeys,
     rowByKey: state.rowByKey,
     sessionFolders: state.sessionFolders,
+    reading: { sessions: state.byId, activeId, held: mobileDrawer && mobileDrawerOpen },
     mobileDrawer,
     listRef,
     revealMovedRow: state.revealMovedRow,

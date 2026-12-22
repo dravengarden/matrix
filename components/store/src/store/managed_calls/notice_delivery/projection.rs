@@ -122,8 +122,7 @@ macro_rules! project_events_fn {
         $p_update:literal,
         $p_delivery:literal,
         $max_fn:literal,
-        $is_pg:expr,
-        $advance_swarm_delivered:path
+        $is_pg:expr
     ) => {
         async fn $user_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
@@ -243,34 +242,6 @@ macro_rules! project_events_fn {
                 ("unknown", "turn_not_completed")
             };
             for (table, _, _) in notice_tables() {
-                if table == "swarm_notices" && completed {
-                    let settle_sql = format!(
-                        "UPDATE swarm_notices \
-                         SET state = $3, reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                         WHERE parent_session_id = $1 AND state = 'accepted' \
-                           AND echo_seq IS NOT NULL AND echo_seq < $2 \
-                         RETURNING swarm_id, target_participant_id, covered_cursors_json",
-                        $max_fn
-                    );
-                    let settled: Vec<(String, String, String)> = sql::query_as(&settle_sql)
-                        .bind(session_id)
-                        .bind(seq)
-                        .bind(next_state)
-                        .bind(reason)
-                        .bind(now_ms)
-                        .fetch_all(&mut **tx)
-                        .await?;
-                    for (swarm_id, participant_id, covered_json) in settled {
-                        $advance_swarm_delivered(
-                            tx,
-                            &swarm_id,
-                            &participant_id,
-                            &covered_json,
-                            now_ms,
-                        )
-                        .await?;
-                    }
-                } else {
                     let settle_sql = format!(
                         "UPDATE {table} \
                          SET state = $3, reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
@@ -286,7 +257,6 @@ macro_rules! project_events_fn {
                         .bind(now_ms)
                         .execute(&mut **tx)
                         .await?;
-                }
             }
             if !completed {
                 return Ok(());
@@ -341,40 +311,12 @@ macro_rules! project_events_fn {
                         .fetch_one(&mut **tx)
                         .await?;
                     if !intervening {
-                        if table == "swarm_notices" {
-                            let swarm_promote = format!(
-                                "UPDATE swarm_notices \
-                                 SET state = 'consumed', reason = 'turn_completed', \
-                                     updated_at_ms = {}(updated_at_ms + 1, $3) \
-                                 WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed' \
-                                 RETURNING swarm_id, target_participant_id, covered_cursors_json",
-                                $max_fn
-                            );
-                            if let Some((swarm_id, participant_id, covered_json)) =
-                                sql::query_as::<_, (String, String, String)>(&swarm_promote)
-                                    .bind(session_id)
-                                    .bind(&completion_id)
-                                    .bind(now_ms)
-                                    .fetch_optional(&mut **tx)
-                                    .await?
-                            {
-                                $advance_swarm_delivered(
-                                    tx,
-                                    &swarm_id,
-                                    &participant_id,
-                                    &covered_json,
-                                    now_ms,
-                                )
-                                .await?;
-                            }
-                        } else {
                             sql::query(&promote_sql)
                                 .bind(session_id)
                                 .bind(&completion_id)
                                 .bind(now_ms)
                                 .execute(&mut **tx)
                                 .await?;
-                        }
                     }
                 }
             }
@@ -462,8 +404,7 @@ project_events_fn!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "GREATEST",
-    true,
-    crate::store::swarms::advance_delivered_seq_from_covered_pg
+    true
 );
 
 project_events_fn!(
@@ -480,6 +421,5 @@ project_events_fn!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "MAX",
-    false,
-    crate::store::swarms::advance_delivered_seq_from_covered_sqlite
+    false
 );

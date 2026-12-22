@@ -1015,7 +1015,6 @@ fn check_orchestrated_child_action(
             "receipts.get" => args["domain"].as_str() == Some("swarm"),
             "code.post_edit" => policy.enable_write_tools,
             "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" => true,
-            "swarm.add" | "swarm.kill" | "swarm.model" => policy.depth == 1,
             _ => false,
         };
         return if allowed {
@@ -1135,20 +1134,9 @@ async fn execute(
         | "automations.report_outcome" => {
             super::automation_actions::execute(state, meta, action, args, operation).await
         }
-        "swarm.read" => super::swarm_actions::execute_read(state, meta, args, operation).await,
-        "swarm.claim" => super::swarm_actions::execute_claim(state, meta, args, operation).await,
-        "swarm.complete_task" => {
-            super::swarm_actions::execute_complete_task(state, meta, args, operation).await
+        action if action.starts_with("swarm.") => {
+            super::swarm_actions::execute(state, meta, action, args, operation).await
         }
-        "swarm.add" => super::swarm_actions::execute_add(state, meta, args, operation).await,
-        "swarm.post" => super::swarm_actions::execute_post(state, meta, args, operation).await,
-        "swarm.model" => super::swarm_actions::execute_model(state, meta, args, operation).await,
-        "swarm.kill" => super::swarm_actions::execute_kill(state, meta, args, operation).await,
-        "swarm.stop" => super::swarm_actions::execute_stop(state, meta, args, operation).await,
-        "swarm.resume" => super::swarm_actions::execute_resume(state, meta, args, operation).await,
-        "swarm.title" => super::swarm_actions::execute_title(state, meta, args, operation).await,
-        "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args, operation).await,
-        "swarm.close" => super::swarm_actions::execute_close(state, meta, operation).await,
         "workflows.start" => {
             super::workflow_actions::execute_start(state, meta, args, operation).await
         }
@@ -1370,11 +1358,7 @@ async fn receipt(
             super::control::receipt(state, meta, &input.operation).await?,
         )),
         "swarm" => {
-            let receipt = state
-                .store
-                .as_ref()
-                .ok_or("unavailable")?
-                .get_swarm_receipt(&meta.id, &input.operation)
+            let receipt = super::super::swarms::receipt(state, &meta.id, &input.operation)
                 .await
                 .map_err(|_| "unavailable")?;
             Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))

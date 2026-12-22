@@ -42,8 +42,8 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
 mod hub_config;
-pub use hub_config::config_option_accepts;
-use hub_config::reconcile_config_preferences;
+pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
+use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -51,8 +51,8 @@ pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredP
 mod hub_subagents;
 mod hub_wakeup;
 mod hub_wrap_up;
+use crate::matrix_session_rules::configuration::Previews as ConfigPreviews;
 pub use hub_config::ConfigOptionFilter;
-use hub_config::ConfigPreviews;
 use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
@@ -1693,7 +1693,8 @@ struct HubInner {
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
-    purged_sidebar_continuations: Mutex<HashMap<String, session_parent::PurgedContinuation>>,
+    purged_sidebar_continuations:
+        Mutex<HashMap<String, crate::matrix_session_rules::parent::Purged>>,
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
@@ -1771,7 +1772,6 @@ struct HubInner {
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
-    swarm_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     preference_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
@@ -1925,7 +1925,6 @@ impl Hub {
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
                 subagent_start_leases: Mutex::new(HashMap::new()),
-                swarm_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
                 preference_announcements: Mutex::new(HashMap::new()),

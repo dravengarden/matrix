@@ -4,6 +4,7 @@ import ChevronRight from "@mui/icons-material/ChevronRight";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
 import { type ReactNode, useEffect, useState } from "react";
+import { useArrivalPressGuard } from "../arrivalPressGuard";
 import { haptic } from "../haptic";
 import {
   mobileComposerPanelFrameSx,
@@ -23,7 +24,11 @@ import {
   useUiTokens,
 } from "../ui";
 import { DelegatedInputRows } from "../transcript/DelegatedInputRows";
-import { type DelegatedInput, delegatedInputsHeadline } from "./delegatedInputsModel";
+import {
+  type DelegatedInput,
+  delegatedInputsHeadline,
+  delegatedInputsIdentity,
+} from "./delegatedInputsModel";
 import { openDelegatedTask, useDelegatedInputs } from "./useDelegatedInputs";
 
 function DesktopStripHeader({
@@ -197,6 +202,7 @@ export function DelegatedInputsStrip({
   desktop: boolean;
 }): React.JSX.Element | null {
   const inputs = useDelegatedInputs(sessionId);
+  const pressGuard = useArrivalPressGuard(delegatedInputsIdentity(inputs));
   const [dismissedKeysBySession, setDismissedKeysBySession] = useState<
     Record<string, ReadonlySet<string>>
   >({});
@@ -258,12 +264,14 @@ export function DelegatedInputsStrip({
       expanded={expanded}
       onToggle={onToggle}
       rows={
-        <DelegatedInputRows
-          inputs={inputs}
-          desktop={desktop}
-          variant="flat"
-          onOpenTask={openDelegatedTask}
-        />
+        <Box {...pressGuard}>
+          <DelegatedInputRows
+            inputs={inputs}
+            desktop={desktop}
+            variant="flat"
+            onOpenTask={openDelegatedTask}
+          />
+        </Box>
       }
     />
   );

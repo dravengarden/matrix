@@ -68,9 +68,7 @@ device-cache web/index.html | localStorage
 device-cache web/index.html | localStorage
 device-cache web/index.html | localStorage
 device-cache web/index.html | localStorage
-device-cache web/index.html | localStorage
 device-cache web/index.html | removeItem KEY = "cowboy:desktop-module-recovery"
-device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | setItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | setItem KEY = "cowboy:update-attempt"
@@ -648,10 +646,12 @@ device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
 device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
 device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
 device-cache web/src/undoHistoryBrowserChecks.tsx | removeItem "cowboy.undoHistory.v1"
+device-cache web/src/updateAttempt.ts | access globalThis.localStorage
 device-cache web/src/updateAttempt.ts | getItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
 device-cache web/src/updateAttempt.ts | key "cowboy-rolled-back"
 device-cache web/src/updateAttempt.ts | key "cowboy.rollback-shell"
 device-cache web/src/updateAttempt.ts | key "cowboy:update-attempt"
+device-cache web/src/updateAttempt.ts | localStorage
 device-cache web/src/updateAttempt.ts | removeItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
 device-cache web/src/updateAttempt.ts | setItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
 device-cache web/src/updateReloadGuard.ts | key "cowboy:client-update-navigation"

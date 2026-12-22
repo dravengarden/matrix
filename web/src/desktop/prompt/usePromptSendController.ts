@@ -99,7 +99,10 @@ async function deliverCaptured(
         target.turn_id !== options.target?.turn_id ||
         target.worker_epoch !== options.target.worker_epoch
       ) {
-        throw new Error("The active turn changed. Send to the queue instead.");
+        if (request.mode === "wrap_up")
+          throw new Error("The active turn changed. Send to the queue instead.");
+        // The chosen turn ended first. Never steer a newer one: run it next.
+        return deliverCaptured(capture, text, { mode: "front" }, undefined);
       }
       if (request.mode === "wrap_up") {
         if (!options.wrap_up_steering || options.paused || options.editing) {

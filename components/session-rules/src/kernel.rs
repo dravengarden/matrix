@@ -1,5 +1,7 @@
 //! The shape every rule family shares.
 
+use std::time::Duration;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +22,13 @@ impl Now {
     #[must_use]
     pub const fn unix_ms(self) -> i64 {
         self.unix_ms
+    }
+
+    /// The time since an earlier instant, zero when that one lies ahead.
+    #[must_use]
+    pub fn since(self, earlier: Self) -> Duration {
+        let ms = self.unix_ms.saturating_sub(earlier.unix_ms);
+        Duration::from_millis(u64::try_from(ms).unwrap_or(0))
     }
 }
 

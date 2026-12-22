@@ -1341,9 +1341,6 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
             let _ = store
                 .mark_all_subagents_stopping_for_parent(&session_id, now_ms)
                 .await;
-            let _ = store
-                .mark_swarm_closing_for_coordinator(&session_id, now_ms)
-                .await;
         }
         if wf_stopped && exec_closed && bg_stopped {
             supervisor.delete_session(&session_id);

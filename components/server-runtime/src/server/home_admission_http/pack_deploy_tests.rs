@@ -586,3 +586,6 @@ async fn components_deploy_restore_and_deliver_independently() -> Result<()> {
     http(&opened, path, missing, StatusCode::NOT_FOUND).await;
     opened.shutdown().await
 }
+
+#[path = "swarm_pack_tests.rs"]
+mod swarm_pack_tests;

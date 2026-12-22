@@ -7,6 +7,9 @@ and UX specifications into concrete **Matrix Design Primitives**, a complete
 architecture used for rapid visual testing, real-component prototyping, and
 executable design artifacts.
 
+[`specs/ui/design.md`](../specs/ui/design.md) is the entry point: the default
+theme's values, the layouts, and how they are verified.
+
 It inherits Columbus org-wide principles from
 `columbus/projects/ux-design/PRINCIPLES.md` and
 `columbus/projects/ux-design/DESIGN-PRIMITIVES.md`, and aligns with Matrix's

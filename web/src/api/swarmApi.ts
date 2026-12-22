@@ -1,7 +1,6 @@
 import { apiFetch, apiFetchText, apiParseJson } from "./httpClient";
 
-export type SwarmState = "active" | "closing" | "closed";
-export type SwarmWorkspaceMode = "inherit" | "share" | "branch";
+export type SwarmState = "active" | "closed";
 export type SwarmMemberState =
   | "starting"
   | "working"
@@ -9,28 +8,17 @@ export type SwarmMemberState =
   | "stopping"
   | "failed"
   | "killed";
-export type SwarmCleanupState = "unconfirmed" | "confirmed";
-export type SwarmSenderKind = "coordinator" | "worker" | "owner" | "system";
+export type SwarmSenderKind = "coordinator" | "worker" | "owner";
 export type SwarmTaskStatus = "pending" | "in_progress" | "completed" | "cancelled";
 
 export interface SwarmRecord {
   swarm_id: string;
   coordinator_session_id: string;
-  owner_user_id: string;
-  provider_account_id: string;
-  runtime_machine_id: string;
-  target_machine_id: string;
   title: string;
   state: SwarmState;
-  write_fence: boolean;
-  plan_json: string;
+  plan: unknown;
   next_message_seq: number;
-  coordinator_last_post_seq: number;
-  coordinator_wake_generation: number;
-  total_wakeups: number;
-  max_total_wakeups: number;
-  max_turns_per_member: number;
-  last_activity_at_ms: number;
+  prompts: number;
   created_at_ms: number;
   updated_at_ms: number;
   closed_at_ms: number | null;
@@ -40,26 +28,24 @@ export interface SwarmMemberRecord {
   member_id: string;
   swarm_id: string;
   name: string;
-  session_id: string;
-  spawned_by_id: string;
-  spawned_by_name: string;
-  depth: number;
-  workspace_mode: SwarmWorkspaceMode;
-  workspace_path: string;
-  branch_name: string | null;
+  /** Null until its worker has started. */
+  session_id: string | null;
+  subagent_id: string | null;
+  provider: string;
+  preset: string | null;
   model: string | null;
+  workspace_mode: "share" | "branch";
+  workspace_path: string | null;
+  branch_name: string | null;
   enable_write_tools: boolean;
   enable_mcp_tools: boolean;
   channels: string[];
   state: SwarmMemberState;
-  cleanup_state: SwarmCleanupState;
   held: boolean;
   turn_count: number;
-  last_post_seq: number;
   last_error: string | null;
   created_at_ms: number;
   updated_at_ms: number;
-  killed_at_ms: number | null;
 }
 
 export interface SwarmMessageRecord {
@@ -71,8 +57,6 @@ export interface SwarmMessageRecord {
   sender_kind: SwarmSenderKind;
   body: string;
   mentions: string[];
-  screenshot_json: string | null;
-  operation_id: string | null;
   created_at_ms: number;
 }
 
@@ -95,9 +79,6 @@ export interface SwarmReadCursorRecord {
   participant_id: string;
   channel: string;
   last_read_seq: number;
-  delivered_seq: number;
-  pending_wake_seq: number;
-  updated_at_ms: number;
 }
 
 export interface SwarmStatusView {
@@ -108,7 +89,6 @@ export interface SwarmStatusView {
   role: "coordinator" | "worker";
   self_member_id?: string;
   self_member_name?: string;
-  self_depth?: number;
   visible_channels: string[];
 }
 
@@ -152,11 +132,12 @@ export async function fetchSwarmStatus(
   signal?: AbortSignal,
 ): Promise<SwarmStatusView | null> {
   const res = await apiFetch(swarmBase(sessionId), {
-    expectedStatuses: [404],
+    expectedStatuses: [404, 503],
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   });
-  if (res.status === 404) return null;
+  // 503: this host does not offer Swarm.
+  if (res.status === 404 || res.status === 503) return null;
   return parseJsonOrThrow<SwarmStatusView>(res);
 }
 

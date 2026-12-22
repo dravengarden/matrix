@@ -419,6 +419,11 @@ export function DesktopSessionFactLine({
         },
       }}
     >
+      {fold}
+      {(account || meta) && (
+        <SessionMetadataCluster accountBadge={account} meta={meta} identity={identity} />
+      )}
+      {/* Badges come and go on their own; after the lasting facts they move nothing. */}
       {activity.length > 0 && (
         <Box
           sx={{
@@ -435,10 +440,6 @@ export function DesktopSessionFactLine({
         >
           <MicroBadgeLine badges={activity} max={fold ? 2 : 4} tooltipSlot={ListFactTooltip} />
         </Box>
-      )}
-      {fold}
-      {(account || meta) && (
-        <SessionMetadataCluster accountBadge={account} meta={meta} identity={identity} />
       )}
       {peek}
     </Box>

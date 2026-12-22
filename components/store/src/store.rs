@@ -87,7 +87,6 @@ pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
 pub mod subagents;
-pub mod swarms;
 pub mod worker_tasks;
 pub mod workflows;
 pub use managed_calls::{

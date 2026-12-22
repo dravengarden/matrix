@@ -2388,7 +2388,10 @@ requires an operation ID. Its receipt is available at
 Reusing a current-turn operation with different content is rejected.
 If the turn ends between target capture and handoff, a correlated rejection
 of the first attempt is `not_delivered`. A later refusal after reconnect or
-retransmission cannot settle an earlier uncertain handoff. Capability flags
+retransmission cannot settle an earlier uncertain handoff. A turn that is Busy
+but not yet open to steering is retried for up to 20 seconds. `reason:
+"turn_unavailable"` marks a proven non-delivery whose captured turn ended or
+never opened. Capability flags
 in delivery options describe the worker even while idle; only a live turn
 offers a target.
 
@@ -2427,7 +2430,8 @@ reconnect and Check receipt only observe the original identity, never POST into
 a later turn. Current-turn sends serialize per session; Next turn retains the
 server queue's ordering. Interrupt confirmation uses fresh Mod+Enter or an
 explicit pointer action, excluding bare/repeated Enter and IME composition.
-An addressed refusal keeps the composer message available for the explicit
+A `turn_unavailable` refusal of a send made on this page becomes a Next turn send
+automatically, ahead of queued rows. Any other addressed refusal keeps the composer message available for the explicit
 Return to drafts choice, from which the owner can choose Next turn. An unknown
 receipt never authorizes a new send: the owner may inspect history or explicitly
 preserve the unsent content in Drafts. For a steer of an existing Queue/Draft
