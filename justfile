@@ -1043,6 +1043,13 @@ protocol-contract-check:
 docs-index-check:
     bash tools/check-docs-index.sh
 
+# A Home ledger format must be readable in the integrated base before this
+# commit may write it, so that the release before a writer can read its data.
+ledger-format-check:
+    bun x --no-install biome format tools/check-ledger-format.ts tools/check-ledger-format_test.ts
+    bun test ./tools/check-ledger-format_test.ts
+    bun tools/check-ledger-format.ts
+
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
 # unchanged, record the move with: bun tools/check-structure.ts --update
@@ -1060,6 +1067,7 @@ structure-check:
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
     just perf-antipattern-check
+    just ledger-format-check
     bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
 
 perf-antipattern-check:

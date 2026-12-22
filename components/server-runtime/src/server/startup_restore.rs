@@ -1,6 +1,7 @@
 //! Index and live-tail restore of the Hub from durable state at Controller startup.
 
 use super::*;
+mod ledger;
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
@@ -327,7 +328,8 @@ pub struct Persistence {
 /// `refused` (also the error, so the exit status fails) or `unverified` when
 /// the answer cannot be established read-only (a missing database, a schema
 /// older than this binary's migrations, a timeout, an unreadable Service
-/// identity).
+/// identity). With a configured Home it also opens the ledger read-only and
+/// refuses one this release cannot serve (`startup_restore/ledger.rs`).
 pub async fn check_startup_admission(args: &ServeArgs) -> anyhow::Result<()> {
     let identity = std::fs::symlink_metadata(args.data_dir.join("service-id"))
         .is_ok()
@@ -353,11 +355,14 @@ pub async fn check_startup_admission(args: &ServeArgs) -> anyhow::Result<()> {
         Ok(Err(error)) => AdmissionReport::unverified(format!("{error:#}")),
         Err(_) => AdmissionReport::unverified("timed out after 30s".to_owned()),
     };
+    let ledger = ledger::check(args);
+    let ledger_refusal = ledger.as_ref().and_then(|check| check.refusal.clone());
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "schema": "dravengarden.cowboy.startup-admission-preflight/v1",
-            "status": report.status,
+            "status": if ledger_refusal.is_some() { "refused" } else { report.status },
+            "ledger": ledger.map(|check| check.report),
             "retired_default_sessions": report.sessions,
             "started_despite": report.admitted,
             "unverified": report.unverified,
@@ -369,6 +374,9 @@ pub async fn check_startup_admission(args: &ServeArgs) -> anyhow::Result<()> {
             ],
         }))?
     );
+    if let Some(reason) = ledger_refusal {
+        anyhow::bail!("this release cannot serve the Home ledger: {reason}");
+    }
     match report.status {
         "refused" => provider_accounts::retirement::refuse_live_sessions(&report.sessions),
         _ => Ok(()),
@@ -467,6 +475,7 @@ pub async fn open_persistence(
     runtime_health: &Arc<RuntimeHealth>,
     lifetime: &mut super::persistence_lifetime::PersistenceLifetime,
 ) -> anyhow::Result<Persistence> {
+    ledger::refuse_newer(args)?;
     if let Some(url) = args.database_url() {
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await

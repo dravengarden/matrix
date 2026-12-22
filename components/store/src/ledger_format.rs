@@ -1,0 +1,181 @@
+//! Which formats of the Home ledger this release reads, and which it may put
+//! in use.
+//!
+//! A format covers everything a release must understand to serve the ledger.
+//! Raise `READER` first. Raise `WRITER` to the same number only in a later
+//! release: the host refuses to activate a writer until the release that a
+//! rollback selects reads its format, and then never runs an older reader.
+//! `ledger_format.json` carries both numbers into the release metadata.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction};
+use serde::Deserialize;
+
+/// The newest format this release reads.
+pub const READER: u32 = 1;
+/// The newest format this release puts in use; 0 while it uses none.
+pub const WRITER: u32 = 0;
+const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
+
+/// The newest `user_version` that `HomeWriter::open` accepts.
+const SCHEMA_VERSION: i64 = 1;
+
+/// What a read-only look at a Home's ledger found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LedgerState {
+    /// No ledger file yet.
+    Missing,
+    /// Readable, and nothing depends on it yet.
+    Unused,
+    /// In use; the number is the oldest format reader that can serve it.
+    InUse(u32),
+    /// Written for a newer release. This one must not start.
+    TooNew(String),
+    /// The file could not be read.
+    Unreadable(String),
+}
+
+/// Inspect the ledger beside a serving Controller. Takes no lease, creates and
+/// migrates nothing.
+#[must_use]
+pub fn inspect(home: &Path) -> LedgerState {
+    inspect_as(home, READER)
+}
+
+fn inspect_as(home: &Path, reader: u32) -> LedgerState {
+    let path = home.join("home.sqlite3");
+    match path.try_exists() {
+        Ok(true) => {}
+        Ok(false) => return LedgerState::Missing,
+        Err(error) => return LedgerState::Unreadable(error.to_string()),
+    }
+    match read(&path, reader) {
+        Ok(state) => state,
+        Err(error) => LedgerState::Unreadable(format!("{error:#}")),
+    }
+}
+
+fn read(path: &Path, reader: u32) -> Result<LedgerState> {
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .context("opening the ledger read-only")?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    // One transaction, so that all answers describe the same commit.
+    let tx = db.transaction()?;
+    let version: i64 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .context("reading the ledger schema version")?;
+    if version > SCHEMA_VERSION {
+        return Ok(LedgerState::TooNew(format!(
+            "ledger schema {version} is newer than {SCHEMA_VERSION}"
+        )));
+    }
+    let required = required_reader(&tx).context("reading the ledger mark")?;
+    if let Some(required) = required.filter(|required| *required > reader) {
+        return Ok(LedgerState::TooNew(format!(
+            "the ledger needs format reader {required}, this release has {reader}"
+        )));
+    }
+    // A crash during the very first open leaves a file without tables.
+    if has_table(&tx, "home")? {
+        tx.query_row("SELECT epoch FROM home", [], |row| row.get::<_, i64>(0))
+            .context("reading the Home epoch")?;
+        tx.query_row(
+            "SELECT length(state) FROM log ORDER BY receipt DESC LIMIT 1",
+            [],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .context("reading the newest ledger row")?;
+    }
+    Ok(required.map_or(LedgerState::Unused, LedgerState::InUse))
+}
+
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+/// The oldest format reader that can serve this ledger, `None` until it is in
+/// use.
+///
+/// # Errors
+/// When the ledger cannot be read or its mark is damaged.
+pub fn required_reader(db: &Connection) -> Result<Option<u32>> {
+    if !has_table(db, "ledger_use")? {
+        return Ok(None);
+    }
+    let reader: u32 = db
+        .query_row("SELECT reader FROM ledger_use", [], |row| row.get(0))
+        .context("the ledger mark is empty or invalid")?;
+    Ok(Some(reader))
+}
+
+/// Record that this ledger is in use with `format`. The caller commits it
+/// together with, or before, the first data that needs that format. `floor` is
+/// the file named by `MATRIX_LEDGER_READER_FLOOR`.
+///
+/// # Errors
+/// `rollback_release_unverified` until the host refuses every release that
+/// cannot read `format`.
+pub fn mark_in_use(tx: &Transaction<'_>, floor: &Path, format: u32) -> Result<()> {
+    mark_as(tx, floor, format, WRITER)
+}
+
+fn mark_as(tx: &Transaction<'_>, floor: &Path, format: u32, writer: u32) -> Result<()> {
+    ensure!(
+        (1..=writer).contains(&format),
+        "this release does not write ledger format {format}"
+    );
+    ensure!(reader_floor(floor) >= format, "rollback_release_unverified");
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ledger_use (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            reader INTEGER NOT NULL CHECK(reader>0)
+        ) STRICT;",
+    )?;
+    tx.execute(
+        "INSERT INTO ledger_use VALUES(1,?)
+            ON CONFLICT(singleton) DO UPDATE SET reader=max(reader,excluded.reader)",
+        [format],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ReaderFloor {
+    schema: u32,
+    #[serde(rename = "readerSchema")]
+    reader_schema: u32,
+}
+
+/// The oldest format reader the host still activates. 0 when it recorded none
+/// or the record is damaged: then nothing new may be put in use.
+#[must_use]
+pub fn reader_floor(path: &Path) -> u32 {
+    std::fs::read(path)
+        .ok()
+        .filter(|bytes| bytes.len() <= 8192)
+        .and_then(|bytes| serde_json::from_slice::<ReaderFloor>(&bytes).ok())
+        .filter(|floor| floor.schema == 1)
+        .map_or(0, |floor| floor.reader_schema)
+}
+
+/// Whether the host has recorded a floor at all, also a damaged one. Without
+/// one no release has ever put the ledger in use.
+#[must_use]
+pub fn floor_recorded(path: &Path) -> bool {
+    !matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+#[cfg(test)]
+#[path = "ledger_format_tests.rs"]
+mod tests;
