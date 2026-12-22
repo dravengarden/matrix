@@ -904,6 +904,10 @@ pub async fn acknowledgements(
 mod tests;
 
 #[cfg(test)]
+#[path = "notifications_delivery_tests.rs"]
+mod delivery_tests;
+
+#[cfg(test)]
 mod delegated_inputs_tests {
     use super::*;
     use crate::server::capability_exposure::test_support::OWNER_ID;
