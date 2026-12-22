@@ -508,8 +508,10 @@ impl Hub {
             let mut cleared_handoff = false;
             if matches!(event, Event::TurnEnd { .. }) {
                 s.active_turn_compacting = false;
-                cleared_handoff |=
-                    Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
+                if Self::flight(s).awaits_end() {
+                    cleared_handoff |=
+                        Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
+                }
             }
             let inputs_changed = session_attention::observe(&mut s.pending_actions, &event)
                 || matches!(event, Event::Lifecycle { .. });
@@ -565,6 +567,12 @@ impl Hub {
         };
         if cleared_handoff {
             self.emit_pending(session_id);
+        }
+        if is_user_message_chunk(&envelope)
+            && let Some(cmid) = envelope.cmid.as_deref()
+        {
+            // Delivered: a cancel came too late, and its sender sees the echo.
+            self.forget_cancel(session_id, cmid);
         }
         let seq = envelope.seq;
         self.finish_pushed_event(session_id, envelope, attention_changed, native_wait_started);

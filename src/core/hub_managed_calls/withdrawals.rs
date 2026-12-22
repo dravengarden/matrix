@@ -3,6 +3,7 @@
 
 use super::types::{DeferredPendingFlush, affected_row_ids, apply_withdrawal_to_lists};
 use super::*;
+use crate::core::hub_queue::LateCancel;
 
 impl Hub {
     /// Preview parking one or more unacknowledged `call-notice:` prompts as
@@ -175,6 +176,11 @@ impl Hub {
             {
                 return OwnerQueueMutation::AppliedSync(false);
             }
+            if let OwnerNoticeWithdrawalOp::CancelSubmitted { cmid } = op
+                && self.cancel_steered(session_id, s, cmid)
+            {
+                return OwnerQueueMutation::TooLate;
+            }
             let clear_ids = if matches!(op, OwnerNoticeWithdrawalOp::ClearQueue) {
                 s.queue.iter().map(|m| m.id.clone()).collect()
             } else {
@@ -200,6 +206,11 @@ impl Hub {
                 .collect();
             if settled_notices.is_empty() && widget_withdrawals.is_empty() {
                 if !changed {
+                    if let OwnerNoticeWithdrawalOp::CancelSubmitted { cmid } = op
+                        && self.cancel_late(session_id, s, cmid) == LateCancel::Uncertain
+                    {
+                        return OwnerQueueMutation::TooLate;
+                    }
                     return OwnerQueueMutation::AppliedSync(false);
                 }
                 s.queue = queue;
@@ -526,7 +537,10 @@ impl Hub {
                 initiator: None,
                 explicit: None,
             };
-            self.park_ordinary_recovery_draft(session_id, cmid, draft);
+            self.park_ordinary_recovery_draft(session_id, cmid.clone(), draft);
+            if let Some(cmid) = cmid.filter(|cmid| self.forget_cancel(session_id, cmid)) {
+                self.report_uncertain_cancel(session_id, &cmid);
+            }
             return;
         };
         {
@@ -580,7 +594,7 @@ impl Hub {
         }
     }
 
-    fn recovery_park_committed(s: &Session, cmid: &str) -> bool {
+    pub(in crate::core) fn recovery_park_committed(s: &Session, cmid: &str) -> bool {
         s.committed_parked_cmids.iter().any(|c| c == cmid)
             || s.dispatched_origins
                 .get(cmid)

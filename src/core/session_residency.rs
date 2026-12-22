@@ -54,6 +54,7 @@ impl Hub {
     ) -> (bool, bool) {
         use crate::agent_model::LEGACY_AUTO_CONTINUE_PREFIX;
         let mut healed = self.park_handed_off_rows(session_id, queue, drafts);
+        healed |= self.holds_cancels(session_id);
         let queue_len = queue.len();
         let drafts_len = drafts.len();
         queue.retain(|message| {

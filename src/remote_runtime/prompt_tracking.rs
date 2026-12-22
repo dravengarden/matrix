@@ -704,6 +704,9 @@ async fn settle_untracked_undelivered_prompt(
         );
         return Ok(());
     }
+    if shared.hub.settle_cancelled_return(&pending.session_id, &id) {
+        return Ok(());
+    }
     let text = join_content_text(&pending.content);
     let (requeue_cmid, origin, initiator) =
         if let Some(reserved_origin) = reserved_origin_for_cmid(&id) {
@@ -854,6 +857,9 @@ pub(super) fn handle_unverified_undelivered_prompt(
             cmid = %id,
             "dropping unverified call-notice UndeliveredPrompt outside notice_recovery"
         );
+        return;
+    }
+    if hub.settle_cancelled_return(session_id, id) {
         return;
     }
     let text = join_content_text(&content);

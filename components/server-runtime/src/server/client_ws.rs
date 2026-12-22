@@ -1056,15 +1056,7 @@ fn cancel_submitted_command(state: &AppState, session_id: &str, cmid: &str) {
         // the bridge then waits for its cmid echo and cancels the now-
         // active turn, avoiding both a false cancellation response and
         // interruption of another surface's turn.
-        state.hub.push(
-            session_id,
-            Event::Update {
-                update: serde_json::json!({
-                    "sessionUpdate": "cowboy_prompt_cancelled",
-                    "cmid": cmid,
-                }),
-            },
-        );
+        state.hub.report_cancelled(session_id, cmid);
     }
 }
 

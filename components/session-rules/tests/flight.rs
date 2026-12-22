@@ -49,7 +49,7 @@ fn the_second_report_of_an_end_does_not_free_the_next_prompt() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(apply(&mut state, end).unwrap(), [Event::CopyExpired]);
+    assert!(apply(&mut state, end).unwrap().is_empty());
     assert_eq!(state.running(), Some(2));
 }
 

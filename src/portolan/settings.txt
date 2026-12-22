@@ -9,6 +9,7 @@ delegation_task:
 machine_maintenance:
 provider_account_logout:
 provider_update_failure:
+session_cancelled_prompts:
 session_capabilities:
 session_cleared_native:
 session_cleared_worker:

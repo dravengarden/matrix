@@ -1276,6 +1276,12 @@ pub async fn try_commit_owner_notice_withdrawal(
             report_owner_queue_mutation_outcome(state, cmd, changed);
             return Some(true);
         }
+        crate::core::OwnerQueueMutation::TooLate => {
+            if let Inbound::CancelSubmitted { cmid, .. } = cmd {
+                state.hub.report_uncertain_cancel(session_id, cmid);
+            }
+            return Some(true);
+        }
         crate::core::OwnerQueueMutation::CommitPending(preview, rx) => (preview, rx),
         crate::core::OwnerQueueMutation::Rejected(message) => {
             report_withdrawal_failure(state, session_id, authored_cmid.as_deref(), message);
@@ -1328,15 +1334,7 @@ pub async fn try_commit_owner_notice_withdrawal(
 fn report_owner_queue_mutation_outcome(state: &AppState, cmd: &Inbound, changed: bool) {
     match cmd {
         Inbound::CancelSubmitted { session_id, cmid } if changed => {
-            state.hub.push(
-                session_id,
-                Event::Update {
-                    update: serde_json::json!({
-                        "sessionUpdate": "cowboy_prompt_cancelled",
-                        "cmid": cmid,
-                    }),
-                },
-            );
+            state.hub.report_cancelled(session_id, cmid);
         }
         Inbound::RemoveQueued {
             session_id, cmid, ..
