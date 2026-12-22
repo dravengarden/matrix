@@ -195,13 +195,14 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
             .is_some_and(|info| info.meta.status == Status::Crashed);
         if !was_already_crashed
             && worker.state == WorkerState::Crashed
-            && detail
+            && let Some(detail) = detail
                 .as_deref()
-                .is_some_and(crate::provider_behavior::is_provider_auth_required_error)
+                .filter(|detail| crate::provider_behavior::is_provider_auth_required_error(detail))
         {
             super::native_donor::notify_native_auth_expired_for_session(
                 shared,
                 &worker.session_id,
+                detail,
                 worker.launch.as_ref(),
                 None,
             );

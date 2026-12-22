@@ -31,12 +31,14 @@ use crate::store::account_controls::StateChange;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod claude;
 mod dispatch;
 pub mod http;
 mod logout;
 mod plan;
 mod quota;
 mod reconcile;
+pub use claude::hold_reason as claude_hold;
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{quota_accounts, quota_changes, restore_quota_holds};
 pub use reconcile::{start, turn_end_listener};
@@ -57,6 +59,8 @@ pub trait Env: Send + Sync + 'static {
     /// A session's metadata and whether a prompt of it is in flight.
     fn session(&self, id: &str) -> Option<(SessionMeta, bool)>;
     fn sessions(&self) -> Vec<SessionMeta>;
+    /// Tell `owner`'s clients to read their accounts again.
+    fn account_changed(&self, _owner: &str) {}
     fn worker(&self, session: &str) -> Option<crate::runtime_wire::WorkerSnapshot>;
     fn machine_connected(&self, machine: &str) -> bool;
     /// Connection incarnation token for `machine` (`None` when offline), used
@@ -235,6 +239,10 @@ impl Env for AppEnv {
 
     fn setting(&self, key: &str) -> Option<Value> {
         self.0.hub.setting(key)
+    }
+
+    fn account_changed(&self, owner: &str) {
+        self.0.hub.broadcast_account_usage_changed(owner);
     }
 
     fn set_setting(&self, key: String, value: Value) {

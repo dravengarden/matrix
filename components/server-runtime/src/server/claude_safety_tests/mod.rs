@@ -32,6 +32,10 @@ trait Controller: Sized {
     async fn submit(&self, session: &str, id: &str, text: &str);
     /// The agent asked to be woken, and that time has already passed.
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
+    /// The owner completes a new sign-in to the account.
+    async fn sign_in_again(&self);
+    /// The owner releases the account's hold.
+    async fn release_account(&self);
     /// Lose the Machine connection and connect again.
     async fn reconnect(&mut self, machine: &machine::Machine);
     /// What the Controller knows about its sessions, for a failure message.
@@ -61,6 +65,18 @@ macro_rules! suite {
             #[tokio::test]
             async fn an_overdue_wakeup_fires_once() {
                 cases::an_overdue_wakeup_fires_once::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_rejected_sign_in_holds_the_account_until_the_next_one() {
+                cases::a_rejected_sign_in_holds_the_account_until_the_next_one::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_requested_verification_holds_until_a_person_releases_it() {
+                cases::a_requested_verification_holds_until_a_person_releases_it::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn an_ordinary_failure_holds_no_other_session() {
+                cases::an_ordinary_failure_holds_no_other_session::<Subject>().await;
             }
         }
     };

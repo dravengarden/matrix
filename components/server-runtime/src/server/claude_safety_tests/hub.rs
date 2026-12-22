@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
+use crate::account_controls::AccountState;
 use crate::agent_model::Status;
 use crate::core::{
     DispatchReq, Hub, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
@@ -189,6 +190,31 @@ impl Controller for HubController {
         store.upsert_wakeup(session, 1, text).await.unwrap();
     }
 
+    async fn sign_in_again(&self) {
+        login::sign_in_again(self.fixture.state.store.as_ref().unwrap()).await;
+    }
+
+    async fn release_account(&self) {
+        // What the owner's `clear` writes.
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let held = store.account_control(account.as_str()).await.unwrap();
+        let held = held.expect("the account has a control record");
+        provider_accounts::controls::of(&state.accounts)
+            .unwrap()
+            .enter(
+                &held,
+                AccountState::Ok,
+                "owner_clear",
+                None,
+                Some(held.revision),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
     async fn reconnect(&mut self, machine: &Machine) {
         machine.drop_connection();
         self.attach().await;
@@ -197,7 +223,7 @@ impl Controller for HubController {
     async fn explain(&self) -> String {
         let hub = &self.fixture.state.hub;
         let mut lines = Vec::new();
-        for session in hub.session_list().iter().take(3) {
+        for session in hub.session_list().iter().take(5) {
             let info = hub.session_info(&session.id).unwrap();
             let log = hub.snapshot(&session.id).map(|(log, _)| log);
             lines.push(format!(

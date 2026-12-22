@@ -134,6 +134,31 @@ Source: `components/store/src/account_controls.rs`,
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::the_kill_switch_fences_durably_before_any_machine`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::a_signal_never_replaces_a_block_written_before_it`
 
+### req-a8k4mn: A refused named Claude account
+
+A named `claude-code` account is held in `verification_required` when a turn or
+worker ends with one of these closed signals, never because of text:
+
+- **Sign-in rejected**: ACP `authRequired`, or `errorKind`
+  `oauth_org_not_allowed`. The hold ends when the same Machine has completed a
+  newer sign-in. No timer, probe or usage read ends it. A late report of a
+  replaced sign-in changes nothing.
+- **`errorKind` `verification_required` or `account_on_hold`**: only the owner's
+  `clear` ends it; a new sign-in does not.
+
+While held, queued prompts stay in order, side questions and worker launches
+are refused, and running turns go on. After release the waiting sessions start
+one per account every 15 seconds. Used-up quota, a content refusal, HTTP 429,
+an ambiguous 403 (`authentication_failed`) and unknown errors hold nothing here.
+A disabled account that Claude Code reports as `invalid_request` has no code of
+its own and is not detected.
+
+- Verified-by: `test:components/store/src/account_controls/claude_hold.rs::only_closed_codes_hold_the_account`
+- Verified-by: `test:components/store/src/account_controls/claude_hold.rs::text_quota_and_unknown_failures_hold_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_rejected_sign_in_holds_the_account_until_the_next_one`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_requested_verification_holds_until_a_person_releases_it`
+- Verified-by: `test:components/server-runtime/src/server/session_maintenance/claude_release.rs::a_released_account_starts_one_waiting_session_per_gap`
+
 ### req-a8k4mg: Rate and usage limits
 
 - `rate_limited` holds until the usage-reported reset; without one it holds

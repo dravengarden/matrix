@@ -15,7 +15,6 @@ use crate::runtime_wire::{
     WorkerState, write_frame,
 };
 
-const EPOCH: &str = "worker-1";
 /// Two rounds of the 2 s retry of held prompts, the slowest path to a send.
 const QUIET: Duration = Duration::from_secs(5);
 
@@ -30,6 +29,11 @@ pub(super) struct Delivered {
 struct Worker {
     /// What it was started with, which it reports with every snapshot.
     launch: Option<StartSession>,
+    /// What replaces it when the Controller resets it, as after a new sign-in.
+    staged: Option<StartSession>,
+    /// How many workers the session had before this one.
+    replaced: u32,
+    crashed: bool,
     turn: Option<String>,
     last_seq: u64,
     /// Events no Controller has acknowledged.
@@ -58,21 +62,59 @@ impl State {
         let worker = self.workers.get_mut(session).unwrap();
         worker.last_seq += 1;
         worker.unread.push((worker.last_seq, event.clone()));
-        self.send(event_frame(
+        let frame = event_frame(session, worker, worker.last_seq, event);
+        self.send(frame);
+    }
+
+    /// Start a worker, in place of the session's last one.
+    fn start(&mut self, session: &str, mut launch: StartSession) {
+        launch.adopt_only = false;
+        let replaced = self
+            .workers
+            .get(session)
+            .map_or(0, |last| last.replaced + 1);
+        let worker = Worker {
+            launch: Some(launch),
+            replaced,
+            ..Worker::default()
+        };
+        self.workers.insert(session.to_owned(), worker);
+    }
+
+    fn finish(&mut self, session: &str) {
+        let worker = self.workers.get_mut(session).unwrap();
+        let turn_id = worker.turn.take().unwrap();
+        self.event(
             session,
-            worker_seq(&self.workers, session),
-            event,
-        ));
+            RuntimeEvent::TurnEnded {
+                turn_id,
+                stop_reason: "EndTurn".into(),
+                usage: None,
+            },
+        );
+        self.event(
+            session,
+            RuntimeEvent::Status {
+                state: WorkerState::Running,
+                detail: None,
+            },
+        );
     }
 
     fn snapshot(&self, session: &str) -> WorkerSnapshot {
         let worker = &self.workers[session];
         let mut snapshot: WorkerSnapshot = serde_json::from_value(json!({
-            "session_id": session, "worker_epoch": EPOCH, "generation": "test-generation",
-            "state": if worker.turn.is_some() { "busy" } else { "running" },
+            "session_id": session, "worker_epoch": epoch(worker), "generation": "test-generation",
+            "state": match worker.turn {
+                Some(_) => "busy",
+                None if worker.crashed => "crashed",
+                None => "running",
+            },
             "agent_session_id": format!("native-{session}"),
             "native_thread_materialized": true,
             "config_options": [],
+            // An idle worker says that no background task keeps it.
+            "reports_worker_pins": true, "worker_pinned_background_tasks": 0,
         }))
         .unwrap();
         snapshot.current_turn_id.clone_from(&worker.turn);
@@ -82,15 +124,15 @@ impl State {
     }
 }
 
-fn worker_seq(workers: &BTreeMap<String, Worker>, session: &str) -> u64 {
-    workers[session].last_seq
+fn epoch(worker: &Worker) -> String {
+    format!("worker-{}", worker.replaced)
 }
 
-fn event_frame(session: &str, runtime_seq: u64, event: RuntimeEvent) -> Frame {
+fn event_frame(session: &str, worker: &Worker, runtime_seq: u64, event: RuntimeEvent) -> Frame {
     Frame::WorkerEvent {
         agent_no: None,
         session_id: session.into(),
-        worker_epoch: EPOCH.into(),
+        worker_epoch: epoch(worker),
         runtime_seq,
         event,
         diagnostics: Vec::new(),
@@ -124,28 +166,38 @@ impl Machine {
     /// End every running turn at the same moment.
     pub(super) fn finish_all(&self) {
         let mut state = self.0.lock();
-        let running: Vec<_> = state
-            .workers
-            .iter_mut()
-            .filter_map(|(id, worker)| Some((id.clone(), worker.turn.take()?)))
-            .collect();
-        for (session, turn_id) in running {
-            state.event(
-                &session,
-                RuntimeEvent::TurnEnded {
-                    turn_id,
-                    stop_reason: "EndTurn".into(),
-                    usage: None,
-                },
-            );
-            state.event(
-                &session,
-                RuntimeEvent::Status {
-                    state: WorkerState::Running,
-                    detail: None,
-                },
-            );
+        let running = state.workers.iter().filter(|(_, w)| w.turn.is_some());
+        let running: Vec<_> = running.map(|(id, _)| id.clone()).collect();
+        for session in running {
+            state.finish(&session);
         }
+    }
+
+    pub(super) fn finish(&self, session: &str) {
+        self.0.lock().finish(session);
+    }
+
+    /// End the session's turn with an error, and its worker with it.
+    pub(super) fn fail(&self, session: &str, error: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        let turn_id = worker.turn.take().unwrap();
+        worker.crashed = true;
+        state.event(
+            session,
+            RuntimeEvent::TurnEnded {
+                turn_id,
+                stop_reason: format!("error: {error}"),
+                usage: None,
+            },
+        );
+        state.event(
+            session,
+            RuntimeEvent::Status {
+                state: WorkerState::Crashed,
+                detail: Some(error.into()),
+            },
+        );
     }
 
     /// Whether the Machine receives `count` prompts within a minute.
@@ -160,7 +212,14 @@ impl Machine {
 
     /// The latest frames the Controller sent, for a failure message.
     pub(super) fn frames(&self) -> Vec<String> {
-        self.0.lock().frames.iter().rev().take(8).cloned().collect()
+        self.0
+            .lock()
+            .frames
+            .iter()
+            .rev()
+            .take(30)
+            .cloned()
+            .collect()
     }
 
     /// Everything delivered once nothing has arrived for a while.
@@ -205,9 +264,7 @@ impl Machine {
 
     fn receive(&self, frame: Frame) {
         let mut state = self.0.lock();
-        state
-            .frames
-            .push(format!("{frame:?}").chars().take(200).collect());
+        state.frames.push(describe(&frame));
         match frame {
             Frame::Hello { .. } => {
                 let workers = state.workers.keys().map(|id| state.snapshot(id)).collect();
@@ -220,7 +277,7 @@ impl Machine {
                 // acknowledged, right after the welcome.
                 for (session, worker) in &state.workers {
                     for (seq, event) in &worker.unread {
-                        state.send(event_frame(session, *seq, event.clone()));
+                        state.send(event_frame(session, worker, *seq, event.clone()));
                     }
                 }
             }
@@ -240,6 +297,22 @@ impl Machine {
     }
 }
 
+fn describe(frame: &Frame) -> String {
+    let Frame::CoreCommand {
+        command: CoreCommand::EnsureSession { session },
+    } = frame
+    else {
+        return format!("{frame:?}").chars().take(200).collect();
+    };
+    format!(
+        "Ensure {} adopt_only {} signed in {:?} then {:?}",
+        session.session_id,
+        session.adopt_only,
+        session.provider_auth_generation,
+        session.provider_credential_auth_generation
+    )
+}
+
 fn acknowledge(state: &State, session_id: String, command_id: String) {
     state.send(Frame::CommandAck {
         busy: None,
@@ -255,17 +328,30 @@ fn command_received(state: &mut State, command: CoreCommand) {
         CoreCommand::EnsureSession { session } => {
             let id = session.session_id.clone();
             if !session.adopt_only {
-                state.workers.entry(id.clone()).or_insert_with(|| Worker {
-                    launch: Some(session),
-                    ..Worker::default()
-                });
+                if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
+                    state.start(&id, session);
+                }
+            } else if let Some(worker) = state.workers.get_mut(&id) {
+                worker.staged = Some(session);
             }
-            acknowledge(state, id.clone(), format!("ensure:{id}"));
+            // The broker reports the worker it has before it accepts.
             if state.workers.contains_key(&id) {
                 state.send(Frame::Snapshot {
                     worker: Box::new(state.snapshot(&id)),
                 });
             }
+            acknowledge(state, id.clone(), format!("ensure:{id}"));
+        }
+        CoreCommand::StopSession {
+            session_id,
+            command_id,
+        } if command_id.starts_with("reset-") => {
+            let staged = state.workers.get_mut(&session_id).unwrap().staged.take();
+            state.start(&session_id, staged.unwrap());
+            acknowledge(state, session_id.clone(), command_id);
+            state.send(Frame::Snapshot {
+                worker: Box::new(state.snapshot(&session_id)),
+            });
         }
         CoreCommand::Prompt {
             session_id,

@@ -15,6 +15,8 @@ pub struct TurnEnd {
     /// Confirmed effective model captured when this turn was dispatched (`None`
     /// when unknown/unconfirmed, causing conservative account-wide scoping).
     pub model: Option<String>,
+    /// The credential generation its worker was launched with.
+    pub auth_generation: Option<u64>,
 }
 
 /// Observes every turn ending before it is projected into the Hub.
@@ -52,8 +54,28 @@ pub(super) fn signal(shared: &Shared, session: &str, event: &RuntimeEvent) {
                 session_id: session.to_owned(),
                 stop_reason: stop_reason.clone(),
                 model,
+                auth_generation: super::native_donor::launch_generation(shared, session, None),
             });
         }
+    }
+}
+
+/// Report a worker that ended because its sign-in was rejected before any
+/// turn could end with that error. The listener sees it as a failed turn.
+pub(super) fn signal_rejected_login(
+    shared: &Shared,
+    session: &str,
+    detail: &str,
+    auth_generation: u64,
+) {
+    let listener = shared.turn_ends.lock().clone();
+    if let Some(listener) = listener {
+        listener(TurnEnd {
+            session_id: session.to_owned(),
+            stop_reason: format!("error: {detail}"),
+            model: None,
+            auth_generation: Some(auth_generation),
+        });
     }
 }
 
@@ -122,6 +144,7 @@ mod tests {
                 session_id: "s".into(),
                 stop_reason: "EndTurn".into(),
                 model: None,
+                auth_generation: None,
             }]
         );
     }
@@ -244,6 +267,7 @@ mod tests {
                 session_id: "s".into(),
                 stop_reason: "rate_limited".into(),
                 model: Some("claude-opus-5-5".into()),
+                auth_generation: None,
             }]
         );
     }

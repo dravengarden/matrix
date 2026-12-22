@@ -5,7 +5,7 @@
 use super::*;
 use crate::remote_runtime::turn_end::TurnEnd;
 
-const TICK: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const TICK: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub fn start(state: &Arc<AppState>) {
     // Every launch, revive, reset, reload and replacement of a governed
@@ -68,10 +68,14 @@ pub fn turn_end_listener(state: &Arc<AppState>) -> crate::remote_runtime::turn_e
             .hub
             .session_info(&end.session_id)
             .map(|info| info.meta)
-            .filter(|meta| crate::provider_account::named_only(&meta.provider))
         else {
             return;
         };
+        if super::claude::observe(&state, &meta, &end)
+            || !crate::provider_account::named_only(&meta.provider)
+        {
+            return;
+        }
         let Some(transition) =
             policy::signal_transition(&policy::classify_stop_reason(&end.stop_reason))
         else {
@@ -128,11 +132,15 @@ impl Controls {
                 tokio::time::sleep(TICK).await;
             }
         }
+        self.end_signal(&account);
+    }
+
+    pub(super) fn end_signal(&self, account: &str) {
         let mut pending = self.cache.pending_signals.lock();
-        if let Some(count) = pending.get_mut(&account) {
+        if let Some(count) = pending.get_mut(account) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                pending.remove(&account);
+                pending.remove(account);
             }
         }
     }
@@ -182,6 +190,7 @@ impl Controls {
         if self.refresh().await.is_err() {
             return;
         }
+        self.release_renewed_logins().await;
         self.close_stop_fences().await;
         self.run_fences();
         self.run_logouts();
