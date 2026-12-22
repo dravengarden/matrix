@@ -19,6 +19,7 @@ import { PromptPlan } from "./prompt/PromptPlan";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { SessionContextCue, SessionHandedOffDock } from "../SessionContextCue";
 import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
+import { SessionSupervisorNotice } from "../supervisor/SessionSupervisorNotice";
 import { PermissionOverlay } from "../PermissionOverlay";
 import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import { DesktopApprovalCommands, DesktopApprovalKeycap } from "./DesktopApprovalCommands";
@@ -163,6 +164,7 @@ function PromptLeadingSlots({
         {...(sessionState.providerVersion ? { providerVersion: sessionState.providerVersion } : {})}
         {...(sessionState.providerDigest ? { providerDigest: sessionState.providerDigest } : {})}
       />
+      <SessionSupervisorNotice sessionId={sessionId} desktop />
       {!approvalDocked && pendingPermission && (
         <PermissionOverlay
           item={pendingPermission}

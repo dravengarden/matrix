@@ -68,7 +68,8 @@ pub(super) fn record(
         *n = n.saturating_add(1);
         *n
     };
-    if !allowed {
+    // Placement is asked again all the time. The count tells about those in between.
+    if !allowed && count.is_power_of_two() {
         tracing::info!(?operation, ?vendor, guard_a = ?outcome.guard_a, guard_b = ?outcome.guard_b, divergent = a != b.is_ok(), count, "placement refused");
     }
     allowed

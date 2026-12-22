@@ -31,14 +31,20 @@ use crate::store::account_controls::StateChange;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod claude;
+mod claude_pace;
 mod dispatch;
 pub mod http;
 mod logout;
 mod plan;
 mod quota;
 mod reconcile;
+pub use claude::{hold_reason as claude_hold, refusal_recorder, send_gate, start_wait};
 pub use dispatch::{before_dispatch, handoff};
-pub use quota::{quota_accounts, quota_changes, restore_quota_holds};
+pub use quota::{
+    ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
+    inspect_quota_hold, quota_accounts, quota_changes, restore_quota_holds,
+};
 pub use reconcile::{start, turn_end_listener};
 
 /// The current value of the `model` option in an ACP options list.
@@ -57,6 +63,8 @@ pub trait Env: Send + Sync + 'static {
     /// A session's metadata and whether a prompt of it is in flight.
     fn session(&self, id: &str) -> Option<(SessionMeta, bool)>;
     fn sessions(&self) -> Vec<SessionMeta>;
+    /// Tell `owner`'s clients to read their accounts again.
+    fn account_changed(&self, _owner: &str) {}
     fn worker(&self, session: &str) -> Option<crate::runtime_wire::WorkerSnapshot>;
     fn machine_connected(&self, machine: &str) -> bool;
     /// Connection incarnation token for `machine` (`None` when offline), used
@@ -237,6 +245,10 @@ impl Env for AppEnv {
         self.0.hub.setting(key)
     }
 
+    fn account_changed(&self, owner: &str) {
+        self.0.hub.broadcast_account_usage_changed(owner);
+    }
+
     fn set_setting(&self, key: String, value: Value) {
         self.0.hub.load_settings(vec![(key, value)]);
     }
@@ -409,6 +421,7 @@ pub struct Cache {
     /// Backend signals of each account observed but not yet committed: the
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,
+    claude_paces: claude::Paces,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
     writes: Arc<tokio::sync::Mutex<()>>,
@@ -468,6 +481,14 @@ pub(super) async fn observation_guard<'a>(
     }
 }
 
+/// Hold back every write of an account's controls while the result lives.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn stall_writes(state: &AppState) -> tokio::sync::OwnedMutexGuard<()> {
+    Arc::clone(&state.account_controls.writes)
+        .lock_owned()
+        .await
+}
+
 /// The kill switch, checked wherever admission is (login, session creation),
 /// read from the store: an unloaded or stale cache is never permission.
 pub async fn blocked(state: &AppState, account: &ProviderAccountId) -> Result<bool, &'static str> {
@@ -511,6 +532,12 @@ pub fn of(state: &Arc<AppState>) -> Option<Controls> {
     })
 }
 
+/// The quota group the dispatch gate uses for `meta` (`None` when unknown or on
+/// legacy Antigravity releases).
+pub fn session_dispatch_group(state: &Arc<AppState>, meta: &SessionMeta) -> Option<&'static str> {
+    of(state).and_then(|controls| controls.dispatch_group(meta))
+}
+
 /// Why a governed session's queue stays parked now (cached view).
 pub fn parked_reason(state: &Arc<AppState>, meta: &SessionMeta) -> Option<String> {
     if super::retirement::session_retired(state, meta) {
@@ -530,12 +557,14 @@ pub fn parked_reason(state: &Arc<AppState>, meta: &SessionMeta) -> Option<String
 /// [`before_dispatch`]): the session's visible wait when it must park now.
 pub fn handoff_refusal(state: &Arc<AppState>, session: &str) -> Option<String> {
     let meta = state.hub.session_info(session)?.meta;
-    let reason = parked_reason(state, &meta).or_else(|| {
-        governed(&meta)
-            .then(|| of(state))
-            .flatten()
-            .and_then(|controls| controls.handoff_reason(&meta))
-    });
+    let reason = parked_reason(state, &meta)
+        .or_else(|| {
+            governed(&meta)
+                .then(|| of(state))
+                .flatten()
+                .and_then(|controls| controls.handoff_reason(&meta))
+        })
+        .or_else(|| start_wait(state, &meta, true).map(str::to_owned));
     reason.map(|reason| wait(&reason))
 }
 

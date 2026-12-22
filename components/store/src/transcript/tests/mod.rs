@@ -1,14 +1,20 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::record::{Commit, StoredSession, TranscriptRecord};
-use super::sqlite;
+use super::record::{Body, Commit, Reader, StoredSession, TranscriptRecord};
+use super::sqlite::{self, TranscriptTables};
+use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
 mod crash;
 mod inbox;
+mod legacy_projection;
+mod lifetime;
 mod position;
+mod projection;
 mod writer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,43 +26,86 @@ enum Fault {
     LostReply,
 }
 
-/// The seam as the home ledger will implement it.
+/// A real home ledger.
 struct TestRecord {
+    /// A second connection that only reads.
     db: Connection,
+    home: Option<HomeWriter>,
+    dir: tempfile::TempDir,
     fault: Fault,
+}
+
+/// Memory if the host has it: thousands of durable commits need no disk.
+fn directory() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm")
+        .or_else(|_| tempfile::tempdir())
+        .unwrap()
+}
+
+fn open_home(path: &std::path::Path) -> HomeWriter {
+    let evidence = RecoveryEvidence {
+        deleted: &[],
+        revoked: &[],
+    };
+    let mut home = HomeWriter::open(path, 10, 1_000, Startup::Live, evidence).unwrap();
+    home.install_core::<TranscriptTables>().unwrap();
+    home
 }
 
 impl TestRecord {
     fn new() -> Self {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.pragma_update(None, "foreign_keys", "ON").unwrap();
-        let tx = db.transaction().unwrap();
-        sqlite::create_tables(&tx).unwrap();
-        tx.commit().unwrap();
+        let dir = directory();
+        let home = open_home(dir.path());
         Self {
-            db,
+            db: Connection::open(dir.path().join("home.sqlite3")).unwrap(),
+            home: Some(home),
+            dir,
             fault: Fault::None,
         }
     }
 
-    fn write<T>(&mut self, act: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> T {
-        let tx = self.db.transaction().unwrap();
-        let value = act(&tx).unwrap();
-        tx.commit().unwrap();
-        value
+    /// What a Controller restart does to the storage.
+    fn reopen(&mut self) {
+        drop(self.home.take());
+        self.home = Some(open_home(self.dir.path()));
+    }
+
+    fn ledger(&mut self) -> &mut HomeWriter {
+        self.home.as_mut().unwrap()
+    }
+
+    fn write<T>(&mut self, act: impl FnOnce(&CoreTx<'_, TranscriptTables>) -> Result<T>) -> T {
+        self.ledger().core(act).unwrap()
+    }
+
+    fn page(&mut self, session: &str, reader: Reader<'_>) -> BTreeMap<u64, String> {
+        let page = sqlite::page(&self.db, session, reader, 0..u64::MAX, u32::MAX).unwrap();
+        let content = |body| match body {
+            Body::Inline(payload) => payload.to_string(),
+            Body::Object(digest) => {
+                String::from_utf8(self.ledger().cas().read(&digest).unwrap()).unwrap()
+            }
+        };
+        let mut content = content;
+        page.into_iter()
+            .map(|row| (row.seq, content(row.body)))
+            .collect()
     }
 
     /// Every table without its timestamps and internal keys.
     fn dump(&self) -> Vec<String> {
         [
-            "SELECT session_id,owner,next_seq,freeze_floor,cleared_before FROM transcript_sessions ORDER BY 1",
+            "SELECT session_id,owner,next_seq,freeze_floor,cleared_before,
+                projection,deleted_at_ms FROM core_transcript_sessions ORDER BY 1",
             "SELECT session_id,seq,open_kind,anchor_key,worker_epoch,first_runtime_seq,
-                last_runtime_seq,payload FROM transcript_rows ORDER BY 1,2",
-            "SELECT * FROM transcript_positions ORDER BY 1,2",
-            "SELECT session_id,worker_epoch,first_seq,through_seq,reason FROM transcript_skipped
+                last_runtime_seq,payload,object FROM core_transcript_rows ORDER BY 1,2",
+            "SELECT session_id,worker_epoch,durable_seq FROM core_transcript_positions ORDER BY 1,2",
+            "SELECT * FROM core_transcript_forks ORDER BY 1,2",
+            "SELECT domain,holder,digest FROM core_objects ORDER BY 1,2,3",
+            "SELECT session_id,worker_epoch,first_seq,through_seq,reason FROM core_transcript_skipped
                 ORDER BY 1,2,3",
-            "SELECT session_id,op_id,seq FROM transcript_ops ORDER BY session_id,id",
-            "SELECT session_id,source,row_seq,decision FROM transcript_inbox ORDER BY session_id,id",
+            "SELECT session_id,op_id,seq FROM core_transcript_ops ORDER BY session_id,id",
+            "SELECT session_id,source,row_seq,decision FROM core_transcript_inbox ORDER BY session_id,id",
         ]
         .into_iter()
         .flat_map(|sql| self.rows(sql))
@@ -81,7 +130,7 @@ impl TestRecord {
         let text: Option<String> = self
             .db
             .query_row(
-                "SELECT payload FROM transcript_rows WHERE session_id=? AND seq=?",
+                "SELECT payload FROM core_transcript_rows WHERE session_id=? AND seq=?",
                 rusqlite::params![session, i64::try_from(seq).unwrap()],
                 |row| row.get(0),
             )
@@ -92,7 +141,7 @@ impl TestRecord {
     fn durable(&self, session: &str, epoch: &str) -> u64 {
         self.db
             .query_row(
-                "SELECT durable_seq FROM transcript_positions WHERE session_id=? AND worker_epoch=?",
+                "SELECT durable_seq FROM core_transcript_positions WHERE session_id=? AND worker_epoch=?",
                 [session, epoch],
                 |row| row.get::<_, i64>(0),
             )
@@ -102,18 +151,19 @@ impl TestRecord {
 
 impl TranscriptRecord for TestRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        sqlite::load(&self.db, session_id)
+        self.ledger().load(session_id)
     }
 
     fn commit(&mut self, commit: &Commit) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        sqlite::apply(&tx, commit)?;
         if self.fault == Fault::Before {
-            bail!("injected failure");
+            // Fails after the rows were written, inside the transaction.
+            let staged = sqlite::stage(self.ledger().cas(), commit)?;
+            return self.ledger().atomically(|home| {
+                home.core(|tx: &CoreTx<'_, TranscriptTables>| sqlite::apply(tx, commit, staged))?;
+                bail!("injected failure")
+            });
         }
-        tx.commit()?;
+        TranscriptRecord::commit(self.ledger(), commit)?;
         if self.fault == Fault::LostReply {
             bail!("injected lost reply");
         }

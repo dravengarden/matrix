@@ -70,7 +70,15 @@ pub(super) fn handle(state: &AppState, cmd: Inbound) -> Result<(), String> {
     {
         return Err("Invalid side question identifiers".into());
     }
-    if let Err(message) = state.supervisor.send(&session, command) {
+    // A side question reaches a live worker without the launch gate.
+    let held = matches!(command, AgentCommand::BtwAsk { .. })
+        .then(|| crate::server::provider_accounts::controls::claude_hold(&state.accounts, &session))
+        .flatten();
+    let sent = match held {
+        Some(reason) => Err(reason),
+        None => state.supervisor.send(&session, command),
+    };
+    if let Err(message) = sent {
         state.hub.btw_event(
             &session,
             request,

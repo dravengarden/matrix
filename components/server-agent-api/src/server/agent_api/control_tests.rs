@@ -2415,6 +2415,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "sessions.memory_reclaim_until"
             | "sessions.reclaim_min_idle"
             | "sessions.reclaim_on_capacity"
+            | "sessions.supervisor_enabled"
             | "telemetry.frontend_performance_pilot"
             | "telemetry.frontend_performance_scope"
             | "usage.account_interval"

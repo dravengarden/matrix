@@ -17,7 +17,7 @@ pub struct ResourceBinding {
     pub home_epoch: i64,
 }
 
-fn validate(db: &Connection, b: &ResourceBinding, now: i64) -> Result<i64> {
+pub(super) fn validate(db: &Connection, b: &ResourceBinding, now: i64) -> Result<i64> {
     check_epoch(db, b.home_epoch)?;
     let expiry: i64 = db.query_row(
         "SELECT expires_at_ms FROM bindings WHERE object_ref=? AND scope_ref=?
@@ -77,10 +77,6 @@ impl HomeWriter {
             expires_at_ms,
             home_epoch: epoch,
         })
-    }
-
-    pub fn validate_binding(&self, b: &ResourceBinding) -> Result<()> {
-        validate(&self.db, b, now_ms()).map(|_| ())
     }
 
     pub fn renew(&mut self, b: &ResourceBinding, expires_at_ms: i64) -> Result<ResourceBinding> {

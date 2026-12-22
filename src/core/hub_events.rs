@@ -1,4 +1,7 @@
 use super::*;
+use matrix_store::transcript::projection::{
+    Context, Dropped, HeldRows, Incoming, Projected, SubagentEnding, project, subagent_child,
+};
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -128,29 +131,6 @@ fn estimated_session_meta_bytes(meta: &SessionMeta) -> usize {
         }
     }
     size
-}
-
-/// The same live phase is reported by optimistic revive, a worker's status
-/// event and its snapshot (and both TurnStarted and Status::Busy). All still
-/// participate in runtime reconciliation, but are one transcript fact.
-/// Repeated terminal statuses can carry new failure/cleanup evidence; leave
-/// those alone. A new turn after TurnEnd is a new Busy edge.
-fn repeated_live_lifecycle(log: &[Envelope], event: &Event) -> bool {
-    let Event::Lifecycle {
-        status: status @ (Status::Starting | Status::Running | Status::Busy),
-        detail,
-    } = event
-    else {
-        return false;
-    };
-    log.iter().rev().find_map(|env| match &env.event {
-        Event::Lifecycle {
-            status: previous,
-            detail: previous_detail,
-        } => Some(previous == status && previous_detail == detail),
-        Event::TurnEnd { .. } => Some(false),
-        _ => None,
-    }) == Some(true)
 }
 
 impl Session {
@@ -388,21 +368,7 @@ impl Hub {
     /// Like [`Self::push_tagged`] for live worker-emitted events: any
     /// `user_message_chunk` not backed by a Controller dispatch fails closed as
     /// non-owner.
-    pub fn push_tagged_from_worker(
-        &self,
-        session_id: &str,
-        mut event: Event,
-        cmid: Option<String>,
-    ) {
-        // This namespace is a Controller projection of an owner-scoped
-        // committed pin, never an ACP/provider observation.
-        if let Event::Update { update } = &mut event
-            && let Some(cowboy) = update
-                .get_mut("_cowboy")
-                .and_then(serde_json::Value::as_object_mut)
-        {
-            cowboy.remove("doc_card");
-        }
+    pub fn push_tagged_from_worker(&self, session_id: &str, event: Event, cmid: Option<String>) {
         let _ = self.push_tagged_inner(session_id, event, cmid, true, None);
     }
 
@@ -427,19 +393,80 @@ impl Hub {
         .is_some()
     }
 
+    /// Decide what an event says in the transcript, or drop it, from the rows
+    /// and dispatches this process holds.
+    fn project_event(&self, s: &mut Session, incoming: Incoming) -> Option<Projected> {
+        use crate::transcript_anchors::METRICS;
+        let child = subagent_child(&incoming.event).map(str::to_owned);
+        let mut background = child.as_ref().map(|_| self.inner.background.lock());
+        let mut ledger = background
+            .as_mut()
+            .map(|background| background.entry(s.meta.id.clone()).or_default());
+        let (echoes, order) = (&mut s.pending_echoes, &mut s.pending_echo_order);
+        let result = project(
+            &HeldRows(&s.log),
+            &mut s.active_echo,
+            |cmid| {
+                let armed = echoes.remove(cmid)?;
+                order.retain(|seen| seen != cmid);
+                Some(armed)
+            },
+            Context {
+                seq: s.next_seq,
+                active_turn: s.active_turn_id.as_deref(),
+                dispatched: incoming
+                    .cmid
+                    .as_ref()
+                    .and_then(|cmid| s.dispatched_origins.get(cmid))
+                    .map(|record| record.origin.clone()),
+                snapshot: child
+                    .as_ref()
+                    .zip(ledger.as_ref())
+                    .and_then(|(child, ledger)| ledger.marks.get(child)),
+            },
+            incoming,
+        );
+        let projected = match result {
+            Ok(projected) => projected,
+            Err(dropped) => {
+                match dropped {
+                    Dropped::DuplicateSnapshot => {
+                        METRICS.duplicates.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Dropped::StaleSnapshot => {
+                        METRICS.revision_stale.fetch_add(1, Ordering::Relaxed);
+                        tracing::debug!(session = %s.meta.id, child,
+                            "dropping an older subagent revision");
+                    }
+                    _ => {}
+                }
+                return None;
+            }
+        };
+        if let (Some(ledger), Some(snapshot)) = (&mut ledger, &projected.snapshot) {
+            if snapshot.conflict {
+                METRICS.revision_conflicts.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(session = %s.meta.id, child = %snapshot.child,
+                    revision = snapshot.mark.revision,
+                    "subagent revision conflict: equal revision, different payload");
+            }
+            ledger
+                .marks
+                .insert(snapshot.child.clone(), snapshot.mark.clone());
+        }
+        Some(projected)
+    }
+
     fn push_tagged_inner(
         &self,
         session_id: &str,
         event: Event,
-        mut cmid: Option<String>,
+        cmid: Option<String>,
         from_worker: bool,
         expected_turn_id: Option<&str>,
     ) -> Option<u64> {
-        let mut event = self.prepare_attention_event(session_id, event, from_worker);
-        // A subagent snapshot is fenced by its producer identity (I4) before
-        // it receives a seq: an exact duplicate or an older revision of the
-        // same worker incarnation never becomes a newer observation.
-        let subagent_child = live_subagent_child(&event).map(str::to_owned);
+        let event = self.prepare_attention_event(session_id, event, from_worker);
+        let subagent_child = subagent_child(&event).map(str::to_owned);
         let mut subagent_anchor = None;
         let (envelope, attention_changed, inputs_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
@@ -448,19 +475,7 @@ impl Hub {
                 tracing::error!(session_id, "event ingress requires resident admission");
                 return None;
             }
-            if let Some(tid) = expected_turn_id
-                && s.active_turn_id
-                    .as_deref()
-                    .is_some_and(|active| active != tid)
-            {
-                return None;
-            }
-            // Suppress repeats before assigning a sequence or touching the
-            // active echo. In particular, a Busy snapshot between the tagged
-            // preamble and the next content block is not a new turn boundary.
-            if repeated_live_lifecycle(&s.log, &event) {
-                return None;
-            }
+            // Also when the event is dropped below, as a replayed prompt is.
             if let Some(proven) = &mut s.restored_context_has_user_message
                 && let Event::Update { update } = &event
             {
@@ -476,29 +491,20 @@ impl Hub {
                 }
             }
             let seq = s.next_seq;
-            let mut subagent_ending = None;
-            if let (Some(child), Event::Update { update }) = (&subagent_child, &event) {
-                subagent_ending =
-                    Some(self.accept_subagent_snapshot(session_id, child, update, seq)?);
-            }
-            if !Self::annotate_dispatched_prompt(s, &mut event, &mut cmid, from_worker) {
-                return None;
-            }
-            // A permission answered on two devices at once resolves once. The
-            // second answer is the same fact: the first row stays and no
-            // duplicate is appended (docs/offline-first-sync.md, conflict 7).
-            //
-            // "Same" means the same request, not the same id: the id is the
-            // agent's JSON-RPC request id, which starts over with every agent
-            // process. Only a resolution newer than the id's latest request
-            // answers it; an older one belongs to an earlier request that
-            // happened to reuse the number, and dropping this answer for it
-            // would leave the request pending in every client forever.
-            if let Event::PermissionResolved { request_id, .. } = &event
-                && permission_already_resolved(s.log.iter().map(|entry| &entry.event), request_id)
-            {
-                return None;
-            }
+            let Projected {
+                event,
+                cmid,
+                snapshot,
+            } = self.project_event(
+                s,
+                Incoming {
+                    event,
+                    cmid,
+                    from_worker,
+                    turn: expected_turn_id.map(str::to_owned),
+                },
+            )?;
+            let subagent_ending = snapshot.map(|snapshot| snapshot.ending);
             let mut cleared_handoff = false;
             if matches!(event, Event::TurnEnd { .. }) {
                 s.active_turn_compacting = false;
@@ -519,9 +525,6 @@ impl Hub {
                 .as_deref()
                 .is_some_and(|child| native_wait_start(s, &event, child, subagent_ending));
             observe_activity(s, &event);
-            if subagent_child.is_some() {
-                stamp_subagent_snapshot(&mut event, seq, subagent_ending);
-            }
             let envelope = Envelope {
                 session_id: session_id.to_owned(),
                 seq,
@@ -692,28 +695,6 @@ fn observe_activity(s: &mut Session, event: &Event) {
     }
 }
 
-fn stamp_subagent_snapshot(event: &mut Event, seq: u64, ending: Option<SubagentEnding>) {
-    let Event::Update { update } = event else {
-        return;
-    };
-    let Some(object) = update.as_object_mut() else {
-        return;
-    };
-    // I2: order snapshots by Controller receipt seq.
-    object.insert("observedSeq".to_owned(), serde_json::Value::from(seq));
-    // One terminal occurrence keeps its seq through later metadata updates.
-    let terminal = match ending {
-        Some(SubagentEnding::Ended(terminal)) => Some(terminal),
-        Some(SubagentEnding::AlreadyEnded(terminal)) => terminal,
-        _ => None,
-    };
-    if let Some(terminal) = terminal {
-        object.insert("terminalSeq".to_owned(), serde_json::Value::from(terminal));
-    } else {
-        object.remove("terminalSeq");
-    }
-}
-
 fn native_wait_start(
     session: &Session,
     event: &Event,
@@ -738,24 +719,7 @@ fn native_wait_start(
             && session
                 .log
                 .iter()
-                .all(|row| live_subagent_child(&row.event) != Some(child)))
-}
-
-fn live_subagent_child(event: &Event) -> Option<&str> {
-    match event {
-        Event::Update { update }
-            if update
-                .get("sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-                == Some(crate::transcript_anchors::SUBAGENT_UPDATE) =>
-        {
-            update
-                .get("sessionId")
-                .and_then(serde_json::Value::as_str)
-                .filter(|child| crate::transcript_anchors::valid_id(child))
-        }
-        _ => None,
-    }
+                .all(|row| subagent_child(&row.event) != Some(child)))
 }
 
 /// An idle sandboxed agent whose account-sandbox connection closed (the
@@ -964,26 +928,6 @@ mod tests {
         assert_eq!(update["observedSeq"].as_u64(), Some(envelope.seq));
         assert_eq!(update.get("terminalSeq"), None);
     }
-}
-
-/// Whether `request_id`'s latest request already has its answer in `log`.
-/// Walks back to the nearest row about that id: a resolution means answered,
-/// the request itself (or no row at all) means this answer is the first.
-fn permission_already_resolved<'a>(
-    log: impl DoubleEndedIterator<Item = &'a Event>,
-    request_id: &str,
-) -> bool {
-    log.rev()
-        .find_map(|event| match event {
-            Event::PermissionResolved {
-                request_id: seen, ..
-            } if seen == request_id => Some(true),
-            Event::PermissionRequest {
-                request_id: seen, ..
-            } if seen == request_id => Some(false),
-            _ => None,
-        })
-        .unwrap_or(false)
 }
 
 pub(super) fn is_user_message_chunk(envelope: &Envelope) -> bool {

@@ -41,7 +41,7 @@ follow in Stage 8.
 | `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
 | `web_push_subscriptions`, `web_push_subscription_capabilities` | Core (endpoint keys) | 10 |
-| `experiments`, `experiment_revisions`, `experiment_proposals`, `experiment_decision_snapshots`, `experiment_audit_log` | `experiment` | 10 |
+| `experiments`, `experiment_revisions`, `experiment_proposals`, `experiment_decision_snapshots`, `experiment_audit_log` | `experiment`; with the sessions, because creating a session assigns it, also on the native Claude login path | 7, 8 |
 | `experiment_mcp_call_facts`, `turn_cache_facts`, `turn_cache_backfill_state`, `session_cache_events`, `provider_usage_events`, `usage_execution_machines` | Evals or usage projection | 10 |
 | `quota_pools`, `quota_observation_pools`, `passive_spend_ledger`, `provider_account_controls`, `provider_account_agent_stops`, `provider_account_stops`, `provider_account_reset_schedules`, `scheduled_provider_actions`, `provider_action_logs` | `quota` state, wakes and effects | 10 |
 | `specialized_tool_grants`, `specialized_tool_holds` | `quota` | 10 |
@@ -138,7 +138,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `draft_transfer_locks`, `draft_announcements` | Draft move operation; change message | 7 |
 | `subagent_start_leases`, `swarm_start_leases` | Work leases of `session` | 10 |
 | `provider_update_offers`, `provider_reload_rollbacks`, `automatic_update_failed_sessions` | `plugin` and `session` | 7 |
-| `session_experiment_overrides`, `experiment_debug_pins` | `experiment` | 10 |
+| `session_experiment_overrides`, `experiment_debug_pins` | `experiment` | 7, 8 |
 | `settings`, `rollover_policy_epoch`, `preference_announcements`, `review_default_receipts` | `principal`, `catalog` | 10 |
 | `auth_parents`, `admin_cardea_issuer`, `product_permissions` | Core auth | 10 |
 | `runtime_restrictions`, `mcp_launch`, `runtime_reconciliation`, `runtime_projection`, `background` | Core Machine registry and K3 | 10 |
@@ -259,7 +259,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Portolan `src/portolan/mirror.rs`, `src/portolan/mirror/io.rs` | `catalog` effects | 10 |
 | Superagent, `rt/local_operator.rs`, `rt/external_intake.rs`, notifications and web push | `session` and `principal` effects | 10 |
 | Drafts `rt/draft_documents/trash_routes.rs`, `rt/draft_documents/folder_trash_routes.rs`, `rt/doc_translation/service.rs` | `doc` and `library` | 7 |
-| Experiments guardrail watcher | `experiment` wake | 10 |
+| Experiments guardrail watcher | `experiment` wake | 7, 8 |
 | Evals `rt/evals/mod.rs`, `rt/evals/projectors.rs`, evals capture, `components/store/src/store/cache_events/collector.rs` | Projection with a cursor | 6, 10 |
 | Agent API jobs `api/agent_api/` (`code_reads`, `code_reads/codex_push`, `code_reads/post_edit_inspect`, `control/apply`, `query/checker`, `sandbox`), `src/agent_mcp.rs`, `src/agent_mcp/binding.rs`, `rt/capability_exposure.rs` | Stays at the edge; a durable result is an effect | 10 |
 | Client sockets `rt/client_ws.rs`, `rt/client_commands/open.rs` | Stays at the edge; reads committed state | 7 |

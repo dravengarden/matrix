@@ -123,10 +123,53 @@ impl Occurrence {
             marker: finished_at_ms.to_string(),
         }
     }
+
+    /// One shared owner notification for a confirmed quota hold observed by
+    /// `session-supervisor`. Keyed on `(owner, cause_id, cause_epoch)` so
+    /// multiple sessions blocked on the same account produce one notification
+    /// and replay/restart never duplicates it.
+    #[must_use]
+    pub fn supervisor_quota(
+        session_id: &str,
+        owner: &str,
+        cause_id: &str,
+        cause_epoch: &str,
+    ) -> Self {
+        let clean = |part: &str| part.replace('|', "_");
+        Self {
+            session_id: session_id.to_owned(),
+            dedupe_key: format!(
+                "{SUPERVISOR_QUOTA_PREFIX}{}|{}|{}",
+                clean(owner),
+                clean(cause_id),
+                clean(cause_epoch)
+            ),
+            category: Category::Input,
+            destination: String::new(),
+            marker: String::new(),
+        }
+    }
 }
 
 pub const APPROVAL_PREFIX: &str = "req:approval:";
 pub const PERMISSION_PREFIX: &str = "req:perm:";
+pub const SUPERVISOR_QUOTA_PREFIX: &str = "supervisor-quota:";
+
+/// Parse `<owner>|<cause_id>|<cause_epoch>` after [`SUPERVISOR_QUOTA_PREFIX`].
+#[must_use]
+pub fn parse_supervisor_quota_key(rest: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = rest.split('|');
+    let (Some(owner), Some(cause_id), Some(cause_epoch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    (!owner.is_empty() && !cause_id.is_empty() && !cause_epoch.is_empty()).then_some((
+        owner,
+        cause_id,
+        cause_epoch,
+    ))
+}
 
 /// What a terminal subagent snapshot says happened. `None` for an outcome that
 /// never notifies: stopped on request, or ended without one.
@@ -182,6 +225,14 @@ mod tests {
         assert_eq!(
             Occurrence::approval("p", "op").dedupe_key,
             Occurrence::approval("p", "op").dedupe_key,
+        );
+        let a = Occurrence::supervisor_quota("s1", "owner", "acct:a:gemini", "until:999");
+        let b = Occurrence::supervisor_quota("s2", "owner", "acct:a:gemini", "until:999");
+        assert_eq!(a.dedupe_key, b.dedupe_key);
+        let rest = a.dedupe_key.strip_prefix(SUPERVISOR_QUOTA_PREFIX).unwrap();
+        assert_eq!(
+            parse_supervisor_quota_key(rest),
+            Some(("owner", "acct:a:gemini", "until:999"))
         );
     }
 }

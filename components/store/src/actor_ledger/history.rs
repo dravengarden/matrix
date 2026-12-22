@@ -5,7 +5,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-use super::{HomeWriter, ledger::now_ms, local_cas::GRACE_MS};
+use super::{HomeWriter, delivery, ledger::now_ms, local_cas::GRACE_MS};
 
 /// Revisions between two snapshots.
 const SNAPSHOT_EVERY: i64 = 64;
@@ -39,6 +39,8 @@ pub(super) struct PrunePlan {
     receipts: String,
     settled: String,
     released: String,
+    /// Whether deleted actors left anything to clear.
+    deleted: bool,
 }
 
 /// Install the tables and take over the states that an earlier release kept
@@ -195,6 +197,7 @@ pub(super) fn plan(db: &Connection) -> Result<Option<PrunePlan>> {
         receipts: find(db, "log", UNREFERENCED)?,
         settled: find(db, "effects", FORGOTTEN)?,
         released: find(db, "released_objects", &expired())?,
+        deleted: delivery::has_deleted(db)?,
     };
     let [messages, wakes] = &plan.feeds;
     let found = [
@@ -206,13 +209,17 @@ pub(super) fn plan(db: &Connection) -> Result<Option<PrunePlan>> {
         &plan.settled,
         &plan.released,
     ];
-    Ok(found.iter().any(|ids| *ids != "[]").then_some(plan))
+    let found = plan.deleted || found.iter().any(|ids| *ids != "[]");
+    Ok(found.then_some(plan))
 }
 
 impl HomeWriter {
     pub(super) fn apply_prune(&mut self, plan: &PrunePlan) -> Result<Pruned> {
         const LISTED: &str = "rowid IN (SELECT value FROM json_each(?))";
         let tx = self.immediate()?;
+        if plan.deleted {
+            delivery::drop_deleted(&tx)?;
+        }
         let history = tx.execute(
             &format!("DELETE FROM history WHERE {LISTED} AND {PAST}"),
             [&plan.history],

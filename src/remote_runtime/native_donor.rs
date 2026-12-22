@@ -234,20 +234,13 @@ pub(super) fn mark_projected_provider_auth_expired(
     }
 }
 
-fn resolve_native_expiry_notification(
+/// The credential generation the session's worker was launched with.
+pub(super) fn launch_generation(
     shared: &Shared,
     session_id: &str,
     explicit_launch: Option<&StartSession>,
-    observed_at_ms: Option<i64>,
-) -> Option<crate::controller_hooks::NativeAuthExpiredNotification> {
-    let meta = shared.hub.session_info(session_id).map(|info| info.meta)?;
-    if meta.provider_account_id.is_default()
-        || !crate::provider_account::native_only(&meta.provider)
-    {
-        return None;
-    }
-    let owner_user_id = meta.owner_user_id?;
-    let effective_generation = explicit_launch
+) -> Option<u64> {
+    explicit_launch
         .and_then(|launch| {
             launch
                 .provider_credential_auth_generation
@@ -276,7 +269,23 @@ fn resolve_native_expiry_notification(
                         .or(launch.provider_auth_generation)
                 })
         })
-        .or(meta.provider_auth_generation)?;
+}
+
+fn resolve_native_expiry_notification(
+    shared: &Shared,
+    session_id: &str,
+    explicit_launch: Option<&StartSession>,
+    observed_at_ms: Option<i64>,
+) -> Option<crate::controller_hooks::NativeAuthExpiredNotification> {
+    let meta = shared.hub.session_info(session_id).map(|info| info.meta)?;
+    if meta.provider_account_id.is_default()
+        || !crate::provider_account::native_only(&meta.provider)
+    {
+        return None;
+    }
+    let owner_user_id = meta.owner_user_id?;
+    let effective_generation =
+        launch_generation(shared, session_id, explicit_launch).or(meta.provider_auth_generation)?;
     if effective_generation == 0 {
         return None;
     }

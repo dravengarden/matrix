@@ -9,22 +9,27 @@ mod history;
 mod ledger;
 mod local_cas;
 mod resources;
+mod writer;
 
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
 pub use core_rows::{CoreMessage, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
-    Delivery, DeliveryCounts, DeliveryKind, ParkedDelivery, ScheduledEffect, TurnMeta, component_of,
+    Delivery, DeliveryCounts, DeliveryKind, LedgerReads, ParkedDelivery, ScheduledEffect, TurnMeta,
+    component_of,
 };
 pub use effects::{
     Attempt, Effect, EffectClass, EffectIntent, EffectOutcome, ExecutionState, NegativeCharge,
 };
 pub use history::Pruned;
 pub use ledger::{
-    Authority, HomeWriter, LedgerOrigin, Message, Receipt, RecoveryEvidence, SNAPSHOT_ID, Startup,
-    Transition, TransitionPriority, Wake,
+    Authority, DEFAULT_WAL_CAP_FRAMES, HomeWriter, LedgerOrigin, Message, Receipt,
+    RecoveryEvidence, SNAPSHOT_ID, Startup, Transition, TransitionPriority, Wake,
 };
 pub use local_cas::{LocalCas, ObjectRef};
 pub use resources::ResourceBinding;
+/// What a read of the ledger gets.
+pub use rusqlite::Connection;
+pub use writer::{Ledger, LedgerBusy, WriteClass};
 
 #[cfg(test)]
 mod tests;

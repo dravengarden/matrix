@@ -17,6 +17,7 @@ doc_translation.model
 doc_translation.provider
 doc_translation.reasoning_effort
 doc_translation.target_lang
+session_supervisor.sessions
 skills.delegation
 skills.delegation.availability_fallback
 skills.delegation.codex

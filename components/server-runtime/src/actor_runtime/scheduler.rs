@@ -23,7 +23,9 @@ use super::{
     effects::Sent,
     now_ms,
 };
-use crate::actor_ledger::{Authority, EffectClass, EffectOutcome, ExecutionState, ScheduledEffect};
+use crate::actor_ledger::{
+    Authority, EffectClass, EffectOutcome, ExecutionState, LedgerReads, ScheduledEffect, WriteClass,
+};
 
 const CONCURRENCY: usize = 8;
 /// Waiting prompts asked for readiness in one pass.
@@ -177,12 +179,14 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                     spawn_blocking(move || {
                         super::envelope::amount(reply.actual_minor)?;
                         let report = report(&effect, reply.outcome, &reply.result)?;
-                        host.home.lock().writer.reconcile_with_report(
-                            &effect.attempt,
-                            reply.outcome,
-                            reply.actual_minor,
-                            &report,
-                        )
+                        host.ledger.write(WriteClass::Control, move |home| {
+                            home.reconcile_with_report(
+                                &effect.attempt,
+                                reply.outcome,
+                                reply.actual_minor,
+                                &report,
+                            )
+                        })
                     })
                     .await??;
                     return Ok(false);
@@ -212,8 +216,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let (host, effect) = (self.clone(), effect.clone());
             return spawn_blocking(move || {
                 let report = report(&effect, EffectOutcome::Unknown, &Value::Null)?;
-                let mut home = host.home.lock();
-                home.writer.report_abandoned(&effect.attempt, &report)
+                host.ledger.write(WriteClass::Control, move |home| {
+                    home.report_abandoned(&effect.attempt, &report)
+                })
             })
             .await?;
         }
@@ -270,33 +275,39 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut again = None;
         if let Err(error) = self.run_effect(&effect, &handler).await {
             tracing::warn!(effect_id = id, kind = effect.kind, %error, "Actor effect not settled");
-            let host = self.clone();
             let delay = backoff_ms(effect.attempts);
             again = Some(Duration::from_millis(delay.unsigned_abs()));
             let due = now_ms() + delay;
-            let saved = spawn_blocking(move || {
-                let mut home = host.home.lock();
-                home.writer.effect_failed(&id, due, &error.to_string())
-            })
-            .await;
-            if !matches!(saved, Ok(Ok(()))) {
+            let saved = self.effect_failed(id, due, error.to_string()).await;
+            if saved.is_err() {
                 tracing::error!("could not record an effect's retry");
                 // Do not spin on an effect the ledger still calls due.
                 tokio::time::sleep(IDLE).await;
             }
         }
         // A report may have been queued, or a slot freed.
-        self.committed.send_replace(());
+        self.ledger.wake();
         again
+    }
+
+    /// Look at the effect again at `due_at_ms`.
+    async fn effect_failed(&self, id: String, due_at_ms: i64, error: String) -> Result<()> {
+        self.ledger
+            .write_async(WriteClass::Control, move |home| {
+                home.effect_failed(&id, due_at_ms, &error)
+            })
+            .await
     }
 
     /// The unwinding task fenced its effect. Back off before the next try.
     async fn panicked(&self, id: String, error: &tokio::task::JoinError) {
         tracing::error!(effect_id = id, %error, "Actor effect task failed");
-        let (home, error) = (self.home.clone(), error.to_string());
         let due = now_ms() + i64::try_from(IDLE.as_millis()).unwrap_or(i64::MAX);
-        let saved = spawn_blocking(move || home.lock().writer.effect_failed(&id, due, &error));
-        if !matches!(saved.await, Ok(Ok(()))) {
+        if self
+            .effect_failed(id, due, error.to_string())
+            .await
+            .is_err()
+        {
             tracing::error!("could not record an effect's retry");
         }
     }
@@ -307,11 +318,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         prompts: bool,
         limit: usize,
     ) -> Result<Vec<ScheduledEffect>> {
-        let (home, handlers) = (self.home.clone(), handlers.clone());
+        let (ledger, handlers) = (self.ledger.clone(), handlers.clone());
         spawn_blocking(move || {
-            home.lock()
-                .writer
-                .due_effects(&handlers.keys(prompts), now_ms(), limit)
+            ledger.read(|db| db.due_effects(&handlers.keys(prompts), now_ms(), limit))
         })
         .await?
     }
@@ -346,12 +355,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 Ok(false) => "not ready".to_owned(),
                 Err(error) => error.to_string(),
             };
-            let (home, due) = (self.home.clone(), now_ms() + backoff_ms(effect.attempts));
-            spawn_blocking(move || {
-                let id = &effect.attempt.effect_id;
-                home.lock().writer.effect_failed(id, due, &waits)
-            })
-            .await??;
+            let due = now_ms() + backoff_ms(effect.attempts);
+            self.effect_failed(effect.attempt.effect_id, due, waits)
+                .await?;
         }
         Ok(None)
     }
@@ -363,7 +369,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         handlers: EffectHandlers,
         mut shutdown: watch::Receiver<bool>,
     ) {
-        let mut committed = self.committed.subscribe();
+        let mut committed = self.ledger.committed();
         let mut running = JoinSet::new();
         // Effect IDs by the task that runs them.
         let mut active = BTreeMap::new();

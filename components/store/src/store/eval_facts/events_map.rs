@@ -162,7 +162,9 @@ impl<'a> EventMapper<'a> {
         let pending = std::mem::take(&mut self.pending);
         let session = &self.session.session_id;
         let created = self.session.session_created_at_ms;
-        let reason = end["stop_reason"].as_str().unwrap_or("other");
+        let reason = crate::store::turn_cache_facts::normalize_stop_reason(
+            end["stop_reason"].as_str().unwrap_or("other"),
+        );
         let mut facts = Vec::new();
         let mut turn = EvalFact::new(
             Family::Turn,
@@ -347,7 +349,9 @@ fn project_turn_cache(fact: &mut EvalFact, end: &Value, cache: Option<&TurnRow>)
         fact.envelope.provider.clone_from(&cache.provider);
         fact.envelope.provider_version = cache.provider_version.clone().filter(|v| !v.is_empty());
         fact.envelope.account_id = cache.provider_account_id.clone().filter(|v| !v.is_empty());
-        fact.envelope.model.clone_from(&cache.model);
+        if cache.model.is_some() {
+            fact.envelope.model.clone_from(&cache.model);
+        }
         set_dim(
             fact,
             "prompt_origin",

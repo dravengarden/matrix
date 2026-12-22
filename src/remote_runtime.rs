@@ -34,6 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::core::{Event, Hub, Status, config_option_accepts};
 
+pub mod account_gate;
 pub mod account_stop;
 mod broker_protocol;
 mod config_sync;
@@ -259,6 +260,7 @@ pub struct Shared {
     adoption_catalog: std::sync::OnceLock<Arc<crate::provider_catalog::ProviderCatalog>>,
     native_store: Mutex<Option<(String, crate::store::Store)>>,
     turn_ends: Mutex<Option<turn_end::Listener>>,
+    account_gate: account_gate::AccountGate,
     /// Dedicated execution-recovery send fences (Finding 3 & Finding 8).
     /// Lock order across `Shared`:
     /// `projection_fence` -> `config_startups` -> `recovery_fences` -> `pending` -> `sent` -> `attempted_sends` -> `fenced_commands`.
@@ -414,6 +416,7 @@ impl RemoteRuntime {
                 adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
+                account_gate: account_gate::AccountGate::default(),
                 recovery_fences: Mutex::new(HashMap::new()),
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
@@ -521,6 +524,7 @@ impl RemoteRuntime {
                 adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
+                account_gate: account_gate::AccountGate::default(),
                 recovery_fences: Mutex::new(HashMap::new()),
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
@@ -2063,6 +2067,9 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     };
     commands.sort_by_key(|(_, _, command)| command_priority(command));
     let mut deferred = HashSet::new();
+    // Sessions whose launch or replacement waits for their account. Their
+    // configuration belongs to the worker that is not there yet.
+    let mut unlaunched = HashSet::new();
     for (key, version, command) in commands {
         let adopt_only_session = match &command {
             CoreCommand::EnsureSession { session } if session.adopt_only => {
@@ -2086,6 +2093,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
             &mut deferred,
         )
         .await?
+            || !account_admits(shared, &key, version, &command, &mut unlaunched).await?
         {
             continue;
         }
@@ -2112,8 +2120,9 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
             continue;
         }
         notice_recovery::record_dispatch_worker_epoch_if_notice(shared, &command).await;
-        match native_admission::send(shared, writer, Some((&key, version)), command.clone()).await?
-        {
+        let expected = Some((key.as_str(), version));
+        let write = native_admission::send(shared, writer, expected, command.clone());
+        match Box::pin(write).await? {
             native_admission::SendOutcome::Sent => {
                 // R3-M11: mark `key` sent ONLY if `version` is still the
                 // current pending entry; a newer reset staged during socket
@@ -2152,6 +2161,40 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         }
     }
     Ok(())
+}
+
+/// Keep a never attempted command of a held account pending, before anything
+/// is prepared for it. Steering is settled instead: its message goes back to
+/// the queue, and the turn it was meant for may end during the hold.
+async fn account_admits(
+    shared: &Arc<Shared>,
+    key: &str,
+    version: u64,
+    command: &CoreCommand,
+    unlaunched: &mut HashSet<String>,
+) -> Result<bool> {
+    if let CoreCommand::SetConfigOption { session_id, .. } = command {
+        return Ok(!unlaunched.contains(session_id));
+    }
+    let Some(meta) = account_gate::subject(shared, command) else {
+        return Ok(true);
+    };
+    if shared.attempted_sends.lock().contains(key)
+        || account_gate::admits(shared, &meta, command, false)
+    {
+        return Ok(true);
+    }
+    match command {
+        CoreCommand::Steer { .. } => {
+            let denied = reset_admission::denied(shared, key.to_owned(), version, command);
+            Box::pin(denied).await?;
+        }
+        CoreCommand::Prompt { .. } => {}
+        _ => {
+            unlaunched.insert(meta.id);
+        }
+    }
+    Ok(false)
 }
 
 async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(

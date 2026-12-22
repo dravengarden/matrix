@@ -21,6 +21,8 @@ pub const SUBAGENT_UPDATE: &str = "cowboy_subagent";
 pub const SUBAGENT_PREFIX: &str = "subagent:";
 pub const CALL_PREFIX: &str = "call:";
 pub const WIDGET_PREFIX: &str = "widget:";
+/// Where a notice row names the widget it carries.
+pub const WIDGET_ID_POINTER: &str = "/_cowboy/widget/widgetId";
 /// Marks a session whose rows from before the table existed were scanned.
 pub const BACKFILL_SENTINEL: &str = "backfill:v1";
 /// Anchors the Hub warms from the table at start, newest first.
@@ -42,7 +44,7 @@ pub fn anchor_key(update: &Value) -> Option<String> {
     // A widget row is a notice carrying its snapshot (docs/widgets.md §6.2).
     if kind == "notice" {
         return update
-            .pointer("/_cowboy/widget/widgetId")
+            .pointer(WIDGET_ID_POINTER)
             .and_then(Value::as_str)
             .filter(|id| valid_id(id))
             .map(|id| format!("{WIDGET_PREFIX}{id}"));
