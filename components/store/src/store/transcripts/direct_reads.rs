@@ -89,7 +89,7 @@ fn scan(root: &Path, dir: &Path, found: &mut BTreeMap<String, usize>) {
         }
         if path.is_dir() {
             scan(root, &path, found);
-        } else if name.ends_with(".rs") && !OWN.contains(&name) {
+        } else if path.extension().is_some_and(|end| end == "rs") && !OWN.contains(&name) {
             let count = named(&std::fs::read_to_string(&path).unwrap());
             if count > 0 {
                 found.insert(name.to_owned(), count);
