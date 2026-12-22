@@ -194,6 +194,10 @@ impl EffectHandler for Flaky {
         })
     }
 
+    fn sends_prompt(&self) -> bool {
+        false
+    }
+
     fn reconcile(&self, _: EffectRequest) -> BoxFuture<'_, Result<Reconciled>> {
         Box::pin(async {
             if !self.0.applied.load(Ordering::SeqCst) {
@@ -303,5 +307,83 @@ async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> 
     assert_eq!(calls.dispatched.load(Ordering::SeqCst), 0);
     assert_eq!(state(&host, "actor")[1]["payload"]["outcome"], "unknown");
     host.shutdown().await?;
+    Ok(())
+}
+
+/// Records when each prompt went out, and fails after the send if told to.
+struct Prompts(Arc<Mutex<Vec<(String, tokio::time::Instant)>>>, bool);
+
+impl EffectHandler for Prompts {
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async move {
+            let sent = (request.effect_id, tokio::time::Instant::now());
+            self.0.lock().push(sent);
+            anyhow::ensure!(!self.1, "connection lost");
+            Ok(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: Value::Null,
+            })
+        })
+    }
+}
+
+/// Commit three prompts while nothing runs, as before a restart, then run
+/// the scheduler until each has reported. The first is called `one`.
+async fn run_prompts(class: &str, fail: bool) -> Result<(Vec<Duration>, Vec<Value>)> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let effect = |id| json!({"effectId":id,"class":class,"payload":{"kind":"prompt"}});
+    let send = json!({"send": {"effects": [effect("one"), effect("two"), effect("three")]}});
+    host.turn(&input(&host, "op", send)).await?;
+    let sent = Arc::default();
+    let handlers =
+        EffectHandlers::default().with("default", "prompt", Prompts(Arc::clone(&sent), fail));
+    let (stop, stopped) = watch::channel(false);
+    let started = tokio::time::Instant::now();
+    let effects = tokio::spawn(host.clone().run_effects(handlers, stopped.clone()));
+    let driver = tokio::spawn(host.clone().run_driver(stopped));
+    let reported = async {
+        while state(&host, "actor").as_array().map_or(0, Vec::len) < 4 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), reported).await?;
+    // Long enough for a wrong retry, whose backoff starts at one second.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    stop.send_replace(true);
+    effects.await?;
+    driver.await?;
+    let reports = state(&host, "actor").as_array().unwrap()[1..].to_vec();
+    host.shutdown().await?;
+    let times: Vec<_> = sent.lock().iter().map(|(_, at)| *at - started).collect();
+    Ok((times, reports))
+}
+
+#[tokio::test]
+async fn prompts_go_out_one_by_one_and_are_never_repeated() -> Result<()> {
+    let spacing = super::super::scheduler::PROMPT_SPACING;
+    for fail in [false, true] {
+        let (times, reports) = run_prompts("unverifiable", fail).await?;
+        assert_eq!(times.len(), 3, "each prompt is sent once");
+        assert!(times[0] >= spacing, "nothing goes out right after a start");
+        assert!(times.windows(2).all(|pair| pair[1] - pair[0] >= spacing));
+        let outcome = if fail { "unknown" } else { "applied" };
+        assert!(reports.iter().all(|r| r["payload"]["outcome"] == outcome));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pack_cannot_declare_a_prompt_repeatable() -> Result<()> {
+    for class in ["idempotent", "authoritative"] {
+        let (times, reports) = run_prompts(class, true).await?;
+        assert!(times.is_empty());
+        assert!(
+            reports
+                .iter()
+                .all(|r| r["payload"]["outcome"] == "not_applied")
+        );
+    }
     Ok(())
 }

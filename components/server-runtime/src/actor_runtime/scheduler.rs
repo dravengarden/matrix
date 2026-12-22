@@ -2,6 +2,10 @@
 //! (K2). The ledger commits MayHaveSent before a handler is called. After an
 //! uncertain send, Class 1 repeats, Class 2 asks the handler what happened
 //! and Class 3 stops for good and tells its actor the outcome is unknown.
+//!
+//! The Pack picks the class, so the host decides separately which kinds may
+//! prompt an agent. Those must be Class 3, and they run one at a time and
+//! spaced out, so that no fault or restart repeats or bunches prompts.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -28,6 +32,14 @@ use crate::actor_ledger::{Authority, EffectClass, EffectOutcome, ExecutionState,
 const CONCURRENCY: usize = 8;
 /// A handler that runs longer is treated as an uncertain send.
 const DEADLINE: Duration = Duration::from_secs(300);
+
+/// Least time from startup, or from the end of a prompt's dispatch, to the
+/// next prompt.
+pub(super) const PROMPT_SPACING: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
 
 /// Finds retries that were scheduled before this process started.
 const POLL: Duration = Duration::from_secs(5);
@@ -62,6 +74,11 @@ pub enum Reconciled {
 pub trait EffectHandler: Send + Sync + 'static {
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>>;
 
+    /// Whether a dispatch can prompt an agent. Say no only if it never does.
+    fn sends_prompt(&self) -> bool {
+        true
+    }
+
     /// Class 2 only: what became of an earlier dispatch.
     fn reconcile(&self, _: EffectRequest) -> BoxFuture<'_, Result<Reconciled>> {
         Box::pin(async { Ok(Reconciled::Unknown) })
@@ -80,10 +97,11 @@ impl EffectHandlers {
         self
     }
 
-    fn keys(&self) -> Vec<(&str, &str)> {
+    fn keys(&self, prompts: bool) -> Vec<(&str, &str)> {
         self.0
-            .keys()
-            .map(|(component, kind)| (component.as_str(), kind.as_str()))
+            .iter()
+            .filter(|(_, handler)| handler.sends_prompt() == prompts)
+            .map(|((component, kind), _)| (component.as_str(), kind.as_str()))
             .collect()
     }
 
@@ -191,6 +209,11 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             })
             .await?;
         }
+        let forbidden = handler.sends_prompt() && effect.class != EffectClass::Unverifiable;
+        ensure!(
+            !(forbidden && effect.sent),
+            "never repeat an uncertain prompt"
+        );
         if effect.sent && effect.execution == ExecutionState::WorkerLost {
             ensure!(
                 effect.class != EffectClass::Unverifiable,
@@ -209,9 +232,17 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 attempt_generation: claimed.attempt.attempt_generation,
                 payload: serde_json::from_slice(&claimed.payload)?,
             };
-            let reply = tokio::time::timeout(DEADLINE, handler.dispatch(request))
-                .await
-                .context("effect handler timed out")??;
+            let reply = if forbidden {
+                EffectReply {
+                    outcome: EffectOutcome::NotApplied,
+                    actual_minor: 0,
+                    result: json!({"error": "an effect that sends a prompt must be unverifiable"}),
+                }
+            } else {
+                tokio::time::timeout(DEADLINE, handler.dispatch(request))
+                    .await
+                    .context("effect handler timed out")??
+            };
             Ok(Sent {
                 receipt: receipt(&reply),
                 report: Some(report(effect, reply.outcome, &reply.result)?),
@@ -254,13 +285,14 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     async fn due_effects(
         &self,
         handlers: &EffectHandlers,
+        prompts: bool,
         limit: usize,
     ) -> Result<Vec<ScheduledEffect>> {
         let (home, handlers) = (self.home.clone(), handlers.clone());
         spawn_blocking(move || {
             home.lock()
                 .writer
-                .due_effects(&handlers.keys(), now_ms(), limit)
+                .due_effects(&handlers.keys(prompts), now_ms(), limit)
         })
         .await?
     }
@@ -275,10 +307,22 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut committed = self.committed.subscribe();
         let mut running = JoinSet::new();
         let mut active = BTreeSet::new();
+        let mut prompting: Option<String> = None;
+        let mut prompt_at = Instant::now() + PROMPT_SPACING;
         let mut retry_at = Instant::now() + POLL;
         loop {
             committed.borrow_and_update();
-            match self.due_effects(&handlers, CONCURRENCY * 2).await {
+            let mut due = self.due_effects(&handlers, false, CONCURRENCY * 2).await;
+            if prompting.is_none() && Instant::now() >= prompt_at {
+                due = match (self.due_effects(&handlers, true, 1).await, due) {
+                    (Ok(mut prompt), Ok(others)) => {
+                        prompt.extend(others);
+                        Ok(prompt)
+                    }
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                };
+            }
+            match due {
                 Ok(due) => {
                     for effect in due {
                         let id = effect.attempt.effect_id.clone();
@@ -288,6 +332,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         let Some(handler) = handlers.get(&effect.component, &effect.kind) else {
                             continue;
                         };
+                        if handler.sends_prompt() {
+                            prompting = Some(id.clone());
+                        }
                         active.insert(id.clone());
                         let task = self.clone().try_effect(effect, handler);
                         running.spawn(async move { (id, task.await) });
@@ -298,12 +345,18 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                     retry_at = Instant::now() + IDLE;
                 }
             }
+            if prompting.is_none() && prompt_at > Instant::now() {
+                retry_at = retry_at.min(prompt_at);
+            }
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => return,
                 Some(done) = running.join_next() => match done {
                     Ok((id, again)) => {
                         active.remove(&id);
+                        if prompting.take_if(|prompt| *prompt == id).is_some() {
+                            prompt_at = Instant::now() + PROMPT_SPACING;
+                        }
                         if let Some(delay) = again {
                             retry_at = retry_at.min(Instant::now() + delay);
                         }
@@ -313,6 +366,8 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         // fenced on unwind, so forget only finished ones.
                         tracing::error!(%error, "Actor effect task failed");
                         active.clear();
+                        prompting = None;
+                        prompt_at = Instant::now() + PROMPT_SPACING;
                     }
                 },
                 _ = committed.changed() => {}
