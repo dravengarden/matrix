@@ -28,7 +28,7 @@ fn send(
     event: Event,
     now: i64,
 ) -> Vec<Live> {
-    let project = || Ok(vec![(event, None)]);
+    let project = || Ok(vec![event.into()]);
     match writer
         .machine(session, (EPOCH, seq), Arrival::Later, now, project)
         .unwrap()
@@ -224,7 +224,7 @@ fn a_clear_keeps_the_rows_a_fork_reads() {
         assert_eq!(rows(), prefix, "saved {saved}");
 
         // The new conversation inherits nothing, here or after a restart.
-        let stored = sqlite::load(&record.db, "s").unwrap().unwrap();
+        let stored = record.load("s").unwrap().unwrap();
         assert!(stored.open_rows.is_empty() && stored.anchors.is_empty());
         send(&mut writer, "s", 4, Event::Update { update: call() }, 0);
         send(
@@ -249,6 +249,7 @@ fn controller_operations_apply_once_even_after_a_restart() {
                 "content": {"type": "text", "text": "hi\0"}}),
         },
         cmid: Some("c1".to_owned()),
+        origin: None,
     };
     let first = hub(&mut writer, "op", row());
     assert!(!first.repeated && first.live.len() == 1);

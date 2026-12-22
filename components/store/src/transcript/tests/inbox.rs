@@ -5,6 +5,7 @@ use crate::actor_ledger::CoreTx;
 use crate::agent_model::{Event, Status};
 use crate::persistence::blocks::OpenKind;
 use crate::transcript::position::Position;
+use crate::transcript::projection::ProjectionState;
 use crate::transcript::record::{
     Commit, Consumption, DecisionKind, NewDecision, Owner, RowWrite, SessionCommit,
     TranscriptRecord,
@@ -29,6 +30,7 @@ fn commit(rows: Vec<RowWrite>, floor: u64, decisions: Vec<NewDecision>) -> Commi
             cleared_before: None,
             next_seq: 10,
             freeze_floor: floor,
+            projection: ProjectionState::default(),
             forks: Vec::new(),
             rows,
             positions: vec![Position {

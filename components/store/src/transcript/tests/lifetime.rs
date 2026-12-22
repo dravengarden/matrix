@@ -25,7 +25,7 @@ impl Setup {
     }
 
     fn send(&mut self, epoch: &str, seq: u64, event: Event, now: i64) {
-        let project = || Ok(vec![(event, None)]);
+        let project = || Ok(vec![event.into()]);
         self.writer
             .machine("s", (epoch, seq), Arrival::First, now, project)
             .unwrap();

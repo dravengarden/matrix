@@ -13,10 +13,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::position::Position;
 use super::record::{
     AppliedOp, Body, Commit, Consumption, Decision, Owner, PageRow, Reader, RowWrite,
-    SessionCommit, StoredRow, StoredSession, TranscriptRecord,
+    SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
 };
 use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter, LocalCas, ObjectRef};
 use crate::persistence::blocks::OpenKind;
+use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
 /// Operations a restarted writer still recognizes in each session.
 pub const RECENT_OPS: usize = 256;
@@ -54,7 +55,8 @@ impl CoreTables for TranscriptTables {
 
 impl TranscriptRecord for HomeWriter {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        self.core(|tx: &Tx<'_>| load(tx, session_id))
+        let cas = self.cas().clone();
+        self.core(|tx: &Tx<'_>| load(tx, &cas, session_id))
     }
 
     /// Success means durable, and the writer acknowledges worker events on
@@ -130,17 +132,20 @@ fn apply_session(
     let (frozen, cleared, deleted) = stored.unwrap_or_default();
     ensure!(!deleted, "the session is deleted");
     tx.prepare_cached(
-        "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor,cleared_before)
-         VALUES(?1,?2,?3,?4)
+        "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor,cleared_before,
+             projection)
+         VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(session_id) DO UPDATE SET next_seq=max(next_seq,excluded.next_seq),
          freeze_floor=max(freeze_floor,excluded.freeze_floor),
-         cleared_before=max(cleared_before,excluded.cleared_before)",
+         cleared_before=max(cleared_before,excluded.cleared_before),
+         projection=excluded.projection",
     )?
     .execute(params![
         id,
         sql_int(commit.next_seq)?,
         sql_int(commit.freeze_floor)?,
-        sql_int(commit.cleared_before.unwrap_or(0))?
+        sql_int(commit.cleared_before.unwrap_or(0))?,
+        serde_json::to_string(&commit.projection)?
     ])?;
     for fork in &commit.forks {
         tx.execute(
@@ -356,16 +361,24 @@ fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
 }
 
 /// The state a writer resumes from.
-pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> {
-    let stored: Option<(i64, i64, i64, bool)> = db
+pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<StoredSession>> {
+    let stored: Option<(i64, i64, i64, String, bool)> = db
         .query_row(
-            "SELECT next_seq,freeze_floor,cleared_before,deleted_at_ms IS NOT NULL
+            "SELECT next_seq,freeze_floor,cleared_before,projection,deleted_at_ms IS NOT NULL
              FROM core_transcript_sessions WHERE session_id=?",
             [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((next_seq, freeze_floor, cleared_before, deleted)) = stored else {
+    let Some((next_seq, freeze_floor, cleared_before, projection, deleted)) = stored else {
         return Ok(None);
     };
     ensure!(!deleted, "the session {session_id} is deleted");
@@ -373,6 +386,7 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
         next_seq: seq(next_seq)?,
         freeze_floor: seq(freeze_floor)?,
         cleared_before: seq(cleared_before)?,
+        projection: serde_json::from_str(&projection).context("projection state")?,
         ..StoredSession::default()
     };
     let mut open = db.prepare_cached(
@@ -390,15 +404,30 @@ pub fn load(db: &Connection, session_id: &str) -> Result<Option<StoredSession>> 
             payload: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
         });
     }
+    // SQLite takes the other columns from the row that has the maximum.
     let mut anchors = db.prepare_cached(
-        "SELECT anchor_key,max(seq) FROM core_transcript_rows
+        "SELECT anchor_key,max(seq),payload,object FROM core_transcript_rows
          WHERE session_id=?1 AND anchor_key IS NOT NULL AND seq>=
              (SELECT cleared_before FROM core_transcript_sessions WHERE session_id=?1)
          GROUP BY anchor_key",
     )?;
     let mut rows = anchors.query([session_id])?;
     while let Some(row) = rows.next()? {
-        stored.anchors.push((row.get(0)?, seq(row.get(1)?)?));
+        let key: String = row.get(0)?;
+        let snapshot = if key.starts_with(SUBAGENT_PREFIX) {
+            let payload: serde_json::Value = match row.get_ref(2)?.as_str_or_null()? {
+                Some(payload) => serde_json::from_str(payload)?,
+                None => serde_json::from_slice(&cas.read(row.get_ref(3)?.as_str()?)?)?,
+            };
+            Some(mark_of(&payload["update"]))
+        } else {
+            None
+        };
+        stored.anchors.push(StoredAnchor {
+            key,
+            seq: seq(row.get(1)?)?,
+            snapshot,
+        });
     }
     let mut positions = db.prepare_cached(
         "SELECT worker_epoch,durable_seq FROM core_transcript_positions WHERE session_id=?",

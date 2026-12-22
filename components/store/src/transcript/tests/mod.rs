@@ -11,8 +11,10 @@ use crate::agent_model::Event;
 
 mod crash;
 mod inbox;
+mod legacy_projection;
 mod lifetime;
 mod position;
+mod projection;
 mod writer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +96,7 @@ impl TestRecord {
     fn dump(&self) -> Vec<String> {
         [
             "SELECT session_id,owner,next_seq,freeze_floor,cleared_before,
-                deleted_at_ms FROM core_transcript_sessions ORDER BY 1",
+                projection,deleted_at_ms FROM core_transcript_sessions ORDER BY 1",
             "SELECT session_id,seq,open_kind,anchor_key,worker_epoch,first_runtime_seq,
                 last_runtime_seq,payload,object FROM core_transcript_rows ORDER BY 1,2",
             "SELECT session_id,worker_epoch,durable_seq FROM core_transcript_positions ORDER BY 1,2",

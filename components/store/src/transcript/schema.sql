@@ -6,6 +6,8 @@ CREATE TABLE core_transcript_sessions (
     freeze_floor INTEGER NOT NULL DEFAULT 0 CHECK(freeze_floor>=0),
     -- The session's own transcript starts here. Older rows only serve forks.
     cleared_before INTEGER NOT NULL DEFAULT 0 CHECK(cleared_before>=0),
+    -- What the projection of the next event depends on, as JSON.
+    projection TEXT NOT NULL,
     -- A deleted session stays only while a fork reads some of its rows.
     deleted_at_ms INTEGER
 ) STRICT;

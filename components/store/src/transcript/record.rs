@@ -4,8 +4,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::position::{Consumed, Position, Skipped};
+use super::projection::ProjectionState;
 use crate::agent_model::{Event, Status};
 use crate::persistence::blocks::OpenKind;
+use crate::transcript_anchors::SnapshotMark;
 
 /// One row of a commit.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +110,8 @@ pub struct SessionCommit {
     pub cleared_before: Option<u64>,
     pub next_seq: u64,
     pub freeze_floor: u64,
+    /// The state after every event up to the positions below.
+    pub projection: ProjectionState,
     pub forks: Vec<ForkHold>,
     pub rows: Vec<RowWrite>,
     pub positions: Vec<Position>,
@@ -130,6 +134,15 @@ pub struct StoredRow {
     pub open: OpenKind,
 }
 
+/// The newest row of an anchor key since the last clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredAnchor {
+    pub key: String,
+    pub seq: u64,
+    /// For a subagent: its snapshot in that row.
+    pub snapshot: Option<SnapshotMark>,
+}
+
 /// What the writer needs to continue a session. Closed rows are not part of
 /// it, so its size does not grow with the transcript.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -137,9 +150,9 @@ pub struct StoredSession {
     pub next_seq: u64,
     pub freeze_floor: u64,
     pub cleared_before: u64,
+    pub projection: ProjectionState,
     pub open_rows: Vec<StoredRow>,
-    /// The newest row of every anchor key since the last clear.
-    pub anchors: Vec<(String, u64)>,
+    pub anchors: Vec<StoredAnchor>,
     pub positions: Vec<Position>,
     /// The most recent operations, oldest first.
     pub ops: Vec<AppliedOp>,

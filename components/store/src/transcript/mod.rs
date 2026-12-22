@@ -2,6 +2,7 @@
 //! and the decisions they raise, written by one writer in one commit.
 //!
 //! - [`position`]: which worker events are durable and may be acknowledged.
+//! - [`projection`]: which events become rows, and what they say.
 //! - [`record`]: what one commit holds, and the storage seam.
 //! - [`writer`]: joins events into rows and decides when to commit.
 //! - [`sqlite`]: the tables, in the home ledger.
@@ -16,6 +17,7 @@
 //! module yet.
 
 pub mod position;
+pub mod projection;
 pub mod record;
 pub mod sqlite;
 pub mod writer;

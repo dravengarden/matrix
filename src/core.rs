@@ -21,6 +21,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
+use matrix_store::transcript::projection as transcript_projection;
 
 mod activity_preview;
 mod code_scope;
@@ -658,7 +659,7 @@ struct Session {
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
     /// The active, bounded dispatch echo (including its linked-context replay).
-    active_echo: Option<hub_dispatch_origin::ActiveEcho>,
+    active_echo: Option<transcript_projection::ActiveEcho>,
     restored_last_event_at_ms: Option<i64>,
     pending_retired_dispatches: Vec<String>,
     committed_parked_cmids: VecDeque<String>,
@@ -1832,19 +1833,6 @@ struct BackgroundLedger {
     latest: HashMap<String, (u64, serde_json::Value)>,
     /// The worker incarnation (Machine worker epoch) last seen for the session.
     incarnation: Option<String>,
-}
-
-/// Where an accepted subagent snapshot leaves its terminal occurrence.
-#[derive(Debug, Clone, Copy)]
-enum SubagentEnding {
-    Working {
-        first_snapshot: bool,
-        after_idle: bool,
-    },
-    /// A new terminal occurrence starts at this snapshot.
-    Ended(u64),
-    /// Metadata of an occurrence that already ended, with its identity.
-    AlreadyEnded(Option<u64>),
 }
 
 /// The Hub's half of a `subagent_state` bootstrap.
@@ -3891,62 +3879,6 @@ impl Hub {
             }
         }
         true
-    }
-
-    /// I4: decide whether a subagent snapshot is a new observation, and
-    /// atomically record its terminal occurrence identity. `None` drops it.
-    fn accept_subagent_snapshot(
-        &self,
-        session_id: &str,
-        child: &str,
-        update: &serde_json::Value,
-        seq: u64,
-    ) -> Option<SubagentEnding> {
-        use crate::transcript_anchors::{METRICS, SnapshotVerdict, judge_snapshot, mark_of};
-        let mut mark = mark_of(update);
-        let mut background = self.inner.background.lock();
-        let ledger = background.entry(session_id.to_owned()).or_default();
-        let previous = ledger.marks.get(child);
-        let ending = match (mark.terminal, previous) {
-            (false, previous) => {
-                mark.terminal_seq = None;
-                SubagentEnding::Working {
-                    first_snapshot: previous.is_none(),
-                    after_idle: previous.is_some_and(|previous| {
-                        previous.terminal
-                            && mark.incarnation.is_some()
-                            && previous.incarnation == mark.incarnation
-                    }),
-                }
-            }
-            (true, Some(previous)) if previous.terminal => {
-                mark.terminal_seq = previous.terminal_seq;
-                SubagentEnding::AlreadyEnded(previous.terminal_seq)
-            }
-            (true, _) => {
-                mark.terminal_seq = Some(seq);
-                SubagentEnding::Ended(seq)
-            }
-        };
-        match judge_snapshot(previous, &mark) {
-            SnapshotVerdict::Duplicate => {
-                METRICS.duplicates.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-            SnapshotVerdict::Stale => {
-                METRICS.revision_stale.fetch_add(1, Ordering::Relaxed);
-                tracing::debug!(session = %session_id, child, "dropping an older subagent revision");
-                return None;
-            }
-            SnapshotVerdict::Conflict => {
-                METRICS.revision_conflicts.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(session = %session_id, child, revision = mark.revision,
-                    "subagent revision conflict: equal revision, different payload");
-            }
-            SnapshotVerdict::Accept => {}
-        }
-        ledger.marks.insert(child.to_owned(), mark);
-        Some(ending)
     }
 
     fn record_subagent_observation(
