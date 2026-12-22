@@ -604,6 +604,153 @@ the files that may contain such SQL.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_change_cut_off_between_both_databases_is_completed_once`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_dropped_request_leaves_no_half_change`
 
+### Moving the library
+
+Status: design. No code exists yet.
+
+`library` is one Rust actor for the Home. It moves in two switches, and both
+come before the first session becomes an actor.
+
+| Switch | Moves | Needs | Format |
+| --- | --- | --- | --- |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 5 |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 6 |
+
+The formats are the next free numbers when the code lands: 3 is transcripts and
+4 is notifications.
+
+**Why folders cannot go with the orders.** Four transactions of the main Store
+write folders together with something else. Splitting one of them without an
+operation would break "all or nothing".
+
+| Transaction | Also writes |
+| --- | --- |
+| `trash_idle_sessions` | Trash marks, places and cascade of sessions, after a check of their work |
+| `atomic_folder_trash_only` and its undo | Places of sessions, parents and revisions of draft documents, the receipt |
+| `replace_session_folders` when a folder is removed | Parents and Trash marks of draft documents |
+| `replace_agent` | The new agent in folder defaults, with agents, routes and the receipt |
+
+Two more read folders inside a transaction: an agent cannot be archived while a
+folder uses it, and a draft change checks its parent. The orders are written
+alone, and nothing decides on them.
+
+**Live sizes** (Hawk, 2026-12-22, one owner).
+
+| Data | Rows | Bytes |
+| --- | --- | --- |
+| Folders | 10, of them 6 in Trash | 1,867 |
+| Mixed order | 5,375 keys in one row; 4,082 name sessions that no longer exist | 145,474 |
+| Sessions not deleted | 1,184: 403 in a folder, 494 placed at the top level, 287 follow their project | |
+| Sessions in Trash | 292, of them 111 in a folder; largest batch 97 | |
+| `session_trashed_with`, `session_sidebar_detached` | 313, 1 | |
+| Draft documents | 26, with 34 history rows, 172 operations and 26 Trash rows | 10.9 MB |
+| Folder-only receipts, folder imports | 0, 0 | |
+| Native purges, worktree deletions | 453 (451 open, all Antigravity), 574 | 143 KB |
+
+**Shape.** The mixed order alone is above the 64 KiB limit of a state, and 512
+folders with defaults can be too. So the state holds only a write counter and
+the open operation. Everything else is Core rows, written by the actor's own
+turn: `core_library_orders` (one row per list), `_folders`, `_places` (one per
+session, with its Trash time), `_documents` with history and Trash data, `_operations`, `_members`
+and `_receipts`. The folder rules are already one type without I/O
+(`SessionFolders` in `components/store/src/session_folders.rs`). The Hub and
+the actor call the same functions, so there is no second set of rules.
+
+**Commands and operation IDs.**
+
+| Command | Operation ID |
+| --- | --- |
+| Set an order (A) | Process start and number of the write; the last one wins, as today |
+| Folder create, rename, move, reorder, remove, defaults; place sessions | `user / state / mutation id` of the client. The IDs that Matrix makes itself (`create:<folder>`, `continuation-folder:<session>`) stay |
+| Place beside: folder and both orders in one commit | `beside:<session>` |
+| Trash, restore | New ID per request, made before the record |
+| Folder-only Trash, undo | The receipt ID, `undo:<receipt>` |
+| Permanent deletion | `purge:<item>:<exact Trash time>` |
+| Draft document change, transfer, restore | The client's `operation_id` with its request hash. All 172 receipts move |
+| Agent archive or replacement | The operation ID of the replacement |
+
+Today the seen mutation IDs of folders are in memory only. In the ledger a
+repeat after a restart gets the first answer.
+
+**Members in the Hub.** While a session is still in the main Store, the Hub
+answers for it, for all members of one operation at once:
+
+1. *Record.* The Hub works out the member list with today's rules (owner,
+   cascade, project binding, exclusions) and passes it in. `library` checks the
+   folder part and stores the operation with its deadline.
+2. *Reserve.* Under its lock the Hub sets `trash_pending`. Then the write queue
+   is flushed, and one SQL transaction runs exactly the checks of
+   `trash_idle_sessions`. It writes the Trash marks and cascade at once,
+   together with one new row per member that names the operation. All guards
+   against new work already read that mark, so they hold from here on without a
+   change. The list does not show it yet.
+3. *Decide.* One ledger commit moves folders and places and makes the operation
+   final, or aborts it.
+4. *Apply.* The Hub shows the result and deletes the reservation rows. After an
+   abort it first removes the marks it has written.
+
+At start, before sessions are loaded, each reservation row is settled by what
+the ledger says about its operation. One that is still open or unknown there is
+aborted.
+If the ledger cannot be read, the members stay reserved and take no work.
+A backup copies the main Store first, so a Trash move between the two copies
+leaves the marks behind the ledger. After a restore the start therefore corrects
+the marks from `_places`.
+
+Restore uses the same steps and clears the marks in *Apply*. A reservation is
+refused while a deletion has claimed the member. When a session becomes an
+actor, only the member that answers changes.
+
+**What stays in the main Store after B.** Session state, work and parent edges,
+and the owner, status and project of a session. They reach `library` as input,
+and the reservation checks them again. `trashed_at_ms` and
+`session_trashed_with` stay there as a copy for the SQL guards. `position` and
+`folder_id` are no longer read. Native purges and worktree deletions are not
+moved. They go with the sessions, so B restarts none of the 451 open purges.
+
+**Today's locks.**
+
+| Today | With `library` |
+| --- | --- |
+| `folder_tx_lock`, `folder_tx_in_flight` | The open operation. A second one, or a folder change meanwhile, gets the same "in progress; try again" as today |
+| `begin_folder_tx` around a direct deletion | Refused while an operation holds the session |
+| `purging_draft_folders` | An open purge operation on the folder |
+| `closing` | Set by the purge operation. While sessions are in the Hub, a restart ends the claim as it does today, so a start sends no new stop |
+| `trash_idle_sessions` | Split into Reserve and Decide |
+| `atomic_folder_trash_only`, its undo, and removing a folder | One ledger commit, because places and draft documents are there too. The list of sessions that sit in the folder by project binding comes from the Hub |
+| `draft_transfer_locks` | An open transfer on the document. One session takes part in one transfer at a time |
+| `ordered_folder_change` for agents | An operation that holds folder changes. The transaction of the agent decides. Its receipt tells after a crash if the folder defaults still have to be changed |
+| Order of folder removal and pinned documents | The operation is recorded, the pins are cleared, then it is decided |
+
+**Drafts between a session and Trash.** `library` first records the transfer,
+which hides the document. The Hub then changes the drafts of the session in one
+SQL transaction. While sessions are in the Hub, **that transaction decides** in
+both directions: at start, the draft row or its fixed `cmid` in the session
+tells if the transfer happened. `library` then shows or removes the document.
+The two copies are never visible together.
+
+**The promises** req-6d2x7a to req-6d2x7f and req-6d2x7r do not change, and
+neither do their tests. In req-6d2x7b the words "one SQL transaction" become
+"one operation" with switch B. The retention sweep keeps its two minutes and its
+60 s until sessions are actors.
+
+**Switch A.** The Hub keeps the orders in memory and decides on them as today.
+Its write queue sends the two order writes to `library` instead of the main
+Store, and the start reads them from the ledger. A crash can lose the last
+reorder before its write, also as today. All keys move unchanged, dead ones
+too. Removing dead keys is a separate change.
+
+**Both moves** work like the preferences: a mark closes the old tables, the
+rows are read, and one ledger commit stores and compares them, records counts
+and digest, and marks the format. That commit decides. `position` and
+`folder_id` are columns of `sessions`, which stays open, so there a trigger
+refuses changes to these two columns only.
+
+**Claude.** Both orders and the places name Claude sessions, so the whole list
+moves at once. Nothing of the session itself moves: no transcript, prompt,
+queue, launch or account. Neither move sends anything to a Machine. Trash of a
+Claude session sends the same single stop to its idle worker as today.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
