@@ -86,7 +86,8 @@ pub enum Observed {
         /// The turn that a turn end names.
         turn: Option<String>,
     },
-    TurnStarted(String),
+    /// Something the session's owner has to know that is no transcript event.
+    Decision(DecisionKind),
 }
 
 impl From<Event> for Observed {
@@ -278,6 +279,23 @@ impl SessionWriter {
         self.unsaved_bytes = (self.unsaved_bytes + bytes).saturating_sub(before);
     }
 
+    /// Tell the session's owner, in the commit of the event that says it.
+    fn decide(&mut self, source: String, row_seq: u64, kind: DecisionKind, now_ms: i64) {
+        let bytes = serde_json::to_vec(&kind).map_or(0, |kind| kind.len());
+        let inline = if sqlite::is_large(bytes, false) {
+            0
+        } else {
+            bytes
+        };
+        self.unsaved_bytes += ENTRY_BYTES + inline;
+        self.decisions.push(NewDecision {
+            source,
+            row_seq,
+            kind,
+        });
+        self.due_by(now_ms);
+    }
+
     /// Append one event, unless the projection drops it. Returns what clients
     /// see.
     fn push(
@@ -290,6 +308,9 @@ impl SessionWriter {
     ) -> Option<Live> {
         compact_inbound_event(&mut incoming.event);
         let (source, admitted) = source;
+        // Before the projection, which turns the end of another turn into a
+        // notice. What it drops is no news for the owner either.
+        let decision = DecisionKind::of(&incoming.event, incoming.turn.as_deref());
         let key = match &incoming.event {
             Event::Update { update } => anchor_key(update),
             _ => None,
@@ -308,7 +329,6 @@ impl SessionWriter {
             // Read back from the row, as after a restart.
             self.snapshots.insert(key, mark_of(update));
         }
-        let decision = DecisionKind::of(&projected.event);
         let envelope = Envelope {
             session_id: session_id.to_owned(),
             seq,
@@ -325,13 +345,7 @@ impl SessionWriter {
         self.projection
             .applied(&envelope.event, row_seq == Some(seq));
         if let Some(kind) = decision {
-            self.unsaved_bytes += ENTRY_BYTES;
-            self.decisions.push(NewDecision {
-                source,
-                row_seq: row_seq.unwrap_or(seq),
-                kind,
-            });
-            self.due_by(now_ms);
+            self.decide(source, row_seq.unwrap_or(seq), kind, now_ms);
         }
         Some(Live { envelope, row_seq })
     }
@@ -594,6 +608,7 @@ impl TranscriptWriter {
         }
         let mut live = Vec::new();
         for (index, item) in observed.into_iter().enumerate() {
+            let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
             let incoming = match item {
                 Observed::Event { event, cmid, turn } => Incoming {
                     event,
@@ -601,12 +616,14 @@ impl TranscriptWriter {
                     from_worker: true,
                     turn,
                 },
-                Observed::TurnStarted(turn) => {
-                    session.projection.turn_started(&turn);
+                Observed::Decision(kind) => {
+                    if let DecisionKind::TurnStarted { turn_id, .. } = &kind {
+                        session.projection.turn_started(turn_id);
+                    }
+                    session.decide(source, session.next_seq, kind, now_ms);
                     continue;
                 }
             };
-            let source = format!("m:{worker_epoch}:{runtime_seq}:{index}");
             let source = (source, Some(&admitted));
             live.extend(session.push(session_id, incoming, None, source, now_ms));
         }

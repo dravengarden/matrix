@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::position::Position;
 use super::record::{
-    AppliedOp, Body, Commit, Consumption, Decision, Owner, PageRow, Reader, RowWrite,
+    AppliedOp, Body, Commit, Consumption, Decision, NewDecision, Owner, PageRow, Reader, RowWrite,
     SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
 };
 use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass};
@@ -93,17 +93,17 @@ pub async fn store(ledger: &Ledger, commit: Arc<Commit>) -> Result<()> {
         .await
 }
 
-/// The Objects of a commit's large rows, by session and row.
+/// The Objects of a commit's large rows and decisions, by holder.
 #[derive(Default)]
-pub struct Staged(HashMap<(String, u64), ObjectRef>);
+pub struct Staged(HashMap<String, ObjectRef>);
 
-/// Whether a row of `bytes` is stored outside the ledger file.
+/// Whether a row, or a closed row's worth of a decision, of `bytes` is stored outside the ledger file.
 #[must_use]
 pub const fn is_large(bytes: usize, open: bool) -> bool {
     bytes > if open { LARGE_OPEN_ROW } else { LARGE_ROW }
 }
 
-/// Publish the large rows of a commit. This writes and syncs files, so it runs
+/// Publish the large content of a commit. This writes and syncs files, so it runs
 /// before the commit goes to the ledger's writer thread. The result keeps the
 /// Objects from the collector until the commit holds them.
 pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
@@ -116,9 +116,15 @@ pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
             let payload = payload.to_string();
             if is_large(payload.len(), row.open.is_some()) {
                 let object = cas.stage(payload.as_bytes())?;
-                staged
-                    .0
-                    .insert((session.session_id.clone(), row.seq), object);
+                let holder = row_holder(&session.session_id, sql_int(row.seq)?);
+                staged.0.insert(holder, object);
+            }
+        }
+        for decision in &session.decisions {
+            let kind = serde_json::to_vec(&decision.kind)?;
+            if is_large(kind.len(), false) {
+                let holder = decision_holder(&session.session_id, &decision.source);
+                staged.0.insert(holder, cas.stage(&kind)?);
             }
         }
     }
@@ -126,8 +132,13 @@ pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
 }
 
 /// What a row's Object is held under.
-fn holder(session_id: &str, seq: i64) -> String {
+fn row_holder(session_id: &str, seq: i64) -> String {
     format!("{session_id}/{seq}")
+}
+
+/// The same for a decision. A source is never a number.
+fn decision_holder(session_id: &str, source: &str) -> String {
+    format!("{session_id}/{source}")
 }
 
 /// Apply one group commit. Repeating it changes nothing.
@@ -189,7 +200,7 @@ fn apply_session(
     }
     let limits = Limits { frozen, cleared };
     for row in &commit.rows {
-        let object = staged.0.remove(&(id.clone(), row.seq));
+        let object = staged.0.remove(&row_holder(id, sql_int(row.seq)?));
         apply_row(tx, id, row, object, &limits, at_ms)
             .with_context(|| format!("row {}", row.seq))?;
     }
@@ -220,21 +231,43 @@ fn apply_session(
         )?;
     }
     for decision in &commit.decisions {
-        tx.prepare_cached(
-            "INSERT INTO core_transcript_inbox(session_id,source,row_seq,decision,created_at_ms)
-             VALUES(?,?,?,?,?) ON CONFLICT(session_id,source) DO NOTHING",
-        )?
-        .execute(params![
-            id,
-            decision.source,
-            sql_int(decision.row_seq)?,
-            serde_json::to_string(&decision.kind)?,
-            at_ms
-        ])?;
+        let holder = decision_holder(id, &decision.source);
+        apply_decision(tx, id, decision, staged.0.remove(&holder), at_ms)?;
     }
     apply_ops(tx, id, &commit.ops)?;
     if commit.cleared_before.is_some() {
         reclaim(tx, id)?;
+    }
+    Ok(())
+}
+
+fn apply_decision(
+    tx: &Tx<'_>,
+    session_id: &str,
+    decision: &NewDecision,
+    object: Option<ObjectRef>,
+    at_ms: i64,
+) -> Result<()> {
+    let inline = match &object {
+        Some(_) => None,
+        None => Some(serde_json::to_string(&decision.kind)?),
+    };
+    let added = tx
+        .prepare_cached(
+            "INSERT INTO core_transcript_inbox(session_id,source,row_seq,decision,object,
+                 created_at_ms)
+             VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,source) DO NOTHING",
+        )?
+        .execute(params![
+            session_id,
+            decision.source,
+            sql_int(decision.row_seq)?,
+            inline,
+            object.as_ref().map(ObjectRef::digest),
+            at_ms
+        ])?;
+    if let Some(object) = object.filter(|_| added > 0) {
+        tx.hold(&decision_holder(session_id, &decision.source), object)?;
     }
     Ok(())
 }
@@ -302,7 +335,7 @@ fn apply_row(
         "the row belongs to a frozen fork prefix"
     );
     if !same_object {
-        let holder = holder(session_id, at);
+        let holder = row_holder(session_id, at);
         if old_object.is_some() {
             tx.release(&holder)?;
         }
@@ -366,7 +399,7 @@ fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
             .query_map(params![id, limit], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         for (seq, _) in objects.into_iter().filter(|(_, object)| *object) {
-            tx.release(&holder(&id, seq))?;
+            tx.release(&row_holder(&id, seq))?;
         }
         let gone: bool = tx.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM core_transcript_sessions
@@ -392,7 +425,7 @@ fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// A row's content, from its columns `payload` and, after it, `object`.
+/// Stored content, from its inline column `payload` and, after it, `object`.
 fn content(cas: &LocalCas, row: &rusqlite::Row<'_>, payload: usize) -> Result<serde_json::Value> {
     Ok(match row.get_ref(payload)?.as_str_or_null()? {
         Some(payload) => serde_json::from_str(payload)?,
@@ -555,7 +588,8 @@ pub fn release_fork(tx: &Tx<'_>, session_id: &str, fork_id: &str) -> Result<()> 
 /// Take the session out of the writer first: a later commit would start it
 /// again.
 pub fn delete(tx: &Tx<'_>, session_id: &str, at_ms: i64) -> Result<()> {
-    for table in ["positions", "skipped", "ops", "inbox"] {
+    forget_decisions(tx, "session_id=?", [session_id])?;
+    for table in ["positions", "skipped", "ops"] {
         tx.execute(
             &format!("DELETE FROM core_transcript_{table} WHERE session_id=?"),
             [session_id],
@@ -598,9 +632,15 @@ pub fn retire_epochs(
 }
 
 /// The decisions `owner` has not consumed, in commit order after `after`.
-pub fn pending(db: &Connection, owner: Owner, after: i64, limit: u32) -> Result<Vec<Decision>> {
+pub fn pending(
+    db: &Connection,
+    cas: &LocalCas,
+    owner: Owner,
+    after: i64,
+    limit: u32,
+) -> Result<Vec<Decision>> {
     let mut query = db.prepare_cached(
-        "SELECT id,i.session_id,source,row_seq,decision,created_at_ms
+        "SELECT id,i.session_id,source,row_seq,decision,object,created_at_ms
          FROM core_transcript_inbox i JOIN core_transcript_sessions s USING(session_id)
          WHERE consumed_at_ms IS NULL AND id>? AND owner=? ORDER BY id LIMIT ?",
     )?;
@@ -612,8 +652,8 @@ pub fn pending(db: &Connection, owner: Owner, after: i64, limit: u32) -> Result<
             session_id: row.get(1)?,
             source: row.get(2)?,
             row_seq: seq(row.get(3)?)?,
-            kind: serde_json::from_str(row.get_ref(4)?.as_str()?)?,
-            created_at_ms: row.get(5)?,
+            kind: serde_json::from_value(content(cas, row, 4)?)?,
+            created_at_ms: row.get(6)?,
         });
     }
     Ok(decisions)
@@ -664,9 +704,24 @@ pub fn transfer(tx: &Tx<'_>, session_id: &str, from: Owner, to: Owner) -> Result
 /// Forget at most `limit` decisions that were consumed longer ago than
 /// [`CONSUMED_RETENTION_MS`]. Returns how many; call again while it is `limit`.
 pub fn prune_consumed(tx: &Tx<'_>, now_ms: i64, limit: u32) -> Result<usize> {
-    Ok(tx.execute(
-        "DELETE FROM core_transcript_inbox WHERE id IN
-             (SELECT id FROM core_transcript_inbox WHERE consumed_at_ms<? LIMIT ?)",
+    forget_decisions(
+        tx,
+        "id IN (SELECT id FROM core_transcript_inbox WHERE consumed_at_ms<? LIMIT ?)",
         params![now_ms - CONSUMED_RETENTION_MS, limit],
-    )?)
+    )
+}
+
+/// Delete the decisions `which` selects, with their Objects.
+fn forget_decisions(tx: &Tx<'_>, which: &str, params: impl rusqlite::Params) -> Result<usize> {
+    let gone: Vec<(String, String, bool)> = tx
+        .prepare_cached(&format!(
+            "DELETE FROM core_transcript_inbox WHERE {which}
+             RETURNING session_id,source,object IS NOT NULL"
+        ))?
+        .query_map(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (session_id, source, _) in gone.iter().filter(|(_, _, object)| *object) {
+        tx.release(&decision_holder(session_id, source))?;
+    }
+    Ok(gone.len())
 }

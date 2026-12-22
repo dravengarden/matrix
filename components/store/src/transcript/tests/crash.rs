@@ -17,7 +17,7 @@ use super::{Fault, TestRecord};
 use crate::agent_model::Event;
 use crate::persistence::blocks_tests::generator::random_event;
 use crate::transcript::position::Arrival;
-use crate::transcript::record::{Reader, TranscriptRecord as _};
+use crate::transcript::record::{DecisionKind, Reader, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, LARGE_ROW};
 use crate::transcript::writer::{
     HubChange, MachineOutcome, Observed, TranscriptWriter, WriterPolicy,
@@ -77,7 +77,7 @@ pub fn observed(rng: &mut StdRng) -> Observed {
             cmid: rng.gen_bool(0.6).then(|| cmid(rng)),
             turn: None,
         },
-        15..=19 => Observed::TurnStarted(format!("turn-{}", rng.gen_range(0..3))),
+        15..=19 => super::turn_started(&format!("turn-{}", rng.gen_range(0..3))),
         20..=24 => Observed::Event {
             event: super::turn_end(),
             cmid: None,
@@ -91,6 +91,17 @@ pub fn observed(rng: &mut StdRng) -> Observed {
                 "_cowboy": {"doc_card": {"id": 1}, "other": 1}}),
         }
         .into(),
+        41..=42 => Observed::Decision(DecisionKind::PromptUndelivered {
+            command_id: "command".to_owned(),
+            cmid: Some(cmid(rng)),
+            // Now and then with an image, which makes it an Object.
+            content: vec![json!("y".repeat([9, LARGE_ROW][rng.gen_range(0..2)]))],
+            error: "not sent".to_owned(),
+        }),
+        43 => Observed::Decision(DecisionKind::NativeId {
+            agent_session_id: format!("native-{}", rng.gen_range(0..3)),
+            materialized: rng.gen_bool(0.5),
+        }),
         _ => event(rng).into(),
     }
 }

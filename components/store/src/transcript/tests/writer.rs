@@ -5,7 +5,6 @@ use super::{Fault, TestRecord, text, tool, turn_end};
 use crate::agent_model::Event;
 use crate::transcript::position::{Arrival, MissingReason};
 use crate::transcript::record::{Owner, StoredSession, TranscriptRecord as _};
-use crate::transcript::sqlite;
 use crate::transcript::writer::{
     HubChange, HubOutcome, Live, MachineOutcome, TranscriptWriter, WriterPolicy,
 };
@@ -89,7 +88,7 @@ fn a_closed_block_and_a_decision_are_due_at_once() {
     send(&mut writer, "s", 3, turn_end(), 2);
     let report = writer.write_due(&mut record, 2);
     assert!(report.settled[0].decided);
-    let pending = sqlite::pending(&record.db, Owner::Hub, 0, 10).unwrap();
+    let pending = record.pending(Owner::Hub);
     assert_eq!(
         (pending[0].source.as_str(), pending[0].row_seq),
         ("m:e:3:0", 2)
@@ -282,7 +281,7 @@ fn a_clear_deletes_rows_but_keeps_positions_and_decisions() {
     let rows = record.rows("SELECT seq FROM core_transcript_rows");
     assert_eq!(rows, ["[Integer(2)]"]);
     assert_eq!(record.durable("s", EPOCH), 3);
-    let pending = sqlite::pending(&record.db, Owner::Hub, 0, 10).unwrap();
+    let pending = record.pending(Owner::Hub);
     assert_eq!(pending.len(), 1);
 }
 

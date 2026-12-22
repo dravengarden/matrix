@@ -17,6 +17,7 @@ use crate::transcript::projection::{
     ActiveEcho, Context, Dropped, HeldRows, History as _, Incoming, Projected, ProjectionState,
     SubagentEnding, UNKNOWN_ECHO_BLOCKS, historical_turn_end, project, subagent_child,
 };
+use crate::transcript::record::DecisionKind;
 use crate::transcript::writer::{HubChange, Observed};
 use crate::transcript_anchors::{SUBAGENT_UPDATE, SnapshotMark, mark_of};
 
@@ -101,13 +102,14 @@ impl HubModel {
 
     pub fn worker(&mut self, item: Observed) {
         match item {
-            Observed::TurnStarted(turn) => {
+            Observed::Decision(DecisionKind::TurnStarted { turn_id: turn, .. }) => {
                 if self.active_turn.as_deref() != Some(&turn) {
                     self.echo = None;
                     self.original.active_echo = None;
                 }
                 self.active_turn = Some(turn);
             }
+            Observed::Decision(_) => {}
             Observed::Event { event, cmid, turn } => {
                 let incoming = Incoming {
                     event: event.clone(),

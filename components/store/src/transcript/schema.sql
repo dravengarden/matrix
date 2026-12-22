@@ -55,9 +55,12 @@ CREATE INDEX core_transcript_recent_ops ON core_transcript_ops(session_id,id);
 CREATE TABLE core_transcript_inbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES core_transcript_sessions ON DELETE CASCADE,
-    source TEXT NOT NULL, row_seq INTEGER NOT NULL, decision TEXT NOT NULL,
+    source TEXT NOT NULL, row_seq INTEGER NOT NULL,
+    -- A large one, with a prompt's images, is an Object.
+    decision TEXT, object TEXT,
     created_at_ms INTEGER NOT NULL, consumed_at_ms INTEGER,
-    UNIQUE(session_id,source)
+    UNIQUE(session_id,source),
+    CHECK((decision IS NULL)<>(object IS NULL))
 ) STRICT;
 CREATE INDEX core_transcript_pending ON core_transcript_inbox(id) WHERE consumed_at_ms IS NULL;
 -- The rows of `session_id` that the session `fork_id` reads. They stay until

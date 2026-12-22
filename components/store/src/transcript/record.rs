@@ -26,8 +26,32 @@ pub struct RowWrite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DecisionKind {
+    TurnStarted {
+        turn_id: String,
+        /// The command that sent the prompt.
+        command_id: String,
+    },
+    /// Also for a turn that is not the current one: its prompt is over.
     TurnEnded {
+        /// `None` when the Controller ended the turn itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
         stop_reason: String,
+    },
+    /// The worker gives a prompt back that never reached the agent. The owner
+    /// decides what happens to it; nothing sends it again by itself.
+    PromptUndelivered {
+        command_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmid: Option<String>,
+        content: Vec<serde_json::Value>,
+        error: String,
+    },
+    /// The agent's own ID of the conversation.
+    NativeId {
+        agent_session_id: String,
+        /// The conversation already has history.
+        materialized: bool,
     },
     PermissionRequested {
         request_id: String,
@@ -44,10 +68,13 @@ pub enum DecisionKind {
 }
 
 impl DecisionKind {
+    /// What a transcript event asks of the owner. `turn` is the turn that a
+    /// turn end names.
     #[must_use]
-    pub fn of(event: &Event) -> Option<Self> {
+    pub fn of(event: &Event, turn: Option<&str>) -> Option<Self> {
         match event {
             Event::TurnEnd { stop_reason, .. } => Some(Self::TurnEnded {
+                turn_id: turn.map(str::to_owned),
                 stop_reason: stop_reason.clone(),
             }),
             Event::PermissionRequest { request_id, .. } => Some(Self::PermissionRequested {
@@ -78,6 +105,7 @@ pub struct NewDecision {
     /// Unique in the session: the worker event or the Controller operation
     /// that caused it. A repeated commit adds nothing.
     pub source: String,
+    /// The row of the event, or the next free sequence when it has none.
     pub row_seq: u64,
     pub kind: DecisionKind,
 }

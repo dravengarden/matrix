@@ -4,8 +4,11 @@ use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::record::{Body, Commit, Reader, StoredSession, TranscriptRecord};
+use super::record::{
+    Body, Commit, Decision, DecisionKind, Owner, Reader, StoredSession, TranscriptRecord,
+};
 use super::sqlite::{self, TranscriptTables};
+use super::writer::Observed;
 use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
@@ -93,6 +96,11 @@ impl TestRecord {
             .collect()
     }
 
+    fn pending(&mut self, owner: Owner) -> Vec<Decision> {
+        let cas = self.ledger().cas().clone();
+        sqlite::pending(&self.db, &cas, owner, 0, 10).unwrap()
+    }
+
     /// Every table without its timestamps and internal keys.
     fn dump(&self) -> Vec<String> {
         [
@@ -106,7 +114,7 @@ impl TestRecord {
             "SELECT session_id,worker_epoch,first_seq,through_seq,reason FROM core_transcript_skipped
                 ORDER BY 1,2,3",
             "SELECT session_id,op_id,seq FROM core_transcript_ops ORDER BY session_id,id",
-            "SELECT session_id,source,row_seq,decision FROM core_transcript_inbox ORDER BY session_id,id",
+            "SELECT session_id,source,row_seq,decision,object FROM core_transcript_inbox ORDER BY session_id,id",
         ]
         .into_iter()
         .flat_map(|sql| self.rows(sql))
@@ -194,4 +202,11 @@ fn turn_end() -> Event {
         stop_reason: "end_turn".to_owned(),
         usage: None,
     }
+}
+
+fn turn_started(turn: &str) -> Observed {
+    Observed::Decision(DecisionKind::TurnStarted {
+        turn_id: turn.to_owned(),
+        command_id: format!("command-{turn}"),
+    })
 }
