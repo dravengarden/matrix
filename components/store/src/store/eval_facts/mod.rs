@@ -274,7 +274,6 @@ impl Store {
         };
         Ok(Self {
             backend,
-            ci: Arc::default(),
             passkey_storage: Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),

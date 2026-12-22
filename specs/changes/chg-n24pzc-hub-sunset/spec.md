@@ -101,7 +101,7 @@ ownership.
 | `library` | Folders, order and place of top-level sessions and drafts, Trash and purge operations. One per Home | Rust |
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
 | `doc:<id>`, `project:<id>`, `principal:<user>` | Draft and widget bodies; project defaults; preferences | Rust |
-| `catalog`, `plugin:<id>`, `agent:<id>`, `ci:<job>`, `signal` | Models, routes, installs, agent definitions, CI jobs, incidents | Rust |
+| `catalog`, `plugin:<id>`, `agent:<id>`, `signal` | Models, routes, installs, agent definitions, incidents | Rust |
 | `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
@@ -644,6 +644,122 @@ send what the ledger holds, therefore the host has to refuse it.
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
 
+### Moving the catalog
+
+Design only; no actor is written yet. The tables named "catalog" are four things.
+Rows are from the live database of 2026-12-22.
+
+| Tables | What they are | Rows | Goes to |
+| --- | --- | --- | --- |
+| `policy_profiles`, `skills`, `mcp_servers` | Revisions of what an Agent may use | 23, 25, 0 | `catalog:<user>`, together with `agents` |
+| `routes` | Ordered Agents for one role | 0 | The same actor |
+| `providers`, `models`, `offerings`, `custom_endpoints` | Supply of API models | 0 | The same actor, after accounts |
+| `entitlements` | What an account identity owns | 8 | The accounts domain |
+| `subagent_definitions` | Custom subagent types of one session | 0 | With `subagent_sessions` |
+| `registry_*` | Change registry of the retired CI | 1 | Nowhere; dropped in Stage 11 |
+
+**What stays a file.** The model catalog, prices and routing (`models/*.json`),
+the Skill texts, the signed Plugin manifests with their presets and tools, and
+the signed supply descriptors come with a release or a signature. They are
+input, never actor state. A row may name one by ID and digest. The `skills`
+rows hold a summary and requirements, not the text.
+
+**Why the policy tables cannot move without `agents`.** Four transactions of the
+main Store tie them together:
+
+1. Saving an Agent writes its revision, the profile, Skill and MCP rows, the
+   links between them and the Portolan audit row
+   (`agents.rs`, `policy_profiles/registry.rs::index_resources`).
+2. Creating a session locks the Agent's head, reads the linked rows and writes
+   the intent (`policy_profiles/fence.rs::policy_bundle`).
+3. A route is checked against live Agents, and an Agent in a route cannot be
+   archived (`portolan/routes.rs`, `agents.rs::check_archive_tx`).
+4. Changing the defaults of an Agent type writes `settings` and the shadow
+   profile (`policy_profiles/defaults.rs::shadow_defaults`).
+
+Supply is tied to accounts: an offering is shortlisted or granted only if its
+account exists, checked in the same transaction. Only Agents of the Pi runtime
+can have a shortlist, so supply is not on the path of a Claude launch.
+
+**Readers on the path of a session start or a Claude launch.**
+
+| Reader | When | Reads | On an error today |
+| --- | --- | --- | --- |
+| `agents/policy.rs::checked_inputs` | **Hot:** creation, admission of each queued prompt, launch, recovery, calls | `pinned_profiles`, `global_floor` | Refused |
+| `policy_profiles/fence.rs::policy_bundle` | Creation, new context, handoff | Linked profiles, Skills and MCP servers | Refused |
+| `agents/policy.rs`, `policy/live.rs` | Creation with a route; later checks of it | `routes` | Refused |
+| `agents/resources.rs::skills` | Skill list of a session | Links and `skills` | Refused |
+| `subagents.rs` | Start of a custom subagent | `subagent_definitions` | Refused |
+
+A session keeps a frozen snapshot in `session_agents`, with its digest. MCP
+bindings, and with them the tool list, come from that snapshot, not from the
+catalog. The catalog still decides afterwards: every check reads the pinned
+profiles again and refuses when they do not match. So a wrong or missing row does
+not change a running Claude session, but it blocks its next prompt. 162 stored
+Claude sessions have such a snapshot. The other readers (HTTP and MCP views,
+cards, usage, tool grants, admission shadow, Portolan baseline, Store copy) are
+not on this path.
+
+**Shape.** One Rust actor per owner, `catalog:<user>`. Its state is a write
+counter, as for preferences. Agents, revisions, resources, links, routes and
+later supply are Core rows (`core_catalog_*`) that keep `payload` and `digest` as
+the exact stored text; nothing parses and writes them again. The rules for
+revisions, narrowing, archiving and adoption become pure functions that the SQL
+path and the actor both call. One actor, and not one per Agent, because a profile
+can be shared and a route names several Agents. It replaces the `agent:<id>` slot
+that the table of actors plans.
+
+`Store` keeps its interface and gets one source: main tables, ledger, or
+**lost**. Reads use the ledger's read-only connections, which work before the
+Home opens. A moved catalog that cannot be read is an error for every reader. It
+never falls back to old rows, to defaults or to "no policy".
+
+**Creating a session** spans two databases while sessions are in the main Store.
+Today the lock on the Agent's head keeps it current until the intent is stored. A
+barrier of the process replaces it: a creation holds it shared from the
+catalog read to the commit of the intent, a catalog write holds it alone. It is
+never held across a prompt, a network call or a Machine call. Pins are immutable,
+so only "is this still the head" and "is it archived" need it. After Stage 8 the
+session's own command carries the pins and the barrier goes away.
+
+**Defaults** stay in `settings`. Their shadow profile is derived, and none exists
+today. After the move the reader computes it, and a difference is refused as now.
+
+**The seeds at start** (`index_catalog`, `index_agent_resources`) insert missing
+rows with fixed IDs. After the move the actor does it, with the same IDs.
+
+**The move** follows preferences: a mark closes the tables, all rows are read,
+one ledger commit stores and compares them and records counts and a digest, and
+that commit decides. It can be repeated until then. The old rows stay. It needs a
+new ledger format, and the rollback floor must first refuse releases that cannot
+read it. A person starts it; no release or restart does.
+
+**Order.**
+
+1. Record the old behavior: answers of every function that touches these tables,
+   over random changes, with errors; a test that names the files with such SQL.
+2. Take out the pure rules and the single source. Behavior the same, no move.
+3. Build actor, rows and import, not connected. Needs `agents` in the same track.
+4. Add the barrier. Run both sources side by side in tests.
+5. Move, on request, after Claude sessions (Stage 8). Supply follows accounts.
+
+**What proves that Claude sees the same.** These tests do not exist yet. Step 1
+writes them against the old code, and step 3 runs them against both sources:
+
+- `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:
+  random Agents, profiles, Skills, bindings and routes. Compares the bytes of the
+  frozen snapshot, its digest, the `StartSession` that a fake Machine gets, the
+  MCP server and tool list, and the help and status of the session.
+- `agents/policy/parity.rs::each_check_decides_the_same_from_both_catalogs`: the
+  same admission or the same refusal code for a queued prompt, launch, recovery,
+  handoff and call.
+- `agents/policy/parity.rs::an_unreadable_catalog_refuses_and_sends_nothing`: no
+  prompt reaches the fake Machine, and the refused prompt is not sent later by
+  itself.
+
+`just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
+source is touched.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
@@ -748,10 +864,12 @@ before its needs are met; only its switch waits.
 | **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6 |
 | **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
-| **10. Domains** | Each domain in the ledger | Swarm and automation first; then subagent, catalog, plugins, agents, CI; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
+| **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
 | **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
 | **12. Falcon Home** | Falcon works with Hawk down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
 | **13. Worker limit on OVH** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
+
+CI is not a domain any more. Fleet runs it, and its code is removed.
 
 Three domains wait, although their tables are empty or small:
 

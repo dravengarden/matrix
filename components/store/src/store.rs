@@ -59,7 +59,6 @@ pub mod background_commands;
 mod browser_devices;
 mod cardea_operations;
 pub mod child_capacity;
-pub mod ci;
 mod context_start;
 mod copy;
 mod core_security;
@@ -143,6 +142,7 @@ mod read_only;
 mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
+mod retired_ci;
 pub use restore::{AutomationTurnEvidence, RestoreIndexRow, RestoreTail, StartupSession};
 mod sqlite;
 pub mod task_notifications;
@@ -520,7 +520,6 @@ pub struct Store {
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
     agent_use: std::sync::Arc<std::sync::OnceLock<agents::AgentUseCheck>>,
-    ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
@@ -1388,7 +1387,7 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
-        self.init_ci().await?;
+        self.keep_retired_ci_tables().await?;
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         self.index_agent_resources().await?;

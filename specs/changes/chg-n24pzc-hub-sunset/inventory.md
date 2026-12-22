@@ -32,8 +32,11 @@ follow in Stage 8.
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
 | `background_commands`, `background_command_notices` | `task` | 9 |
 | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
-| `subagent_definitions`, `skills`, `mcp_servers`, `models`, `offerings`, `providers`, `routes`, `custom_endpoints`, `entitlements`, `policy_profiles` | `catalog` | 10 |
-| `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | `catalog`; bundles as Objects | 10 |
+| `policy_profiles`, `skills`, `mcp_servers`, `routes` | `catalog`, in one step with `agents` | 10 |
+| `providers`, `models`, `offerings`, `custom_endpoints` | `catalog`, after accounts | 10 |
+| `entitlements` | Accounts | 10 |
+| `subagent_definitions` | With `subagent_sessions` | 10 |
+| `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
 | `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `doc`; list, place and Trash mark in `library` | 7 |
@@ -52,7 +55,7 @@ follow in Stage 8.
 | `users`, `user_sessions`, `user_devices`, `user_device_refresh_tokens`, `user_api_tokens`, `user_passkeys`, `admin_passkeys`, `external_passkey_ceremonies`, `identities`, `identity_links`, `identity_link_operations`, `oidc_logout_jtis`, `core_security_authority`, `auth_audit_events`, `active_client_leases` | Core auth | 10 |
 | `cardea_operations`, `cardea_operation_capacity`, `cardea_v4_intents`, `cardea_v4_logins`, `cardea_v4_proofs` | Core auth | 10 |
 | `machines`, `machine_enrollment_tokens` | Core Machine registry | 10 |
-| `ci_hosts`, `ci_workers`, `ci_jobs` | `ci`; hosts and workers in Core | 10 |
+| `ci_hosts`, `ci_workers`, `ci_jobs` | Retired: Fleet runs CI. No code reads them; dropped with their rows | 11 |
 | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | `catalog` effects; audit in the Log | 10 |
 | `runtime_incidents` | `signal` | 10 |
 | `telemetry_binding_journal` | Core | 10 |
@@ -253,7 +256,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Login `rt/provider_auth_flow/reconciler.rs`, shared authentication adoption | Core effects | 10 |
 | Auth `components/server-auth/` (`product_auth_api`, `product_auth_api/oidc`, `product_auth_api/read_credentials`, `types`), `components/wire/src/machine_auth.rs`, generation retention | Stays in Core | 10 |
 | Machine links `rt/machine_connection.rs`, `rt/machine_connection/` (`frames`, `liveness`), `rt/machine_events.rs`, `rt/machine_lanes.rs`, presence sweeper | Stays in Core; never blocks on a commit after Stage 6 | 10 |
-| Releases `rt/upgrade_api.rs`, component convergence, `components/server/src/ci_train.rs`, `api/ci_worker_routes.rs` | `ci`; activation stays in Core | 10 |
+| Releases `rt/upgrade_api.rs`, component convergence | Activation stays in Core; the CI queue, its routes and commands are removed | 10 |
 | Plugins `components/server-plugins/` (`plugin_install`, `plugin_uninstall`, `plugin_uninstall/reconcile`, `plugin_uninstall/resolution`), `src/plugin_catalog/watch.rs`, `src/plugin_process.rs`, `src/plugin_process/settled.rs`, `src/provider/mod.rs` | `plugin` effects; processes are K3 | 10 |
 | Agents `rt/agents/defaults.rs`, `rt/agents/replace.rs`, agents policy | `agent` | 10 |
 | Portolan `src/portolan/mirror.rs`, `src/portolan/mirror/io.rs` | `catalog` effects | 10 |

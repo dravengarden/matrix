@@ -1016,9 +1016,7 @@ async fn serve_axum(
         .merge(matrix_server_routes::machine_routes(&state))
         .merge(matrix_server_routes::session_routes(&state))
         .merge(matrix_server_routes::code_routes(&state))
-        .merge(matrix_server_agent_api::server::routes::product_routes(
-            &state,
-        ))
+        .merge(matrix_server_agent_api::server::routes::product_routes())
         .merge(matrix_server_agent_api::server::routes::machine_post_edit_routes())
         // Everything else: the separately deployed SPA, with index.html
         // fallback for client-side routes.
@@ -1101,9 +1099,6 @@ async fn serve_axum(
     Ok(())
 }
 
-#[path = "ci_train.rs"]
-mod ci_train;
-
 fn spawn_background_tasks(
     state: &Arc<AppState>,
 ) -> impl IntoIterator<Item = tokio::task::JoinHandle<()>> {
@@ -1155,7 +1150,6 @@ fn spawn_background_tasks(
         ),
     ]
     .into_iter()
-    .chain(ci_train::start(state.store.as_ref()))
     .chain(evals::start(state))
 }
 
