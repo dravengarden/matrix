@@ -149,6 +149,7 @@ pub mod task_notifications;
 mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
+mod transcript_steps;
 pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;

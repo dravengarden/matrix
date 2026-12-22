@@ -20,14 +20,13 @@ pub mod sources;
 #[path = "../eval_sources/events_map_tests.rs"]
 mod tests;
 
-#[derive(sqlx::FromRow)]
 pub(super) struct EventRow {
     pub seq: i64,
     pub at_ms: i64,
     pub payload: Option<Value>,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Default, sqlx::FromRow)]
 pub(super) struct TurnRow {
     pub seq: i64,
     pub provider: Option<String>,

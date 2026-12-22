@@ -13,6 +13,10 @@ use std::collections::BTreeMap;
 mod break_segments;
 #[path = "transactions.rs"]
 mod transactions;
+#[path = "turns.rs"]
+mod turns;
+#[path = "window.rs"]
+mod window;
 use break_segments::{segment_for_row, session_break_segments};
 #[path = "numeric.rs"]
 mod numeric;
@@ -20,6 +24,8 @@ use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
 use transactions::{
     begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
 };
+
+use window::{Segments, Window};
 
 use super::{
     AccountCacheMetrics, BackfillProgress, CacheMetricsCoverage, CacheMetricsTotals,
@@ -79,6 +85,15 @@ struct SessionSnapshot {
     provider_generation_digest: String,
     agent_session_id: Option<String>,
     model: Option<String>,
+}
+
+/// A completed turn, as its transcript has it.
+struct Turn {
+    seq: i64,
+    at_ms: i64,
+    stop_reason: String,
+    usage: Option<TurnUsage>,
+    window: Window,
 }
 
 #[derive(Debug)]
@@ -315,6 +330,8 @@ macro_rules! impl_turn_cache_backend {
         $project_fn:ident,
         $project_missing_session_fn:ident,
         $project_one_fn:ident,
+        $window_fn:ident,
+        $write_fact_fn:ident,
         $session_snapshot_fn:ident,
         $backfill_state_fn:ident,
         $decode_agg_fn:ident,
@@ -485,19 +502,14 @@ macro_rules! impl_turn_cache_backend {
             }))
         }
 
+        /// The window of a turn from rows that `tx` may just have written.
         #[allow(clippy::too_many_lines)]
-        async fn $project_one_fn(
+        async fn $window_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
+            agent_no: i32,
             seq: i64,
-            occurred_at_ms: i64,
-            stop_reason: &str,
-            usage: Option<&TurnUsage>,
-            mode: ProjectionMode,
-        ) -> Result<bool> {
-            let Some(session) = $session_snapshot_fn(tx, session_id, seq).await? else {
-                return Ok(false);
-            };
+        ) -> Result<Window> {
             // Locate the immediate preceding canonical TurnEnd directly in
             // `events` by indexed `(session_id, seq)` so live projection never
             // depends on backfill ordering and automatically respects Clear.
@@ -510,7 +522,7 @@ macro_rules! impl_turn_cache_backend {
             let prev: Option<(i64, i64)> = sql::query_as(prev_sql)
                 .bind(session_id)
                 .bind(seq)
-                .bind(session.agent_no)
+                .bind(agent_no)
                 .fetch_optional(&mut **tx)
                 .await?;
 
@@ -540,7 +552,7 @@ macro_rules! impl_turn_cache_backend {
             }
 
             let switched_sql = concat!("SELECT seq,payload FROM events WHERE session_id=$1 AND seq>$2 AND seq<$3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 AND ", $update_expr, "=$5 ORDER BY seq");
-            let switched: Vec<(i64, Value)> = sql::query_as(switched_sql).bind(session_id).bind(window_start).bind(seq).bind(session.agent_no).bind(crate::context_rollover::AGENT_SWITCH_UPDATE).fetch_all(&mut **tx).await?;
+            let switched: Vec<(i64, Value)> = sql::query_as(switched_sql).bind(session_id).bind(window_start).bind(seq).bind(agent_no).bind(crate::context_rollover::AGENT_SWITCH_UPDATE).fetch_all(&mut **tx).await?;
             let mut agent_switched = false;
             for (marker_seq, payload) in switched {
                 if crate::context_rollover::resumes_native(&payload["update"]) {
@@ -567,7 +579,7 @@ macro_rules! impl_turn_cache_backend {
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
-                .bind(session.agent_no)
+                .bind(agent_no)
                 .bind(crate::context_rollover::MARKER)
                 .fetch_one(&mut **tx)
                 .await?;
@@ -587,7 +599,7 @@ macro_rules! impl_turn_cache_backend {
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
-                .bind(session.agent_no)
+                .bind(agent_no)
                 .fetch_optional(&mut **tx)
                 .await?;
             let (prompt_origin, idle_gap_ms) = match prompt_row {
@@ -616,11 +628,57 @@ macro_rules! impl_turn_cache_backend {
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
-                .bind(session.agent_no)
+                .bind(agent_no)
                 .fetch_one(&mut **tx)
                 .await?;
             let hibernated_between = hibernated_i != 0;
             let worker_restarted_between = restarted_i != 0;
+            Ok(Window {
+                previous: prev_turn_seq.zip(prev_turn_end_ms),
+                agent_switched,
+                renewed,
+                compacted,
+                prompt_origin,
+                idle_gap_ms,
+                hibernated: hibernated_between,
+                restarted: worker_restarted_between,
+            })
+        }
+
+        async fn $project_one_fn(
+            tx: &mut sqlx::Transaction<'_, $db>,
+            session_id: &str,
+            seq: i64,
+            occurred_at_ms: i64,
+            stop_reason: &str,
+            usage: Option<&TurnUsage>,
+            mode: ProjectionMode,
+        ) -> Result<bool> {
+            let Some(session) = $session_snapshot_fn(tx, session_id, seq).await? else {
+                return Ok(false);
+            };
+            let turn = Turn {
+                seq,
+                at_ms: occurred_at_ms,
+                stop_reason: stop_reason.to_owned(),
+                usage: usage.cloned(),
+                window: $window_fn(tx, session_id, session.agent_no, seq).await?,
+            };
+            $write_fact_fn(tx, session_id, &session, &turn, mode).await
+        }
+
+        #[allow(clippy::too_many_lines)]
+        async fn $write_fact_fn(
+            tx: &mut sqlx::Transaction<'_, $db>,
+            session_id: &str,
+            session: &SessionSnapshot,
+            turn: &Turn,
+            mode: ProjectionMode,
+        ) -> Result<bool> {
+            let Turn { seq, at_ms: occurred_at_ms, stop_reason, usage, window } = turn;
+            let (seq, occurred_at_ms, usage) = (*seq, *occurred_at_ms, usage.as_ref());
+            let prev_turn_seq = window.previous.map(|(seq, _)| seq);
+            let prev_turn_end_ms = window.previous.map(|(_, end_ms)| end_ms);
 
             let prev_fact: Option<(Option<String>, String, Option<String>, bool, bool)> =
                 match prev_turn_seq {
@@ -655,12 +713,12 @@ macro_rules! impl_turn_cache_backend {
             };
             let resume_cause = classify_resume_cause(&ResumeCauseInput {
                 has_prior_turn: prev_turn_end_ms.is_some(),
-                agent_switched,
-                renewed,
-                compacted,
+                agent_switched: window.agent_switched,
+                renewed: window.renewed,
+                compacted: window.compacted,
                 prev_compacted: prev_fact.as_ref().is_some_and(|(_, _, _, _, c)| *c),
-                hibernated_between,
-                worker_restarted_between,
+                hibernated_between: window.hibernated,
+                worker_restarted_between: window.restarted,
                 live_correlation: matches!(mode, ProjectionMode::Live),
                 prev_agent_session_id: prev_fact
                     .as_ref()
@@ -742,11 +800,11 @@ macro_rules! impl_turn_cache_backend {
                 .bind(provider_generation_digest)
                 .bind(model)
                 .bind(stop_reason_norm)
-                .bind(&prompt_origin)
+                .bind(&window.prompt_origin)
                 .bind(prev_turn_end_ms)
-                .bind(idle_gap_ms)
-                .bind(renewed)
-                .bind(compacted)
+                .bind(window.idle_gap_ms)
+                .bind(window.renewed)
+                .bind(window.compacted)
                 .bind(usage_observed)
                 .bind(normalized.map(|n| n.total_tokens))
                 .bind(normalized.map(|n| n.inclusive_input_tokens))
@@ -931,10 +989,11 @@ macro_rules! impl_turn_cache_backend {
             #[allow(clippy::too_many_lines)]
             pub(in crate::store) async fn backfill_turn_cache_facts_batch(
                 &self,
+                store: &Store,
                 scan_limit: usize,
                 retention_days: i64,
             ) -> Result<BackfillProgress> {
-                let limit = i64::try_from(scan_limit.clamp(1, 5_000)).unwrap_or(1_000);
+                let limit = scan_limit.clamp(1, 5_000);
                 let state = $backfill_state_fn(&self.pool).await?;
                 if state.completed_at_ms.is_some() {
                     return Ok(BackfillProgress {
@@ -949,75 +1008,20 @@ macro_rules! impl_turn_cache_backend {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let cutoff_ms =
                     now_ms.saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
-                let scan_sql = concat!(
-                    "SELECT e.session_id, e.seq, ", $e_ts_expr, " AS ts_ms, \
-                            CASE WHEN ", $e_kind_expr, " = 'turn_end' AND f.session_id IS NULL \
-                                 THEN e.payload ELSE NULL END AS turn_payload \
-                     FROM events e \
-                     JOIN sessions s ON s.id = e.session_id \
-                     LEFT JOIN turn_cache_facts f \
-                       ON f.session_id = e.session_id \
-                      AND f.session_created_at_ms = ", $s_created_expr, " \
-                      AND f.turn_end_seq = e.seq \
-                     WHERE (e.session_id, e.seq) > ($1, $2) \
-                     ORDER BY e.session_id ASC, e.seq ASC \
-                     LIMIT $3"
-                );
-                let scanned = sql::query(scan_sql)
-                    .bind(&state.cursor_session_id)
-                    .bind(state.cursor_seq)
-                    .bind(limit)
-                    .fetch_all(&self.pool)
-                    .await
-                    .context("scan events for turn_cache_facts backfill")?;
-
-                let scanned_count = scanned.len();
-                let mut last_session = state.cursor_session_id.clone();
-                let mut last_seq = state.cursor_seq;
-                let mut turn_candidates: Vec<(String, i64, i64, Value)> = Vec::new();
-                for row in scanned {
-                    let sid: String = row.try_get("session_id")?;
-                    let seq: i64 = row.try_get("seq")?;
-                    let ts_ms: i64 = row.try_get("ts_ms")?;
-                    let payload: Option<Value> = row.try_get("turn_payload")?;
-                    last_session.clone_from(&sid);
-                    last_seq = seq;
-                    if ts_ms >= cutoff_ms
-                        && let Some(payload) = payload
-                    {
-                        turn_candidates.push((sid, seq, ts_ms, payload));
-                    }
-                }
-
-                let completed = i64::try_from(scanned_count).unwrap_or(i64::MAX) < limit;
+                let scan = store.unprojected_turns(&state, limit, cutoff_ms).await?;
+                let completed = scan.completed;
                 let mut tx = $begin_tx_fn(&self.pool).await?;
                 let mut projected = 0usize;
                 let mut batch_oldest: Option<i64> = None;
-                for (sid, seq, ts_ms, payload) in turn_candidates {
-                    let stop_reason = payload
-                        .get("stop_reason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    let usage: Option<TurnUsage> = payload
-                        .get("usage")
-                        .filter(|value| !value.is_null())
-                        .and_then(|value| serde_json::from_value(value.clone()).ok());
-                    if $project_one_fn(
-                        &mut tx,
-                        &sid,
-                        seq,
-                        ts_ms,
-                        stop_reason,
-                        usage.as_ref(),
-                        ProjectionMode::BackfillMissing,
-                    )
-                    .await?
+                for (session_id, turn) in &scan.turns {
+                    let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
+                    let mode = ProjectionMode::BackfillMissing;
+                    if let Some(session) = session
+                        && $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
                     {
                         projected += 1;
-                        batch_oldest = Some(match batch_oldest {
-                            Some(current) => current.min(ts_ms),
-                            None => ts_ms,
-                        });
+                        let oldest = batch_oldest.unwrap_or(turn.at_ms);
+                        batch_oldest = Some(oldest.min(turn.at_ms));
                     }
                 }
 
@@ -1040,8 +1044,8 @@ macro_rules! impl_turn_cache_backend {
                         updated_at_ms = EXCLUDED.updated_at_ms"
                 );
                 sql::query(state_sql)
-                    .bind(&last_session)
-                    .bind(last_seq)
+                    .bind(&scan.cursor.0)
+                    .bind(scan.cursor.1)
                     .bind(completed_at_ms)
                     .bind(batch_oldest)
                     .bind(i64::try_from(projected).unwrap_or(0))
@@ -1052,12 +1056,30 @@ macro_rules! impl_turn_cache_backend {
                 sql::commit(tx).await?;
 
                 Ok(BackfillProgress {
-                    scanned_events: scanned_count,
+                    scanned_events: scan.rows,
                     rows_projected: projected,
                     completed,
-                    cursor_session_id: last_session,
-                    cursor_seq: last_seq,
+                    cursor_session_id: scan.cursor.0,
+                    cursor_seq: scan.cursor.1,
                 })
+            }
+
+            async fn write_turn_cache_fact(
+                &self,
+                session_id: &str,
+                turn: &Turn,
+                mode: ProjectionMode,
+            ) -> Result<bool> {
+                let mut tx = $begin_tx_fn(&self.pool).await?;
+                let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
+                let written = match session {
+                    Some(session) => {
+                        $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
+                    }
+                    None => false,
+                };
+                sql::commit(tx).await?;
+                Ok(written)
             }
 
             pub(in crate::store) async fn prune_turn_cache_facts(
@@ -1323,6 +1345,8 @@ impl_turn_cache_backend!(
     project_events_pg,
     project_missing_for_session_pg,
     project_turn_end_pg,
+    turn_window_pg,
+    write_fact_pg,
     session_snapshot_pg,
     backfill_state_pg,
     decode_agg_pg,
@@ -1352,6 +1376,8 @@ impl_turn_cache_backend!(
     project_events_sqlite,
     project_missing_for_session_sqlite,
     project_turn_end_sqlite,
+    turn_window_sqlite,
+    write_fact_sqlite,
     session_snapshot_sqlite,
     backfill_state_sqlite,
     decode_agg_sqlite,
@@ -1397,11 +1423,11 @@ impl Store {
     ) -> Result<BackfillProgress> {
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.backfill_turn_cache_facts_batch(scan_limit, retention_days)
+                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
                     .await
             }
             StorageBackend::Sqlite(db) => {
-                db.backfill_turn_cache_facts_batch(scan_limit, retention_days)
+                db.backfill_turn_cache_facts_batch(self, scan_limit, retention_days)
                     .await
             }
         }
