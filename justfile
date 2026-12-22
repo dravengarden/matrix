@@ -864,7 +864,8 @@ provider-antigravity-check: claude-remote-prepare
     for f in components/provider-runtime/packages/antigravity-acp/*.test.mjs; do
       if [[ "$f" != */facade.test.mjs ]]; then other+=("$f"); fi
     done
-    node --import ./tools/register-memory-client.mjs --test "${other[@]}" &
+    # A hung test would hold the host's gate slot without end.
+    node --import ./tools/register-memory-client.mjs --test --test-timeout=300000 "${other[@]}" &
     p_other=$!
     node tools/run-sharded-node-test.mjs --shards 8 components/provider-runtime/packages/antigravity-acp/facade.test.mjs &
     p_facade=$!
