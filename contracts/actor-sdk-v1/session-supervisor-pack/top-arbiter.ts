@@ -3,9 +3,13 @@
  * configurable Top Supervisor (`supervisor.strategy_eval`, default DeepSeek API).
  *
  * Pure ES module (zero network I/O, zero credential reads, zero Node/Bun APIs).
- * Enforces Finding #3 (source-hold liveness recheck), Finding #4 (per-slot
- * admissible candidate sets, unique slot assignment, omitted slot = wait,
- * full policy recheck), and Finding #8 (bounded durable recovery wake).
+ * Enforces:
+ * - cross-slot shared limits (<= 1 Claude switch per account+observation;
+ *   per-account headroom caps) and incremental `acceptedSoFar` rechecks
+ * - mandatory live `recheckSlotPolicy` (compile-time and runtime)
+ * - max 6 slots per request & <= 4 KiB payload splitting (never dropping slots)
+ * - slot-scaled `max_tokens` included in cost estimates
+ * - strict `reason_code` validation (`^[a-z0-9_]{1,64}$`)
  */
 
 import {
@@ -20,10 +24,26 @@ import {
 
 /** Max serialized anonymized request payload size (4 KiB). */
 export const MAX_ARBITER_REQUEST_BYTES = 4_096;
+/** Max slots packed into a single Top Supervisor request; larger outages split. */
+export const MAX_SLOTS_PER_ARBITER_REQUEST = 6;
+/** Output token scaling: base envelope + per-slot JSON allowance, capped at 512. */
+export const ARBITER_BASE_OUTPUT_TOKENS = 96;
+export const ARBITER_PER_SLOT_OUTPUT_TOKENS = 48;
+export const MAX_ARBITER_OUTPUT_TOKENS = 512;
+/** Strict identifier grammar for `reason_code` stored in receipts & notices. */
+export const ARBITER_REASON_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+
 /** DeepSeek V4.1 Flash peak pricing from models/prices.toml ($/1M tokens). */
 export const DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK = 0.3;
 export const DEEPSEEK_FLASH_PEAK_OUTPUT_USD_PER_MTOK = 1.2;
-export const DEFAULT_ARBITER_MAX_OUTPUT_TOKENS = 256;
+
+export function computeArbiterMaxTokens(slotCount: number): number {
+  const clamped = Math.max(1, Math.floor(slotCount));
+  return Math.min(
+    MAX_ARBITER_OUTPUT_TOKENS,
+    ARBITER_BASE_OUTPUT_TOKENS + clamped * ARBITER_PER_SLOT_OUTPUT_TOKENS,
+  );
+}
 
 export interface ArbiterSlotInput {
   readonly sessionId: string;
@@ -46,6 +66,7 @@ export interface AnonymizedCandidateFact {
   readonly scarcity: CandidateScarcity;
   readonly min_remaining_pct: number;
   readonly earliest_reset_min: number | null;
+  readonly max_slots_in_batch: number | null;
 }
 
 export interface AnonymizedSlotFact {
@@ -93,6 +114,9 @@ export interface CandidateTokenBinding {
   readonly agentId: string;
   readonly agentRevision: number;
   readonly custodyFamily: string;
+  readonly accountId: string;
+  readonly observationKey: string | null;
+  readonly maxAssignmentsInReply: number;
   readonly tier: CapabilityTier;
   readonly scarcity: CandidateScarcity;
 }
@@ -125,6 +149,8 @@ export interface ValidatedSlotAssignment {
   readonly action: "switch" | "wait" | "ask_owner";
   readonly agentId: string | null;
   readonly agentRevision: number | null;
+  readonly accountId: string | null;
+  readonly custodyFamily: string | null;
   readonly reasonCode: string;
 }
 
@@ -148,6 +174,8 @@ export interface PolicyRecheckInput {
   readonly binding: SlotTokenBinding;
   readonly chosenCandidate: CandidateTokenBinding | null;
   readonly action: "switch" | "wait" | "ask_owner";
+  /** Assignments already accepted earlier in this same reply for shared-limit checks. */
+  readonly acceptedSoFar: readonly ValidatedSlotAssignment[];
 }
 
 export type PolicyRecheckFn = (check: PolicyRecheckInput) => {
@@ -160,7 +188,9 @@ const SYSTEM_PROMPT = [
   "Input contains anonymized slot_tokens and candidate_tokens only.",
   "For each slot_token choose action in {switch, wait, ask_owner}.",
   "If action is switch, candidate_token MUST come from that slot's allowed_candidate_tokens.",
+  "Respect max_slots_in_batch (at most 1 anthropic switch per account observation).",
   "Never invent IDs, never assign a slot twice, never suggest tiers below rust_floor.",
+  "Use lowercase [a-z0-9_] reason_code (1..64 chars).",
   'Respond with strict JSON only: {"assignments":[{"slot_token":"slot_01","action":"switch|wait|ask_owner","candidate_token":"cand_01"|null,"reason_code":"..."}],"reason_code":"...","confidence":0.0,"short_rationale":"..."}',
 ].join(" ");
 
@@ -174,7 +204,7 @@ function estimateTokensFromBytes(bytes: number): number {
 
 export function estimateArbiterCallMaxCostUsd(
   estimatedInputTokens: number,
-  maxOutputTokens = DEFAULT_ARBITER_MAX_OUTPUT_TOKENS,
+  maxOutputTokens: number,
 ): number {
   const inputUsd = (estimatedInputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK;
   const outputUsd = (maxOutputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_OUTPUT_USD_PER_MTOK;
@@ -182,9 +212,9 @@ export function estimateArbiterCallMaxCostUsd(
 }
 
 /**
- * Build a strictly anonymized facts-only request for `supervisor.strategy_eval`.
- * Real session IDs, account IDs, agent IDs, paths, prompts and credentials never
- * leave this boundary.
+ * Build one strictly anonymized facts-only request for `supervisor.strategy_eval`
+ * (`<= MAX_SLOTS_PER_ARBITER_REQUEST` slots and `<= MAX_ARBITER_REQUEST_BYTES`).
+ * For larger outages call `buildTopArbiterRequests` to split without dropping slots.
  */
 export function buildTopArbiterRequest(
   slots: readonly ArbiterSlotInput[],
@@ -193,6 +223,11 @@ export function buildTopArbiterRequest(
 ): BuiltArbiterRequest {
   if (slots.length === 0) {
     throw new Error("buildTopArbiterRequest requires at least one slot");
+  }
+  if (slots.length > MAX_SLOTS_PER_ARBITER_REQUEST) {
+    throw new Error(
+      `slot count (${slots.length}) exceeds MAX_SLOTS_PER_ARBITER_REQUEST (${MAX_SLOTS_PER_ARBITER_REQUEST}); use buildTopArbiterRequests to split`,
+    );
   }
 
   const candKeyToToken = new Map<string, string>();
@@ -205,11 +240,18 @@ export function buildTopArbiterRequest(
     if (existing) return existing;
     const token = tokenIndex("cand", anonymizedCandidates.length);
     candKeyToToken.set(key, token);
+    const maxAssignmentsInReply =
+      candidate.custodyFamily === "anthropic"
+        ? 1
+        : (candidate.maxConcurrentAssignments ?? Number.MAX_SAFE_INTEGER);
     candidatesByToken.set(token, {
       candidateToken: token,
       agentId: candidate.agentId,
       agentRevision: candidate.agentRevision,
       custodyFamily: candidate.custodyFamily,
+      accountId: candidate.accountId,
+      observationKey: candidate.observationKey ?? null,
+      maxAssignmentsInReply,
       tier: candidate.tier,
       scarcity: candidate.scarcity,
     });
@@ -223,6 +265,8 @@ export function buildTopArbiterRequest(
         candidate.earliestResetInMs < Number.MAX_SAFE_INTEGER
           ? Math.max(0, Math.round(candidate.earliestResetInMs / 60_000))
           : null,
+      max_slots_in_batch:
+        maxAssignmentsInReply < Number.MAX_SAFE_INTEGER ? maxAssignmentsInReply : null,
     });
     return token;
   };
@@ -277,10 +321,11 @@ export function buildTopArbiterRequest(
     );
   }
 
+  const maxTokens = computeArbiterMaxTokens(slots.length);
   const chatRequest: ArbiterChatRequest = {
     model,
     temperature: 0,
-    max_tokens: DEFAULT_ARBITER_MAX_OUTPUT_TOKENS,
+    max_tokens: maxTokens,
     thinking: { type: "disabled" },
     response_format: { type: "json_object" },
     messages: [
@@ -298,8 +343,49 @@ export function buildTopArbiterRequest(
     tokenMap: { slotsByToken, candidatesByToken, orderedSlotTokens },
     payloadBytes,
     estimatedInputTokens,
-    maxEstimatedCostUsd: estimateArbiterCallMaxCostUsd(estimatedInputTokens),
+    maxEstimatedCostUsd: estimateArbiterCallMaxCostUsd(estimatedInputTokens, maxTokens),
   };
+}
+
+/**
+ * Fix 2c & 2d: Split arbitrary slot lists into ordered Top Supervisor requests,
+ * each obeying `<= MAX_SLOTS_PER_ARBITER_REQUEST` (6) and
+ * `<= MAX_ARBITER_REQUEST_BYTES` (4 KiB). Never silently drops any slot.
+ */
+export function buildTopArbiterRequests(
+  slots: readonly ArbiterSlotInput[],
+  nowMs: number,
+  model = "deepseek-flash",
+): readonly BuiltArbiterRequest[] {
+  if (slots.length === 0) {
+    throw new Error("buildTopArbiterRequests requires at least one slot");
+  }
+  const built: BuiltArbiterRequest[] = [];
+  let current: ArbiterSlotInput[] = [];
+  let currentBuilt: BuiltArbiterRequest | null = null;
+
+  for (const slot of slots) {
+    const candidateBatch = [...current, slot];
+    if (candidateBatch.length <= MAX_SLOTS_PER_ARBITER_REQUEST) {
+      try {
+        currentBuilt = buildTopArbiterRequest(candidateBatch, nowMs, model);
+        current = candidateBatch;
+        continue;
+      } catch {
+        // Exceeded 4 KiB payload limit with this slot; flush current batch and start a new one.
+      }
+    }
+    if (currentBuilt !== null) {
+      built.push(currentBuilt);
+    }
+    // Single slot must fit on its own; never silently drop it.
+    current = [slot];
+    currentBuilt = buildTopArbiterRequest(current, nowMs, model);
+  }
+  if (currentBuilt !== null) {
+    built.push(currentBuilt);
+  }
+  return built;
 }
 
 function failClosed(
@@ -325,6 +411,10 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+export function isValidReasonCode(value: unknown): value is string {
+  return typeof value === "string" && ARBITER_REASON_CODE_PATTERN.test(value);
+}
+
 function extractMessageContent(
   rawBody: string,
 ): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: string } {
@@ -336,7 +426,6 @@ function extractMessageContent(
     return { ok: false, code: "malformed_outer_json" };
   }
   if (!isPlainObject(parsed)) return { ok: false, code: "invalid_outer_shape" };
-  // Support both raw JSON content (direct unit-test payload) and OpenAI chat-completions envelope.
   if (Array.isArray(parsed.choices)) {
     const first = parsed.choices[0];
     if (!isPlainObject(first) || !isPlainObject(first.message)) {
@@ -355,13 +444,13 @@ function extractMessageContent(
  * Strictly validate a Top Supervisor response against `tokenMap`.
  *
  * Enforces:
+ * - required `recheckSlotPolicy` (both compile-time and runtime)
  * - transport/HTTP/budget failure -> deterministic bounded-wake fallback
- * - non-empty strict JSON with reason_code & confidence in [0, 1]
- * - unknown slot_token rejected
- * - duplicate slot_token rejected
- * - unknown candidate_token or candidate outside slot's allowed set rejected
+ * - strict JSON with `[a-z0-9_]{1,64}` reason_code & confidence in [0, 1]
+ * - unknown/duplicate slot_token rejected; unknown/cross-slot candidate rejected
+ * - cross-slot shared limits: <= 1 Claude assignment per account+observation
+ *   and <= `maxAssignmentsInReply` per account; passes `acceptedSoFar` to recheck
  * - omitted slot deterministically resolves to `wait`
- * - optional full policy + live source-hold revalidation before reservation
  */
 export function validateTopArbiterResponse(
   outcome: TopArbiterTransportOutcome,
@@ -370,11 +459,16 @@ export function validateTopArbiterResponse(
     readonly nowMs: number;
     readonly sourceResetAtMs: number | null;
     readonly nextUtcBudgetDayMs: number;
-    readonly recheckSlotPolicy?: PolicyRecheckFn;
+    readonly recheckSlotPolicy: PolicyRecheckFn;
   },
 ): ValidatedArbiterResult {
   const { nowMs, sourceResetAtMs, nextUtcBudgetDayMs, recheckSlotPolicy } = context;
   const reject = (code: string) => failClosed(code, nowMs, sourceResetAtMs, nextUtcBudgetDayMs);
+
+  // Fix 2b: Mandatory live policy recheck even for untyped callers.
+  if (typeof recheckSlotPolicy !== "function") {
+    return reject("missing_policy_recheck");
+  }
 
   switch (outcome.kind) {
     case "timeout":
@@ -403,6 +497,7 @@ export function validateTopArbiterResponse(
   }
   if (!isPlainObject(body)) return reject("invalid_decision_root");
   if (!nonEmptyString(body.reason_code)) return reject("missing_reason_code");
+  if (!isValidReasonCode(body.reason_code)) return reject("invalid_reason_code");
   if (
     typeof body.confidence !== "number" ||
     !Number.isFinite(body.confidence) ||
@@ -417,6 +512,9 @@ export function validateTopArbiterResponse(
     typeof body.short_rationale === "string" ? body.short_rationale.trim().slice(0, 240) : "";
 
   const seenSlots = new Set<string>();
+  const claudeObsCounts = new Map<string, number>();
+  const accountSlotCounts = new Map<string, number>();
+  const acceptedSoFar: ValidatedSlotAssignment[] = [];
   const resolvedBySlot = new Map<string, ValidatedSlotAssignment>();
 
   for (const item of body.assignments) {
@@ -431,7 +529,10 @@ export function validateTopArbiterResponse(
     if (action !== "switch" && action !== "wait" && action !== "ask_owner") {
       return reject("invalid_assignment_action");
     }
-    const itemReason = nonEmptyString(item.reason_code) ? item.reason_code : body.reason_code;
+    if (item.reason_code !== undefined && item.reason_code !== null) {
+      if (!isValidReasonCode(item.reason_code)) return reject("invalid_assignment_reason_code");
+    }
+    const itemReason = isValidReasonCode(item.reason_code) ? item.reason_code : body.reason_code;
 
     let chosenCandidate: CandidateTokenBinding | null = null;
     if (action === "switch") {
@@ -442,30 +543,52 @@ export function validateTopArbiterResponse(
       const boundCandidate = tokenMap.candidatesByToken.get(item.candidate_token);
       if (!boundCandidate) return reject("unknown_candidate_token");
       chosenCandidate = boundCandidate;
+
+      // Fix 2a: Cross-slot shared limits enforced directly inside the validator.
+      if (chosenCandidate.custodyFamily === "anthropic") {
+        const obsKey = `${chosenCandidate.accountId}:${chosenCandidate.observationKey ?? "current"}`;
+        if ((claudeObsCounts.get(obsKey) ?? 0) >= 1) {
+          return reject("claude_observation_limit_exceeded");
+        }
+      }
+      const acctKey = `${chosenCandidate.custodyFamily}:${chosenCandidate.accountId}`;
+      if ((accountSlotCounts.get(acctKey) ?? 0) >= chosenCandidate.maxAssignmentsInReply) {
+        return reject("account_shared_limit_exceeded");
+      }
     } else if (item.candidate_token !== null && item.candidate_token !== undefined) {
       return reject("non_switch_unexpected_candidate_token");
     }
 
-    if (recheckSlotPolicy) {
-      const check = recheckSlotPolicy({
-        binding: slotBinding,
-        chosenCandidate,
-        action,
-      });
-      if (!check.ok) return reject(check.rejectCode ?? "policy_recheck_failed");
-    }
+    const check = recheckSlotPolicy({
+      binding: slotBinding,
+      chosenCandidate,
+      action,
+      acceptedSoFar: [...acceptedSoFar],
+    });
+    if (!check.ok) return reject(check.rejectCode ?? "policy_recheck_failed");
 
-    resolvedBySlot.set(item.slot_token, {
+    const assignment: ValidatedSlotAssignment = {
       sessionId: slotBinding.sessionId,
       slotToken: item.slot_token,
       action,
       agentId: chosenCandidate?.agentId ?? null,
       agentRevision: chosenCandidate?.agentRevision ?? null,
+      accountId: chosenCandidate?.accountId ?? null,
+      custodyFamily: chosenCandidate?.custodyFamily ?? null,
       reasonCode: itemReason,
-    });
+    };
+    if (chosenCandidate) {
+      if (chosenCandidate.custodyFamily === "anthropic") {
+        const obsKey = `${chosenCandidate.accountId}:${chosenCandidate.observationKey ?? "current"}`;
+        claudeObsCounts.set(obsKey, (claudeObsCounts.get(obsKey) ?? 0) + 1);
+      }
+      const acctKey = `${chosenCandidate.custodyFamily}:${chosenCandidate.accountId}`;
+      accountSlotCounts.set(acctKey, (accountSlotCounts.get(acctKey) ?? 0) + 1);
+    }
+    acceptedSoFar.push(assignment);
+    resolvedBySlot.set(item.slot_token, assignment);
   }
 
-  // Finding #4: An omitted slot deterministically means "wait".
   const assignments: ValidatedSlotAssignment[] = [];
   for (const slotToken of tokenMap.orderedSlotTokens) {
     const existing = resolvedBySlot.get(slotToken);
@@ -479,6 +602,8 @@ export function validateTopArbiterResponse(
         action: "wait",
         agentId: null,
         agentRevision: null,
+        accountId: null,
+        custodyFamily: null,
         reasonCode: "omitted_slot_wait",
       });
     }

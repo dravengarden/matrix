@@ -9,6 +9,7 @@ import {
   decideFromTable,
   enforceDifficultyFloor,
   evaluateSwitchStrategy,
+  evaluateSwitchStrategyBatch,
   normalizeQuotaGroup,
   reconcileOutageId,
   type CandidateInput,
@@ -278,4 +279,41 @@ test("all 60 pre-labelled R0 scenarios match their independently authored expect
       );
     }
   }
+});
+
+test("Fix 2a L1: multi-slot same-tick deterministic evaluation admits at most 1 Claude switch per observation and respects 1-slot headroom", () => {
+  const claudeScenario = R0_LABELLED_SCENARIOS.find(
+    (s) => s.id === "hb-08-claude-25pct-5h-admitted",
+  )!;
+  const slot1 = {
+    ...claudeScenario.input,
+    source: { ...claudeScenario.input.source, sessionId: "sess-tick-1" },
+  };
+  const slot2 = {
+    ...claudeScenario.input,
+    source: { ...claudeScenario.input.source, sessionId: "sess-tick-2" },
+  };
+  const decisions = evaluateSwitchStrategyBatch([slot1, slot2]);
+  assertEquals(decisions.length, 2);
+  assertEquals(decisions[0]!.outcome.action, "switch");
+  assertEquals(decisions[1]!.outcome.action, "pause_ask");
+  assertEquals(decisions[1]!.rejectedReasons["claude-ovh-t2"], "claude_one_per_observation_cap");
+
+  // Also verify non-Claude 1-slot headroom cap across 2 sessions in the same tick.
+  const codexScenario = R0_LABELLED_SCENARIOS.find((s) => s.id === "hb-02-routine-20pct-admitted")!;
+  const tightCand = { ...codexScenario.input.candidates[0]!, maxAssignmentsPerTick: 1 };
+  const c1 = {
+    ...codexScenario.input,
+    source: { ...codexScenario.input.source, sessionId: "sess-tight-1" },
+    candidates: [tightCand],
+  };
+  const c2 = {
+    ...codexScenario.input,
+    source: { ...codexScenario.input.source, sessionId: "sess-tight-2" },
+    candidates: [tightCand],
+  };
+  const tightDecisions = evaluateSwitchStrategyBatch([c1, c2]);
+  assertEquals(tightDecisions[0]!.outcome.action, "switch");
+  assertEquals(tightDecisions[1]!.outcome.action, "pause_ask");
+  assertEquals(tightDecisions[1]!.rejectedReasons["c-20"], "account_shared_limit_exceeded");
 });

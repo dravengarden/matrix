@@ -27,10 +27,9 @@ import {
   type LabelledScenario,
 } from "../contracts/actor-sdk-v1/session-supervisor-pack/replay-scenarios.ts";
 import {
-  buildTopArbiterRequest,
+  buildTopArbiterRequests,
   DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK,
   DEEPSEEK_FLASH_PEAK_OUTPUT_USD_PER_MTOK,
-  DEFAULT_ARBITER_MAX_OUTPUT_TOKENS,
   type ArbiterSlotInput,
   type BuiltArbiterRequest,
 } from "../contracts/actor-sdk-v1/session-supervisor-pack/top-arbiter.ts";
@@ -446,7 +445,9 @@ function evaluateProfile(
       switchesSoFar: input.hysteresis.rootWorkSwitchesCumulative,
       admissibleCandidates: decision.rankedAdmissible,
     };
-    l3Cases.push({ caseId, source, built: buildTopArbiterRequest([slot], input.nowMs) });
+    for (const built of buildTopArbiterRequests([slot], input.nowMs)) {
+      l3Cases.push({ caseId, source, built });
+    }
   };
 
   for (const s of scenarios) {
@@ -551,7 +552,7 @@ export function runOfflineReplay(dbPath: string | null = null): ReplayReport {
 
   const l3Cases = defaultEval.l3Cases;
   const totalInputTokens = l3Cases.reduce((acc, c) => acc + c.built.estimatedInputTokens, 0);
-  const maxOutputTokens = l3Cases.length * DEFAULT_ARBITER_MAX_OUTPUT_TOKENS;
+  const maxOutputTokens = l3Cases.reduce((acc, c) => acc + c.built.chatRequest.max_tokens, 0);
   const peakCost =
     (totalInputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_INPUT_USD_PER_MTOK +
     (maxOutputTokens / 1_000_000) * DEEPSEEK_FLASH_PEAK_OUTPUT_USD_PER_MTOK;

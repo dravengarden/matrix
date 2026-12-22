@@ -205,18 +205,23 @@ validated across alternative cutoffs in R0 replay.
 
 - **Anonymized per-slot wire & strict response check:** Rust maps every real
   `session_id`, `account_id`, `agent_id` and path to ephemeral per-call tokens
-  (`slot_1`, `cand_1`) with structured facts only (≤ 4 KiB; **zero** prompts,
-  code, transcripts, credentials or account names). Each slot carries its own
-  Rust-built **`allowedCandidateTokens[]`**. The strict response validator
-  rejects any malformed/empty/whitespace JSON, unknown `slotToken`, duplicate
-  `slotToken`, candidate token outside that slot's `allowedCandidateTokens`,
-  missing `reasonCode` or out-of-range `confidence`. An **omitted slot**
-  deterministically resolves to **`wait`**. Rust revalidates the full policy,
-  `rust_floor`, source hold liveness and L0 gates before every reservation.
-  L3 has zero write tools, cannot alter policy/budget/gates, enforces Rust caps
-  (`$0.02/day` host, `2 calls/day/session`), and records an immutable decision
-  receipt visible in the transcript marker/card (owner Cancel while `planned`,
-  Switch Back & Pin after dispatch, manual Resume on parked plans).
+  (`slot_1`, `cand_1`) with structured facts only (**≤ 6 slots/request**,
+  **≤ 4 KiB/request** — larger outages split across sequential requests and
+  never silently drop slots; `max_tokens` scales with slot count and is priced
+  into the budget; **zero** prompts, code, transcripts, credentials or account
+  names). Each slot carries its own Rust-built **`allowedCandidateTokens[]`**.
+  The strict response validator requires a live `recheckSlotPolicy` callback
+  (receiving `acceptedSoFar`), enforces cross-slot shared limits (**≤ 1**
+  Claude assignment per `(account, observation)` and per-account headroom caps
+  in one reply — matching sequential reservation on the deterministic L1 path),
+  rejects malformed/empty/whitespace JSON, unknown/duplicate `slotToken`,
+  out-of-set candidates, invalid `reason_code` (strictly `[a-z0-9_]{1,64}`) or
+  out-of-range `confidence`, and treats **omitted slots** as **`wait`**. Rust
+  revalidates full policy, `rust_floor`, source-hold liveness and L0 gates
+  before every reservation. L3 has zero write tools, cannot alter policy/
+  budget/gates, enforces Rust caps (`$0.02/day` host, `2 calls/day/session`),
+  and records immutable receipts (owner Cancel, Switch Back & Pin, manual
+  Resume).
 - **Staged rollout & calibration gates:**
   - **R0 → R1 (Offline replay, facts-only, ≤ $0.02 DeepSeek cost):** All Hawk
     historical quota/hold windows + **≥ 50 pre-labelled scenarios** (expected
@@ -461,11 +466,15 @@ API defaulting to DeepSeek API (`deepseek-flash`, `thinking: disabled`,
 never Machine credential files) + optional secondary plain API, 10 s / 15 s
 timeout, 1 attempt, 0 retries, Rust caps ($0.02/day host, 2 calls/day/session).
 Rust sends anonymized ephemeral-ID facts with per-slot
-`allowedCandidateTokens[]`, rejects unknown/duplicate slots, out-of-set
-candidates or bad/empty JSON, treats omitted slots as `wait`, revalidates full
-policy + `rust_floor` before reservation, writes an immutable receipt, and on
-failure parks via `RequestPause(wait)` + `EscalateOnce` + one bounded durable
-`Wake` (`min(source_reset, next_utc_budget_day, 60 m)`, plus manual Resume).
+`allowedCandidateTokens[]` (**≤ 6 slots/request**, **≤ 4 KiB**, splitting
+larger outages without dropping slots, `max_tokens` scaled with slot count),
+requires live `recheckSlotPolicy` with `acceptedSoFar`, enforces cross-slot
+Claude/headroom limits, rejects unknown/duplicate slots, out-of-set candidates,
+non-`[a-z0-9_]{1,64}` `reason_code` or bad/empty JSON, treats omitted slots as
+`wait`, revalidates full policy + `rust_floor` before reservation, writes an
+immutable receipt, and on failure parks via `RequestPause(wait)` +
+`EscalateOnce` + one bounded durable `Wake` (`min(source_reset,
+next_utc_budget_day, 60 m)`, plus manual Resume).
 Rollout follows `R0` (Hawk history + ≥ 50 pre-labelled scenarios + threshold
 comparison, ≤ $0.02) → `R1` → `R2` → `R3`. Slice 5 `supervisor.behaviour_eval`
 stays off until its 118+118 offline study passes.

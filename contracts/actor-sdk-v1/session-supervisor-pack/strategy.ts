@@ -162,6 +162,10 @@ export interface CandidateInput {
   readonly claudeSwitchFlagEnabled?: boolean;
   readonly claudeOvhReady?: boolean;
   readonly claudeObservationSlotAvailable?: boolean;
+  /** Optional explicit observation key for Claude C5 1-per-observation tracking. */
+  readonly claudeObservationKey?: string | null;
+  /** Optional max concurrent assignments this account's headroom allows in one tick/reply. */
+  readonly maxAssignmentsPerTick?: number;
   /** Antigravity req-zvd62w admission flags (ignored for non-Antigravity). */
   readonly antigravityAdmittedNamedOnly?: boolean;
   /** Paid API USD budget check (ignored for subscriptions). */
@@ -229,6 +233,10 @@ export interface RankedCandidate {
   readonly scarcity: CandidateScarcity;
   readonly minRemainingPct: number;
   readonly earliestResetInMs: number;
+  /** Fresh observation identity (Claude C5) used for cross-slot deduplication. */
+  readonly observationKey?: string | null;
+  /** Max assignments this account can absorb in one tick/reply (Claude is always 1). */
+  readonly maxConcurrentAssignments?: number;
 }
 
 export type StrategyOutcome =
@@ -595,6 +603,9 @@ function l0RejectReason(
     if (!candidate.claudeSwitchFlagEnabled) return "claude_migration_gate_off";
     if (!candidate.claudeOvhReady) return "claude_ovh_required";
     if (candidate.claudeObservationSlotAvailable === false) return "claude_one_per_observation_cap";
+  }
+  if (candidate.maxAssignmentsPerTick !== undefined && candidate.maxAssignmentsPerTick <= 0) {
+    return "account_shared_limit_exceeded";
   }
   if (candidate.custodyFamily === "antigravity" && !candidate.antigravityAdmittedNamedOnly) {
     return "antigravity_not_admitted_named_only";
@@ -1058,6 +1069,16 @@ export function evaluateSwitchStrategy(
       weakerCandidateIds.push(candidate.agentId);
       continue;
     }
+    const firstObserved = candidate.windows.find(
+      (w) => !w.notApplicable && w.observedAtMs !== null,
+    )?.observedAtMs;
+    const observationKey =
+      candidate.claudeObservationKey ??
+      (firstObserved !== null && firstObserved !== undefined ? String(firstObserved) : null);
+    const maxConcurrentAssignments =
+      candidate.custodyFamily === "anthropic"
+        ? 1
+        : (candidate.maxAssignmentsPerTick ?? Number.MAX_SAFE_INTEGER);
     admissible.push({
       agentId: candidate.agentId,
       agentRevision: candidate.agentRevision,
@@ -1068,6 +1089,8 @@ export function evaluateSwitchStrategy(
       scarcity: agg.scarcity,
       minRemainingPct: agg.minRemainingPct,
       earliestResetInMs: agg.earliestResetInMs,
+      observationKey,
+      maxConcurrentAssignments,
     });
   }
 
@@ -1115,4 +1138,68 @@ export function evaluateSwitchStrategy(
   }
 
   return base(rawOutcome, poolClass, tieState, winningPool, rejectedReasons);
+}
+
+function candidateObservationKey(candidate: CandidateInput): string {
+  if (candidate.claudeObservationKey) return candidate.claudeObservationKey;
+  const firstObserved = candidate.windows.find(
+    (w) => !w.notApplicable && w.observedAtMs !== null,
+  )?.observedAtMs;
+  return firstObserved !== null && firstObserved !== undefined ? String(firstObserved) : "current";
+}
+
+/**
+ * Fix 2a (L1 multi-slot path): evaluate several sessions decided in the same
+ * tick sequentially while tracking shared per-account reservations so two
+ * sessions never claim the same Claude observation (C5) or exceed a tight
+ * account's per-tick headroom capacity.
+ */
+export function evaluateSwitchStrategyBatch(
+  inputs: readonly StrategyInput[],
+  thresholds: StrategyThresholds = DEFAULT_THRESHOLDS,
+): readonly StrategyDecision[] {
+  const usedClaudeObs = new Set<string>();
+  const usedPerAccount = new Map<string, number>();
+  const results: StrategyDecision[] = [];
+
+  for (const input of inputs) {
+    const adjustedCandidates = input.candidates.map((candidate) => {
+      const acctKey = `${candidate.custodyFamily}:${candidate.accountId}`;
+      const usedCount = usedPerAccount.get(acctKey) ?? 0;
+      const claudeObsKey = `${candidate.accountId}:${candidateObservationKey(candidate)}`;
+      const claudeExhausted =
+        candidate.custodyFamily === "anthropic" && usedClaudeObs.has(claudeObsKey);
+      const remainingTickCap =
+        candidate.maxAssignmentsPerTick !== undefined
+          ? Math.max(0, candidate.maxAssignmentsPerTick - usedCount)
+          : undefined;
+      if (!claudeExhausted && remainingTickCap === candidate.maxAssignmentsPerTick) {
+        return candidate;
+      }
+      return {
+        ...candidate,
+        ...(claudeExhausted ? { claudeObservationSlotAvailable: false } : {}),
+        ...(remainingTickCap !== undefined ? { maxAssignmentsPerTick: remainingTickCap } : {}),
+      };
+    });
+
+    const decision = evaluateSwitchStrategy(
+      { ...input, candidates: adjustedCandidates },
+      thresholds,
+    );
+    results.push(decision);
+
+    if (decision.outcome.action === "switch") {
+      const chosenId = decision.outcome.candidateId;
+      const chosen = adjustedCandidates.find((c) => c.agentId === chosenId);
+      if (chosen) {
+        const acctKey = `${chosen.custodyFamily}:${chosen.accountId}`;
+        usedPerAccount.set(acctKey, (usedPerAccount.get(acctKey) ?? 0) + 1);
+        if (chosen.custodyFamily === "anthropic") {
+          usedClaudeObs.add(`${chosen.accountId}:${candidateObservationKey(chosen)}`);
+        }
+      }
+    }
+  }
+  return results;
 }

@@ -3,6 +3,9 @@ import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import type { RankedCandidate } from "./strategy.ts";
 import {
   buildTopArbiterRequest,
+  buildTopArbiterRequests,
+  MAX_ARBITER_REQUEST_BYTES,
+  MAX_SLOTS_PER_ARBITER_REQUEST,
   validateTopArbiterResponse,
   type ArbiterSlotInput,
 } from "./top-arbiter.ts";
@@ -100,6 +103,7 @@ test("strict response validation rejects wrong slot, duplicate slot, unknown can
     nowMs: NOW,
     sourceResetAtMs: NOW + 3 * 24 * HOUR,
     nextUtcBudgetDayMs: NEXT_DAY,
+    recheckSlotPolicy: () => ({ ok: true }),
   };
 
   // 1. Valid response with omitted second slot -> slot_01 switches, omitted slot_02 waits.
@@ -278,4 +282,274 @@ test("strict response validation rejects wrong slot, duplicate slot, unknown can
   );
   assertEquals(sourceRecovered.ok, false);
   if (!sourceRecovered.ok) assertEquals(sourceRecovered.failureCode, "source_hold_cleared");
+});
+
+test("Fix 2a: validator rejects assigning two slots to the same Claude observation or 1-slot account and passes acceptedSoFar to recheck", () => {
+  const claudeShared: RankedCandidate = {
+    ...CAND_CLAUDE_T3,
+    agentId: "agent-claude-shared",
+    accountId: "acct-claude-shared",
+  };
+  const codexTight: RankedCandidate = {
+    ...CAND_CODEX_T2,
+    agentId: "agent-codex-tight",
+    accountId: "acct-codex-tight",
+    maxConcurrentAssignments: 1,
+  };
+  const slots: ArbiterSlotInput[] = [
+    {
+      ...twoSlotInputs()[0]!,
+      sessionId: "sess-a",
+      rustDifficultyFloor: "hard",
+      effectiveDifficulty: "hard",
+      admissibleCandidates: [claudeShared, codexTight],
+    },
+    {
+      ...twoSlotInputs()[1]!,
+      sessionId: "sess-b",
+      rustDifficultyFloor: "hard",
+      effectiveDifficulty: "hard",
+      admissibleCandidates: [claudeShared, codexTight],
+    },
+  ];
+  const built = buildTopArbiterRequest(slots, NOW);
+  const seenAcceptedCounts: number[] = [];
+
+  // Two slots assigned to the same Claude account/observation -> MUST fail.
+  const doubleClaude = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
+            { slot_token: "slot_02", action: "switch", candidate_token: "cand_01" },
+          ],
+          reason_code: "double_claude",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: (check: { readonly acceptedSoFar?: readonly unknown[] }) => {
+        seenAcceptedCounts.push(check.acceptedSoFar?.length ?? -1);
+        return { ok: true };
+      },
+    },
+  );
+  assertEquals(doubleClaude.ok, false);
+  if (!doubleClaude.ok) {
+    assertEquals(doubleClaude.failureCode, "claude_observation_limit_exceeded");
+  }
+
+  // Two slots assigned to a non-Claude account whose headroom fits only 1 session -> MUST fail.
+  const doubleTight = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_02" },
+            { slot_token: "slot_02", action: "switch", candidate_token: "cand_02" },
+          ],
+          reason_code: "double_tight",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: () => ({ ok: true }),
+    },
+  );
+  assertEquals(doubleTight.ok, false);
+  if (!doubleTight.ok) {
+    assertEquals(doubleTight.failureCode, "account_shared_limit_exceeded");
+  }
+
+  // Distinct accounts succeed and recheck receives acceptedSoFar incrementally (0, then 1).
+  seenAcceptedCounts.length = 0;
+  const distinctOk = validateTopArbiterResponse(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [
+            { slot_token: "slot_01", action: "switch", candidate_token: "cand_01" },
+            { slot_token: "slot_02", action: "switch", candidate_token: "cand_02" },
+          ],
+          reason_code: "spread_accounts",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+      recheckSlotPolicy: (check: { readonly acceptedSoFar?: readonly unknown[] }) => {
+        seenAcceptedCounts.push(check.acceptedSoFar?.length ?? -1);
+        return { ok: true };
+      },
+    },
+  );
+  assertEquals(distinctOk.ok, true);
+  assertEquals(seenAcceptedCounts, [0, 1]);
+});
+
+test("Fix 2b: omitting recheckSlotPolicy fails closed at runtime as well as compile time", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const res = (
+    validateTopArbiterResponse as (
+      ...args: unknown[]
+    ) => ReturnType<typeof validateTopArbiterResponse>
+  )(
+    {
+      kind: "http_ok",
+      status: 200,
+      rawBody: wrapOpenAi(
+        JSON.stringify({
+          assignments: [{ slot_token: "slot_01", action: "switch", candidate_token: "cand_01" }],
+          reason_code: "ok_switch",
+          confidence: 0.9,
+        }),
+      ),
+    },
+    built.tokenMap,
+    {
+      nowMs: NOW,
+      sourceResetAtMs: NOW + 3 * 24 * HOUR,
+      nextUtcBudgetDayMs: NEXT_DAY,
+    },
+  );
+  assertEquals(res.ok, false);
+  if (!res.ok) assertEquals(res.failureCode, "missing_policy_recheck");
+});
+
+test("Fix 2c & 2d: max_tokens scales with slot count and >6 slots or >4 KiB payloads split without dropping slots", () => {
+  // 12 slots -> split into 2 requests of <= 6 slots, scaled max_tokens > 256, zero dropped slots.
+  const twelveSlots: ArbiterSlotInput[] = Array.from({ length: 12 }, (_, i) => ({
+    ...twoSlotInputs()[0]!,
+    sessionId: `sess-batch-${i + 1}`,
+    admissibleCandidates: [CAND_CODEX_T2, CAND_CLAUDE_T3],
+  }));
+  const batches = buildTopArbiterRequests(twelveSlots, NOW);
+  assertEquals(batches.length, 2);
+  assertEquals(batches[0]!.payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
+  assertEquals(batches[1]!.payload.slots.length, MAX_SLOTS_PER_ARBITER_REQUEST);
+  assert(
+    batches[0]!.chatRequest.max_tokens >= 350,
+    `6-slot max_tokens must scale above 256, got ${batches[0]!.chatRequest.max_tokens}`,
+  );
+  const coveredSessions = batches.flatMap((b) =>
+    b.tokenMap.orderedSlotTokens.map((t) => b.tokenMap.slotsByToken.get(t)!.sessionId),
+  );
+  assertEquals(
+    coveredSessions,
+    twelveSlots.map((s) => s.sessionId),
+  );
+
+  // Heavy candidate lists exceeding 4 KiB across 6 slots -> splits strictly under 4096 bytes per chunk.
+  const manyCands: RankedCandidate[] = Array.from({ length: 18 }, (_, i) => ({
+    ...CAND_CODEX_T2,
+    agentId: `agent-cand-${i + 1}`,
+    accountId: `acct-cand-${i + 1}`,
+    custodyFamily: `family_${i + 1}`,
+  }));
+  const wideSlots: ArbiterSlotInput[] = Array.from({ length: 6 }, (_, i) => ({
+    ...twoSlotInputs()[0]!,
+    sessionId: `sess-wide-${i + 1}`,
+    admissibleCandidates: manyCands,
+  }));
+  const splitBySize = buildTopArbiterRequests(wideSlots, NOW);
+  assert(splitBySize.length >= 2, "wide >4 KiB batch must split across multiple requests");
+  for (const chunk of splitBySize) {
+    assert(chunk.payloadBytes <= MAX_ARBITER_REQUEST_BYTES);
+    assert(chunk.payload.slots.length <= MAX_SLOTS_PER_ARBITER_REQUEST);
+  }
+  const wideCovered = splitBySize.flatMap((b) =>
+    b.tokenMap.orderedSlotTokens.map((t) => b.tokenMap.slotsByToken.get(t)!.sessionId),
+  );
+  assertEquals(
+    wideCovered,
+    wideSlots.map((s) => s.sessionId),
+  );
+});
+
+test("Fix 2e: reason_code is bounded in length and restricted to [a-z0-9_]", () => {
+  const built = buildTopArbiterRequest(twoSlotInputs(), NOW);
+  const badCodes = [
+    "UPPER_CASE",
+    "has spaces",
+    "has-hyphen",
+    "semi;colon",
+    "line\nbreak",
+    "<b>xss</b>",
+    "a".repeat(65),
+  ];
+  for (const bad of badCodes) {
+    const topBad = validateTopArbiterResponse(
+      {
+        kind: "http_ok",
+        status: 200,
+        rawBody: wrapOpenAi(
+          JSON.stringify({
+            assignments: [{ slot_token: "slot_01", action: "wait", candidate_token: null }],
+            reason_code: bad,
+            confidence: 0.9,
+          }),
+        ),
+      },
+      built.tokenMap,
+      {
+        nowMs: NOW,
+        sourceResetAtMs: NOW + 3 * 24 * HOUR,
+        nextUtcBudgetDayMs: NEXT_DAY,
+        recheckSlotPolicy: () => ({ ok: true }),
+      },
+    );
+    assertEquals(topBad.ok, false, `top reason_code "${bad}" must be rejected`);
+    if (!topBad.ok) assertEquals(topBad.failureCode, "invalid_reason_code");
+
+    const itemBad = validateTopArbiterResponse(
+      {
+        kind: "http_ok",
+        status: 200,
+        rawBody: wrapOpenAi(
+          JSON.stringify({
+            assignments: [
+              {
+                slot_token: "slot_01",
+                action: "wait",
+                candidate_token: null,
+                reason_code: bad,
+              },
+            ],
+            reason_code: "valid_top_code",
+            confidence: 0.9,
+          }),
+        ),
+      },
+      built.tokenMap,
+      {
+        nowMs: NOW,
+        sourceResetAtMs: NOW + 3 * 24 * HOUR,
+        nextUtcBudgetDayMs: NEXT_DAY,
+        recheckSlotPolicy: () => ({ ok: true }),
+      },
+    );
+    assertEquals(itemBad.ok, false, `assignment reason_code "${bad}" must be rejected`);
+    if (!itemBad.ok) assertEquals(itemBad.failureCode, "invalid_assignment_reason_code");
+  }
 });
