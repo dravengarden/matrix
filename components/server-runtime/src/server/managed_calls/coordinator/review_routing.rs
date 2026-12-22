@@ -132,7 +132,7 @@ pub(super) async fn config_for_request(
 }
 
 /// A Provider's review view for capabilities: routine order, routing and
-/// whether any reviewer is eligible once the caller's own model is excluded.
+/// whether any reviewer is eligible for this caller.
 #[allow(clippy::too_many_arguments)] // Shared capability/admission inputs.
 pub(super) fn review_fields(
     state: &AppState,
@@ -794,6 +794,9 @@ async fn first_ready(
     preference: &agent_tools::ReviewPreferences,
     config: Option<&ReviewSkillConfig>,
 ) -> Result<ReadyTarget, &'static str> {
+    // `choose` put the caller's own family last. It answers only when no
+    // other vendor can, so neither its rank nor its pin competes with theirs.
+    let own = |agent: &str| agent_tools::same_family(agent, &meta.provider);
     // Preserve explicitly pinned analysis Tools options and native defaults,
     // as well as the caller-supplied continuation/provider/preset boundary.
     let priority = config.filter(|_| {
@@ -801,11 +804,15 @@ async fn first_ready(
             || (request.purpose == Purpose::Analysis
                 && targets
                     .iter()
+                    .filter(|t| !own(&t.agent))
                     .all(|t| t.preset.is_none() && t.options.is_none()))
     });
     let mut refusal = None;
     let mut best: Option<(usize, ReadyTarget)> = None;
     for target in targets {
+        if best.is_some() && own(&target.agent) {
+            break;
+        }
         let ready = match ready_target(state, meta, ledger, target, request, continued).await {
             Ok(ready) => ready,
             Err(reason) => {
@@ -940,6 +947,7 @@ fn provider_ids(targets: &[agent_tools::CallTarget]) -> Vec<&str> {
 }
 
 fn preview_order(
+    parent: &str,
     providers: &[Value],
     targets: &[agent_tools::CallTarget],
     route_path: &str,
@@ -982,7 +990,12 @@ fn preview_order(
         } else {
             route.map_or(Value::Null, |route| route["preset"].clone())
         };
-        ranked.push((priority, json!({"provider":target.agent,"preset":preset})));
+        // As in `first_ready`: the caller's own family never outranks others.
+        let own = agent_tools::same_family(&target.agent, parent);
+        ranked.push((
+            (own, priority),
+            json!({"provider":target.agent,"preset":preset}),
+        ));
     }
     ranked.sort_by_key(|(priority, _)| *priority);
     ranked.into_iter().map(|(_, entry)| entry).collect()
@@ -1014,9 +1027,11 @@ pub(super) fn project_auto_routes(
                 .any(|target| target.agent == "antigravity"));
     let pinned_analysis = analysis
         .iter()
+        .filter(|t| !agent_tools::same_family(&t.agent, parent))
         .any(|t| t.preset.is_some() || t.options.is_some());
     let order = |targets, path| {
         preview_order(
+            parent,
             providers,
             targets,
             path,
@@ -1030,7 +1045,7 @@ pub(super) fn project_auto_routes(
         "high":order(&review,"/review_routing/high"),
         "design":order(&design,"/review_routing/design"),
         "design_high":order(&design,"/review_routing/design_high"),
-        "analysis":preview_order(providers,&analysis,"/analysis_routing/automatic",false,pinned_analysis || policy.default != agent_tools::AUTO,true),
+        "analysis":preview_order(parent,providers,&analysis,"/analysis_routing/automatic",false,pinned_analysis || policy.default != agent_tools::AUTO,true),
     });
 }
 
@@ -1163,6 +1178,13 @@ mod skills_routing_tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("matrix-pi-gemini"))
+        );
+        // The better-ranked Claude entry is a Claude caller's own family: it
+        // follows the other vendor, whatever its priority.
+        project_auto_routes(&mut payload, &policy, "claude-deepseek", true);
+        assert_eq!(
+            payload["auto_routing"]["routine"],
+            json!([{"provider":"codex","preset":"sol-max"},{"provider":"claude-code","preset":"opus-high"}])
         );
         policy.default = "codex".into();
         project_auto_routes(&mut payload, &policy, "grok", true);

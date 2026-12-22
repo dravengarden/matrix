@@ -15,7 +15,7 @@ pub(super) fn qualify(p: &mut EffectivePolicy, caller: &str) {
             .chain(configured.iter().map(String::as_str))
         {
             let listed = configured.contains(name);
-            let own = !agent_tools::target_allowed_for_caller(name, caller);
+            let own = agent_tools::same_family(name, caller);
             let context = agent_tools::context_only(name);
             if listed {
                 grants.insert(format!("configured:{name}"));
@@ -23,7 +23,7 @@ pub(super) fn qualify(p: &mut EffectivePolicy, caller: &str) {
             if listed || own || context {
                 targets.insert(name.into());
                 grants.insert(format!("context:{name}"));
-                if listed || context || !configured.is_empty() {
+                if listed || context {
                     grants.insert(format!("standard:{name}"));
                 }
                 if !context
@@ -68,7 +68,7 @@ pub(in crate::server) fn allows_call(
     live.targets.retain(|t| {
         p.call_eligibility
             .as_ref()
-            .is_none_or(|g| g.contains(&format!("configured:{}", t.agent)))
+            .is_none_or(|g| agent_tools::grants_target(g, &t.agent, caller))
             && p.targets.as_ref().is_none_or(|a| a.contains(&t.agent))
     });
     live.images &= !p.denials.contains("images");
