@@ -43,7 +43,7 @@ The host posts `{now_ms, snapshot, op_id, input}` to `/transition` for each turn
 - `{type: "matrix.wake", atMs, payload}` for a due wake.
 - `{type: "matrix.effect", payload: {effectId, kind, outcome, result}}` for a settled effect. `outcome` is `applied`, `not_applied`, `partially_applied` or `unknown`.
 
-The host dispatches an effect only if its payload has a `kind` that the host registered for the Pack's component. Delivery is at least once with a stable `op_id`. Entries can arrive out of order after a failure.
+The host dispatches an effect only if its payload has a `kind` that the host registered for the Pack's component. An effect that can prompt an agent must be `unverifiable`, or the host answers `not_applied`. Delivery is at least once with a stable `op_id`. Entries can arrive out of order after a failure.
 
 The harness simulates commits, replay, wakes, effect retries and settlement, and resource binding and release for one actor and Home epoch. The Rust `actor_ledger` handles `cancel_never_sent` and resource `renew` outside the harness. It compares sorted JSON requests locally. Rust owns authentication, canonical digests, CAS publication and pinning, shared budget enforcement, durable transactions and approval checks. Classification alone grants no authority.
 

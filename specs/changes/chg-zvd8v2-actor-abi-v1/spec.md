@@ -297,6 +297,13 @@ uncertain send. Class 1 repeats, Class 2 asks its handler what happened, and
 Class 3 stops. The actor receives one report per effect, with `unknown` for a
 stopped one. An effect of an unregistered kind stays committed and unsent.
 
+A Pack picks its effect's class, so the host marks the kinds that can prompt
+an agent. A handler counts as one unless it says otherwise. The Controller
+MUST refuse such an effect unsent unless it is Class 3, so an uncertain prompt
+is never repeated. Prompts from actors go out one at a time and at least 30 s
+apart, starting 30 s after startup, so a restart cannot release a burst. The
+handler still sends through the normal dispatch path and its account gates.
+
 The ledger schema only grows, and its version stays at the one the previous
 release accepts. After a rollback that release opens the ledger, and what it
 commits is queued for the next release.
@@ -310,6 +317,8 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_failing_message_backs_off_parks_and_blocks_nobody`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::uncertain_effects_follow_their_class`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::an_unverifiable_send_is_never_repeated_after_a_restart`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::prompts_go_out_one_by_one_and_are_never_repeated`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_pack_cannot_declare_a_prompt_repeatable`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::a_turn_takes_its_delivery_in_the_same_transaction`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
