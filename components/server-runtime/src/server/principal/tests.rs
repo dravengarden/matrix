@@ -30,7 +30,7 @@ async fn store(dir: &Path) -> Store {
     store
 }
 
-fn state(dir: &Path) -> PathBuf {
+pub(in crate::server) fn state(dir: &Path) -> PathBuf {
     dir.join("state")
 }
 
@@ -41,7 +41,7 @@ fn floor(dir: &Path) -> PathBuf {
     path
 }
 
-async fn open(dir: &Path) -> OpenedHomeAdmission {
+pub(in crate::server) async fn open(dir: &Path) -> OpenedHomeAdmission {
     let config = json!({
         "schema": "dravengarden.matrix.home-admission/v1", "home_id": "home",
         "state_dir": state(dir), "daily_budget_cap_minor": 10, "owner_keys": [OWNER_KEY],

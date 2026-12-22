@@ -604,6 +604,46 @@ the files that may contain such SQL.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_change_cut_off_between_both_databases_is_completed_once`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_dropped_request_leaves_no_half_change`
 
+### Moving notification deliveries
+
+`docs/task-notifications.md` stays as it is, also its promise of at least one
+delivery with at most 5 attempts.
+
+**Occurrences stay in the main Store.** `notification_intents` is an outbox: the
+event batch and the managed call write it in the transaction of their cause. It
+goes away when its producers move. Push subscriptions with their keys stay Core
+records of the main Store.
+
+**Deliveries move** to `core_notifications_*`, written by `principal:<user>`. Each
+pass takes the due occurrences: the actor stores one with its frozen audience, and
+then the outbox row is marked as taken. After a crash in between it is taken again,
+which changes nothing.
+
+**One push is one effect** of the actor, for one device and one group as before. It
+holds only its kind. The handler finds the claimed deliveries by the effect's ID,
+asks again whether each is still wanted, sends, and reports an outcome for each.
+The actor stores them. The effect never prompts an agent and is Class 1, so the
+host repeats it after a lost outcome. The topic and tag come from the occurrence
+and are the same each time. The scheduler refuses Class 1 for every handler that
+can prompt (`a_pack_cannot_declare_a_prompt_repeatable`).
+
+Pushes to different devices now run at the same time instead of one after the
+other, at most 6 of them, so that a silent push service leaves room for other
+effects. Delivery starts once the Home is open.
+
+**The move** copies the pending deliveries, with their attempts, in one ledger
+commit. That commit decides. The old rows are not read again and end with their
+retention. The move needs format 4, `NOTIFICATIONS`. 3 is for the transcripts, so
+`READER` rises to 4 only after their reader has landed. An older release would not
+send what the ledger holds, therefore the host has to refuse it.
+
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_is_repeated_until_it_is_accepted`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::what_was_seen_or_removed_meanwhile_is_not_pushed_again`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_cut_off_by_a_restart_is_repeated_under_its_topic`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::an_occurrence_taken_twice_is_pushed_once`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.

@@ -772,11 +772,14 @@
     "call:settle_native_conversation_purge": 1
   },
   "components/server-runtime/src/server/notifications.rs": {
-    "call:finish_delivery": 2,
+    "call:finish_delivery": 1,
     "call:finish_intent": 2,
     "call:freeze_audience": 1,
     "call:remove_web_push_subscription": 2,
     "call:upsert_web_push_subscription": 1
+  },
+  "components/server-runtime/src/server/notifications/place.rs": {
+    "call:move_notifications": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
@@ -1842,6 +1845,9 @@
   },
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
+  },
+  "components/store/src/store/task_notifications/ledger.rs": {
+    "call:move_notifications_as": 2
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
