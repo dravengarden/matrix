@@ -223,12 +223,6 @@ impl Hub {
             let [lineage::Event::Captured { before: before_seq }] = outcome.events[..] else {
                 return Err("Source history was not captured".into());
             };
-            if before_seq > 0 {
-                self.inner
-                    .history_reducer
-                    .lock()
-                    .set_freeze_floor(source_session_id, before_seq);
-            }
             let ack_rx = if before_seq > 0
                 && let Some(tx) = self.inner.store_tx.as_ref()
             {
@@ -247,6 +241,15 @@ impl Hub {
             } else {
                 None
             };
+            // Only once the store will freeze the same rows: a floor of the Hub's
+            // alone would give later output other rows than the store writer.
+            // No event can come between, because the sessions lock is held.
+            if before_seq > 0 {
+                self.inner
+                    .history_reducer
+                    .lock()
+                    .set_freeze_floor(source_session_id, before_seq);
+            }
             (before_seq, ack_rx)
         };
         Ok((
@@ -570,5 +573,22 @@ mod tests {
                 _ => None,
             });
         assert_eq!(recorded, Some(("a1".to_owned(), 4)));
+    }
+
+    #[test]
+    fn a_capture_the_store_refused_freezes_nothing() {
+        let (sink, mut writes) = StoreSink::channel(64, Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink));
+        add_session(&hub, "src");
+        hub.push(
+            "src",
+            Event::Update {
+                update: serde_json::json!({"sessionUpdate": "user_message_chunk"}),
+            },
+        );
+        writes.close();
+        assert!(hub.pin_and_freeze_source("src", None).is_err());
+        assert!(hub.snapshot_freeze_floors().is_empty());
+        assert_eq!(hub.inner.sessions.lock()["src"].lineage_pins, 0);
     }
 }
