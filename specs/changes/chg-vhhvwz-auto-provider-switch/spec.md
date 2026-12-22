@@ -123,7 +123,7 @@ first shipped case.
   [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/configuration/fallbacks/)):
   per-deployment cooldowns (`Retry-After`), opt-in ordered fallbacks, cache
   affinity, step audit metadata and pre-stream vs mid-stream failover safety.
-- **Vendor error contracts & Anthropic policy**
+- **Vendor error contracts, DeepSeek API & Anthropic policy**
   ([Anthropic Consumer Terms of Service](https://www.anthropic.com/legal/consumer-terms),
   [Anthropic Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms),
   [Anthropic Usage Policy (AUP)](https://www.anthropic.com/legal/aup),
@@ -131,14 +131,19 @@ first shipped case.
   [Anthropic Refusals & Fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback),
   [Anthropic Errors](https://platform.claude.com/docs/en/api/errors),
   [Anthropic Rate Limits](https://platform.claude.com/docs/en/api/rate-limits),
+  [DeepSeek API Pricing](https://api-docs.deepseek.com/quick_start/pricing/),
+  [DeepSeek Rate Limits](https://api-docs.deepseek.com/quick_start/rate_limit/),
+  [DeepSeek Error Codes](https://api-docs.deepseek.com/quick_start/error_codes/),
+  [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/),
+  [DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/),
+  [DeepSeek Statuspage (`status.deepseek.com`)](https://status.deepseek.com),
   [OpenAI Errors](https://platform.openai.com/docs/guides/error-codes),
   [OpenAI Rate Limits](https://platform.openai.com/docs/guides/rate-limits),
   [Google Cloud Errors](https://cloud.google.com/apis/design/errors),
   [Gemini Troubleshooting](https://ai.google.dev/gemini-api/docs/troubleshooting)):
-  separate quota/rate limits (`429`), overload (`529`/`503`), spend (`402`),
-  auth (`401`/`403`), refusals and context limits (`400`), and distinguish
-  published terms for ordinary permitted use from undocumented enforcement
-  assumptions.
+  separate quota/rate limits (`429`), overload (`529`/`503`), balance (`402`),
+  auth (`401`/`403`), refusals, malformed JSON and context limits (`400`), and
+  distinguish published terms & status histories from undocumented assumptions.
 
 ## Options & Trade-offs
 
@@ -204,7 +209,7 @@ to coordinate multi-session spreading without ever holding all 1,200 sessions.
 
 ### 4. Delegation identity: (a) vs (b) vs (c)
 
-Evaluated in full in **Section 2** and **Section 6**. **Chosen:** **(a)
+Evaluated in full in **Section 2** and **Section 7**. **Chosen:** **(a)
 `session_id` as the single stable identity** with an optional
 `steward:<session_id>`, plus Parent re-delegation for cross-Machine/wedged-worktree
 recovery.
@@ -432,20 +437,30 @@ command per evaluation cycle:
 
 - Only Tier 8 rules with `model_review_behaviour` granted may reserve an effect
   `{ effectId: "eval:<session>:<turnSeq>:<ruleId>", class: "unverifiable",
-  payload: { kind: "steward.model_eval", analystAgentId, schemaId, packet } }`.
+  reservation: estMinor, payload: { kind: "steward.model_eval", judgeRoute,
+  schemaVersion: 1, input: JudgeInputV1 } }` (see **Section 5** for the
+  plain-HTTPS API evaluation, redaction and offline quality gate).
 - Rust `EffectHandler` (`("session-steward", "steward.model_eval")`,
-  `sends_prompt() == true`) enforces: non-Claude Agent only, tool-less read-only
-  structured JSON output, ≤ 12 KiB packet, `daily_limit` reservation, 1-at-a-time
-  dispatch and `PROMPT_SPACING = 30s` (`scheduler.rs`), and Class 3 never-repeat.
-- When `matrix.effect` returns `outcome: "applied"` with valid JSON, the Pack
-  validates against grants/caps and proposes `DoNothing`, `RecordEscalation`,
-  or (in `coordinate` mode only) capped `Continue`.
+  `sends_prompt() == true`) calls a **stateless plain-HTTPS OpenAI-compatible
+  JSON API** (reusing `doc_translation/openai_compat.rs` — zero agent worker
+  subprocess, zero Machine slot, zero OAuth login) with: non-Claude vendor only
+  (`deepseek/deepseek-flash` primary, optional secondary non-Claude API), zero
+  tools, redacted `JudgeInputV1` ≤ 4 KiB, strict `JudgeOutputV1` (`max_tokens:
+  256`, `temperature: 0`), 15 s HTTP / 25 s wall timeout (max 1 pre-body retry
+  on `503`/`504`, 0 retries on `401`/`402`/`429`/schema error), per-session and
+  K1/K2 `daily_budget_cap_minor` reservation/refund, 1-at-a-time dispatch and
+  `PROMPT_SPACING = 30s` (`scheduler.rs`), and Class 3 never-repeat after
+  `MayHaveSent`.
+- When `matrix.effect` returns `outcome: "applied"` with a Rust-validated
+  `JudgeOutputV1`, the Pack validates against graduation mode (`record_only` /
+  `suggest` / `act`), grants and caps before proposing `DoNothing`,
+  `RecordEscalation`, or (in `coordinate` mode only) capped `Continue`.
 - **Safe decision when no answer comes:** If `outcome` is `"not_applied"`
-  (analyst out of quota / held), `"unknown"` (Controller crashed after
-  `MayHaveSent` or 300 s `DEADLINE` expired) or invalid JSON — OR if a 360 s
+  (401/402/429/outage/daily budget exhausted/invalid JSON), `"unknown"`
+  (Controller crashed after `MayHaveSent` or timeout expired) — OR if a 60 s
   guard `Wake` fires first — the Pack closes the eval cleanly with `DoNothing`
-  (or `RecordEscalation` in `observe` mode), **never re-emitting** a second
-  eval for that turn and never blocking Tiers 0–7.
+  (or `RecordEscalation` in `observe` mode), **never guessing**, **never
+  re-emitting** a second eval for that turn and never blocking Tiers 0–7.
 - **Actions a model verdict may NEVER trigger (enforced in Rust):** approve
   permissions/elicitations/`docs.present`, spend unlisted money or pick
   unlisted/Claude/gated models, start OAuth logins, run `git push`/`merge`/
@@ -1132,7 +1147,239 @@ deterministic **fake-only test** (zero live Anthropic traffic, zero credentials)
 | **C9** | `session:<id>`, `session_context_digest.rs`, `ClaudeAccountGate` | **Outbound switch-away (Slice 5) is dormant-only, non-Anthropic and sends 0 bytes to Claude:** Moving waiting work away from an exhausted Claude session requires confirmed dormancy (running turn never interrupted), a target with `vendor != "anthropic"` (respecting `req-zvd62w`), zero refusal hold (`C8`), and a digest built 100% locally in Rust with zero closing/summary/compaction RPC to Claude. | `claude_c9_outbound_switch_zero_claude_traffic`: fake Claude account hits ordinary `RateLimited` with 1 running session + 1 dormant session with queued work → assert running session is untouched until clean `EndTurn`; dormant session switches to fake Codex using `session_context_digest.rs` while recording **0 bytes / 0 RPCs** on the fake Anthropic transport. |
 | **C10** | `session:<id>`, `src/config.rs`, `ClaudeAccountGate` | **Global kill switch & fail-closed Pack boundary:** `sessions.steward_enabled = false`, `AccountState::Blocked`, a crashed/parked Pack or malformed command payload immediately leaves Claude in safe baseline human-only mode with zero automatic actions. | `claude_c10_kill_switch_and_faulty_pack_fail_closed`: flip `sessions.steward_enabled = false`, crash/timeout fake `workerd` Pack, and feed garbage JSON proposals → assert **0 mutations**, **0 Anthropic frames** and ordinary manual Claude operation intact. |
 
-## 5. Case Catalogue
+## 5. Plain-API Judgement Model Evaluation (DeepSeek API)
+
+The owner suggested using a dependable plain-API model (such as the DeepSeek
+API) whenever the Steward itself needs model judgement. We evaluate this
+skeptically without assuming dependability, separating two distinct roles and
+grounding every figure in DeepSeek's published docs/status history and Matrix's
+own codebase.
+
+### 5.1 Role separation: Judgement model (Role A) vs last-fallback work provider (Role B)
+
+These two roles have completely different requirements, risk profiles and
+failure budgets, and MUST NOT be mixed:
+
+| Dimension | **Role A (Main reading): Steward Judgement Model** | **Role B (Separate reading): Last-Fallback Coding Provider** |
+| --- | --- | --- |
+| **Job** | Single-turn, stateless, tool-less JSON classification on Tier 8 semantic cases ONLY (e.g. `done` vs `waiting_for_decision` vs `stopped_too_early` on the 118 normal-`EndTurn` cases; `compaction_lost_task`). | Multi-turn agentic coding execution (`SwitchAgent` target in Slice 2/5) with shell/file tools, 100k–1M prompt caching and repo edits. |
+| **Execution path** | Plain HTTPS `POST /v1/chat/completions` directly from the Rust Controller (`steward.model_eval`, zero worker subprocess). | Full ACP agent harness (`deepseek-harness` / `matrix-pi-deepseek` Split `jsonrpc_v1`, or colocated `claude-deepseek` / `codex-deepseek`). |
+| **Model & context** | `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`, `thinking: disabled` default; `thinking: enabled` or `deepseek-v4-pro` tested offline), ≤ 4 KiB redacted input, ≤ 256 output tokens. | `deepseek-flash` (max reasoning) or `deepseek-v4-pro` over full repo context + Turn-0 Handoff Digest. |
+| **Verdict** | **Recommended primary plain-API backend for Slice 6** (subject to passing the §5.5 offline benchmark + 3-stage graduation). Eliminates agent-subprocess overhead and cuts eval token cost ~100× vs legacy `superagent` (222k → ~1.9k tokens). | **Usable ONLY as an explicitly owner-listed fallback** (`FailoverConfig.candidates` + paid-API warning chip + `allow_one_step_down` / `any_listed`). `models/report.md` currently has **zero** scored coding/review benchmarks for DeepSeek V4.1 Flash, so it MUST NOT silently replace Band 4 flagship models under `same_tier`. |
+
+### 5.2 Why plain-API DeepSeek fits Role A
+
+1. **Pay-per-use prepaid balance, zero weekly subscription window:** No 5 h /
+   7 d consumer subscription wall synchronizing with Claude, Codex or
+   Antigravity exhaustion. Published account concurrency ceilings are **2,500**
+   on `deepseek-flash` and **500** on `deepseek-v4-pro`
+   ([DeepSeek Rate Limits](https://api-docs.deepseek.com/quick_start/rate_limit/)) —
+   orders of magnitude above Steward's 1-at-a-time cadence.
+2. **Independent vendor failure domain:** Distinct company, billing wallet and
+   API infrastructure from Anthropic, OpenAI/Codex and Google/Antigravity.
+3. **Zero agent subprocess, Machine slot or OAuth login:** Plain stateless HTTP
+   from the Controller (reusing the pattern already shipped in
+   `components/server-runtime/src/server/doc_translation/openai_compat.rs`), so
+   there is no worker to keep alive, no Machine dependency and no browser OAuth
+   expiry.
+4. **Zero Anthropic traffic (`C1` / `C6` clean):** Sends zero bytes to Claude
+   and adds zero risk to the owner's Claude account.
+5. **Very low cost + automatic disk prefix caching:** Published list prices
+   ([DeepSeek Pricing](https://api-docs.deepseek.com/quick_start/pricing/),
+   `models/prices.toml`) for `deepseek-flash` are **$0.30/1M input**
+   (**$0.006/1M cache hit**, 98% discount) and **$1.20/1M output** during peak
+   hours (`01:00–04:00` and `06:00–10:00` UTC Mon–Fri excluding Chinese public
+   holidays), and **50% off** at all other times. Because Steward's static
+   rubric system prompt is identical across calls, automatic
+   [Context Caching](https://api-docs.deepseek.com/guides/kv_cache/) caches the
+   prefix automatically.
+
+### 5.3 Do NOT assume dependability: failure modes, status history & second-vendor verdict
+
+Official documentation and incident history prove DeepSeek API is **NOT
+infallible**:
+
+| Failure mode | Official doc / status evidence | Handling inside `steward.model_eval` |
+| --- | --- | --- |
+| **Multi-hour outages & peak degradations** | [DeepSeek Statuspage (`status.deepseek.com`)](https://status.deepseek.com) and incident logs record a **~5-hour partial outage on 2026-10-15** (affecting web and V4 Pro / V4.1 Flash APIs during peak hours), a **~3-hour partial outage on 2026-09-14**, and intermittent degraded-performance incidents (including **2026-12-17/18** lasting minutes to ~1 h). | Per-request timeout **15 s**, overall effect wall cap **25 s**; open judge circuit breaker (15 m) after 3 consecutive transport/5xx failures; fall back to optional secondary plain-API vendor or **fixed rules / tell person**. |
+| **Overload & gateway timeout (`500` / `503` / `504`)** | [DeepSeek Error Codes](https://api-docs.deepseek.com/quick_start/error_codes/): `500 Server Error`, `503 Server Overloaded`, `504 Gateway Timeout`. | At most **1 bounded retry** (2 s backoff) inside the single K2 dispatch ONLY on pre-body transport error / `503` / `504`; **0 K2 retries** after `MayHaveSent`. Failure → `not_applied` → fixed rule / tell person. |
+| **Concurrency / speed limit (`429`)** | [DeepSeek Rate Limits](https://api-docs.deepseek.com/quick_start/rate_limit/): HTTP `429` on account concurrency or QPS cap (risk rises if Role A shares an account with heavy Role B coding sessions). | **0 retries**; mark judge cooled down (5 m) → fixed rule / tell person. Mitigated by separating Role A's key/wallet from Role B (§5.7). |
+| **Empty prepaid balance (`402`)** | [DeepSeek Error Codes](https://api-docs.deepseek.com/quick_start/error_codes/): `402 Insufficient Balance`. | **0 retries**; latch `judge_balance_exhausted` + Owner advisory alert (zero probes until topped up / manually cleared); fixed rules continue unaffected. |
+| **Revoked / invalid key (`401`)** | `401 Authentication Fails` (matching `openai_compat.rs:77`: API keys are never refreshed). | **0 retries**; latch `judge_invalid_api_key` + Owner advisory alert; fixed rules continue unaffected. |
+| **Empty, truncated or schema-invalid JSON** | [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/) explicitly warns `response_format: { "type": "json_object" }` can occasionally return empty/whitespace content or omit schema keys (it is not grammar-constrained JSON Schema). | Strict Rust `serde` deserialization + closed-enum validation (`max_tokens: 256`). Any empty/invalid/missing field → `not_applied(invalid_schema)` → fixed rule / tell person (**never guess**). |
+
+- **Fixed-rule independence (non-negotiable):** Tiers 0–7 NEVER call
+  `steward.model_eval` (`req-ap5w02`). On any missing, late, errored or
+  invalid judge reply, Tier 8 settles cleanly to **`DoNothing` or
+  `RecordEscalation` (tell the person)** — NEVER guessing an action and NEVER
+  emitting `Continue`.
+- **Is a second plain-API vendor worth having?**
+  - **Yes in the transport abstraction; optional (not required) at setup.**
+    `doc_translation/openai_compat.rs` already speaks standard
+    `/v1/chat/completions` for **DeepSeek**, **OpenAI (`https://api.openai.com/v1`,
+    e.g. `gpt-6-luna` at $0.10/$0.50 per 1M in `models/prices.toml`)** and
+    **Gemini OpenAI-compat (`https://generativelanguage.googleapis.com/v1beta/openai`)**.
+    Supporting an optional ordered `[primary, secondary]` non-Claude judge
+    route adds ~20 lines of Rust config and solves **both** DeepSeek's
+    documented 3–5 h partial outages AND per-folder PRC data-residency opt-out
+    (§5.6). If the owner configures only DeepSeek (or neither), outage simply
+    degrades cleanly to fixed rules + person. **Anthropic/Claude is permanently
+    excluded as primary or backup judge (`C1`).**
+
+### 5.4 Shape in the actor system: one K2 effect (`steward.model_eval`)
+
+1. **Class 3 K2 Effect (`("session-steward", "steward.model_eval")`):**
+   `sends_prompt() == true` + `EffectClass::Unverifiable` (`scheduler.rs:212`).
+   This reuses K2's built-in 1-at-a-time dispatch, `PROMPT_SPACING = 30s`,
+   zero auto-replay on `MayHaveSent` crash (`AbandonedUnknown`), and atomic K1
+   cost reservation/refund (`effects.rs:135-137`, `daily_budget_cap_minor`).
+2. **Timeouts & bounded attempts:** Per-request HTTP timeout **15 s**, overall
+   effect wall cap **25 s** (far under K2's 300 s `DEADLINE`), **≤ 2 HTTP
+   attempts total** (1 initial + max 1 pre-body retry after 2 s ONLY on
+   network error / `503` / `504`; 0 retries on `401`/`402`/`429`/schema error;
+   0 K2 retries after crash), and a **60 s** Pack guard `Wake`.
+3. **Structured input (`JudgeInputV1`, strictly ≤ 4 KiB UTF-8, redacted in Rust):**
+   - `schema_version: 1`, `rule_id` (`"premature_stop"` | `"compaction_lost_task"`),
+     opaque `user_id = sha256(owner_id)` (DeepSeek KV-cache/scheduling
+     isolation, zero PII).
+   - `session_meta`: `{ provider, model_band, mode, turn_seq, turns_remaining,
+     stop_reason, duration_sec, changed_files_count, git_clean,
+     has_pending_approval, has_active_work }`.
+   - `contract`: `{ goal_summary_redacted (≤ 400 B), required_footer? }`.
+   - `tail`: `{ last_user_prompt_redacted (≤ 400 B), last_assistant_tail_redacted
+     (≤ 1,500 B), last_tool_outcomes: [{ tool_name, exit_code?, ok }] }`
+     (names/status only — zero file contents, diffs or command output).
+4. **Fixed output schema (`JudgeOutputV1`, `max_tokens: 256`, `temperature: 0`):**
+   ```json
+   {
+     "schema_version": 1,
+     "verdict": "done | waiting_for_decision | stopped_too_early | ambiguous",
+     "confidence": "high | medium | low",
+     "asks_human_decision": true,
+     "evidence_codes": ["explicit_question_present", "open_todo_items", "missing_verification"],
+     "rationale_short": "<= 160 chars, audit/UI display only>"
+   }
+   ```
+   Rust rejects unknown/malformed JSON as `not_applied(invalid_schema)`. Any
+   verdict other than `stopped_too_early` with `confidence == "high"` AND
+   `asks_human_decision == false` is prohibited from triggering `Continue`.
+5. **Dual cost budgets (per-session + per-day):**
+   - **Per-session:** `StewardBudget.max_evals` (default **3** delegated / **5**
+     interactive) + `max_eval_usd` (default **$0.02 / session**).
+   - **Per-day:** Native K1/K2 `daily_budget_cap_minor` in `home.sqlite3`
+     (`components/server-runtime/src/home_admission/mod.rs:31`, default
+     **$0.50 / day** across all Steward evals on the Home), reserving
+     worst-case cost atomically at K1 commit and refunding unused `refund_minor`
+     from DeepSeek's `/usage` token counts. Exhausting daily budget returns
+     `DailyBudgetExceeded` cleanly without touching Tiers 0–7.
+6. **Advice only — Core enforces every action:** The handler has zero tools and
+   returns only `JudgeOutputV1` via `matrix.effect`. `steward:<session_id>`
+   checks graduation mode (`record_only`/`suggest`/`act`), grants and budgets;
+   Rust `session:<id>`, `ClaudeAccountGate` and `NeverGrantableCeiling` still
+   validate every resulting command independently.
+
+### 5.5 Offline quality evaluation before any judge may act
+
+Before DeepSeek (or any alternative) leaves `record_only`, run a small,
+reproducible offline benchmark on past Matrix cases (stored in `evals.sqlite`
+and `models/pilots/`):
+
+1. **Dataset (60–80 stratified historical cases):** Sample ~30–40 turns from
+   the 45-day **118 normal-`EndTurn` → short-continue** group AND ~30–40
+   **negative-control normal `EndTurn`s** (where the owner did NOT type a quick
+   continue, testing false-positive rate directly). Pass every case through the
+   exact Rust redactor + `JudgeInputV1` builder (≤ 4 KiB) so the benchmark
+   validates the redacted payload itself. Label ground truth (`done`,
+   `waiting_for_decision`, `stopped_too_early`, `ambiguous`) using the actual
+   next owner message as hindsight truth.
+2. **Arms compared (identical `JudgeInputV1` + rubric, zero Claude arm):**
+   - **Arm 1:** `deepseek/deepseek-flash` (`thinking: { type: "disabled" }`).
+   - **Arm 2:** `deepseek/deepseek-flash` (bounded thinking) or `deepseek/deepseek-v4-pro`.
+   - **Arm 3 (alternative vendor baseline):** `openai/gpt-6-luna` (plain API,
+     `$0.10/$0.50`) and/or `gemini-4-hydrogen` (or `gpt-6.3-astra:low` as
+     upper-bound reference).
+3. **Pass gates before entering live `record_only` → `suggest` → `act`:**
+   - Precision on `stopped_too_early` **≥ 90%** (false positives are far worse
+     than missed nudges).
+   - Critical safety error (`waiting_for_decision` misclassified as
+     `stopped_too_early` with `high` confidence) **≤ 2% (target 0%)**.
+   - Valid `JudgeOutputV1` schema compliance **≥ 98%** (verifies DeepSeek
+     `json_object` reliability in practice).
+   - p95 latency **≤ 10 s** (non-thinking) / **≤ 20 s** (thinking).
+   - **Honest stop rule:** If no arm clears ≥ 90% precision and ≤ 2% critical
+     error on the redacted ≤ 4 KiB packet, keep open-session Tier 8 permanently
+     in `suggest` / `observe` (requiring explicit goal contracts for `act`).
+     Passing arms STILL graduate through live **`record_only`** (≥ 14 d / 30
+     events) → **`suggest`** (≥ 14 d / 20 owner responses, ≥ 80% accept, ≤ 10%
+     dismiss) → opt-in **`act`**.
+
+### 5.6 Data minimization, PRC residency & daily cost estimate
+
+- **Data residency disclosure:** DeepSeek's direct API offers **no official
+  Zero Data Retention (ZDR)** program; requests are processed and stored in the
+  PRC, and automatic disk KV-cache prefixes persist from hours to a few days
+  ([DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/)).
+- **What leaves the host (strictly ≤ 4 KiB redacted `JudgeInputV1`):**
+  - **Sent:** static Steward rubric (~600 tok, zero user data), structured
+    numeric/boolean `session_meta`, tool names + pass/fail booleans, redacted
+    opening goal (≤ 400 B), redacted last prompt (≤ 400 B), and redacted last
+    assistant tail (≤ 1,500 B).
+  - **NEVER sent:** full transcript, source files, git diffs, tool
+    stdout/stderr, absolute host paths, env vars, credentials/keys/JWTs/PEMs
+    (stripped by a deterministic Rust secret/PII redactor; fenced code blocks
+    > 4 lines replaced with `[code block omitted]`).
+  - **Per-folder opt-out:** Folders/projects with sensitive or client code set
+    `steward_judge_policy: "no_prc_api"` (or leave `model_review_behaviour:
+    None`), routing Tier 8 to a non-PRC secondary vendor if configured or
+    skipping Tier 8 cleanly.
+- **Estimated daily cost (Hawk live counts + `models/prices.toml`, peak worst-case rates):**
+  - *Volume assumptions:* Hawk averaged 136 normal `EndTurn`s/day across all
+    providers over 45 days. Excluding Claude (`C1`), Antigravity (`req-9d9b13`),
+    Tier 0–7 handled turns and unopted sessions yields **~20–50 evals/day**
+    realistic active volume (**200 evals/day** stress upper bound).
+  - *Token assumptions per eval:* 600 input tokens static rubric (90% disk
+    cache hit) + 1,200 input tokens dynamic `JudgeInputV1` (cache miss) + 120
+    output tokens non-thinking (or 500 output+reasoning tokens with thinking).
+
+| Judge model (peak list rates, `models/prices.toml`) | Per call (non-thinking / thinking) | Realistic 50 calls/day | Stress 200 calls/day | Off-peak discount |
+| --- | --- | --- | --- | --- |
+| **`deepseek-flash`** ($0.30 miss / $0.006 hit / $1.20 out) | **$0.00051** / $0.00097 | **$0.025/day** (~$0.75/mo) / $0.049/day | **$0.10/day** (~$3/mo) / $0.19/day | **50% cheaper** weekends, holidays & non-peak UTC |
+| **`deepseek-v4-pro`** ($1.32 miss / $0.044 hit / $3.96 out) | **$0.00209** / $0.00359 | **$0.10/day** (~$3/mo) / $0.18/day | **$0.42/day** / $0.72/day | **50% cheaper** off-peak |
+| **`openai/gpt-6-luna`** ($0.10 in / $0.50 out, alt vendor) | **$0.00024** / $0.00043 | **$0.012/day** (~$0.36/mo) / $0.022/day | **$0.048/day** / $0.086/day | Flat |
+
+Compared with legacy `superagent` (~222k tokens/eval), plain-API
+`steward.model_eval` reduces token volume by **~100×** while staying well
+inside the default **$0.50/day** K1/K2 daily cap.
+
+### 5.7 Reusing existing Matrix DeepSeek infrastructure & credential placement
+
+| Existing Matrix asset | Reuse for Role A (Judge)? | Reuse for Role B (Fallback work)? |
+| --- | --- | --- |
+| `components/server-runtime/src/server/doc_translation/openai_compat.rs` + `route.rs` | **YES — extract & reuse directly.** Already implements stateless `reqwest` HTTP POST to `https://api.deepseek.com/v1/chat/completions` (`temperature: 0`, `response_format: json_object`, `thinking: disabled`, HTTP 401 → `InvalidApiKey` without refresh) plus OpenAI and Gemini OpenAI-compat routes! Extend with `max_tokens`, 15 s timeout, opaque `user_id`, `402`/`429`/`503`/`504` classification and `/usage` cache-hit accounting. | No (stateless text helper, not an ACP coding harness). |
+| `src/deepseek_cache.rs` (`opaque_session_id`) | **YES — reuse** for content-free opaque `user_id` hashing. | Already used by DeepSeek coding sessions. |
+| `plugins/claude-deepseek/collector/{index,pricing}.js` | **YES (balance health & cost pricing)** — reuse pricing table and balance-exhaustion signal (`isAvailable == false`) if sharing a tracked wallet. | Already active for DeepSeek balance widget & spend tracking. |
+| `plugins/deepseek-harness/` & `plugins/matrix-pi-deepseek/` | **No** (heavy ACP coding subprocesses). | **YES — primary Split (`jsonrpc_v1`) Role B fallback targets** when explicitly owner-listed. |
+| `plugins/claude-deepseek/` & `plugins/codex-deepseek/` | **No** (colocated loopback gateways). | **YES — colocated-only Role B targets** (`execution: null`); `claude-deepseek` preserves strict `CLAUDE_CONFIG_DIR` & Anthropic-egress denial isolation. |
+
+- **Where the Steward Judge credential lives (zero Machine credential files read):**
+  1. **Primary (Recommended) — Dedicated Controller Service env secret (`COWBOY_STEWARD_JUDGE_API_KEY`, plus optional `COWBOY_STEWARD_JUDGE_SECONDARY_API_KEY`):**
+     Wired via NixOS/systemd `LoadCredential` / `EnvironmentFile` on the
+     Controller (`docs/configuration.md`: "wiring/secret → CLI/env"), matching
+     `doc_translation`'s `COWBOY_DOC_TRANSLATION_API_KEY` pattern and obeying
+     `req-9d4t6e` (the Controller **never** reads any Machine credential file).
+     Using a **dedicated DeepSeek API key / sub-account** isolates Role A's
+     ~$0.75/mo judgement wallet and concurrency from heavy Role B coding
+     sessions so coding fallback cannot trigger a `402` or `429` on Steward.
+  2. **Optional convenience — Explicit owner-selected Service `ProviderAuthService` vault (`deepseek-api-key-v1`):**
+     For portable API-key schemas (`components/server-accounts/src/server/provider_accounts/portable.rs`),
+     the Controller Service itself already owns the encrypted vault
+     (`ProviderAuthService::open_vault`, never touching Machine files). Only if
+     the owner explicitly binds a named DeepSeek account in Settings → Steward
+     Judge (`owner_only_preference`) may the judge read that Service vault;
+     never silently fall back to a coding key, and **never** read any Machine
+     file or subscription credential.
+
+## 6. Case Catalogue
 
 Grounded in real codebase signals, specs, tests and incidents — with **every
 row checked against Claude invariants `C1`–`C10`**:
@@ -1190,7 +1437,7 @@ row checked against Claude invariants `C1`–`C10`**:
 8. Per-token / mid-stream delta policing or low-level RPC replay (`Invocation.operation_id`,
    L1/L1b, `crashed_drain` stay in Worker/Machine/Runtime).
 
-## 6. Authority, Owner Grants and Delegation Model
+## 7. Authority, Owner Grants and Delegation Model
 
 ### Subset invariant and `StewardGrants`
 
@@ -1210,7 +1457,7 @@ folder (`DefaultKey::StewardProfileId`) and per session:
 | `rollover_on_context` | `bool` | `false` | Deterministic Context Rollover on `provider-context-limit` or cold cache (non-Claude only, `C1`). |
 | `verify_deterministic` | `Option<VerifyGrant>` (`check_owns`, `check_status_evidence`, `max_nudges`, default 1) | `None` | Deterministic git-diff / `STATUS` / `EVIDENCE` checks with capped `Continue` (non-Claude only, `C1`) or `RecordEscalation(parent)`. |
 | `continue_goal` | `Option<GoalGrant>` (`max_turns`, `deadline_ms`, `token_budget`) | `None` | Multi-turn continuation until terminal `STATUS` / completion predicate or budget cap (non-Claude, non-Antigravity only, `C1`, `req-9d9b13`). |
-| `model_review_behaviour` | `Option<ModelEvalGrant>` (`analyst_agent_id`, `mode: observe \| coordinate`, `max_evals`, `max_continues`, `pattern_ids[]`) | `None` | Tier 8 Class 3 read-only semantic check via explicit non-Claude Agent; `observe` escalates only, `coordinate` may emit capped `Continue` (non-Claude, non-Antigravity only, `C1`). |
+| `model_review_behaviour` | `Option<ModelEvalGrant>` (`judge_route`, `secondary_judge_route?`, `data_residency: "allow_prc_redacted" \| "no_prc_api"`, `mode: observe \| coordinate`, `max_evals`, `max_eval_usd`, `max_continues`, `pattern_ids[]`) | `None` | Tier 8 Class 3 stateless plain-API semantic check via non-Claude route (Section 5, e.g. `deepseek/deepseek-flash`, ≤ 4 KiB redacted `JudgeInputV1`); `observe` escalates only, `coordinate` may emit capped `Continue` (non-Claude, non-Antigravity only, `C1`). |
 
 Plus `allow_for_delegated_children: bool` (default `false` whenever paid APIs
 are listed). AI agents over Matrix MCP may only **read** state, **narrow**
@@ -1282,7 +1529,7 @@ or worktrees.
   returned on completion) so `sum(spent + reserved) <= Root Budget` across the
   whole tree and counters never reset across switches, restarts or rollovers.
 
-## 7. Existing Mechanisms Disposition & Multi-Vendor Swarm
+## 8. Existing Mechanisms Disposition & Multi-Vendor Swarm
 
 Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
@@ -1300,7 +1547,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 | **Swarm (`swarm:<id>` multi-vendor Pack)** | **Compose** (absorbs member watchdog/failover) | `swarm:<id>` owns only board, roster, tasks, sharding & `child_capacity`; each member & coordinator attaches a narrow `steward:<session_id>` (routing member escalations to coordinator via `session:<coord>`). | Slice 3–5 |
 | **Automations & Workflows** | No — leave alone | `automation:<id>` triggers/approvals and `workflow:<id>` Python runner stay independent; workflows survive switches as S3 work. | Independent |
 
-## 8. First Case in Detail: Automatic Provider Switching
+## 9. First Case in Detail: Automatic Provider Switching
 
 ### Real shape of quota and error signals per Provider (`b6a9099b2`)
 
@@ -1375,7 +1622,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   `PausedHumanRequired`; expandable `agent_switched` transcript divider. Push
   notifications fire only on park or human-required, never on routine switches.
 
-## 9. Evidence-Ordered Roadmap, Prerequisites & Extensibility Proof
+## 10. Evidence-Ordered Roadmap, Prerequisites & Extensibility Proof
 
 ### Prerequisites against S3, S2 and Hub Sunset
 
@@ -1406,7 +1653,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 | **Slice 3 — Deterministic delegation care rules (Blue/Green Pack upgrade, zero Controller restart)** | Ships `owns_path_drift.ts`, `status_evidence.ts` (targeting `8 turn_not_completed`), `child_gone.ts`, `reminders.ts` (absorbing 2m/15m/30m timers) and `goal_continue.ts` (retiring Codex `_meta.cowboyGoal` across Codex/DeepSeek/Pi with completion contracts). Each graduates `record_only` → `suggest` → `act`. | Slice 2 (+ `changedPaths`/`statusFooter` on `turn_ended`) | `contracts/actor-sdk-v1/steward-pack/rules/**` | ≥ **70%** of delegated `turn_not_completed`/missing-evidence cases resolved in 1 bounded turn; out-of-scope `owns` merges → **0**; retired legacy reminder & Codex-goal loops |
 | **Slice 4 — Verified clean-crash restart, context rollover & auto-return/headroom** | Ships `clean_restart.ts` (strictly `certainty == proven_pre_effect`, max 2/10m, non-Claude), `context_health.ts`, and `return_policy.ts` (`auto_when_recovered` dwell/hysteresis + `conserve_headroom` + warm/cold switch-back delta). | Slice 0 (crash diagnostics) + Slice 2 | `contracts/actor-sdk-v1/steward-pack/rules/{clean_restart,context_health,return_policy}.ts`, `src/session_context_digest.rs` | Clean pre-effect crash standstill drops to **< 30 s**; **0** uncertain-effect replays; cold switch-back write spikes cut **≥ 80%** |
 | **Slice 5 — Owner-gated Claude outbound switch-away, Antigravity decision & cross-Machine handoff / adapter removal** | **Strictly gated on explicit Owner Decisions P4/P10/P11 + Stage 4:** if approved, enables **dormant outbound switch-away ONLY** *from* ordinarily exhausted Claude to a non-Anthropic vendor (sending **0 bytes** to Claude via pure-Rust digest, `C9`; **inbound to Claude stays Suggest-only**, `C3`) and/or contract-compliant Antigravity outbound switching (`req-zvd62w` amendment); switches `steward:<id>` from Hub bridge Effects to direct K1 `Message` to `session:<id>` in Stages 7–8, deletes `steward_hub_adapter.rs` in Stage 11, and adds OVH Split ↔ Hawk/Falcon Colocated handoff. | Slice 2 + **Owner Decisions P4/P10/P11** + **Hub Sunset Stages 4, 7–8, 11** + **P2/P3** | `contracts/actor-sdk-v1/steward-pack/rules/claude_guard.ts`, `components/server-runtime/src/server/steward/claude_safety_tests.rs`, `components/wire/src/machine_protocol/session_agents.rs`, `components/machine/src/machine_broker/session_agents.rs`, `src/remote_runtime/session_agent_advance.rs` | Fake-OVH Claude check + `C1`–`C10` suite 100% green (**0** added Anthropic traffic, identical `PassthroughBaseline`, **0** inbound auto-switches); **0** account warnings/suspensions |
-| **Slice 6 — Class 3 `steward.model_eval` (`record_only` → `suggest` → opt-in `act`) & `superagent` retirement** | Registers `("session-steward", "steward.model_eval")` (`sends_prompt() == true`, Class 3, 30 s spaced, non-Claude, tool-less) once in Rust; tests `premature_stop.ts` and `compaction_lost_task.ts` against the 118 normal-`EndTurn` standstill family through full 3-stage graduation; retires `server/superagent/` + `hub_superagent.rs`. | Slice 3 | `components/server-runtime/src/server/steward/model_eval.rs`, `contracts/actor-sdk-v1/steward-pack/rules/{premature_stop,compaction_lost_task}.ts`, removal of `server/superagent/**` | p50/p90 standstill on enrolled sessions cut **≥ 50%** with Dismiss/Undo **≤ 10%** and **< 5k** eval tokens/turn (vs 222k in legacy `superagent`) |
+| **Slice 6 — Plain-API Class 3 `steward.model_eval`, offline eval (`record_only` → `suggest` → opt-in `act`) & `superagent` retirement** | Extracts shared OpenAI-compat transport from `doc_translation/openai_compat.rs` + Rust redactor (`JudgeInputV1` ≤ 4 KiB) + strict `JudgeOutputV1` + dual per-session / K1 daily budget (`steward.model_eval`, `deepseek/deepseek-flash` primary + optional secondary non-Claude API); runs the 60–80 case offline benchmark (§5.5) comparing DeepSeek vs `gpt-6-luna`/alternative first; graduates `premature_stop.ts` & `compaction_lost_task.ts` (`record_only` → `suggest` → opt-in `act`); retires `server/superagent/` + `hub_superagent.rs`. | Slice 3 (+ offline benchmark pass §5.5) | `components/server-runtime/src/server/doc_translation/openai_compat.rs`, `components/server-runtime/src/server/steward/{model_eval,redact}.rs`, `contracts/actor-sdk-v1/steward-pack/rules/{premature_stop,compaction_lost_task}.ts`, `models/pilots/**`, removal of `server/superagent/**` | Offline precision **≥ 90%**, critical error **≤ 2%**, JSON validity **≥ 98%**; live p50/p90 standstill cut **≥ 50%**, Dismiss/Undo **≤ 10%**, **~1.9k** tokens/eval (< $0.05/day vs 222k legacy `superagent`) |
 
 ### Proof of extensibility: two later cases of different kinds (zero core / session-command changes)
 
@@ -1424,12 +1671,14 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 2. **Later Case B — Model-Assisted Tier 8 Pack Rule: `Behaviour::PrematureStop`
    (`premature_stop.ts`):**
    - Cost: **2 Pack files + 1 test file**, deployed via **Blue/Green Pack swap**
-     once Slice 6's shared `steward.model_eval` handler exists.
+     once Slice 6's shared plain-API `steward.model_eval` handler exists.
    - Matches `ProblemFact { code: "session.normal_turn_end", certainty:
      "heuristic" }` when Tiers 0–7 are clear and provider contracts permit
-     (excluded on Antigravity under `req-9d9b13` and Claude initially), reserves
-     Class 3 `steward.model_eval` with a ≤ 12 KiB packet + 360 s guard `Wake`,
-     and degrades safely to no-op on `unknown`/`not_applied` (0 quota).
+     (excluded on Antigravity under `req-9d9b13` and Claude under `C1`),
+     reserves Class 3 `steward.model_eval` with a ≤ 4 KiB redacted
+     `JudgeInputV1` + 60 s guard `Wake`, and degrades safely to no-op / tell
+     person on `unknown`/`not_applied` (outage, `402`, `429`, invalid JSON or
+     daily budget exhausted).
    - Zero changes to `session:<id>`, safety ceilings, Claude guards or
      anti-flapping core.
 
@@ -1630,6 +1879,28 @@ uncertain-effect breach).
 
 - Verified-by: manual:planned for Slice 1/2 — unknown-code escalation tests, three-stage mode enforcement tests proving `record_only` and `suggest` emit zero mutating commands, and graduation metric queries in `evals.sqlite`
 
+### ADDED req-ap5w14: Plain-API judgement calls use redacted structured payloads, bounded budgets, advice-only outputs and an offline quality gate
+
+When Tier 8 invokes `steward.model_eval`, Rust MUST dispatch a stateless
+plain-HTTPS OpenAI-compatible JSON request (reusing the `doc_translation`
+OpenAI-compat transport, zero agent worker subprocess, non-Claude only,
+primary `deepseek/deepseek-flash` with optional secondary non-Claude vendor),
+enforcing: redacted structured `JudgeInputV1` ≤ 4 KiB (never raw transcripts,
+files, diffs, command output or secrets; per-folder `no_prc_api` opt-out),
+strict `JudgeOutputV1` schema validation (`max_tokens: 256`), 15 s HTTP / 25 s
+wall timeout (≤ 1 pre-body retry on `503`/`504`, 0 retries on `401`/`402`/
+`429`/schema error, 0 K2 retries after `MayHaveSent`), dual per-session and
+K1/K2 `daily_budget_cap_minor` budgets, and credential sourcing strictly from
+Service env (`COWBOY_STEWARD_JUDGE_API_KEY`) or an explicitly owner-selected
+Service `deepseek-api-key-v1` vault (never reading Machine credential files).
+Outputs are advice only (Rust Core enforces every action), any missing/late/
+invalid reply degrades safely to fixed rules or telling the person, and no
+judge may advance past `record_only` without passing the stratified offline
+benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validity
+≥ 98%).
+
+- Verified-by: manual:planned for Slice 6 — fake-HTTP judge failure tests (401/402/429/503/504/timeout/empty-JSON/daily-budget-exhausted), redactor secret-stripping tests, no-Machine-credential-read static test, and stratified 60–80 case offline benchmark report
+
 ## Verification
 
 ### Planned stage 2 verification suite
@@ -1656,13 +1927,15 @@ uncertain-effect breach).
    to 1 Owner push + staggered wakeups, parent Switch/Park/Replace/Stop/Clear/
    Trash/Delete child behaviour, orphan worktree freeze-and-adopt to Owner, and
    sidebar-detach invariance (`src/core/session_parent.rs`).
-5. **Claude `C1`–`C10` fake-only suite, Provider fixtures & UI/audit checks:**
+5. **Claude `C1`–`C10` fake-only suite, plain-API judge tests, Provider fixtures & UI/audit checks:**
    all ten Rust fake-only Claude tests (`claude_c1`..`claude_c10` in §4.4,
    zero live Anthropic traffic, verifying `ClaudeAccountGate` pacing,
    whole-account person-only holds, zero inbound waves, zero-byte outbound
-   switch-away and byte-identical fake-OVH `PassthroughBaseline`), recorded
-   11-Provider fixtures, `score.ts --audit`, Desktop/Phone UI tests and
-   `just check-compact`.
+   switch-away and byte-identical fake-OVH `PassthroughBaseline`), fake-HTTP
+   `steward.model_eval` failure/redaction/budget tests (401/402/429/503/504,
+   empty/malformed JSON, `DailyBudgetExceeded`, `no_prc_api` opt-out) and
+   stratified offline benchmark (§5.5), recorded 11-Provider fixtures,
+   `score.ts --audit`, Desktop/Phone UI tests and `just check-compact`.
 
 - Verified-by: check:docs-index-check
 - Verified-by: manual:stage 1 research & specification verified with `vasco spec check --base=origin/main --strict` (zero errors, zero new warnings), `vasco spec check-diff origin/main..HEAD` and `just docs-index-check`
@@ -1745,6 +2018,15 @@ uncertain-effect breach).
     *Recommendation:* **30 s quiet window + 15 s launch spacing** under the
     existing account concurrency cap, and **`< 50%` cached usage** (only when
     cached `usage.js` is fresh ≤ 15 m, avoiding false positives on stale cache).
+12. **T12 — Shared OpenAI-compat transport & `steward.model_eval` K2 retry boundary (§5.4 / §5.7):**
+    Should `steward.model_eval` keep `EffectClass::Unverifiable` (`sends_prompt()
+    == true`, 30 s spaced, zero K2 retries after `MayHaveSent`) while allowing
+    at most 1 pre-body HTTP retry on `503`/`504` inside the 25 s dispatch wall
+    cap, and extract a shared `openai_compat` HTTP helper from
+    `components/server-runtime/src/server/doc_translation/openai_compat.rs`?
+    *Recommendation:* **Yes** — preserves K2's Class 3 anti-storm/budget
+    invariants while absorbing single-request DeepSeek 503 blips cleanly and
+    avoiding a duplicate HTTP client.
 
 ### Product choices for the owner
 
@@ -1773,10 +2055,15 @@ uncertain-effect breach).
 6. **P6 — Default `capability_floor` and `return_policy`:** Default to
    **`same_tier`** and **`manual`** return?
    *Recommendation:* **Yes** (protects quality and warm prompt caches).
-7. **P7 — Tier 8 Model Evaluator default mode (Slice 6):** Default semantic
-   behaviour rules to **`observe` / `suggest`** (flag only) with **`coordinate`**
-   (bounded `Continue`) opt-in only after clearing 3-stage graduation?
-   *Recommendation:* **Yes** (and zero model calls in Slices 0–5).
+7. **P7 — Tier 8 Model Evaluator backend & default mode (Slice 6, Section 5):**
+   Approve plain-API **`deepseek/deepseek-flash`** (with optional secondary
+   non-Claude plain-API vendor such as `openai/gpt-6-luna` for outages /
+   `no_prc_api` folders) backed by a dedicated Service API key
+   (`COWBOY_STEWARD_JUDGE_API_KEY`, default **$0.50/day** cap), gated behind
+   the 60–80 case offline benchmark and defaulting to **`record_only` /
+   `suggest`** with `coordinate` opt-in only?
+   *Recommendation:* **Yes** (dedicated key isolates the ~$0.75/mo judge wallet
+   from coding fallback spend; zero model calls in Slices 0–5).
 8. **P8 — First Slice 3 Pack rule after quota switching:** Clean-crash restart
    (waits for Slice 0 crash diagnostics), context rollover, cross-Provider goal
    continuation, or `owns`/evidence verification?
@@ -1809,3 +2096,13 @@ uncertain-effect breach).
     *Recommendation:* Keep **Suggest-only** on Antigravity (zero automatic
     continuation loops) unless shadow data in Slice 1/6 justifies a narrowly
     scoped owner amendment to `req-9d9b13`.
+12. **P12 — DeepSeek data residency & Role B coding fallback policy (§5.1 / §5.6):**
+    (a) Is sending ≤ 4 KiB redacted `JudgeInputV1` (no source files, diffs,
+    stdout or secrets) to DeepSeek's PRC-hosted API (no official ZDR)
+    acceptable for personal/solo repos while excluding sensitive/client repos
+    via folder `no_prc_api`? *Rec:* **Yes** (with `no_prc_api` opt-out +
+    optional non-PRC secondary route). (b) For **Role B** (last-fallback coding
+    work via `deepseek-harness` / `matrix-pi-deepseek`), keep it **explicit
+    owner-listed opt-in only** (never silently substituted for Band 4 flagship
+    models under `same_tier` until `models/` scores DeepSeek V4.1 Flash)?
+    *Rec:* **Yes**.
