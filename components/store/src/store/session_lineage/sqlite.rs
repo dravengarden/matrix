@@ -768,7 +768,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 
     gc_lineage_edges_sqlite(&mut tx).await?;
     sql::commit(tx).await?;
-    prune_sqlite_artifacts(storage).await?;
+    prune_sqlite_artifacts(store, storage).await?;
     Ok(purged_count)
 }
 
@@ -813,8 +813,27 @@ async fn gc_lineage_edges_sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -
     Ok(())
 }
 
-async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
-    let mut referenced = HashSet::new();
+/// The sessions are purged all the same; the next sweep asks again.
+fn keep_all(error: &anyhow::Error) {
+    tracing::warn!(
+        error = format!("{error:#}"),
+        "no image is collected: the ledger cannot be read"
+    );
+}
+
+async fn prune_sqlite_artifacts(
+    store: &crate::store::Store,
+    storage: &SqliteStorage,
+) -> Result<()> {
+    // The ledger is read before and after the rows here: a transcript that
+    // moves in between, either way, is seen on one side at least.
+    let mut referenced = match store.ledger_images(storage).await {
+        Ok(images) => images,
+        Err(error) => {
+            keep_all(&error);
+            return Ok(());
+        }
+    };
     let mut rows = sql::query(
         "SELECT DISTINCT tree.value AS reference \
          FROM events \
@@ -851,6 +870,13 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
     )
     .await
     .context("scan live widget artifact references")?;
+    match store.ledger_images(storage).await {
+        Ok(images) => referenced.extend(images),
+        Err(error) => {
+            keep_all(&error);
+            return Ok(());
+        }
+    }
     // Versions of cleared widgets (a predecessor's Clear leaves them) are
     // deleted with their bytes; HTML versions hold no artifacts.
     let artifacts_removed = storage

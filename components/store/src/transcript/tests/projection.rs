@@ -10,6 +10,7 @@ use super::crash::{change, observed};
 use super::{legacy_projection as legacy, text, turn_end};
 use crate::agent_model::{Event, Status};
 use crate::model::Envelope;
+use crate::persistence::blocks::OpenKind;
 use crate::persistence::blocks_tests::generator::random_event;
 use crate::persistence::{EventReducer, compact_inbound_event, persisted_event_payload};
 use crate::prompt_origin::DeliveryOrigin;
@@ -17,6 +18,7 @@ use crate::transcript::projection::{
     ActiveEcho, Context, Dropped, HeldRows, History as _, Incoming, Projected, ProjectionState,
     SubagentEnding, UNKNOWN_ECHO_BLOCKS, historical_turn_end, project, subagent_child,
 };
+use crate::transcript::record::DecisionKind;
 use crate::transcript::writer::{HubChange, Observed};
 use crate::transcript_anchors::{SUBAGENT_UPDATE, SnapshotMark, mark_of};
 
@@ -101,13 +103,14 @@ impl HubModel {
 
     pub fn worker(&mut self, item: Observed) {
         match item {
-            Observed::TurnStarted(turn) => {
+            Observed::Decision(DecisionKind::TurnStarted { turn_id: turn, .. }) => {
                 if self.active_turn.as_deref() != Some(&turn) {
                     self.echo = None;
                     self.original.active_echo = None;
                 }
                 self.active_turn = Some(turn);
             }
+            Observed::Decision(_) => {}
             Observed::Event { event, cmid, turn } => {
                 let incoming = Incoming {
                     event: event.clone(),
@@ -200,6 +203,20 @@ impl HubModel {
             *blocks = UNKNOWN_ECHO_BLOCKS;
         }
         self.original.pending_echoes.clone_from(&self.armed);
+    }
+
+    /// Bring the Hub to a moment at which a session may move, after `late`
+    /// output that belongs to no turn, and say which rows are still open.
+    pub fn settle(&mut self, late: Vec<Event>) -> Vec<(u64, OpenKind)> {
+        self.armed.clear();
+        self.order.clear();
+        self.original.pending_echoes.clear();
+        self.worker(turn_end().into());
+        for event in late {
+            self.worker(event.into());
+        }
+        assert!(self.active_turn.is_none() && self.echo.is_none());
+        self.reducer.open_rows("s")
     }
 
     /// Both projections hold the same rows and wait for the same echoes.

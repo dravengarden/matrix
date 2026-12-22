@@ -568,8 +568,7 @@ and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built. The transcripts need a format of their own, the next free number
-when their reader ships (3 if it follows the preferences). Reader 1 and 2 are
+export is built. The transcripts have a format of their own, 3. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
 **Known gap.** The host's floor file must stay. If it is deleted after the move,
@@ -610,14 +609,11 @@ the files that may contain such SQL.
 The writer, its tables and the projection exist and no live path uses them.
 Stage 6 connects them. It needs the following from the other tracks.
 
-**From the ledger** (`matrix/ledger-volume`):
-
-| Need | Why |
-| --- | --- |
-| `Ledger::core` with `sqlite::apply`, `Ledger::read`, `Ledger::install_core` | `prepare` and `settled` stay in the host; only the commit goes to the writer thread. One commit is in flight at a time. `HomeWriter::commit` of today cannot run there, because it refuses an open shared commit |
-| `sqlite::stage` in the caller, before `Ledger::core` | It writes and syncs large rows as Objects and would hold the writer thread. The collector must not remove them in between |
-| A decided write class for transcript commits | `Background` is refused while a backup holds the WAL at its cap. Then `D` stands still, acknowledgements wait and the worker's buffer grows, on OVH without a limit. A refusal must reach `failed`, which keeps the input and tries again |
-| `turn_with` with `CoreRows` | After Stage 7 the actor consumes a decision in the commit of its turn |
+**From the ledger:** done. `sqlite::store` publishes large rows and decisions as
+Objects and then commits through `Ledger::core` as `WriteClass::Stream`, which a
+backup does not refuse. A session's unsaved changes are cut into commits of about
+1 MiB. After Stage 7, `turn_with` with `CoreRows` lets the actor consume a
+decision in the commit of its turn.
 
 **From the queue rules** (`matrix/session-rules-queue`):
 
@@ -629,20 +625,51 @@ Stage 6 connects them. It needs the following from the other tracks.
 | No decision starts more than one dispatch, and decisions read after a restart start none by themselves | A backlog in the inbox must not become a burst of prompts |
 | `next_seq` and the log out of `Session` | The writer assigns the sequence |
 
+**What the host connects:**
+
+- `images::prepare` before each event, also one of the Controller, and then
+  `keep_images`. After an error the event waits with its worker. It must not
+  count towards the retry cap.
+- `Store::read_ledger_images_with`, with `sqlite::images`. Until then a Store
+  that has seen an import collects no image at all. A Controller from before
+  this change does not know the Store's note and would delete images that only
+  the ledger names, so the rollback floor has to exclude it.
+- `Reading::Discarded` for an event that admission refuses, or that the retry cap
+  gives up. The writer stores the reason, and a returned prompt still reaches the
+  inbox.
+- `held` and the decision `OutputHeld` in the interface, with a way to accept the
+  gap (`accept_missing`). Nothing accepts it automatically.
+- `import::copy` and `import::finish`, the latter under the advance gate. A new
+  session goes through `finish` as well, before its first output: that commit is
+  the record that the ledger keeps its transcript.
+
+**Ledger format 3** means "transcripts are in the ledger". `finish` records it in
+the commit that moves the first session, and `copy` and `finish` refuse until the
+release lists 3 in `WRITES` and the host's floor is 3. `READER` stays 2 until a
+release can serve a moved session completely, because the host allows a rollback
+to every release that claims it. That release, with nothing moved yet:
+
+- opens a moved session at start from the ledger and stores its new output there;
+- reads pages, forks, search, exports, widgets and every other query of `events`
+  from the ledger for such a session, or refuses it with an error, and never
+  answers from the old rows;
+- connects the image collector.
+
+Both the running and the rollback release must read format 3 before the first
+session moves.
+
+- Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
+
 **Still open in this track:**
 
-- The inbox has turn end, permission and worker stop. Turn start, undelivered
-  prompt and native ID are listed under **Inbox** above and have no kind yet.
 - The Hub changes a status before the projection (refusal hold, clean recycle,
   lost sandbox). A replay has to give the same answer, so its inputs must be in
   the event or in stored state, not in the Hub's memory.
-- Images become artifacts before the projection. The host does that outside the
-  session's order today and must keep one result for each event.
-- Today three failed admissions discard an event for good. The writer needs that
-  as a stored fact, or a replay brings the event back.
-- `Missing` holds a session's output. The owner needs to see it and to accept the
-  gap (`accept_missing`); nothing accepts it automatically.
-- The import, and the comparison of an import with memory.
+- A scheduled wakeup and a rejected command also have an effect outside the
+  transcript, and have no inbox entry.
+- The way back from the ledger to the main Store.
+- Archived rows of deleted parents stay in the main Store, and forks read them
+  there.
 
 ### Backup and restore
 
