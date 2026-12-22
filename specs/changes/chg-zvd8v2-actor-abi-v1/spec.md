@@ -218,10 +218,11 @@ rename, reload and last-known-good fallback.
 
 ### ADDED req-ab5307: Host activation distinguishes upgrades from recovery
 
-Agent processes must have no ambient path to root. Run them as a separate
-user that cannot become the owner's account, and install one root-owned
-activator binary before moving them. The owner's own account may keep sudo.
-The activator spawns its own unit and accepts no caller executable or script. Apply the same two predicates across all
+Install one root-owned activator binary before removing `NOPASSWD sudo`
+and other ambient root-equivalent paths from the account that runs agents.
+Which account that is stays with owner decision D1 in
+`docs/host-isolation-design.md`. The activator spawns its own unit and
+accepts no caller executable or script. Apply the same two predicates across all
 entry points. Forward deployment requires writer continuity for installed
 writers. Rollback, recovery and boot require a reader compatible with the
 persisted dataset floor. Advance the release reader floor only after
