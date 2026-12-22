@@ -10,6 +10,8 @@ use matrix_codeact_runtime::bluegreen_pool::{SystemMultithreadProbe, SystemWorke
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::Barrier};
 
+mod volume;
+
 async fn spawner() -> Result<Arc<SystemWorkerdSpawner>> {
     let path = std::env::var_os("PATH").unwrap();
     let bin = std::env::split_paths(&path)
@@ -30,7 +32,7 @@ fn artifact(version: &str, capability: &str) -> Vec<u8> {
     const {snapshot,op_id,input}=await request.json();
     return new Response(JSON.stringify({
         actorId:snapshot.actorId,expectedVersion:snapshot.version,opId:op_id,
-        state:{release:'VERSION',value:input.state.value,prior:snapshot.state?.release},
+        state:{release:'VERSION',value:input.state?.value,prior:snapshot.state?.release},
         events:[],messages:[],wakes:[],effects:[],reservations:[],resources:[],objects:[]
     }));
 }}"#
