@@ -52,7 +52,8 @@ test("Desktop list rows are inset and fill-only, while Mobile keeps original geo
   assertEquals(sx.border, 0);
   assertEquals(
     sx["&&.Mui-selected, &&[data-desktop-current='true']"].bgcolor,
-    "var(--cb-accent-bg)",
+    // Stronger than the cursor's fill below, so the open session stays visible.
+    "var(--cb-element-selectedHover)",
   );
   assertEquals(sx["&:focus-within, &.Mui-focusVisible"].bgcolor, "var(--cb-element-selected)");
   assertEquals(sx["&:focus-within, &.Mui-focusVisible"].boxShadow, desktopItemFocusBoxShadow);

@@ -4,6 +4,7 @@ import {
   KeyboardOutlined,
   RateReviewOutlined,
   ReplyRounded,
+  SwapHorizRounded,
   TranslateOutlined,
 } from "@mui/icons-material";
 import { Stack } from "@mui/material";
@@ -18,6 +19,7 @@ import {
 } from "../../desktop/attention/attentionReturn";
 import { ReviewSettingsContent } from "../../mobile/review/ReviewSettings";
 import { DesktopSettingsRow, DesktopVimConfigRows } from "../DesktopSettingsPrimitives";
+import { setDoubleShiftSetting, useDoubleShiftSetting } from "../../desktop/commands/doubleShift";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Choices } from "./Appearance";
 import { DocTranslationSettingsContent } from "./DocTranslationSettings";
@@ -38,6 +40,7 @@ export function EditorKeys() {
   const source = useComposerSourceMode();
   const debug = useComposerDebugSetting();
   const attention = useAttentionReturn();
+  const doubleShift = useDoubleShiftSetting();
   const changeDebug = (next: boolean): void => {
     setComposerDebugSetting(next);
     reportComposerDebugModeChanged(next);
@@ -77,7 +80,17 @@ export function EditorKeys() {
           <Toggle value={debug} change={changeDebug} />
         </DesktopSettingsRow>
       </SettingsGroup>
-      <SettingsGroup title="Keyboard & review" shortcuts="rbt">
+      <SettingsGroup title="Keyboard & review" shortcuts="srbt">
+        <DesktopSettingsRow
+          shortcut="S"
+          label="Shift Shift"
+          description="Tap Shift twice to switch sessions, also while typing"
+          icon={<SwapHorizRounded />}
+          onReset={() => setDoubleShiftSetting(true)}
+          modified={!doubleShift}
+        >
+          <Toggle value={doubleShift} change={setDoubleShiftSetting} />
+        </DesktopSettingsRow>
         <DesktopSettingsRow
           shortcut="R"
           label="After answering elsewhere"

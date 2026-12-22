@@ -15,7 +15,9 @@ export const SIDEBAR_CHILD_PEEK_WRAP_QUERY =
   "@container sidebar-child-row (max-width: calc(16em + 8px))";
 
 /** Workspace rows use a fill, not an edge or a standing border. The cursor
- * ring is paint-only: opening a session and moving the cursor are independent. */
+ * ring is paint-only: opening a session and moving the cursor are independent.
+ * The current row keeps the strongest fill, so a cursor that leaves it never
+ * looks more selected than the session on screen. */
 export function desktopInsetRowSx() {
   const focus = {
     bgcolor: tokenVar("element.selected"),
@@ -31,10 +33,10 @@ export function desktopInsetRowSx() {
     bgcolor: "transparent",
     "&:hover": { bgcolor: tokenVar("element.hover") },
     "&&.Mui-selected, &&[data-desktop-current='true']": {
-      bgcolor: tokenVar("accent.bg"),
+      bgcolor: tokenVar("element.selectedHover"),
     },
     "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-      bgcolor: tokenVar("accent.bg"),
+      bgcolor: tokenVar("element.selectedHover"),
     },
     "&:focus-within, &.Mui-focusVisible": focus,
     // The visible portal paints one inset perimeter around the expanded
