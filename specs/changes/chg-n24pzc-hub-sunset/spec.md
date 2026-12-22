@@ -445,6 +445,8 @@ held across a prompt or a network call. An agent edit first stages the pending
 revisions, then commits the edit. If the Controller stops between the two, the
 approved revision keeps running, the pending one cannot be approved, and the
 next start or edit marks it "stage again" for the owner.
+If an automation may do less than its agent, the narrower agent revision is
+also saved as a private row in the agent tables, until agents move themselves.
 
 Slices of Stage 2, each a separate change:
 
