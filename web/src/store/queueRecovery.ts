@@ -32,6 +32,9 @@ export async function qAdd(
     mode?: "back" | "front" | "force"; origin?: DeliveryOrigin; schedule?: DraftSchedule;
     cmid?: string; sourceCmid?: string; currentTurn?: boolean; nativeDelivery?: QueuedMessage["nativeDelivery"];
     nativeConsumeSource?: CurrentTurnConsumeSource;
+    /** Continues a send that was already authored and saved. Runs once this
+     * row is durable, to retire the row it replaces. */
+    onSaved?: () => Promise<void>;
   } = {},
 ): Promise<void> {
   const mode = opts.mode ?? "back";
@@ -39,7 +42,7 @@ export async function qAdd(
   const cmid = opts.cmid ?? newCmid();
   // Restoring the outbox and resolving older held sends can take seconds on a
   // busy device. They run behind the preview, never before it (see below).
-  let preparing = target === "transcript" || target === "queue";
+  let preparing = (target === "transcript" || target === "queue") && !opts.onSaved;
   const prepare = preparing
     ? async (): Promise<void> => {
       await prepareAuthoredSend(sessionId, opts.sourceCmid);
@@ -120,6 +123,7 @@ export async function qAdd(
     notify("Message could not be saved on this device. Your text has been kept; please retry.");
     throw error;
   }
+  await opts.onSaved?.();
   reportClientLog("info", "delivery_persist_completed", "Outgoing message saved locally", {
     session_id: sessionId,
     mutation_id: cmid,

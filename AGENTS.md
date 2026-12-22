@@ -360,6 +360,10 @@ no dropped input, blank screens, layout jumps or flicker; loads are progressive
 and updates change at a natural, token-timed pace
 ([uninterrupted UI contract](docs/ui-continuity.md)).
 
+Read the [Matrix design](specs/ui/design.md) before changing any surface: the
+token table, layouts, notice rules and what `just visual-test` covers. Run
+`nix develop -c just visual-test` for changes under `web/` and look at the images.
+
 For design tokens, Matrix-level vs Provider-level component boundaries, and
 interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)
 and the standalone Storybook 11 workbench in `storybook/` (`cd storybook && npm run storybook` / `npm run verify`).

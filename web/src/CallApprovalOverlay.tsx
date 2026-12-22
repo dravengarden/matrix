@@ -17,6 +17,7 @@ import { agentLabel } from "./agentTools";
 import { requestStickToBottom, useSticky } from "./stickyStore";
 import { frostedPanel, frostedPill } from "./frostedGlass";
 import { haptic } from "./haptic";
+import { useArrivalPressGuard } from "./arrivalPressGuard";
 
 // Agent calls waiting for a person, in the same slot and material as the
 // tool-permission overlay: the agent is blocked on this answer. "Allow once"
@@ -39,6 +40,8 @@ export function CallApprovalOverlay({
   const sticky = useSticky(sessionId);
   const expanded = sticky || desktop !== undefined;
   const { busy, failure, answer: decide } = useCallApprovalAnswer(sessionId, approval);
+  const request = `${String(approval.prompt_revision ?? 0)}:${(approval.request_ids ?? []).join(",")}`;
+  const pressGuard = useArrivalPressGuard(`${sessionId}:${request}:${String(expanded)}`);
   const title = callApprovalTitle(approval);
   const answer = (decision: CallApprovalDecision): void => {
     if (busy) return;
@@ -59,8 +62,9 @@ export function CallApprovalOverlay({
       data-call-approval-overlay
       data-approval-session={sessionId}
       data-approval-target={`approval:${approval.request_ids?.join(",") ?? String(approval.prompt_revision ?? 0)}`}
-      data-approval-request={`${String(approval.prompt_revision ?? 0)}:${(approval.request_ids ?? []).join(",")}`}
+      data-approval-request={request}
       data-composer-stack-slot="status"
+      {...pressGuard}
       sx={{
         position: "relative",
         display: "flex",

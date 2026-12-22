@@ -129,7 +129,7 @@
       }
     },
     "prompt-sources": {
-      "reason": "First recorded state, taken from the integration branch at b6a9099b2: every place in the Controller that can put a prompt on its way. Recorded, not endorsed.",
+      "reason": "Swarm moved onto its actor: its prompts now go through the recorded subagent path, tried once and spaced 30 s apart. Effect handlers are recorded too, because an actor can prompt through them.",
       "entries": {
         "components/server-agent-api/src/server/agent_api/widget_app_messages.rs#owner prompt": 1,
         "components/server-agent-api/src/server/agent_api/widget_interactions.rs#owner prompt": 2,
@@ -151,7 +151,7 @@
         "components/server-runtime/src/server/session_api/local.rs#worker prompt": 1,
         "components/server-runtime/src/server/session_context.rs#owner prompt": 1,
         "components/server-runtime/src/server/subagents.rs#automatic prompt": 3,
-        "components/server-runtime/src/server/swarms.rs#automatic prompt": 1,
+        "components/server-runtime/src/server/swarms/effects.rs#effect handler": 1,
         "components/server-runtime/src/server/workflows.rs#automatic prompt": 1,
         "components/server-runtime/src/server/workflows/spawn.rs#worker prompt": 1,
         "components/store/src/delivery_origin.rs#origin \"legacy_queue\"": 1,

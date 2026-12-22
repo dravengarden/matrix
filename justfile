@@ -862,14 +862,19 @@ provider-antigravity-check: claude-remote-prepare
     set -euo pipefail
     other=()
     for f in components/provider-runtime/packages/antigravity-acp/*.test.mjs; do
-      if [[ "$f" != */facade.test.mjs ]]; then other+=("$f"); fi
+      case "$f" in */facade.test.mjs | */evidence.test.mjs) ;; *) other+=("$f") ;; esac
     done
     # A hung test would hold the host's gate slot without end.
     node --import ./tools/register-memory-client.mjs --test --test-timeout=300000 "${other[@]}" &
     p_other=$!
     node tools/run-sharded-node-test.mjs --shards 8 components/provider-runtime/packages/antigravity-acp/facade.test.mjs &
     p_facade=$!
+    # On a loaded host this file's concurrent-read test can deadlock: it assumes
+    # that its first read starts within 20 ms. The file is part of the component's
+    # release digest, so fix it there with the next release and drop the retry.
+    evidence=(node --import ./tools/register-memory-client.mjs --test --test-timeout=60000 components/provider-runtime/packages/antigravity-acp/evidence.test.mjs)
     status=0
+    "${evidence[@]}" || "${evidence[@]}" || status=$?
     wait "$p_other" || status=$?
     wait "$p_facade" || status=$?
     if ((status != 0)); then exit "$status"; fi
@@ -957,7 +962,7 @@ composition-check:
     bun x --no-install tsc -p apps/matrix-edge-worker/tsconfig.json
     bun test ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
-    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
+    bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts ./contracts/actor-sdk-v1/actor-sdk-v1.test.ts ./contracts/actor-sdk-v1/provider-packs/provider-packs.test.ts ./contracts/actor-sdk-v1/swarm/swarm.test.ts ./apps/matrix-edge-worker/src/routing.test.ts
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin matrix)" && bun tools/composition-link-conformance.ts "$cowboy"
 
@@ -1059,6 +1064,18 @@ ledger-format-check:
     bun x --no-install biome format tools/check-ledger-format.ts tools/check-ledger-format_test.ts
     bun test ./tools/check-ledger-format_test.ts
     bun tools/check-ledger-format.ts
+
+# The script is a copy of Columbus ux-design/design-check.ts: change it there.
+# Check specs/ui/design.md against the design standard (reports only in `warn` mode).
+design-check:
+    node scripts/design-check.ts
+
+# Too slow for the gate (3-4 minutes), so run it for changes under web/.
+# `--update-snapshots` accepts intended changes.
+# Compare the rendered Web app with tests/visual/baselines and check that nothing moves by itself.
+[positional-arguments]
+visual-test *ARGS:
+    bun tools/visual-test.ts "$@"
 
 # Size ratchet: no production file, function or TSX hook count over its limit
 # may appear or grow (tools/structure-baseline.json). After moving an offender
@@ -1364,6 +1381,7 @@ check-gate: toolchain-check
     background session-rules-check "$cargo_js"
     just namespace-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just design-check
     reap
     env "$cargo_js" just evals-stats-oracle
     reap

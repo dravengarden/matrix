@@ -40,6 +40,12 @@ Current-turn input must target a running native turn, without cancelling
 it or opening a new prompt. A self-started native cycle requires its exact
 cycle identity. Idle steering is refused.
 
+A session is Busy before its agent has opened the turn. While the captured turn
+is still current, the Controller offers a steer again after each proven
+non-delivery, for at most 20 seconds. It never repeats an unknown outcome and
+never addresses another turn. When the captured turn has ended or did not open,
+the receipt is `not_delivered` with `reason: "turn_unavailable"`.
+
 Source: `src/acp.rs`, `src/acp_direct_native.rs`.
 
 - Verified-by: `test:src/acp_session_conformance_tests.rs::current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle`
@@ -47,6 +53,7 @@ Source: `src/acp.rs`, `src/acp_direct_native.rs`.
 - Verified-by: `test:src/remote_runtime/notice_recovery.rs::steer_rejection_distinguishes_first_handoff_from_reconnect_uncertainty`
 - Verified-by: `test:src/remote_runtime/notice_recovery.rs::native_steering_refusal_disarms_echo_but_accepted_ack_does_not`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::steer_refused_at_turn_boundary_has_a_durable_not_delivered_receipt`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::steer_waits_for_its_captured_turn_to_open`
 
 ### req-e10009: Turn completion is not background activity
 
@@ -249,7 +256,10 @@ Next turn (including Queue first) is durable queue admission; Steer and
 capability-gated Next checkpoint target the captured current turn.
 Checkpoint support is negotiated, not inferred from the Provider name;
 runtime acceptance is not model consumption. An unsupported/changed turn
-is refused, never silently converted to interrupt. Web's independent Stop
+is refused, never silently converted to interrupt. When the receipt proves that
+the captured turn was unavailable, the Web page that made the send runs the same
+message as the next turn, ahead of queued rows; a receipt first read after a
+reload stays the owner's decision. Web's independent Stop
 does not send the draft. No implicit resume, bulk fallback or skipped
 earlier obligation.
 

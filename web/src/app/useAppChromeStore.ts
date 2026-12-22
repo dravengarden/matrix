@@ -15,6 +15,10 @@ export function useAppChromeSessions(): SessionMeta[] {
   return useStoreSelector((snapshot) => snapshot.sessions, sameAppChromeSessions);
 }
 
+export function useAppSessionsLoaded(): boolean {
+  return useStoreSelector((snapshot) => snapshot.sessionsLoaded);
+}
+
 // Session deltas append to the oldest-first wire list. Preserve that
 // position and the authoritative array identity once the delta arrives.
 export function withPendingSession(sessions: SessionMeta[], pending: SessionMeta | null): SessionMeta[] {
