@@ -341,6 +341,56 @@ pub(super) async fn a_command_past_the_account_gate_still_waits_for_the_hold<C: 
     assert!(per_message(&delivered).values().all(|count| *count == 1));
 }
 
+/// Both reach a running worker directly, without the gates of the queue.
+pub(super) async fn a_live_worker_is_not_interrupted_or_asked_aside_while_held<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller: C = one_fails(directory.path(), &machine, error).await;
+    assert_eq!(machine.settled().await.len(), SENT);
+    controller.interrupt(HELD[3], "instead").await;
+    controller.ask_aside(HELD[3], "why?").await;
+    assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+    assert_eq!((machine.cancelled(), machine.asked_aside()), (0, 0));
+    assert_eq!(machine.running(), 1, "the turn was not left alone");
+    // Both work as before once the account is released.
+    controller.release_account().await;
+    controller.ask_aside(HELD[3], "why?").await;
+    controller.interrupt(HELD[3], "after the release").await;
+    machine.settled().await;
+    assert_eq!((machine.cancelled(), machine.asked_aside()), (1, 1));
+}
+
+/// The refusal happened while the Machine was away, and prompts of other
+/// sessions of the account were accepted meanwhile, one without a worker.
+pub(super) async fn a_refusal_found_on_reconnect_comes_before_waiting_work<C: Controller>() {
+    let [_, error, _] = &refusals();
+    let [refused, used, unused, _] = HELD;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    for session in [refused, used] {
+        controller.add_session(session).await;
+        controller.submit(session, "first", "first").await;
+    }
+    controller.add_session(unused).await;
+    reached(&controller, &machine, 2).await;
+    machine.finish(used);
+    machine.settled().await;
+    machine.drop_connection();
+    machine.fail(refused, error);
+    for session in [used, unused] {
+        controller.submit(session, "late", "late").await;
+    }
+    controller.reconnect(&machine).await;
+    let held = machine.settled().await;
+    assert_eq!((held.len(), machine.launches()), (2, 2), "sent while held");
+    controller.release_account().await;
+    reached(&controller, &machine, 3).await;
+    assert_eq!(machine.settled().await.len(), 3, "one burst");
+    reached(&controller, &machine, 4).await;
+}
+
 /// The Controller dies after it received the refusal and before the store
 /// took the hold. The Machine still has the refusal for the next one.
 pub(super) async fn a_crash_before_the_hold_is_stored_loses_no_refusal<C: Controller>() {

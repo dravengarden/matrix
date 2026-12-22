@@ -1,7 +1,7 @@
 use super::{AgentCommand, AppState, Inbound};
 use crate::runtime_wire::BtwEventPayload;
 
-pub(super) fn handle(state: &AppState, cmd: Inbound) -> Result<(), String> {
+pub(in crate::server) fn handle(state: &AppState, cmd: Inbound) -> Result<(), String> {
     let command_id = cowboy::model::short_id::mint_m("btw");
     let (session, request, conversation, command) = match cmd {
         Inbound::BtwAsk {

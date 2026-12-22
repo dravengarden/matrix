@@ -6,6 +6,8 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod btw;
+#[cfg(test)]
+pub(in crate::server) use btw::handle as side_question;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;

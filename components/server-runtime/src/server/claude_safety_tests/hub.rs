@@ -22,8 +22,8 @@ use crate::prompt_origin::RequestCaller;
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::{
-    background_jobs, peer_notices, provider_accounts, restore_hub_from_store, send_delivery,
-    session_maintenance, startup_tasks,
+    background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
+    send_delivery, session_maintenance, startup_tasks,
 };
 
 pub(super) struct HubController {
@@ -225,6 +225,32 @@ impl Controller for HubController {
             serde_json::from_value(request).unwrap(),
         )
         .await;
+    }
+
+    async fn interrupt(&self, session: &str, text: &str) {
+        let state = &self.fixture.state;
+        let target = state.supervisor.delivery_target(session);
+        let request = serde_json::json!({
+            "text": text, "delivery": "interrupt", "operation": format!("interrupt-{}", text.len()),
+            "target": target.expect("a turn runs"),
+        });
+        // A turn that never confirms its cancellation is not waited for.
+        let sent = send_delivery::submit(
+            Arc::clone(state),
+            session.into(),
+            RequestCaller::Person,
+            serde_json::from_value(request).unwrap(),
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(1), sent).await;
+    }
+
+    async fn ask_aside(&self, session: &str, question: &str) {
+        let ask = serde_json::json!({
+            "type": "btw_ask", "session_id": session, "request_id": "aside",
+            "conversation_id": "aside", "question": question, "history": [],
+        });
+        let ask = serde_json::from_value(ask).unwrap();
+        client_ws::side_question(&self.fixture.state, ask).unwrap();
     }
 
     async fn stall_account_writes(&self) -> Box<dyn std::any::Any> {
