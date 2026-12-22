@@ -1,4 +1,4 @@
-# General optional session supervisor (Session Steward) and automatic provider switching
+# General optional session Supervisor and automatic provider switching
 
 ## Context
 
@@ -10,13 +10,14 @@ follow-through are split across eleven overlapping mechanisms (`goal mode`,
 manual owner action), while hitting a quota limit still parks the session queue
 (`chg-dn35k8` Decision 19) and forces creating a new session.
 
-This specification designs a **general, optional session supervisor** — named
-**Session Steward** (`steward:<session_id>`) so it never clashes with Matrix's
-process **Supervisor** (`src/supervisor.rs`, `docs/architecture/03-supervisor.md`)
-or legacy **Super-agent** (`src/core/hub_superagent.rs`) — centered directly on
-Matrix's **Actor ABI v1** (`chg-zvd8v2`) and **Hub Sunset** (`chg-n24pzc` on
-`origin/matrix/hub-sunset-plan`), with **automatic Provider switching** as its
-first shipped case.
+This specification designs Matrix's **general, optional Supervisor** (Pack
+component `session-supervisor`, actor `supervisor:<session_id>`, no aliases),
+centered directly on Matrix's **Actor ABI v1** (`chg-zvd8v2`) and **Hub Sunset**
+(`chg-n24pzc` on `origin/matrix/hub-sunset-plan`), with **automatic Provider
+switching** as its first shipped case. Wherever text could confuse it with
+Matrix's existing worker-lifetime component (`src/supervisor.rs`,
+`docs/architecture/03-supervisor.md`), this specification writes **process
+supervisor** for the latter.
 
 ### Codebase foundations checked (`main` `b6a9099b2`)
 
@@ -147,9 +148,9 @@ first shipped case.
 
 ## Options & Trade-offs
 
-### 1. Separate TypeScript Pack actor (`steward:<session_id>`) vs rules inside Rust `session:<id>`
+### 1. Separate TypeScript Pack actor (`supervisor:<session_id>`) vs rules inside Rust `session:<id>`
 
-**Strongest argument FOR putting Steward rules inside Rust `session:<id>`:**
+**Strongest argument FOR putting Supervisor rules inside Rust `session:<id>`:**
 - *Zero eventual-consistency gap:* `session:<id>` owns queue, in-flight prompt,
   dormancy, work leases and revision in one K1 SQLite transaction. In-session
   rules see exact state with zero message hops, zero stale-revision retries,
@@ -157,12 +158,12 @@ first shipped case.
   decisions.
 - *Simpler Hub transition and fewer moving parts:* Just like `chg-n24pzc`
   Stage 2 extracts `session-rules` in Rust (called synchronously by Hub first,
-  then `session:<id>`), Rust Steward rules would need no two-database sync, no
+  then `session:<id>`), Rust Supervisor rules would need no two-database sync, no
   `workerd` Pack slot and no Rust↔TS schema drift.
 
-**Why separate TypeScript Pack (`steward:<session_id>`) + Rust safety gate in
+**Why separate TypeScript Pack (`supervisor:<session_id>`) + Rust safety gate in
 `session:<id>` WINS:**
-1. **Hot-deployable policy without Controller restarts (decisive):** Steward is
+1. **Hot-deployable policy without Controller restarts (decisive):** Supervisor is
    explicitly a growing policy surface (quota switching, crash recovery, `owns`
    verification, goal continuation, semantic checks, Swarm care). Inside
    `session:<id>`, every new rule or threshold edit requires rebuilding and
@@ -174,8 +175,8 @@ first shipped case.
    ~25,000 lines of safety-critical state-machine code (`chg-n24pzc` Stage 2)
    with a 50 ms p99 user-command budget and 8 KiB target state. Isolating open
    cases, cooldowns, model-eval tracking and decision history in
-   `steward:<session_id>` guarantees that a buggy, slow, parked or stopped
-   Steward Pack leaves `session:<id>` behaving identically to today.
+   `supervisor:<session_id>` guarantees that a buggy, slow, parked or stopped
+   Supervisor Pack leaves `session:<id>` behaving identically to today.
 3. **Clean separation of policy vs hard invariants:** `session:<id>` (Rust) and
    `scheduler.rs` (Rust) still enforce **100% of safety invariants** (authority,
    `NeverGrantableCeiling`, dormancy, uncertain-effect fence, `PlacementFloor`,
@@ -186,32 +187,34 @@ first shipped case.
 
 ### 2. One actor per supervised session vs one Pack actor for all sessions (~1,200 sessions)
 
-| Dimension | Option A: One `steward:<session_id>` per supervised session (**Chosen**) | Option B: One shared `steward:all` actor for all 1,200 sessions (**Rejected**) |
+| Dimension | Option A: One `supervisor:<session_id>` per supervised session (**Chosen**) | Option B: One shared `supervisor:all` actor for all 1,200 sessions (**Rejected**) |
 | --- | --- | --- |
-| **Idle cost (1,200 sessions, ~3–16 active)** | Lazy-created only when Steward is attached. Even if all 1,200 attached: ~1–2 KiB/row ≈ **2.4 MiB** in `actors` (Log emptied after 72 h), **0 B V8 RAM**, **0 CPU**, **0 wakes** for idle sessions | Single state blob = ~1–2.4 MiB → **exceeds `workerd_executor.rs` `max_response_bytes = 1 MiB`!** Every single turn parses & rewrites all 1,200 sessions |
+| **Idle cost (1,200 sessions, ~3–16 active)** | Lazy-created only when Supervisor is attached. Even if all 1,200 attached: ~1–2 KiB/row ≈ **2.4 MiB** in `actors` (Log emptied after 72 h), **0 B V8 RAM**, **0 CPU**, **0 wakes** for idle sessions | Single state blob = ~1–2.4 MiB → **exceeds `workerd_executor.rs` `max_response_bytes = 1 MiB`!** Every single turn parses & rewrites all 1,200 sessions |
 | **Concurrency & throughput** | `driver.rs` batches up to `BATCH = 16` actors concurrently (p50 2 ms / p99 13 ms per turn); zero cross-session CAS contention | `due_deliveries` (`delivery.rs:157`) delivers **at most 1 entry per actor per batch** → serializes the whole host single-file with constant `"stale revision"` retries |
 | **Fault isolation** | One malformed session parks only its own delivery (`MAX_ATTEMPTS = 10`) | One bad session or growing map risks stalling or breaking all 1,200 sessions |
 | **Lifecycle & deletion** | 1:1 with `session:<id>` trash/delete/restore tombstones and Log audit trail | Must hand-implement deletion/restore pruning inside one giant JSON blob |
 
-**Companion singleton:** Pair per-session `steward:<session_id>` actors with
+**Companion singleton:** Pair per-session `supervisor:<session_id>` actors with
 one tiny **`capacity`** Pack actor (~5–20 KiB total: active account/group
 holds, short-lived 60 s switch leases, and only *currently parked* session IDs)
 to coordinate multi-session spreading without ever holding all 1,200 sessions.
 
 ### 3. Product naming
 
-- **Chosen:** **Session Steward** (UI: **Steward**, **Steward Profile**; Pack
-  component: `session-steward`; actor ID: `steward:<session_id>`). Plain
-  English, conveys bounded caretaker authority, avoids clashing with process
-  **Supervisor** (`src/supervisor.rs`) and legacy **Super-agent**
-  (`src/core/hub_superagent.rs`).
-- **Best alternative:** **Care Policy** / **Session Warden** (Owner Question P1).
+- **Chosen (decided by owner):** **Supervisor** (UI: **Supervisor**,
+  **Supervisor Profile**; Pack component: `session-supervisor`; actor ID:
+  `supervisor:<session_id>`; no aliases). Matches the owner's own term directly.
+- **Disambiguation:** Wherever text could confuse it with Matrix's existing
+  worker-lifetime component (`src/supervisor.rs`,
+  `docs/architecture/03-supervisor.md`), write **process supervisor** for that
+  component (Layer 1). Legacy **Super-agent** (`src/core/hub_superagent.rs`) is
+  absorbed and retired in Slice 6.
 
 ### 4. Delegation identity: (a) vs (b) vs (c)
 
 Evaluated in full in **Section 2** and **Section 7**. **Chosen:** **(a)
 `session_id` as the single stable identity** with an optional
-`steward:<session_id>`, plus Parent re-delegation for cross-Machine/wedged-worktree
+`supervisor:<session_id>`, plus Parent re-delegation for cross-Machine/wedged-worktree
 recovery.
 
 ## Core Invariants (Fixed Rules)
@@ -245,11 +248,11 @@ recovery.
      to Claude (local Rust digest, no final Claude summary, `C7`); **zero**
      retry or cross-Provider relay of safety refusals (`C8`); and **zero**
      supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` or
-     `steward.model_eval` prompts to Claude at first (`C9`).
+     `supervisor.model_eval` prompts to Claude at first (`C9`).
    - **Antigravity (`req-zvd62w`, `req-9d9b13`):** The living accounts contract
      **forbids automatic quota-driven account switching / alternative-account
      fallback (`req-zvd62w`) and automatic continuation loops (`req-9d9b13`)**
-     on Antigravity. Steward MUST obey both verbatim (`record_only` / `suggest`
+     on Antigravity. Supervisor MUST obey both verbatim (`record_only` / `suggest`
      / `Escalate` only for Antigravity) unless the owner explicitly amends
      those contracts (see §3.4; never design around them).
    - **Provider safety flags (`docs/claude-refusals.md`, `provider_refusal`,
@@ -265,11 +268,11 @@ recovery.
 3. **No loops, no flapping, full owner control.** Bounded intensity caps
    (`3/30m`, `5/2h`), circuit breakers, return hysteresis and monotonic budgets
    prevent loops. Every action appends a clear transcript marker. The owner can
-   disable Steward globally, per folder or per session, pin and switch back.
+   disable Supervisor globally, per folder or per session, pin and switch back.
 4. **Zero-quota resilience.** Tiers 0–7 and all core switching, spreading,
    parking and wake decisions use zero LLM tokens and zero Provider RPCs.
-5. **No new legacy Hub state.** Durable Steward state lives solely in
-   `home.sqlite3` actors (`steward:<session_id>`, `capacity`, `quota:<account>`).
+5. **No new legacy Hub state.** Durable Supervisor state lives solely in
+   `home.sqlite3` actors (`supervisor:<session_id>`, `capacity`, `quota:<account>`).
    Zero new fields in `HubInner` and zero new legacy main-Store tables.
 6. **Rust-enforced authority ceiling.** A TypeScript Pack can propose, never
    enforce or widen authority. `session:<id>` (Rust) and `scheduler.rs` (Rust)
@@ -290,30 +293,30 @@ flowchart TB
     end
 
     subgraph TSPacks["TypeScript Packs (workerd, globalOutbound='none', Blue/Green)"]
-        ST["steward:session_id\nComponent: session-steward\nPolicy, open cases, timers, budgets"]
+        SUP["supervisor:session_id\nComponent: session-supervisor\nPolicy, open cases, timers, budgets"]
         CAP["capacity (singleton)\nComponent: quota-hold (or capacity)\n60s switch leases & staggered wakes"]
         QA["quota:account\nComponent: quota-hold\nPer-group holds & resets"]
     end
 
-    S -- "lifecycle / refusal / cmd_result\n(K1 Message w/ ownerGen+sessionRev)" --> ST
-    ST -- "6 closed commands\n(K1 Message w/ cmdOpId+expectedRev)" --> S
-    ST <-- "ReserveSwitchTarget / TargetReserved\nConfirm / Release / WatchAccounts" --> CAP
+    S -- "lifecycle / refusal / cmd_result\n(K1 Message w/ ownerGen+sessionRev)" --> SUP
+    SUP -- "6 closed commands\n(K1 Message w/ cmdOpId+expectedRev)" --> S
+    SUP <-- "ReserveSwitchTarget / TargetReserved\nConfirm / Release / WatchAccounts" --> CAP
     QA -- "account_held / account_cleared\n(1 message to capacity, never 1200)" --> CAP
-    ST -- "steward.model_eval (Class 3)\n(and pre-Stage 7 Hub bridge Effects)" --> SCHED
-    SCHED -- "matrix.effect\n(applied / not_applied / unknown)" --> ST
+    SUP -- "supervisor.model_eval (Class 3)\n(and pre-Stage 7 Hub bridge Effects)" --> SCHED
+    SCHED -- "matrix.effect\n(applied / not_applied / unknown)" --> SUP
     S -- "RecordEscalation(parent) → peer_notice" --> P
-    ST -. "durable Wake (matrix.wake)" .-> DRV
-    DRV -. "due wake / message / effect" .-> ST
+    SUP -. "durable Wake (matrix.wake)" .-> DRV
+    DRV -. "due wake / message / effect" .-> SUP
 ```
 
 | Actor / Component | Runs as | Owns | Never touches |
 | --- | --- | --- | --- |
 | `session:<id>` | Rust actor (`session` slot; Hub before Stage 7/8) | Authoritative session facts, queue, dormancy, work leases, agent segments, closed 6-command gate, Rust safety/authority/floor checks | Policy rule authoring, multi-session spreading, diagnostic LLM evals |
-| `steward:<session_id>` | TypeScript Pack (`session-steward` component, lazy per opted-in session) | Chosen profile ref & version, cached session mirror `(ownerGen, sessionRev)`, open cases, switch/attempt history, active wakes, monotonic budgets, last decisions | Workers, Machines, SQLite/Store directly, credentials, other sessions directly |
+| `supervisor:<session_id>` | TypeScript Pack (`session-supervisor` component, lazy per opted-in session) | Chosen profile ref & version, cached session mirror `(ownerGen, sessionRev)`, open cases, switch/attempt history, active wakes, monotonic budgets, last decisions | Workers, Machines, SQLite/Store directly, credentials, other sessions directly |
 | `capacity` | TypeScript Pack singleton (hosted in `quota-hold` or `capacity` component) | Account/group hold index, active 60 s switch leases, soft concurrency ceilings for non-Claude targets, currently-parked watch list, staggered wake release | Session transcripts, prompts, all 1,200 idle sessions, Claude per-account admission (owned by Rust `ClaudeAccountGate`) |
 | `ClaudeAccountGate` | Rust Controller Account Control (`provider_accounts/controls` + `native_admission`) | Single shared per-account Claude admission owner: fair per-account FIFO queue, 1-at-a-time spaced inbound switches (≥ 60 s, ≤ 6/h), ≥ 60 s post-reset/restart/release quiet window (`C3`), cached headroom check (`≤ 75%` 5h / `≤ 80%` 7d, ≤ 10 m fresh, `C5`), unchanged concurrency ceiling, whole-account person-only holds (`C4`), zero rotation (`C6`) & migration safety gate (`C10`) | Policy rule authoring, non-Claude target spreading |
 | `quota:<account>` | TypeScript Pack (`quota-hold` component, already live) | Per-account / per-group `QuotaHolds` & reset deadlines (`req-a8k4mg`) | Session subscriber lists (notifies `capacity` only) |
-| `scheduler.rs` | Rust K2 host | Class 3 `steward.model_eval` (1 at a time, 30 s spacing, non-Claude, tool-less) and temporary pre-Stage 7 Hub bridge handlers | Policy rules |
+| `scheduler.rs` | Rust K2 host | Class 3 `supervisor.model_eval` (1 at a time, 30 s spacing, non-Claude, tool-less) and temporary pre-Stage 7 Hub bridge handlers | Policy rules |
 
 ### 1.2 Audit of the planner's 8 points against real code (and corrections)
 
@@ -326,16 +329,16 @@ concrete codebase realities** that must be handled explicitly:
    emits a `Message` to a recipient that does not yet exist in `actors`,
    `due_deliveries` currently falls back to `sc.component` (the **sender's**
    component!). If `session:<id>` (Rust `"session"`) sent the first message to
-   an uncreated `steward:<id>`, `steward:<id>` would permanently bind to
-   `"session"` instead of `"session-steward"`.
-   *Fix:* (a) Create `steward:<id>` explicitly via a `steward.attach` turn on
-   component `"session-steward"` when Steward is enabled (keeping unopted
+   an uncreated `supervisor:<id>`, `supervisor:<id>` would permanently bind to
+   `"session"` instead of `"session-supervisor"`.
+   *Fix:* (a) Create `supervisor:<id>` explicitly via a `supervisor.attach` turn on
+   component `"session-supervisor"` when Supervisor is enabled (keeping unopted
    sessions at zero actor rows), AND (b) add actor-prefix → component routing
-   (`steward:*` → `session-steward`, `quota:*` / `capacity` → `quota-hold`,
+   (`supervisor:*` → `session-supervisor`, `quota:*` / `capacity` → `quota-hold`,
    `session:*` → `session`) in Hub Sunset Stage 1.
 2. **`recipient deleted` aborts sender commit today (`ledger.rs:413-421`):**
    Today, emitting a message to a tombstoned actor aborts the sender's entire
-   K1 transaction. Inter-actor `session:<id>` ↔ `steward:<id>` messaging
+   K1 transaction. Inter-actor `session:<id>` ↔ `supervisor:<id>` messaging
    therefore depends on Hub Sunset Stage 1 replacing `"recipient deleted"` with
    non-aborting `"undeliverable"` notification (already planned in
    `chg-n24pzc`).
@@ -350,32 +353,32 @@ concrete codebase realities** that must be handled explicitly:
    `quota:<account>`, active sessions learn of exhaustion immediately from
    their own turn failure or pre-dispatch refusal, while `quota:<account>`
    emits one hold/clear message to **`capacity`**, which holds the tiny list of
-   *currently parked* Stewards and wakes them in staggered batches.
+   *currently parked* Supervisors and wakes them in staggered batches.
 5. **Parent reports go to `session:<parent>`, not directly to
-   `steward:<parent>`:** Because a parent's Steward is optional (and its Pack
+   `supervisor:<parent>`:** Because a parent's Supervisor is optional (and its Pack
    may be stopped), child escalations ALWAYS target `session:<parent>` (Rust,
    always present, owns S3 `peer_notices`), which records the durable fact and
-   forwards `session.child_event` to `steward:<parent>` if attached.
+   forwards `session.child_event` to `supervisor:<parent>` if attached.
 6. **Pre-Stage 7 Hub sessions cannot receive ledger `Messages` directly:** If
-   `steward:<id>` sent a K1 `Message` to `session:<id>` before Stage 7,
+   `supervisor:<id>` sent a K1 `Message` to `session:<id>` before Stage 7,
    `driver.rs` would instantiate a row in `actors` under `session:<id>` and
    collide with Stage 7's session import! Before Stage 7 (and Stage 8 for
-   Claude), Steward dispatches commands to Hub-owned sessions through K2
-   **Hub bridge Effects** (`steward.hub_command` Class 2 + `steward.hub_continue`
+   Claude), Supervisor dispatches commands to Hub-owned sessions through K2
+   **Hub bridge Effects** (`supervisor.hub_command` Class 2 + `supervisor.hub_continue`
    Class 3), switching to direct K1 `Message` to `session:<id>` once the
    session moves to an actor (details in §1.5).
 
 ### 1.3 Shared V8 isolate and cost at 1,200 sessions
 
 - **One shared `workerd` process per Pack component (`live.rs:55-68`):**
-  Component `session-steward` runs one `workerd` process (`memoryMb = 64..128`,
+  Component `session-supervisor` runs one `workerd` process (`memoryMb = 64..128`,
   `--multithreaded`, `globalOutbound = "none"`), plus a temporary second
   candidate process during Blue/Green swaps.
 - **Zero per-session isolate or RAM residency:** Every turn posts
   `{now_ms, snapshot, op_id, input}` over loopback HTTP and returns a JSON
-  proposal. Between turns, an idle `steward:<session_id>` uses **0 bytes of V8
+  proposal. Between turns, an idle `supervisor:<session_id>` uses **0 bytes of V8
   memory** and **0 CPU**.
-- **Stateless JS invariant:** Because all `steward:<session_id>` actors share
+- **Stateless JS invariant:** Because all `supervisor:<session_id>` actors share
   one V8 isolate (potentially across multiple owners), the Pack MUST keep zero
   mutable state in module globals; every decision derives strictly from
   `snapshot.state`, `input`, and `now_ms` (audited by Pack lint/tests).
@@ -384,18 +387,18 @@ concrete codebase realities** that must be handled explicitly:
     actor; bounded to ≤ 16 KiB hard limit per actor, old Log states emptied
     after 72 h per Stage 1).
   - Event rate: Hawk measures 2,386 turns / 7 days (≤ 7 dispatches/min). Even
-    with 3–5 Steward turns per active session minute, total host load is < 1
+    with 3–5 Supervisor turns per active session minute, total host load is < 1
     turn/s against `workerd`'s ~100–500 turns/s capacity.
   - `capacity` singleton state: ~5–20 KiB (typically ≤ 20 accounts + ≤ 20 active
     leases/parked watchers), well under the 1 MiB response ceiling.
 
 ### 1.4 Message & command contracts, 9-tier precedence and Model Evaluator
 
-#### Inbound messages / inputs to `steward:<session_id>`
+#### Inbound messages / inputs to `supervisor:<session_id>`
 
 | Input type | Source | Key payload fields |
 | --- | --- | --- |
-| `steward.attach` / `steward.config` | Owner / Delegation ingress | `profileId`, `profileRev`, `grants`, `budget`, `parentSessionId?`, `treeRootSessionId`, `treeDepth`, `ownerGen`, `sessionRev`, `snapshot` |
+| `supervisor.attach` / `supervisor.config` | Owner / Delegation ingress | `profileId`, `profileRev`, `grants`, `budget`, `parentSessionId?`, `treeRootSessionId`, `treeDepth`, `ownerGen`, `sessionRev`, `snapshot` |
 | `session.turn_ended` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `turnSeq`, `stopReason`, `errorClass`, `effectCertainty`, `dormant`, `statusFooter?`, `changedPaths?` |
 | `session.dispatch_refused` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `reason` (`quota_held` \| `auth_expired` \| `account_unavailable` \| `model_retired` \| `no_slot`), `accountId`, `group`, `resetAtMs?`, `dormant` |
 | `session.lifecycle` | `session:<id>` / Hub adapter | `ownerGen`, `sessionRev`, `event` (`worker_crashed_clean` \| `worker_uncertain` \| `permission_pending` \| `permission_cleared` \| `machine_offline` \| `disk_or_mem_pressure` \| `context_limit` \| `agent_switched` \| `agent_switch_failed` \| `cleared` \| `trashed` \| `restored` \| `moved` \| `parent_replaced` \| `parent_deleted`) |
@@ -405,7 +408,7 @@ concrete codebase realities** that must be handled explicitly:
 | `capacity.target_reserved` / `capacity.all_saturated` / `capacity.account_available` | `capacity` actor | `reqId`, `leaseId?`, `targetAgentId?`, `expiresAtMs?`, `earliestResetAtMs?`, `skipReasons?` |
 | `owner.command` | Owner / narrow MCP | `cmd` (`pin` \| `unpin` \| `off` \| `reset` \| `manual_switch_back` \| `tighten_budget`) |
 | `matrix.wake` | Ledger `Wake` | `atMs`, `payload: { kind, caseId, epoch }` |
-| `matrix.effect` | Host `scheduler.rs` | `effectId`, `kind` (`steward.model_eval` \| `steward.hub_command` \| `steward.hub_continue`), `outcome` (`applied` \| `not_applied` \| `partially_applied` \| `unknown`), `result` |
+| `matrix.effect` | Host `scheduler.rs` | `effectId`, `kind` (`supervisor.model_eval` \| `supervisor.hub_command` \| `supervisor.hub_continue`), `outcome` (`applied` \| `not_applied` \| `partially_applied` \| `unknown`), `result` |
 
 #### Closed command set accepted by `session:<id>` (Rust — 6 commands)
 
@@ -417,13 +420,13 @@ committing, and replies `accepted | refused | stale`.
 | Command | Rust preconditions in `session:<id>` | Action taken by `session:<id>` |
 | --- | --- | --- |
 | `SwitchAgent { targetAgentId, leaseId?, mode, digestHint }` | Dormant, zero uncertain effects, `switch_agents` grant, target listed in profile, passes `PlacementFloor`/`SafetyFloor` & `ClaudeAccountGate` (`C1`–`C8`, `C10`: OVH `claude-code` only, proven-unsent waiting prompt, fair FIFO 1-at-a-time spaced, fresh headroom reserve, no high-risk hold, no Claude→Claude rotation, outbound 0-byte local digest, never safety-refused) | Reserves S2 advance (`cmdOpId`), drives `AdvanceSessionAgent`, writes additive `agent_switched` marker, retains queue & S3 work |
-| `Continue { promptText, evidenceRef, causalChainId }` | Idle (`EndTurn`), queue unpaused, non-Claude (`C9` keeps Steward-written prompts OFF on Claude), `continue_goal` / `verify_deterministic` / `coordinate` grant, within budget | Enqueues 1 bounded prompt (deduped by `cmdOpId`/`causalChainId`); prompt send obeys Class 3 + 30 s spacing |
+| `Continue { promptText, evidenceRef, causalChainId }` | Idle (`EndTurn`), queue unpaused, non-Claude (`C9` keeps Supervisor-written prompts OFF on Claude), `continue_goal` / `verify_deterministic` / `coordinate` grant, within budget | Enqueues 1 bounded prompt (deduped by `cmdOpId`/`causalChainId`); prompt send obeys Class 3 + 30 s spacing |
 | `CompactOrRollover { mode: "compact" \| "rollover" }` | Dormant, zero uncertain effects, non-Claude (`C9` forbids auto `/compact` or Claude summary), `rollover_on_context` grant | Triggers deterministic Context Rollover (`context_rollover.rs`) or in-provider `/compact` |
 | `RestartWorker { mode: "clean_recycle" }` | Pre-effect clean crash only (zero `MayHaveSent`/`UncertainEffect`, `crashed_drain` exit proven), non-Claude (`C9`), `restart_on_clean_crash` grant | Clears `failure_hold` once and recycles worker cleanly |
-| `ParkSession { mode: "all_exhausted" \| "human_required", reasonCode, sharedCauseKey?, resetAtMs?, details }` | Always allowed (narrowing/safety) | Sets visible Steward park banner & status, emits deduplicated Owner push notification, pauses auto-drain |
+| `ParkSession { mode: "all_exhausted" \| "human_required", reasonCode, sharedCauseKey?, resetAtMs?, details }` | Always allowed (narrowing/safety) | Sets visible Supervisor park banner & status, emits deduplicated Owner push notification, pauses auto-drain |
 | `RecordEscalation { target: "owner" \| "parent", severity, reasonCode, sharedCauseKey?, evidence }` | Always allowed (read/notify only) | `owner` → deduplicated Owner banner/push; `parent` → S3 `peer_notice` / `Message` to `session:<parent>` |
 
-Plus 4 small messages from `steward:<session_id>` to `capacity`:
+Plus 4 small messages from `supervisor:<session_id>` to `capacity`:
 `ReserveSwitchTarget`, `ConfirmSwitch`, `ReleaseLease`, `WatchAccounts` (and
 `UnwatchAccounts`).
 
@@ -449,10 +452,10 @@ command per evaluation cycle:
 
 - Only Tier 8 rules with `model_review_behaviour` granted may reserve an effect
   `{ effectId: "eval:<session>:<turnSeq>:<ruleId>", class: "unverifiable",
-  reservation: estMinor, payload: { kind: "steward.model_eval", judgeRoute,
+  reservation: estMinor, payload: { kind: "supervisor.model_eval", judgeRoute,
   schemaVersion: 1, input: JudgeInputV1 } }` (see **Section 5** for the
   plain-HTTPS API evaluation, redaction and offline quality gate).
-- Rust `EffectHandler` (`("session-steward", "steward.model_eval")`,
+- Rust `EffectHandler` (`("session-supervisor", "supervisor.model_eval")`,
   `sends_prompt() == true`) calls a **stateless plain-HTTPS OpenAI-compatible
   JSON API** (reusing `doc_translation/openai_compat.rs` — zero agent worker
   subprocess, zero Machine slot, zero OAuth login) with: non-Claude vendor only
@@ -482,40 +485,40 @@ command per evaluation cycle:
 ### 1.5 Shipping before Hub Sunset Stage 7/8 (Two-Database Hub Adapter)
 
 Today sessions live in the legacy Hub + main Store, moving to Rust actors in
-Stage 7 (non-Claude) and Stage 8 (Claude). Steward ships **before** Stage 7 via
-a small temporary adapter (`components/server-runtime/src/server/steward_hub_adapter.rs`,
+Stage 7 (non-Claude) and Stage 8 (Claude). Supervisor ships **before** Stage 7 via
+a small temporary adapter (`components/server-runtime/src/server/session_supervisor_hub_adapter.rs`,
 deleted in Stage 11) following the proven `quota_actor.rs` pattern:
 
-1. **Inbound (Hub → `steward:<session_id>`):** On turn end, pre-dispatch
+1. **Inbound (Hub → `supervisor:<session_id>`):** On turn end, pre-dispatch
    refusal, lifecycle/hold change or owner command for a Hub-owned session with
-   Steward attached, the adapter posts the **exact same event payload** (`ownerGen
-   = 0`, monotonic `sessionRev = hub_state_seq`) via `home.local_turn("steward:<id>",
+   Supervisor attached, the adapter posts the **exact same event payload** (`ownerGen
+   = 0`, monotonic `sessionRev = hub_state_seq`) via `home.local_turn("supervisor:<id>",
    op_id = "hub-ev:<id>:<ownerGen>:<rev>:<kind>", payload)` on a bounded async
    channel — never holding the Hub lock and never blocking dispatch.
-2. **Outbound (`steward:<session_id>` → Hub, zero collision with Stage 7):**
+2. **Outbound (`supervisor:<session_id>` → Hub, zero collision with Stage 7):**
    While `state.sessionOwner === "hub"`, the Pack does **not** emit a K1
    `Message` to `session:<id>` (which would instantiate a premature `actors`
    row before Stage 7's import!). Instead it emits a K2 Effect handled by the
    adapter:
-   - `("session-steward", "steward.hub_command")` — **Class 2 (`Authoritative`)**,
+   - `("session-supervisor", "supervisor.hub_command")` — **Class 2 (`Authoritative`)**,
      `sends_prompt() == false`, for `SwitchAgent`, `CompactOrRollover`,
      `RestartWorker`, `ParkSession` and `RecordEscalation`.
-   - `("session-steward", "steward.hub_continue")` — **Class 3 (`Unverifiable`)**,
+   - `("session-supervisor", "supervisor.hub_continue")` — **Class 3 (`Unverifiable`)**,
      `sends_prompt() == true`, for `Continue` (so `scheduler.rs` enforces 30 s
      spacing and never-repeat even while Hub-owned!).
    When Stage 7/8 moves the session (`session.lifecycle(moved, owner: "actor",
-   ownerGen: N)`), `steward:<session_id>` switches to direct K1 `Message` to
+   ownerGen: N)`), `supervisor:<session_id>` switches to direct K1 `Message` to
    `session:<id>`. Stage 11 deletes the adapter and unregisters both handlers.
 3. **Finding lost messages across the two databases WITHOUT repeating an action:**
    - **Lost Hub → Ledger event (Controller crash after Hub commit, before
      `home.local_turn`):**
-     - On Controller startup, on Pack recovery, and whenever `steward:<id>` sees
+     - On Controller startup, on Pack recovery, and whenever `supervisor:<id>` sees
        a revision gap (`msg.sessionRev > lastSeenRev + 1`) or gets a `stale`
        reply, the adapter sends a full deterministic `session.sync` snapshot
        (current `ownerGen`, `sessionRev`, agent binding, dormancy, queue count,
        active holds, last executed `cmdOpId` watermarks) — identical to
        `quota_actor.rs::repeat`'s `resynced` restore.
-     - `steward:<id>` updates its mirror only if `(ownerGen, sessionRev)` is
+     - `supervisor:<id>` updates its mirror only if `(ownerGen, sessionRev)` is
        newer, preserves its policy state/budgets/anti-flap history, and
        re-evaluates cleanly without re-sending already-settled `cmdOpId`s.
    - **Lost Ledger → Hub command or reply (Controller crash around Effect
@@ -526,32 +529,32 @@ deleted in Stage 11) following the proven `quota_actor.rs` pattern:
        tables!) — and rejects if `expectedSessionRev` no longer matches.
      - If the Controller crashes **after** Hub commit but **before** K2 settles
        in `home.sqlite3`, on restart `scheduler.rs` calls `reconcile(cmdOpId)`
-       on `steward.hub_command`: it reads the saved receipt from
+       on `supervisor.hub_command`: it reads the saved receipt from
        `agent_api_operations` and returns `Reconciled::Settled(saved_reply)` —
-       settling K2 and reporting the exact result to `steward:<id>` **without
+       settling K2 and reporting the exact result to `supervisor:<id>` **without
        repeating the Hub action**!
      - If the crash happened **before** Hub commit, `reconcile()` sees no
        receipt and returns `Reconciled::NotApplied` so Class 2 retries safely;
-       Class 3 `steward.hub_continue` never retries on uncertainty (`unknown`),
+       Class 3 `supervisor.hub_continue` never retries on uncertainty (`unknown`),
        preventing duplicate prompts.
 
 ### 1.6 Ordering, duplicates, stale revisions and session lifecycle transitions
 
 | Edge case | Concrete handling |
 | --- | --- |
-| **Out-of-order delivery (`req-ab5309`)** | Every session event carries `(ownerGen, sessionRev)`; `quota` events carry `controlRev`; `machine` events carry `observedAtMs`. `steward:<id>` ignores stale state updates where `(ownerGen, sessionRev) < (lastOwnerGen, lastSessionRev)`. `command_result` matches strictly by `cmdOpId`. |
-| **Duplicate messages** | K1 `seen_ops(owner_scope, op_id, request_digest)` replays identical ledger deliveries before `workerd` runs; `steward:<id>` also retains a bounded ring (last 64) of `(ownerGen, sessionRev, kind)` and `settledCmdOpIds` to absorb cross-DB duplicates cleanly. |
-| **Decision based on old revision (`stale`)** | `session:<id>` (or Hub adapter) rejects with `status: "stale", currentSessionRev, snapshotDelta`. `steward:<id>` releases any `capacity` lease, updates its mirror, does **not** burn switch/continue budget or anti-flap count, and re-evaluates against the fresh snapshot (capped at 2 stale retries per case). |
-| **Hub ↔ Actor move while a case is open** | Active `Executing` commands hold a session work lease / advance reservation, so `chg-n24pzc`'s move waits until that command settles (never moving mid-switch). Dormant open cases (`ParkedAllExhausted`, `ActiveFallback`, pending `Wake`) survive the move: Core sends `session.lifecycle(moved, owner, ownerGen, sessionRev, snapshot)`, incrementing `ownerGen`. Any pre-move in-flight command fails `stale`, releases its lease, and Steward resumes seamlessly on the new owner (works identically for Actor → Hub rollback!). |
-| **Fork (`session_fork`) while a case is open** | Open cases, active `capacity` lease, pending wakes and anti-flap window stay on `steward:<parent>`. The forked child starts fresh (`Idle`) inheriting only the profile binding (and sliced budget if delegated), never cloning open cases or pending commands. |
-| **Clear (`clear_conversation`) while a case is open** | Refused while an advance reservation is actively executing; otherwise sends `session.lifecycle(cleared, sessionRev)`. `steward:<id>` cancels open cases/wakes, releases any `capacity` lease, resets goal turn count (interactive owner clear), and preserves profile binding, `pinned` flag and short-window anti-flap counters. |
-| **Trash & Restore (`req-6d2x7a`) while a case is open** | `library` reserves the idle session; `session.lifecycle(trashed, trashEpoch)` puts `steward:<id>` into `SuspendedTrashed`, releases any `capacity` lease, unsubscribes from `capacity`, and ignores future wakes until `restored` resets to `Idle` + fresh sync. |
-| **Permanent Delete / Purge (`req-6d2x7e`, `req-hs7a09`)** | `library` tombstones `steward:<id>` in the same deletion set as `session:<id>` and records both actor IDs in the external deleted-actor journal beside `home-epoch.json` (preventing restore resurrection). `drop_deleted` / `cancel_deleted` purge queued deliveries/wakes/effects; any held `capacity` lease expires in ≤ 60 s or on `"undeliverable"`. |
+| **Out-of-order delivery (`req-ab5309`)** | Every session event carries `(ownerGen, sessionRev)`; `quota` events carry `controlRev`; `machine` events carry `observedAtMs`. `supervisor:<id>` ignores stale state updates where `(ownerGen, sessionRev) < (lastOwnerGen, lastSessionRev)`. `command_result` matches strictly by `cmdOpId`. |
+| **Duplicate messages** | K1 `seen_ops(owner_scope, op_id, request_digest)` replays identical ledger deliveries before `workerd` runs; `supervisor:<id>` also retains a bounded ring (last 64) of `(ownerGen, sessionRev, kind)` and `settledCmdOpIds` to absorb cross-DB duplicates cleanly. |
+| **Decision based on old revision (`stale`)** | `session:<id>` (or Hub adapter) rejects with `status: "stale", currentSessionRev, snapshotDelta`. `supervisor:<id>` releases any `capacity` lease, updates its mirror, does **not** burn switch/continue budget or anti-flap count, and re-evaluates against the fresh snapshot (capped at 2 stale retries per case). |
+| **Hub ↔ Actor move while a case is open** | Active `Executing` commands hold a session work lease / advance reservation, so `chg-n24pzc`'s move waits until that command settles (never moving mid-switch). Dormant open cases (`ParkedAllExhausted`, `ActiveFallback`, pending `Wake`) survive the move: Core sends `session.lifecycle(moved, owner, ownerGen, sessionRev, snapshot)`, incrementing `ownerGen`. Any pre-move in-flight command fails `stale`, releases its lease, and Supervisor resumes seamlessly on the new owner (works identically for Actor → Hub rollback!). |
+| **Fork (`session_fork`) while a case is open** | Open cases, active `capacity` lease, pending wakes and anti-flap window stay on `supervisor:<parent>`. The forked child starts fresh (`Idle`) inheriting only the profile binding (and sliced budget if delegated), never cloning open cases or pending commands. |
+| **Clear (`clear_conversation`) while a case is open** | Refused while an advance reservation is actively executing; otherwise sends `session.lifecycle(cleared, sessionRev)`. `supervisor:<id>` cancels open cases/wakes, releases any `capacity` lease, resets goal turn count (interactive owner clear), and preserves profile binding, `pinned` flag and short-window anti-flap counters. |
+| **Trash & Restore (`req-6d2x7a`) while a case is open** | `library` reserves the idle session; `session.lifecycle(trashed, trashEpoch)` puts `supervisor:<id>` into `SuspendedTrashed`, releases any `capacity` lease, unsubscribes from `capacity`, and ignores future wakes until `restored` resets to `Idle` + fresh sync. |
+| **Permanent Delete / Purge (`req-6d2x7e`, `req-hs7a09`)** | `library` tombstones `supervisor:<id>` in the same deletion set as `session:<id>` and records both actor IDs in the external deleted-actor journal beside `home-epoch.json` (preventing restore resurrection). `drop_deleted` / `cancel_deleted` purge queued deliveries/wakes/effects; any held `capacity` lease expires in ≤ 60 s or on `"undeliverable"`. |
 
 ### 1.7 Pack upgrades and rollbacks while cases are open
 
 - **Live Blue/Green upgrade (`req-ab5306`):** `DeployActivator` pre-warms the
-  candidate `workerd` process for `session-steward`, verifies health, and flips
+  candidate `workerd` process for `session-supervisor`, verifies health, and flips
   routing via O(1) `ArcSwap`. In-flight turns drain on the old process (or
   safely re-evaluate up to `MAX_HANDOFFS = 3` on forced drain before K1 commit,
   `turn.rs:106-114`). Because 100% of state, open cases, pending wakes and K2
@@ -576,9 +579,9 @@ deleted in Stage 11) following the proven `quota_actor.rs` pattern:
 
 ### 1.8 Full sequence: "Quota used up during delegated work" (with all crash points)
 
-Scenario (respecting Claude initial freeze and Antigravity `req-zvd62w` /
-`req-9d9b13` contracts): Parent `session:P` delegated task T to `session:C` (on
-`codex-acct-1`, Astra Medium, `steward:C` attached with owner profile
+Scenario (respecting Claude's Stage 4 migration gate `C10` and Antigravity
+`req-zvd62w` / `req-9d9b13` contracts): Parent `session:P` delegated task T to `session:C` (on
+`codex-acct-1`, Astra Medium, `supervisor:C` attached with owner profile
 `[codex-acct-1, matrix-pi-openai-1 (Band 3), deepseek-harness-1 (Band 2/3)]`,
 `max_auto_switches = 2`). While 5 sibling sessions also lose `codex-acct-1`,
 `session:C`'s queued Turn 5 hits `QuotaHolds` at `sessionRev = 14`.
@@ -588,44 +591,44 @@ sequenceDiagram
     participant Q as quota:codex-acct-1
     participant CAP as capacity
     participant SC as session:C (Rust)
-    participant STC as steward:C (TS Pack)
+    participant SUPC as supervisor:C (TS Pack)
     participant M as Machine (S2 Advance)
     participant SP as session:P (Parent)
 
     Q->>CAP: account_held(codex-acct-1, resetAtMs)
-    SC->>STC: dispatch_refused(rev=14, quota_held, dormant=true) [CP1, CP2]
-    Note over STC: Tier 0-3 clear; Tier 4 matches; filter floors + band -> [pi-openai, ds-harness] [CP3]
-    STC->>CAP: ReserveSwitchTarget(reqId, [pi-openai, ds-harness]) + 90s Wake [CP4]
+    SC->>SUPC: dispatch_refused(rev=14, quota_held, dormant=true) [CP1, CP2]
+    Note over SUPC: Tier 0-3 clear; Tier 4 matches; filter floors + band -> [pi-openai, ds-harness] [CP3]
+    SUPC->>CAP: ReserveSwitchTarget(reqId, [pi-openai, ds-harness]) + 90s Wake [CP4]
     Note over CAP: pi-openai took 3 leases; picks ds-harness and commits 60s lease-C-1
-    CAP->>STC: TargetReserved(reqId, lease-C-1, ds-harness) [CP5]
-    STC->>SC: SwitchAgent(cmdOpId=sw-C-1, expectedRev=14, ds-harness, lease-C-1) [CP6]
+    CAP->>SUPC: TargetReserved(reqId, lease-C-1, ds-harness) [CP5]
+    SUPC->>SC: SwitchAgent(cmdOpId=sw-C-1, expectedRev=14, ds-harness, lease-C-1) [CP6]
     Note over SC: Rust re-checks rev, dormancy, grants, floors, contract gates; reserves S2 advance
-    SC->>STC: command_result(sw-C-1, accepted)
+    SC->>SUPC: command_result(sw-C-1, accepted)
     SC->>M: AdvanceSessionAgent(sw-C-1, ds-harness) [CP7]
     M-->>SC: committed (agent_switched marker) [CP8]
-    SC->>STC: lifecycle(agent_switched, rev=15)
+    SC->>SUPC: lifecycle(agent_switched, rev=15)
     SC->>M: Dispatch Turn 5 once + <=10 KiB Turn-0 digest [CP9]
-    STC->>CAP: ConfirmSwitch(lease-C-1)
-    Note over STC: Routine switch silent to Parent; switches_used = 1/2
+    SUPC->>CAP: ConfirmSwitch(lease-C-1)
+    Note over SUPC: Routine switch silent to Parent; switches_used = 1/2
     M-->>SC: Turn 5 STATUS: done + EVIDENCE
     SC->>SP: S3 peer_notice (done, summary: switched=1)
 
-    Note over STC,SP: Alt: if capacity replies AllSaturated(earliestResetAtMs):
-    STC->>SC: ParkSession(all_exhausted) + RecordEscalation(parent) + 1 Wake [CP10]
+    Note over SUPC,SP: Alt: if capacity replies AllSaturated(earliestResetAtMs):
+    SUPC->>SC: ParkSession(all_exhausted) + RecordEscalation(parent) + 1 Wake [CP10]
     SC->>SP: S3 peer_notice (all_candidates_exhausted, resetAtMs)
 ```
 
 | Crash point | Durable state on reopen | Recovery (zero lost / repeated actions) |
 | --- | --- | --- |
 | **CP1** Before `session:C` commits `dispatch_refused` | Turn 5 remains unclaimed in `session:C`'s durable queue (`req-hd4k8w`) | Queue scan re-hits `QuotaHolds` and emits `dispatch_refused`. Zero sends occurred. |
-| **CP2** After `session:C` commits message, before `steward:C` runs | Delivery row sits in `deliveries` (pre-Stage 7: Hub gap triggers `session.sync` on startup) | `driver.rs` delivers once with stable `op_id`. |
-| **CP3** Inside `workerd` before `steward:C` K1 commit | `deliveries` row still queued (`delivery.rs` removes only inside committing tx) | `driver.rs` retries pure evaluation once; zero state/messages committed. |
-| **CP4** After `steward:C` commits `WaitingLease`, before `capacity` runs | `ReserveSwitchTarget` queued in `deliveries`; 90 s guard `Wake` armed | `driver.rs` delivers to `capacity`; `reqId` deduplicates any retry. |
-| **CP5** After `capacity` commits 60 s `lease-C-1`, before `steward:C` consumes reply | `TargetReserved` in `deliveries` | Delivered on restart; if outage > 60 s, lease expires cleanly and 90 s `Wake` re-requests without leaking a slot. |
-| **CP6** After `steward:C` commits `CommandSent(sw-C-1)`, before `session:C` / Hub commits | Message in `deliveries` (or pre-Stage 7 Class 2 `steward.hub_command` in `effects`) | Retried with same `cmdOpId`. Pre-Stage 7 `reconcile()` checks `agent_api_operations` so an already-committed Hub command is never repeated; if rev moved to 15, `stale` releases `lease-C-1` without burning budget. |
+| **CP2** After `session:C` commits message, before `supervisor:C` runs | Delivery row sits in `deliveries` (pre-Stage 7: Hub gap triggers `session.sync` on startup) | `driver.rs` delivers once with stable `op_id`. |
+| **CP3** Inside `workerd` before `supervisor:C` K1 commit | `deliveries` row still queued (`delivery.rs` removes only inside committing tx) | `driver.rs` retries pure evaluation once; zero state/messages committed. |
+| **CP4** After `supervisor:C` commits `WaitingLease`, before `capacity` runs | `ReserveSwitchTarget` queued in `deliveries`; 90 s guard `Wake` armed | `driver.rs` delivers to `capacity`; `reqId` deduplicates any retry. |
+| **CP5** After `capacity` commits 60 s `lease-C-1`, before `supervisor:C` consumes reply | `TargetReserved` in `deliveries` | Delivered on restart; if outage > 60 s, lease expires cleanly and 90 s `Wake` re-requests without leaking a slot. |
+| **CP6** After `supervisor:C` commits `CommandSent(sw-C-1)`, before `session:C` / Hub commits | Message in `deliveries` (or pre-Stage 7 Class 2 `supervisor.hub_command` in `effects`) | Retried with same `cmdOpId`. Pre-Stage 7 `reconcile()` checks `agent_api_operations` so an already-committed Hub command is never repeated; if rev moved to 15, `stale` releases `lease-C-1` without burning budget. |
 | **CP7** During S1/S2 `planned` / `stop_requested` / `machine_advanced` | S1 `session_agent_advances` + `restore_agent_advance_reservations` (`req-sg1a07`) | `AgentAdvanceDriver::drive(C, sw-C-1, Resume)` finishes forward to `committed` or aborts only on Machine pre-effect tombstone. Queue stays fenced. |
-| **CP8** After S1 `committed`, before `steward:C` notified and Turn 5 sent | S1 row `committed`; single `agent_switched` marker written; Turn 5 still queued | `drive(..., Resume)` returns `Committed` idempotently; `session:C` notifies `steward:C`, releases fence, dispatches Turn 5 **once** with `Carrier` CAS digest. |
-| **CP9** After Turn 5 reaches `MayHaveSent` on `ds-harness` | Prompt in K2 `MayHaveSent` / `AbandonedUnknown` (`req-ab5303`, `req-hs7a03`) | `session:C` emits `worker_uncertain` → `steward:C` Tier 0 parks (`human_required`) and escalates directly to **Owner** (never wakes Parent, never replays Turn 5). |
+| **CP8** After S1 `committed`, before `supervisor:C` notified and Turn 5 sent | S1 row `committed`; single `agent_switched` marker written; Turn 5 still queued | `drive(..., Resume)` returns `Committed` idempotently; `session:C` notifies `supervisor:C`, releases fence, dispatches Turn 5 **once** with `Carrier` CAS digest. |
+| **CP9** After Turn 5 reaches `MayHaveSent` on `ds-harness` | Prompt in K2 `MayHaveSent` / `AbandonedUnknown` (`req-ab5303`, `req-hs7a03`) | `session:C` emits `worker_uncertain` → `supervisor:C` Tier 0 parks (`human_required`) and escalates directly to **Owner** (never wakes Parent, never replays Turn 5). |
 | **CP10** While `ParkedAllExhausted` with armed `Wake` | `wakes` row `matrix.wake.<epoch>.<id>` + `WatchAccounts` on `capacity` | Fires once after restart (or restore epoch bump); re-evaluates with zero synthetic probes and resumes through `capacity` staggered release. |
 
 ## 2. Is This a Supervisor Tree?
@@ -633,17 +636,18 @@ sequenceDiagram
 **Short answer: Yes in structure and escalation path; No in restart semantics.**
 
 Matrix uses a **two-layer, domain-adapted supervision tree**:
-- **Layer 1 — Always-on Process Supervision (Rust Core & Machine):**
-  `src/supervisor.rs` (`docs/architecture/03-supervisor.md`), `crashed_drain`,
-  `worker_execution.rs` replay, `child_capacity` and `DeployActivator`
-  Blue/Green pools. Always on, deterministic, owns worker process life, exit
-  proofs, cgroup caps and transport reconnects.
+- **Layer 1 — Always-on Process Supervision (Rust Core & Machine):** the
+  existing **process supervisor** (`src/supervisor.rs`,
+  `docs/architecture/03-supervisor.md`), `crashed_drain`, `worker_execution.rs`
+  replay, `child_capacity` and `DeployActivator` Blue/Green pools. Always on,
+  deterministic, owns worker process life, exit proofs, cgroup caps and
+  transport reconnects.
 - **Layer 2 — Optional Task Supervision Tree (Delegation Tree +
-  `steward:<session_id>` Pack actors):** Rooted at the **Owner** (equivalent to
+  `supervisor:<session_id>` Pack actors):** Rooted at the **Owner** (equivalent to
   Akka's root guardian). The delegation hierarchy IS the supervision tree: a
-  task fault is handled at the nearest attached `steward:<session_id>` within
+  task fault is handled at the nearest attached `supervisor:<session_id>` within
   its grants and budget, and escalates upward along authoritative parent links
-  when unresolved — skipping sessions without a Steward straight up to the next
+  when unresolved — skipping sessions without a Supervisor straight up to the next
   supervising ancestor and ultimately to the Owner.
 
 ### Check and refinement of the planner's view
@@ -652,23 +656,23 @@ The planner's model holds, with **two explicit refinements**:
 1. **Owner-only faults jump straight to the root (Owner):** Tool permissions,
    elicitations, `docs.present`, account `needs_reauth`/`Blocked`/`PolicyViolation`,
    host disk/memory/offline alerts and `UncertainEffect` (`MayHaveSent` /
-   `AbandonedUnknown`) bypass intermediate parent sessions and Stewards so
+   `AbandonedUnknown`) bypass intermediate parent sessions and Supervisors so
    human-only interruptions never burn parent tokens.
-2. **Unsupervised child → parent's Steward acts at the parent's level:** When a
-   child session `session:C` has **no** attached Steward and fails, `session:C`
+2. **Unsupervised child → parent's Supervisor acts at the parent's level:** When a
+   child session `session:C` has **no** attached Supervisor and fails, `session:C`
    emits its terminal/parked S3 `peer_notice` to `session:P`, which forwards
-   `session.child_event` to `steward:P`. `steward:P` handles it **at P's level**
+   `session.child_event` to `supervisor:P`. `supervisor:P` handles it **at P's level**
    (waking `session:P` once or escalating to P's parent/Owner) — it **never**
    reaches into `session:C` to mutate C directly. To switch C in place, P
-   attaches an owner-approved Steward profile to C at creation.
+   attaches an owner-approved Supervisor profile to C at creation.
 
 ### What transfers from OTP / Akka / Temporal — and what does NOT
 
 | Concept | Origin | In Matrix |
 | --- | --- | --- |
-| **Worker vs supervisor separation** | Erlang/OTP, Akka | **Adopted:** `session:<id>` executes turns/work; `steward:<id>` owns fault policy; Layer 1 process supervision stays separate from Layer 2 task supervision. |
+| **Worker vs supervisor separation** | Erlang/OTP, Akka | **Adopted:** `session:<id>` executes turns/work; `supervisor:<id>` owns fault policy; Layer 1 process supervision stays separate from Layer 2 task supervision. |
 | **Sliding-window intensity cap → escalate** | Erlang/OTP (`intensity`/`period`) | **Adopted:** 3 switches/30 m, 5/2 h; 2 clean restarts/10 m; 3 transient fails/10 m → escalate upward instead of looping. |
-| **Stop-by-default & per-child strategy** | Akka Typed, Temporal `ParentClosePolicy` | **Adopted:** Steward is Off by default; unknown/uncertain faults stop/park; each child gets its own optional Steward profile, budget slice and close behaviour. |
+| **Stop-by-default & per-child strategy** | Akka Typed, Temporal `ParentClosePolicy` | **Adopted:** Supervisor is Off by default; unknown/uncertain faults stop/park; each child gets its own optional Supervisor profile, budget slice and close behaviour. |
 | **`Continue-As-New` preserves children** | Temporal | **Adopted:** Parent S2 `SwitchAgent` and Replace (`req-6d2x7r`) keep running children undisturbed. |
 | **"Let it crash" / clean-state restart** | Erlang/OTP, Akka Classic | **Rejected:** Coding sessions carry conversation history, mutable git worktrees and non-idempotent tool effects; replaying a prompt can corrupt files or cost money, retrying an empty account fails again, and many faults are progress/semantic rather than crashes. Directives are **Switch, Wait, Continue, Compact/Rollover, Clean-Recycle (pre-effect only), Escalate, Park/Stop** — never blind restart. |
 
@@ -679,9 +683,9 @@ Matrix **never** performs OTP's automatic "kill and restart all siblings":
 
 | OTP strategy | Meaning in Matrix delegated work | Automatic? |
 | --- | --- | --- |
-| **`one_for_one` (Default)** | One child hits quota, crashes or blocks; **only that child** switches, waits, continues or parks. Parallel siblings keep running untouched. | **Yes (default)** in per-session `steward:<child>`. |
+| **`one_for_one` (Default)** | One child hits quota, crashes or blocks; **only that child** switches, waits, continues or parks. Parallel siblings keep running untouched. | **Yes (default)** in per-session `supervisor:<child>`. |
 | **`rest_for_one` (Sequential pipeline A → B → C)** | Never wipes running worktrees. Means **dependency-gated pause**: if upstream A fails permanently or changes its output contract, unstarted downstream tasks B and C are held/not dispatched (and already-running dependents are notified via Parent rather than killed mid-edit). | **Pause unstarted downstream only** (in `swarm:<id>` task DAG `blocked_by`, `workflow:<id>` stages, or Parent wave gating). |
-| **`one_for_all` (Atomic tightly-coupled wave)** | Never restarts siblings. Means **opt-in fail-fast wave pause**: if one critical member hits terminal `blocked`/`budget_exceeded`/`uncertain_effect`, Parent / `swarm:<id>` / `workflow:<id>` stops queueing *new* turns on remaining wave members to stop wasting quota, leaves worktrees intact, and escalates to Parent/Owner. | **Opt-in wave flag only** (`pause_siblings_on_terminal_failure`); never automatic in `steward:<child>`. |
+| **`one_for_all` (Atomic tightly-coupled wave)** | Never restarts siblings. Means **opt-in fail-fast wave pause**: if one critical member hits terminal `blocked`/`budget_exceeded`/`uncertain_effect`, Parent / `swarm:<id>` / `workflow:<id>` stops queueing *new* turns on remaining wave members to stop wasting quota, leaves worktrees intact, and escalates to Parent/Owner. | **Opt-in wave flag only** (`pause_siblings_on_terminal_failure`); never automatic in `supervisor:<child>`. |
 
 ### What happens to children when their parent changes state
 
@@ -691,9 +695,9 @@ Matrix **never** performs OTP's automatic "kill and restart all siblings":
 | **Out of quota / `ParkedAllExhausted`** | **Keep running** (especially on other Accounts/Providers). Child completion/escalation notices queue durably in S3 `peer_notices` and deliver when `session:P` switches or resets. |
 | **Replaced (`Continue in new agent`, `req-6d2x7r`)** | **Keep running; re-homed automatically** to the live continuation via `Continuations::successor` (`src/core/session_parent.rs:146-180`). |
 | **Stopped / mid-turn cancel** | **Keep running by default** (except native CLI subagents tied to the killed worker, explicit "Stop children" action, or Plan-mode transition per `subagents/cancel.rs:60`). |
-| **Cleared (`clear_conversation`)** | **Active delegated children are NOT auto-killed**; UI warns of active children, `steward:P` clears its own open cases, S3 watches stay unless explicitly cancelled. |
-| **Trashed (`req-6d2x7a`–`7c`)** | **Atomic idle-only refusal (`req-6d2x7b`):** any working child/call/task/workflow refuses the whole Trash batch. Once idle, sidebar descendants Trash atomically (`req-6d2x7c`) and their Stewards enter `SuspendedTrashed`. |
-| **Permanently deleted / purged (`req-6d2x7e`)** | Batch members delete **children first, root last**, tombstoning each `steward:<id>` alongside `session:<id>`. Direct single-row parent delete triggers the Orphan policy below. |
+| **Cleared (`clear_conversation`)** | **Active delegated children are NOT auto-killed**; UI warns of active children, `supervisor:P` clears its own open cases, S3 watches stay unless explicitly cancelled. |
+| **Trashed (`req-6d2x7a`–`7c`)** | **Atomic idle-only refusal (`req-6d2x7b`):** any working child/call/task/workflow refuses the whole Trash batch. Once idle, sidebar descendants Trash atomically (`req-6d2x7c`) and their Supervisors enter `SuspendedTrashed`. |
+| **Permanently deleted / purged (`req-6d2x7e`)** | Batch members delete **children first, root last**, tombstoning each `supervisor:<id>` alongside `session:<id>`. Direct single-row parent delete triggers the Orphan policy below. |
 
 ### Shared-cause failures across many branches (e.g. an account runs out)
 
@@ -704,14 +708,14 @@ this by pairing the vertical **delegation tree** with the horizontal
 1. **Single authoritative hold:** The first refusal records the hold once in
    `quota:<account>` and notifies singleton `capacity` once.
 2. **Coordinated spreading & single Claude fair queue:** Each affected
-   `steward:<node>` asks `capacity` for a 60 s `SwitchLease` over non-Claude
+   `supervisor:<node>` asks `capacity` for a 60 s `SwitchLease` over non-Claude
    targets, while any branch targeting OVH `claude-code` enters Rust
    `ClaudeAccountGate`'s **one shared per-account fair FIFO queue** (admitted
    1 at a time, ≥ 60 s spaced, max 6/h, headroom-gated, zero waves under
    `C3`/`C5`).
 3. **Alert coalescing (`sharedCauseKey`):** Clean switches stay silent to
    parents. When multiple branches park on the same `sharedCauseKey` (e.g.
-   `account:<id>:<group>` or `machine:<id>`), `steward:P` coalesces sibling
+   `account:<id>:<group>` or `machine:<id>`), `supervisor:P` coalesces sibling
    notices sharing that key into one summary ("`codex-acct-1` exhausted until
    15:00 — P and 4 children parked"), and the Owner notification edge emits
    **at most ONE push alert per `(owner, sharedCauseKey, hold_epoch)`**.
@@ -725,9 +729,9 @@ To ensure a depth-3 tree can never multiply retries ($3 \times 3 \times 3 = 27$)
    Delegated Executor / Swarm Coordinator → Depth 2 Sub-task / Swarm Member`
    (aligned with Swarm's depth-2 hierarchy and `child_capacity.rs` `8 active /
    32 total`). Creation beyond depth 3 is rejected (`max_delegation_depth_exceeded`).
-2. **Single-handler non-amplification:** Once a child's `steward:C` exhausts
+2. **Single-handler non-amplification:** Once a child's `supervisor:C` exhausts
    its local attempts and escalates (`switch_limit_reached`, `crash_loop`,
-   `budget_exceeded`), that escalation is terminal for that child. `steward:P`
+   `budget_exceeded`), that escalation is terminal for that child. `supervisor:P`
    never retries the failed child automatically; it may wake `session:P` at
    most once (charged to P's `max_continues`) or escalate to Owner. Across
    planner re-delegations, `task_attempt` caps total retries of one `task_id`
@@ -736,7 +740,7 @@ To ensure a depth-3 tree can never multiply retries ($3 \times 3 \times 3 = 27$)
    sets a tree ceiling (`tree_max_turns`, `tree_max_auto_switches` default 10/2h,
    `tree_max_continues`, `tree_max_evals`, `tree_deadline_at_ms`,
    `tree_max_estimated_usd`). Delegating to child C **subtracts (escrows)** C's
-   `StewardBudget` from P's remaining allowance; when C finishes, unused
+   `SupervisorBudget` from P's remaining allowance; when C finishes, unused
    remainder returns to P via `session.child_event(unusedBudget)`. At every
    moment across the entire tree, `sum(spent + reserved) <= Root Budget`.
 
@@ -749,7 +753,7 @@ To ensure a depth-3 tree can never multiply retries ($3 \times 3 \times 3 = 27$)
   - Ephemeral managed calls (`call:<id>`) and non-worktree subagents cancel
     cleanly (`TERMINATE` / `REQUEST_CANCEL`).
   - Worktree-owning delegated sessions (`session:C` with a git branch/commits)
-    are **never killed mid-turn and never auto-deleted**. Instead, `steward:C`
+    are **never killed mid-turn and never auto-deleted**. Instead, `supervisor:C`
     **adopts escalation to Owner (Root)**, disables autonomous `continue_goal`
     and `coordinate` nudges (letting any in-flight turn finish, or parking
     immediately if idle), and displays an **Orphaned task** banner to the Owner
@@ -770,13 +774,13 @@ Matrix already separates two parent graphs (`src/core/session_parent.rs:1-125`):
   Detaching a delegated child in the sidebar never breaks its escalation path
   or escapes its tree budget; placing unrelated sessions in one folder never
   couples their supervision.
-- `steward:<session_id>` stores only immutable `treeRootSessionId` and
+- `supervisor:<session_id>` stores only immutable `treeRootSessionId` and
   `treeDepth` (`0..=3`) for O(1) budget/depth checks without walking parent
   chains at runtime.
 
 ## 3. Evidence from Past Problems (Hawk Live Counts & Git History)
 
-Before admitting rules into Session Steward, every problem family observed on
+Before admitting rules into Supervisor, every problem family observed on
 Hawk (live Store counts as of **2026-12-22 11:02 UTC** across 1,264 sessions
 and 6,129 turn ends over 45 days, plus ~5,496 commits since 2026-10-15 and the
 incident docs) is audited against real root fixes and strict admission gates.
@@ -833,7 +837,7 @@ status" prompts** after a normal `EndTurn`, median 10 min, p90 186 min) had
 Every candidate family must pass **five technical gates** (plus **Contract
 Gate G0**: Claude initial zero-auto freeze, Antigravity `req-zvd62w` /
 `req-9d9b13`, and permanent safety-flag prohibition) before receiving an
-automatic Steward rule:
+automatic Supervisor rule:
 - **G1 (Reliable structured signal):** Typed closed code + provenance (never
   scraped prose or `detail: None`).
 - **G2 (Safe when signal is wrong):** False positive or stale trigger causes no
@@ -848,21 +852,21 @@ automatic Steward rule:
 | Family | Gates failed | Decision | Rationale |
 | --- | --- | --- | --- |
 | **F1. Normal `EndTurn` → short "continue"** | **G1, G2** (unstructured); **G0** (100% of 118 were Antigravity/Claude) | **Ask a person** (open sessions); **Supervisor (fixed rule)** ONLY for explicit goal/delegation contracts on non-Claude/non-Antigravity; **Supervisor (model advice — `record_only` → `suggest` first)** later | Cannot tell early stop from decision wait reliably without a completion contract (§3.5). |
-| **F2. Quota exhaustion & rate limits** | **G1** (Codex/Claude until Slice 0); **G0** (Claude Stage 4 migration gate `C10`, Antigravity `req-zvd62w`) | **Root fix** (Slice 0 signal normalization + `ClaudeAccountGate`) → **Supervisor (fixed rule)** for Codex / DeepSeek / opted-in Matrix-Pi (Slice 2) and **OVH `claude-code` inbound & outbound under `C1`–`C7`/`C10`** (Slice 5, after Stage 4 Claude migration safety checks pass); **Suggest-only** for Antigravity until P10 (§3.4) | Clear external limit; Steward owns profile/bands/`capacity` spreading + `ClaudeAccountGate` fair pacing. |
-| **F3. Permission waits & refusal noise** | **G2, G3, G4** | **Ask a person** + **Root fix** (throttle caller command retries during open permission); optional Steward 2 m reminder absorption (Slice 3) | Human governance; never auto-approve. |
+| **F2. Quota exhaustion & rate limits** | **G1** (Codex/Claude until Slice 0); **G0** (Claude Stage 4 migration gate `C10`, Antigravity `req-zvd62w`) | **Root fix** (Slice 0 signal normalization + `ClaudeAccountGate`) → **Supervisor (fixed rule)** for Codex / DeepSeek / opted-in Matrix-Pi (Slice 2) and **OVH `claude-code` inbound & outbound under `C1`–`C7`/`C10`** (Slice 5, after Stage 4 Claude migration safety checks pass); **Suggest-only** for Antigravity until P10 (§3.4) | Clear external limit; Supervisor owns profile/bands/`capacity` spreading + `ClaudeAccountGate` fair pacing. |
+| **F3. Permission waits & refusal noise** | **G2, G3, G4** | **Ask a person** + **Root fix** (throttle caller command retries during open permission); optional Supervisor 2 m reminder absorption (Slice 3) | Human governance; never auto-approve. |
 | **F4. Restarts & disconnects around handoff** | **G3, G4, G5** | **Always-on Core + Root fix** (Hub Sunset Stage 6 `D` + inbox) + **Ask a person** (uncertain cut-off drafts) | Mid-turn cut-off is uncertain (never auto-replay); pre-handoff return is Core. |
 | **F5. Uncertain target effects (`process/*`)** | **G3, G4, G5** | **Always-on Core + Root fix** (ship L1c drain & L2 trusted receipts) + **Ask a person** while unknown | L1/L1b already eliminated December incidents; never mask uncertainty. |
 | **F6. Silent crashes (`detail: None`, SIGTERM)** | **G1, G3, G5** (today) | **Root fix FIRST** (emit exit/signal/OOM/pre-effect fields on every crash) → then **Supervisor (fixed rule)** strictly for proven pre-effect clean recycle (non-Claude, Slice 4) | Cannot safely restart a `detail: None` crash without knowing pre-effect certainty. |
 | **F7. Antigravity warnings & step errors** | **G4, G5, G0** (`req-9d9b13`) | **Root fix** (parse remaining warnings in `proxy.mjs`/`evidence.mjs`) + **Ask a person** | Transport retries belong in-turn inside proxy (`85a98aa17`); `req-9d9b13` forbids auto-loops. |
-| **F8. Adoption / purge / admission / MCP bugs** | **G5** (already fixed) | **Root fix (done) / Nobody** | Historical bugs (`11-17`..`12-16`); never hide bugs behind Steward. |
+| **F8. Adoption / purge / admission / MCP bugs** | **G5** (already fixed) | **Root fix (done) / Nobody** | Historical bugs (`11-17`..`12-16`); never hide bugs behind Supervisor. |
 | **F9. Auth / credentials expired** | **G2, G3** (login); **G5** (36× noise); **G0** (Claude) | **Root fix** (`needs_reauth` latch on 1st failure) + **Ask a person** (re-auth) + **Supervisor (fixed rule)** cross-account switch for non-Claude/non-Antigravity only | Never auto-login; cross-account switch helps only where accounts are permitted to switch. |
 | **F10. Provider safety flags & refusals** | **G0, G2, G3** | **Always-on Core** (already holds session) + **Ask a person** | Fixed limit: **never retry and never move to another Provider**. |
 | **F11. Workspace / env prep failures** | **G2, G4** | **Always-on Core** (bounded transient Prepare retry) + **Ask a person** (or escalate child offline Machine to Parent) | Git/branch/disk errors cannot be guessed around. |
-| **F12. Managed-call failures** | `policy_refused`/`config`: **G2, G5**; `no code`: **G1, G5** | **Root fix** (eliminate `no code`) + **Nobody** (valid policy refusals stay refused; single-shot calls stay outside Steward) | Policy refusals are correct behaviour, not faults. |
+| **F12. Managed-call failures** | `policy_refused`/`config`: **G2, G5**; `no code`: **G1, G5** | **Root fix** (eliminate `no code`) + **Nobody** (valid policy refusals stay refused; single-shot calls stay outside Supervisor) | Policy refusals are correct behaviour, not faults. |
 | **F13. Delegation `turn_not_completed` / `owns`** | Passes **G1–G5** (non-Claude/non-Antigravity) | **Supervisor (fixed rule)** (Tier 7 `status_evidence.ts` & `owns_path_drift.ts`, max 1 nudge then escalate Parent) | Cheap deterministic check with objective git/`STATUS` evidence. |
 | **F14. Background command exits** | Normal exit != 0: **G2, G4** | **Nobody** (normal test failures); **Always-on Core** (S3 notices for unit-exited commands) | Non-zero test exit is normal agent work. |
 
-### 3.3 Missing root fixes (must NOT be hidden behind Steward)
+### 3.3 Missing root fixes (must NOT be hidden behind Supervisor)
 
 1. **Structured crash diagnostics on every `Status::Crashed`:** eliminate `"Runtime
    crashed without a diagnostic detail"` (27 events through `12-22`,
@@ -891,7 +895,7 @@ automatic Steward rule:
 
 | Living contract / fixed limit | What is forbidden today | Explicit owner decision required to change |
 | --- | --- | --- |
-| **Claude OVH switch admission (`C1`–`C10`, Section 4)** | **Decided by owner:** OVH `claude-code` **IS** an automatic switch candidate (inbound & outbound) under Rust `C1`–`C7`, gated behind Hub Sunset Stage 4's Claude migration safety checks (`C10`). **Kept OFF at first (`C9`):** supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` and `steward.model_eval` on Claude | **Already decided:** Claude may be an automatic target (do not re-ask). Only **`P4`** remains for tuning `[ASSUMPTION]` headroom/pacing thresholds (25% 5h / 20% 7d reserve, ≥ 60 s spacing, max 6/h) and confirming whether `matrix-pi-anthropic` stays excluded from auto-switching |
+| **Claude OVH switch admission (`C1`–`C10`, Section 4)** | **Decided by owner:** OVH `claude-code` **IS** an automatic switch candidate (inbound & outbound) under Rust `C1`–`C7`, gated behind Hub Sunset Stage 4's Claude migration safety checks (`C10`). **Kept OFF at first (`C9`):** supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` and `supervisor.model_eval` on Claude | **Already decided:** Claude may be an automatic target (do not re-ask). Only **`P4`** remains for tuning `[ASSUMPTION]` headroom/pacing thresholds (25% 5h / 20% 7d reserve, ≥ 60 s spacing, max 6/h) and confirming whether `matrix-pi-anthropic` stays excluded from auto-switching |
 | **`req-zvd62w` (Antigravity custody)** | Forbids automatic quota-driven switching and alternative-account fallback on Antigravity | **Owner Decision P10:** Keep Antigravity Suggest-only permanently; OR amend `req-zvd62w` to allow switching *away* from Antigravity to another Provider (Codex/DeepSeek); OR allow one owner-listed Antigravity account as a cross-Provider target (still forbidding Antigravity-to-Antigravity account rotation) |
 | **`req-9d9b13` (Antigravity admission)** | Forbids unattended automation and automatic continuation loops on Antigravity | **Owner Decision P11:** Keep automatic `Continue` / `continue_goal` / Tier 8 nudges disabled on Antigravity (`suggest`/`Escalate` only); OR amend `req-9d9b13` for explicitly bounded goal contracts |
 | **Provider safety flags (`docs/claude-refusals.md`)** | Permanently forbids retrying or moving safety-flagged/refused turns to another Provider | **None — permanent hard ceiling** (no override toggle) |
@@ -937,7 +941,7 @@ real decision" or "actually done" today.**
 
 #### Typed `ProblemFact` envelope and unknown-code default
 
-Every signal entering `steward:<session_id>` normalizes to one bounded
+Every signal entering `supervisor:<session_id>` normalizes to one bounded
 (≤ 2 KiB, content-free) typed fact:
 
 ```ts
@@ -953,7 +957,7 @@ interface ProblemFact {
 }
 ```
 
-- **Declarative rule table (`contracts/actor-sdk-v1/steward-pack/rules/`):**
+- **Declarative rule table (`contracts/actor-sdk-v1/session-supervisor-pack/rules/`):**
   Each rule defines `{ id, tier, stage: "record_only" | "suggest" | "act",
   match(fact), preconditions(mirror, grants), propose(mirror, state, fact),
   limits, onExhausted }`.
@@ -1066,8 +1070,8 @@ and stay **OFF** on Claude at first (`C9`).
    (`MayHaveSent`, `AbandonedUnknown`, `session_delivery_hold`, or trailing
    native `Busy -> Running`).
 3. **One shared Rust admission owner per account — `ClaudeAccountGate` (`C3`):**
-   - *Why one `steward:<session_id>` per session (or TypeScript `capacity`)
-     cannot enforce it:* Twelve independent per-session Stewards each taking
+   - *Why one `supervisor:<session_id>` per session (or TypeScript `capacity`)
+     cannot enforce it:* Twelve independent per-session Supervisors each taking
      "one safe switch" immediately produce a 12-session burst; nor may a hot-
      swappable TypeScript Pack own Claude safety limits.
    - *Named Rust owner:* **`ClaudeAccountGate`** in the **Rust Controller
@@ -1094,17 +1098,17 @@ and stay **OFF** on Claude at first (`C9`).
    **not eligible** (skip cleanly) — Matrix NEVER fires an extra usage query to
    check.
 5. **No Claude-to-Claude account rotation (`C6`):**
-   Steward NEVER switches from one Claude account to another Claude account to
+   Supervisor NEVER switches from one Claude account to another Claude account to
    get around a quota limit, rate limit, hold, verification or refusal.
 6. **Supervisor-written prompts stay OFF on Claude (`C9`):**
    Moving the owner's own waiting prompt into Claude is ordinary use; an
    autonomous supervisor-written conversation is a different category. Rust
-   therefore keeps Steward-generated `Continue`, `RestartWorker`,
-   `CompactOrRollover` (`/compact`) and `steward.model_eval` **OFF** on all
+   therefore keeps Supervisor-generated `Continue`, `RestartWorker`,
+   `CompactOrRollover` (`/compact`) and `supervisor.model_eval` **OFF** on all
    Claude sessions at first.
 7. **Migration safety-check release gate (`C10`):**
    Automatic switching into or away from Claude stays disabled behind a Rust
-   release gate (`sessions.steward_claude_switch_enabled = false`) until **Hub
+   release gate (`sessions.supervisor_claude_switch_enabled = false`) until **Hub
    Sunset Stage 4's Claude migration safety checks (`matrix/claude-safety`)
    pass** (Slice 5).
 
@@ -1137,17 +1141,17 @@ Claude signals**, reusing `provider_account_controls`, `QuotaHolds`, and
 
 #### Outbound switch-away when Claude is used up (`C7`)
 
-- When a Claude account hits ordinary quota exhaustion (`RateLimited`), Steward
+- When a Claude account hits ordinary quota exhaustion (`RateLimited`), Supervisor
   may switch a **dormant** session's waiting work *away* from Claude to an
   owner-listed non-Anthropic vendor (e.g. Codex or DeepSeek; obeying
   `req-zvd62w`), sending **zero bytes and zero requests to Claude**:
   1. **Running turns untouched:** If Claude is running a turn (or in trailing
-     native `Busy -> Running`), Steward waits for confirmed dormancy; uncertain
+     native `Busy -> Running`), Supervisor waits for confirmed dormancy; uncertain
      turns (`MayHaveSent` / `AbandonedUnknown`) hard-stop for the owner (`C2`).
   2. **Zero final request to Claude:** The Turn-0 Handoff Digest (≤ 10 KiB) is
      built **100% locally in Rust** from Matrix's stored transcript
      (`src/session_context_digest.rs`) — never calling `/compact`, never asking
-     Claude for a summary, never running `steward.model_eval` on Claude.
+     Claude for a summary, never running `supervisor.model_eval` on Claude.
   3. **Blocked on safety refusal (`C8`) and Claude→Claude (`C6`):** Never moves
      a refused prompt to another vendor and never rotates to a second Claude
      account.
@@ -1164,19 +1168,19 @@ deterministic **fake-only test** (zero live Anthropic traffic, zero credentials)
 | --- | --- | --- | --- |
 | **C1** | `PassthroughBaseline`, `native_admission.rs`, `ClaudeAccountGate` | **Existing OVH `claude-code` path only; zero fallback route:** Automatic Claude switches target ONLY `claude-code` on OVH using the session's selected or owner-listed Claude account, with byte-identical worker, launch, credentials, `NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`, `NativeOwned` and identity (`req-ev1a05`, `req-hs7a06`). If OVH is offline or `egress_facts` > 90 s, skip Claude with zero alternate route. | `claude_c1_ovh_path_and_baseline_only`: diff `EnsureSession` wire frame, env, CLI args, credentials ref and egress flags for auto-switched vs hand-started fake OVH session → **byte-identical**; disconnect fake OVH or propose non-OVH Claude target → `refused(claude_ovh_required)` with **0 frames**. |
 | **C2** | `session:<id>`, `native_admission.rs`, `scheduler.rs` | **Exact-once owner waiting prompt only; zero probes or uncertain resends:** After switching into Claude, send ONLY the session's own waiting prompt + local handover digest, once, and ONLY when proven never sent before (`not_dispatched`/pre-dispatch). Never send probes, warm-ups or resends of `MayHaveSent` / `AbandonedUnknown` / `session_delivery_hold` / trailing `Busy -> Running` turns. | `claude_c2_exact_once_waiting_prompt_no_probes_or_uncertain_resend`: pre-dispatch Codex failure switches into fake Claude and sends waiting prompt **exactly once** with local digest; inject disconnect after `reserve_for_write` (`attempted_sends`), trailing `Busy -> Running`, and synthetic probe → all refused with **0 frames** to fake Claude. |
-| **C3** | `ClaudeAccountGate` (`provider_accounts/controls` + `native_admission.rs`) | **One shared per-account admission owner, unchanged concurrency, 1-at-a-time spaced inbound & fair FIFO queue (zero waves):** All sessions/Stewards on one Claude account share one serialized Rust `ClaudeAccountGate`. Existing concurrency/resource limits never increase. Multi-session failovers, resets, restarts and hold releases enter **one fair FIFO queue**, admit **1 at a time**, spaced **≥ 60 s**, capped at **≤ 6/rolling 60 m** and **≤ 20/24 h**, after a **≥ 60 s quiet window** on restart/reset/hold-release (`[ASSUMPTION]`). | `claude_c3_shared_gate_fifo_pacing_and_no_waves`: 12 fake Codex sessions fail simultaneously targeting 1 fake Claude account, plus simulate quota reset, Controller restart and manual hold release → assert strict FIFO order, concurrency never exceeds baseline cap, **0 switches** during 60 s quiet window, ≥ 60 s spacing between admissions, 7th switch in 1 h waits cleanly in queue. |
+| **C3** | `ClaudeAccountGate` (`provider_accounts/controls` + `native_admission.rs`) | **One shared per-account admission owner, unchanged concurrency, 1-at-a-time spaced inbound & fair FIFO queue (zero waves):** All sessions/Supervisors on one Claude account share one serialized Rust `ClaudeAccountGate`. Existing concurrency/resource limits never increase. Multi-session failovers, resets, restarts and hold releases enter **one fair FIFO queue**, admit **1 at a time**, spaced **≥ 60 s**, capped at **≤ 6/rolling 60 m** and **≤ 20/24 h**, after a **≥ 60 s quiet window** on restart/reset/hold-release (`[ASSUMPTION]`). | `claude_c3_shared_gate_fifo_pacing_and_no_waves`: 12 fake Codex sessions fail simultaneously targeting 1 fake Claude account, plus simulate quota reset, Controller restart and manual hold release → assert strict FIFO order, concurrency never exceeds baseline cap, **0 switches** during 60 s quiet window, ≥ 60 s spacing between admissions, 7th switch in 1 h waits cleanly in queue. |
 | **C4** | `provider_account_controls`, `reconcile.rs`, `ClaudeAccountGate` | **Whole-account person-only hold on high-risk signals vs ordinary quota skip:** Any hold, credential rejection, repeated 401/403, verification/location, suspension/policy notice, anomalous 429 or ≥ 2 cross-session safety refusals in 1 h locks the **entire Claude account** in `provider_account_controls` (`stops_units` for `NeedsAttention`/`Suspended`/`Blocked`), blocks all automatic inbound switches with zero retries/probes, and allows **only a person** to release it. Ordinary `RateLimited` with valid `resetsAt` simply skips Claude. | `claude_c4_high_risk_whole_account_person_only_hold_vs_ordinary_quota`: 4 fake sessions on 1 Claude account; inject each high-risk signal on session 1 → assert whole account held, inbound switches from fake Codex refused, **0 retries/probes**, non-human clear returns `refused(owner_only)`; inject ordinary `RateLimited(resetsAt)` → Claude skipped cleanly without permanent lock. |
 | **C5** | `ClaudeAccountGate`, cached `plugins/claude-code/collector/usage.js` | **Headroom reserve & fresh-collector-only gate (zero extra polls):** Automatic inbound switches require a cached collector snapshot that is present, `!stale`, **≤ 10 min old**, with **`five_hour <= 75%`** (≥ 25% reserve) and **`seven_day` / scoped model `<= 80%`** (≥ 20% reserve) (`[ASSUMPTION]`). Stale/missing usage marks Claude ineligible (skip) and NEVER triggers a usage refresh. | `claude_c5_headroom_reserve_and_zero_extra_usage_polls`: test `five_hour = 76%`, `seven_day = 81%`, `age = 11 min`, `stale = true`, and missing snapshot → all skipped (`claude_insufficient_headroom` / `claude_usage_stale`) with **0** extra usage collector calls; fresh `74% / 79%` → admitted. |
 | **C6** | `session:<id>`, `ClaudeAccountGate` | **Zero Claude-to-Claude account rotation:** Rust permanently rejects any automatic `SwitchAgent` from one Claude account to another Claude account to get around a quota limit, rate limit, hold, verification or refusal. | `claude_c6_forbids_claude_account_rotation`: two fake Claude accounts (`claude-a` exhausted/held, `claude-b` fresh 20% usage) both listed in profile → Pack emits `SwitchAgent(claude-b)` → `refused(claude_rotation_forbidden)` and **0 frames** on both fake accounts. |
 | **C7** | `session:<id>`, `session_context_digest.rs`, `ClaudeAccountGate` | **Dormant outbound switch-away from exhausted Claude sends 0 bytes to Claude:** Switching waiting work away from an ordinarily exhausted Claude session requires confirmed dormancy (running turn or trailing `Busy -> Running` never interrupted), a non-Anthropic target (`vendor != "anthropic"`, respecting `req-zvd62w`), zero refusal hold (`C8`), and a local Rust digest with zero closing/summary/compaction RPC to Claude. | `claude_c7_outbound_switch_away_zero_claude_traffic`: fake Claude account hits ordinary `RateLimited` with 1 running + 1 dormant session with queued prompt → assert running session untouched until clean `EndTurn`; dormant session moves to fake Codex via `session_context_digest.rs` while recording **0 bytes / 0 RPCs** on fake Anthropic transport. |
 | **C8** | `session:<id>`, `ClaudeAccountGate` | **Safety refusals never retry and never move across Providers:** On typed `StopReason::Refusal` or provider safety flag, Rust retains the session hold across trailing `Busy -> Running`/idle/reconnect, forbids retrying or moving that prompt to another Provider, and escalates ≥ 2 cross-session refusals in 1 h to whole-account `NeedsAttention` (`C4`). | `claude_c8_safety_refusal_never_retries_or_moves`: inject fake `StopReason::Refusal` (`reasoning_extraction`) + trailing `Busy -> Running` + idle + reconnect → assert queued prompts do not drain, Pack `Continue` and `SwitchAgent(codex)` both `refused(safety_refusal_held)`, and 2nd refused session in 1 h locks whole account via `C4`. |
-| **C9** | `session:<id>`, `scheduler.rs`, `ClaudeAccountGate` | **Supervisor-written prompts, retries and model evals stay OFF on Claude:** Rust rejects every Steward-originated `Continue`, `RestartWorker`, `CompactOrRollover` (`/compact`) and `steward.model_eval` targeting a Claude session. | `claude_c9_forbids_steward_generated_prompts_and_retries`: hostile mock Pack emits `Continue`, `RestartWorker`, `CompactOrRollover` and `steward.model_eval` on fake Claude session → all 4 return `refused(claude_auto_prompt_forbidden)` and **0 frames** sent to fake Claude. |
-| **C10** | `session:<id>`, `src/config.rs`, `ClaudeAccountGate` | **Migration safety-check release gate, kill switch & fail-closed Pack boundary:** Automatic Claude switching (inbound and outbound) stays disabled behind `sessions.steward_claude_switch_enabled = false` until Hub Sunset Stage 4's Claude migration safety checks (`matrix/claude-safety`) pass (Slice 5). `sessions.steward_enabled = false`, `AccountState::Blocked`, a crashed/parked Pack or malformed JSON immediately fails closed to ordinary manual Claude operation. | `claude_c10_migration_gate_kill_switch_and_faulty_pack_fail_closed`: verify `steward_claude_switch_enabled = false` blocks inbound & outbound auto Claude switches; flip global kill switch off, crash fake `workerd` Pack and feed malformed JSON → **0 mutations**, **0 Anthropic frames**, manual Claude intact. |
+| **C9** | `session:<id>`, `scheduler.rs`, `ClaudeAccountGate` | **Supervisor-written prompts, retries and model evals stay OFF on Claude:** Rust rejects every Supervisor-originated `Continue`, `RestartWorker`, `CompactOrRollover` (`/compact`) and `supervisor.model_eval` targeting a Claude session. | `claude_c9_forbids_supervisor_generated_prompts_and_retries`: hostile mock Pack emits `Continue`, `RestartWorker`, `CompactOrRollover` and `supervisor.model_eval` on fake Claude session → all 4 return `refused(claude_auto_prompt_forbidden)` and **0 frames** sent to fake Claude. |
+| **C10** | `session:<id>`, `src/config.rs`, `ClaudeAccountGate` | **Migration safety-check release gate, kill switch & fail-closed Pack boundary:** Automatic Claude switching (inbound and outbound) stays disabled behind `sessions.supervisor_claude_switch_enabled = false` until Hub Sunset Stage 4's Claude migration safety checks (`matrix/claude-safety`) pass (Slice 5). `sessions.supervisor_enabled = false`, `AccountState::Blocked`, a crashed/parked Pack or malformed JSON immediately fails closed to ordinary manual Claude operation. | `claude_c10_migration_gate_kill_switch_and_faulty_pack_fail_closed`: verify `supervisor_claude_switch_enabled = false` blocks inbound & outbound auto Claude switches; flip global kill switch off, crash fake `workerd` Pack and feed malformed JSON → **0 mutations**, **0 Anthropic frames**, manual Claude intact. |
 
 ## 5. Plain-API Judgement Model Evaluation (DeepSeek API)
 
 The owner suggested using a dependable plain-API model (such as the DeepSeek
-API) whenever the Steward itself needs model judgement. We evaluate this
+API) whenever the Supervisor itself needs model judgement. We evaluate this
 skeptically without assuming dependability, separating two distinct roles and
 grounding every figure in DeepSeek's published docs/status history and Matrix's
 own codebase.
@@ -1186,10 +1190,10 @@ own codebase.
 These two roles have completely different requirements, risk profiles and
 failure budgets, and MUST NOT be mixed:
 
-| Dimension | **Role A (Main reading): Steward Judgement Model** | **Role B (Separate reading): Last-Fallback Coding Provider** |
+| Dimension | **Role A (Main reading): Supervisor Judgement Model** | **Role B (Separate reading): Last-Fallback Coding Provider** |
 | --- | --- | --- |
 | **Job** | Single-turn, stateless, tool-less JSON classification on Tier 8 semantic cases ONLY (e.g. `done` vs `waiting_for_decision` vs `stopped_too_early` on the 118 normal-`EndTurn` cases; `compaction_lost_task`). | Multi-turn agentic coding execution (`SwitchAgent` target in Slice 2/5) with shell/file tools, 100k–1M prompt caching and repo edits. |
-| **Execution path** | Plain HTTPS `POST /v1/chat/completions` directly from the Rust Controller (`steward.model_eval`, zero worker subprocess). | Full ACP agent harness (`deepseek-harness` / `matrix-pi-deepseek` Split `jsonrpc_v1`, or colocated `claude-deepseek` / `codex-deepseek`). |
+| **Execution path** | Plain HTTPS `POST /v1/chat/completions` directly from the Rust Controller (`supervisor.model_eval`, zero worker subprocess). | Full ACP agent harness (`deepseek-harness` / `matrix-pi-deepseek` Split `jsonrpc_v1`, or colocated `claude-deepseek` / `codex-deepseek`). |
 | **Model & context** | `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`, `thinking: disabled` default; `thinking: enabled` or `deepseek-v4-pro` tested offline), ≤ 4 KiB redacted input, ≤ 256 output tokens. | `deepseek-flash` (max reasoning) or `deepseek-v4-pro` over full repo context + Turn-0 Handoff Digest. |
 | **Verdict** | **Recommended primary plain-API backend for Slice 6** (subject to passing the §5.5 offline benchmark + 3-stage graduation). Eliminates agent-subprocess overhead and cuts eval token cost ~100× vs legacy `superagent` (222k → ~1.9k tokens). | **Usable ONLY as an explicitly owner-listed fallback** (`FailoverConfig.candidates` + paid-API warning chip + `allow_one_step_down` / `any_listed`). `models/report.md` currently has **zero** scored coding/review benchmarks for DeepSeek V4.1 Flash, so it MUST NOT silently replace Band 4 flagship models under `same_tier`. |
 
@@ -1200,7 +1204,7 @@ failure budgets, and MUST NOT be mixed:
    Antigravity exhaustion. Published account concurrency ceilings are **2,500**
    on `deepseek-flash` and **500** on `deepseek-v4-pro`
    ([DeepSeek Rate Limits](https://api-docs.deepseek.com/quick_start/rate_limit/)) —
-   orders of magnitude above Steward's 1-at-a-time cadence.
+   orders of magnitude above Supervisor's 1-at-a-time cadence.
 2. **Independent vendor failure domain:** Distinct company, billing wallet and
    API infrastructure from Anthropic, OpenAI/Codex and Google/Antigravity.
 3. **Zero agent subprocess, Machine slot or OAuth login:** Plain stateless HTTP
@@ -1215,7 +1219,7 @@ failure budgets, and MUST NOT be mixed:
    `models/prices.toml`) for `deepseek-flash` are **$0.30/1M input**
    (**$0.006/1M cache hit**, 98% discount) and **$1.20/1M output** during peak
    hours (`01:00–04:00` and `06:00–10:00` UTC Mon–Fri excluding Chinese public
-   holidays), and **50% off** at all other times. Because Steward's static
+   holidays), and **50% off** at all other times. Because Supervisor's static
    rubric system prompt is identical across calls, automatic
    [Context Caching](https://api-docs.deepseek.com/guides/kv_cache/) caches the
    prefix automatically.
@@ -1225,7 +1229,7 @@ failure budgets, and MUST NOT be mixed:
 Official documentation and incident history prove DeepSeek API is **NOT
 infallible**:
 
-| Failure mode | Official doc / status evidence | Handling inside `steward.model_eval` |
+| Failure mode | Official doc / status evidence | Handling inside `supervisor.model_eval` |
 | --- | --- | --- |
 | **Multi-hour outages & peak degradations** | [DeepSeek Statuspage (`status.deepseek.com`)](https://status.deepseek.com) and incident logs record a **~5-hour partial outage on 2026-10-15** (affecting web and V4 Pro / V4.1 Flash APIs during peak hours), a **~3-hour partial outage on 2026-09-14**, and intermittent degraded-performance incidents (including **2026-12-17/18** lasting minutes to ~1 h). | Per-request timeout **15 s**, overall effect wall cap **25 s**; open judge circuit breaker (15 m) after 3 consecutive transport/5xx failures; fall back to optional secondary plain-API vendor or **fixed rules / tell person**. |
 | **Overload & gateway timeout (`500` / `503` / `504`)** | [DeepSeek Error Codes](https://api-docs.deepseek.com/quick_start/error_codes/): `500 Server Error`, `503 Server Overloaded`, `504 Gateway Timeout`. | At most **1 bounded retry** (2 s backoff) inside the single K2 dispatch ONLY on pre-body transport error / `503` / `504`; **0 K2 retries** after `MayHaveSent`. Failure → `not_applied` → fixed rule / tell person. |
@@ -1235,7 +1239,7 @@ infallible**:
 | **Empty, truncated or schema-invalid JSON** | [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/) explicitly warns `response_format: { "type": "json_object" }` can occasionally return empty/whitespace content or omit schema keys (it is not grammar-constrained JSON Schema). | Strict Rust `serde` deserialization + closed-enum validation (`max_tokens: 256`). Any empty/invalid/missing field → `not_applied(invalid_schema)` → fixed rule / tell person (**never guess**). |
 
 - **Fixed-rule independence (non-negotiable):** Tiers 0–7 NEVER call
-  `steward.model_eval` (`req-ap5w02`). On any missing, late, errored or
+  `supervisor.model_eval` (`req-ap5w02`). On any missing, late, errored or
   invalid judge reply, Tier 8 settles cleanly to **`DoNothing` or
   `RecordEscalation` (tell the person)** — NEVER guessing an action and NEVER
   emitting `Continue`.
@@ -1252,9 +1256,9 @@ infallible**:
     degrades cleanly to fixed rules + person. **Anthropic/Claude is permanently
     excluded as primary or backup judge (`C9`).**
 
-### 5.4 Shape in the actor system: one K2 effect (`steward.model_eval`)
+### 5.4 Shape in the actor system: one K2 effect (`supervisor.model_eval`)
 
-1. **Class 3 K2 Effect (`("session-steward", "steward.model_eval")`):**
+1. **Class 3 K2 Effect (`("session-supervisor", "supervisor.model_eval")`):**
    `sends_prompt() == true` + `EffectClass::Unverifiable` (`scheduler.rs:212`).
    This reuses K2's built-in 1-at-a-time dispatch, `PROMPT_SPACING = 30s`,
    zero auto-replay on `MayHaveSent` crash (`AbandonedUnknown`), and atomic K1
@@ -1290,16 +1294,16 @@ infallible**:
    verdict other than `stopped_too_early` with `confidence == "high"` AND
    `asks_human_decision == false` is prohibited from triggering `Continue`.
 5. **Dual cost budgets (per-session + per-day):**
-   - **Per-session:** `StewardBudget.max_evals` (default **3** delegated / **5**
+   - **Per-session:** `SupervisorBudget.max_evals` (default **3** delegated / **5**
      interactive) + `max_eval_usd` (default **$0.02 / session**).
    - **Per-day:** Native K1/K2 `daily_budget_cap_minor` in `home.sqlite3`
      (`components/server-runtime/src/home_admission/mod.rs:31`, default
-     **$0.50 / day** across all Steward evals on the Home), reserving
+     **$0.50 / day** across all Supervisor evals on the Home), reserving
      worst-case cost atomically at K1 commit and refunding unused `refund_minor`
      from DeepSeek's `/usage` token counts. Exhausting daily budget returns
      `DailyBudgetExceeded` cleanly without touching Tiers 0–7.
 6. **Advice only — Core enforces every action:** The handler has zero tools and
-   returns only `JudgeOutputV1` via `matrix.effect`. `steward:<session_id>`
+   returns only `JudgeOutputV1` via `matrix.effect`. `supervisor:<session_id>`
    checks graduation mode (`record_only`/`suggest`/`act`), grants and budgets;
    Rust `session:<id>`, `ClaudeAccountGate` and `NeverGrantableCeiling` still
    validate every resulting command independently.
@@ -1346,7 +1350,7 @@ and `models/pilots/`):
   PRC, and automatic disk KV-cache prefixes persist from hours to a few days
   ([DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/)).
 - **What leaves the host (strictly ≤ 4 KiB redacted `JudgeInputV1`):**
-  - **Sent:** static Steward rubric (~600 tok, zero user data), structured
+  - **Sent:** static Supervisor rubric (~600 tok, zero user data), structured
     numeric/boolean `session_meta`, tool names + pass/fail booleans, redacted
     opening goal (≤ 400 B), redacted last prompt (≤ 400 B), and redacted last
     assistant tail (≤ 1,500 B).
@@ -1355,7 +1359,7 @@ and `models/pilots/`):
     (stripped by a deterministic Rust secret/PII redactor; fenced code blocks
     > 4 lines replaced with `[code block omitted]`).
   - **Per-folder opt-out:** Folders/projects with sensitive or client code set
-    `steward_judge_policy: "no_prc_api"` (or leave `model_review_behaviour:
+    `supervisor_judge_policy: "no_prc_api"` (or leave `model_review_behaviour:
     None`), routing Tier 8 to a non-PRC secondary vendor if configured or
     skipping Tier 8 cleanly.
 - **Estimated daily cost (Hawk live counts + `models/prices.toml`, peak worst-case rates):**
@@ -1374,7 +1378,7 @@ and `models/pilots/`):
 | **`openai/gpt-6-luna`** ($0.10 in / $0.50 out, alt vendor) | **$0.00024** / $0.00043 | **$0.012/day** (~$0.36/mo) / $0.022/day | **$0.048/day** / $0.086/day | Flat |
 
 Compared with legacy `superagent` (~222k tokens/eval), plain-API
-`steward.model_eval` reduces token volume by **~100×** while staying well
+`supervisor.model_eval` reduces token volume by **~100×** while staying well
 inside the default **$0.50/day** K1/K2 daily cap.
 
 ### 5.7 Reusing existing Matrix DeepSeek infrastructure & credential placement
@@ -1387,20 +1391,20 @@ inside the default **$0.50/day** K1/K2 daily cap.
 | `plugins/deepseek-harness/` & `plugins/matrix-pi-deepseek/` | **No** (heavy ACP coding subprocesses). | **YES — primary Split (`jsonrpc_v1`) Role B fallback targets** when explicitly owner-listed. |
 | `plugins/claude-deepseek/` & `plugins/codex-deepseek/` | **No** (colocated loopback gateways). | **YES — colocated-only Role B targets** (`execution: null`); `claude-deepseek` preserves strict `CLAUDE_CONFIG_DIR` & Anthropic-egress denial isolation. |
 
-- **Where the Steward Judge credential lives (zero Machine credential files read):**
-  1. **Primary (Recommended) — Dedicated Controller Service env secret (`COWBOY_STEWARD_JUDGE_API_KEY`, plus optional `COWBOY_STEWARD_JUDGE_SECONDARY_API_KEY`):**
+- **Where the Supervisor Judge credential lives (zero Machine credential files read):**
+  1. **Primary (Recommended) — Dedicated Controller Service env secret (`COWBOY_SUPERVISOR_JUDGE_API_KEY`, plus optional `COWBOY_SUPERVISOR_JUDGE_SECONDARY_API_KEY`):**
      Wired via NixOS/systemd `LoadCredential` / `EnvironmentFile` on the
      Controller (`docs/configuration.md`: "wiring/secret → CLI/env"), matching
      `doc_translation`'s `COWBOY_DOC_TRANSLATION_API_KEY` pattern and obeying
      `req-9d4t6e` (the Controller **never** reads any Machine credential file).
      Using a **dedicated DeepSeek API key / sub-account** isolates Role A's
      ~$0.75/mo judgement wallet and concurrency from heavy Role B coding
-     sessions so coding fallback cannot trigger a `402` or `429` on Steward.
+     sessions so coding fallback cannot trigger a `402` or `429` on Supervisor.
   2. **Optional convenience — Explicit owner-selected Service `ProviderAuthService` vault (`deepseek-api-key-v1`):**
      For portable API-key schemas (`components/server-accounts/src/server/provider_accounts/portable.rs`),
      the Controller Service itself already owns the encrypted vault
      (`ProviderAuthService::open_vault`, never touching Machine files). Only if
-     the owner explicitly binds a named DeepSeek account in Settings → Steward
+     the owner explicitly binds a named DeepSeek account in Settings → Supervisor
      Judge (`owner_only_preference`) may the judge read that Service vault;
      never silently fall back to a coding key, and **never** read any Machine
      file or subscription credential.
@@ -1424,36 +1428,36 @@ row checked against Claude invariants `C1`–`C10`**:
 | **Runtime: Single worker crash** | `Status::Crashed` or `provider-empty-stream` / `provider-stream-interrupted` / `provider-incomplete-tool-call` with **no** `MayHaveSent` / uncertain effect | High | If `restart_on_clean_crash` granted & pre-effect: wait for `crashed_drain` exit proof, then `RestartWorker(clean_recycle)`. If mid-turn activity occurred → Uncertain Outcome | Fixed rule | Max 2 clean restarts in 10m | Replaying partial effects (blocked by Rust pre-effect gate) | Partial: `crashed_drain.rs`, `failure_hold` (`turn_lifecycle.rs`) | **Forbidden on Claude (`C2`, `C9`):** zero automatic `RestartWorker` or resend; leave in `failure_hold` for person |
 | **Runtime: Worker crash loop** | ≥ 2 clean crashes in 10m on same Agent/Provider, or repeated startup failure (`startup_failure.rs`) | High | If Provider-specific & fallback exists: `SwitchAgent` once; else `ParkSession(human_required)` + `RecordEscalation(owner/parent)` | Fixed rule → Person | Hard stop after 2 restarts + 1 switch | Spawn thrash burning CPU/RAM | Partial: `startup_failure.rs` auto-trashes never-worked children | **No auto-restart (`C1`, `C9`):** never mutate OVH launch or auto-restart; dormant 0-byte outbound to non-Claude only if clean pre-effect (`C2`, `C7`), else Park + escalate |
 | **Runtime: Machine offline** | Runtime or workspace Machine disconnected (`machine_control`); `egress_facts` expired (>90s) | High | Workspace Machine offline → Wait + `RecordEscalation(owner)` (15m / on demand). Split runtime Machine offline → skip candidates on it (Slice 5 for cross-Machine handoff) | Fixed rule → Person | Never relax OVH pin or `egress_facts` freshness | Moving Claude off OVH or stranding uncommitted files | Partial: `peer_notices.rs` 15m alert; `machine_control` | **Enforces `C1`:** OVH `claude-code` ONLY — if OVH offline or `egress_facts` > 90 s, **zero fallback route for Claude** (skip Claude inbound; Wait + alert person or dormant outbound to non-Claude `C7`) |
-| **Runtime: Transient disconnect** | Controller restart or Machine WS drop (2026-11-23 37s outage, `docs/uncertain-effect-recovery.md`) | High | Do nothing / Wait while worker `Invocation.operation_id` replay (≤180s) & L1/L1b run | Fixed rule (Transport) | 180s worker bound → else Uncertain Outcome | Premature switch causing duplicate effects | Yes: `worker_execution.rs`, keeper `ledger.rs`, L1/L1b | **Always-on Core + `C2`/`C3`:** Steward stays silent; post-restart `ClaudeAccountGate` 60 s quiet window + FIFO queue + zero replay of uncertain turns |
+| **Runtime: Transient disconnect** | Controller restart or Machine WS drop (2026-11-23 37s outage, `docs/uncertain-effect-recovery.md`) | High | Do nothing / Wait while worker `Invocation.operation_id` replay (≤180s) & L1/L1b run | Fixed rule (Transport) | 180s worker bound → else Uncertain Outcome | Premature switch causing duplicate effects | Yes: `worker_execution.rs`, keeper `ledger.rs`, L1/L1b | **Always-on Core + `C2`/`C3`:** Supervisor stays silent; post-restart `ClaudeAccountGate` 60 s quiet window + FIFO queue + zero replay of uncertain turns |
 | **Runtime: Disk or memory pressure** | `HostResources::below_disk_watermark()`, low `memory_headroom_bytes`, cgroup OOM (`MemoryMax`) | High | Pause new switches/turns on stressed Machine (Wait), `RecordEscalation(owner)` if sustained; host urgent retention runs separately | Fixed rule → Person | Never spawn extra workers on stressed host | SQLite/worktree corruption or OOM cascade | Partial: `host_resources.rs`, `background_jobs.rs` | **Compliant (`C1`, `C3`):** Wait + escalate only; never exceed OVH resource limits or spawn into stressed host |
 | **Runtime: Turn with uncertain outcome** | `MayHaveSent` without receipt, `AbandonedUnknown` (`req-ab5303`), `session_delivery_hold:*`, `cowboy.uncertain_effect` (F1–F7), crash after tool/output | High | **Hard stop (Tier 0):** `ParkSession(human_required)` + `RecordEscalation(owner)`. Never auto-switch or replay | Fixed rule → Person | Zero auto-retries until owner acks | Duplicate file edits, commits or external side effects | Yes: `uncertain-effect-recovery.md`, K2 `AbandonedUnknown` | **Hard stop (`C2`):** zero resend, zero inbound or outbound auto-switch, zero queue drain until explicit owner ack |
 | **Context: Too large / cold cache** | `provider-context-limit`; or idle cache age > `default_idle_minutes(provider)` with large context | High | If `rollover_on_context` granted & dormant: `CompactOrRollover(rollover)` (≤10 KiB Turn-0 digest). Else `RecordEscalation(owner)` | Fixed rule | Max 1 rollover per 15m / turn seq | Losing nuance (mitigated by digest + `sessions.search` pointers) | Yes: `context_rollover.rs`, `session_context_digest.rs` | **Forbidden on Claude (`C9`):** zero automatic `/compact` or auto-rollover prompt to Claude; Suggest-only to person |
 | **Context: Compaction failed** | In-provider `/compact` error or immediate repeat `provider-context-limit` | High | If `rollover_on_context` granted: `CompactOrRollover(rollover)` once; if still failing → `ParkSession` + `RecordEscalation(owner)` | Fixed rule → Person | Max 1 fallback rollover | Infinite failed compaction loop | Partial: error surfaced only | **Forbidden on Claude (`C9`):** Park + tell person; zero retry/compaction sends |
-| **Context: Compaction lost the task** | Post-compaction reply diverges from opening objective or drops explicit constraints | Low–Medium (semantic) | Tier 8 Class 3 `steward.model_eval` compares goal vs post-compaction reply; if drifted → `Continue` (re-inject goal anchor) or `RecordEscalation` | Model (advisory) → Rust gate | Max 1 anchor per compaction; skips at 0 quota | False-positive nudge (mitigated by `observe` default + cap) | No | **Forbidden on Claude (`C9`):** never run `steward.model_eval` on Claude and never send Steward-written `Continue` to Claude |
-| **Behaviour: No progress / silent stall** | Idle past threshold with open goal, Swarm member idle >180s (`req-e1000r`), or delegated child idle >30m (`peer_notices.rs`) | Medium | In goal/Swarm mode: 1 bounded `Continue` status check (if granted), else `RecordEscalation(parent/owner)` | Fixed rule (optional Tier 8 eval) | Max 1 stall nudge per idle gap; `MAX_REMINDERS=3` | Nagging a legitimately waiting session | Partial: Swarm 180s watchdog; `peer_notices.rs` 30m reminder | **No Steward `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; zero supervisor-written prompts to Claude |
-| **Behaviour: Repeating itself** | ≥3 identical tool-call/error fingerprints across consecutive turns, or identical failed command repeated without intervening edit | Medium–High | First hit: `Continue` ("loop detected; change approach or report `STATUS: blocked`"); recurrence → `ParkSession` + `RecordEscalation(parent/owner)` | Fixed rule | 1 nudge, then hard park | Burning full budget in retry loop | Partial: `antigravity-acp` caps in-turn retries at 2 | **No Steward `Continue` (`C9`):** immediately `ParkSession(human_required)` + `RecordEscalation(parent/owner)` |
-| **Behaviour: Asking when it should act** | Delegated executor asks human instead of `STATUS: needs_context`, or asks to confirm already-authorized routine step (`docs/superagent-usage-patterns-2026-11.md` Finding 2) | Low–Medium (semantic; high risk) | `observe` → `RecordEscalation(parent)`. `coordinate` (delegated only): Tier 8 eval confirms zero approval/risk boundary crossed → max 1 `Continue`; **any** ambiguity → `RecordEscalation(owner/parent)` | Model (advisory) + Rust ceiling | Max 1 nudge/task; **never** bypasses real approvals | Violating owner approval boundary (Finding 5) — fails closed | Partial: `superagent` `delivery.follow-through` (unused in prod) | **No Steward `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; never auto-prompt Claude |
-| **Behaviour: Stopping before work is done** | Normal `EndTurn` reporting one batch done while accepted scope or review findings remain (Finding 1) | Medium (semantic) | Tier 8 Class 3 `steward.model_eval` checks opening scope vs last reply; `observe` → escalate; `coordinate` → bounded `Continue` | Model (advisory) → Rust gate | Max `max_continues` (default 3)/task; skips at 0 quota | Extra turns when owner wanted to stop (opt-in + cap + Pin/Off) | Partial: `superagent` `work.scope-continuation` (unused in prod) | **Forbidden on Claude (`C9`):** zero supervisor-written `Continue`; passive `suggest` / `Escalate` only |
-| **Behaviour: Claiming completion without evidence** | Delegated `STATUS: done` with empty `EVIDENCE:`, dirty git tree, or missing commit hash; semantic check (Finding 3) | High (structural) / Medium (semantic) | Tier 7 check: dirty tree or empty `EVIDENCE:` → 1 `Continue`, then `RecordEscalation(parent)`. Optional Tier 8 semantic check | Fixed rule (structural); optional Model | Max 1 structural nudge, then escalate | False reject on research-only tasks (checks task mode/`owns`) | Partial: workflow `Finish` checks clean git (`req-e1000q`) | **No Steward `Continue` (`C9`):** local git/footer check runs with 0 Anthropic calls, then `RecordEscalation(parent)` only |
-| **Behaviour: Leaving assigned files** | `git diff --name-only <base>..HEAD` + dirty paths outside delegation `owns` globs | High | Tier 7 rule: 1 `Continue` listing out-of-scope paths; if unresolved → `ParkSession` + `RecordEscalation(parent)` | Fixed rule | Max 1 corrective nudge, then hard park | Breaking sibling parallel worktrees | No (`owns` is informational today) | **No Steward `Continue` (`C9`):** local git check → immediate `ParkSession` + `RecordEscalation(parent)` |
+| **Context: Compaction lost the task** | Post-compaction reply diverges from opening objective or drops explicit constraints | Low–Medium (semantic) | Tier 8 Class 3 `supervisor.model_eval` compares goal vs post-compaction reply; if drifted → `Continue` (re-inject goal anchor) or `RecordEscalation` | Model (advisory) → Rust gate | Max 1 anchor per compaction; skips at 0 quota | False-positive nudge (mitigated by `observe` default + cap) | No | **Forbidden on Claude (`C9`):** never run `supervisor.model_eval` on Claude and never send Supervisor-written `Continue` to Claude |
+| **Behaviour: No progress / silent stall** | Idle past threshold with open goal, Swarm member idle >180s (`req-e1000r`), or delegated child idle >30m (`peer_notices.rs`) | Medium | In goal/Swarm mode: 1 bounded `Continue` status check (if granted), else `RecordEscalation(parent/owner)` | Fixed rule (optional Tier 8 eval) | Max 1 stall nudge per idle gap; `MAX_REMINDERS=3` | Nagging a legitimately waiting session | Partial: Swarm 180s watchdog; `peer_notices.rs` 30m reminder | **No Supervisor `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; zero supervisor-written prompts to Claude |
+| **Behaviour: Repeating itself** | ≥3 identical tool-call/error fingerprints across consecutive turns, or identical failed command repeated without intervening edit | Medium–High | First hit: `Continue` ("loop detected; change approach or report `STATUS: blocked`"); recurrence → `ParkSession` + `RecordEscalation(parent/owner)` | Fixed rule | 1 nudge, then hard park | Burning full budget in retry loop | Partial: `antigravity-acp` caps in-turn retries at 2 | **No Supervisor `Continue` (`C9`):** immediately `ParkSession(human_required)` + `RecordEscalation(parent/owner)` |
+| **Behaviour: Asking when it should act** | Delegated executor asks human instead of `STATUS: needs_context`, or asks to confirm already-authorized routine step (`docs/superagent-usage-patterns-2026-11.md` Finding 2) | Low–Medium (semantic; high risk) | `observe` → `RecordEscalation(parent)`. `coordinate` (delegated only): Tier 8 eval confirms zero approval/risk boundary crossed → max 1 `Continue`; **any** ambiguity → `RecordEscalation(owner/parent)` | Model (advisory) + Rust ceiling | Max 1 nudge/task; **never** bypasses real approvals | Violating owner approval boundary (Finding 5) — fails closed | Partial: `superagent` `delivery.follow-through` (unused in prod) | **No Supervisor `Continue` (`C9`):** `RecordEscalation(parent/owner)` only; never auto-prompt Claude |
+| **Behaviour: Stopping before work is done** | Normal `EndTurn` reporting one batch done while accepted scope or review findings remain (Finding 1) | Medium (semantic) | Tier 8 Class 3 `supervisor.model_eval` checks opening scope vs last reply; `observe` → escalate; `coordinate` → bounded `Continue` | Model (advisory) → Rust gate | Max `max_continues` (default 3)/task; skips at 0 quota | Extra turns when owner wanted to stop (opt-in + cap + Pin/Off) | Partial: `superagent` `work.scope-continuation` (unused in prod) | **Forbidden on Claude (`C9`):** zero supervisor-written `Continue`; passive `suggest` / `Escalate` only |
+| **Behaviour: Claiming completion without evidence** | Delegated `STATUS: done` with empty `EVIDENCE:`, dirty git tree, or missing commit hash; semantic check (Finding 3) | High (structural) / Medium (semantic) | Tier 7 check: dirty tree or empty `EVIDENCE:` → 1 `Continue`, then `RecordEscalation(parent)`. Optional Tier 8 semantic check | Fixed rule (structural); optional Model | Max 1 structural nudge, then escalate | False reject on research-only tasks (checks task mode/`owns`) | Partial: workflow `Finish` checks clean git (`req-e1000q`) | **No Supervisor `Continue` (`C9`):** local git/footer check runs with 0 Anthropic calls, then `RecordEscalation(parent)` only |
+| **Behaviour: Leaving assigned files** | `git diff --name-only <base>..HEAD` + dirty paths outside delegation `owns` globs | High | Tier 7 rule: 1 `Continue` listing out-of-scope paths; if unresolved → `ParkSession` + `RecordEscalation(parent)` | Fixed rule | Max 1 corrective nudge, then hard park | Breaking sibling parallel worktrees | No (`owns` is informational today) | **No Supervisor `Continue` (`C9`):** local git check → immediate `ParkSession` + `RecordEscalation(parent)` |
 | **Behaviour: Model refusal / bad input** | `StopReason::Refusal`, `antigravity_prompt_rejected:image_answer`, `400 INVALID_ARGUMENT` | High | **Never auto-switch**, never rewrite prompt; no-op (or `RecordEscalation(parent)` if delegated) | Fixed rule → Person | Zero auto-retries or switches | Safety-policy evasion | Yes (`acp_prompt_finish.rs`, `docs/claude-refusals.md`) | **Hard stop (`C4`, `C8`):** hold session (survives trailing `Busy -> Running`), zero retry, zero cross-Provider move; ≥ 2 refused sessions on same account in 1 h → whole-account `NeedsAttention` (person-only release, blocks inbound switches) |
 | **Waiting: Permission or question pending** | Native tool permission, elicitation, `docs.present`, `managed_call_approvals` | High | Wait + `RecordEscalation(owner)` (2m reminder, max 3). Never wake Parent, never auto-approve | Fixed rule → Person | Max 3 reminders; zero auto-approvals | Unauthorized tool/spend execution | Yes (`peer_notices.rs`, `managed_call_approvals`) | **Compliant (`C2`, `C9`):** Wait + Owner reminder only; zero Anthropic calls, zero auto-approvals |
-| **Waiting: Background job finished, nobody continuing** | S3 `peer_notices` / `approval_notices` / background command completed while session idle | High | Ensure unclaimed notice dispatches once when queue unpaused, or `Continue` if goal active | Fixed rule | At-most-once via S3 notice ledger; respects `queue_paused` | Duplicate notice delivery | Partial: S3 (`chg-0hf36e`) shipped | **No Steward `Continue` (`C9`):** ordinary S3 notice queue obeys `ClaudeAccountGate` (`C3`); Steward never injects extra prompts |
-| **Waiting: Waiting for a child that is gone** | Active `peer_watches` / parent waiting on child session, subagent or workflow that became `trashed`, `deleted`, `failed` or auto-trashed | High | `session:<parent>` forwards `child_gone` → `RecordEscalation(parent)` / `Continue` parent with factual status | Fixed rule | Once per missing child ID | Parent waiting 24h for dead child | Partial: `peer_watches` 24h TTL; `startup_failure.rs` | **No Steward `Continue` (`C9`):** `RecordEscalation(owner)` / factual status banner only on Claude parents |
-| **Delegation: Executor failed** | Startup auto-trash vs runtime failure (`STATUS: blocked` / `needs_context` / crash loop / missing `STATUS`) | High | Missing `STATUS` footer only → 1 deterministic `Continue`. `blocked` / `needs_context` / fatal → `ParkSession` + `RecordEscalation(parent)` | Fixed rule → Parent | Max 1 format nudge; never guess `QUESTION:` answers | Hiding real blocker | Partial: `startup_failure.rs`, `peer_notices.rs` | **No Steward `Continue` (`C9`):** skip missing-footer nudge on Claude; immediately `ParkSession` + `RecordEscalation(parent)` |
+| **Waiting: Background job finished, nobody continuing** | S3 `peer_notices` / `approval_notices` / background command completed while session idle | High | Ensure unclaimed notice dispatches once when queue unpaused, or `Continue` if goal active | Fixed rule | At-most-once via S3 notice ledger; respects `queue_paused` | Duplicate notice delivery | Partial: S3 (`chg-0hf36e`) shipped | **No Supervisor `Continue` (`C9`):** ordinary S3 notice queue obeys `ClaudeAccountGate` (`C3`); Supervisor never injects extra prompts |
+| **Waiting: Waiting for a child that is gone** | Active `peer_watches` / parent waiting on child session, subagent or workflow that became `trashed`, `deleted`, `failed` or auto-trashed | High | `session:<parent>` forwards `child_gone` → `RecordEscalation(parent)` / `Continue` parent with factual status | Fixed rule | Once per missing child ID | Parent waiting 24h for dead child | Partial: `peer_watches` 24h TTL; `startup_failure.rs` | **No Supervisor `Continue` (`C9`):** `RecordEscalation(owner)` / factual status banner only on Claude parents |
+| **Delegation: Executor failed** | Startup auto-trash vs runtime failure (`STATUS: blocked` / `needs_context` / crash loop / missing `STATUS`) | High | Missing `STATUS` footer only → 1 deterministic `Continue`. `blocked` / `needs_context` / fatal → `ParkSession` + `RecordEscalation(parent)` | Fixed rule → Parent | Max 1 format nudge; never guess `QUESTION:` answers | Hiding real blocker | Partial: `startup_failure.rs`, `peer_notices.rs` | **No Supervisor `Continue` (`C9`):** skip missing-footer nudge on Claude; immediately `ParkSession` + `RecordEscalation(parent)` |
 | **Delegation: Wrong model for task** | `.matrix/risk.toml` traits hit `models/agents/*.json` `avoid` facts (`security_topic_interruptions`, `ui_design`), or repeated failures on Band 1–2 | Medium–High (traits) / Low (judgment) | Static trait clash with better listed Agent → `SwitchAgent` dormant. Capability judgment → `RecordEscalation(parent)` — never silently upgrade into gated tiers (`Fable`, `Astra > high`) | Fixed rule (traits); Parent/Person (tier upgrade) | Never upgrade into gated/unlisted model | Cost blowup or gated-model violation (`chg-tn61bc` Inv. 5) | Partial: `models/agents/*.json` `avoid` facts exist | **Static trait clash may switch dormant into owner-listed OVH `claude-code` (non-Fable, Slice 5, `C1`–`C5`, `C10`)**; never Claude→Claude (`C6`); capability upgrades still `RecordEscalation(parent/owner)` |
-| **Delegation: Budget or deadline exceeded** | `session_turn_budget:*`, `GoalStatus::Limited`, Steward `max_turns` / `max_auto_switches` / `max_continues` / `max_evals` / `deadline_at_ms` / `max_estimated_usd` | High | `ParkSession(human_required, "budget_exceeded")` + `RecordEscalation(parent/owner)` | Fixed rule → Parent/Person | Hard monotonic ceiling across switches/restarts | Runaway spend or infinite loops | Partial: `effort_store.rs`, `delegation_goal.rs` | **Compliant (`C9`):** `ParkSession` + `RecordEscalation` only (zero sends; lowers account usage) |
-| **Delegation: Result needs a check** | Child reached `STATUS: done` on task requiring verification/review | High | Child Tier 7 checks `owns`, clean commit, `EVIDENCE:`. Independent review → `RecordEscalation(parent)` so Parent calls `review.start` (Steward never starts reviews or spawns agents) | Fixed rule → Parent | Child Steward never starts reviews or delegates | Uncontrolled review loops | Partial: `docs/sessions-delegate.md` | **Compliant (`C9`):** local git/footer check + `RecordEscalation(parent)` only; zero Claude prompts |
+| **Delegation: Budget or deadline exceeded** | `session_turn_budget:*`, `GoalStatus::Limited`, Supervisor `max_turns` / `max_auto_switches` / `max_continues` / `max_evals` / `deadline_at_ms` / `max_estimated_usd` | High | `ParkSession(human_required, "budget_exceeded")` + `RecordEscalation(parent/owner)` | Fixed rule → Parent/Person | Hard monotonic ceiling across switches/restarts | Runaway spend or infinite loops | Partial: `effort_store.rs`, `delegation_goal.rs` | **Compliant (`C9`):** `ParkSession` + `RecordEscalation` only (zero sends; lowers account usage) |
+| **Delegation: Result needs a check** | Child reached `STATUS: done` on task requiring verification/review | High | Child Tier 7 checks `owns`, clean commit, `EVIDENCE:`. Independent review → `RecordEscalation(parent)` so Parent calls `review.start` (Supervisor never starts reviews or spawns agents) | Fixed rule → Parent | Child Supervisor never starts reviews or delegates | Uncontrolled review loops | Partial: `docs/sessions-delegate.md` | **Compliant (`C9`):** local git/footer check + `RecordEscalation(parent)` only; zero Claude prompts |
 | **Goal: Long work over many turns** | Active `continue_goal` grant (`objective`, completion predicate / terminal `STATUS`), normal `EndTurn` without terminal `STATUS` | High | Tiers 0–7 clear & budget remaining → `Continue` with bounded goal prompt (or `ParkSession` + `RecordEscalation` on terminal `STATUS` / budget cap) | Fixed rule (optional Tier 8 eval for unstructured owner goals) | `max_turns`, `deadline_at_ms`, `token_budget`, `max_continues` | Runaway loop (strict budget + 1-tap Stop/Pin) | Partial: Codex-only `delegation_goal.rs` | **Forbidden on Claude (`C9`):** zero supervisor-written goal-continuation prompts to Claude |
 
-### Cases that do NOT belong in Session Steward
+### Cases that do NOT belong in Supervisor
 
 1. Host OS, NixOS, firewall, networking or disk-repair maintenance (owned by
-   Columbus/host operators; Steward only observes pressure and parks).
+   Columbus/host operators; Supervisor only observes pressure and parks).
 2. OAuth logins, browser auth, CAPTCHAs or credential refresh (person-only).
 3. Approving tool permissions, spend/quota raises, restricted models, pushes,
    merges, deploys or external PR actions.
-4. Direct workspace edits or Git conflict resolution (Steward never writes
+4. Direct workspace edits or Git conflict resolution (Supervisor never writes
    files or runs shell commands).
 5. Mutating `PlacementFloor`, `SafetyFloor`, OVH Claude pins or
    `machine-floor.toml`.
@@ -1465,16 +1469,16 @@ row checked against Claude invariants `C1`–`C10`**:
 
 ## 7. Authority, Owner Grants and Delegation Model
 
-### Subset invariant and `StewardGrants`
+### Subset invariant and `SupervisorGrants`
 
 Every action enforced in Rust `session:<id>` satisfies:
 
 `effective_rights = owner_effective_policy ∩ profile_grants ∩ parent_sub_budget ∩ (¬NeverGrantableCeiling)`
 
-Steward Profiles (`sp-<6-char>` via `model::short_id`) are **person-only** to
+Supervisor Profiles (`sp-<6-char>` via `model::short_id`) are **person-only** to
 create, edit or delete (`owner_only_preference`, `req-a8k4mc` and `chg-dn35k8`
 Decision 33, enforced on HTTP and MCP), defaulting to **Off** globally, per
-folder (`DefaultKey::StewardProfileId`) and per session:
+folder (`DefaultKey::SupervisorProfileId`) and per session:
 
 | Grant | Schema | Default | Authorizes |
 | --- | --- | --- | --- |
@@ -1487,7 +1491,7 @@ folder (`DefaultKey::StewardProfileId`) and per session:
 
 Plus `allow_for_delegated_children: bool` (default `false` whenever Claude or
 paid APIs are listed). AI agents over Matrix MCP may only **read** state,
-**narrow** their own session (`pinned: true`, `steward: off`, tighten budget),
+**narrow** their own session (`pinned: true`, `supervisor: off`, tighten budget),
 or attach an owner-approved delegable profile within their remaining sub-budget.
 
 ### Compiled `NeverGrantableCeiling` (enforced in Rust `session:<id>`, `ClaudeAccountGate` & `scheduler.rs`)
@@ -1498,7 +1502,7 @@ fallback route when OVH is offline, never send probes/warm-ups or replay
 uncertain prompts, never bypass `ClaudeAccountGate` fair FIFO queue / spacing /
 hourly cap / concurrency cap / headroom reserve / whole-account person-only
 holds, never rotate Claude accounts, never send supervisor-written `Continue`/
-retry/`CompactOrRollover`/`steward.model_eval` prompts to Claude, never bypass
+retry/`CompactOrRollover`/`supervisor.model_eval` prompts to Claude, never bypass
 the Stage 4 migration safety gate); never approve permissions/elicitations/
 `docs.present`; never spend unlisted money or pick unlisted/gated Agents
 (`claude-fable-*`, `gpt-6.3-astra` above `high`); never sign in or refresh
@@ -1510,32 +1514,32 @@ or worktrees.
 
 ### How grants and activity are shown
 
-- **Settings → Steward Profiles:** Plain-English toggle list for the 6 grants,
+- **Settings → Supervisor Profiles:** Plain-English toggle list for the 6 grants,
   ordered Agent list with amber warning chips on Claude, paid APIs and
   `coordinate` nudges, plus owner default selector.
 - **Folder & Session Settings:** Sparse inheritance (`inherit` | `off` |
-  `sp-…`) via `DefaultKey::StewardProfileId`, plus 1-tap **Pin current agent**.
+  `sp-…`) via `DefaultKey::SupervisorProfileId`, plus 1-tap **Pin current agent**.
 - **Session Header (Desktop) / Pill + Bottom Sheet (Phone):** Active profile +
-  grant summary badges (`Steward: Coding · Switch`), remaining budgets
+  grant summary badges (`Supervisor: Coding · Switch`), remaining budgets
   (`Switches 1/3`, `Goal 4/20`), **[Switch back]**, **[Pin here]**, **[Turn off]**.
 - **Delegation Card & Transcript Markers:** Shows child profile, sub-budget,
-  `owns`, and on every Steward marker cites `ruleId`, `grantUsed`, `reasonCode`
+  `owns`, and on every Supervisor marker cites `ruleId`, `grantUsed`, `reasonCode`
   and `budgetAfter`.
 
 ### Delegation model: (a) vs (b) vs (c)
 
-- **(a) Delegate to a session (`session_id`) with an optional Steward
+- **(a) Delegate to a session (`session_id`) with an optional Supervisor
   (Chosen):** Keeps one stable `session_id` for transcript, worktree, S3
   `session_work`, `peer_watches`, UI and audit while S2 swaps Agents in place.
   Lifts Turn 1's interactive-only restriction so **delegated sessions** may
-  attach a Steward (short single-shot managed calls `calls.start`/`review.start`
+  attach a Supervisor (short single-shot managed calls `calls.start`/`review.start`
   keep creation-time Routes `chg-tn61bc`).
-- **(b) Delegate a goal to a standalone Steward that spawns/replaces child
+- **(b) Delegate a goal to a standalone Supervisor that spawns/replaces child
   sessions (Rejected):** Introduces a second top-level durable entity with
   duplicate UI, split transcripts, competing S3 work ownership and complex
   deletion/trash semantics during Hub Sunset.
 - **Challenge to planner's view of (a):** The planner's view — *(a) as base,
-  with (b) simply a Steward carrying higher grants on the same `session_id`* —
+  with (b) simply a Supervisor carrying higher grants on the same `session_id`* —
   is right for ~95% of delegations, **except** for two hard boundaries: (1) an
   offline **workspace Machine** or wedged worktree cannot be fixed in place, and
   (2) multi-worker fan-out should not happen secretly behind the caller. Handle
@@ -1546,13 +1550,13 @@ or worktrees.
   `docs.present`, auth/blocks, host alerts, uncertain effects) go straight to
   **Owner** (never wasting parent tokens); task outcomes, budget/failover
   exhaustion and unresolved `owns` drift go to **`session:<parent>`** (which
-  forwards `session.child_event` to `steward:<parent>` if attached). Routine
+  forwards `session.child_event` to `supervisor:<parent>` if attached). Routine
   switches/restarts/rollovers stay silent to Parent (summarized on completion).
-- **Single-owner nested supervision & tree-wide budget escrow:** A Steward
-  supervises **only its own `session_id`** (no parent Steward mutating a child
+- **Single-owner nested supervision & tree-wide budget escrow:** A Supervisor
+  supervises **only its own `session_id`** (no parent Supervisor mutating a child
   directly; zero synchronous actor calls → zero waiting cycles). Delegation
-  depth caps at `0..=3` (§2), and every delegated Steward receives a
-  server-enforced `StewardBudget` **escrowed out of** its parent's remaining
+  depth caps at `0..=3` (§2), and every delegated Supervisor receives a
+  server-enforced `SupervisorBudget` **escrowed out of** its parent's remaining
   allowance (`max_turns`, `max_auto_switches`, `max_continues`, `max_evals`,
   `deadline_at_ms`, `max_estimated_usd`/`max_tokens`, with unused remainder
   returned on completion) so `sum(spent + reserved) <= Root Budget` across the
@@ -1560,20 +1564,20 @@ or worktrees.
 
 ## 8. Existing Mechanisms Disposition & Multi-Vendor Swarm
 
-Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
+Supervisor leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
-| Existing mechanism | Becomes Steward Pack rule? | Target role & relationship | Slice |
+| Existing mechanism | Becomes Supervisor Pack rule? | Target role & relationship | Slice |
 | --- | --- | --- | --- |
 | **Account holds (`QuotaHolds` / `quota:<account>`)** | No — called peer Pack actor | Authoritative per-account holds (`req-a8k4mg`); ingests normalized failures from all Providers and notifies `capacity` on hold/clear. | Slice 0–2 |
-| **Wakeups (`hub_wakeup.rs` → ledger `Wake`)** | No — called ledger primitive | Steward schedules all timers via K1 `wakes` (`matrix.wake`); agent `ScheduleWakeup` stays in `session:<id>` (Stage 7). | Slice 2 / Stage 7 |
+| **Wakeups (`hub_wakeup.rs` → ledger `Wake`)** | No — called ledger primitive | Supervisor schedules all timers via K1 `wakes` (`matrix.wake`); agent `ScheduleWakeup` stays in `session:<id>` (Stage 7). | Slice 2 / Stage 7 |
 | **Completion watches (`peer_watches`, S3 `peer_notices`)** | No — called S3 / Stage 9 primitive | Durable completion transport (`single`/`wave`, shipped on `main`); delivers into `session:<parent>`. | Shipped (S3) |
 | **Reminders (`peer_notices.rs` 2m / 15m / 30m)** | **Yes** (`reminders.ts`) | Absorbs hardcoded reminder timers into Wake-driven Tier 2/1/8 rules (`MAX_REMINDERS=3`). | Slice 3 |
 | **Goal mode (`delegation_goal.rs`, Codex `_meta.cowboyGoal`)** | **Yes** (`goal_continue.ts`) | Absorbs Codex-only goal loop into provider-agnostic Tier 8 `Continue` rule surviving switches & rollovers; retire `_meta.cowboyGoal`. | Slice 3 |
 | **Crash recovery (`crashed_drain`, `failure_hold`, L1/L1b/L2)** | **Split** (`clean_restart.ts`) | Exit proof, `MayHaveSent` and L1/L1b/L2 stay in Rust; clean pre-effect restart (max 2/10m, after Slice 0 crash diagnostics) & crash-loop escalation move into Pack rule. | Slice 4 |
 | **Context rollover (`context_rollover.rs`, `session_context_digest.rs`)** | **Split** (`context_health.ts`) | Rust owns digest generation & native reset; Pack decides *when* to request `CompactOrRollover`. | Slice 2 (digest), Slice 4 (rule) |
 | **Executor contract (`EXECUTOR_CONTRACT_V4`, `owns`, `STATUS`)** | **Enforced by Pack** (`owns_path_drift.ts`, `status_evidence.ts`) | Format unchanged; `session:<id>` reports `changedPaths` & `statusFooter` on `turn_ended`; Pack verifies deterministically in Tier 7. | Slice 3 |
-| **Super-agent (`server/superagent/`, `hub_superagent.rs`)** | **Yes — absorbed & retired** (`premature_stop.ts`, `compaction_lost_task.ts`) | Retires dedicated heavy coordinator LLM session (222k tokens/eval); moves bounded evidence checks & `observe`/`coordinate` into Tier 8 Class 3 `steward.model_eval`. | Slice 6 |
-| **Swarm (`swarm:<id>` multi-vendor Pack)** | **Compose** (absorbs member watchdog/failover) | `swarm:<id>` owns only board, roster, tasks, sharding & `child_capacity`; each member & coordinator attaches a narrow `steward:<session_id>` (routing member escalations to coordinator via `session:<coord>`). | Slice 3–5 |
+| **Super-agent (`server/superagent/`, `hub_superagent.rs`)** | **Yes — absorbed & retired** (`premature_stop.ts`, `compaction_lost_task.ts`) | Retires dedicated heavy coordinator LLM session (222k tokens/eval); moves bounded evidence checks & `observe`/`coordinate` into Tier 8 Class 3 `supervisor.model_eval`. | Slice 6 |
+| **Swarm (`swarm:<id>` multi-vendor Pack)** | **Compose** (absorbs member watchdog/failover) | `swarm:<id>` owns only board, roster, tasks, sharding & `child_capacity`; each member & coordinator attaches a narrow `supervisor:<session_id>` (routing member escalations to coordinator via `session:<coord>`). | Slice 3–5 |
 | **Automations & Workflows** | No — leave alone | `automation:<id>` triggers/approvals and `workflow:<id>` Python runner stay independent; workflows survive switches as S3 work. | Independent |
 
 ## 9. First Case in Detail: Automatic Provider Switching
@@ -1591,9 +1595,9 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
 ### Configuration, capability bands, carryover, anti-flapping and UI
 
-- **Configuration precedence:** Live Service kill switch `sessions.steward_enabled`
+- **Configuration precedence:** Live Service kill switch `sessions.supervisor_enabled`
   (`src/config.rs`, default `false` during rollout, then `true`) → Owner default
-  (`null` = Off) → sparse Folder default (`DefaultKey::StewardProfileId`) →
+  (`null` = Off) → sparse Folder default (`DefaultKey::SupervisorProfileId`) →
   per-session (`inherit` | `off` | `sp-…`) + `pinned: bool`. `FailoverConfig`
   fields: `candidates: agent_id[1..=8]`, `capability_floor` (`same_tier`
   default | `allow_one_step_down` | `any_listed`), `trigger` (`on_exhaustion`
@@ -1605,7 +1609,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   (`score.ts --audit`; unmapped fails closed under `same_tier`). Filters in
   order: (1) owner/floors/paid-API opt-in/no silent upgrade into gated tiers
   (`Fable`, `Astra > high`), **zero Claude→Claude rotation (`C6`)**, and Claude
-  migration gate `sessions.steward_claude_switch_enabled` (`C10`, Slice 5),
+  migration gate `sessions.supervisor_claude_switch_enabled` (`C10`, Slice 5),
   (2) runtime Machine online + `egress_facts` fresh (≤ 90 s; for `claude-code`,
   **OVH only with zero fallback route**, `C1`) + same `session.machine_id`
   (until Slice 5 cross-runtime-Machine handoff) + `retain_split_binding` /
@@ -1649,7 +1653,7 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
   (or ≥5m post-expiry) + ≥1 turn and ≥5m dwell. S1's `agent_switched` marker
   (`req-sg1a09`) gains strictly optional fields (`initiator`, `ruleId`,
   `grantUsed`, `reasonCode`, `fromAgentId`, `toAgentId`, `fromLabel`, `toLabel`,
-  `stewardOpId`, `digestBytes`, `budgetAfter`), 100% rollback-safe for S1
+  `supervisorOpId`, `digestBytes`, `budgetAfter`), 100% rollback-safe for S1
   readers. One-click manual **Switch back** and **Pin here** always work.
 - **Desktop & Phone UI (description only):** Subtle profile/pin badge on active
   Agent chip when healthy; slim Desktop fallback bar / Phone pill + bottom
@@ -1686,13 +1690,13 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
 | Slice | Scope & value delivered | Depends on | Files owned | Measurement proving it helped |
 | --- | --- | --- | --- | --- |
-| **Slice 0 — Missing root fixes, Claude whole-account holds & `ClaudeAccountGate` (NOT Steward)** | (1) Populate structured exit/signal/OOM/pre-effect fields on every `Status::Crashed` (`background_jobs.rs:277`); (2) remove the Antigravity-only `named_only` filter in `reconcile.rs:68` so structured Claude high-risk signals (`NeedsAttention`/`VerificationRequired`/`Suspended`/`UnknownRefusal`/repeated refusals) and ordinary `RateLimited` + Codex 429s feed `provider_account_controls`/`QuotaHolds` with zero added Anthropic polls (`C4`/`C5`); (3) land `ClaudeAccountGate` (fair FIFO queue, 1-at-a-time ≥ 60 s spacing, ≤ 6/h cap, cached headroom check, `steward_claude_switch_enabled = false` gate) + all 10 fake-only `C1`–`C10` Rust tests; (4) require typed error codes on all failed managed calls and latch `needs_reauth` on first auth refusal. | None (`b6a9099b2`) | `components/server-runtime/src/server/background_jobs.rs`, `src/acp.rs`, `plugins/codex/provider.json`, `components/server-accounts/src/server/provider_accounts/controls/**`, `src/remote_runtime/native_admission.rs`, `components/server-runtime/src/server/managed_calls/**` | `"without diagnostic detail"` drops 27/mo → **0**; `"no code"` managed calls drop 6 → **0**; repeat auth storms drop 36/2 sess → **≤1/expiry**; `C1`–`C10` fake-only suite green; true Claude/Codex quota rate measured for first time |
-| **Slice 1 — Pack core, capability bands, profiles & `record_only` → `suggest` mode** | Ships `session-steward` + `capacity` Pack core (`ProblemFact` schema, 9-tier rule table, unknown→person default, Case 1 failover, `ActorTestHarness` + rollback tests), audited `capability_bands` in `models/routing.json`, person-only Steward Profiles + sparse folder default + Pin, and **1-click Suggest banners** for quota/auth (all Providers, while Claude stays behind `steward_claude_switch_enabled = false` until Stage 4 passes) plus shadow telemetry on normal-turn-end short continues. | None (parallel with Slice 0) | `contracts/actor-sdk-v1/steward-pack/**`, `models/routing.json`, `models/scripts/score.ts`, `components/store/src/session_folders/defaults.rs`, `components/store/src/store/preferences/**`, `components/server-runtime/src/server/steward/**`, `web/src/steward/**` | Shadow accuracy **≥ 90%**; Suggest Accept **≥ 80%** / Dismiss **≤ 10%**; **0** Pack throws or contract breaches; baseline standstill measured per family |
-| **Slice 2 — `act` mode for non-Claude, non-Antigravity quota & auth switching** | Activates live `session-steward` + `capacity` Packs (`workerd`), Rust 6-command gate + `NeverGrantableCeiling`, Hub bridge (`steward_hub_adapter.rs` Class 2/3 Effects + `session.sync` + `agent_api_operations` reconcile), additive `agent_switched` marker, Turn-0 active-work summary, `ParkedAllExhausted` wake, anti-flapping, `TreeBudget` escrow and `sessions.steward_enabled` kill switch for **Codex, DeepSeek & opted-in Matrix-Pi**. Claude stays gated until Stage 4 passes (`C10`); Antigravity stays Suggest-only (`req-zvd62w`). | Slice 0 + Slice 1 + **S2** + **Hub Sunset Stage 1** | `contracts/actor-sdk-v1/steward-pack/**`, `components/server-runtime/src/actor_runtime/**`, `components/server-runtime/src/server/steward/**`, `components/store/src/store/session_agents/advance.rs`, `src/session_context_digest.rs`, `src/config/schema.rs`, `web/src/steward/**`, `web/src/contextBoundaries.ts` | Median quota standstill on Codex/DeepSeek/Pi drops from minutes/hours → **< 15 s**; **0** lost/duplicated prompts; 2-min Switch-Back Undo **< 5%**; **0** Antigravity auto-actions or pre-Stage-4 Claude switches |
-| **Slice 3 — Deterministic delegation care rules (Blue/Green Pack upgrade, zero Controller restart)** | Ships `owns_path_drift.ts`, `status_evidence.ts` (targeting `8 turn_not_completed`), `child_gone.ts`, `reminders.ts` (absorbing 2m/15m/30m timers) and `goal_continue.ts` (retiring Codex `_meta.cowboyGoal` across Codex/DeepSeek/Pi with completion contracts; OFF on Claude under `C9`). Each graduates `record_only` → `suggest` → `act`. | Slice 2 (+ `changedPaths`/`statusFooter` on `turn_ended`) | `contracts/actor-sdk-v1/steward-pack/rules/**` | ≥ **70%** of delegated `turn_not_completed`/missing-evidence cases resolved in 1 bounded turn; out-of-scope `owns` merges → **0**; retired legacy reminder & Codex-goal loops |
-| **Slice 4 — Verified clean-crash restart, context rollover & auto-return/headroom** | Ships `clean_restart.ts` (strictly `certainty == proven_pre_effect`, max 2/10m, non-Claude `C9`), `context_health.ts` (non-Claude `C9`), and `return_policy.ts` (`auto_when_recovered` dwell/hysteresis + `conserve_headroom` + warm/cold switch-back delta). | Slice 0 (crash diagnostics) + Slice 2 | `contracts/actor-sdk-v1/steward-pack/rules/{clean_restart,context_health,return_policy}.ts`, `src/session_context_digest.rs` | Clean pre-effect crash standstill drops to **< 30 s**; **0** uncertain-effect replays; cold switch-back write spikes cut **≥ 80%** |
-| **Slice 5 — OVH `claude-code` automatic switching (inbound & outbound), Antigravity decision & cross-Machine handoff / adapter removal** | **Enabled only after Hub Sunset Stage 4's Claude migration safety checks pass (`C10`):** flips `sessions.steward_claude_switch_enabled = true`, activating OVH `claude-code` as a normal automatic candidate for **both inbound** (fair FIFO queue, 1 at a time, ≥ 60 s spaced, ≤ 6/h, fresh `≤ 75%` 5h / `≤ 80%` 7d headroom, exact-once unsent owner prompt, `C1`–`C6`) **and dormant outbound switch-away** (0 bytes to Claude via local Rust digest, `C7`), while keeping supervisor-written `Continue`/retry prompts OFF on Claude (`C9`); applies any Owner Decisions P10/P11 for Antigravity; moves `steward:<id>` to direct K1 `Message` to `session:<id>` in Stages 7–8, deletes `steward_hub_adapter.rs` in Stage 11, and adds Hawk/Falcon Colocated ↔ OVH Split handoff. | Slice 2 + **Hub Sunset Stages 4 (`matrix/claude-safety`), 7–8, 11** + **P2/P3** (+ P10/P11 for Antigravity) | `contracts/actor-sdk-v1/steward-pack/rules/claude_guard.ts`, `components/server-runtime/src/server/steward/claude_safety_tests.rs`, `components/wire/src/machine_protocol/session_agents.rs`, `components/machine/src/machine_broker/session_agents.rs`, `src/remote_runtime/session_agent_advance.rs` | Fake-OVH Claude check + `C1`–`C10` suite 100% green (**0** added Anthropic usage polls, byte-identical `PassthroughBaseline`, FIFO spacing & headroom reserves upheld, **0** waves, **0** Claude→Claude rotations); **0** account warnings/suspensions |
-| **Slice 6 — Plain-API Class 3 `steward.model_eval`, offline eval (`record_only` → `suggest` → opt-in `act`) & `superagent` retirement** | Extracts shared OpenAI-compat transport from `doc_translation/openai_compat.rs` + Rust redactor (`JudgeInputV1` ≤ 4 KiB) + strict `JudgeOutputV1` + dual per-session / K1 daily budget (`steward.model_eval`, `deepseek/deepseek-flash` primary + optional secondary non-Claude API); runs the 60–80 case offline benchmark (§5.5) comparing DeepSeek vs `gpt-6-luna`/alternative first; graduates `premature_stop.ts` & `compaction_lost_task.ts` (`record_only` → `suggest` → opt-in `act`); retires `server/superagent/` + `hub_superagent.rs`. | Slice 3 (+ offline benchmark pass §5.5) | `components/server-runtime/src/server/doc_translation/openai_compat.rs`, `components/server-runtime/src/server/steward/{model_eval,redact}.rs`, `contracts/actor-sdk-v1/steward-pack/rules/{premature_stop,compaction_lost_task}.ts`, `models/pilots/**`, removal of `server/superagent/**` | Offline precision **≥ 90%**, critical error **≤ 2%**, JSON validity **≥ 98%**; live p50/p90 standstill cut **≥ 50%**, Dismiss/Undo **≤ 10%**, **~1.9k** tokens/eval (< $0.05/day vs 222k legacy `superagent`) |
+| **Slice 0 — Missing root fixes, Claude whole-account holds & `ClaudeAccountGate` (NOT Supervisor)** | (1) Populate structured exit/signal/OOM/pre-effect fields on every `Status::Crashed` (`background_jobs.rs:277`); (2) remove the Antigravity-only `named_only` filter in `reconcile.rs:68` so structured Claude high-risk signals (`NeedsAttention`/`VerificationRequired`/`Suspended`/`UnknownRefusal`/repeated refusals) and ordinary `RateLimited` + Codex 429s feed `provider_account_controls`/`QuotaHolds` with zero added Anthropic polls (`C4`/`C5`); (3) land `ClaudeAccountGate` (fair FIFO queue, 1-at-a-time ≥ 60 s spacing, ≤ 6/h cap, cached headroom check, `supervisor_claude_switch_enabled = false` gate) + all 10 fake-only `C1`–`C10` Rust tests; (4) require typed error codes on all failed managed calls and latch `needs_reauth` on first auth refusal. | None (`b6a9099b2`) | `components/server-runtime/src/server/background_jobs.rs`, `src/acp.rs`, `plugins/codex/provider.json`, `components/server-accounts/src/server/provider_accounts/controls/**`, `src/remote_runtime/native_admission.rs`, `components/server-runtime/src/server/managed_calls/**` | `"without diagnostic detail"` drops 27/mo → **0**; `"no code"` managed calls drop 6 → **0**; repeat auth storms drop 36/2 sess → **≤1/expiry**; `C1`–`C10` fake-only suite green; true Claude/Codex quota rate measured for first time |
+| **Slice 1 — Pack core, capability bands, profiles & `record_only` → `suggest` mode** | Ships `session-supervisor` + `capacity` Pack core (`ProblemFact` schema, 9-tier rule table, unknown→person default, Case 1 failover, `ActorTestHarness` + rollback tests), audited `capability_bands` in `models/routing.json`, person-only Supervisor Profiles + sparse folder default + Pin, and **1-click Suggest banners** for quota/auth (all Providers, while Claude stays behind `supervisor_claude_switch_enabled = false` until Stage 4 passes) plus shadow telemetry on normal-turn-end short continues. | None (parallel with Slice 0) | `contracts/actor-sdk-v1/session-supervisor-pack/**`, `models/routing.json`, `models/scripts/score.ts`, `components/store/src/session_folders/defaults.rs`, `components/store/src/store/preferences/**`, `components/server-runtime/src/server/session_supervisor/**`, `web/src/supervisor/**` | Shadow accuracy **≥ 90%**; Suggest Accept **≥ 80%** / Dismiss **≤ 10%**; **0** Pack throws or contract breaches; baseline standstill measured per family |
+| **Slice 2 — `act` mode for non-Claude, non-Antigravity quota & auth switching** | Activates live `session-supervisor` + `capacity` Packs (`workerd`), Rust 6-command gate + `NeverGrantableCeiling`, Hub bridge (`session_supervisor_hub_adapter.rs` Class 2/3 Effects + `session.sync` + `agent_api_operations` reconcile), additive `agent_switched` marker, Turn-0 active-work summary, `ParkedAllExhausted` wake, anti-flapping, `TreeBudget` escrow and `sessions.supervisor_enabled` kill switch for **Codex, DeepSeek & opted-in Matrix-Pi**. Claude stays gated until Stage 4 passes (`C10`); Antigravity stays Suggest-only (`req-zvd62w`). | Slice 0 + Slice 1 + **S2** + **Hub Sunset Stage 1** | `contracts/actor-sdk-v1/session-supervisor-pack/**`, `components/server-runtime/src/actor_runtime/**`, `components/server-runtime/src/server/session_supervisor/**`, `components/store/src/store/session_agents/advance.rs`, `src/session_context_digest.rs`, `src/config/schema.rs`, `web/src/supervisor/**`, `web/src/contextBoundaries.ts` | Median quota standstill on Codex/DeepSeek/Pi drops from minutes/hours → **< 15 s**; **0** lost/duplicated prompts; 2-min Switch-Back Undo **< 5%**; **0** Antigravity auto-actions or pre-Stage-4 Claude switches |
+| **Slice 3 — Deterministic delegation care rules (Blue/Green Pack upgrade, zero Controller restart)** | Ships `owns_path_drift.ts`, `status_evidence.ts` (targeting `8 turn_not_completed`), `child_gone.ts`, `reminders.ts` (absorbing 2m/15m/30m timers) and `goal_continue.ts` (retiring Codex `_meta.cowboyGoal` across Codex/DeepSeek/Pi with completion contracts; OFF on Claude under `C9`). Each graduates `record_only` → `suggest` → `act`. | Slice 2 (+ `changedPaths`/`statusFooter` on `turn_ended`) | `contracts/actor-sdk-v1/session-supervisor-pack/rules/**` | ≥ **70%** of delegated `turn_not_completed`/missing-evidence cases resolved in 1 bounded turn; out-of-scope `owns` merges → **0**; retired legacy reminder & Codex-goal loops |
+| **Slice 4 — Verified clean-crash restart, context rollover & auto-return/headroom** | Ships `clean_restart.ts` (strictly `certainty == proven_pre_effect`, max 2/10m, non-Claude `C9`), `context_health.ts` (non-Claude `C9`), and `return_policy.ts` (`auto_when_recovered` dwell/hysteresis + `conserve_headroom` + warm/cold switch-back delta). | Slice 0 (crash diagnostics) + Slice 2 | `contracts/actor-sdk-v1/session-supervisor-pack/rules/{clean_restart,context_health,return_policy}.ts`, `src/session_context_digest.rs` | Clean pre-effect crash standstill drops to **< 30 s**; **0** uncertain-effect replays; cold switch-back write spikes cut **≥ 80%** |
+| **Slice 5 — OVH `claude-code` automatic switching (inbound & outbound), Antigravity decision & cross-Machine handoff / adapter removal** | **Enabled only after Hub Sunset Stage 4's Claude migration safety checks pass (`C10`):** flips `sessions.supervisor_claude_switch_enabled = true`, activating OVH `claude-code` as a normal automatic candidate for **both inbound** (fair FIFO queue, 1 at a time, ≥ 60 s spaced, ≤ 6/h, fresh `≤ 75%` 5h / `≤ 80%` 7d headroom, exact-once unsent owner prompt, `C1`–`C6`) **and dormant outbound switch-away** (0 bytes to Claude via local Rust digest, `C7`), while keeping supervisor-written `Continue`/retry prompts OFF on Claude (`C9`); applies any Owner Decisions P10/P11 for Antigravity; moves `supervisor:<id>` to direct K1 `Message` to `session:<id>` in Stages 7–8, deletes `session_supervisor_hub_adapter.rs` in Stage 11, and adds Hawk/Falcon Colocated ↔ OVH Split handoff. | Slice 2 + **Hub Sunset Stages 4 (`matrix/claude-safety`), 7–8, 11** + **P2/P3** (+ P10/P11 for Antigravity) | `contracts/actor-sdk-v1/session-supervisor-pack/rules/claude_guard.ts`, `components/server-runtime/src/server/session_supervisor/claude_safety_tests.rs`, `components/wire/src/machine_protocol/session_agents.rs`, `components/machine/src/machine_broker/session_agents.rs`, `src/remote_runtime/session_agent_advance.rs` | Fake-OVH Claude check + `C1`–`C10` suite 100% green (**0** added Anthropic usage polls, byte-identical `PassthroughBaseline`, FIFO spacing & headroom reserves upheld, **0** waves, **0** Claude→Claude rotations); **0** account warnings/suspensions |
+| **Slice 6 — Plain-API Class 3 `supervisor.model_eval`, offline eval (`record_only` → `suggest` → opt-in `act`) & `superagent` retirement** | Extracts shared OpenAI-compat transport from `doc_translation/openai_compat.rs` + Rust redactor (`JudgeInputV1` ≤ 4 KiB) + strict `JudgeOutputV1` + dual per-session / K1 daily budget (`supervisor.model_eval`, `deepseek/deepseek-flash` primary + optional secondary non-Claude API); runs the 60–80 case offline benchmark (§5.5) comparing DeepSeek vs `gpt-6-luna`/alternative first; graduates `premature_stop.ts` & `compaction_lost_task.ts` (`record_only` → `suggest` → opt-in `act`); retires `server/superagent/` + `hub_superagent.rs`. | Slice 3 (+ offline benchmark pass §5.5) | `components/server-runtime/src/server/doc_translation/openai_compat.rs`, `components/server-runtime/src/server/session_supervisor/{model_eval,redact}.rs`, `contracts/actor-sdk-v1/session-supervisor-pack/rules/{premature_stop,compaction_lost_task}.ts`, `models/pilots/**`, removal of `server/superagent/**` | Offline precision **≥ 90%**, critical error **≤ 2%**, JSON validity **≥ 98%**; live p50/p90 standstill cut **≥ 50%**, Dismiss/Undo **≤ 10%**, **~1.9k** tokens/eval (< $0.05/day vs 222k legacy `superagent`) |
 
 ### Proof of extensibility: two later cases of different kinds (zero core / session-command changes)
 
@@ -1710,11 +1714,11 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 2. **Later Case B — Model-Assisted Tier 8 Pack Rule: `Behaviour::PrematureStop`
    (`premature_stop.ts`):**
    - Cost: **2 Pack files + 1 test file**, deployed via **Blue/Green Pack swap**
-     once Slice 6's shared plain-API `steward.model_eval` handler exists.
+     once Slice 6's shared plain-API `supervisor.model_eval` handler exists.
    - Matches `ProblemFact { code: "session.normal_turn_end", certainty:
      "heuristic" }` when Tiers 0–7 are clear and provider contracts permit
      (excluded on Antigravity under `req-9d9b13` and Claude under `C9`),
-     reserves Class 3 `steward.model_eval` with a ≤ 4 KiB redacted
+     reserves Class 3 `supervisor.model_eval` with a ≤ 4 KiB redacted
      `JudgeInputV1` + 60 s guard `Wake`, and degrades safely to no-op / tell
      person on `unknown`/`not_applied` (outage, `402`, `429`, invalid JSON or
      daily budget exhausted).
@@ -1723,21 +1727,21 @@ Steward leaves Matrix with **fewer** overlapping mechanisms, not one more:
 
 ## Delta
 
-### ADDED req-ap5w01: Session Steward runs as a per-session TypeScript Pack actor separated from Rust session facts
+### ADDED req-ap5w01: Supervisor runs as a per-session TypeScript Pack actor separated from Rust session facts
 
 Optional session supervision runs as a per-session TypeScript Pack actor
-(`steward:<session_id>`, component `session-steward`, lazy-created only when
-Steward is attached) separate from the Rust `session:<id>` actor, adding zero
+(`supervisor:<session_id>`, component `session-supervisor`, lazy-created only when
+Supervisor is attached) separate from the Rust `session:<id>` actor, adding zero
 fields to `HubInner` and zero legacy main-Store tables. `session:<id>` owns all
 session facts and exposes a small, closed 6-command Rust interface
 (`SwitchAgent`, `Continue`, `CompactOrRollover`, `RestartWorker`, `ParkSession`,
-`RecordEscalation`); `steward:<session_id>` holds only policy state, open
+`RecordEscalation`); `supervisor:<session_id>` holds only policy state, open
 cases, timers, budgets and recent decisions, and never touches workers,
 Machines or stores directly. All Pack code is stateless across turns inside the
 shared `workerd` V8 isolate; a missing, stopped or parked Pack leaves
 `session:<id>` behaving unchanged.
 
-- Verified-by: manual:planned for Slice 1/2 — Pack statelessness lint/test, Blue/Green Pack swap without Controller restart, and degraded-Pack tests proving `session:<id>` operates identically when `session-steward` is stopped or parked
+- Verified-by: manual:planned for Slice 1/2 — Pack statelessness lint/test, Blue/Green Pack swap without Controller restart, and degraded-Pack tests proving `session:<id>` operates identically when `session-supervisor` is stopped or parked
 
 ### ADDED req-ap5w02: Deterministic rules decide Tiers 0–7 at zero quota; Model Evaluator is a Class 3 host-paced Effect
 
@@ -1745,7 +1749,7 @@ All Tiers 0–7 decisions (safety stops, host/placement floors, human waits,
 dormancy, capacity switching, clean restarts, context health, budgets and
 deterministic verification) consume zero LLM tokens and operate when every
 model is out of quota. Optional Tier 8 model evaluation runs solely as a
-registered host Effect (`steward.model_eval`) with `sends_prompt() == true`,
+registered host Effect (`supervisor.model_eval`) with `sends_prompt() == true`,
 enforced by `scheduler.rs` as Class 3 (`Unverifiable`), 1-at-a-time, 30 s
 spaced, non-Claude, tool-less and capped. `not_applied`, `unknown` or timeout
 outcomes settle safely without retry and never block Tiers 0–7.
@@ -1756,7 +1760,7 @@ outcomes settle safely without retry and never block Tiers 0–7.
 
 Account holds from `quota:<account>` notify a lightweight singleton `capacity`
 actor rather than fanning out to all sessions. Before issuing `SwitchAgent`,
-`steward:<session_id>` requests a short-lived (60 s) `SwitchLease` from
+`supervisor:<session_id>` requests a short-lived (60 s) `SwitchLease` from
 `capacity` over its locally floor-filtered shortlist; `capacity` spreads
 concurrent sessions across eligible non-Claude targets, enforces soft load caps,
 tracks only currently-parked watchers and releases recovery wakes in staggered
@@ -1770,9 +1774,9 @@ whole-account holds) is enforced separately in Rust by `ClaudeAccountGate`
 ### ADDED req-ap5w04: Temporary Hub adapter bridges Hub-owned sessions safely across two databases until Stage 7/8
 
 Before `session:<id>` moves to the ledger (Stage 7 non-Claude, Stage 8 Claude),
-a temporary Hub adapter posts revision-tagged events to `steward:<session_id>`
-asynchronously without delaying dispatch, and receives outbound Steward
-commands through K2 Effects (`steward.hub_command` Class 2, `steward.hub_continue`
+a temporary Hub adapter posts revision-tagged events to `supervisor:<session_id>`
+asynchronously without delaying dispatch, and receives outbound Supervisor
+commands through K2 Effects (`supervisor.hub_command` Class 2, `supervisor.hub_continue`
 Class 3) so no premature `session:<id>` actor row is created. Startup, recovery
 and revision-gap resynchronization send full `session.sync` snapshots; Hub
 command execution records receipts in `agent_api_operations` inside the same
@@ -1784,8 +1788,8 @@ repeating any action. The adapter is deleted in Stage 11.
 ### ADDED req-ap5w05: Revision checks, lifecycle fencing and additive Pack schemas keep open cases safe across reordering and rollbacks
 
 Every session event and command carries `(ownerGen, sessionRev)` and a stable
-`cmdOpId`. `steward:<id>` ignores older revisions and deduplicates repeats;
-`session:<id>` rejects mismatched revisions as `stale` without burning Steward
+`cmdOpId`. `supervisor:<id>` ignores older revisions and deduplicates repeats;
+`session:<id>` rejects mismatched revisions as `stale` without burning Supervisor
 budgets or anti-flap counts. Open cases survive Hub↔Actor moves cleanly, stay
 on the parent across `Fork`, reset cleanly on `Clear`, pause on `Trash` and
 tombstone together with `session:<id>` (including in the external deleted-actor
@@ -1797,31 +1801,31 @@ drop open cases or trigger `MAX_ATTEMPTS = 10` delivery parking.
 
 ### ADDED req-ap5w06: Owner grants are person-only, strictly scoped and enforced in Rust under NeverGrantableCeiling
 
-Steward Profiles (`sp-<6-char>`) are person-only to create, edit or delete on
+Supervisor Profiles (`sp-<6-char>`) are person-only to create, edit or delete on
 both HTTP and MCP (`owner_only_preference`, `req-a8k4mc`), defaulting to Off
-globally, per folder (`DefaultKey::StewardProfileId`) and per session. Rust
+globally, per folder (`DefaultKey::SupervisorProfileId`) and per session. Rust
 `session:<id>` and `scheduler.rs` enforce the intersection of owner effective
-policy, the 6 typed `StewardGrants`, parent sub-budget and compiled
+policy, the 6 typed `SupervisorGrants`, parent sub-budget and compiled
 `NeverGrantableCeiling` (never approving permissions, spending unlisted money,
 logging in, pushing/merging/deploying/publishing, widening access/floors,
 replaying uncertain effects or deleting resources). AI agents over MCP may only
 read, narrow their own session or attach an owner-approved delegable profile.
 
-- Verified-by: manual:planned for Slice 1/2 — HTTP/MCP caller-matrix tests, hostile-Pack tests proving Rust rejects forbidden commands regardless of Pack output, and live `sessions.steward_enabled` kill-switch tests
+- Verified-by: manual:planned for Slice 1/2 — HTTP/MCP caller-matrix tests, hostile-Pack tests proving Rust rejects forbidden commands regardless of Pack output, and live `sessions.supervisor_enabled` kill-switch tests
 
 ### ADDED req-ap5w07: Delegation keeps session_id as one stable identity with routed reports and monotonic sub-budgets
 
-Delegated sessions may attach an optional `steward:<session_id>` on their
+Delegated sessions may attach an optional `supervisor:<session_id>` on their
 stable `session_id` (single-shot managed calls keep creation-time Routes).
 Owner-only faults route directly to the Owner; task-level outcomes, budget/
 failover exhaustion and unresolved `owns` drift route to `session:<parent>`
-(which forwards `session.child_event` to `steward:<parent>` if attached),
-preventing dropped reports when a parent has no Steward and preventing waiting
-cycles. Each Steward supervises only its own session under a monotonic
-`StewardBudget` (`<=` parent's remaining budget) that never resets across
+(which forwards `session.child_event` to `supervisor:<parent>` if attached),
+preventing dropped reports when a parent has no Supervisor and preventing waiting
+cycles. Each Supervisor supervises only its own session under a monotonic
+`SupervisorBudget` (`<=` parent's remaining budget) that never resets across
 switches, restarts or rollovers.
 
-- Verified-by: manual:planned for Slice 2/3 — parent+child Steward isolation tests, parent-without-Steward escalation tests, two-channel report-routing tests and monotonic budget tests
+- Verified-by: manual:planned for Slice 2/3 — parent+child Supervisor isolation tests, parent-without-Supervisor escalation tests, two-channel report-routing tests and monotonic budget tests
 
 ### ADDED req-ap5w08: OVH Claude strict admission (C1–C10), Antigravity custody and safety flags are enforced in Rust
 
@@ -1848,7 +1852,7 @@ usage queries, `C5`); zero Claude-to-Claude account rotation (`C6`); dormant
 outbound switch-away from exhausted Claude sending 0 bytes to Claude via local
 Rust digest (`C7`); zero retry or cross-Provider relay of safety refusals
 (`C8`); supervisor-written `Continue`, `RestartWorker`, `CompactOrRollover` and
-`steward.model_eval` kept OFF on Claude (`C9`); and migration gate / global
+`supervisor.model_eval` kept OFF on Claude (`C9`); and migration gate / global
 kill switch / fail-closed Pack isolation (`C10`). Antigravity stays bound by
 `req-zvd62w` and `req-9d9b13` unless explicitly amended by the owner, and paid
 API-key Agents require explicit listing and warning chips.
@@ -1863,7 +1867,7 @@ Fallback selection filters owner-listed Agents through safety/placement/split
 floors, health/holds/circuit breakers, trait `avoid` facts and versioned
 Capability Bands (1–4 from `models/catalog.json` or audited
 `models/routing.json`), refusing silent upgrades into gated tiers. When no
-candidate qualifies, Steward parks in `ParkedAllExhausted` with per-candidate
+candidate qualifies, Supervisor parks in `ParkedAllExhausted` with per-candidate
 skip reasons, `earliestResetAtMs`, 1 `Wake` and `WatchAccounts`.
 
 - Verified-by: manual:planned for Slice 1/2 — recorded 11-Provider fixture matrix, `select_fallback` property tests and `score.ts --audit` band checks
@@ -1881,14 +1885,14 @@ one-click manual Switch Back and Pin always work.
 
 - Verified-by: manual:planned for Slice 2/4 — CP1–CP10 crash-injection tests, randomized anti-flap fuzzing, S1-reader compatibility tests and manual Switch Back tests
 
-### ADDED req-ap5w11: Steward consolidates partial supervisors, composes with multi-vendor Swarm and exposes clear UI
+### ADDED req-ap5w11: Supervisor consolidates partial supervisors, composes with multi-vendor Swarm and exposes clear UI
 
-Steward calls `QuotaHolds`, ledger `Wake`, S2 `AdvanceSessionAgent`,
+Supervisor calls `QuotaHolds`, ledger `Wake`, S2 `AdvanceSessionAgent`,
 `context_rollover`, S3 `peer_watches`/`peer_notices` and Rust crash fences,
 leaves `automations`/`workflows`/`EXECUTOR_CONTRACT_V4` intact, absorbs
 Codex-only `delegation_goal`, `superagent` and 2m/15m/30m reminder timers as
 Pack rules, and composes cleanly with future multi-vendor `swarm:<id>`. Desktop
-and mobile UI expose Steward grants, budgets, fallback controls, skip reasons
+and mobile UI expose Supervisor grants, budgets, fallback controls, skip reasons
 and expandable audit markers, pushing alerts only on park or human-required.
 
 - Verified-by: manual:planned for Slice 1/2/3/6 — UI component tests, retirement checks removing absorbed loops, and multi-vendor Swarm composition tests
@@ -1911,7 +1915,7 @@ orphaned worktree sessions freeze autonomous continuation and adopt to Owner.
 
 ### ADDED req-ap5w13: Rules require typed ProblemFacts, default unknown types to the person, and graduate through three measured stages
 
-Every Steward rule matches a bounded, typed `ProblemFact` (`code`, `family`,
+Every Supervisor rule matches a bounded, typed `ProblemFact` (`code`, `family`,
 `certainty`, `evidence`, `ownerGen`, `sessionRev`) and must satisfy all five
 admission gates (reliable signal, safe when wrong, at-most-once safe on repeat,
 policy knowledge outside Core, and not a bug requiring a root fix). Unmatched
@@ -1926,7 +1930,7 @@ uncertain-effect breach).
 
 ### ADDED req-ap5w14: Plain-API judgement calls use redacted structured payloads, bounded budgets, advice-only outputs and an offline quality gate
 
-When Tier 8 invokes `steward.model_eval`, Rust MUST dispatch a stateless
+When Tier 8 invokes `supervisor.model_eval`, Rust MUST dispatch a stateless
 plain-HTTPS OpenAI-compatible JSON request (reusing the `doc_translation`
 OpenAI-compat transport, zero agent worker subprocess, non-Claude only,
 primary `deepseek/deepseek-flash` with optional secondary non-Claude vendor),
@@ -1936,7 +1940,7 @@ strict `JudgeOutputV1` schema validation (`max_tokens: 256`), 15 s HTTP / 25 s
 wall timeout (≤ 1 pre-body retry on `503`/`504`, 0 retries on `401`/`402`/
 `429`/schema error, 0 K2 retries after `MayHaveSent`), dual per-session and
 K1/K2 `daily_budget_cap_minor` budgets, and credential sourcing strictly from
-Service env (`COWBOY_STEWARD_JUDGE_API_KEY`) or an explicitly owner-selected
+Service env (`COWBOY_SUPERVISOR_JUDGE_API_KEY`) or an explicitly owner-selected
 Service `deepseek-api-key-v1` vault (never reading Machine credential files).
 Outputs are advice only (Rust Core enforces every action), any missing/late/
 invalid reply degrades safely to fixed rules or telling the person, and no
@@ -1950,14 +1954,14 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
 
 ### Planned stage 2 verification suite
 
-1. **TypeScript Pack suite (`bun test contracts/actor-sdk-v1/steward-pack/`):**
+1. **TypeScript Pack suite (`bun test contracts/actor-sdk-v1/session-supervisor-pack/`):**
    all 33 catalogue decision paths, 9-tier precedence conflicts, Pack
    statelessness check, Pack N+1 → Pack N rollback serialization compatibility,
    16-session `capacity` spreading & lease expiry, out-of-order/duplicate/stale
    revisions, Fork/Clear/Trash/Delete/Move transitions, and zero-quota parking.
 2. **Hostile-Pack & Rust safety-gate tests:** craft a mock Pack proposing
    unlisted targets, non-OVH Claude routes, stale/low-headroom Claude targets,
-   Claude-to-Claude rotation, Steward-written prompts/retries on Claude
+   Claude-to-Claude rotation, Supervisor-written prompts/retries on Claude
    (`C1`–`C10`), permission approvals, mid-turn switches, uncertain-effect
    replays and Class 1 prompt effects; assert Rust `session:<id>`,
    `ClaudeAccountGate` and `scheduler.rs` refuse every single one.
@@ -1967,7 +1971,7 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    dropped/duplicated prompts or notices, single `agent_switched` marker and
    idempotent `reconcile()` via `agent_api_operations`.
 4. **Supervisor-tree tests:** depth-3 anti-amplification (verifying parent
-   Steward never retries an exhausted child fault), `TreeBudget` escrow and
+   Supervisor never retries an exhausted child fault), `TreeBudget` escrow and
    unused-remainder return, 8-branch shared-cause account exhaustion coalescing
    to 1 Owner push + staggered wakeups, parent Switch/Park/Replace/Stop/Clear/
    Trash/Delete child behaviour, orphan worktree freeze-and-adopt to Owner, and
@@ -1978,8 +1982,8 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    `PassthroughBaseline`, exact-once unsent prompt delivery, fair FIFO queue +
    ≥ 60 s spacing + ≤ 6/h cap + zero waves, whole-account person-only holds,
    `≤ 75%` 5h / `≤ 80%` 7d fresh headroom with 0 extra polls, zero
-   Claude→Claude rotation, zero-byte outbound switch-away, zero Steward-written
-   Claude prompts and Stage 4 migration gate), fake-HTTP `steward.model_eval`
+   Claude→Claude rotation, zero-byte outbound switch-away, zero Supervisor-written
+   Claude prompts and Stage 4 migration gate), fake-HTTP `supervisor.model_eval`
    failure/redaction/budget tests (401/402/429/503/504, empty/malformed JSON,
    `DailyBudgetExceeded`, `no_prc_api` opt-out) and stratified offline
    benchmark (§5.5), recorded 11-Provider fixtures, `score.ts --audit`,
@@ -1996,19 +2000,19 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    Should the singleton `capacity` actor live inside the existing `quota-hold`
    Pack component (same `workerd` process as `quota:<account>`, zero extra
    memory slot, direct cross-actor message routing) or in its own `capacity`
-   component (or inside `session-steward`)?
+   component (or inside `session-supervisor`)?
    *Recommendation:* Host `capacity` inside the **`quota-hold` component** so
    account holds and capacity leases deploy and version together with zero
    extra `workerd` process.
 2. **T2 — Actor-prefix → component routing in Stage 1 (`delivery.rs:152-158`):**
    Currently `due_deliveries` assigns a newly messaged actor the *sender's*
    component (`sc.component`). Should Hub Sunset Stage 1 add a static
-   prefix-to-component map in `ActorRuntimeHost` (`steward:*` → `session-steward`,
+   prefix-to-component map in `ActorRuntimeHost` (`supervisor:*` → `session-supervisor`,
    `quota:*` / `capacity` → `quota-hold`, `session:*` → `session`) alongside
-   explicit `steward.attach` creation?
+   explicit `supervisor.attach` creation?
    *Recommendation:* **Yes** — eliminates cross-component misbinding bugs
-   permanently for all Packs (`swarm:*`, `workflow:*`, `steward:*`, `capacity`).
-3. **T3 — Pre-Stage 7 Hub bridge Effects (`steward.hub_command` / `steward.hub_continue`):**
+   permanently for all Packs (`swarm:*`, `workflow:*`, `supervisor:*`, `capacity`).
+3. **T3 — Pre-Stage 7 Hub bridge Effects (`supervisor.hub_command` / `supervisor.hub_continue`):**
    Using Class 2 (`Authoritative` + `reconcile()` against `agent_api_operations`)
    for control commands and Class 3 (`Unverifiable`, 30 s spaced) for `Continue`
    avoids creating premature `session:<id>` actor rows before Stage 7. Any edge
@@ -2030,11 +2034,11 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    Auto-forward only pre-dispatch holds and signed `not_dispatched` receipts,
    requiring 1-tap confirmation on every post-`MayHaveSent` 429?
    *Recommendation:* **Yes** — keeps at-most-once free of adapter gray zones.
-7. **T7 — `steward:<id>` deletion on permanent purge:**
-   Should `library` add `steward:<id>` directly to the terminal deletion list
+7. **T7 — `supervisor:<id>` deletion on permanent purge:**
+   Should `library` add `supervisor:<id>` directly to the terminal deletion list
    beside `session:<id>` (including in the external deleted-actor journal), or
-   let `steward:<id>` self-retire on `"undeliverable"`?
-   *Recommendation:* **Both** — `library` tombstones `steward:<id>` with
+   let `supervisor:<id>` self-retire on `"undeliverable"`?
+   *Recommendation:* **Both** — `library` tombstones `supervisor:<id>` with
    `session:<id>` so restore cannot resurrect it (`req-hs7a09`), and
    `"undeliverable"` handles any race cleanly.
 8. **T8 — `owns` path-drift check frequency (Slice 3):**
@@ -2066,10 +2070,10 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
     FIFO queue, and should FIFO entries expire cleanly if a waiting session
     gets served by another non-Claude candidate first?
     *Recommendation:* **Yes** — expire/withdraw FIFO entries immediately when
-    the session switches elsewhere, cancels or turns Steward off, so the FIFO
+    the session switches elsewhere, cancels or turns Supervisor off, so the FIFO
     queue never holds dead slots or wastes an hourly token.
-12. **T12 — Shared OpenAI-compat transport & `steward.model_eval` K2 retry boundary (§5.4 / §5.7):**
-    Should `steward.model_eval` keep `EffectClass::Unverifiable` (`sends_prompt()
+12. **T12 — Shared OpenAI-compat transport & `supervisor.model_eval` K2 retry boundary (§5.4 / §5.7):**
+    Should `supervisor.model_eval` keep `EffectClass::Unverifiable` (`sends_prompt()
     == true`, 30 s spaced, zero K2 retries after `MayHaveSent`) while allowing
     at most 1 pre-body HTTP retry on `503`/`504` inside the 25 s dispatch wall
     cap, and extract a shared `openai_compat` HTTP helper from
@@ -2080,19 +2084,19 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
 
 ### Product choices for the owner
 
-1. **P1 — Product name:** **Session Steward** (UI: **Steward**, **Steward
-   Profile**, actor `steward:<session_id>`), **Care Policy**, **Warden**, or
-   **Failover Profile**?
-   *Recommendation:* **Session Steward** (UI: **Steward**).
-2. **P2 — Default state:** **Off by default** until assigned at owner, folder
+*(Product name decided by owner: **Supervisor**, component `session-supervisor`,
+actor `supervisor:<session_id>`, no aliases; **process supervisor** for
+`src/supervisor.rs`.)*
+
+1. **P2 — Default state:** **Off by default** until assigned at owner, folder
    or session level, or auto-enable a default non-Claude profile?
    *Recommendation:* **Off by default**.
-3. **P3 — Delegation identity:** Confirm **(a)** (`session_id` as one stable
-   identity with optional `steward:<session_id>`, escalating host/worktree
+2. **P3 — Delegation identity:** Confirm **(a)** (`session_id` as one stable
+   identity with optional `supervisor:<session_id>`, escalating host/worktree
    replacement to `session:<parent>`) rather than a separate top-level Goal
    Supervisor entity?
    *Recommendation:* **(a)**.
-4. **P4 — Claude admission tuning & `matrix-pi-anthropic` (`C3`, `C5`, `C9`):**
+3. **P4 — Claude admission tuning & `matrix-pi-anthropic` (`C3`, `C5`, `C9`):**
    *(Already decided by owner: OVH `claude-code` IS an automatic switch target
    once Stage 4 migration safety checks pass.)* Confirm: (a) the proposed
    `[ASSUMPTION]` headroom reserve (**25% 5-hour / 20% weekly** kept free for
@@ -2104,27 +2108,27 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    *Recommendation:* **(a) Accept 25% 5h / 20% weekly reserve and 60 s / 6/h
    pacing** (owner-tunable in `src/config.rs`); **(b) start Slice 5 with OVH
    `claude-code` only** per Rule 1.
-5. **P5 — Paid API keys:** Require explicit warning chip and default
+4. **P5 — Paid API keys:** Require explicit warning chip and default
    `allow_for_delegated_children: false` when adding `billing == "api"` Agents?
    *Recommendation:* **Yes**.
-6. **P6 — Default `capability_floor` and `return_policy`:** Default to
+5. **P6 — Default `capability_floor` and `return_policy`:** Default to
    **`same_tier`** and **`manual`** return?
    *Recommendation:* **Yes** (protects quality and warm prompt caches).
-7. **P7 — Tier 8 Model Evaluator backend & default mode (Slice 6, Section 5):**
+6. **P7 — Tier 8 Model Evaluator backend & default mode (Slice 6, Section 5):**
    Approve plain-API **`deepseek/deepseek-flash`** (with optional secondary
    non-Claude plain-API vendor such as `openai/gpt-6-luna` for outages /
    `no_prc_api` folders) backed by a dedicated Service API key
-   (`COWBOY_STEWARD_JUDGE_API_KEY`, default **$0.50/day** cap), gated behind
+   (`COWBOY_SUPERVISOR_JUDGE_API_KEY`, default **$0.50/day** cap), gated behind
    the 60–80 case offline benchmark and defaulting to **`record_only` /
    `suggest`** with `coordinate` opt-in only?
    *Recommendation:* **Yes** (dedicated key isolates the ~$0.75/mo judge wallet
    from coding fallback spend; zero model calls in Slices 0–5).
-8. **P8 — First Slice 3 Pack rule after quota switching:** Clean-crash restart
+7. **P8 — First Slice 3 Pack rule after quota switching:** Clean-crash restart
    (waits for Slice 0 crash diagnostics), context rollover, cross-Provider goal
    continuation, or `owns`/evidence verification?
    *Recommendation:* **`owns`/evidence verification + cross-Provider goal
    continuation** first in Slice 3, then verified clean-crash restart in Slice 4.
-9. **P9 — Opt-in fail-fast wave pause (`one_for_all` for delegated waves):**
+8. **P9 — Opt-in fail-fast wave pause (`one_for_all` for delegated waves):**
    Should tightly coupled delegated waves expose an opt-in
    `pause_siblings_on_terminal_failure` flag (pausing new turns on remaining
    wave siblings without deleting worktrees when one critical task blocks), or
@@ -2132,17 +2136,17 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
    *Recommendation:* Keep **`one_for_one` only in Slices 1–2**, and expose
    opt-in fail-fast wave pause in `swarm:<id>` / `workflow:<id>` (and S3 wave
    notices) once multi-vendor Swarm lands.
-10. **P10 — Antigravity switching scope (`req-zvd62w` amendment decision):**
-    `req-zvd62w` currently forbids automatic quota-driven switching and
-    alternative-account fallback on Antigravity. Choose: (a) keep Antigravity
-    Suggest-only permanently, (b) amend `req-zvd62w` to allow switching *away*
-    from exhausted Antigravity to another Provider (Codex/DeepSeek), or (c)
-    also allow one explicitly owner-listed Antigravity account as a cross-Provider
-    target (still forbidding Antigravity-to-Antigravity account rotation)?
-    *Recommendation:* Start with **(a) Suggest-only** in Slices 1–4, then
-    consider **(b)** (switching *away* from exhausted Antigravity to Codex /
-    DeepSeek, which reduces Antigravity load) in Slice 5.
-11. **P11 — Antigravity continuation scope (`req-9d9b13` amendment decision):**
+9. **P10 — Antigravity switching scope (`req-zvd62w` amendment decision):**
+   `req-zvd62w` currently forbids automatic quota-driven switching and
+   alternative-account fallback on Antigravity. Choose: (a) keep Antigravity
+   Suggest-only permanently, (b) amend `req-zvd62w` to allow switching *away*
+   from exhausted Antigravity to another Provider (Codex/DeepSeek), or (c)
+   also allow one explicitly owner-listed Antigravity account as a cross-Provider
+   target (still forbidding Antigravity-to-Antigravity account rotation)?
+   *Recommendation:* Start with **(a) Suggest-only** in Slices 1–4, then
+   consider **(b)** (switching *away* from exhausted Antigravity to Codex /
+   DeepSeek, which reduces Antigravity load) in Slice 5.
+10. **P11 — Antigravity continuation scope (`req-9d9b13` amendment decision):**
     `req-9d9b13` forbids unattended automation and automatic continuation loops
     on Antigravity (even though 67 of the 118 short "continue" follow-ups in
     the 45-day data were on Antigravity). Keep Antigravity Suggest-only /
@@ -2151,7 +2155,7 @@ benchmark (precision ≥ 90%, critical decision-wait error ≤ 2%, schema validi
     *Recommendation:* Keep **Suggest-only** on Antigravity (zero automatic
     continuation loops) unless shadow data in Slice 1/6 justifies a narrowly
     scoped owner amendment to `req-9d9b13`.
-12. **P12 — DeepSeek data residency & Role B coding fallback policy (§5.1 / §5.6):**
+11. **P12 — DeepSeek data residency & Role B coding fallback policy (§5.1 / §5.6):**
     (a) Is sending ≤ 4 KiB redacted `JudgeInputV1` (no source files, diffs,
     stdout or secrets) to DeepSeek's PRC-hosted API (no official ZDR)
     acceptable for personal/solo repos while excluding sensitive/client repos
