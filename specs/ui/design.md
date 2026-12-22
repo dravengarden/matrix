@@ -146,6 +146,8 @@ keep this:
 
 - `ApprovalOverReader`: on desktop an approval or question appears at once above
   the control row, over the transcript. `StatusOverReader` does it for a stopped agent.
+- `useArrivalPressGuard`: a request that appears by itself ignores every pointer or
+  touch press that began before it had been on screen for 600ms.
 - `useDeferredSidebarOrder`: a new order, or a session made elsewhere, waits while
   someone uses the session list. `useHeldWhile` does it for one value.
 - `PaneControlDock`: its controls keep their place when a neighbor's width changes.
