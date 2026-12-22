@@ -14,6 +14,7 @@ import {
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
 import { ComposerRecovery } from "../../PutBackButton";
 import { DesktopConversationReader } from "../reader";
+import { ApprovalOverReader } from "../reader/ApprovalOverReader";
 import { useStageReaderProps } from "../reader/useStageReaderProps";
 import { useDesktopAttention } from "../attention/attentionContext";
 import { DesktopWorkspaceContext, useDesktopWorkspace } from "../DesktopWorkspaceController";
@@ -213,8 +214,11 @@ function SessionTile({
   return (
     <>
       {session.system && <DesktopReadOnlySystemSession />}
-      <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
-      <DesktopApprovalDock sessionId={session.id} paneId={paneId} />
+      <ApprovalOverReader
+        request={<DesktopApprovalDock sessionId={session.id} paneId={paneId} />}
+      >
+        <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
+      </ApprovalOverReader>
     </>
   );
 }
