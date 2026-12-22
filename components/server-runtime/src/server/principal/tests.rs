@@ -18,6 +18,8 @@ use crate::store::preferences::{
     skills::SkillsPreferences,
 };
 
+mod restart;
+
 const OWNER_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYMV9VFi39S4cMH4XRVUja1BSVlK3Mbzk8ZDfRkLeLMECyUBdXRVhXRpCu9oKkQY05oA99a4VuwUtGA8M244fVg";
 
 async fn store(dir: &Path) -> Store {

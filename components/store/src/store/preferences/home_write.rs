@@ -365,6 +365,8 @@ impl Store {
     }
 
     async fn import_preferences(&self, ledger: &Ledger, floor: &Path, writer: u32) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        super::faults::hit("after the mark")?;
         let mut domain = main!(self, db, {
             Domain {
                 documents: sql::query_as("SELECT owner_user_id,scope,value FROM user_preferences")
@@ -384,7 +386,10 @@ impl Store {
         ledger
             .core::<PreferenceTables, _>(WriteClass::Control, move |tx| {
                 domain.import(tx, at_ms)?;
-                ledger_format::mark_as(tx, &floor, ledger_format::PREFERENCES, writer)
+                ledger_format::mark_as(tx, &floor, ledger_format::PREFERENCES, writer)?;
+                #[cfg(any(test, feature = "test-support"))]
+                super::faults::hit("inside the ledger commit")?;
+                Ok(())
             })
             .await?;
         #[cfg(any(test, feature = "test-support"))]

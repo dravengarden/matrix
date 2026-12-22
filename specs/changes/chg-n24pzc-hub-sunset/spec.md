@@ -552,6 +552,8 @@ fails when the mark is there, and so does a write. A
 failure before the ledger commit removes the mark, and the move can be repeated.
 At start the ledger decides: if it has the domain, the mark is set again; if it
 does not, mark 1 is removed and mark 2 means lost. The old rows stay as they are.
+A test kills the process (SIGKILL) after the mark, after the read, inside the ledger
+commit and after it. This does not cover a loss of power.
 
 **Confirmations and Portolan.** An approved change also writes an approval, and
 with Portolan an audit row, in the main Store. The ledger commit decides. It
@@ -588,6 +590,7 @@ the files that may contain such SQL.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/restart.rs::a_killed_move_leaves_the_preferences_in_exactly_one_place`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_moved_domain_is_read_before_the_home_opens_and_written_after`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_change_cut_off_between_both_databases_is_completed_once`
