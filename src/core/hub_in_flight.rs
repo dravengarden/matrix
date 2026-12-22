@@ -350,6 +350,12 @@ impl Hub {
         settled
     }
 
+    /// Whether the prompt was handed to a Machine and is still on record there.
+    pub(super) fn handed_over(&self, session_id: &str, cmid: &str) -> bool {
+        let stored = self.setting(&persisted_in_flight_key(session_id));
+        Self::records_cmid(&parse_persisted_in_flight_state(stored.as_ref()), cmid)
+    }
+
     pub(super) fn records_cmid(state: &crate::store::PersistedInFlightState, cmid: &str) -> bool {
         state
             .prompts
@@ -556,10 +562,11 @@ impl Hub {
         let Some(s) = sessions.get_mut(&session_id) else {
             return UndeliveredPromptSalvage::NoStore { applied: false };
         };
+        let cancelled = self.is_cancelled(&session_id, cmid.as_deref());
         let already_queued = cmid
             .as_deref()
             .is_some_and(|c| s.queue.iter().any(|m| m.cmid.as_deref() == Some(c)));
-        let added_message = (!already_queued).then(|| QueuedMessage {
+        let added_message = (!already_queued && !cancelled).then(|| QueuedMessage {
             id: self.next_qid(),
             text,
             content,
@@ -579,6 +586,9 @@ impl Hub {
         } else {
             s.queue.clone()
         };
+        if cancelled {
+            next_queue.retain(|m| m.cmid != cmid);
+        }
         if let Some(msg) = added_message.as_ref() {
             let index = return_position(s.explicit_head());
             next_queue.insert(index.min(next_queue.len()), msg.clone());
@@ -609,11 +619,17 @@ impl Hub {
                 let index = return_position(s.explicit_head());
                 s.queue.insert(index.min(s.queue.len()), msg);
             }
+            if cancelled {
+                s.queue.retain(|m| m.cmid != cmid);
+            }
             Self::release_matching_in_flight_guard(s, cmid.as_deref(), expected_in_flight_epoch);
             let queue = s.queue.clone();
             let drafts = s.drafts.clone();
             drop(sessions);
             self.broadcast_pending_snapshot(&session_id, &queue, &drafts);
+            if cancelled {
+                self.finish_cancel(&session_id, cmid.as_deref());
+            }
             self.try_drain(&session_id);
             return UndeliveredPromptSalvage::NoStore { applied: true };
         };
@@ -656,7 +672,7 @@ impl Hub {
         }
         preview.active = false;
         self.mirror_in_flight_op_memory_only(&preview.session_id, &preview.op);
-        let (queue, drafts) = {
+        let (queue, drafts, cancelled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(&preview.session_id) else {
                 self.inner
@@ -666,7 +682,11 @@ impl Hub {
                     .remove(&preview.session_id);
                 return;
             };
-            if let Some(msg) = preview.added_message.as_ref() {
+            // Also when the cancel came while the return was being stored.
+            let cancelled = self.is_cancelled(&preview.session_id, preview.cmid.as_deref());
+            if cancelled {
+                s.queue.retain(|m| m.cmid != preview.cmid);
+            } else if let Some(msg) = preview.added_message.as_ref() {
                 let already = preview
                     .cmid
                     .as_deref()
@@ -685,9 +705,15 @@ impl Hub {
             let drafts = s.drafts.clone();
             let mut claims = self.inner.notice_claims.lock();
             self.finish_in_flight_pending_commit(&preview.session_id, s, &mut claims);
-            (queue, drafts)
+            (queue, drafts, cancelled)
         };
         self.broadcast_pending_snapshot(&preview.session_id, &queue, &drafts);
+        if cancelled {
+            if preview.added_message.is_some() {
+                self.emit_pending(&preview.session_id);
+            }
+            self.finish_cancel(&preview.session_id, preview.cmid.as_deref());
+        }
         self.try_drain(&preview.session_id);
     }
 

@@ -421,15 +421,21 @@ fn a_prompt_still_on_its_way_blocks_the_next_one() {
     assert_eq!(sent(&mut rx).text, "b");
 }
 
-/// Known gap: when the end of a turn is reported a second time, after the next
-/// prompt already left, it drops the stored copy of that next prompt. A crash
-/// before the worker has it would lose it. It is never sent twice.
+/// The end of a turn may be reported again after the next prompt left. That
+/// prompt keeps its stored copy until the worker has it, so a crash before
+/// that does not lose it.
 #[test]
-fn a_repeated_turn_end_drops_the_stored_copy_of_the_next_prompt() {
+fn a_repeated_turn_end_keeps_the_stored_copy_of_the_next_prompt() {
     let stored = |hub: &Hub| -> Vec<String> {
         let sessions = hub.inner.sessions.lock();
         let queue = Hub::durable_queue_snapshot(sessions.get(S).unwrap());
         queue.into_iter().map(|row| row.text).collect()
+    };
+    let again = |hub: &Hub| {
+        hub.complete_turn(S);
+        let stop_reason = "end_turn".to_owned();
+        let usage = None;
+        hub.push(S, Event::TurnEnd { stop_reason, usage });
     };
     let (hub, mut rx) = wired();
     hub.set_status(S, Status::Running, None);
@@ -437,11 +443,17 @@ fn a_repeated_turn_end_drops_the_stored_copy_of_the_next_prompt() {
     send(&hub, "b");
     let first = sent(&mut rx);
     finish_turn(&hub, first);
-    let _on_its_way = sent(&mut rx);
-    assert_eq!(stored(&hub), ["b"]);
+    let on_its_way = sent(&mut rx);
+    again(&hub);
+    assert_eq!(stored(&hub), ["b"], "still with the dispatcher");
+    drop(on_its_way);
+    again(&hub);
+    assert_eq!(stored(&hub), ["b"], "with the transport, not yet sent");
+    nothing_sent(&mut rx);
+    // Its own turn has the prompt.
+    hub.set_status(S, Status::Busy, None);
     hub.complete_turn(S);
     assert!(stored(&hub).is_empty());
-    nothing_sent(&mut rx);
 }
 
 // Cancel and withdraw against dispatch.
@@ -475,20 +487,6 @@ fn a_cancel_that_lost_the_race_reports_it_and_changes_nothing() {
     assert_eq!(queued(&hub), ["b"]);
     finish_turn(&hub, req);
     assert_eq!(sent(&mut rx).text, "b");
-}
-
-/// Known gap: a cancel that finds the prompt on its way to the worker is not
-/// remembered, so a dispatcher that then returns the prompt queues it again.
-#[test]
-fn a_prompt_returned_after_its_cancel_is_queued_again() {
-    let (hub, mut rx) = wired();
-    hub.set_status(S, Status::Running, None);
-    send(&hub, "a");
-    let req = sent(&mut rx);
-    assert!(!hub.withdraw_queued_by_cmid(S, "a"));
-    hub.requeue_prompt(S, "a".into(), vec![], req.cmid.clone(), None, None);
-    drop(req);
-    assert_eq!(queued(&hub), ["a"]);
 }
 
 #[test]
@@ -537,9 +535,8 @@ fn a_row_being_steered_is_neither_sent_nor_edited() {
     nothing_sent(&mut rx);
     assert!(!hub.edit_queued(S, &source.id, "x".into(), vec![], &RequestCaller::Person));
     assert!(!hub.remove_queued_by_cmid(S, "a"));
-    // Known gap: the client's cancel does not look at the reservation and
-    // reports a prompt as withdrawn while the steer delivers it.
-    assert!(hub.withdraw_queued_by_cmid(S, "a"));
+    assert!(!hub.withdraw_queued_by_cmid(S, "a"));
+    assert_eq!(queued(&hub), ["a"]);
 }
 
 // After an outage.
@@ -959,37 +956,92 @@ fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
     assert_eq!((req.text.as_str(), req.explicit), ("d", false));
 }
 
-// Two checks that look at less than a drain does.
+// An operation that owns the conversation, and the Trash.
 
-/// Known gap: a completion notice starts the worker while a Clear commits.
+/// A completion notice starts no worker while a Clear, a move or a fork owns
+/// the conversation. It is held in the queue and asks once when that ends.
 #[test]
-fn a_notice_wakes_a_session_whose_clear_is_committing() {
-    let (hub, mut rx) = wired();
+fn a_notice_waits_until_a_clear_a_move_or_a_fork_has_ended() {
+    type Set = fn(&mut Session, bool);
+    let operations: [Set; 4] = [
+        |s, on| s.clear_pending = on,
+        |s, on| s.handoff_fences.transfer_pending = on,
+        |s, on| s.handoff_fences.cancel_pending = on,
+        |s, on| s.native_fork_staging = on,
+    ];
     let notice = "call-notice:one";
-    hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
-    hub.set_status(S, Status::Exited, None);
-    let clearing = |on| {
-        let mut sessions = hub.inner.sessions.lock();
-        sessions.get_mut(S).unwrap().clear_pending = on;
-    };
-    clearing(true);
-    hub.drain_now(S, &RequestCaller::Person);
-    nothing_sent(&mut rx);
-    assert!(hub.wake_queued_call_notice(S, notice));
-    assert_eq!(sent(&mut rx).text, "done");
+    for set in operations {
+        let (hub, mut rx) = wired();
+        let running = |on| set(hub.inner.sessions.lock().get_mut(S).unwrap(), on);
+        hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
+        hub.set_status(S, Status::Exited, None);
+        running(true);
+        assert!(!hub.wake_queued_call_notice(S, notice));
+        for _ in 0..2 {
+            hub.context_state_changed(S);
+            nothing_sent(&mut rx);
+            assert_eq!(queued(&hub), ["done"]);
+        }
+        running(false);
+        hub.context_state_changed(S);
+        assert_eq!(sent(&mut rx).cmid.as_deref(), Some(notice));
+        hub.context_state_changed(S);
+        nothing_sent(&mut rx);
+        assert!(queued(&hub).is_empty());
+    }
 }
 
-/// Known gap: an interrupting prompt is sent into a session in the Trash.
+/// The end of a Clear starts nothing by itself, and a held notice obeys what
+/// the owner did meanwhile.
 #[test]
-fn an_interrupting_prompt_does_not_look_at_the_trash() {
-    let (hub, mut rx) = wired();
-    hub.set_status(S, Status::Running, None);
-    hub.publish_delivery_hold(S, Some("op".into()));
-    {
+fn the_end_of_a_clear_wakes_only_for_a_notice_it_held_back() {
+    let notice = "call-notice:one";
+    for (asked, pause, expected) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (hub, mut rx) = wired();
+        hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
+        hub.set_status(S, Status::Exited, None);
         let mut sessions = hub.inner.sessions.lock();
-        sessions.get_mut(S).unwrap().meta.trashed_at_ms = Some(1);
+        sessions.get_mut(S).unwrap().clear_pending = true;
+        drop(sessions);
+        if asked {
+            assert!(!hub.wake_queued_call_notice(S, notice));
+        }
+        hub.set_paused(S, pause);
+        hub.end_clear_conversation(S);
+        assert_eq!(rx.try_recv().is_ok(), expected, "asked {asked}, {pause}");
     }
-    let person = RequestCaller::Person;
-    assert!(hub.dispatch_interrupt_once(S, "op", "now".into(), vec![], &person));
-    assert_eq!(sent(&mut rx).text, "now");
+}
+
+/// An interrupting prompt is not sent into a session in the Trash or on its
+/// way there, and the refusal is certain. A replay of one that was sent before
+/// is not called undelivered.
+#[test]
+fn an_interrupting_prompt_respects_the_trash() {
+    type Set = fn(&mut Session, bool);
+    let trashes: [Set; 2] = [
+        |s, on| s.meta.trashed_at_ms = on.then_some(1),
+        |s, on| s.trash_pending = on,
+    ];
+    for set in trashes {
+        let (hub, mut rx) = wired();
+        hub.set_status(S, Status::Running, None);
+        hub.publish_delivery_hold(S, Some("op".into()));
+        let trashed = |on| set(hub.inner.sessions.lock().get_mut(S).unwrap(), on);
+        let person = RequestCaller::Person;
+        let interrupt = || hub.dispatch_interrupt_once(S, "op", "now".into(), vec![], &person);
+        trashed(true);
+        assert!(!interrupt());
+        assert!(hub.trash_refuses_interrupt(S, "op"));
+        nothing_sent(&mut rx);
+        trashed(false);
+        assert!(!hub.trash_refuses_interrupt(S, "op"));
+        assert!(interrupt());
+        assert_eq!(sent(&mut rx).text, "now");
+        trashed(true);
+        assert!(!hub.trash_refuses_interrupt(S, "op"), "it was sent");
+    }
 }

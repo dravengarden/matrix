@@ -97,13 +97,6 @@ Each has a test marked "Known gap" in
 `src/core/hub_queue/characterization_tests.rs`, or an entry in a rule's table.
 Changing one is a decision of its own.
 
-- `Edit::Withdraw` respects nothing: a client can withdraw a row that is being
-  steered into the running turn, and is told it was cancelled although it is
-  delivered.
-- A cancel that finds the prompt on its way to the worker is not remembered. If
-  the dispatcher then returns the prompt, it is queued again.
-- `wakes_for_notice` does not look at a Clear, a move or a fork in progress, and
-  `interrupts` does not look at the Trash.
 - An automatic prompt (wakeup, scheduled draft) starts a crashed session again
   when the queue is empty, as the owner's own send does. For `claude-code` it
   does so once (`State::unasked` in `stop`); other providers have no limit.
@@ -111,9 +104,6 @@ Changing one is a decision of its own.
   account that still have a worker hand their heads to the dispatcher together.
   For a named Claude account the dispatcher lets them start in turn; other
   providers get them at once, and only overdue timers are spaced.
-- A turn end reported again after the next prompt left drops the stored copy of
-  that prompt. A crash before the worker has it loses the prompt. It is never
-  sent twice.
 - Receipts are bounded by 25 hours and 4096 entries, far more than a session
   snapshot may hold. They need a record of their own on the ledger, as they have
   a setting of their own now.

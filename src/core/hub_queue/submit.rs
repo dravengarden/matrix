@@ -502,8 +502,13 @@ impl Hub {
                     && self.context_allows_dispatch(session_id, Some(completion_id))
             };
             let (gate, facts) = (Self::gate(s), Self::queue_facts(s));
-            if !queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
-                return false;
+            match queue::wakes_for_notice(gate, facts, s.meta.closing, leads) {
+                queue::Wake::Now => {}
+                queue::Wake::Later => {
+                    s.handoff_fences.waiting_wake = Some(completion_id.to_owned());
+                    return false;
+                }
+                queue::Wake::No => return false,
             }
             if let Start::Waits { tell } = self.start_unasked(s, Some(completion_id), true) {
                 drop(sessions);
@@ -521,9 +526,25 @@ impl Hub {
         true
     }
 
+    /// Repeat the wake a Clear, a move or a fork held back, once none runs.
+    /// Every such operation ends with a drain, which calls this.
+    pub(super) fn wake_after_change(&self, session_id: &str) {
+        let waiting = {
+            let mut sessions = self.inner.sessions.lock();
+            sessions
+                .get_mut(session_id)
+                .filter(|s| !Self::gate(s).changing())
+                .and_then(|s| s.handoff_fences.waiting_wake.take())
+        };
+        if let Some(completion_id) = waiting {
+            self.wake_queued_call_notice(session_id, &completion_id);
+        }
+    }
+
     /// Owner cancellation of a still-queued prompt by `cmid`. If the removed
     /// row was a completion notice, records `owner_withdrawn` atomically with
-    /// the queue update so startup recovery does not replay it.
+    /// the queue update so startup recovery does not replay it. A row being
+    /// steered into the running turn stays: it may already be delivered.
     pub fn withdraw_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
         let (removed, settled) = {
             let mut sessions = self.inner.sessions.lock();
@@ -532,8 +553,9 @@ impl Hub {
             };
             let before = s.queue.len();
             let mut settled = Vec::new();
+            let steered = &s.steer_reservations;
             s.queue.retain(|m| {
-                if m.cmid.as_deref() == Some(cmid) {
+                if m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id) {
                     if crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
                         settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
                     }

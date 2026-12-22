@@ -164,6 +164,9 @@ pub const SESSION_FAILURE_HOLD_PREFIX: &str = "session_failure_hold:";
 /// The one automatic start a failed session had since its owner last acted;
 /// the session id follows. An older Controller ignores it.
 pub const SESSION_AUTOMATIC_RESTART_PREFIX: &str = "session_timer_restart:";
+/// Message ids of prompts a client cancelled while they were on their way to
+/// the worker; the session id follows. An older Controller ignores it.
+pub const SESSION_CANCELLED_PROMPTS_PREFIX: &str = "session_cancelled_prompts:";
 /// Controller-owned in-flight prompts awaiting worker confirmation or salvage;
 /// the session id follows.
 pub const SESSION_IN_FLIGHT_PROMPTS_PREFIX: &str = "session_in_flight_prompts:";
@@ -232,6 +235,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
     SESSION_FAILURE_HOLD_PREFIX,
     SESSION_AUTOMATIC_RESTART_PREFIX,
+    SESSION_CANCELLED_PROMPTS_PREFIX,
     SESSION_IN_FLIGHT_PROMPTS_PREFIX,
 ];
 
@@ -297,6 +301,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
+            SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ]
         .into_iter()
@@ -369,6 +374,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}sess-1"),
         format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
         format!("{SESSION_AUTOMATIC_RESTART_PREFIX}sess-1"),
+        format!("{SESSION_CANCELLED_PROMPTS_PREFIX}sess-1"),
         format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
     ]
 }
@@ -415,6 +421,7 @@ mod tests {
             SESSION_TRIGGER_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
+            SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ] {
             assert!(!is_persisted_setting_key(key), "{key}");

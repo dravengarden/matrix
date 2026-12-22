@@ -104,6 +104,13 @@ impl State {
         !self.taken && self.pending.is_none()
     }
 
+    /// Whether an end reported now can be that of the current prompt's turn.
+    /// Until that turn starts it is an earlier end, reported again.
+    #[must_use]
+    pub const fn awaits_end(&self) -> bool {
+        !self.ended && self.pending.is_none()
+    }
+
     /// Whether the queue copy of the dispatch under `epoch` still has to be
     /// stored: until the worker has the prompt, a restart sends it from there.
     #[must_use]
@@ -215,9 +222,9 @@ impl Rules for Flight {
                     return Err(Refusal::NotCurrent);
                 }
                 next.turn = None;
-                events.push(Event::CopyExpired);
-                if !next.ended && next.end() {
-                    events.push(Event::Freed);
+                if next.awaits_end() {
+                    next.end();
+                    events.extend([Event::CopyExpired, Event::Freed]);
                 }
             }
             Command::StatusChanged { from, to } => {

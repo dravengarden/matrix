@@ -64,7 +64,6 @@ impl<'a> ReadView<'a> {
                 database_path: None,
                 _observe_lifeline: Some(reader.lifeline.clone()),
             }),
-            ci: Arc::default(),
             passkey_storage: Arc::clone(&store.passkey_storage),
             portolan: store.portolan.clone(),
             agent_use: store.agent_use.clone(),

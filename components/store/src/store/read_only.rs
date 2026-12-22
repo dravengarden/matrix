@@ -72,7 +72,6 @@ impl Store {
         };
         Ok(Self {
             backend,
-            ci: std::sync::Arc::default(),
             passkey_storage: std::sync::Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),

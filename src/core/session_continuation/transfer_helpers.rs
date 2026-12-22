@@ -14,6 +14,10 @@ pub(in crate::core) struct HandoffFences {
     /// sidebar parents. Automatic turns wait for the settlement to move them
     /// there instead of waking the replaced agent.
     pub(in crate::core) superseded_by: Option<String>,
+    /// The completion notice that would have started the worker during a Clear,
+    /// a move or a fork. It asks once more when that ends. Not stored: after a
+    /// restart the notice reconciliation wakes the session.
+    pub(in crate::core) waiting_wake: Option<String>,
 }
 
 impl HandoffFences {

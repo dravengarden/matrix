@@ -110,10 +110,7 @@ fn migrations_are_inventoried() {
             .join("\n");
         if db == "sqlite" {
             sql.push_str(include_str!(
-                "../../components/store/src/ci_scheduler/mod.rs"
-            ));
-            sql.push_str(include_str!(
-                "../../components/store/src/change_registry/persistence.rs"
+                "../../components/store/src/store/retired_ci.rs"
             ));
         }
         let historical = match db {
