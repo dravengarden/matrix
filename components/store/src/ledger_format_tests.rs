@@ -23,10 +23,10 @@ fn floor(dir: &Path, text: &str) -> PathBuf {
     path
 }
 
-fn mark(home: &Path, floor: &Path, format: u32, writer: u32) -> Result<()> {
+fn mark(home: &Path, floor: &Path, format: u32, writes: &[u32]) -> Result<()> {
     let mut db = Connection::open(home.join("home.sqlite3")).unwrap();
     let tx = db.transaction().unwrap();
-    mark_as(&tx, floor, format, writer)?;
+    mark_as(&tx, floor, format, writes)?;
     tx.commit().unwrap();
     Ok(())
 }
@@ -83,7 +83,7 @@ fn a_mark_waits_for_the_floor_and_refuses_older_readers() {
         floor(home.path(), r#"{"schema":2,"readerSchema":2}"#),
         floor(home.path(), r#"{"schema":1,"readerSchema":1}"#),
     ] {
-        let error = mark(home.path(), &refused, 2, 2).unwrap_err();
+        let error = mark(home.path(), &refused, 2, &[2]).unwrap_err();
         assert!(error.to_string().contains("rollback_release_unverified"));
     }
     assert_eq!(inspect(home.path()), LedgerState::Unused);
@@ -94,16 +94,42 @@ fn a_mark_waits_for_the_floor_and_refuses_older_readers() {
     );
     assert!(floor_recorded(&ready));
     // A release never puts a format in use that it does not declare.
-    assert!(mark(home.path(), &ready, 2, 1).is_err());
-    assert!(mark(home.path(), &ready, 0, 2).is_err());
-    mark(home.path(), &ready, 2, 2).unwrap();
+    assert!(mark(home.path(), &ready, 2, &[1]).is_err());
+    assert!(mark(home.path(), &ready, 0, &[0, 2]).is_err());
+    mark(home.path(), &ready, 2, &[2]).unwrap();
     // A later, lower mark cannot reopen the way to an older reader.
-    mark(home.path(), &ready, 1, 2).unwrap();
+    mark(home.path(), &ready, 1, &[1, 2]).unwrap();
     assert_eq!(inspect_as(home.path(), 2), LedgerState::InUse(2));
     assert!(matches!(inspect_as(home.path(), 1), LedgerState::TooNew(_)));
     // The mark does not stop a release that can read it.
     drop(open(home.path()));
     assert_eq!(inspect_as(home.path(), 3), LedgerState::InUse(2));
+}
+
+/// Two kinds of data switch independently, and the host's one number covers
+/// both.
+#[test]
+fn formats_are_put_in_use_in_any_order() {
+    let (older, newer) = (PREFERENCES, PREFERENCES + 1);
+    assert_eq!(newest(&[]), 0);
+    assert_eq!(newest(&[newer, older]), newer);
+    let text = format!(r#"{{"schema":1,"readerSchema":{newer}}}"#);
+    for order in [[older, newer], [newer, older]] {
+        let home = tempfile::tempdir().unwrap();
+        drop(open(home.path()));
+        let floor = floor(home.path(), &text);
+        // The first release uses one of them, although it knows the other.
+        let [first, second] = order;
+        assert!(mark(home.path(), &floor, second, &[first]).is_err());
+        mark(home.path(), &floor, first, &[first]).unwrap();
+        assert_eq!(inspect_as(home.path(), newer), LedgerState::InUse(first));
+        mark(home.path(), &floor, second, &order).unwrap();
+        assert_eq!(inspect_as(home.path(), newer), LedgerState::InUse(newer));
+        assert!(matches!(
+            inspect_as(home.path(), older),
+            LedgerState::TooNew(_)
+        ));
+    }
 }
 
 #[test]

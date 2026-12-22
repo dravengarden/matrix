@@ -563,12 +563,14 @@ preference write and at start. Until then only the approval or the export is lat
 
 **Way back.** The move needs ledger format 2, "preferences are in the ledger".
 A release first ships as a reader of format 2 (`READER` 2, `WRITER` 0) and does
-not move anything. A later release sets `WRITER` 2. The host then records floor 2
+not move anything. A later release adds 2 to `WRITES`. The host then records floor 2
 and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built.
+export is built. The transcripts need a format of their own, the next free number
+when their reader ships (3 if it follows the preferences). Reader 1 and 2 are
+claimed by releases that cannot read transcripts.
 
 A restore of only one database is closed too: main tables marked as moved without
 the domain in the ledger are **lost**, and preferences stay unavailable until the
@@ -590,6 +592,7 @@ the files that may contain such SQL.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::each_preference_decides_the_same_and_closes_when_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::supervisor_choices_are_the_same_in_both_places`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_start_moves_exactly_what_this_release_puts_in_use`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/restart.rs::a_killed_move_leaves_the_preferences_in_exactly_one_place`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests.rs::a_moved_domain_is_read_before_the_home_opens_and_written_after`

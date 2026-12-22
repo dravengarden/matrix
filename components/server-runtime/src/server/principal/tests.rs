@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::ledger_format::{self, LedgerState};
 use crate::server::{
     capability_exposure::test_support::{OWNER_ID, register},
     doc_translation,
@@ -51,9 +52,11 @@ async fn open(dir: &Path) -> OpenedHomeAdmission {
         .unwrap()
 }
 
+/// A start on a host that has recorded no floor: nothing moves by itself,
+/// whatever this release puts in use.
 async fn locate(store: &Store, dir: &Path) {
     store
-        .locate_preferences(Some(state(dir)), Some(floor(dir)))
+        .locate_preferences(Some(state(dir)), None)
         .await
         .unwrap();
 }
@@ -195,7 +198,6 @@ async fn nothing_moves_before_older_releases_are_refused() {
     sequence::seed(&store, true).await.unwrap();
     locate(&store, dir).await;
     let home = open(dir).await;
-    // This release reads the format and does not write it.
     connect(&store, &home).await;
     assert!(mark(dir).is_empty());
     let ledger = home.service.ledger().await.unwrap();
@@ -218,6 +220,35 @@ async fn nothing_moves_before_older_releases_are_refused() {
         .await
         .unwrap();
     assert!(matches!(applied, PreferenceResult::Applied(_)));
+}
+
+/// The whole switch is one entry in `WRITES`, once the host has the floor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_moves_exactly_what_this_release_puts_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let first = store(dir).await;
+    sequence::seed(&first, true).await.unwrap();
+    let before = sequence::contents(&first).await.unwrap();
+    drop(first);
+    for _ in 0..2 {
+        let store = store(dir).await;
+        store
+            .locate_preferences(Some(state(dir)), Some(floor(dir)))
+            .await
+            .unwrap();
+        let home = open(dir).await;
+        connect(&store, &home).await;
+        let switched = ledger_format::WRITES.contains(&ledger_format::PREFERENCES);
+        assert_eq!(!mark(dir).is_empty(), switched);
+        let used = if switched {
+            LedgerState::InUse(ledger_format::PREFERENCES)
+        } else {
+            LedgerState::Unused
+        };
+        assert_eq!(ledger_format::inspect(&state(dir)), used);
+        assert_eq!(sequence::contents(&store).await.unwrap(), before);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

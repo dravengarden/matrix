@@ -6,11 +6,7 @@ use std::{
 };
 
 use super::*;
-use crate::{
-    digest::hex_sha256,
-    ledger_format::{self, LedgerState},
-    store::preferences::faults::KILL_AT,
-};
+use crate::{digest::hex_sha256, store::preferences::faults::KILL_AT};
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_PREFERENCES_DIR";
@@ -94,7 +90,7 @@ async fn a_killed_move_leaves_the_preferences_in_exactly_one_place() {
             assert_eq!(ledger_rows(dir), nothing, "{point}");
         }
 
-        // The next start, with a release that does not move by itself.
+        // The next start, which does not move by itself.
         let (next, home) = start(dir).await;
         assert_eq!(sequence::contents(&next).await.unwrap(), before, "{point}");
         assert_eq!(mark(dir).is_empty(), !moved, "{point}");

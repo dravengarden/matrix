@@ -278,10 +278,8 @@ impl Store {
     }
 
     /// Whether this release and this host allow the move at all.
-    // Always false while nothing is written.
-    #[allow(clippy::absurd_extreme_comparisons)]
     pub(super) fn preferences_can_move(floor: &Path) -> bool {
-        ledger_format::WRITER >= ledger_format::PREFERENCES
+        ledger_format::WRITES.contains(&ledger_format::PREFERENCES)
             && ledger_format::reader_floor(floor) >= ledger_format::PREFERENCES
     }
 
@@ -296,7 +294,7 @@ impl Store {
         floor: &Path,
         commands: Arc<dyn PreferenceCommands>,
     ) -> Result<()> {
-        self.move_preferences_as(home, ledger, floor, commands, ledger_format::WRITER)
+        self.move_preferences_as(home, ledger, floor, commands, ledger_format::WRITES)
             .await
     }
 
@@ -312,7 +310,7 @@ impl Store {
         floor: &Path,
         commands: Arc<dyn PreferenceCommands>,
     ) -> Result<()> {
-        self.move_preferences_as(home, ledger, floor, commands, ledger_format::PREFERENCES)
+        self.move_preferences_as(home, ledger, floor, commands, &[ledger_format::PREFERENCES])
             .await
     }
 
@@ -322,11 +320,11 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
         commands: Arc<dyn PreferenceCommands>,
-        writer: u32,
+        writes: &'static [u32],
     ) -> Result<()> {
         const FORMAT: u32 = ledger_format::PREFERENCES;
         ensure!(
-            writer >= FORMAT && ledger_format::reader_floor(floor) >= FORMAT,
+            writes.contains(&FORMAT) && ledger_format::reader_floor(floor) >= FORMAT,
             "rollback_release_unverified"
         );
         // No write runs, and no new read starts, until the place is known.
@@ -340,7 +338,7 @@ impl Store {
         let install = ledger.clone();
         tokio::task::spawn_blocking(move || install.install_core::<PreferenceTables>()).await??;
         self.set_preference_mark(Some(MOVING)).await?;
-        let failure = self.import_preferences(ledger, floor, writer).await.err();
+        let failure = self.import_preferences(ledger, floor, writes).await.err();
         let file = home.to_owned();
         let has_them = tokio::task::spawn_blocking(move || ledger_has_them(&file)).await?;
         match (has_them, failure) {
@@ -364,7 +362,12 @@ impl Store {
         }
     }
 
-    async fn import_preferences(&self, ledger: &Ledger, floor: &Path, writer: u32) -> Result<()> {
+    async fn import_preferences(
+        &self,
+        ledger: &Ledger,
+        floor: &Path,
+        writes: &'static [u32],
+    ) -> Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         super::faults::hit("after the mark")?;
         let mut domain = main!(self, db, {
@@ -386,7 +389,7 @@ impl Store {
         ledger
             .core::<PreferenceTables, _>(WriteClass::Control, move |tx| {
                 domain.import(tx, at_ms)?;
-                ledger_format::mark_as(tx, &floor, ledger_format::PREFERENCES, writer)?;
+                ledger_format::mark_as(tx, &floor, ledger_format::PREFERENCES, writes)?;
                 #[cfg(any(test, feature = "test-support"))]
                 super::faults::hit("inside the ledger commit")?;
                 Ok(())
