@@ -1,7 +1,8 @@
 import { useSessionChrome } from "../../app/useAppChromeStore";
-import { UI_ICON, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Box, ButtonBase, Stack, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
 import { ChatBubbleOutline, DescriptionOutlined } from "@mui/icons-material";
@@ -101,20 +102,36 @@ export function recentFilterKeyAction(event: KeyboardEvent): number | "cancel" |
  * newest first (FOCUS.md "Recent"). It opens on the previous item, so
  * `␣O` `Enter` equals `␣⇥`. Digits open a row at once; `J/K` move, `/` filters,
  * `L` or `Enter` open, `H` or `Esc` close.
+ *
+ * `switcher` (Shift Shift) is the same list without filter or scopes, with
+ * the sessions that wait for the user first. `initial` keeps `Enter` on the
+ * previous item.
  */
 export function DesktopRecentDialog({
   open,
   items,
+  switcher = false,
+  initial = 0,
   onClose,
   onOpen,
 }: {
   open: boolean;
   items: readonly DesktopRecentItem[];
+  switcher?: boolean;
+  initial?: number;
   onClose: () => void;
   onOpen: (key: string) => void;
 }): React.JSX.Element | null {
   if (!open) return null;
-  return <DesktopRecentDialogContent items={items} onClose={onClose} onOpen={onOpen} />;
+  return (
+    <DesktopRecentDialogContent
+      items={items}
+      switcher={switcher}
+      initial={initial}
+      onClose={onClose}
+      onOpen={onOpen}
+    />
+  );
 }
 
 function handleRecentDialogKeyDown(
@@ -323,7 +340,15 @@ function RecentRow({
           </Typography>
         )}
       </Stack>
-      {(session?.status ?? item.status) === "busy" && (
+      {item.waiting && (
+        <Typography
+          variant="caption"
+          sx={{ color: tokenVar("status.warning.fg"), flexShrink: 0, fontWeight: UI_WEIGHT.medium }}
+        >
+          {item.waiting}
+        </Typography>
+      )}
+      {!item.waiting && (session?.status ?? item.status) === "busy" && (
         <Box
           component="span"
           aria-label="Working"
@@ -362,12 +387,35 @@ function recentHints(focus: ModalCockpitFocus) {
   ];
 }
 
+const switcherHints = (focus: ModalCockpitFocus) =>
+  recentHints(focus).filter((hint) => !["Filter", "Half page"].includes(hint.label));
+
+function RecentHeading({ children }: { children: string }) {
+  return (
+    <Typography
+      role="presentation"
+      sx={{
+        px: 1.25,
+        pt: uiSize(6),
+        pb: uiSize(3),
+        fontSize: UI_TYPE.sm,
+        fontWeight: UI_WEIGHT.medium,
+        color: "text.secondary",
+      }}
+    >
+      {children}
+    </Typography>
+  );
+}
+
 function RecentOverlay({
   onClose,
+  switcher,
   detail,
   children,
 }: {
   onClose: () => void;
+  switcher: boolean;
   detail: string;
   children: ReactNode;
 }) {
@@ -378,11 +426,15 @@ function RecentOverlay({
           <Box tabIndex={-1} sx={{ minHeight: 0, maxWidth: "100%", outline: "none" }}>
             <Overlay
               intent="picker"
-              title="Recent"
-              subtitle="Sessions and Drafts you opened on this device, newest first."
+              title={switcher ? "Switch" : "Recent"}
+              subtitle={
+                switcher
+                  ? "Sessions waiting for you, then the ones you opened last."
+                  : "Sessions and Drafts you opened on this device, newest first."
+              }
               onClose={onClose}
               bodyPadding={false}
-              shortcuts={recentHints}
+              shortcuts={switcher ? switcherHints : recentHints}
               statusDetail={detail}
               sx={{ width: `min(${uiSize(560)}, calc(100vw - 48px))` }}
             >
@@ -414,22 +466,71 @@ const RECENT_SCOPES = [
   { value: "draft", label: "Drafts" },
 ] as const;
 
-function DesktopRecentDialogContent({
+function RecentRows({
   items,
+  switcher,
+  selected,
+  onHover,
+  onSelect,
+}: {
+  items: readonly DesktopRecentItem[];
+  switcher: boolean;
+  selected: number;
+  onHover: (index: number) => void;
+  onSelect: (index: number) => void;
+}): React.JSX.Element {
+  const [now] = useState(() => Date.now());
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  return (
+    <>
+      {items.map((item, index) => (
+        <Fragment key={item.key}>
+          {switcher && index === 0 && item.waiting && <RecentHeading>Needs you</RecentHeading>}
+          {switcher && !item.waiting && (index === 0 || items[index - 1]?.waiting) && (
+            <RecentHeading>Recent</RecentHeading>
+          )}
+          <RecentRow
+            item={item}
+            index={index}
+            active={index === selected}
+            now={now}
+            onPointerHover={(x, y, rowIndex): void => {
+              const prev = lastPointer.current;
+              if (prev && prev.x === x && prev.y === y) return;
+              lastPointer.current = { x, y };
+              onHover(rowIndex);
+            }}
+            onSelect={onSelect}
+          />
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function DesktopRecentDialogContent({
+  items: liveItems,
+  switcher,
+  initial,
   onClose,
   onOpen,
 }: {
   items: readonly DesktopRecentItem[];
+  switcher: boolean;
+  initial: number;
   onClose: () => void;
   onOpen: (key: string) => void;
 }): React.JSX.Element {
-  const [selected, setSelected] = useState(0);
+  // Requests arrive and settle while the switcher is open. Its rows and
+  // digits must not move under the user's finger.
+  const [opened] = useState(liveItems);
+  const items = switcher ? opened : liveItems;
+  const [selected, setSelected] = useState(initial);
+  const filtered = useRef({ query: "", scope: "all" });
   const [scope, setScope] = useState<"all" | "session" | "draft">("all");
   const [query, setQuery] = useState("");
-  const [now] = useState(() => Date.now());
   const listRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
-  const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const pendingGo = useRef(0);
   const visible = useMemo(
     () => filterRecentItems(items, query).filter((item) => scope === "all" || item.kind === scope),
@@ -441,6 +542,8 @@ function DesktopRecentDialogContent({
     return () => cancelAnimationFrame(frame);
   }, []);
   useEffect(() => {
+    if (filtered.current.query === query && filtered.current.scope === scope) return;
+    filtered.current = { query, scope };
     setSelected(0);
   }, [query, scope]);
   useEffect(() => {
@@ -483,32 +586,41 @@ function DesktopRecentDialogContent({
   return (
     <RecentOverlay
       onClose={onClose}
-      detail={`${RECENT_SCOPES.find((option) => option.value === scope)?.label} · ${visible.length} results`}
+      switcher={switcher}
+      detail={
+        switcher
+          ? `${visible.length} results`
+          : `${RECENT_SCOPES.find((option) => option.value === scope)?.label} · ${visible.length} results`
+      }
     >
-      <RecentFilterBar
-        inputRef={filterRef}
-        query={query}
-        selected={selected}
-        onQueryChange={setQuery}
-        onStep={(delta) => setSelected((index) => moveRecentIndex(visible.length, index, delta))}
-        onChoose={choose}
-        onCancel={stopFilter}
-      />
-      <ModalPane
-        pane="scope"
-        label="Scope"
-        order={1}
-        entry="[aria-selected='true']"
-        sx={{ p: uiSize(4), flexShrink: 0 }}
-      >
-        <SegmentedTabs
-          value={scope}
-          onChange={setScope}
-          aria-label="Recent scope"
-          vimKeys
-          options={RECENT_SCOPES}
+      {!switcher && (
+        <RecentFilterBar
+          inputRef={filterRef}
+          query={query}
+          selected={selected}
+          onQueryChange={setQuery}
+          onStep={(delta) => setSelected((index) => moveRecentIndex(visible.length, index, delta))}
+          onChoose={choose}
+          onCancel={stopFilter}
         />
-      </ModalPane>
+      )}
+      {!switcher && (
+        <ModalPane
+          pane="scope"
+          label="Scope"
+          order={1}
+          entry="[aria-selected='true']"
+          sx={{ p: uiSize(4), flexShrink: 0 }}
+        >
+          <SegmentedTabs
+            value={scope}
+            onChange={setScope}
+            aria-label="Recent scope"
+            vimKeys
+            options={RECENT_SCOPES}
+          />
+        </ModalPane>
+      )}
       <ModalPane
         pane="results"
         label="Results"
@@ -533,22 +645,13 @@ function DesktopRecentDialogContent({
               : `No recent items match “${query.trim()}”.`}
           </Typography>
         )}
-        {visible.map((item, index) => (
-          <RecentRow
-            key={item.key}
-            item={item}
-            index={index}
-            active={index === selected}
-            now={now}
-            onPointerHover={(x, y, rowIndex): void => {
-              const prev = lastPointer.current;
-              if (prev && prev.x === x && prev.y === y) return;
-              lastPointer.current = { x, y };
-              setSelected(rowIndex);
-            }}
-            onSelect={choose}
-          />
-        ))}
+        <RecentRows
+          items={visible}
+          switcher={switcher}
+          selected={selected}
+          onHover={setSelected}
+          onSelect={choose}
+        />
         <ScrollEdges />
       </ModalPane>
     </RecentOverlay>

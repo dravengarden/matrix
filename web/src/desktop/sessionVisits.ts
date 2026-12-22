@@ -39,6 +39,8 @@ export interface DesktopRecentItem {
   readonly at: number;
   readonly provider?: string;
   readonly status?: Status;
+  /** What the session waits for, when it needs the user (Shift Shift). */
+  readonly waiting?: string;
 }
 
 /** Move `key` to the front, keeping the list short and free of duplicates. */

@@ -296,6 +296,12 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
       "1–9 open a row at once; J/K move, L or Enter open, H or Esc close. It opens on the previous item",
   },
   {
+    keys: ["Shift Shift"],
+    title: "Switch: sessions waiting for you, then Recent",
+    description:
+      "Tap Shift twice, also while typing. Enter returns to the previous item. Turn it off in Editor & Keys",
+  },
+  {
     keys: [DESKTOP_SHORTCUTS.undoNotice],
     title: "Undo the active notification",
     description: "Only outside text fields and editors. Inside an editor, Undo stays native.",

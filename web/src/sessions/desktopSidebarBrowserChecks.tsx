@@ -55,7 +55,7 @@ function checkDesktopSidebarGeometry({
     "Desktop active row is fill-only",
   );
   check(
-    getComputedStyle(quiet).backgroundColor === tokenColor("accent-bg", "backgroundColor"),
+    getComputedStyle(quiet).backgroundColor === tokenColor("element-selectedHover", "backgroundColor"),
     "active fill is not semantic",
   );
   check(
@@ -510,6 +510,13 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     await waitForPaint(
       () => getComputedStyle(parent).backgroundColor === selectedFill,
       "cursor fill does not match semantic selected",
+    );
+    const open = row("sidebar-quiet");
+    check(
+      open.dataset.desktopCurrent === "true" &&
+        getComputedStyle(open).backgroundColor ===
+          tokenColor("element-selectedHover", "backgroundColor"),
+      "the open session lost its fill when the cursor left it",
     );
     for (const item of [parent, row("draft:sidebar-draft")]) {
       const status = item.querySelector<HTMLElement>("[data-desktop-row-status]")!;

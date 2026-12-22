@@ -2,6 +2,7 @@ import { Box, Stack } from "@mui/material";
 import type { AppSidebarHeaderProps } from "../../app/AppSidebarAndDrawer";
 import { DesktopNavigator, type DesktopNavigatorProps } from "../sidebar/DesktopNavigator";
 import { DesktopSessionsRailView } from "../DesktopSessionsRail";
+import { sidebarCurrentKey } from "../../sessions/sidebarCurrentKey";
 import { useDesktopStage } from "./stageContext";
 import { useCockpitNavigator } from "./useCockpitNavigator";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
@@ -76,8 +77,12 @@ export function AppCockpitSidebarChrome({
           desktop
           view={stage.navigatorView}
           onViewChange={stage.setNavigatorView}
-          activeId={stage.focusedTab?.surface.sessionId && stage.parents.has(stage.focusedTab.surface.sessionId)
-            ? stage.focusedTab.surface.sessionId : stage.rootKey}
+          activeId={sidebarCurrentKey(
+            stage.rootKey,
+            stage.focusedTab?.surface.sessionId,
+            stage.sessions,
+            stage.parents,
+          )}
           onPick={pick}
           onCreate={navigator.onNew}
           hideTitle={false}

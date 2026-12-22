@@ -32,6 +32,14 @@ export function DesktopCockpitCommands({
         onClose={() => ctrl.setRecentOpen(false)}
         onOpen={ctrl.pick}
       />
+      <DesktopRecentDialog
+        switcher
+        open={ctrl.switcher !== null}
+        items={ctrl.switcher?.items ?? []}
+        initial={ctrl.switcher?.initial ?? 0}
+        onClose={ctrl.closeSwitcher}
+        onOpen={ctrl.pick}
+      />
       {ctrl.paletteScope !== null && (
         <DesktopCommandPalette
           initialScope={ctrl.paletteScope}

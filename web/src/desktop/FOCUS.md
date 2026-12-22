@@ -119,6 +119,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣␣` | Switch session: rows get letter labels (home row first, flat displayed order); press one to open it and land in Prompt |
 | `␣⇥` | Previous Session or Draft (Alt-Tab) |
 | `␣O` | Recent: the jump list of opened Sessions and Drafts (see "Recent") |
+| `⇧ ⇧` | Switch: sessions waiting for you, then Recent; also while typing (see "Recent") |
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
 | `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (always tabs; approvals answer under `␣A`) |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
@@ -300,6 +301,17 @@ top row or keypad) open a row at once; `J/K`, arrows and `Tab` move, `gg`/
 Prompt (a Draft's body), or the Conversation when Prompt is folded. With the
 `Alt+K`/`Cmd+K` prefix, release the modifier before `⇥`: `Alt+Tab` and
 `Cmd+Tab` belong to the operating system.
+
+Shift Shift opens the same list as a switcher: up to five sessions waiting
+elsewhere (approvals and questions, longest first, snoozed ones left out),
+then Recent, nine rows in total and no filter. The cursor starts on the
+previous item, so `⇧ ⇧` `Enter` is Alt-Tab whatever is waiting. Rows are
+fixed while it is open. It works from Insert because Shift types nothing.
+`doubleShift.ts` counts only two clean taps within 300 ms: another key, a
+modifier, a hold, a pointer press or a composition starts over. It observes
+and never consumes Shift, so an input method still toggles as usual. Open
+layers, menus and an armed leader keep the keyboard. Editor & Keys has the
+device-local off switch.
 
 #### Tabs
 
@@ -1837,7 +1849,10 @@ Desktop primitive rather than in a component-local override.
 Session rows deliberately separate the currently open session (soft selected
 fill) from the transient keyboard cursor (full `border.focusItem` perimeter,
 soft accent fill and its `↵` slot). When the two coincide the cursor perimeter
-wins; selected-only rows never use a focus perimeter. No leading rails or
+wins; selected-only rows never use a focus perimeter. The current row's fill
+(`element.selectedHover`) is stronger than the cursor's (`element.selected`), so
+it stays findable after the cursor leaves. One row is always current: a focused
+managed call has no row, so its owning session keeps the fill. No leading rails or
 edge stripes are used for either state.
 
 **Row badges and hover.** Follow the normative

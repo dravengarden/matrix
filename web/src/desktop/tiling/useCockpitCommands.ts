@@ -18,6 +18,8 @@ import { navigatorViewCommands, openNavigatorViewMenu } from "../sidebar/navigat
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopInsertCommand } from "../editorInsert";
 import { useDesktopAttention } from "../attention";
+import { type DesktopSwitcherList, desktopSwitcherItems } from "../commands/desktopSwitcher";
+import { useDoubleShift } from "../commands/doubleShift";
 import type { DesktopRecentItem } from "../sessionVisits";
 import { desktopJumplist } from "../sessionVisits";
 import { useDesktopStage } from "./stageContext";
@@ -75,6 +77,7 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
   const [paletteScope, setPaletteScope] = useState<"all" | "sessions" | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [switcher, setSwitcher] = useState<DesktopSwitcherList | null>(null);
   const pick = (key: string) => {
     attention?.cancelAutoReturn();
     stage.nav.pick(key);
@@ -83,6 +86,10 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
     stage.revealPrompt();
     requestAnimationFrame(() => workspace.focusRegion("prompt.composer"));
   };
+  useDoubleShift(
+    () => setSwitcher(desktopSwitcherItems(attention?.partition.banner ?? [], options.recent)),
+    () => workspace.mode === "normal",
+  );
   useDesktopInsertCommand(stage.standalone, focusPrompt);
   const host: CommandHostState = {
     workspace,
@@ -164,6 +171,8 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
     setShortcutsOpen,
     recentOpen,
     setRecentOpen,
+    switcher,
+    closeSwitcher: () => setSwitcher(null),
   };
 }
 
