@@ -751,6 +751,16 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
     Ok(())
 }
 
+/// Install the package a `provider.json` compiles to: its version and digest.
+pub(in crate::server) fn install_source(
+    catalog: &crate::provider_catalog::ProviderCatalog,
+    raw_manifest: &str,
+) -> Result<(String, String)> {
+    let source: provider_sdk::StandardProviderSource = serde_json::from_str(raw_manifest)?;
+    let package = provider_sdk::build_package(source.compile()?)?;
+    Ok(catalog.install_fixture_package(package))
+}
+
 async fn seed_pi_account(
     state: &AppState,
     provider: &str,
@@ -762,9 +772,7 @@ async fn seed_pi_account(
         None,
     );
     state.service_config.reload(&report).unwrap();
-    let src: provider_sdk::StandardProviderSource = serde_json::from_str(raw_manifest)?;
-    let package = provider_sdk::build_package(src.compile()?)?;
-    state.provider_catalog.install_fixture_package(package);
+    install_source(&state.provider_catalog, raw_manifest)?;
     let db = store(state)?;
     let rev = db.provider_accounts(OWNER_ID).await?.revision;
     provider_accounts::update_value(
