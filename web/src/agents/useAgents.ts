@@ -116,6 +116,9 @@ export function useSessionAgent(
 export function selectable(a: Agent) {
   return !a.archived && a.usable;
 }
+// A new session without a directory default starts here. The catalog is sorted
+// by name, so its first entry is an accident of spelling, not a preference.
+const DEFAULT_AGENT_PRESET = "claude-code/opus-default";
 export function initialAgentId(
   agents: readonly Agent[],
   preferred?: string | null,
@@ -161,7 +164,12 @@ export function initialAgentId(
     );
   }
   return (
-    (bound ?? ((preset && usable.find((a) => a.preset === preset)) || usable[0]))?.id ??
+    (
+      bound ??
+      (preset ? usable.find((a) => a.preset === preset) : undefined) ??
+      usable.find((a) => a.preset === DEFAULT_AGENT_PRESET) ??
+      usable[0]
+    )?.id ??
     preferred ??
     ""
   );

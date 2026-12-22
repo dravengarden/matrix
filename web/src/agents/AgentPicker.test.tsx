@@ -295,6 +295,18 @@ test("preselection honors folder, binding and live Provider/account/preset befor
   assertEquals(initialAgentId(agents, undefined, "retired", session), "retired");
 });
 
+test("a new session starts on Claude Opus Default unless its directory chose otherwise", () => {
+  const agy = { ...agent, id: "agy", name: "antigravity", preset: "antigravity/gemini-neon-high" };
+  const opus = { ...agent, id: "opus", name: "claude-code", preset: "claude-code/opus-default" };
+  const initial = (rows: Agent[], preferred?: string, preset?: string) =>
+    initialAgentId(rows, preferred, undefined, undefined, undefined, preset);
+  assertEquals(initial([agy, opus]), opus.id);
+  assertEquals(initial([agy, opus], undefined, "claude-code/no-such-agent"), opus.id);
+  assertEquals(initial([agy, opus], agy.id), agy.id);
+  assertEquals(initial([agy, opus], undefined, agy.preset), agy.id);
+  assertEquals(initial([agy, { ...opus, usable: false }]), agy.id);
+});
+
 test("selected Agent uses Provider preset text and resolved Machine, including the Anthropic pin", () => {
   for (const pinned of [false, true]) {
     const provider = pinned ? "claude-code" : "antigravity";
