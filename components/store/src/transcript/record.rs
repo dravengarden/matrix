@@ -124,6 +124,8 @@ pub struct SessionCommit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
     pub at_ms: i64,
+    /// About what it writes to the ledger, without its Objects.
+    pub bytes: usize,
     pub sessions: Vec<SessionCommit>,
 }
 
@@ -225,7 +227,7 @@ pub enum Consumption {
 pub trait TranscriptRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>>;
 
-    /// All of it or nothing, and durable on success. An error may also mean that the reply was lost,
-    /// so the writer repeats the identical commit.
+    /// All of it or nothing, and durable on success. An error may also mean
+    /// that the reply was lost, so the writer repeats the identical commit.
     fn commit(&mut self, commit: &Commit) -> Result<()>;
 }

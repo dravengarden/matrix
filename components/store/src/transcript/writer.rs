@@ -19,7 +19,7 @@ use super::record::{
     AppliedOp, Commit, DecisionKind, ForkHold, NewDecision, RowWrite, SessionCommit, StoredSession,
     TranscriptRecord,
 };
-use super::sqlite::{LARGE_ROW, RECENT_OPS};
+use super::sqlite::{self, RECENT_OPS};
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::persistence::blocks::{Input, OpenBlocks, RowChange, Step};
@@ -32,6 +32,9 @@ pub struct WriterPolicy {
     /// How long a change to an open block, or an event without a row, may stay
     /// unsaved. Everything else is due at once.
     pub checkpoint_ms: i64,
+    /// About how much one commit writes. It can exceed this by the changes of
+    /// one event. A session with more unsaved is split into several commits.
+    pub commit_bytes: usize,
     /// First and longest delay before a failed commit is repeated.
     pub retry_ms: (i64, i64),
 }
@@ -40,6 +43,7 @@ impl Default for WriterPolicy {
     fn default() -> Self {
         Self {
             checkpoint_ms: 1_500,
+            commit_bytes: 1024 * 1024,
             retry_ms: (100, 5_000),
         }
     }
@@ -154,13 +158,16 @@ pub struct AckDue {
     pub position: Position,
 }
 
+#[derive(PartialEq)]
 enum CommitState {
+    Ready { at_ms: i64 },
     InFlight,
     Retry { at_ms: i64 },
 }
 
 struct Outstanding {
     commit: SessionCommit,
+    bytes: usize,
     state: CommitState,
     failures: u32,
 }
@@ -187,8 +194,17 @@ struct SessionWriter {
     forks: Vec<ForkHold>,
     /// When the oldest unsaved change should be committed.
     due_ms: Option<i64>,
-    outstanding: Option<Outstanding>,
+    /// Commits to write one after the other. Only the first can be in flight.
+    outstanding: VecDeque<Outstanding>,
+    /// About how long each open row is.
+    open_bytes: BTreeMap<u64, usize>,
+    /// What each unsaved row will write, and the sum of all unsaved changes.
+    unsaved: BTreeMap<u64, usize>,
+    unsaved_bytes: usize,
 }
+
+/// What an unsaved change writes beside the content of rows.
+const ENTRY_BYTES: usize = 512;
 
 fn strip_nul(event: &mut Event) -> Result<()> {
     if let Event::Update { update } = event {
@@ -201,15 +217,18 @@ fn strip_nul(event: &mut Event) -> Result<()> {
     Ok(())
 }
 
-fn is_large(row: &Envelope) -> bool {
-    persisted_event_payload(row).is_ok_and(|payload| payload.to_string().len() > LARGE_ROW)
+/// The length of what is stored for a row.
+fn row_bytes(row: &Envelope) -> usize {
+    persisted_event_payload(row).map_or(0, |payload| payload.to_string().len())
 }
 
 impl SessionWriter {
     fn hydrate(session_id: &str, stored: StoredSession) -> Result<Self> {
         let mut open = Vec::with_capacity(stored.open_rows.len());
+        let mut open_bytes = BTreeMap::new();
         for row in stored.open_rows {
             let mut payload = row.payload;
+            open_bytes.insert(row.seq, payload.to_string().len());
             let cmid = take_persisted_cmid(&mut payload);
             let event = serde_json::from_value(payload)
                 .with_context(|| format!("open row {} of {session_id}", row.seq))?;
@@ -239,12 +258,24 @@ impl SessionWriter {
             next_seq: stored.next_seq,
             starts_at: stored.cleared_before,
             ops: stored.ops.into(),
+            open_bytes,
             ..Self::default()
         })
     }
 
     fn due_by(&mut self, at_ms: i64) {
         self.due_ms = Some(self.due_ms.map_or(at_ms, |due| due.min(at_ms)));
+    }
+
+    /// Note what an unsaved row will write.
+    fn charge(&mut self, seq: u64, bytes: usize, open: bool) {
+        let bytes = if sqlite::is_large(bytes, open) {
+            ENTRY_BYTES
+        } else {
+            bytes + ENTRY_BYTES
+        };
+        let before = self.unsaved.insert(seq, bytes).unwrap_or(0);
+        self.unsaved_bytes = (self.unsaved_bytes + bytes).saturating_sub(before);
     }
 
     /// Append one event, unless the projection drops it. Returns what clients
@@ -288,10 +319,13 @@ impl SessionWriter {
             envelope: envelope.clone(),
             anchor,
         });
-        let row_seq = self.apply(step, admitted, now_ms);
+        // Joining adds at most the event to a row.
+        let bytes = serde_json::to_vec(&envelope.event).map_or(0, |event| event.len());
+        let row_seq = self.apply(step, admitted, bytes, now_ms);
         self.projection
             .applied(&envelope.event, row_seq == Some(seq));
         if let Some(kind) = decision {
+            self.unsaved_bytes += ENTRY_BYTES;
             self.decisions.push(NewDecision {
                 source,
                 row_seq: row_seq.unwrap_or(seq),
@@ -302,12 +336,22 @@ impl SessionWriter {
         Some(Live { envelope, row_seq })
     }
 
-    /// Note which rows a step changed. A closing block is due at once.
-    fn apply(&mut self, step: Step, admitted: Option<&Admitted>, now_ms: i64) -> Option<u64> {
+    /// Note which rows a step changed, with `added` bytes. A closing block is
+    /// due at once.
+    fn apply(
+        &mut self,
+        step: Step,
+        admitted: Option<&Admitted>,
+        added: usize,
+        now_ms: i64,
+    ) -> Option<u64> {
         for row in step.closed {
+            let bytes = row_bytes(&row);
+            self.open_bytes.remove(&row.seq);
             // A large row moves out of the database when it closes, so it is
             // written once more.
-            if self.positions.is_unsaved(row.seq) || is_large(&row) {
+            if self.positions.is_unsaved(row.seq) || sqlite::is_large(bytes, false) {
+                self.charge(row.seq, bytes, false);
                 self.positions.touch(row.seq, None);
                 self.settled.insert(row.seq, row);
                 self.due_by(now_ms);
@@ -320,10 +364,18 @@ impl SessionWriter {
         }
         let seq = match step.row {
             RowChange::None => return None,
-            RowChange::OpenText { seq } | RowChange::OpenTool { seq, .. } => seq,
+            RowChange::OpenText { seq } | RowChange::OpenTool { seq, .. } => {
+                let bytes = self.open_bytes.entry(seq).or_default();
+                *bytes += added;
+                let bytes = *bytes;
+                self.charge(seq, bytes, true);
+                seq
+            }
             RowChange::Settled(row) => {
                 let seq = row.seq;
                 self.closed.remove(&seq);
+                self.open_bytes.remove(&seq);
+                self.charge(seq, row_bytes(&row), false);
                 self.settled.insert(seq, *row);
                 self.due_by(now_ms);
                 seq
@@ -335,7 +387,7 @@ impl SessionWriter {
 
     fn clear(&mut self, now_ms: i64) {
         let step = self.blocks.step(Input::Clear);
-        self.apply(step, None, now_ms);
+        self.apply(step, None, 0, now_ms);
         self.anchors.clear();
         self.snapshots.clear();
         self.projection.clear();
@@ -344,14 +396,18 @@ impl SessionWriter {
         self.positions.drop_rows_from(floor);
         self.settled.split_off(&floor);
         self.closed.split_off(&floor);
+        self.open_bytes.split_off(&floor);
+        self.unsaved_bytes -= self.unsaved.split_off(&floor).values().sum::<usize>();
         self.starts_at = self.next_seq;
         self.cleared = true;
     }
 
-    /// Take every unsaved change as one commit.
-    fn cut(&mut self, session_id: &str) -> Option<SessionCommit> {
-        let cut = self.positions.begin_cut()?;
+    /// Take every unsaved change as the last commit to write.
+    fn cut(&mut self, session_id: &str, now_ms: i64) {
+        let cut = self.positions.begin_cut();
         self.due_ms = None;
+        self.unsaved.clear();
+        let bytes = std::mem::take(&mut self.unsaved_bytes);
         let mut settled = std::mem::take(&mut self.settled);
         let mut rows: Vec<RowWrite> = std::mem::take(&mut self.closed)
             .into_iter()
@@ -375,9 +431,14 @@ impl SessionWriter {
                 (None, Some((kind, row))) => (Some(*kind), *row),
                 (None, None) => unreachable!("an unsaved row is either open or settled"),
             };
+            let payload = persisted_event_payload(row).expect("an event is JSON");
+            if kind.is_some() {
+                // The sum of its events is more than the joined row.
+                self.open_bytes.insert(seq, payload.to_string().len());
+            }
             rows.push(RowWrite {
                 seq,
-                payload: Some(persisted_event_payload(row).expect("an event is JSON")),
+                payload: Some(payload),
                 open: kind,
                 anchor_key: match &row.event {
                     Event::Update { update } => anchor_key(update),
@@ -386,7 +447,7 @@ impl SessionWriter {
                 consumed,
             });
         }
-        Some(SessionCommit {
+        let commit = SessionCommit {
             session_id: session_id.to_owned(),
             cleared_before: std::mem::take(&mut self.cleared).then_some(self.starts_at),
             next_seq: self.next_seq,
@@ -398,7 +459,34 @@ impl SessionWriter {
             skipped: cut.skipped,
             decisions: std::mem::take(&mut self.decisions),
             ops: std::mem::take(&mut self.new_ops),
-        })
+        };
+        self.outstanding.push_back(Outstanding {
+            commit,
+            bytes,
+            state: CommitState::Ready { at_ms: now_ms },
+            failures: 0,
+        });
+    }
+
+    /// Close the current commit once it is large enough. Called between
+    /// events: D cannot stop inside one.
+    fn cut_if_full(&mut self, session_id: &str, limit: usize, now_ms: i64) {
+        if self.unsaved_bytes >= limit {
+            self.cut(session_id, now_ms);
+        }
+    }
+
+    /// When the next commit can be written, and about how large it is.
+    fn next_commit(&self) -> Option<(i64, usize)> {
+        match self.outstanding.front() {
+            Some(first) => match first.state {
+                CommitState::Ready { at_ms } | CommitState::Retry { at_ms } => {
+                    Some((at_ms, first.bytes))
+                }
+                CommitState::InFlight => None,
+            },
+            None => self.due_ms.map(|due| (due, self.unsaved_bytes)),
+        }
     }
 }
 
@@ -439,7 +527,7 @@ impl TranscriptWriter {
     pub fn close(&mut self, session_id: &str) -> bool {
         let idle = self.sessions.get(session_id).is_none_or(|session| {
             session.due_ms.is_none()
-                && session.outstanding.is_none()
+                && session.outstanding.is_empty()
                 && session.positions.acks_due().is_empty()
         });
         if idle {
@@ -478,6 +566,7 @@ impl TranscriptWriter {
         read: impl FnOnce() -> Result<Vec<Observed>>,
     ) -> Result<MachineOutcome> {
         let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
+        let limit = self.policy.commit_bytes;
         let session = self.session(session_id)?;
         let admitted = match session
             .positions
@@ -523,6 +612,7 @@ impl TranscriptWriter {
         }
         session.positions.consume(admitted);
         session.due_by(checkpoint);
+        session.cut_if_full(session_id, limit, now_ms);
         Ok(MachineOutcome::Applied { live })
     }
 
@@ -557,6 +647,7 @@ impl TranscriptWriter {
         now_ms: i64,
     ) -> Result<HubOutcome> {
         ensure!(!op_id.is_empty(), "missing operation ID");
+        let limit = self.policy.commit_bytes;
         let session = self.session(session_id)?;
         if let Some(op) = session.ops.iter().find(|op| op.op_id == op_id) {
             return Ok(HubOutcome {
@@ -602,7 +693,7 @@ impl TranscriptWriter {
                 );
                 ensure!(!fork_id.is_empty() && fork_id != session_id, "invalid fork");
                 let step = session.blocks.step(Input::Freeze { before_seq });
-                session.apply(step, None, now_ms);
+                session.apply(step, None, 0, now_ms);
                 session.forks.push(ForkHold {
                     fork_id,
                     from: session.starts_at,
@@ -621,7 +712,9 @@ impl TranscriptWriter {
         }
         session.ops.push_back(op.clone());
         session.new_ops.push(op);
+        session.unsaved_bytes += ENTRY_BYTES;
         session.due_by(now_ms);
+        session.cut_if_full(session_id, limit, now_ms);
         Ok(HubOutcome {
             seq,
             repeated: false,
@@ -638,7 +731,7 @@ impl TranscriptWriter {
             if let Some(Outstanding {
                 state: CommitState::Retry { at_ms },
                 ..
-            }) = &mut session.outstanding
+            }) = session.outstanding.front_mut()
             {
                 *at_ms = i64::MIN;
             }
@@ -654,18 +747,13 @@ impl TranscriptWriter {
         }
         self.sessions
             .values()
-            .filter_map(|session| match &session.outstanding {
-                Some(outstanding) => match outstanding.state {
-                    CommitState::Retry { at_ms } => Some(at_ms),
-                    CommitState::InFlight => None,
-                },
-                None => session.due_ms,
-            })
+            .filter_map(|session| Some(session.next_commit()?.0))
             .min()
     }
 
-    /// The next commit, if one is due: one group for all due sessions. Report
-    /// it with [`Self::settled`] or [`Self::failed`] before the next call.
+    /// The next commit, if one is due: one group for the sessions that have
+    /// waited longest, up to [`WriterPolicy::commit_bytes`]. Report it with
+    /// [`Self::settled`] or [`Self::failed`] before the next call.
     ///
     /// A failed session commit is repeated alone, so a session that cannot be
     /// stored holds back only itself.
@@ -676,42 +764,49 @@ impl TranscriptWriter {
         let retry = self
             .sessions
             .iter()
-            .filter_map(|(id, session)| match session.outstanding.as_ref()?.state {
+            .filter_map(|(id, session)| match session.outstanding.front()?.state {
                 CommitState::Retry { at_ms } if at_ms <= now_ms => Some((at_ms, id.clone())),
                 _ => None,
             })
             .min();
-        let mut commits = Vec::new();
-        if let Some((_, id)) = retry {
-            if let Some(outstanding) = self
+        let due = if let Some((_, id)) = retry {
+            vec![id]
+        } else {
+            let mut due: Vec<_> = self
                 .sessions
-                .get_mut(&id)
-                .and_then(|session| session.outstanding.as_mut())
-            {
+                .iter()
+                .filter_map(|(id, session)| Some((session.next_commit()?, id)))
+                .filter(|((at_ms, _), _)| *at_ms <= now_ms)
+                .collect();
+            due.sort_unstable();
+            let mut bytes = 0;
+            due.into_iter()
+                .take_while(|((_, size), _)| {
+                    let first = bytes == 0;
+                    bytes += size.max(&1);
+                    first || bytes <= self.policy.commit_bytes
+                })
+                .map(|(_, id)| id.clone())
+                .collect()
+        };
+        let (mut commits, mut bytes) = (Vec::new(), 0);
+        for id in due {
+            let Some(session) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            if session.outstanding.is_empty() {
+                session.cut(&id, now_ms);
+            }
+            if let Some(outstanding) = session.outstanding.front_mut() {
                 outstanding.state = CommitState::InFlight;
                 commits.push(outstanding.commit.clone());
-            }
-        } else {
-            for (id, session) in &mut self.sessions {
-                if session.due_ms.is_none_or(|due| due > now_ms) {
-                    continue;
-                }
-                if let Some(commit) = session.cut(id) {
-                    session.outstanding = Some(Outstanding {
-                        commit: commit.clone(),
-                        state: CommitState::InFlight,
-                        failures: 0,
-                    });
-                    commits.push(commit);
-                }
+                bytes += outstanding.bytes;
+                self.in_flight.push(id);
             }
         }
-        if commits.is_empty() {
-            return None;
-        }
-        self.in_flight = commits.iter().map(|c| c.session_id.clone()).collect();
-        Some(Commit {
+        (!commits.is_empty()).then_some(Commit {
             at_ms: now_ms,
+            bytes,
             sessions: commits,
         })
     }
@@ -723,7 +818,7 @@ impl TranscriptWriter {
             let Some(session) = self.sessions.get_mut(&session_id) else {
                 continue;
             };
-            let Some(outstanding) = session.outstanding.take() else {
+            let Some(outstanding) = session.outstanding.pop_front() else {
                 continue;
             };
             session.positions.settle_cut();
@@ -749,7 +844,7 @@ impl TranscriptWriter {
             if let Some(outstanding) = self
                 .sessions
                 .get_mut(&session_id)
-                .and_then(|session| session.outstanding.as_mut())
+                .and_then(|session| session.outstanding.front_mut())
             {
                 let delay = first
                     .saturating_mul(1 << outstanding.failures.min(16))
@@ -765,7 +860,7 @@ impl TranscriptWriter {
     /// Sessions whose last commit failed, with the number of attempts.
     pub fn failing(&self) -> impl Iterator<Item = (&str, u32)> {
         self.sessions.iter().filter_map(|(id, session)| {
-            let failures = session.outstanding.as_ref()?.failures;
+            let failures = session.outstanding.front()?.failures;
             (failures > 0).then_some((id.as_str(), failures))
         })
     }

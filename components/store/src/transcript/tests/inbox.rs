@@ -24,6 +24,7 @@ fn row(seq: u64, payload: Option<Event>, open: Option<OpenKind>) -> RowWrite {
 
 fn commit(rows: Vec<RowWrite>, floor: u64, decisions: Vec<NewDecision>) -> Commit {
     Commit {
+        bytes: 0,
         at_ms: 1,
         sessions: vec![SessionCommit {
             session_id: "s".to_owned(),
@@ -190,18 +191,4 @@ fn a_frozen_row_can_close_but_never_change() {
     );
     let missing = commit(vec![row(7, None, None)], 5, Vec::new());
     assert!(record.commit(&missing).is_err());
-}
-
-#[test]
-fn a_commit_never_joins_one_that_may_still_roll_back() {
-    let mut record = TestRecord::new();
-    let commit = commit(vec![row(3, Some(turn_end()), None)], 0, vec![ended("a")]);
-    // The writer would acknowledge worker events that are not durable.
-    let joined = record
-        .ledger()
-        .atomically(|home| TranscriptRecord::commit(home, &commit));
-    assert!(joined.is_err());
-    assert!(record.dump().is_empty());
-    record.commit(&commit).unwrap();
-    assert_eq!(record.durable("s", "e"), 3);
 }

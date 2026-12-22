@@ -29,7 +29,7 @@
 //! anything beyond them until [`Positions::accept_missing`] names the reason,
 //! which is stored. The worker keeps everything until then.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Where in its connection an event arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +135,8 @@ pub struct Positions {
     epochs: BTreeMap<String, Epoch>,
     rows: BTreeMap<u64, Option<Consumed>>,
     skipped: Vec<Skipped>,
-    /// The positions of the cut being committed.
-    outstanding: Option<Vec<Position>>,
+    /// The positions of the cuts that are not durable yet, oldest first.
+    outstanding: VecDeque<Vec<Position>>,
 }
 
 impl Positions {
@@ -289,13 +289,10 @@ impl Positions {
         self.rows.split_off(&floor);
     }
 
-    /// Take everything unsaved. `None` while an earlier cut is not settled,
-    /// because D must not pass it. A failed commit is repeated with the same
-    /// cut; there is no way to give one back.
-    pub fn begin_cut(&mut self) -> Option<Cut> {
-        if self.outstanding.is_some() {
-            return None;
-        }
+    /// Take everything unsaved. Cuts are committed in the order they were
+    /// taken, so D never passes an earlier one. A failed commit is repeated
+    /// with the same cut; there is no way to give one back.
+    pub fn begin_cut(&mut self) -> Cut {
         let positions: Vec<_> = self
             .epochs
             .iter_mut()
@@ -308,17 +305,17 @@ impl Positions {
                 }
             })
             .collect();
-        self.outstanding = Some(positions.clone());
-        Some(Cut {
+        self.outstanding.push_back(positions.clone());
+        Cut {
             rows: std::mem::take(&mut self.rows),
             positions,
             skipped: std::mem::take(&mut self.skipped),
-        })
+        }
     }
 
-    /// The outstanding cut is durable: D moves to its end.
+    /// The oldest outstanding cut is durable: D moves to its end.
     pub fn settle_cut(&mut self) {
-        for position in self.outstanding.take().into_iter().flatten() {
+        for position in self.outstanding.pop_front().into_iter().flatten() {
             if let Some(epoch) = self.epochs.get_mut(&position.worker_epoch) {
                 epoch.durable = epoch.durable.max(position.durable);
             }

@@ -11,6 +11,7 @@ use crate::agent_model::Event;
 
 mod crash;
 mod inbox;
+mod ledger;
 mod legacy_projection;
 mod lifetime;
 mod position;
@@ -151,7 +152,8 @@ impl TestRecord {
 
 impl TranscriptRecord for TestRecord {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        self.ledger().load(session_id)
+        let cas = self.ledger().cas().clone();
+        sqlite::load(&self.db, &cas, session_id)
     }
 
     fn commit(&mut self, commit: &Commit) -> Result<()> {
@@ -163,7 +165,10 @@ impl TranscriptRecord for TestRecord {
                 bail!("injected failure")
             });
         }
-        TranscriptRecord::commit(self.ledger(), commit)?;
+        let staged = sqlite::stage(self.ledger().cas(), commit)?;
+        self.ledger().atomically(|home| {
+            home.core(|tx: &CoreTx<'_, TranscriptTables>| sqlite::apply(tx, commit, staged))
+        })?;
         if self.fault == Fault::LostReply {
             bail!("injected lost reply");
         }

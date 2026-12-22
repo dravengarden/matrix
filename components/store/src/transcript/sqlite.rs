@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -15,15 +16,17 @@ use super::record::{
     AppliedOp, Body, Commit, Consumption, Decision, Owner, PageRow, Reader, RowWrite,
     SessionCommit, StoredAnchor, StoredRow, StoredSession, TranscriptRecord,
 };
-use crate::actor_ledger::{CoreTables, CoreTx, HomeWriter, LocalCas, ObjectRef};
+use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass};
 use crate::persistence::blocks::OpenKind;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
 /// Operations a restarted writer still recognizes in each session.
 pub const RECENT_OPS: usize = 256;
-/// A closed row with more JSON bytes than this is stored as an Object. An open
-/// row stays inline: every checkpoint would leave another Object behind.
+/// A closed row with more JSON bytes than this is stored as an Object.
 pub const LARGE_ROW: usize = 64 * 1024;
+/// The same for an open row. It is higher, because every checkpoint of a large
+/// open row leaves another Object behind for the collector.
+pub const LARGE_OPEN_ROW: usize = 256 * 1024;
 /// How long a consumed decision is kept. A commit is repeated within seconds.
 pub const CONSUMED_RETENTION_MS: i64 = 7 * 86_400_000;
 
@@ -45,7 +48,7 @@ fn open_name(kind: OpenKind) -> &'static str {
 }
 
 /// The transcript's tables in the ledger. Install them at each start with
-/// [`HomeWriter::install_core`].
+/// [`Ledger::install_core`].
 pub struct TranscriptTables;
 
 impl CoreTables for TranscriptTables {
@@ -53,36 +56,65 @@ impl CoreTables for TranscriptTables {
     const STEPS: &'static [&'static str] = &[include_str!("schema.sql")];
 }
 
-impl TranscriptRecord for HomeWriter {
+/// Blocking. An async host uses [`store`].
+impl TranscriptRecord for Ledger {
     fn load(&mut self, session_id: &str) -> Result<Option<StoredSession>> {
-        let cas = self.cas().clone();
-        self.core(|tx: &Tx<'_>| load(tx, &cas, session_id))
+        self.read(|db| load(db, self.cas(), session_id))
     }
 
-    /// Success means durable, and the writer acknowledges worker events on
-    /// it. `atomically` refuses to run inside an open commit, which could
-    /// still roll back after this returns.
     fn commit(&mut self, commit: &Commit) -> Result<()> {
         let staged = stage(self.cas(), commit)?;
-        self.atomically(|home| home.core(|tx: &Tx<'_>| apply(tx, commit, staged)))
+        let commit = commit.clone();
+        self.write(class(&commit), move |home| {
+            home.core(|tx: &Tx<'_>| apply(tx, &commit, staged))
+        })
     }
+}
+
+/// A backup does not stop it: the worker would keep its output meanwhile, on
+/// some Machines without a limit.
+fn class(commit: &Commit) -> WriteClass {
+    WriteClass::Stream {
+        bytes: commit.bytes,
+    }
+}
+
+/// Store a commit. Success means durable, and only then may the caller report
+/// [`super::writer::TranscriptWriter::settled`]. On an error, also
+/// [`crate::actor_ledger::LedgerBusy`], it reports `failed`, and the writer
+/// repeats the commit.
+pub async fn store(ledger: &Ledger, commit: Arc<Commit>) -> Result<()> {
+    let (cas, large) = (ledger.cas().clone(), commit.clone());
+    let staged = tokio::task::spawn_blocking(move || stage(&cas, &large)).await??;
+    ledger
+        .core(class(&commit), move |tx: &Tx<'_>| {
+            apply(tx, &commit, staged)
+        })
+        .await
 }
 
 /// The Objects of a commit's large rows, by session and row.
 #[derive(Default)]
 pub struct Staged(HashMap<(String, u64), ObjectRef>);
 
-/// Publish the large rows of a commit. This writes and syncs files, so a host
-/// that shares the ledger calls it before it takes the ledger's lock.
+/// Whether a row of `bytes` is stored outside the ledger file.
+#[must_use]
+pub const fn is_large(bytes: usize, open: bool) -> bool {
+    bytes > if open { LARGE_OPEN_ROW } else { LARGE_ROW }
+}
+
+/// Publish the large rows of a commit. This writes and syncs files, so it runs
+/// before the commit goes to the ledger's writer thread. The result keeps the
+/// Objects from the collector until the commit holds them.
 pub fn stage(cas: &LocalCas, commit: &Commit) -> Result<Staged> {
     let mut staged = Staged::default();
     for session in &commit.sessions {
-        for row in session.rows.iter().filter(|row| row.open.is_none()) {
+        for row in &session.rows {
             let Some(payload) = &row.payload else {
                 continue;
             };
             let payload = payload.to_string();
-            if payload.len() > LARGE_ROW {
+            if is_large(payload.len(), row.open.is_some()) {
                 let object = cas.stage(payload.as_bytes())?;
                 staged
                     .0
@@ -360,6 +392,14 @@ fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A row's content, from its columns `payload` and, after it, `object`.
+fn content(cas: &LocalCas, row: &rusqlite::Row<'_>, payload: usize) -> Result<serde_json::Value> {
+    Ok(match row.get_ref(payload)?.as_str_or_null()? {
+        Some(payload) => serde_json::from_str(payload)?,
+        None => serde_json::from_slice(&cas.read(row.get_ref(payload + 1)?.as_str()?)?)?,
+    })
+}
+
 /// The state a writer resumes from.
 pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<StoredSession>> {
     let stored: Option<(i64, i64, i64, String, bool)> = db
@@ -390,7 +430,7 @@ pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<
         ..StoredSession::default()
     };
     let mut open = db.prepare_cached(
-        "SELECT seq,open_kind,payload FROM core_transcript_rows
+        "SELECT seq,open_kind,payload,object FROM core_transcript_rows
          WHERE session_id=? AND open_kind IS NOT NULL ORDER BY seq",
     )?;
     let mut rows = open.query([session_id])?;
@@ -401,7 +441,7 @@ pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<
                 "text" => OpenKind::Text,
                 _ => OpenKind::Tool,
             },
-            payload: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
+            payload: content(cas, row, 2)?,
         });
     }
     // SQLite takes the other columns from the row that has the maximum.
@@ -415,11 +455,7 @@ pub fn load(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<Option<
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         let snapshot = if key.starts_with(SUBAGENT_PREFIX) {
-            let payload: serde_json::Value = match row.get_ref(2)?.as_str_or_null()? {
-                Some(payload) => serde_json::from_str(payload)?,
-                None => serde_json::from_slice(&cas.read(row.get_ref(3)?.as_str()?)?)?,
-            };
-            Some(mark_of(&payload["update"]))
+            Some(mark_of(&content(cas, row, 2)?["update"]))
         } else {
             None
         };

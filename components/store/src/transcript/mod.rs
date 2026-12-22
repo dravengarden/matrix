@@ -12,8 +12,9 @@
 //! crash the worker replays from D, and the rows still marked open continue
 //! ([`crate::persistence::blocks`]).
 //!
-//! The home ledger ([`crate::actor_ledger::HomeWriter`]) owns the connection
-//! and is the [`record::TranscriptRecord`]. Nothing in production uses this
+//! The home ledger ([`crate::actor_ledger::Ledger`]) is the
+//! [`record::TranscriptRecord`]. Its writer thread shares commits with actors,
+//! so one transcript commit stays at about 1 MiB. Nothing in production uses this
 //! module yet.
 
 pub mod position;

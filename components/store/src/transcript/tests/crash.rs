@@ -53,7 +53,9 @@ struct Script {
 fn event(rng: &mut StdRng) -> Event {
     match rng.gen_range(0..1000) {
         0..=984 => random_event(rng),
-        985..=992 => super::text(&"x".repeat(LARGE_ROW + rng.gen_range(0..10))),
+        985..=992 => {
+            super::text(&"x".repeat(LARGE_ROW * rng.gen_range(1..5) + rng.gen_range(0..10)))
+        }
         _ => Event::Update {
             update: json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
                 "status": if rng.gen_bool(0.5) { "completed" } else { "pending" },
@@ -323,7 +325,11 @@ fn check(scripts: &[Script; 2], rng: &mut StdRng, counts: &mut Counts) -> TestRe
 
 fn run(scripts: &[Script; 2], rng: &mut StdRng, faulty: bool, counts: &mut Counts) -> TestRecord {
     let mut record = TestRecord::new();
-    let mut writer = TranscriptWriter::new(WriterPolicy::default());
+    let policy = WriterPolicy {
+        commit_bytes: [1, 2_000, 20_000, 1024 * 1024][rng.gen_range(0..4)],
+        ..WriterPolicy::default()
+    };
+    let mut writer = TranscriptWriter::new(policy);
     open_all(&mut writer, &mut record);
     let mut sources = scripts
         .each_ref()
@@ -377,7 +383,7 @@ fn run(scripts: &[Script; 2], rng: &mut StdRng, faulty: bool, counts: &mut Count
         if faulty && rng.gen_bool(0.04) {
             counts.crashes += 1;
             counts.mid_history += u64::from(!done);
-            writer = TranscriptWriter::new(WriterPolicy::default());
+            writer = TranscriptWriter::new(policy);
             // The writer's memory is what a crash loses; opening the ledger
             // again costs more and changes less.
             if rng.gen_bool(0.1) {
