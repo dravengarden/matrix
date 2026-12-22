@@ -880,6 +880,11 @@ impl SessionMeta {
             || self.workflow_parent_id.is_some()
             || self.workflow_agent_id.is_some()
             || self.workflow_agent_policy.is_some();
+        // A swarm worker is a durable subagent of its coordinator.
+        let swarm_subagent = has_any_swarm_identity
+            && self.subagent_policy.is_none()
+            && self.subagent_parent_id == self.swarm_coordinator_id;
+        let has_any_subagent = has_any_subagent && !swarm_subagent;
         let kind_count = usize::from(has_any_subagent)
             + usize::from(has_any_swarm_identity)
             + usize::from(has_any_workflow_identity);
@@ -888,7 +893,7 @@ impl SessionMeta {
                 "session cannot mix subagent, swarm worker, and workflow agent identities".into(),
             );
         }
-        if let Some(parent_id) = &self.subagent_parent_id {
+        if let Some(parent_id) = self.subagent_parent_id.as_ref().filter(|_| !swarm_subagent) {
             let valid = self
                 .subagent_policy
                 .as_ref()

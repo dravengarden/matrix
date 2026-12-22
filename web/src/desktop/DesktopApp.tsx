@@ -7,6 +7,7 @@ import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
 import { useProductAuth } from "../auth/ProductAuthGate";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
+import { useSessionPresence } from "../controlPlane";
 import { EditorExtensionsCommand } from "../editorExtensions/EditorExtensionsDialog";
 import { DesktopThemeShortcutHost } from "../settings/v4/DesktopThemeShortcutHost";
 import type { Mode as ThemeMode } from "../theme";
@@ -208,6 +209,7 @@ export function DesktopApp({
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
 }): React.JSX.Element {
+  useSessionPresence();
   // SettingsShell mounts DesktopThemeShortcutHost whenever it resolves `desktop`
   // (SurfaceContext kind === "desktop", else `(pointer: fine) and (hover: hover)`).
   // Match that condition here so `␣UT` stays active without mounting two dialogs.

@@ -10,6 +10,34 @@ mod clear;
 mod open;
 mod residency;
 use clear::clear_conversation;
+
+/// Commands that are rejected at the client-command gateway when targeting an
+/// orchestrated child session (Stage 2 Tier B subagent or Stage 3 Swarm worker).
+fn is_external_child_command_blocked(cmd: &crate::core::Inbound) -> bool {
+    use crate::core::Inbound;
+    matches!(
+        cmd,
+        Inbound::Prompt { .. }
+            | Inbound::Submit { .. }
+            | Inbound::RetryTurn { .. }
+            | Inbound::ResumeTurn { .. }
+            | Inbound::SetConfigOption { .. }
+            | Inbound::ResetSession { .. }
+            | Inbound::ActivateDraft { .. }
+            | Inbound::ActivateAllDrafts { .. }
+            | Inbound::RequestSendQueued { .. }
+            | Inbound::ForcePushQueued { .. }
+            | Inbound::AddDraft { .. }
+            | Inbound::EditDraft { .. }
+            | Inbound::RemoveDraft { .. }
+            | Inbound::ScheduleDraft { .. }
+            | Inbound::UnscheduleDraft { .. }
+            | Inbound::ClearQueue { .. }
+            | Inbound::ClearDrafts { .. }
+            | Inbound::SetPaused { .. }
+    )
+}
+
 #[cfg(test)]
 pub(in crate::server) use clear::{
     clear_conversation_checked, clear_conversation_with, clear_fenced,
@@ -122,7 +150,7 @@ pub fn refuse_command(
         return true;
     }
     if let Some(sid) = &session_id_for_err
-        && super::swarms::is_external_child_command_blocked(cmd)
+        && is_external_child_command_blocked(cmd)
         && state.hub.is_orchestrated_child(sid)
     {
         let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";

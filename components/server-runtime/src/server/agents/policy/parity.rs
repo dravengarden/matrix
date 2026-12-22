@@ -386,7 +386,7 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
         &child.id,
         Some(json!({"schema":1,"calls":{"enabled":false},"memory":{}})),
     );
-    let spawner = crate::server::swarms::spawn::policy_parent(state, &meta, &child.id).unwrap();
+    let spawner = state.hub.session_info(&child.id).unwrap().meta;
     let helper = registration("depth-two", &account, "local");
     reserve_orchestrated(state, &helper, &spawner)
         .await

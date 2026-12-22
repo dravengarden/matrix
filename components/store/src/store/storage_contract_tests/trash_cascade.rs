@@ -261,7 +261,7 @@ mod admission {
     }
 
     async fn approval_swarm_wakeup_contract(store: &Store) {
-        for id in ["coord", "parent", "sleeper"] {
+        for id in ["parent", "sleeper"] {
             store.insert_session(&session(id)).await.unwrap();
         }
         // Each admitted kind vetoes Trash.
@@ -291,32 +291,10 @@ mod admission {
             store.decide_approval_batch("parent", &[decline], 0, 2).await.unwrap(),
             DecideApprovalOutcome::Decided { decided, .. } if decided.len() == 1
         ));
-        store
-            .ensure_active_swarm(crate::store::swarms::EnsureSwarmRequest {
-                swarm_id: "sw".into(),
-                coordinator_session_id: "coord".into(),
-                owner_user_id: "o".into(),
-                provider_account_id: String::new(),
-                runtime_machine_id: "hawk".into(),
-                target_machine_id: "hawk".into(),
-                title: "swarm".into(),
-                clear_generation: 0,
-                now_ms: 1,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            trash(store, "coord").await,
-            TrashIdleResult::SessionRefused("coord".into())
-        );
         // Once trashed, every admission is refused without poisoning.
         for id in ["sleeper", "parent"] {
             assert_eq!(trash(store, id).await, TrashIdleResult::Moved);
         }
-        store
-            .set_sessions_trashed(&["coord".into()], Some(10))
-            .await
-            .unwrap();
         assert!(!store.upsert_wakeup("sleeper", 5, "wake").await.unwrap());
         assert!(store.load_wakeups().await.unwrap().is_empty());
         assert_eq!(
@@ -325,22 +303,6 @@ mod admission {
                 .await
                 .unwrap(),
             RecordApprovalOutcome::ParentUnavailable
-        );
-        assert!(
-            store
-                .ensure_active_swarm(crate::store::swarms::EnsureSwarmRequest {
-                    swarm_id: "sw-2".into(),
-                    coordinator_session_id: "coord".into(),
-                    owner_user_id: "o".into(),
-                    provider_account_id: String::new(),
-                    runtime_machine_id: "hawk".into(),
-                    target_machine_id: "hawk".into(),
-                    title: "swarm".into(),
-                    clear_generation: 0,
-                    now_ms: 1,
-                })
-                .await
-                .is_err()
         );
         // Concurrent wakeup admission and Trash: exactly one wins.
         for round in 0..8 {
