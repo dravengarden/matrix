@@ -294,8 +294,8 @@ pub fn inspect_quota_hold(
                 account_id: account.to_owned(),
                 provider_id: meta.provider.clone(),
                 quota_group: scope.map(str::to_owned),
-                cause_id: format!("acct:{account}:{}", scope.unwrap_or("all")),
-                cause_epoch: format!("until:{until}"),
+                cause_id: policy::canonical_outage_cause_id(&meta.provider, account, scope),
+                cause_epoch: policy::canonical_outage_epoch(Some(until)),
                 reason: policy::rate_limit_wait(scope, until),
                 reset_at_ms: Some(until),
                 control_revision: revision,
@@ -309,20 +309,37 @@ pub fn inspect_quota_hold(
         && let Some(until) = control.until_ms.filter(|until| *until > now_ms)
     {
         let scope = policy::rate_limit_scope(&control.reason);
-        return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
-            account_id: account.to_owned(),
-            provider_id: meta.provider.clone(),
-            quota_group: scope.map(str::to_owned),
-            cause_id: format!("acct:{account}:{}", scope.unwrap_or("all")),
-            cause_epoch: format!("until:{until}"),
-            reason: policy::rate_limit_wait(scope, until),
-            reset_at_ms: Some(until),
-            control_revision: revision,
-        });
+        if policy::rate_limit_applies(scope, group) {
+            return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
+                account_id: account.to_owned(),
+                provider_id: meta.provider.clone(),
+                quota_group: scope.map(str::to_owned),
+                cause_id: policy::canonical_outage_cause_id(&meta.provider, account, scope),
+                cause_epoch: policy::canonical_outage_epoch(Some(until)),
+                reason: policy::rate_limit_wait(scope, until),
+                reset_at_ms: Some(until),
+                control_revision: revision,
+            });
+        }
     }
     QuotaHoldCheck::None {
         control_revision: revision,
     }
+}
+
+/// Whether `account_id` is in a higher-severity non-quota control state
+/// (anything other than `Ok` or `RateLimited`).
+pub fn account_is_stopped(state: &Arc<AppState>, account_id: &str) -> bool {
+    let Some(controls) = of(state) else {
+        return false;
+    };
+    if !controls.cache.loaded.load(Ordering::Acquire) {
+        return false;
+    }
+    controls
+        .cache
+        .control(account_id)
+        .is_some_and(|c| !matches!(c.state, AccountState::Ok | AccountState::RateLimited))
 }
 
 /// Whether `account_id` currently has a unit-stopping control state or active

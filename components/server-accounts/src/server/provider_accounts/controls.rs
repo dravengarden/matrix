@@ -39,8 +39,8 @@ mod quota;
 mod reconcile;
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
-    ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, inspect_quota_hold,
-    quota_accounts, quota_changes, restore_quota_holds,
+    ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
+    inspect_quota_hold, quota_accounts, quota_changes, restore_quota_holds,
 };
 pub use reconcile::{start, turn_end_listener};
 
@@ -512,6 +512,12 @@ pub fn of(state: &Arc<AppState>) -> Option<Controls> {
         store: state.store.clone()?,
         cache: Arc::clone(&state.account_controls),
     })
+}
+
+/// The quota group the dispatch gate uses for `meta` (`None` when unknown or on
+/// legacy Antigravity releases).
+pub fn session_dispatch_group(state: &Arc<AppState>, meta: &SessionMeta) -> Option<&'static str> {
+    of(state).and_then(|controls| controls.dispatch_group(meta))
 }
 
 /// Why a governed session's queue stays parked now (cached view).

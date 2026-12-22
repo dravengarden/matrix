@@ -360,7 +360,7 @@ impl Store {
 }
 
 macro_rules! implement_journal {
-    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $not_deleted:literal, $current:literal, $seal_delete:expr, $contains:literal, $collation:literal) => {
+    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $not_deleted:literal, $current:literal, $seal_delete:expr, $clean_opt_in:expr, $contains:literal, $collation:literal) => {
         impl $backend {
             async fn plugin_uninstall_resolution(&self, operation: &str) -> Result<Option<ResolutionReceipt>> {
                 sql::query_as::<_, ResolutionRecord>(
@@ -555,6 +555,7 @@ macro_rules! implement_journal {
                         .bind(&intent.machine_id).bind(&intent.plugin_id).execute(&mut *tx).await?;
                     ensure!(changed.rows_affected() == 1, "uninstall session identity or deletion state changed");
                     ($seal_delete)(&mut tx, session, now).await?;
+                    ($clean_opt_in)(&mut tx, session).await?;
                 }
                 sql::query("UPDATE session_agents SET uninstalled_at_ms=$3 WHERE state='retired' AND provider=$2 AND session_id IN (SELECT id FROM sessions WHERE machine_id=$1)")
                     .bind(&intent.machine_id).bind(&intent.plugin_id).bind(now).execute(&mut *tx).await?;
@@ -573,6 +574,9 @@ implement_journal!(
     "deleted_at IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
     |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session),
+    |tx, session| crate::store::preferences::session_supervisor::remove_session_opt_in_pg(
+        tx, session
+    ),
     "strpos",
     r#""C""#
 );
@@ -590,6 +594,9 @@ implement_journal!(
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",
     |tx, session, now| crate::store::session_lineage::seal_lineage_on_delete_sqlite(
         tx, session, now
+    ),
+    |tx, session| crate::store::preferences::session_supervisor::remove_session_opt_in_sqlite(
+        tx, session
     ),
     "instr",
     "BINARY"
