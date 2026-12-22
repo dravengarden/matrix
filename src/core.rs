@@ -32,6 +32,7 @@ mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
 pub use review_defaults::LanguageServerTrust;
+use rule_inputs::{rule_now, rule_status};
 mod btw;
 pub mod session_continuation;
 mod session_fork;
@@ -52,6 +53,7 @@ mod hub_subagents;
 mod hub_wakeup;
 mod hub_wrap_up;
 use crate::matrix_session_rules::configuration::Previews as ConfigPreviews;
+use crate::matrix_session_rules::{Rules as _, flight, stop};
 pub use hub_config::ConfigOptionFilter;
 use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
@@ -457,9 +459,8 @@ impl Drop for DispatchOwnership {
     fn drop(&mut self) {
         if let Some(hub) = self.hub.upgrade()
             && let Some(session) = hub.sessions.lock().get_mut(&self.session)
-            && session.dispatch_pending == Some(self.epoch)
         {
-            session.dispatch_pending = None;
+            Hub::settle_flight(session, flight::Command::HandedOver { epoch: self.epoch });
         }
     }
 }
@@ -529,13 +530,6 @@ pub struct SessionInfo {
     pub drafts_count: usize,
 }
 
-/// Admission and delivery are separate facts for each recent dispatch.
-struct DispatchedPrompt {
-    cmid: String,
-    epoch: u64,
-    echoed: bool,
-}
-
 /// Per-session state: metadata + the seq-ordered event log.
 struct Session {
     worker_background: worker_background::WorkerBackground,
@@ -557,7 +551,7 @@ struct Session {
     runtime_epochs: runtime_epoch_fence::EpochFence,
     /// A user Clear is committing: queued prompts wait and Steer is refused.
     clear_pending: bool,
-    exit_flags: hub_queue::ExitFlags,
+    exit_flags: stop::State,
     active_turn_id: Option<String>,
     /// Active fork/handoff captures pinning this session against concurrent Clear.
     lineage_pins: usize,
@@ -651,7 +645,7 @@ struct Session {
     /// and the persisted user echo only this window knows the prompt already
     /// ran. Bounded; the echoed `cmid` in `log` covers the rest and survives a
     /// Controller restart.
-    dispatched_cmids: VecDeque<DispatchedPrompt>,
+    dispatched_cmids: VecDeque<flight::Dispatched>,
     dispatched_origins: HashMap<String, crate::prompt_origin::PromptDispatchRecord>,
     dispatched_origin_order: VecDeque<String>,
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
@@ -3064,7 +3058,7 @@ impl Hub {
                     machine_lineage: None,
                     runtime_epochs: Default::default(),
                     clear_pending: false,
-                    exit_flags: hub_queue::ExitFlags::default(),
+                    exit_flags: stop::State::default(),
                     active_turn_id: None,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
@@ -3414,7 +3408,7 @@ impl Hub {
                     );
                     (
                         true,
-                        s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited,
+                        s.exit_flags.may_revive() && s.meta.status == Status::Exited,
                     )
                 }
                 _ => (false, false),
@@ -3754,13 +3748,6 @@ impl Hub {
                 tracing::error!(session_id, "lifecycle ingress requires resident admission");
                 return false;
             }
-            // A completed turn is reported twice: first as `TurnEnded`, then as
-            // Busy -> Running. Whichever arrives first owns releasing the guard;
-            // the completion latch keeps the duplicate edge from releasing the
-            // NEXT prompt that the first edge may already have drained. A fresh
-            // Busy edge is the authoritative start of the next turn and rearms
-            // the latch. Starting -> Running must never release a guard because a
-            // revived worker can still have our prompt queued downstream.
             let was = s.meta.status;
             if expected.is_some_and(|expected| expected != (was, s.lifecycle_epoch)) {
                 return false;
@@ -3768,33 +3755,16 @@ impl Hub {
             if hub_events::idle_sandbox_loss(was, s.in_flight, status, detail.as_deref()) {
                 (status, detail) = (Status::Exited, None);
             }
-            if let Some(changed) =
-                Self::suppress_clean_recycle_under_failure_hold(s, was, status, detail.as_deref())
-            {
+            let Some(stop) = Self::stop_after(s, was, status, detail.as_deref()) else {
+                let changed = Self::stopped_after_failure(s);
                 drop(sessions);
                 if changed {
                     self.broadcast_session(session_id);
                 }
                 return true;
-            }
-            if status == Status::Busy && was != Status::Busy {
-                s.turn_completion_latched = false;
-            }
-            let completed_turn =
-                was == Status::Busy && status == Status::Running && !s.turn_completion_latched;
-            let terminated = matches!(
-                status,
-                Status::Exited | Status::Crashed | Status::Interrupted
-            );
-            if terminated || (completed_turn && s.dispatch_pending.is_none()) {
-                s.active_turn_id = None;
-            }
-            if (completed_turn || terminated) && s.dispatch_pending.is_none() {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.active_turn_compacting = false;
-                s.turn_completion_latched = true;
-            }
+            };
+            let (from, to) = (rule_status(was), rule_status(status));
+            Self::settle_flight(s, flight::Command::StatusChanged { from, to });
             self.advance_restart_epoch(session_id, s, was, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
@@ -3810,8 +3780,7 @@ impl Hub {
                         s.meta.provider_generation_digest.clone(),
                     )
                 });
-            let auto_revive_exit =
-                self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
+            let auto_revive_exit = self.settle_stop(session_id, s, stop);
             s.meta.recoverable_live_worker = false;
             self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;

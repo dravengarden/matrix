@@ -616,23 +616,14 @@ impl Hub {
         cmid: &str,
         expected_epoch: Option<u64>,
     ) -> bool {
-        let owns_guard = expected_epoch.map_or_else(
-            || {
-                s.dispatched_cmids
-                    .iter()
-                    .any(|seen| seen.cmid == cmid && seen.epoch == s.in_flight_epoch)
-            },
-            |epoch| epoch == s.in_flight_epoch,
-        );
         hub_dispatch_origin::remove_pending_echo(s, cmid);
-        if owns_guard && s.in_flight {
-            s.in_flight = false;
-            s.dispatch_pending = None;
-            Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
-            true
-        } else {
-            false
-        }
+        let owner = flight::owner(
+            &s.dispatched_cmids,
+            Some(cmid),
+            expected_epoch,
+            s.in_flight_epoch,
+        );
+        s.in_flight && Self::settle_flight(s, flight::Command::Return { owner }).is_some()
     }
 
     fn park_ordinary_recovery_draft(

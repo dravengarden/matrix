@@ -1075,6 +1075,7 @@
     "call:set_config_preference": 1,
     "call:set_setting": 1,
     "call:set_subagent_identity": 1,
+    "call:set_swarm_identity": 1,
     "call:stop_target": 2,
     "call:submit_automatic": 3,
     "call:upsert_subagent_definition": 1,
@@ -1082,8 +1083,7 @@
     "call:withdraw_subagent_notices_up_to": 1,
     "ordering:pending_commit_lock": 2,
     "ordering:sessions": 1,
-    "setting:SESSION_CONTEXT_PREFIX": 1,
-    "call:set_swarm_identity": 1
+    "setting:SESSION_CONTEXT_PREFIX": 1
   },
   "components/server-runtime/src/server/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 1,
@@ -1117,6 +1117,9 @@
   },
   "components/server-runtime/src/server/swarms.rs": {
     "call:set_config_preference": 1
+  },
+  "components/server-runtime/src/server/swarms/effects.rs": {
+    "call:stop_target": 1
   },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
@@ -1919,10 +1922,12 @@
     "call:set_provider_update_when_idle": 1,
     "call:set_setting": 3,
     "call:set_status_if_revision": 1,
+    "call:settle_flight": 2,
+    "call:settle_stop": 1,
+    "call:stop_after": 1,
     "call:submit_automatic": 1,
     "call:sync_emit": 2,
     "call:sync_worker_background_for_status": 1,
-    "call:update_exit_revive_flags": 1,
     "ordering:folders": 2,
     "ordering:sessions": 40,
     "ordering:settings": 4,
@@ -1974,8 +1979,7 @@
   },
   "src/core/context_rollover.rs": {
     "call:settle_context_usage": 2,
-    "ordering:sessions": 15,
-    "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "ordering:sessions": 14,
     "store_write:UpdateSessionUsage": 1
   },
   "src/core/experiments.rs": {
@@ -2023,6 +2027,7 @@
     "call:release_matching_in_flight_guard": 2,
     "call:remove_pending_echo": 1,
     "call:settle_explicit_locked": 1,
+    "call:settle_flight": 2,
     "call:write_receipts_locked": 1,
     "ordering:DispatchOwnership": 1,
     "ordering:pending_commit_lock": 1,
@@ -2046,7 +2051,6 @@
     "store_write:UpdatePending": 2
   },
   "src/core/hub_managed_calls/withdrawals.rs": {
-    "call:clear_durable_handoff_head_if_matching": 1,
     "call:emit_pending": 1,
     "call:emit_pending_with_notice_ops": 1,
     "call:finish_committed_recovery_park": 2,
@@ -2057,6 +2061,7 @@
     "call:record_parked_recovery_cmid": 1,
     "call:remove_pending_echo": 2,
     "call:settle_explicit_locked": 1,
+    "call:settle_flight": 1,
     "ordering:pending_commit_lock": 2,
     "ordering:sessions": 15
   },
@@ -2101,7 +2106,6 @@
   },
   "src/core/hub_queue.rs": {
     "call:cancel_draft_timer": 1,
-    "call:clear_durable_handoff_head_if_matching": 2,
     "call:drain_decision": 1,
     "call:drain_head": 4,
     "call:drain_head_inner": 4,
@@ -2121,6 +2125,7 @@
     "call:set_resource_wait": 1,
     "call:set_setting": 1,
     "call:settle_explicit_locked": 2,
+    "call:settle_flight": 4,
     "call:take_dispatch_intent": 1,
     "call:take_due_deferred_drafts": 3,
     "call:take_requeue_claim_release": 1,
@@ -2165,11 +2170,10 @@
     "call:set_resource_wait": 5,
     "call:set_setting": 2,
     "call:settle_explicit_locked": 1,
-    "call:take_settled_receipts": 1,
     "call:write_receipts_locked": 1,
     "ordering:sessions": 9,
     "setting:SESSION_HELD_SENDS_PREFIX": 1,
-    "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "store_write:PutSetting": 1
   },
   "src/core/hub_queue/retry.rs": {
@@ -2190,17 +2194,17 @@
     "ordering:sessions": 10
   },
   "src/core/hub_queue/turn_lifecycle.rs": {
-    "call:clear_durable_handoff_head_if_matching": 1,
     "call:emit_pending": 1,
     "call:project_runtime_status": 1,
     "call:record_restart_interruption_at": 1,
     "call:reset_worker_background": 1,
-    "call:set_setting": 2,
+    "call:set_setting": 1,
     "call:set_status": 1,
     "call:set_status_if_revision": 3,
+    "call:settle_flight": 6,
     "ordering:sessions": 6,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 2,
-    "setting:SESSION_HIBERNATED_PREFIX": 1
+    "setting:SESSION_HIBERNATED_PREFIX": 2
   },
   "src/core/hub_subagents.rs": {
     "call:set_setting": 7,
@@ -2215,6 +2219,7 @@
   "src/core/hub_superagent.rs": {
     "call:note_dispatched": 1,
     "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
     "ordering:DispatchOwnership": 1,
     "ordering:sessions": 5
   },
@@ -2433,10 +2438,10 @@
     "call:arm_startup_cleanup": 2,
     "call:settle_startup": 3,
     "ordering:sessions": 5,
-    "ordering:settings": 6,
+    "ordering:settings": 4,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
-    "setting:SESSION_STARTUP_HISTORY_PREFIX": 2,
-    "store_write:PutSetting": 3
+    "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
+    "store_write:PutSetting": 1
   },
   "src/core/worker_background.rs": {
     "call:apply_snapshot": 2,
@@ -2648,8 +2653,5 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
-  },
-  "components/server-runtime/src/server/swarms/effects.rs": {
-    "call:stop_target": 1
   }
 }

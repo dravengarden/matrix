@@ -1,6 +1,7 @@
 //! The Hub's per-session send queue and drafts: dispatch, draining, delivery holds, submission, queue and draft edits, and scheduled drafts.
 
 use super::*;
+use crate::matrix_session_rules::{queue, schedule};
 
 mod draft_transfers;
 mod drain_metrics;
@@ -18,7 +19,6 @@ mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
-pub(in crate::core) use turn_lifecycle::ExitFlags;
 
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
@@ -46,18 +46,6 @@ pub(super) struct SteerReservation {
     pub row_id: String,
     pub text: String,
     pub content: Vec<serde_json::Value>,
-}
-
-/// Why a session's queue head stays queued, or that it may be dispatched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DrainDecision {
-    Dispatch,
-    Trashed,
-    NotReady,
-    Paused,
-    Empty,
-    ContextHold,
-    Editing,
 }
 
 impl Hub {
@@ -209,23 +197,20 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if s.delivery_hold.as_deref() != Some(operation)
-                || s.clear_pending
-                || s.handoff_fences.blocks_dispatch()
-                || self.native_fork_staging(session_id)
-                || !self.context_allows_dispatch(session_id, Some(operation))
-                || s.meta.status != Status::Running
-                || s.in_flight
-                || s.dispatch_pending.is_some()
-            {
+            let gate = queue::Gate {
+                fork_staging: self.native_fork_staging(session_id),
+                ..Self::gate(s)
+            };
+            let owns = s.delivery_hold.as_deref() == Some(operation);
+            if !queue::interrupts(gate, owns, || {
+                self.context_allows_dispatch(session_id, Some(operation))
+            }) {
                 return false;
             }
             if Self::prompt_already_accepted(s, operation) {
                 return true;
             }
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.dispatch_pending = Some(s.in_flight_epoch);
+            Self::settle_flight(s, flight::Command::Dispatch);
             Self::note_dispatched(s, Some(operation));
             DispatchReq {
                 ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
@@ -247,47 +232,67 @@ impl Hub {
         true
     }
 
-    /// The drain policy: whether the queue head may be dispatched now, or why
-    /// it stays queued. Pure over the session; the context check runs only
-    /// when every earlier condition passed, in the same order as before.
-    pub(super) fn drain_decision(
-        s: &Session,
-        allow_revive: bool,
-        manual: bool,
-        context_allows: impl FnOnce(Option<&str>) -> bool,
-    ) -> DrainDecision {
-        // A trashed session holds its queue until it is restored.
-        if s.trash_pending || s.meta.trashed_at_ms.is_some() {
-            return DrainDecision::Trashed;
+    /// What stands between the session and its next prompt.
+    pub(super) fn gate(s: &Session) -> queue::Gate {
+        queue::Gate {
+            status: rule_status(s.meta.status),
+            free: !s.in_flight && s.dispatch_pending.is_none(),
+            trashed: s.trash_pending || s.meta.trashed_at_ms.is_some(),
+            delivery_hold: s.delivery_hold.is_some(),
+            clearing: s.clear_pending,
+            moving: s.handoff_fences.blocks_dispatch(),
+            fork_staging: s.native_fork_staging,
         }
-        if !Self::ready(s, allow_revive) {
-            return DrainDecision::NotReady;
-        }
-        // The user MANUALLY paused the drain (the ⏸ toggle) → hold the queue
-        // after the running turn finishes. A manual send still
-        // overrides (the user can force a specific message through).
-        if !manual && s.meta.paused {
-            return DrainDecision::Paused;
-        }
-        let Some(head) = s.queue.first() else {
-            return DrainDecision::Empty;
+    }
+
+    pub(super) fn ready(s: &Session, allow_revive: bool) -> bool {
+        Self::gate(s).ready(allow_revive)
+    }
+
+    /// The queue as a drain or a new prompt finds it.
+    pub(super) fn queue_facts(s: &Session) -> queue::Queue {
+        let head = s.queue.first();
+        let editing = match s.editing.as_deref() {
+            None => queue::Editing::Nothing,
+            Some(id) if s.drafts.iter().any(|m| m.id == id) => queue::Editing::Draft,
+            Some(id) if head.is_some_and(|head| head.id == id) => queue::Editing::Head,
+            Some(_) => queue::Editing::Row,
         };
-        if s.handoff_fences.holds_notice(head.cmid.as_deref())
-            || !context_allows(head.cmid.as_deref())
-        {
-            return DrainDecision::ContextHold;
+        queue::Queue {
+            paused: s.meta.paused,
+            empty: head.is_none(),
+            editing,
+            awaits_target: s.explicit.awaits_target(),
+            head_requested: s.explicit_head(),
         }
-        // Editing a queued message pauses the whole queue auto-drain; editing a
-        // scheduled draft protects only that draft's fire timer without freezing
-        // the unrelated queue. Manual sends always override.
-        let editing_draft = s
-            .editing
-            .as_deref()
-            .is_some_and(|id| s.drafts.iter().any(|m| m.id == id));
-        if !manual && s.editing.is_some() && !editing_draft {
-            return DrainDecision::Editing;
-        }
-        DrainDecision::Dispatch
+    }
+
+    fn drain_decision(
+        &self,
+        session_id: &str,
+        s: &Session,
+        by: queue::Drain,
+        revive: bool,
+    ) -> queue::Decision {
+        let head = s.queue.first();
+        let cmid = head.and_then(|head| head.cmid.as_deref());
+        queue::drain(
+            Self::gate(s),
+            Self::queue_facts(s),
+            by,
+            revive,
+            || {
+                !s.handoff_fences.holds_notice(cmid)
+                    && self.context_allows_dispatch(session_id, cmid)
+            },
+            || {
+                head.is_some_and(|head| {
+                    self.is_row_withdrawing(session_id, &head.id)
+                        || s.steer_reservations.values().any(|r| r.row_id == head.id)
+                        || cmid.is_some_and(|cid| self.is_notice_withdrawing(session_id, cid))
+                })
+            },
+        )
     }
 
     /// The drain policy for one session as the drain would evaluate it now.
@@ -297,31 +302,15 @@ impl Hub {
         session_id: &str,
         allow_revive: bool,
         manual: bool,
-    ) -> Option<DrainDecision> {
+    ) -> Option<queue::Decision> {
+        let by = if manual {
+            queue::Drain::Requested
+        } else {
+            queue::Drain::Automatic
+        };
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        Some(Self::drain_decision(s, allow_revive, manual, |cmid| {
-            self.context_allows_dispatch(session_id, cmid)
-        }))
-    }
-
-    pub(super) fn ready(s: &Session, allow_revive: bool) -> bool {
-        let can = if allow_revive {
-            matches!(
-                s.meta.status,
-                Status::Running | Status::Exited | Status::Crashed | Status::Interrupted
-            )
-        } else {
-            s.meta.status == Status::Running
-        };
-        can && !s.in_flight
-            && !s.trash_pending
-            && s.meta.trashed_at_ms.is_none()
-            && s.dispatch_pending.is_none()
-            && s.delivery_hold.is_none()
-            && !s.clear_pending
-            && !s.handoff_fences.blocks_dispatch()
-            && !s.native_fork_staging
+        Some(self.drain_decision(session_id, s, by, allow_revive))
     }
 
     /// Dispatch the head of a session's queue if it can take a turn and the head
@@ -362,47 +351,16 @@ impl Hub {
             {
                 return;
             }
-            let effective_revive = allow_revive
-                || (s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited);
-            let decision = Self::drain_decision(s, effective_revive, manual, |cmid| {
-                self.context_allows_dispatch(session_id, cmid)
-            });
-            if decision != DrainDecision::Dispatch {
-                return;
-            }
-            // Only maintenance's eligibility-checked retry delivers a head
-            // that waits for its Machine or is a held Send now.
-            if !manual && !retry && s.head_awaits_retry() {
-                return;
-            }
-            // A retried explicit send carries no caller of its own: it must
-            // not take a row out from under the terminal editing it. A refused
-            // dispatch requeues the row under a new id, which that editor reads
-            // as a sent message and parks its buffer as a duplicate draft. The
-            // retry resumes once the edit is saved or abandoned.
-            // A caller-less manual drain is a retried explicit send: it needs
-            // a head that carries the intent. Another terminal may have sent,
-            // removed or reordered the held row since maintenance read the
-            // flag; the next row then gets no bypass.
-            if manual && trigger.is_none() && !s.explicit_head() {
-                return;
-            }
-            if manual
-                && trigger.is_none()
-                && s.queue
-                    .first()
-                    .is_some_and(|head| s.editing.as_deref() == Some(head.id.as_str()))
-            {
-                return;
-            }
-            if s.queue.first().is_some_and(|head| {
-                self.is_row_withdrawing(session_id, &head.id)
-                    || s.steer_reservations.values().any(|r| r.row_id == head.id)
-                    || head
-                        .cmid
-                        .as_deref()
-                        .is_some_and(|cid| self.is_notice_withdrawing(session_id, cid))
-            }) {
+            let by = match (manual, trigger, retry) {
+                (true, Some(_), _) => queue::Drain::Requested,
+                // A caller-less manual drain repeats a request that waited.
+                (true, None, _) => queue::Drain::RepeatedRequest,
+                (false, _, true) => queue::Drain::Retry,
+                (false, _, false) => queue::Drain::Automatic,
+            };
+            let revive =
+                allow_revive || (s.exit_flags.may_revive() && s.meta.status == Status::Exited);
+            if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
                 return;
             }
             let mut head = s.queue.remove(0);
@@ -429,9 +387,7 @@ impl Hub {
                 explicit: head.explicit.clone(),
             };
             let carried = s.take_dispatch_intent(&mut head, &dispatch_cmid, command);
-            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
-            s.in_flight = true;
-            s.dispatch_pending = Some(s.in_flight_epoch);
+            Self::settle_flight(s, flight::Command::Dispatch);
             s.durable_handoff_head = Some((s.in_flight_epoch, handoff_row));
             Self::note_dispatched(s, Some(&dispatch_cmid));
             DispatchReq {
@@ -524,9 +480,9 @@ impl Hub {
         let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                Self::clear_durable_handoff_head_if_matching(s, None)
+                let owner = flight::Owner::Current;
+                Self::settle_flight(s, flight::Command::Return { owner })
+                    .is_some_and(|over| over.copy_expired)
             } else {
                 false
             }
@@ -681,11 +637,10 @@ impl Hub {
                 if unconditional_clear {
                     // Direct caller owns the current dispatch attempt; release guard and
                     // drop any unhanded durable_handoff_head since the row is returning.
-                    s.in_flight = false;
-                    s.dispatch_pending = None;
-                    Self::clear_durable_handoff_head_if_matching(s, None);
+                    let owner = flight::Owner::Current;
+                    Self::settle_flight(s, flight::Command::Return { owner });
                     if let Some(c) = cmid.as_deref() {
-                        s.dispatched_cmids.retain(|seen| seen.cmid != c);
+                        flight::forget(&mut s.dispatched_cmids, c, None);
                         hub_dispatch_origin::remove_pending_echo(s, c);
                     }
                 } else {
@@ -703,7 +658,7 @@ impl Hub {
                     s.restore_dispatch_intent(index, cmid.as_deref(), explicit);
                     (held != s.explicit_head(), false)
                 } else {
-                    let index = usize::from(s.explicit_head());
+                    let index = queue::return_position(s.explicit_head());
                     let id = self.next_qid();
                     let restored = cmid.clone();
                     s.queue.insert(
@@ -732,6 +687,16 @@ impl Hub {
         }
     }
 
+    /// Whether something in progress owns the row or the queue `edit` changes.
+    /// Edits of all rows (`None`) skip steered rows themselves.
+    fn refuses_edit(&self, s: &Session, edit: queue::Edit, row: Option<&str>) -> bool {
+        let respects = edit.respects();
+        (respects.trash && self.reject_reserved_trash_mutation(s, None))
+            || (respects.returning && s.handoff_fences.cancel_pending)
+            || (respects.steered
+                && row.is_some_and(|id| s.steer_reservations.values().any(|r| r.row_id == id)))
+    }
+
     /// Drop one queued prompt. Returns whether the row was still queued.
     pub fn remove_queued(&self, session_id: &str, id: &str) -> bool {
         let (removed, settled, dropped_reservation) = {
@@ -739,10 +704,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return false;
-            }
-            if s.handoff_fences.cancel_pending {
+            if self.refuses_edit(s, queue::Edit::Remove, Some(id)) {
                 return false;
             }
             let settled = submit::extract_notice_settlements(s.queue.iter().filter(|m| m.id == id));
@@ -781,7 +743,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if s.handoff_fences.cancel_pending {
+            if self.refuses_edit(s, queue::Edit::Cancel, None) {
                 return false;
             }
             let before = s.queue.len();
@@ -814,13 +776,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return false;
-            }
-            if s.handoff_fences.cancel_pending {
-                return false;
-            }
-            if s.steer_reservations.values().any(|r| r.row_id == id) {
+            if self.refuses_edit(s, queue::Edit::Rewrite, Some(id)) {
                 return false;
             }
             if text.trim().is_empty() && content.is_empty() {
@@ -861,10 +817,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return;
-            }
-            if s.handoff_fences.cancel_pending {
+            if self.refuses_edit(s, queue::Edit::ClearAll, None) {
                 return;
             }
             let settled = submit::extract_notice_settlements(
@@ -932,10 +885,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return false;
-            }
-            if s.steer_reservations.values().any(|r| r.row_id == id) {
+            if self.refuses_edit(s, queue::Edit::Promote, Some(id)) {
                 return false;
             }
             let Some(pos) = s.queue.iter().position(|m| m.id == id) else {
@@ -963,10 +913,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return;
-            }
-            if s.steer_reservations.values().any(|r| r.row_id == id) {
+            if self.refuses_edit(s, queue::Edit::MoveToDrafts, Some(id)) {
                 return;
             }
             if let Some(pos) = s.queue.iter().position(|m| m.id == id) {
@@ -997,23 +944,20 @@ impl Hub {
     }
 
     fn take_due_deferred_drafts(s: &mut Session, keep_editing_id: Option<&str>) -> Vec<String> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now = rule_now();
         let mut kept = Vec::new();
         let mut due = Vec::new();
         for draft_id in std::mem::take(&mut s.deferred_scheduled_drafts) {
-            if keep_editing_id == Some(draft_id.as_str())
-                || s.steer_reservations.values().any(|r| r.row_id == draft_id)
-            {
-                kept.push(draft_id);
-                continue;
-            }
-            if s.drafts.iter().any(|m| {
-                m.id == draft_id
-                    && m.schedule
-                        .as_ref()
-                        .is_some_and(|sc| sc.fire_at_ms <= now_ms)
-            }) {
-                due.push(draft_id);
+            let schedule = s.drafts.iter().find(|m| m.id == draft_id);
+            let draft = schedule::Draft {
+                fire_at_ms: schedule.and_then(|m| Some(m.schedule.as_ref()?.fire_at_ms)),
+                in_use: keep_editing_id == Some(draft_id.as_str())
+                    || s.steer_reservations.values().any(|r| r.row_id == draft_id),
+            };
+            match draft.released(now) {
+                schedule::DraftDue::Send => due.push(draft_id),
+                schedule::DraftDue::Defer => kept.push(draft_id),
+                schedule::DraftDue::Stale => {}
             }
         }
         s.deferred_scheduled_drafts = kept;
@@ -1279,10 +1223,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if self.reject_reserved_trash_mutation(s, None) {
-                return;
-            }
-            if s.handoff_fences.cancel_pending {
+            if self.refuses_edit(s, queue::Edit::Reorder, None) {
                 return;
             }
             sort_by_id_order(&mut s.queue, order, |m| &m.id);
