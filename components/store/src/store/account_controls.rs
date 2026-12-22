@@ -310,7 +310,11 @@ macro_rules! implementation {
                 // more severe state) written meanwhile is never replaced.
                 let (next, reason, until) = raise.state;
                 let raised = current_state != AccountState::Blocked
-                    && next.severity() >= current_state.severity();
+                    && next.severity() >= current_state.severity()
+                    && !crate::account_controls::claude_hold::keeps(
+                        (current_state, &current_reason),
+                        (next, reason),
+                    );
                 if !raised && !raise.stop_units {
                     return Ok(false);
                 }

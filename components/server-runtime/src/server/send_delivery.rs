@@ -191,6 +191,11 @@ pub fn begin(
     {
         return Err(refusal.into());
     }
+    // Steering reaches the running worker without the dispatcher's gates.
+    if let Some(reason) = super::provider_accounts::controls::claude_hold(&state.accounts, session)
+    {
+        return Err(reason);
+    }
     let blocks = build_prompt_blocks(text, content).ok_or("empty prompt")?;
     let fences = state.plugin_lifecycle_fences.read();
     if let Some(refusal) = provider_fence_key_for_session(&state.hub, session)
@@ -335,6 +340,10 @@ async fn interrupt_once(
         super::provider_accounts::retirement::session_refusal(&state.accounts, session)
     {
         return refuse(refusal);
+    }
+    if let Some(reason) = super::provider_accounts::controls::claude_hold(&state.accounts, session)
+    {
+        return refuse(&reason);
     }
     if state.supervisor.delivery_target(session).as_ref() != Some(target) {
         return refuse("the captured turn has changed");

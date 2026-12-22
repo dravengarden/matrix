@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod claude_hold;
 pub mod quota_hold;
 
 /// The proxy's JSON-RPC error prefix of a backend refusal (`proxy.mjs`).
@@ -521,7 +522,12 @@ pub fn gate(input: &GateInput<'_>) -> Gate {
                     }
                 }
             }
-            state => return Gate::Park(state.describe_for(&control.provider_id).into()),
+            state => {
+                let hold = claude_hold::describe(&control.reason)
+                    .filter(|_| state == AccountState::VerificationRequired);
+                let text = hold.unwrap_or_else(|| state.describe_for(&control.provider_id));
+                return Gate::Park(text.into());
+            }
         }
     }
     Gate::Proceed { clears_rate_limit }

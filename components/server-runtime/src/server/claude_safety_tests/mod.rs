@@ -32,6 +32,19 @@ trait Controller: Sized {
     async fn submit(&self, session: &str, id: &str, text: &str);
     /// The agent asked to be woken, and that time has already passed.
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
+    /// The owner completes a new sign-in to the account.
+    async fn sign_in_again(&self);
+    /// Start that sign-in; its result comes with [`Self::finish_sign_in`].
+    async fn begin_sign_in(&self) -> login::Started;
+    async fn finish_sign_in(&self, started: login::Started);
+    /// Send a queued message into the turn that runs now.
+    async fn steer(&self, session: &str, id: &str);
+    /// The store takes no change of an account until the result is dropped.
+    async fn stall_account_writes(&self) -> Box<dyn std::any::Any>;
+    /// Every waiting session waits for memory now, whatever it waited for.
+    async fn run_short_of_memory(&self);
+    /// The owner releases the account's hold.
+    async fn release_account(&self);
     /// Lose the Machine connection and connect again.
     async fn reconnect(&mut self, machine: &machine::Machine);
     /// What the Controller knows about its sessions, for a failure message.
@@ -61,6 +74,38 @@ macro_rules! suite {
             #[tokio::test]
             async fn an_overdue_wakeup_fires_once() {
                 cases::an_overdue_wakeup_fires_once::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_rejected_sign_in_holds_the_account_until_the_next_one() {
+                cases::a_rejected_sign_in_holds_the_account_until_the_next_one::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_requested_verification_holds_until_a_person_releases_it() {
+                cases::a_requested_verification_holds_until_a_person_releases_it::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn steering_waits_for_the_hold_in_the_queue() {
+                cases::steering_waits_for_the_hold_in_the_queue::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_command_past_the_account_gate_still_waits_for_the_hold() {
+                cases::a_command_past_the_account_gate_still_waits_for_the_hold::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_crash_before_the_hold_is_stored_loses_no_refusal() {
+                cases::a_crash_before_the_hold_is_stored_loses_no_refusal::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_worker_refused_while_it_starts_holds_the_account() {
+                cases::a_worker_refused_while_it_starts_holds_the_account::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn released_sessions_start_in_turn_whatever_they_wait_for() {
+                cases::released_sessions_start_in_turn_whatever_they_wait_for::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn an_ordinary_failure_holds_no_other_session() {
+                cases::an_ordinary_failure_holds_no_other_session::<Subject>().await;
             }
         }
     };

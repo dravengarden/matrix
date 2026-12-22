@@ -5,7 +5,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 
-use crate::provider_account::{NativeIdentity, NativeProfileReceipt};
+use crate::provider_account::{NativeIdentity, NativeProfileReceipt, ProviderAccountId};
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::store::Store;
 use crate::store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request};
@@ -15,6 +15,7 @@ use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 pub(super) const MACHINE: &str = "hawk";
 
 const LOGIN: &str = "claude-safety-login";
+const LOGIN_AGAIN: &str = "claude-safety-login-again";
 const METHOD: &str = "claude-subscription";
 
 pub(super) async fn sign_in(store: &Store, directory: &Path) {
@@ -42,15 +43,46 @@ pub(super) async fn sign_in(store: &Store, directory: &Path) {
     else {
         panic!("the account was not created");
     };
+    let login = begin(store, LOGIN, created.account_id.clone(), &recipient).await;
+    finish(store, login).await;
+}
+
+/// The owner signs in to the same account again: a new credential generation.
+pub(super) async fn sign_in_again(store: &Store) {
+    let login = begin_again(store).await;
+    finish(store, login).await;
+}
+
+/// The same until the Machine has signed in. Its identity is not verified yet,
+/// and until it is, nothing of the account is sent.
+pub(super) async fn begin_again(store: &Store) -> Started {
+    let account = profile(store).await.account_id;
+    let recipient = store.machine_encryption_public_key(MACHINE).await.unwrap();
+    begin(store, LOGIN_AGAIN, account, &recipient.unwrap()).await
+}
+
+/// A sign-in whose identity is still to be verified.
+pub(super) struct Started {
+    login: &'static str,
+    registry_revision: i64,
+    completion: NativeCompletion,
+}
+
+async fn begin(
+    store: &Store,
+    login: &'static str,
+    account_id: ProviderAccountId,
+    recipient: &str,
+) -> Started {
     let request = Request {
-        account_id: created.account_id.clone(),
+        account_id,
         machine_id: MACHINE.into(),
         provider_version: "1.0.0".into(),
         generation_digest: format!("sha256:{}", "a".repeat(64)),
         method: METHOD.into(),
     };
     let claim = store
-        .claim_native_provider_login(OWNER_ID, LOGIN, &request)
+        .claim_native_provider_login(OWNER_ID, login, &request)
         .await
         .unwrap();
     let scope = DispatchScope {
@@ -58,7 +90,7 @@ pub(super) async fn sign_in(store: &Store, directory: &Path) {
         recipient_fingerprint: crate::digest::hex_sha256(recipient.as_bytes()),
     };
     store
-        .with_provider_login_dispatch(OWNER_ID, LOGIN, &claim, &scope, || Ok(()))
+        .with_provider_login_dispatch(OWNER_ID, login, &claim, &scope, || Ok(()))
         .await
         .unwrap();
     let completion = NativeCompletion {
@@ -81,11 +113,24 @@ pub(super) async fn sign_in(store: &Store, directory: &Path) {
         },
     };
     store
-        .record_native_login_completion(OWNER_ID, LOGIN, &completion)
+        .record_native_login_completion(OWNER_ID, login, &completion)
         .await
         .unwrap();
+    Started {
+        login,
+        registry_revision: scope.registry_revision,
+        completion,
+    }
+}
+
+pub(super) async fn finish(store: &Store, started: Started) {
+    let Started {
+        login,
+        registry_revision,
+        completion,
+    } = started;
     store
-        .bind_native_login_identity(OWNER_ID, LOGIN, &completion, scope.registry_revision)
+        .bind_native_login_identity(OWNER_ID, login, &completion, registry_revision)
         .await
         .unwrap();
 }
