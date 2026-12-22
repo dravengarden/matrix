@@ -2226,6 +2226,13 @@
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "store_write:PutSetting": 1
   },
+  "src/core/hub_queue/missed_timers.rs": {
+    "call:arm_draft_timer": 1,
+    "call:arm_wakeup_timer": 1,
+    "call:publish_pending_snapshot": 1,
+    "call:settle_timers": 1,
+    "ordering:sessions": 1
+  },
   "src/core/hub_queue/retry.rs": {
     "call:drain_head": 2,
     "call:restore_externalized_images": 1,
@@ -2477,6 +2484,7 @@
   },
   "src/core/session_trash.rs": {
     "call:arm_draft_timer": 1,
+    "call:arm_wakeup_timer": 1,
     "call:begin_folder_tx": 2,
     "call:claim_trash_deletion_batch": 1,
     "call:commit_reserved_trash": 1,
@@ -2485,6 +2493,7 @@
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
+    "call:settle_timers": 1,
     "call:sync_broadcast": 3,
     "call:sync_emit": 2,
     "ordering:folders": 15,
