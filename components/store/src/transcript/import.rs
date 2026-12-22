@@ -33,6 +33,10 @@ use crate::transcript_anchors::anchor_key;
 /// How much of the old rows one step reads, compares and writes.
 const STEP_BYTES: usize = 1024 * 1024;
 
+/// Sessions of this Provider do not move in this release, whatever else the
+/// session used. They come last, in a release of their own.
+const STAYS: &str = "claude-code";
+
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
 /// Whether sessions may move at all: this release has to put the format in use,
@@ -152,6 +156,10 @@ async fn copy_rows(
     session_id: &str,
     head: &TranscriptHead,
 ) -> Result<Copied> {
+    ensure!(
+        head.providers.iter().all(|provider| provider != STAYS),
+        "transcript_stays: a session that used {STAYS} does not move"
+    );
     let id = session_id.to_owned();
     let begin = move |tx: &Tx<'_>| begin(tx, &id);
     ledger.core(WriteClass::Command, begin).await?;
@@ -201,10 +209,19 @@ pub async fn finish(
 ) -> Result<Option<Copied>> {
     gate.check()?;
     store.expect_ledger_images().await?;
-    finish_noted(gate, store, ledger, session_id, handover, at_ms).await
+    let moved = finish_noted(gate, store, ledger, session_id, handover, at_ms, true).await?;
+    // The ledger has decided. Without this the mark only says less.
+    if let Err(error) = store.mark_transcript(session_id, true).await {
+        tracing::warn!(
+            session_id,
+            error = format!("{error:#}"),
+            "moved transcript keeps its first mark"
+        );
+    }
+    Ok(moved)
 }
 
-/// [`finish`] for a Store that is not written at all.
+/// [`finish`]. Without `mark` it writes nothing to the Store.
 pub(super) async fn finish_noted(
     gate: &Gate,
     store: &Store,
@@ -212,6 +229,7 @@ pub(super) async fn finish_noted(
     session_id: &str,
     handover: Handover,
     at_ms: i64,
+    mark: bool,
 ) -> Result<Option<Copied>> {
     let (id, reader) = (session_id.to_owned(), ledger.clone());
     let moved = tokio::task::spawn_blocking(move || reader.read(|db| is_moved(db, &id)));
@@ -253,7 +271,19 @@ pub(super) async fn finish_noted(
         ensure!(moved == 1, "no import of this session is in progress");
         sqlite::apply_session(tx, &commit, &mut sqlite::Staged::default(), at_ms)
     };
-    ledger.core(WriteClass::Command, seal).await?;
+    if mark {
+        // No reader may take the old rows for the transcript from the commit on.
+        store.mark_transcript(session_id, false).await?;
+    }
+    if let Err(error) = ledger.core(WriteClass::Command, seal).await {
+        let (id, reader) = (session_id.to_owned(), ledger.clone());
+        let moved = tokio::task::spawn_blocking(move || reader.read(|db| is_moved(db, &id)));
+        // While the ledger does not answer the mark stays, and asks it later.
+        if mark && matches!(moved.await?, Ok(false)) {
+            store.unmark_transcript(session_id).await?;
+        }
+        return Err(error);
+    }
     Ok(Some(copied))
 }
 
@@ -440,13 +470,14 @@ impl Changes {
         for (row, object) in self.rows {
             let at = sql_int(row.old.seq)?;
             let digest = object.as_ref().map(|object| object.digest().to_owned());
+            let labels = sqlite::Labels::of(&row.content);
             if let Some(object) = object {
                 tx.hold(&sqlite::row_holder(session_id, at), object)?;
             }
             tx.prepare_cached(
                 "INSERT INTO core_transcript_rows(session_id,seq,anchor_key,payload,object,
-                     created_at_ms,updated_at_ms)
-                 VALUES(?1,?2,?3,?4,?5,?6,?6)",
+                     created_at_ms,updated_at_ms,event_kind,update_kind,cmid)
+                 VALUES(?1,?2,?3,?4,?5,?6,?6,?7,?8,?9)",
             )?
             .execute(params![
                 session_id,
@@ -454,7 +485,10 @@ impl Changes {
                 row.anchor,
                 digest.is_none().then_some(row.old.payload),
                 digest,
-                row.old.at_ms
+                row.old.at_ms,
+                labels.event,
+                labels.update,
+                labels.cmid
             ])?;
             sqlite::keep_images(tx, session_id, at, &row.content)?;
         }

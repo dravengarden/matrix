@@ -18,6 +18,8 @@ pub struct TranscriptHead {
     pub forks: Vec<(String, u64)>,
     /// Which row each anchor names now.
     pub anchors: HashMap<String, u64>,
+    /// Every Provider that the session uses or used, once each.
+    pub providers: Vec<String>,
     /// A fork of the session is being made, and reads rows that no lineage
     /// record names yet.
     pub forking: bool,
@@ -74,6 +76,14 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .context("SELECT SQLite forks in progress")?;
+        let providers: Vec<String> = sql::query_scalar(
+            "SELECT provider FROM sessions WHERE id = ?1 \
+             UNION SELECT provider FROM session_agents WHERE session_id = ?1 ORDER BY 1",
+        )
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await
+        .context("SELECT SQLite transcript providers")?;
         let anchors: Vec<(String, i64)> =
             sql::query_as("SELECT anchor_key, seq FROM transcript_anchors WHERE session_id = ?1")
                 .bind(session_id)
@@ -92,6 +102,7 @@ impl Store {
                 .into_iter()
                 .map(|(key, seq)| Ok((key, unsigned(seq)?)))
                 .collect::<Result<_>>()?,
+            providers,
             forking: forking != 0,
         }))
     }
