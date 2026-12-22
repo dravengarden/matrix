@@ -40,7 +40,7 @@ const LEFT: &[(&str, usize)] = &[
     ("store/sqlite/session_metadata.rs", 2),
     ("store/sqlite/startup.rs", 12),
     ("store/transcript_anchors.rs", 15),
-    ("store/turn_cache_facts/queries.rs", 12),
+    ("store/turn_cache_facts/queries.rs", 4),
     ("store/workflows/agent_queries.rs", 1),
 ];
 

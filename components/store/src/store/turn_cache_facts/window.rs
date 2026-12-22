@@ -42,19 +42,21 @@ impl Window {
     ) -> Result<Self> {
         let agent = segments.agent(end);
         let mut before = end;
+        // Nearly always the first one found.
+        let mut limit = 1;
         let previous = loop {
             let earlier = Find {
                 range: 0..before,
                 kinds: &[TURN_END],
                 order: Order::Newest,
-                limit: 32,
+                limit,
                 ..Find::default()
             };
             let earlier = rows.outline(&earlier).await?;
             let own = earlier.iter().find(|row| segments.agent(row.seq) == agent);
             match (own, earlier.last()) {
                 (Some(row), _) => break Some((row.seq, row.at_ms)),
-                (None, Some(last)) => before = last.seq,
+                (None, Some(last)) => (before, limit) = (last.seq, 32),
                 (None, None) => break None,
             }
         };
@@ -121,10 +123,7 @@ impl Window {
                 window.renewed = true;
             } else if is(row, "compaction_update") {
                 window.compacted |= row.text("/update/status") == Some("completed");
-            } else if !prompted
-                && is(row, "user_message_chunk")
-                && row.text("/update/_meta/cowboyDelivery") != Some("current_turn")
-            {
+            } else if !prompted && is(row, "user_message_chunk") && !row.steers() {
                 prompted = true;
                 window.prompt_origin = classify_prompt_origin(&row.payload);
                 let gap = window.previous.map(|(_, end_ms)| row.at_ms - end_ms);

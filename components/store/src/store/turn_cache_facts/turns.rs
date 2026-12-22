@@ -19,6 +19,22 @@ pub(super) struct Scan {
     pub(super) completed: bool,
 }
 
+pub(super) const SEGMENTS: &str = "SELECT start_seq, agent_no FROM session_agent_segments \
+     WHERE session_id = $1 ORDER BY start_seq";
+
+macro_rules! known {
+    ($created:literal) => {
+        concat!(
+            "SELECT f.turn_end_seq FROM turn_cache_facts f \
+             JOIN sessions s ON s.id = f.session_id \
+             WHERE s.id = $1 AND f.session_created_at_ms = ",
+            $created
+        )
+    };
+}
+pub(super) const KNOWN_PG: &str = known!("round(extract(epoch FROM s.created_at) * 1000)::bigint");
+pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
+
 macro_rules! all {
     ($store:expr, $query:expr $(, $value:expr)*) => {
         match &$store.backend {
@@ -43,6 +59,47 @@ async fn turn(rows: &mut Transcript<'_>, segments: &Segments, end: Row) -> Resul
     })
 }
 
+/// The turn that ends at `end`, `None` when no turn ends there.
+pub(super) async fn ended(
+    rows: &mut Transcript<'_>,
+    segments: &Segments,
+    end: u64,
+) -> Result<Option<Turn>> {
+    let end = rows.row(end).await?;
+    match end.filter(|row| row.text("/kind") == Some("turn_end")) {
+        Some(end) => Ok(Some(turn(rows, segments, end).await?)),
+        None => Ok(None),
+    }
+}
+
+/// The turns among the rows of `page` that are not in `known` and not older
+/// than `cutoff_ms`, how many rows that were, and the last of a full page.
+pub(super) async fn missing(
+    rows: &mut Transcript<'_>,
+    segments: &Segments,
+    known: &[(i64,)],
+    cutoff_ms: i64,
+    page: &Find<'_>,
+) -> Result<(Vec<Turn>, usize, Option<i64>)> {
+    let known: HashSet<i64> = known.iter().map(|(seq,)| *seq).collect();
+    let found = rows.outline(page).await?;
+    let mut turns = Vec::new();
+    for row in &found {
+        if row.event.as_deref() != Some("turn_end")
+            || row.at_ms < cutoff_ms
+            || known.contains(&i64::try_from(row.seq)?)
+        {
+            continue;
+        }
+        let turn = ended(rows, segments, row.seq).await?;
+        turns.push(turn.context("a turn end is gone")?);
+    }
+    let full = found.len() == page.limit;
+    let last = found.last().filter(|_| full);
+    let last = last.map(|row| i64::try_from(row.seq)).transpose()?;
+    Ok((turns, found.len(), last))
+}
+
 impl Store {
     /// Record the cache facts of the turn that ends at `turn_end`, from the
     /// session's transcript. For a session in the ledger, which cannot do it in
@@ -62,12 +119,10 @@ impl Store {
         let segments = self.agent_segments(session_id).await?;
         let turn = {
             let mut rows = self.transcript(session_id).await?;
-            let end = rows.row(turn_end).await?;
-            let end = end.filter(|row| row.text("/kind") == Some("turn_end"));
-            let Some(end) = end else {
-                return Ok(false);
-            };
-            turn(&mut rows, &segments, end).await?
+            ended(&mut rows, &segments, turn_end).await?
+        };
+        let Some(turn) = turn else {
+            return Ok(false);
         };
         let mode = if live {
             ProjectionMode::Live
@@ -81,9 +136,7 @@ impl Store {
     }
 
     async fn agent_segments(&self, session_id: &str) -> Result<Segments> {
-        let query = "SELECT start_seq, agent_no FROM session_agent_segments \
-                     WHERE session_id = $1 ORDER BY start_seq";
-        let segments = all!(self, query, session_id).context("read agent segments")?;
+        let segments = all!(self, SEGMENTS, session_id).context("read agent segments")?;
         Ok(Segments(segments))
     }
 
@@ -157,35 +210,17 @@ impl Store {
         cutoff_ms: i64,
         scan: &mut Scan,
     ) -> Result<Option<i64>> {
-        let query = "SELECT f.turn_end_seq FROM turn_cache_facts f \
-                     JOIN sessions s ON s.id = f.session_id WHERE s.id = $1 \
-                     AND f.session_created_at_ms = ";
-        let created = match &self.backend {
-            StorageBackend::Postgres(_) => "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-            StorageBackend::Sqlite(_) => "s.created_at_ms",
+        let known = match &self.backend {
+            StorageBackend::Postgres(_) => KNOWN_PG,
+            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
         };
-        let known: Vec<(i64,)> = all!(self, &format!("{query}{created}"), session)?;
-        let known: HashSet<i64> = known.into_iter().map(|(seq,)| seq).collect();
+        let known: Vec<(i64,)> = all!(self, known, session)?;
         let segments = self.agent_segments(session).await?;
         let mut rows = self.transcript(session).await?;
-        let found = rows.outline(page).await?;
-        scan.rows += found.len();
-        for row in &found {
-            if row.event.as_deref() != Some("turn_end")
-                || row.at_ms < cutoff_ms
-                || known.contains(&i64::try_from(row.seq)?)
-            {
-                continue;
-            }
-            let end = rows.row(row.seq).await?.context("a turn end is gone")?;
-            let turn = turn(&mut rows, &segments, end).await?;
-            scan.turns.push((session.to_owned(), turn));
-        }
-        let full = found.len() == page.limit;
-        let last = found
-            .last()
-            .filter(|_| full)
-            .map(|row| i64::try_from(row.seq));
-        Ok(last.transpose()?)
+        let (turns, seen, last) = missing(&mut rows, &segments, &known, cutoff_ms, page).await?;
+        scan.rows += seen;
+        scan.turns
+            .extend(turns.into_iter().map(|turn| (session.to_owned(), turn)));
+        Ok(last)
     }
 }

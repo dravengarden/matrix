@@ -16,6 +16,11 @@ impl Row {
     pub(super) fn text(&self, path: &str) -> Option<&str> {
         self.payload.pointer(path)?.as_str()
     }
+
+    /// Whether this prompt went into a turn that was running.
+    pub(super) fn steers(&self) -> bool {
+        self.text("/update/_meta/cowboyDelivery") == Some("current_turn")
+    }
 }
 
 impl Transcript<'_> {
@@ -70,8 +75,7 @@ impl Transcript<'_> {
         let mut boundary = None;
         self.each(later, |row| {
             let ends = row.text("/kind") == Some("turn_end")
-                || (row.text("/cmid").is_some_and(|other| other != cmid)
-                    && row.text("/update/_meta/cowboyDelivery") != Some("current_turn"));
+                || (row.text("/cmid").is_some_and(|other| other != cmid) && !row.steers());
             if !ends {
                 return ControlFlow::Continue(());
             }

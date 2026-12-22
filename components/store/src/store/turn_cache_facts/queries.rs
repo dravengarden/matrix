@@ -25,17 +25,20 @@ use transactions::{
     begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
 };
 
+use turns::{KNOWN_PG, KNOWN_SQLITE, SEGMENTS, ended, missing};
 use window::{Segments, Window};
 
 use super::{
     AccountCacheMetrics, BackfillProgress, CacheMetricsCoverage, CacheMetricsTotals,
     DEFAULT_RETENTION_DAYS, MAX_AGENT_SESSION_ID_BYTES, MAX_MODELS_IN_RESPONSE, MAX_RECENT_TURNS,
     MAX_VERSION_BYTES, ModelCacheMetrics, ResumeCauseInput, SessionCacheMetrics, TurnCacheFact,
-    classify_prompt_origin, classify_resume_cause, extract_session_model, normalize_stop_reason,
+    classify_resume_cause, extract_session_model, normalize_stop_reason,
     normalize_turn_usage_for_provider, sanitize_text,
 };
 use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
+use crate::store::transcript_steps::TURN_END;
+use crate::store::transcripts::{Find, Within};
 use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,7 +333,6 @@ macro_rules! impl_turn_cache_backend {
         $project_fn:ident,
         $project_missing_session_fn:ident,
         $project_one_fn:ident,
-        $window_fn:ident,
         $write_fact_fn:ident,
         $session_snapshot_fn:ident,
         $backfill_state_fn:ident,
@@ -341,17 +343,8 @@ macro_rules! impl_turn_cache_backend {
         $db:ty,
         $storage:ty,
         $row_ty:ty,
-        $ts_expr:literal,
-        $e_ts_expr:literal,
         $sess_created_expr:literal,
-        $s_created_expr:literal,
-        $kind_expr:literal,
-        $e_kind_expr:literal,
-        $update_expr:literal,
-        $status_expr:literal,
-        $delivery_expr:literal,
-        $lifecycle_status_expr:literal,
-        $lifecycle_detail_expr:literal,
+        $known:expr,
         $bool_true:literal,
         $owner_eq_expr:literal,
         $min_fn:literal
@@ -502,167 +495,26 @@ macro_rules! impl_turn_cache_backend {
             }))
         }
 
-        /// The window of a turn from rows that `tx` may just have written.
-        #[allow(clippy::too_many_lines)]
-        async fn $window_fn(
-            tx: &mut sqlx::Transaction<'_, $db>,
-            session_id: &str,
-            agent_no: i32,
-            seq: i64,
-        ) -> Result<Window> {
-            // Locate the immediate preceding canonical TurnEnd directly in
-            // `events` by indexed `(session_id, seq)` so live projection never
-            // depends on backfill ordering and automatically respects Clear.
-            let prev_sql = concat!(
-                "SELECT seq, ", $ts_expr, " AS ts_ms \
-                 FROM events \
-                 WHERE session_id = $1 AND seq < $2 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$3 AND ", $kind_expr, " = 'turn_end' \
-                 ORDER BY seq DESC LIMIT 1"
-            );
-            let prev: Option<(i64, i64)> = sql::query_as(prev_sql)
-                .bind(session_id)
-                .bind(seq)
-                .bind(agent_no)
-                .fetch_optional(&mut **tx)
-                .await?;
-
-            let mut prev_turn_seq = prev.map(|(prev_seq, _)| prev_seq);
-            let mut window_start = prev_turn_seq.unwrap_or(-1_i64);
-            let mut prev_turn_end_ms = prev.map(|(_, prev_ms)| prev_ms);
-
-            // Resolve the latest `context_cleared` boundary FIRST so pre-clear
-            // rollover/compaction markers can never classify a post-clear turn.
-            let clear_sql = concat!(
-                "SELECT MAX(seq) FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 \
-                   AND ", $kind_expr, " = 'update' \
-                   AND ", $update_expr, " = $4"
-            );
-            let cleared_seq: Option<i64> = sql::query_scalar(clear_sql)
-                .bind(session_id)
-                .bind(window_start)
-                .bind(seq)
-                .bind(crate::context_rollover::CLEAR_UPDATE)
-                .fetch_one(&mut **tx)
-                .await?;
-            if let Some(cs) = cleared_seq {
-                prev_turn_seq = None;
-                prev_turn_end_ms = None;
-                window_start = cs;
-            }
-
-            let switched_sql = concat!("SELECT seq,payload FROM events WHERE session_id=$1 AND seq>$2 AND seq<$3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 AND ", $update_expr, "=$5 ORDER BY seq");
-            let switched: Vec<(i64, Value)> = sql::query_as(switched_sql).bind(session_id).bind(window_start).bind(seq).bind(agent_no).bind(crate::context_rollover::AGENT_SWITCH_UPDATE).fetch_all(&mut **tx).await?;
-            let mut agent_switched = false;
-            for (marker_seq, payload) in switched {
-                if crate::context_rollover::resumes_native(&payload["update"]) {
-                    agent_switched = true;
-                } else {
-                    prev_turn_seq = None;
-                    prev_turn_end_ms = None;
-                    window_start = marker_seq;
-                    agent_switched = false;
-                }
-            }
-
-            let markers_sql = concat!(
-                "SELECT \
-                   CAST(COALESCE(MAX(CASE WHEN ", $update_expr, " = $5 THEN 1 ELSE 0 END), 0) AS BIGINT), \
-                   CAST(COALESCE(MAX(CASE WHEN ", $update_expr, " = 'compaction_update' \
-                                     AND ", $status_expr, " = 'completed' THEN 1 ELSE 0 END), 0) AS BIGINT) \
-                 FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
-                   AND ", $kind_expr, " = 'update' \
-                   AND ", $update_expr, " IN ($5, 'compaction_update')"
-            );
-            let (renewed_i, compacted_i): (i64, i64) = sql::query_as(markers_sql)
-                .bind(session_id)
-                .bind(window_start)
-                .bind(seq)
-                .bind(agent_no)
-                .bind(crate::context_rollover::MARKER)
-                .fetch_one(&mut **tx)
-                .await?;
-            let renewed = renewed_i != 0;
-            let compacted = compacted_i != 0;
-
-            let prompt_sql = concat!(
-                "SELECT ", $ts_expr, " AS ts_ms, payload \
-                 FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
-                   AND ", $kind_expr, " = 'update' \
-                   AND ", $update_expr, " = 'user_message_chunk' \
-                   AND COALESCE(", $delivery_expr, ", '') != 'current_turn' \
-                 ORDER BY seq ASC LIMIT 1"
-            );
-            let prompt_row = sql::query(prompt_sql)
-                .bind(session_id)
-                .bind(window_start)
-                .bind(seq)
-                .bind(agent_no)
-                .fetch_optional(&mut **tx)
-                .await?;
-            let (prompt_origin, idle_gap_ms) = match prompt_row {
-                Some(row) => {
-                    let prompt_ts_ms: i64 = row.try_get("ts_ms")?;
-                    let payload: Value = row.try_get("payload")?;
-                    let origin = classify_prompt_origin(&payload);
-                    let gap = prev_turn_end_ms
-                        .filter(|prev_ms| prompt_ts_ms >= *prev_ms)
-                        .map(|prev_ms| prompt_ts_ms - prev_ms);
-                    (origin, gap)
-                }
-                None => ("unknown".to_owned(), None),
-            };
-
-            let lifecycle_sql = concat!(
-                "SELECT \
-                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " = 'exited' \
-                                     AND ", $lifecycle_detail_expr, " = 'hibernated' THEN 1 ELSE 0 END), 0) AS BIGINT), \
-                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited') THEN 1 ELSE 0 END), 0) AS BIGINT) \
-                 FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
-                   AND ", $kind_expr, " = 'lifecycle'"
-            );
-            let (hibernated_i, restarted_i): (i64, i64) = sql::query_as(lifecycle_sql)
-                .bind(session_id)
-                .bind(window_start)
-                .bind(seq)
-                .bind(agent_no)
-                .fetch_one(&mut **tx)
-                .await?;
-            let hibernated_between = hibernated_i != 0;
-            let worker_restarted_between = restarted_i != 0;
-            Ok(Window {
-                previous: prev_turn_seq.zip(prev_turn_end_ms),
-                agent_switched,
-                renewed,
-                compacted,
-                prompt_origin,
-                idle_gap_ms,
-                hibernated: hibernated_between,
-                restarted: worker_restarted_between,
-            })
-        }
-
+        /// Read the turn from rows that `tx` may just have written.
         async fn $project_one_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
-            seq: i64,
-            occurred_at_ms: i64,
-            stop_reason: &str,
-            usage: Option<&TurnUsage>,
+            turn_end: u64,
             mode: ProjectionMode,
         ) -> Result<bool> {
-            let Some(session) = $session_snapshot_fn(tx, session_id, seq).await? else {
+            let segments = Segments(
+                sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?,
+            );
+            let turn = match Store::transcript_in(&mut **tx, session_id).await? {
+                Within::Here(mut rows) => ended(&mut rows, &segments, turn_end).await?,
+                // Its rows are not written here either: `project_turn_end`.
+                Within::Moved => None,
+            };
+            let Some(turn) = turn else {
                 return Ok(false);
             };
-            let turn = Turn {
-                seq,
-                at_ms: occurred_at_ms,
-                stop_reason: stop_reason.to_owned(),
-                usage: usage.cloned(),
-                window: $window_fn(tx, session_id, session.agent_no, seq).await?,
+            let Some(session) = $session_snapshot_fn(tx, session_id, turn.seq).await? else {
+                return Ok(false);
             };
             $write_fact_fn(tx, session_id, &session, &turn, mode).await
         }
@@ -826,7 +678,6 @@ macro_rules! impl_turn_cache_backend {
             tx: &mut sqlx::Transaction<'_, $db>,
             events: &[Envelope],
             newly_inserted_turn_ends: &std::collections::HashSet<(String, u64)>,
-            now_ms: i64,
         ) -> Result<()> {
             let mut turn_ends: Vec<&Envelope> = events
                 .iter()
@@ -836,20 +687,7 @@ macro_rules! impl_turn_cache_backend {
                 return Ok(());
             }
             turn_ends.sort_by_key(|envelope| (&envelope.session_id, envelope.seq));
-            let ts_sql = concat!(
-                "SELECT ", $ts_expr, " AS ts_ms FROM events WHERE session_id = $1 AND seq = $2"
-            );
             for envelope in turn_ends {
-                let Event::TurnEnd { stop_reason, usage } = &envelope.event else {
-                    continue;
-                };
-                let seq = i64::try_from(envelope.seq).context("turn_end seq i64 overflow")?;
-                let occurred_at_ms = sql::query_scalar::<_, i64>(ts_sql)
-                    .bind(&envelope.session_id)
-                    .bind(seq)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .unwrap_or(now_ms);
                 let mode = if newly_inserted_turn_ends
                     .contains(&(envelope.session_id.clone(), envelope.seq))
                 {
@@ -857,16 +695,7 @@ macro_rules! impl_turn_cache_backend {
                 } else {
                     ProjectionMode::Replay
                 };
-                $project_one_fn(
-                    tx,
-                    &envelope.session_id,
-                    seq,
-                    occurred_at_ms,
-                    stop_reason,
-                    usage.as_ref(),
-                    mode,
-                )
-                .await?;
+                $project_one_fn(tx, &envelope.session_id, envelope.seq, mode).await?;
             }
             Ok(())
         }
@@ -881,52 +710,27 @@ macro_rules! impl_turn_cache_backend {
             let cutoff_ms = chrono::Utc::now()
                 .timestamp_millis()
                 .saturating_sub(DEFAULT_RETENTION_DAYS.saturating_mul(86_400_000));
-            let sql = concat!(
-                "SELECT e.seq, ", $e_ts_expr, " AS ts_ms, e.payload \
-                 FROM events e \
-                 JOIN sessions s ON s.id = e.session_id \
-                 LEFT JOIN turn_cache_facts f \
-                   ON f.session_id = e.session_id \
-                  AND f.session_created_at_ms = ", $s_created_expr, " \
-                  AND f.turn_end_seq = e.seq \
-                 WHERE e.session_id = $1 \
-                   AND ", $e_kind_expr, " = 'turn_end' \
-                   AND f.session_id IS NULL \
-                   AND ", $e_ts_expr, " >= $2 \
-                 ORDER BY e.seq ASC"
+            let segments = Segments(
+                sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?,
             );
-            let missing = sql::query(sql)
-                .bind(session_id)
-                .bind(cutoff_ms)
-                .fetch_all(&mut **tx)
-                .await
-                .with_context(|| format!("select unprojected TurnEnds before delete for {session_id}"))?;
-            let mut inserted = 0usize;
-            for row in missing {
-                let seq: i64 = row.try_get("seq")?;
-                let ts_ms: i64 = row.try_get("ts_ms")?;
-                let payload: Value = row.try_get("payload")?;
-                let stop_reason = payload
-                    .get("stop_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let usage: Option<TurnUsage> = payload
-                    .get("usage")
-                    .filter(|value| !value.is_null())
-                    .and_then(|value| serde_json::from_value(value.clone()).ok());
-                if $project_one_fn(
-                    tx,
-                    session_id,
-                    seq,
-                    ts_ms,
-                    stop_reason,
-                    usage.as_ref(),
-                    ProjectionMode::BackfillMissing,
-                )
-                .await?
-                {
-                    inserted += 1;
+            let known: Vec<(i64,)> =
+                sql::query_as($known).bind(session_id).fetch_all(&mut **tx).await?;
+            let ends = Find { kinds: &[TURN_END], limit: usize::MAX, ..Find::default() };
+            let (turns, _, _) = match Store::transcript_in(&mut **tx, session_id).await? {
+                Within::Here(mut rows) => {
+                    missing(&mut rows, &segments, &known, cutoff_ms, &ends).await?
                 }
+                // `eval_sources::pre_delete` did it before the transaction.
+                Within::Moved => return Ok(0),
+            };
+            let mut inserted = 0usize;
+            for turn in &turns {
+                let Some(session) = $session_snapshot_fn(tx, session_id, turn.seq).await? else {
+                    break;
+                };
+                let mode = ProjectionMode::BackfillMissing;
+                inserted +=
+                    usize::from($write_fact_fn(tx, session_id, &session, turn, mode).await?);
             }
             Ok(inserted)
         }
@@ -1345,7 +1149,6 @@ impl_turn_cache_backend!(
     project_events_pg,
     project_missing_for_session_pg,
     project_turn_end_pg,
-    turn_window_pg,
     write_fact_pg,
     session_snapshot_pg,
     backfill_state_pg,
@@ -1356,17 +1159,8 @@ impl_turn_cache_backend!(
     sqlx::Postgres,
     PostgresStorage,
     sqlx::postgres::PgRow,
-    "round(extract(epoch FROM ts) * 1000)::bigint",
-    "round(extract(epoch FROM e.ts) * 1000)::bigint",
     "round(extract(epoch FROM created_at) * 1000)::bigint",
-    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-    "(payload ->> 'kind')",
-    "(e.payload ->> 'kind')",
-    "(payload #>> '{update,sessionUpdate}')",
-    "(payload #>> '{update,status}')",
-    "(payload #>> '{update,_meta,cowboyDelivery}')",
-    "(payload ->> 'status')",
-    "(payload ->> 'detail')",
+    KNOWN_PG,
     "TRUE",
     "owner_user_id IS NOT DISTINCT FROM $4",
     "LEAST"
@@ -1376,7 +1170,6 @@ impl_turn_cache_backend!(
     project_events_sqlite,
     project_missing_for_session_sqlite,
     project_turn_end_sqlite,
-    turn_window_sqlite,
     write_fact_sqlite,
     session_snapshot_sqlite,
     backfill_state_sqlite,
@@ -1387,17 +1180,8 @@ impl_turn_cache_backend!(
     sqlx::Sqlite,
     SqliteStorage,
     sqlx::sqlite::SqliteRow,
-    "ts_ms",
-    "e.ts_ms",
     "created_at_ms",
-    "s.created_at_ms",
-    "json_extract(payload, '$.kind')",
-    "json_extract(e.payload, '$.kind')",
-    "json_extract(payload, '$.update.sessionUpdate')",
-    "json_extract(payload, '$.update.status')",
-    "json_extract(payload, '$.update._meta.cowboyDelivery')",
-    "json_extract(payload, '$.status')",
-    "json_extract(payload, '$.detail')",
+    KNOWN_SQLITE,
     "1",
     "owner_user_id IS $4",
     "min"
