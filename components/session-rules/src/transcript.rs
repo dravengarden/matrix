@@ -137,9 +137,8 @@ pub fn ending_answer<'a>(rows: impl DoubleEndedIterator<Item = Row<'a>>) -> Opti
     for row in rows.rev() {
         match row {
             Row::Answer { id: Some(id) } if !id.is_empty() => return Some(id),
-            Row::TurnEnded | Row::Prompt { .. } | Row::Renewed { .. } | Row::Cleared => {
-                return None;
-            }
+            Row::TurnEnded => return None,
+            row if row.starts_turn() || row.is_boundary() => return None,
             _ => {}
         }
     }

@@ -389,7 +389,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::SessionOrigin;
+    use crate::core::{PersistenceHealth, SessionOrigin, StoreSink};
     use crate::store::LineageEdge;
 
     fn add_session(hub: &Hub, id: &str) {
@@ -540,5 +540,35 @@ mod tests {
         assert!(hub.begin_clear_conversation("src").is_err());
         drop(guard);
         assert!(hub.begin_clear_conversation("src").is_ok());
+    }
+
+    #[test]
+    fn a_turn_whose_last_answer_precedes_a_steer_is_still_recorded() {
+        let (sink, mut writes) = StoreSink::channel(64, Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink));
+        add_session(&hub, "src");
+        for update in [
+            serde_json::json!({"sessionUpdate": "user_message_chunk"}),
+            serde_json::json!({"sessionUpdate": "agent_message_chunk", "messageId": "a1"}),
+            serde_json::json!({
+                "sessionUpdate": "user_message_chunk",
+                "_meta": {"cowboyDelivery": "current_turn"},
+            }),
+        ] {
+            hub.push("src", Event::Update { update });
+        }
+        hub.push(
+            "src",
+            Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+        );
+        let recorded =
+            std::iter::from_fn(|| writes.try_recv().ok()).find_map(|write| match write {
+                StoreWrite::RecordTurnCompletion(row) => Some((row.message_id, row.before_seq)),
+                _ => None,
+            });
+        assert_eq!(recorded, Some(("a1".to_owned(), 4)));
     }
 }

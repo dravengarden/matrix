@@ -77,6 +77,7 @@ fn an_ending_turn_is_named_by_its_own_last_answer() {
     assert_eq!(ending(&[answer("a"), Row::TurnEnded, Row::Work]), None);
     assert_eq!(ending(&[answer("a"), PROMPT, answer("")]), None);
     assert_eq!(ending(&[answer("a"), Row::Cleared]), None);
+    assert_eq!(ending(&[PROMPT, answer("a"), STEER, Row::Work]), Some("a"));
 }
 
 #[test]
