@@ -635,8 +635,9 @@ fn only_a_request_of_someone_is_an_explicit_send() {
     hub.submit_automatic(S, "wake".into(), "__wake__s-1".into(), "schedule");
     let own = sent(&mut rx);
     assert!(!own.explicit);
-    assert_eq!(own.dispatch_origin, DeliveryOrigin::cowboy("schedule"));
-    assert_eq!(own.trigger, DeliveryOrigin::cowboy("schedule"));
+    let origin = serde_json::to_value(&own.dispatch_origin).unwrap();
+    assert_eq!(origin["source"], "schedule");
+    assert_eq!(own.trigger, own.dispatch_origin);
 }
 
 #[test]
@@ -744,4 +745,249 @@ fn an_interrupting_prompt_replaces_the_turn_and_not_the_queue() {
     assert!(interrupt("op"), "a replay is confirmed");
     nothing_sent(&mut rx);
     assert_eq!(queued(&hub), ["a"]);
+}
+
+// A restart before the send, and a send nobody could take.
+
+/// Restart the Controller with what `hub` stored for the session, and a
+/// stopped worker.
+fn restarted(hub: &Hub) -> (Hub, mpsc::Receiver<DispatchReq>) {
+    let mut restored = crate::core::runtime_reconciliation_tests::restored_busy(S);
+    restored.meta.status = Status::Exited;
+    {
+        let sessions = hub.inner.sessions.lock();
+        let s = sessions.get(S).unwrap();
+        restored.queue = Hub::durable_queue_snapshot(s);
+        restored.drafts = s.drafts.clone();
+    }
+    let next = Hub::new();
+    let (tx, rx) = mpsc::channel(64);
+    next.set_dispatch_tx(tx);
+    *next.inner.settings.lock() = hub.inner.settings.lock().clone();
+    next.restore_reconciling_runtime(vec![restored]);
+    (next, rx)
+}
+
+/// The worker never had the prompt: no handover is on record. It is still
+/// queued after the restart, first, and leaves once, when a worker runs.
+#[test]
+fn a_restart_keeps_a_prompt_that_reached_no_worker_queued() {
+    let (hub, mut rx) = wired();
+    hub.set_status(S, Status::Running, None);
+    for text in ["a", "b", "c"] {
+        send(&hub, text);
+    }
+    let _on_its_way = sent(&mut rx);
+    let (hub, mut rx) = restarted(&hub);
+    hub.context_state_changed(S);
+    hub.complete_turn(S);
+    nothing_sent(&mut rx);
+    assert_eq!(queued(&hub), ["a", "b", "c"]);
+    assert_eq!(send(&hub, "a"), PromptAdmission::Duplicate);
+    hub.set_status(S, Status::Starting, None);
+    hub.set_status(S, Status::Running, None);
+    for text in ["a", "b", "c"] {
+        let req = sent(&mut rx);
+        assert_eq!((req.text.as_str(), req.explicit), (text, false));
+        nothing_sent(&mut rx);
+        finish_turn(&hub, req);
+    }
+    nothing_sent(&mut rx);
+}
+
+/// A held "send now" survives a restart, and a client that repeats the
+/// command after it left sends nothing.
+#[test]
+fn a_held_request_survives_a_restart_and_is_sent_once() {
+    let (hub, _rx) = wired();
+    send(&hub, "a");
+    send(&hub, "b");
+    let person = RequestCaller::Person;
+    hub.hold_queued(S, &row_id(&hub, "b"), &person, Some("now"), "account limit");
+    assert_eq!(queued(&hub), ["b", "a"]);
+    let (hub, mut rx) = restarted(&hub);
+    hub.set_status(S, Status::Starting, None);
+    for _ in 0..2 {
+        poke(&hub);
+        nothing_sent(&mut rx);
+    }
+    assert_eq!(hub.held_send_replay(S, "now"), Some(true));
+    hub.retry_explicit_wait(S);
+    let req = sent(&mut rx);
+    assert_eq!((req.text.as_str(), req.explicit), ("b", true));
+    drop(req);
+    let (hub, mut rx) = restarted(&hub);
+    assert_eq!(hub.held_send_replay(S, "now"), Some(false));
+    hub.retry_explicit_wait(S);
+    nothing_sent(&mut rx);
+}
+
+#[test]
+fn a_prompt_the_full_channel_refused_waits_and_leaves_once() {
+    let hub = Hub::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    hub.set_dispatch_tx(tx);
+    session(&hub, "other");
+    session(&hub, S);
+    hub.set_status("other", Status::Running, None);
+    hub.set_status(S, Status::Running, None);
+    let person = RequestCaller::Person;
+    hub.submit("other", "x".into(), vec![], Some("x".into()), &person);
+    send(&hub, "a");
+    assert_eq!(queued(&hub), ["a"]);
+    assert_eq!(sent(&mut rx).text, "x");
+    poke(&hub);
+    nothing_sent(&mut rx);
+    hub.retry_explicit_wait(S);
+    assert_eq!(sent(&mut rx).text, "a");
+    hub.retry_explicit_wait(S);
+    nothing_sent(&mut rx);
+    assert!(queued(&hub).is_empty());
+}
+
+/// Whoever takes the lock first wins, and both sides agree on who it was.
+#[test]
+fn a_cancel_racing_a_drain_has_one_winner() {
+    for round in 0..200 {
+        let (hub, mut rx) = wired();
+        send(&hub, "a");
+        let start = std::sync::Barrier::new(2);
+        let cancelled = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                hub.set_status(S, Status::Running, None);
+            });
+            let cancel = scope.spawn(|| {
+                start.wait();
+                if round % 2 == 0 {
+                    hub.withdraw_queued_by_cmid(S, "a")
+                } else {
+                    hub.remove_queued_by_cmid(S, "a")
+                }
+            });
+            cancel.join().unwrap()
+        });
+        assert_eq!(rx.try_recv().is_ok(), !cancelled, "round {round}");
+        poke(&hub);
+        nothing_sent(&mut rx);
+        assert!(queued(&hub).is_empty());
+    }
+}
+
+// Editors and drafts.
+
+#[test]
+fn an_open_editor_holds_the_queue_but_not_the_owner() {
+    let (hub, mut rx) = wired();
+    send(&hub, "a");
+    send(&hub, "b");
+    hub.set_queue_editing(S, Some(row_id(&hub, "b")));
+    for _ in 0..2 {
+        poke(&hub);
+        nothing_sent(&mut rx);
+    }
+    hub.drain_now(S, &RequestCaller::Person);
+    let req = sent(&mut rx);
+    assert_eq!(req.text, "a");
+    finish_turn(&hub, req);
+    nothing_sent(&mut rx);
+    hub.set_queue_editing(S, None);
+    assert_eq!(sent(&mut rx).text, "b");
+}
+
+/// A draft leaves only when its owner or its schedule says so, and an elapsed
+/// schedule obeys the queue: it does not pass a Pause or a queued prompt.
+#[test]
+fn a_scheduled_draft_fires_once_and_obeys_the_queue() {
+    let (hub, mut rx) = wired();
+    let person = RequestCaller::Person;
+    let past = chrono::Utc::now().timestamp_millis() - 5_000;
+    let schedule = |text: &str, delivery| {
+        let (text, id) = (text.to_owned(), Some(text.to_owned()));
+        hub.schedule_draft(S, None, id, text, vec![], past, delivery, &person);
+    };
+    hub.add_draft(S, "draft".into(), vec![], Some("draft".into()), &person);
+    schedule("back", Delivery::Back);
+    schedule("front", Delivery::Front);
+    hub.set_status(S, Status::Running, None);
+    hub.set_paused(S, true);
+    send(&hub, "a");
+    let (_, rows) = hub.queue_and_drafts(S, |_| true).unwrap();
+    for _ in 0..2 {
+        for row in &rows {
+            if row.schedule.is_some() {
+                hub.fire_scheduled_draft_at(S, &row.id, Some(past));
+            }
+        }
+    }
+    nothing_sent(&mut rx);
+    assert_eq!(queued(&hub), ["front", "a", "back"]);
+    assert_eq!(drafts(&hub), ["draft"]);
+    hub.set_paused(S, false);
+    for text in ["front", "a", "back"] {
+        let req = sent(&mut rx);
+        assert_eq!((req.text.as_str(), req.explicit), (text, false));
+        finish_turn(&hub, req);
+    }
+    nothing_sent(&mut rx);
+    assert_eq!(drafts(&hub), ["draft"]);
+}
+
+/// Known gap: like any automatic prompt, a scheduled draft starts a crashed
+/// session again when nothing is queued.
+#[test]
+fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
+    let (hub, mut rx) = wired();
+    let past = chrono::Utc::now().timestamp_millis() - 5_000;
+    let person = RequestCaller::Person;
+    hub.schedule_draft(
+        S,
+        None,
+        Some("d".into()),
+        "d".into(),
+        vec![],
+        past,
+        Delivery::Back,
+        &person,
+    );
+    hub.set_status(S, Status::Crashed, None);
+    let id = hub.queue_and_drafts(S, |_| true).unwrap().1[0].id.clone();
+    hub.fire_scheduled_draft_at(S, &id, Some(past));
+    let req = sent(&mut rx);
+    assert_eq!((req.text.as_str(), req.explicit), ("d", false));
+}
+
+// Two checks that look at less than a drain does.
+
+/// Known gap: a completion notice starts the worker while a Clear commits.
+#[test]
+fn a_notice_wakes_a_session_whose_clear_is_committing() {
+    let (hub, mut rx) = wired();
+    let notice = "call-notice:one";
+    hub.submit_automatic(S, "done".into(), notice.into(), "managed_call");
+    hub.set_status(S, Status::Exited, None);
+    let clearing = |on| {
+        let mut sessions = hub.inner.sessions.lock();
+        sessions.get_mut(S).unwrap().clear_pending = on;
+    };
+    clearing(true);
+    hub.drain_now(S, &RequestCaller::Person);
+    nothing_sent(&mut rx);
+    assert!(hub.wake_queued_call_notice(S, notice));
+    assert_eq!(sent(&mut rx).text, "done");
+}
+
+/// Known gap: an interrupting prompt is sent into a session in the Trash.
+#[test]
+fn an_interrupting_prompt_does_not_look_at_the_trash() {
+    let (hub, mut rx) = wired();
+    hub.set_status(S, Status::Running, None);
+    hub.publish_delivery_hold(S, Some("op".into()));
+    {
+        let mut sessions = hub.inner.sessions.lock();
+        sessions.get_mut(S).unwrap().meta.trashed_at_ms = Some(1);
+    }
+    let person = RequestCaller::Person;
+    assert!(hub.dispatch_interrupt_once(S, "op", "now".into(), vec![], &person));
+    assert_eq!(sent(&mut rx).text, "now");
 }
