@@ -302,7 +302,9 @@ an agent. A handler counts as one unless it says otherwise. The Controller
 MUST refuse such an effect unsent unless it is Class 3, so an uncertain prompt
 is never repeated. Prompts from actors go out one at a time and at least 30 s
 apart, starting 30 s after startup, so a restart cannot release a burst. The
-handler still sends through the normal dispatch path and its account gates.
+handler still sends through the normal dispatch path and its account gates. It
+can also report that a prompt cannot go out yet, for example because the worker
+is busy. The effect then waits unsent and other prompts pass it.
 
 The ledger schema only grows, and its version stays at the one the previous
 release accepts. After a rollback that release opens the ledger, and what it
@@ -319,10 +321,32 @@ Source: `components/server-runtime/src/actor_runtime/driver.rs`,
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::an_unverifiable_send_is_never_repeated_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::prompts_go_out_one_by_one_and_are_never_repeated`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_pack_cannot_declare_a_prompt_repeatable`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_panic_elsewhere_does_not_let_a_second_prompt_overlap`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::a_turn_takes_its_delivery_in_the_same_transaction`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::deliveries_wait_park_and_resolve`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::an_actor_keeps_its_component_and_only_handled_effects_are_due`
 - Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::the_previous_release_opens_and_extends_the_ledger`
+
+### ADDED req-sw4rm7: Swarm state lives in an actor
+
+The `swarm` Pack keeps one actor per coordinator session, `swarm:<session>`,
+with that session's current swarm: members, tasks, board and read positions.
+Closing a swarm and adding a member starts a new one. A member names its
+Provider, preset and model as plain data that the Pack never interprets.
+
+The Pack proposes `swarm.start_worker`, `swarm.wake_member` and
+`swarm.stop_worker`. The Controller performs them as the coordinator session
+through the durable subagent path, so no Pack gets around admission, account,
+capacity or worktree checks. The Controller refuses a start or wake whose
+member the actor no longer wants. The swarm tables stay in the database, empty
+and unused, until a later migration drops them.
+
+Source: `contracts/actor-sdk-v1/swarm/swarm.ts`,
+`components/server-runtime/src/server/swarms.rs`,
+`components/server-runtime/src/server/swarms/effects.rs`.
+
+- Verified-by: `test:contracts/actor-sdk-v1/swarm/swarm.test.ts::a member starts, is woken, works on a task and is stopped`
+- Verified-by: `test:components/server-runtime/src/server/home_admission_http/swarm_pack_tests.rs::a_swarm_adds_posts_claims_finishes_and_survives_a_restart`
 
 ### MODIFIED req-6d2x7m @ sha256:10c11dc9c3ce: Writer admission is compile-time and closed
 
