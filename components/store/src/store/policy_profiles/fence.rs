@@ -2,6 +2,7 @@
 //! absence of the projection which a predecessor would otherwise repair.
 use super::{
     EffectivePolicy, Floor,
+    rules::{self, Admission},
     snapshot::{Scope, Snapshot},
 };
 use crate::store::{StorageBackend, Store, observed_sql as sql};
@@ -330,23 +331,12 @@ impl Store {
         inputs: &[Floor],
         current: bool,
     ) -> Result<(std::collections::BTreeSet<super::snapshot::Pin>, Vec<Floor>)> {
-        use super::snapshot::{Pin, canonical};
+        use super::snapshot::canonical;
         let definition = self
             .agent_revision(owner, agent, revision)
             .await?
             .context("agent_not_found")?;
-        let maximum = EffectivePolicy::resolve(inputs)
-            .map_err(|reason| anyhow::anyhow!("policy denied {reason:?}"))?;
-        let colocated = inputs
-            .iter()
-            .find(|f| f.kind == super::Input::RuntimeMachine)
-            .zip(
-                inputs
-                    .iter()
-                    .find(|f| f.kind == super::Input::WorkspaceMachine),
-            )
-            .is_some_and(|(a, b)| a.id == b.id);
-        let mut inputs = inputs.to_vec();
+        let mut admission = Admission::new(agent, definition, inputs)?;
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = if session.is_some() {
                     $db.policy_write_tx("policy_profiles::policy_bundle").await?
@@ -359,7 +349,7 @@ impl Store {
                     let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
                     ensure!(locked.rows_affected()==1,"agent_conflict");
                 }
-                if session.is_some() && colocated && inputs.iter().any(|f| f.kind==super::Input::RuntimeMachine && f.id=="local"){
+                if session.is_some() && admission.colocated && admission.inputs.iter().any(|f| f.kind==super::Input::RuntimeMachine && f.id=="local"){
                     // The legacy local executor is not an enrolled Machine.
                     // The sessions FK still needs a reserved, offline identity.
                     sql::query("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES('local','Controller','local',$1,$2,'offline') ON CONFLICT(id) DO NOTHING")
@@ -367,48 +357,13 @@ impl Store {
                     let compatible:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM machines WHERE id='local' AND connection_mode='local' AND public_key IS NULL)").fetch_one(&mut *tx).await?;
                     ensure!(compatible,"invalid local machine");
                 }
-                let mut pins = std::collections::BTreeSet::new();
                 for table in ["policy_profiles", "skills", "mcp_servers"] {
-                    let rows:Vec<(String,i64,String,String,Option<String>,bool)>=sql::query_as(&format!("SELECT b.resource_id,b.resource_revision,r.payload,r.digest,b.constraints,h.archived FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision JOIN {table} h ON h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision=(SELECT MAX(revision) FROM {table} WHERE owner_user_id=r.owner_user_id AND id=r.id) WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3")).bind(owner).bind(agent).bind(revision).fetch_all(&mut *tx).await?;
-                    for (id, n, payload, digest, constraints, archived) in rows {
-                        ensure!(
-                            !archived
-                                && crate::digest::hex_sha256(payload.as_bytes()) == digest,
-                            "unavailable policy resource"
-                        );
-                        let (schema, resource): (u8, super::registry::Resource) =
-                            serde_json::from_str(&payload)?;
-                        ensure!(schema == 1, "unsupported policy resource");
-                        let mut epoch=None;
-                        match resource {
-                            super::registry::Resource::Profile(mut policy) => {
-                                if let Some(limits)=constraints {policy.restrict(&serde_json::from_str(&limits)?);}
-                                ensure!(inputs.iter().any(|f|f.kind==super::Input::Profile && f.id==id && f.revision==n.cast_unsigned() && f.policy==policy),"missing policy input");
-                            }
-                            super::registry::Resource::Skill(skill) => {
-                                ensure!(constraints.is_none() && skill.compatible(&definition.runtime,agent,&maximum)
-                                    && definition.skills.iter().any(|name|crate::store::preferences::skills::catalog::get(name).is_some_and(|entry|entry.id==skill.catalog_id)),
-                                    "incompatible skill");
-                            }
-                            super::registry::Resource::CatalogRef(_)=>anyhow::bail!("unresolved skill"),
-                            resource => {
-                                let signed=inputs.iter_mut().find(|f|f.kind==super::Input::Signed).context("missing MCP grant")?;
-                                let limits=constraints.as_deref().map(serde_json::from_str).transpose()?;
-                                epoch=Some(authorize_server(&resource,&definition,signed,colocated,limits)?);
-                            }
-                        }
-                        pins.insert(Pin {
-                            id,
-                            revision: n,
-                            epoch,
-                        });
+                    let rows:Vec<rules::Row>=sql::query_as(&format!("SELECT b.resource_id,b.resource_revision,r.payload,r.digest,b.constraints,h.archived FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision JOIN {table} h ON h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision=(SELECT MAX(revision) FROM {table} WHERE owner_user_id=r.owner_user_id AND id=r.id) WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3")).bind(owner).bind(agent).bind(revision).fetch_all(&mut *tx).await?;
+                    for row in rows {
+                        admission.bind(row)?;
                     }
                 }
-                ensure!(pins.len()==definition.skills.len()+definition.mcp_bindings.len()+inputs.iter().filter(|f| f.kind==super::Input::Profile).count(), "missing resource set");
-                let admitted=EffectivePolicy::resolve(&inputs).map_err(|reason|anyhow::anyhow!("policy denied {reason:?}"))?;
-                if let Some(signed)=inputs.iter().find(|f|f.kind==super::Input::Signed){
-                    ensure!(signed.policy.mcp.iter().flatten().all(|b|admitted.admits_binding(b,None)),"signed selection exceeds policy");
-                }
+                let (pins,inputs)=admission.finish()?;
                 if let Some(session)=session {
                 let data = canonical(&(&pins, &inputs))?;
                 let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(&data).execute(&mut *tx).await?;
@@ -427,7 +382,7 @@ impl Store {
     }
 }
 
-fn authorize_server(
+pub(super) fn authorize_server(
     resource: &super::registry::Resource,
     definition: &crate::store::reader_floor::AgentRevision,
     grant: &mut Floor,

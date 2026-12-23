@@ -66,6 +66,7 @@ impl<'a> ReadView<'a> {
             }),
             passkey_storage: Arc::clone(&store.passkey_storage),
             portolan: store.portolan.clone(),
+            library: store.library.clone(),
             agent_use: store.agent_use.clone(),
             cardea_v4_subject: store.cardea_v4_subject.clone(),
             project_environment_floor: store.project_environment_floor.clone(),

@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
+pub mod reservations;
+
 /// Exact pending-work / history snapshot captured by the Hub's automatic
 /// Trash reservation. Recheck under the existing SQL session-row lock after
 /// the write-behind barrier, rather than trusting a stale sidebar snapshot.
@@ -128,30 +130,8 @@ macro_rules! queries {
                 cascade: &[(String, String)],
             ) -> Result<TrashIdleResult> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::trash_idle_sessions").await?;
-                for id in sessions {
-                    let found: Option<String> = sql::query_scalar(concat!(
-                        "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
-                        $deleted, " IS NULL", $for_update,
-                    )).bind(id).fetch_optional(&mut *tx).await?;
-                    if found.is_none() { return Ok(TrashIdleResult::SessionRefused(id.clone())); }
-                    if let Some(check) = startup_failure {
-                        let (status, next_seq, queue, drafts): (String, i64, serde_json::Value, serde_json::Value) =
-                            sql::query_as("SELECT status, next_seq, queue, drafts FROM sessions WHERE id = $1")
-                                .bind(id).fetch_one(&mut *tx).await?;
-                        if !check.matches(&status, next_seq, &queue, &drafts) {
-                            return Ok(TrashIdleResult::SessionRefused(id.clone()));
-                        }
-                    }
-                }
-                // Canonical lock order: the sorted session rows above, then
-                // the elapsed approvals they own. PG takes fresh snapshots for
-                // these reads after the row lock waits. SQLite serializes all
-                // writers via BEGIN IMMEDIATE.
-                $expire(&mut tx, sessions, now).await?;
-                for id in sessions {
-                    let active: bool = sql::query_scalar(super::session_work::BLOCKS_TRASH)
-                        .bind(id).fetch_one(&mut *tx).await?;
-                    if active { return Ok(TrashIdleResult::SessionRefused(id.clone())); }
+                if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure).await? {
+                    return Ok(TrashIdleResult::SessionRefused(id));
                 }
                 Self::write_trash_state(&mut tx, sessions, Some(now), cascade).await?;
                 for (id, folder) in pins {
@@ -168,6 +148,40 @@ macro_rules! queries {
                 }
                 sql::commit(tx).await?;
                 Ok(TrashIdleResult::Moved)
+            }
+
+            /// Lock these sorted sessions and name the first that cannot move
+            /// to the Trash now.
+            async fn first_busy(
+                tx: &mut sqlx::Transaction<'_, $database>, sessions: &[String], now: i64,
+                startup_failure: Option<&StartupFailureTrashCheck>,
+            ) -> Result<Option<String>> {
+                for id in sessions {
+                    let found: Option<String> = sql::query_scalar(concat!(
+                        "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
+                        $deleted, " IS NULL", $for_update,
+                    )).bind(id).fetch_optional(&mut **tx).await?;
+                    if found.is_none() { return Ok(Some(id.clone())); }
+                    if let Some(check) = startup_failure {
+                        let (status, next_seq, queue, drafts): (String, i64, serde_json::Value, serde_json::Value) =
+                            sql::query_as("SELECT status, next_seq, queue, drafts FROM sessions WHERE id = $1")
+                                .bind(id).fetch_one(&mut **tx).await?;
+                        if !check.matches(&status, next_seq, &queue, &drafts) {
+                            return Ok(Some(id.clone()));
+                        }
+                    }
+                }
+                // Canonical lock order: the sorted session rows above, then
+                // the elapsed approvals they own. PG takes fresh snapshots for
+                // these reads after the row lock waits. SQLite serializes all
+                // writers via BEGIN IMMEDIATE.
+                $expire(tx, sessions, now).await?;
+                for id in sessions {
+                    let active: bool = sql::query_scalar(super::session_work::BLOCKS_TRASH)
+                        .bind(id).fetch_one(&mut **tx).await?;
+                    if active { return Ok(Some(id.clone())); }
+                }
+                Ok(None)
             }
 
             async fn set_sessions_trashed(

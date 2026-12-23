@@ -609,7 +609,8 @@ run (execution environment stop, then the 3-day storage purge).
 - A trashed session accepts no work: the WebSocket refuses every
   session-scoped command except delete, cancel, rename and open; open never
   wakes it; the supervisor refuses every launch, resume, reset or reload; the
-  queue drain and scheduled Drafts hold. Moving it to Trash hibernates its
+  queue drain holds. A scheduled Draft or wakeup that comes due there is not
+  sent; it stays as a Draft without a time, also after a restore. Moving it to Trash hibernates its
   idle worker. A working session (turn in flight, or native background work)
   refuses the move, because hibernation would lose that work: the Delete
   confirmation offers **Stop and move to Trash** for a running turn and

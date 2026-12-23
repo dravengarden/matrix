@@ -104,10 +104,12 @@ These open the database file themselves, so they cannot use the interface. They
 stop with `transcript_unavailable` when a session that they would read has moved:
 
 - `tools/context-rollover-report.ts`
-- `.agents/skills/model-intel/scripts/cache-telemetry.ts`, where it reads
-  `events` because the cache facts are not complete
 - `tools/claude_permission_replay.py`. Open for Stage 8: it reads only sessions
   of `claude-code`, which move then, and needs a reader of the ledger by that time.
+
+`.agents/skills/model-intel/scripts/cache-telemetry.ts` does not stop, because one
+moved session would then end the whole periodic audit. It reports what it can
+read, how many sessions have moved, and that the numbers are not complete.
 
 `tools/background-tasks-live-repro.ts` writes `events` of its own test database.
 
