@@ -204,7 +204,9 @@ impl Store {
         marker: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let place = self.acknowledgements.place.stay().await?;
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
         if place.home().is_some() {
             let command = acknowledgements::Command::Acknowledge {
                 session: session_id.into(),
@@ -227,7 +229,9 @@ impl Store {
         task_key: &str,
         marker: &str,
     ) -> Result<bool> {
-        let place = self.acknowledgements.place.stay().await?;
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
         if let Some(home) = place.home() {
             let key = [owner, session_id, task_key, marker];
             return acknowledgements::acknowledged(home, key).await;
@@ -241,7 +245,9 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        let place = self.acknowledgements.place.stay().await?;
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
         if let Some(home) = place.home() {
             return acknowledgements::of_session(home, owner, session_id).await;
         }

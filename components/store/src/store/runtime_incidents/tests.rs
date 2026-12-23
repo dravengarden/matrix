@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{
     actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
+    ledger_format::INCIDENTS,
     store::{
         DiagnosticLogFilter, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
         observed_sql as sql,
@@ -201,7 +202,9 @@ async fn start(store: &Store, home: Option<(&Path, &Ledger)>) {
 async fn the_ledger_answers_like_the_main_store() {
     let dir = tempfile::tempdir().unwrap();
     let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
-    move_out(&store, &ledger, dir.path(), 9).await.unwrap();
+    move_out(&store, &ledger, dir.path(), INCIDENTS)
+        .await
+        .unwrap();
     same_answers(&store).await;
     let left: i64 = main_rows(&store).await;
     assert_eq!(left, 0, "nothing was written to the main Store");
@@ -250,9 +253,9 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     // Neither this release nor a host without the floor moves anything.
     let home = dir.path().join("home");
     start(&store, Some((&home, &ledger))).await;
-    let allowed = floor(dir.path(), 9);
+    let allowed = floor(dir.path(), INCIDENTS);
     let this = store.move_incidents(&home, &ledger, &allowed);
-    let host = move_out(&store, &ledger, dir.path(), 8);
+    let host = move_out(&store, &ledger, dir.path(), INCIDENTS - 1);
     for refused in [this.await, host.await] {
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("rollback_release_unverified"));
@@ -262,7 +265,9 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     assert_eq!(main_rows(&store).await, 3);
     let before = answers(&store).await;
 
-    move_out(&store, &ledger, dir.path(), 9).await.unwrap();
+    move_out(&store, &ledger, dir.path(), INCIDENTS)
+        .await
+        .unwrap();
     assert_eq!(answers(&store).await, before);
     let recovered = store
         .recover_runtime_incident("gone", T + 10, "again")
@@ -289,7 +294,7 @@ async fn the_move_keeps_every_incident_and_happens_once() {
 async fn moved(dir: &Path) -> (Store, rusqlite::Connection) {
     let store = main_store(dir).await;
     let ledger = ledger(dir);
-    move_out(&store, &ledger, dir, 9).await.unwrap();
+    move_out(&store, &ledger, dir, INCIDENTS).await.unwrap();
     let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
     (store, db)
 }

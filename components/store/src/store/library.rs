@@ -4,6 +4,7 @@
 use super::preferences::faults;
 use super::{StorageBackend, Store, observed_sql as sql};
 
+pub mod documents;
 pub mod folders;
 mod place;
 pub mod rows;

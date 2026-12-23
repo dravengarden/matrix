@@ -17,7 +17,7 @@ use super::types::{
     FactBatchIngestResult, ProposalState, SessionExperimentAdmission,
     SessionExperimentAssignmentRecord, salted_owner_hash,
 };
-use crate::store::{StorageBackend, Store};
+use crate::store::{LedgerUnavailable, StorageBackend, Store, ledger_place::Stay};
 
 impl Store {
     pub async fn create_experiment(
@@ -33,6 +33,7 @@ impl Store {
     ) -> Result<ExperimentRecord> {
         let place = self.experiments_place().await?;
         if let Some(home) = place.home() {
+            self.settle_deletions(home).await?;
             let changed = home
                 .create_experiment(
                     owner_user_id,
@@ -605,7 +606,16 @@ impl Store {
     pub async fn list_active_session_experiment_assignments(
         &self,
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-        let place = self.experiments_place().await?;
+        // A start must not fail on this. The copy in the main Store has every
+        // fence up to the last change, and each use of an assignment asks the
+        // ledger again.
+        let place = self.experiments_place().await;
+        if let Err(error) = &place {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "the assignments come from the copy in the main Store"
+            );
+        }
         let assignments: Vec<SessionExperimentAssignmentRecord> = match &self.backend {
             StorageBackend::Postgres(db) => {
                 let rows: Vec<sqlx::postgres::PgRow> = sql::query(
@@ -646,9 +656,15 @@ impl Store {
                     .collect::<Result<Vec<_>>>()
             }
         }?;
-        match place.home() {
-            Some(home) => home.fenced(assignments).await,
-            None => Ok(assignments),
+        let Some(home) = place.as_ref().ok().and_then(Stay::home) else {
+            return Ok(assignments);
+        };
+        match home.fenced(assignments.clone()).await {
+            Err(error) if error.is::<LedgerUnavailable>() => {
+                tracing::error!(%error, "the assignments come from the copy in the main Store");
+                Ok(assignments)
+            }
+            fenced => fenced,
         }
     }
 

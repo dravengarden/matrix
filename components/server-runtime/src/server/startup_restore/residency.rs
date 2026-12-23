@@ -88,10 +88,12 @@ pub(super) async fn load_restored_sessions(
         .await
         .context("loading durable session recovery pins")?;
     add_setting_pins(hub, &mut pins);
+    super::super::startup_phases::done("recovery_pins");
     // Before the positions are read.
     let behind = super::super::moved_rows::catch_up(store)
         .await
         .context("applying the last rows of moved sessions")?;
+    super::super::startup_phases::done("transcript_catch_up");
     let loaded = store
         .load_startup_sessions(&pins)
         .await

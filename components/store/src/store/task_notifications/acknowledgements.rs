@@ -249,7 +249,7 @@ impl Store {
     /// When either place cannot be read, or the ledger cannot be written.
     pub async fn forget_acknowledgements_of_purged_sessions(&self) -> Result<()> {
         const EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
-        let place = self.acknowledgements.place.stay().await?;
+        let place = self.stay::<AcknowledgementTables>().await?;
         let Some(home) = place.home() else {
             return Ok(());
         };

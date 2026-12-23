@@ -40,45 +40,36 @@ impl Incidents {
     }
 
     /// `None` if the write was given up. It is counted then, and may still
-    /// happen if the ledger was only slow.
+    /// happen if the ledger was only slow. While the ledger is not `open`, a
+    /// retry is of no use.
     async fn bounded<T, W: Future<Output = Result<T>>>(
         &self,
         what: &str,
+        open: bool,
         write: impl Fn() -> W,
     ) -> Option<T> {
-        // Without an open Home a retry is of no use.
-        let closed = match self.place.stay().await {
-            Err(error) => Some(error),
-            Ok(place) => {
-                let home = place.home().filter(|home| !home.is_open());
-                home.map(|_| anyhow!("the Home is not open"))
+        let limit = if self.cautious() {
+            CAUTIOUS_LIMIT
+        } else {
+            LIMIT
+        };
+        let retries = if open && limit == LIMIT { RETRIES } else { 0 };
+        let tries = async {
+            let mut attempt = 0;
+            loop {
+                match write().await {
+                    Err(_) if attempt < retries => {
+                        tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
+                        attempt += 1;
+                    }
+                    result => return result,
+                }
             }
         };
-        let error = if let Some(error) = closed {
-            error
-        } else {
-            let (limit, retries) = if self.cautious() {
-                (CAUTIOUS_LIMIT, 0)
-            } else {
-                (LIMIT, RETRIES)
-            };
-            let tries = async {
-                let mut attempt = 0;
-                loop {
-                    match write().await {
-                        Err(_) if attempt < retries => {
-                            tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
-                            attempt += 1;
-                        }
-                        result => return result,
-                    }
-                }
-            };
-            match tokio::time::timeout(limit, tries).await {
-                Ok(Ok(written)) => return Some(written),
-                Ok(Err(error)) => error,
-                Err(_) => anyhow!("the ledger did not answer in time"),
-            }
+        let error = match tokio::time::timeout(limit, tries).await {
+            Ok(Ok(written)) => return Some(written),
+            Ok(Err(error)) => error,
+            Err(_) => anyhow!("the ledger did not answer in time"),
         };
         *self
             .last_loss
@@ -103,13 +94,12 @@ impl Store {
     /// # Errors
     /// When the main Store has the incidents and cannot write.
     pub async fn note_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        if let Ok(place) = self.incidents.place.stay().await
-            && place.home().is_none()
-        {
+        if let Some(place) = self.stay_in_main::<SignalTables>().await {
             return self.upsert_incident_at(&place, incident).await;
         }
         let write = || self.upsert_runtime_incident(incident);
-        self.incidents.bounded(&incident.id, write).await;
+        let open = self.is_open::<SignalTables>().await;
+        self.incidents.bounded(&incident.id, open, write).await;
         Ok(())
     }
 
@@ -124,15 +114,14 @@ impl Store {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        if let Ok(place) = self.incidents.place.stay().await
-            && place.home().is_none()
-        {
+        if let Some(place) = self.stay_in_main::<SignalTables>().await {
             return self
                 .recover_incident_at(&place, session_id, recovered_at_ms, outcome)
                 .await;
         }
         let write = || self.recover_runtime_incident(session_id, recovered_at_ms, outcome);
-        let recovered = self.incidents.bounded(session_id, write).await;
+        let open = self.is_open::<SignalTables>().await;
+        let recovered = self.incidents.bounded(session_id, open, write).await;
         Ok(recovered.unwrap_or_default())
     }
 

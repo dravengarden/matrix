@@ -102,6 +102,8 @@ pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
     /// The running effects, and the signal that ends them.
     effects: parking_lot::Mutex<Option<local_actor::Effects>>,
+    /// The texts of draft changes on their way to the library of this Home.
+    pub(in crate::server) drafts: crate::store::library::documents::Beside,
 }
 
 impl HomeAdmissionHttpService {
@@ -190,6 +192,7 @@ impl HomeAdmissionHttpService {
                 host,
                 origins: None,
             })),
+            drafts: Default::default(),
         }
     }
 

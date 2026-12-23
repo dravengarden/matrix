@@ -119,10 +119,7 @@ impl Domain for ReceiptTables {
             })?
             .collect::<Result<Vec<Row>, _>>()?;
         rows.sort_unstable();
-        let left = db
-            .prepare("SELECT session FROM core_receipts_left")?
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
+        let left = left(db)?;
         let left_count =
             db.query_row("SELECT left_receipts FROM core_receipts_moved", [], |row| {
                 row.get(0)
@@ -191,6 +188,12 @@ impl Return for ReceiptTables {
         )?;
         Ok(())
     }
+}
+
+fn left(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare("SELECT session FROM core_receipts_left")?;
+    let sessions = query.query_map([], |row| row.get(0))?;
+    Ok(sessions.collect::<Result<_, _>>()?)
 }
 
 /// Owner, session and operation.
@@ -269,6 +272,11 @@ impl Home {
             )? == 1)
         })
         .await
+    }
+
+    /// The deleted sessions whose receipts stayed in the main Store.
+    pub(super) async fn left_sessions(self: &Arc<Self>) -> Result<BTreeSet<String>> {
+        self.read::<ReceiptTables, _>(left).await
     }
 
     pub(super) async fn supervisions(

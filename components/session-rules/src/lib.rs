@@ -29,10 +29,12 @@ pub mod reload;
 pub mod request;
 pub mod restart;
 pub mod schedule;
+pub mod session;
 pub mod snapshot;
 pub mod startup;
 pub mod stop;
 pub mod transcript;
+pub mod transfer;
 pub mod trash;
 pub mod work;
 

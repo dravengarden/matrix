@@ -10,6 +10,7 @@ mod ledger_changes;
 mod ledger_main;
 #[cfg(test)]
 mod ledger_tests;
+mod ledger_users;
 pub mod queries;
 mod queries_metrics;
 mod queries_proposals;

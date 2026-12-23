@@ -258,9 +258,28 @@ struct AccountLimitState {
     semaphore: Arc<Semaphore>,
 }
 
-/// Ranking the whole cache is the costly part of a trim, and a batch adds at
-/// most 64 rows, so only every this many cache writes trims it.
+/// Measuring the whole cache is the costly part of a trim, and a batch adds
+/// at most 64 rows, so only every this many cache writes trims it.
 const TRIM_EVERY_WRITES: u64 = 32;
+
+/// Run `work` unless the Controller shuts down first. Eviction may stop
+/// between any two of its deletes: each is a transaction of its own.
+pub(super) async fn until_shutdown<T>(
+    mut shutdown: watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let stopped = async {
+        if shutdown.wait_for(|stop| *stop).await.is_err() {
+            // The sender is gone without a shutdown (as in tests).
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = stopped => None,
+        done = work => Some(done),
+    }
+}
 
 type InflightOutcome = Result<BlockResult, TranslateError>;
 
@@ -272,6 +291,7 @@ pub struct TranslationCoordinator {
     /// The Machine of each bucket's last batch.
     last_machine: Mutex<HashMap<String, String>>,
     cache_writes: AtomicU64,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl Default for TranslationCoordinator {
@@ -289,7 +309,15 @@ impl TranslationCoordinator {
             usage: Mutex::new(HashMap::new()),
             last_machine: Mutex::new(HashMap::new()),
             cache_writes: AtomicU64::new(0),
+            shutdown: watch::channel(false).1,
         }
+    }
+
+    /// Stop background cache work when the Controller shuts down.
+    #[must_use]
+    pub fn stopping_with(mut self, shutdown: watch::Receiver<bool>) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     /// The Machine that ran the bucket's last batch.
@@ -528,10 +556,11 @@ impl TranslationCoordinator {
                 let writes = coord.cache_writes.fetch_add(1, Ordering::Relaxed);
                 if writes.is_multiple_of(TRIM_EVERY_WRITES) {
                     let db = db.clone();
+                    let shutdown = coord.shutdown.clone();
                     tokio::spawn(async move {
-                        let _ = db
-                            .trim_doc_translation_cache_lru(DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS)
-                            .await;
+                        let trim =
+                            db.trim_doc_translation_cache_lru(DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS);
+                        let _ = until_shutdown(shutdown, trim).await;
                     });
                 }
             }

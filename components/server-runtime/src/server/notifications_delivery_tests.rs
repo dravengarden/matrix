@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
+use crate::ledger_format::{ACKNOWLEDGEMENTS, NOTIFICATIONS};
 use crate::server::{
     capability_exposure::test_support::{Fixture, OWNER_ID},
     home_admission_http::startup::OpenedHomeAdmission,
@@ -44,6 +45,11 @@ struct PushService {
     arrived: Arc<Mutex<Arrived>>,
     /// Without told answers, each push has its own.
     varied: Arc<AtomicBool>,
+}
+
+/// What the host writes once it refuses every reader older than `reader`.
+fn floor_text(reader: u32) -> String {
+    format!(r#"{{"schema":1,"readerSchema":{reader}}}"#)
 }
 
 /// Some pushes are accepted at once, some later, some never. The answer does
@@ -185,7 +191,7 @@ impl Rig {
 
     async fn move_to(&self, home: &OpenedHomeAdmission) -> anyhow::Result<()> {
         let floor = self.dir().join("floor.json");
-        std::fs::write(&floor, r#"{"schema":1,"readerSchema":4}"#).unwrap();
+        std::fs::write(&floor, floor_text(NOTIFICATIONS)).unwrap();
         let ledger = home.service.ledger().await.unwrap();
         self.store()
             .move_notifications_for_test(&ledger, &floor)
@@ -560,11 +566,7 @@ async fn start_acknowledgements(rig: &Rig, with_home: bool) {
 /// The move of a later release.
 async fn move_acknowledgements(rig: &Rig, reader: u32) -> anyhow::Result<()> {
     let floor = rig.dir().join("floor.json");
-    std::fs::write(
-        &floor,
-        json!({"schema": 1, "readerSchema": reader}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(&floor, floor_text(reader)).unwrap();
     let service = &rig.home.as_ref().unwrap().0.service;
     let ledger = service.ledger().await.unwrap();
     rig.store()
@@ -581,7 +583,7 @@ fn seen_in_ledger(rig: &Rig) -> i64 {
 async fn acknowledgements_answer_alike_in_the_ledger() {
     let mut rig = Rig::new(false).await;
     start_acknowledgements(&rig, true).await;
-    move_acknowledgements(&rig, 8).await.unwrap();
+    move_acknowledgements(&rig, ACKNOWLEDGEMENTS).await.unwrap();
     super::tests::acknowledgement_contract(rig.store(), OWNER_ID, "s").await;
     assert_eq!(seen_in_ledger(&rig), 3);
     rig.stop().await;
@@ -605,7 +607,9 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
 
     // Neither this release nor a host without the floor moves anything.
     start_acknowledgements(&rig, true).await;
-    let refused = move_acknowledgements(&rig, 6).await.unwrap_err();
+    let refused = move_acknowledgements(&rig, ACKNOWLEDGEMENTS - 1)
+        .await
+        .unwrap_err();
     assert!(refused.to_string().contains("rollback_release_unverified"));
     let tables = "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'core_acknowledgements%'";
     let tables: i64 = rig
@@ -615,7 +619,7 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
     assert_eq!(tables, 0);
     assert!(seen(&rig, "task:fail-1").await.unwrap());
 
-    move_acknowledgements(&rig, 8).await.unwrap();
+    move_acknowledgements(&rig, ACKNOWLEDGEMENTS).await.unwrap();
     see(&rig, "task:fail-2").await.unwrap();
     for id in ["fail-1", "fail-2", "fail-3"] {
         rig.occur(id, Category::Failure, 0).await;
@@ -858,7 +862,7 @@ async fn the_switch_moves_pending_deliveries_with_their_attempts_once() {
 async fn nothing_moves_without_the_floor() {
     let mut rig = Rig::new(false).await;
     let floor = rig.dir().join("floor.json");
-    for text in ["", r#"{"schema":1,"readerSchema":3}"#] {
+    for text in [String::new(), floor_text(NOTIFICATIONS - 1)] {
         std::fs::write(&floor, text).unwrap();
         let (home, _) = rig.home.as_ref().unwrap();
         let ledger = home.service.ledger().await.unwrap();

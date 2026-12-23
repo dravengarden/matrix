@@ -204,7 +204,7 @@ pub async fn tell(
         };
     }
     let end = match state {
-        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent => {
+        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent { .. } => {
             return Ok(Told::Queued);
         }
         NoticeState::Unconfirmed => (NoticeDeliveryState::Unknown, "dispatch_unconfirmed"),

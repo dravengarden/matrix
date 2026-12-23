@@ -4,7 +4,12 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use crate::actor_ledger::{Connection, CoreTables, CoreTx};
+use super::documents::{Began, Named, Restore};
+use crate::{
+    actor_ledger::{Connection, CoreTables, CoreTx},
+    session_folders::SessionFolder,
+    store::draft_documents::DraftResult,
+};
 
 pub struct LibraryTables;
 
@@ -70,6 +75,75 @@ impl CoreTables for LibraryTables {
         CREATE UNIQUE INDEX core_library_operations_open
             ON core_library_operations(phase) WHERE phase='open';
     ",
+        "
+        CREATE TABLE core_library_documents(
+            owner TEXT NOT NULL,
+            id TEXT NOT NULL,
+            -- JSON of the document without its text and attachments.
+            head TEXT NOT NULL,
+            -- Set exactly while it is in the Trash.
+            trashed_at_ms INTEGER,
+            source_session TEXT,
+            raw_content TEXT,
+            source_origin TEXT,
+            source_is_recovery INTEGER NOT NULL,
+            -- JSON of all of it. Last, so that lists need not read past it.
+            document TEXT NOT NULL,
+            PRIMARY KEY(owner, id)
+        ) STRICT;
+        CREATE TABLE core_library_document_history(
+            owner TEXT NOT NULL,
+            document TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY(owner, document, revision)
+        ) STRICT;
+        CREATE TABLE core_library_document_receipts(
+            owner TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            document TEXT NOT NULL,
+            -- Set once the document was deleted for ever.
+            purged_revision INTEGER,
+            PRIMARY KEY(owner, operation)
+        ) STRICT;
+        CREATE INDEX core_library_document_receipts_document
+            ON core_library_document_receipts(owner, document);
+        CREATE TABLE core_library_document_tombstones(
+            owner TEXT NOT NULL,
+            document TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            purged_at_ms INTEGER NOT NULL,
+            -- Set if the draft went back into its session.
+            restore_operation TEXT,
+            restored_row TEXT,
+            restore_session TEXT,
+            restore_expected_revision INTEGER,
+            restore_expected_trashed_at_ms INTEGER,
+            PRIMARY KEY(owner, document)
+        ) STRICT;
+        -- Draft folders of early releases, and the folders that replaced them.
+        CREATE TABLE core_library_folder_imports(
+            owner TEXT NOT NULL,
+            document TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            PRIMARY KEY(owner, document)
+        ) STRICT;
+        -- Open moves of a draft between its session and the Trash.
+        CREATE TABLE core_library_transfers(
+            id TEXT NOT NULL PRIMARY KEY,
+            owner TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            session TEXT NOT NULL UNIQUE,
+            document TEXT NOT NULL,
+            row_key TEXT NOT NULL,
+            -- JSON of a restore; empty on the way into the Trash.
+            restore TEXT,
+            recorded_at_ms INTEGER NOT NULL,
+            UNIQUE(owner, operation),
+            UNIQUE(owner, document)
+        ) STRICT;
+    ",
     ];
 }
 
@@ -131,9 +205,29 @@ pub enum Command {
     },
     /// End the move: carry it out, or give it up.
     Decide { operation: String, commit: bool },
+    /// Change a draft. Its text comes beside the command.
+    Draft(Named),
+    /// Hide a new draft until its row has left the session. The caller makes a
+    /// new `transfer` ID for each attempt.
+    ArchiveDraft {
+        transfer: String,
+        draft: Named,
+        session: String,
+        row_key: String,
+    },
+    /// Hide a draft until its row is in the session.
+    RestoreDraft { transfer: String, restore: Restore },
+    /// End such a move as the session has decided. It changes nothing unless
+    /// this attempt is open.
+    EndTransfer {
+        transfer: String,
+        owner: String,
+        operation: String,
+        commit: bool,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Stored,
@@ -141,6 +235,12 @@ pub enum Reply {
     /// The operation was carried out, now or earlier.
     Final,
     Aborted,
+    Draft {
+        result: Box<DraftResult>,
+        /// A draft folder that came back as a folder.
+        folder: Option<Box<SessionFolder>>,
+    },
+    Transfer(Began),
 }
 
 /// The stored list.

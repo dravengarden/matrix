@@ -24,31 +24,28 @@ use serde::Deserialize;
 /// The preferences of all owners are in the ledger, no longer in the main
 /// Store.
 pub const PREFERENCES: u32 = 2;
+/// The project placement is in the ledger, no longer in its file.
+pub const PLACEMENT: u32 = 3;
+/// The receipts of the Agent API are in the ledger, no longer in the main Store.
+pub const RECEIPTS: u32 = 4;
+/// The definitions of the experiments are in the ledger, no longer in the main
+/// Store. The assignments stay with their sessions.
+pub const EXPERIMENTS: u32 = 5;
+/// What users have seen of their sessions' tasks is in the ledger.
+pub const ACKNOWLEDGEMENTS: u32 = 6;
+/// The orders of the sidebar are in the ledger, no longer in the main Store.
+pub const LIBRARY_ORDERS: u32 = 7;
+/// The deliveries of notifications are in the ledger.
+pub const NOTIFICATIONS: u32 = 8;
+/// The incidents are in the ledger.
+pub const INCIDENTS: u32 = 9;
+// 10 is for the catalog.
 /// Transcripts of sessions are in the ledger, no longer in the main Store.
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.
-pub const TRANSCRIPTS: u32 = 3;
-/// The orders of the sidebar are in the ledger, no longer in the main Store.
-/// 4 belongs to the notification deliveries.
-pub const LIBRARY_ORDERS: u32 = 5;
-
-/// The deliveries of notifications are in the ledger. 3 is for the
-/// transcripts, whose reader ships first; `READER` rises to 4 after that.
-pub const NOTIFICATIONS: u32 = 4;
-/// What users have seen of their sessions' tasks is in the ledger. The numbers
-/// between belong to other domains; the Hub sunset spec has the table.
-pub const ACKNOWLEDGEMENTS: u32 = 8;
-/// The incidents are in the ledger.
-pub const INCIDENTS: u32 = 9;
-
-/// The project placement is in the ledger, no longer in its file. 6 to 10
-/// belong to other parts of the Hub.
-pub const PLACEMENT: u32 = 11;
-/// The receipts of the Agent API are in the ledger, no longer in the main Store.
-pub const RECEIPTS: u32 = 12;
-/// The definitions of the experiments are in the ledger, no longer in the main
-/// Store. The assignments stay with their sessions.
-pub const EXPERIMENTS: u32 = 13;
+pub const TRANSCRIPTS: u32 = 11;
+// 12 is for the folders, places, drafts and Trash of the library, 13 for
+// sessions that are actors.
 
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;

@@ -2,9 +2,7 @@
 use anyhow::Result;
 
 use super::ledger::ExperimentTables;
-use crate::store::{
-    Store, eval_sources::read_source, ledger_place::Domain as _, observed_sql as sql,
-};
+use crate::store::{Store, eval_sources::read_source, observed_sql as sql};
 
 #[derive(sqlx::FromRow)]
 pub struct ExperimentTransition {
@@ -21,7 +19,7 @@ impl Store {
         after: i64,
         limit: i64,
     ) -> Result<Vec<ExperimentTransition>> {
-        let place = ExperimentTables::place(self).stay().await?;
+        let place = self.stay::<ExperimentTables>().await?;
         if let Some(home) = place.home() {
             let rows = home.audit_after(after, limit).await?;
             return Ok(rows

@@ -21,6 +21,7 @@ fn tokio_worker_threads() -> usize {
 }
 
 fn main() -> anyhow::Result<()> {
+    matrix_server_runtime::server::startup_phases::begin();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(tokio_worker_threads())
         .enable_all()

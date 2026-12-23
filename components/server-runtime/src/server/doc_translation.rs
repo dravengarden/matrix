@@ -39,8 +39,8 @@ const MAX_BLOCKS_PER_REQUEST: usize = 64;
 /// ordinary document at once.
 const MAX_CACHED_BLOCKS_PER_REQUEST: usize = 512;
 
-pub fn routes() -> Router<Arc<AppState>> {
-    let coordinator = Arc::new(TranslationCoordinator::default());
+pub fn routes(shutdown: watch::Receiver<bool>) -> Router<Arc<AppState>> {
+    let coordinator = Arc::new(TranslationCoordinator::default().stopping_with(shutdown));
     Router::new()
         .route(
             "/api/doc-translation/blocks",

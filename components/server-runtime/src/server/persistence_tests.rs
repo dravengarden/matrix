@@ -71,7 +71,9 @@ pub(in crate::server) async fn move_incidents(
     let ledger =
         Ledger::start(HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap());
     let floor = root.join("floor.json");
-    std::fs::write(&floor, r#"{"schema":1,"readerSchema":9}"#).unwrap();
+    let reader = crate::ledger_format::INCIDENTS;
+    let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+    std::fs::write(&floor, text).unwrap();
     store
         .move_incidents_for_test(&home, &ledger, &floor)
         .await

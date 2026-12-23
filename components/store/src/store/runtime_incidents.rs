@@ -8,6 +8,7 @@ mod best_effort;
 mod ledger;
 
 pub(super) use best_effort::Incidents;
+use ledger::SignalTables;
 
 use super::eval_sources::{millis, read_source};
 use super::ledger_place::Stay;
@@ -73,7 +74,7 @@ impl Store {
         after: (i64, &str),
         limit: i64,
     ) -> Result<Vec<ReceivedIncident>> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         if let Some(home) = place.home() {
             return ledger::received(home, since, through, after, limit).await;
         }
@@ -99,7 +100,7 @@ impl Store {
     }
 
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         self.upsert_incident_at(&place, incident).await
     }
 
@@ -126,7 +127,7 @@ impl Store {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         self.recover_incident_at(&place, session_id, recovered_at_ms, outcome)
             .await
     }
@@ -148,7 +149,7 @@ impl Store {
     }
 
     pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         if let Some(home) = place.home() {
             return ledger::newest(home, limit.clamp(1, 500)).await;
         }
@@ -173,7 +174,7 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         let home = place.home();
         match &self.backend {
             StorageBackend::Postgres(db) => {
@@ -193,7 +194,7 @@ impl Store {
 
     /// An incident in the ledger, `None` if the main Store has them.
     pub(super) async fn moved_incident(&self, id: &str) -> Result<Option<Option<RuntimeIncident>>> {
-        let place = self.incidents.place.stay().await?;
+        let place = self.stay::<SignalTables>().await?;
         Ok(match place.home() {
             Some(home) => Some(ledger::one(home, id).await?),
             None => None,

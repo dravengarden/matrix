@@ -230,7 +230,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "agent_api_operations.rs",
             "ledger.rs",
             "ledger_place.rs",
-            "receipts_tests.rs"
+            "receipts_tests.rs",
+            "rehearsal_tests.rs"
         ]
     );
 }

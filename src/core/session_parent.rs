@@ -2,6 +2,9 @@
 //! The persisted delegation contracts, creator grants and fork ancestry remain
 //! the authorities for their own (non-presentation) operations.
 
+mod restore;
+pub(super) use restore::RestoredMarks;
+
 use super::{Hub, Session, SessionMeta, SessionOrigin, settings_keys};
 use crate::matrix_session_rules::parent::{
     self, Continuations, Handoff, Handoffs, Origin, Purged, Relation, Row, Rows,
@@ -378,6 +381,16 @@ impl Hub {
         before: HashMap<String, String>,
         primary: Option<&str>,
     ) {
+        self.reproject_sidebar_rows(sessions, before, primary.as_slice());
+    }
+
+    /// The same for several rows whose own marks changed.
+    fn reproject_sidebar_rows(
+        &self,
+        sessions: &mut HashMap<String, Session>,
+        before: HashMap<String, String>,
+        primary: &[&str],
+    ) {
         let (mut changed, taken_over) = {
             let settings = self.inner.settings.lock();
             let purged = self.inner.purged_sidebar_continuations.lock();
@@ -418,11 +431,11 @@ impl Hub {
                 .meta
                 .sidebar_parent_id = parent.take();
         }
-        if let Some(id) = primary {
+        for id in primary {
             self.broadcast_session_locked(sessions, id);
         }
         for (id, _) in &changed {
-            if Some(id.as_str()) != primary {
+            if !primary.contains(&id.as_str()) {
                 self.broadcast_session_locked(sessions, id);
             }
         }
@@ -430,7 +443,7 @@ impl Hub {
         let touched: HashSet<_> = changed
             .iter()
             .map(|(id, _)| id.as_str())
-            .chain(primary)
+            .chain(primary.iter().copied())
             .collect();
         for root in parent::affected_roots(&before, &after, &touched) {
             self.broadcast_peer_watches_updated(root);

@@ -346,16 +346,16 @@ impl Store {
         decode_hmac_key(&stored)
     }
 
+    /// Every session a fact names, in order. The index starts with the
+    /// session, so step from one session to the next instead of reading every
+    /// fact: a session has hundreds of them.
     pub async fn eval_ledger_session_ids(&self) -> Result<Vec<String>> {
+        const SESSIONS: &str = "WITH RECURSIVE named(id) AS (SELECT MIN(session_id) FROM eval_facts UNION ALL SELECT (SELECT MIN(session_id) FROM eval_facts WHERE session_id > named.id) FROM named WHERE named.id IS NOT NULL) SELECT id FROM named WHERE id IS NOT NULL";
         if self.observed_storage_metrics.eval_ledger.is_none() {
             return Ok(Vec::new());
         }
         Ok(read_ledger!(self.eval_ledger()?, |pool| {
-            sql::query_scalar(
-                "SELECT DISTINCT session_id FROM eval_facts WHERE session_id IS NOT NULL",
-            )
-            .fetch_all(pool)
-            .await
+            sql::query_scalar(SESSIONS).fetch_all(pool).await
         })?)
     }
 

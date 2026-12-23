@@ -4701,8 +4701,12 @@ impl SqliteStorage {
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
         super::preferences::session_supervisor::remove_session_opt_in_sqlite(&mut tx, session_id)
             .await?;
+        // The Hub forgets the session, so a later exit of its worker is not
+        // written any more: the deletion records the end itself.
         sql::query(
-            "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
+            "UPDATE sessions SET deleted_at_ms = ?2, \
+             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
+             WHERE id = ?1 AND deleted_at_ms IS NULL",
         )
         .bind(session_id)
         .bind(now)
