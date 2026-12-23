@@ -1,4 +1,6 @@
 //! Service-owned runtime policy. Project roots remain owned by their Machines.
+#[cfg(test)]
+mod decision_tests;
 mod floor;
 // The resident release excludes Controller placement sources. Both releases
 // include these two resident contracts, independent of the retained wire.
