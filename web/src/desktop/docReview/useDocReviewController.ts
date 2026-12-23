@@ -84,16 +84,22 @@ function nextHeading(blocks: readonly DocumentBlock[], current: number, directio
     : headings.findLast((b) => b.index < current);
 }
 
+const hasFrontmatter = (kind: DocReviewProps["kind"]) =>
+  ["workspace_file", "vasco_spec", "cowboy_draft", "draft_ref"].includes(kind);
+
+/** Versions of one document share its name, so an edit reuses its translation. */
+const translatedDocument = (props: DocReviewProps, text: string) => ({
+  library: props.docId ? `doc:${props.docId}` : `session:${props.sessionId ?? "none"}`,
+  path: props.docPath,
+  text,
+  frontmatter: hasFrontmatter(props.kind),
+});
+
 export function useDocReviewController(props: DocReviewProps) {
   const snapshot = useReviewedDocument(props);
   const reviewed = snapshot.reviewed;
-  const parsed = useSegmentedDocument(
-    reviewed.text,
-    props.kind === "workspace_file" ||
-      props.kind === "vasco_spec" ||
-      props.kind === "cowboy_draft" ||
-      props.kind === "draft_ref",
-  );
+  const frontmatter = hasFrontmatter(props.kind);
+  const parsed = useSegmentedDocument(reviewed.text, frontmatter);
   const blocks = parsed?.document?.blocks ?? EMPTY_BLOCKS;
   const model = useAnnotations(props.sessionId ?? "unbound", props.docPath, blocks, props.docId);
   const target = useReviewTarget(props.sessionId, {
@@ -113,7 +119,8 @@ export function useDocReviewController(props: DocReviewProps) {
     props.focused !== false && (!workspace || workspace.focusedRegion === "cockpit.doc");
   const reading = useReadingMode(props.initialReadingMode, props.readingRequest);
   const viewport = useDocViewport(blocks);
-  const translation = useDocTranslation(blocks, reading.mode, viewport);
+  const source = translatedDocument(props, reviewed.text);
+  const translation = useDocTranslation(blocks, reading.mode, viewport, source);
   const [cursor, setCurrent] = useState(0);
   const [note, setNote] = useState(0);
   const [comment, setComment] = useState<CommentDraft | null>(null);

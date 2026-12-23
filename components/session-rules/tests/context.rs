@@ -166,6 +166,7 @@ fn a_boundary_received_during_a_lookup_wins_over_storage() {
 
 const FREE: Busyness = Busyness {
     status: Status::Running,
+    kept_after_failure: false,
     in_flight: false,
     in_preflight: false,
     queued: 0,
@@ -243,6 +244,55 @@ fn hibernation_needs_an_idle_worker_or_a_prompt_still_in_preflight() {
     ] {
         assert_eq!(admit_dispatch(owned, IDLE), Err(Refusal::NotInPreflight));
     }
+}
+
+#[test]
+fn only_a_kept_worker_sleeps_after_a_failure_and_never_for_a_dispatch() {
+    let failed = Busyness {
+        status: Status::Crashed,
+        ..FREE
+    };
+    let kept = Busyness {
+        kept_after_failure: true,
+        ..failed
+    };
+    assert_eq!(admit_idle(failed, IDLE), Err(Refusal::Active));
+    assert_eq!(admit_idle(kept, IDLE), Ok(()));
+    for busy in [
+        Busyness { queued: 1, ..kept },
+        Busyness {
+            in_flight: true,
+            ..kept
+        },
+        Busyness {
+            worker_free: false,
+            ..kept
+        },
+        Busyness {
+            background_tasks: true,
+            ..kept
+        },
+        Busyness {
+            status: Status::Exited,
+            ..kept
+        },
+    ] {
+        assert_eq!(admit_idle(busy, IDLE), Err(Refusal::Active));
+    }
+    let recent = Idleness {
+        idle: Duration::from_secs(59),
+        ..IDLE
+    };
+    assert_eq!(admit_idle(kept, recent), Err(Refusal::RecentActivity));
+    let preflight = Busyness {
+        in_flight: true,
+        in_preflight: true,
+        ..kept
+    };
+    assert_eq!(
+        admit_dispatch(preflight, IDLE),
+        Err(Refusal::NotInPreflight)
+    );
 }
 
 #[test]

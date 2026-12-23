@@ -555,7 +555,7 @@ mod tests {
             .put_doc_translations(&[entry("a", "route", "译", 1), entry("b", "route", "文", 2)])
             .await
             .unwrap();
-        let StorageBackend::Sqlite(db) = &store.backend else {
+        let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
             panic!("a SQLite store expected");
         };
         // Opening a connection may itself wait for the writer.

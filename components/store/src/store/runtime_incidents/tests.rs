@@ -324,6 +324,8 @@ async fn a_failing_ledger_costs_only_the_incident() {
 
     db.execute_batch("DROP TRIGGER no_insert; DROP TRIGGER no_update;")
         .unwrap();
+    // Later, when a write has its full time again.
+    *store.incidents.last_loss.lock().unwrap() = None;
     store.note_runtime_incident(&second).await.unwrap();
     let recovered = store.note_incident_recovery("gone", T + 1, "back").await;
     assert_eq!(recovered.unwrap(), 2);

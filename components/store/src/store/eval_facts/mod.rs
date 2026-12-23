@@ -1,6 +1,7 @@
 //! Controller fact types, capture and durable ledger.
 
 pub mod capture;
+mod copy_out;
 pub mod events_map;
 pub mod exemplars;
 pub mod families;
@@ -28,6 +29,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::{ObservedStorageMetrics, StorageBackend, Store};
+pub use copy_out::{EvalCopyCursor, EvalStoredFact};
 pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
 pub use ledger::{EvalDigestKind, EvalProjectorError, EvalProjectorState};

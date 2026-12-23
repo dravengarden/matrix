@@ -101,6 +101,10 @@ Cohen's κ, recall@k, etc.); do not simplify for novices.
 - **Clio stays diagnostic** (`req-v10001`/`req-v10002`: 7-day, bounded,
   "must not become the accounting store"). Evals never backfill from Clio
   storage; live signals are captured at emission into the fact ledger.
+- **Vela holds a copy, never the record** (`req-evefk7`, amended 2026-12-23).
+  The Controller may send each content-free fact to a Vela collector on the
+  same host for ad-hoc SQL. The ledger stays authoritative; no metric,
+  rollup, report or decision reads the copy back.
 - Both store backends (PostgreSQL and SQLite) are first-class
   (`specs/domains/durable-store.md`); SQLite's single writer lock is a
   binding constraint.
@@ -741,6 +745,32 @@ dropped and lag counts.
 - Verified-by: manual:planned for E0 — test:components/store/src/store/eval_facts/tests.rs::every_family_rejects_unknown_dimension_values
 - Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/projectors.rs::projector_resumes_from_watermark_without_duplicates
 - Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/capture.rs::mcp_call_facts_persist_for_unassigned_sessions_without_blocking
+
+### ADDED req-evefk7: Facts may be copied to a local Vela, and the ledger stays authoritative
+
+When a collector is configured and Evals is enabled, the Controller sends
+the facts in the ledger to it, in the order the ledger took them, starting
+with the oldest retained fact. The copy has the fact's envelope, dimensions
+and measures and nothing else: no prompt, document, code or tool output. It
+goes only to a loopback address, so facts never leave the host this way.
+
+Delivery is at least once and each record carries its fact id as its key, so
+a repeated fact counts once. The position advances only after the collector
+accepts a whole batch; a refusal or an outage leaves it unchanged, is
+reported in `evals.health` as lane `copy.vela`, and never blocks capture,
+projection or a turn. Nothing in Matrix reads the copy. The collector keeps
+it for 365 days under its own retention; removing a fact from the ledger
+does not remove its copy.
+
+The copy can miss a fact in two cases: its transaction took longer than 60
+seconds or the clock went back while others were copied, or it expired in
+the ledger before it was sent. Neither affects the ledger. A comparison of
+both stores by day has to find such facts.
+
+- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::only_an_answer_that_accepts_all_moves_the_copy
+- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::sqlite_facts_are_copied_once_and_in_order
+- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::a_record_has_all_of_a_fact
+- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::facts_leave_only_to_this_host
 
 ### ADDED req-ev1zer: Evals add no tokens, resident tools or synchronous work to agent turns
 

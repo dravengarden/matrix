@@ -1045,11 +1045,11 @@ come before the first session becomes an actor.
 
 | Switch | Moves | Needs | Format |
 | --- | --- | --- | --- |
-| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 5 |
-| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 6 |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
 
-The formats are the next free numbers when the code lands: 3 is transcripts and
-4 is notifications.
+The numbers are from the table of formats: 11 is transcripts and 8 is
+notifications.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
@@ -1537,7 +1537,24 @@ the row. The triage is in the digest's own file.
   an incident, and only then acknowledged, after which the Machine deletes it. The
   incident is the only copy. So this write still fails with the ledger, and the
   usage of that producer waits on the Machine.
-- **Nothing is ever deleted**, as before. A retention is still to be decided.
+- **Retention: proposed, not decided and not built.** Today nothing is ever
+  deleted. Proposal: once a day, delete incidents that were received more than 90
+  days ago, in any state, in batches of 500. It starts after the move, so that it
+  is written once and the move can compare all rows.
+
+  | Live main Store, 2026-12-23 | Rows | Summary and detail |
+  | --- | --- | --- |
+  | All, the oldest from August 2026 | 7,730 | 3.0 MB |
+  | Older than 30 days | 6,754 | 2.7 MB |
+  | Older than 90 days | 3,541: 2,762 active, 552 recovered, 227 failed | 1.5 MB |
+
+  - The state cannot decide. Incidents of a browser never recover, and 4,540 of the
+    4,797 active rows are older than 30 days.
+  - `provider_usage_invalid` is kept: it can be the only copy of a usage event.
+    There is no such row today.
+  - Only rows that Evals has read (`incidents_received`) are deleted. It keeps its
+    own facts.
+  - The reason is a limit on growth and on old error texts, not space.
 
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`

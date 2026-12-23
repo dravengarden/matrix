@@ -792,11 +792,7 @@ async fn deletion_of_a_user(url: Option<&str>) {
             .await
             .unwrap();
         host.move_there(&ledger).await.unwrap();
-        let last = host
-            .store
-            .eval_experiment_transitions(0, 100)
-            .await
-            .unwrap();
+        let last = host.store.experiment_transitions(0, 100).await.unwrap();
         let last = last.last().unwrap().id;
 
         let deleted = failing_at(point, host.store.delete_user(OWNER)).await;
@@ -828,7 +824,7 @@ async fn deletion_of_a_user(url: Option<&str>) {
         assert_eq!(refused, format!("unknown user {OWNER}"));
         // An ID of the audit log is never used again, here or back there.
         create(OTHER).await.unwrap();
-        let rows = store.eval_experiment_transitions(last, 100).await.unwrap();
+        let rows = store.experiment_transitions(last, 100).await.unwrap();
         assert_eq!(rows.first().unwrap().id, last + 1);
         store.return_experiments(&ledger).await.unwrap();
         store

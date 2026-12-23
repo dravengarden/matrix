@@ -29,7 +29,7 @@ const CAUTIOUS_LIMIT: Duration = Duration::from_millis(100);
 pub(in crate::store) struct Incidents {
     pub(super) place: Place<SignalTables>,
     lost: AtomicU64,
-    last_loss: Mutex<Option<Instant>>,
+    pub(super) last_loss: Mutex<Option<Instant>>,
 }
 
 impl Incidents {
