@@ -257,7 +257,7 @@ async fn check_a_change_whose_caller_has_gone_reaches_the_copy() {
     move_to_home(dir, &store, &home).await;
     let ledger = home.service.ledger().await.unwrap();
     let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
-    let create = async |name: &'static str| {
+    let create = |name: &'static str| {
         let (store, definition) = (store.clone(), agent.definition.clone());
         tokio::spawn(async move { store.create_agent(owner, name, &definition, None).await })
     };
@@ -265,24 +265,23 @@ async fn check_a_change_whose_caller_has_gone_reaches_the_copy() {
 
     let release = hold(&ledger).await;
     let before = ledger_rows(dir);
-    let gone = create("gone").await;
+    let gone = create("gone");
     pause().await;
     gone.abort();
     assert!(gone.await.unwrap_err().is_cancelled());
     let reader = {
         let store = store.clone();
         tokio::spawn(async move {
-            let result = store
-                .reserve_head_policy("session", owner, "agt-old", 1, &[])
-                .await;
-            drop(result);
+            // A statement that joins the copy.
+            sequence::policies(&store, &[owner]).await.unwrap();
             store.main_catalog().await.unwrap()
         })
     };
-    let next = create("next").await;
+    let next = create("next");
     pause().await;
     // Nobody has answered from the copy that lacks it.
-    assert!(!reader.is_finished() && !next.is_finished());
+    assert!(!reader.is_finished(), "read without the change");
+    assert!(!next.is_finished(), "changed without the change");
     assert!(ledger_rows(dir) == before);
     release.send(()).unwrap();
     let copy = reader.await.unwrap();
@@ -296,7 +295,7 @@ async fn check_a_change_whose_caller_has_gone_reaches_the_copy() {
 
     // The way back takes such a change along, or is refused.
     let release = hold(&ledger).await;
-    let gone = create("late").await;
+    let gone = create("late");
     pause().await;
     gone.abort();
     let back = {
