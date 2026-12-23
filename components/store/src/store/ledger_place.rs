@@ -28,7 +28,7 @@ use crate::{
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.
-const MARKS: &str = "matrix.moved";
+pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The ledger tells whether the move, or the way back, has happened.
 const MOVING: &str = "moving";
 const MOVED: &str = "moved";
@@ -589,6 +589,20 @@ impl Store {
                 Err(error)
             }
         }
+    }
+
+    /// Go on with the rows of the main Store, although the ledger that took
+    /// them is not here. Only a person may choose this.
+    pub(in crate::store) async fn leave_lost_domain<D: Domain>(&self) -> Result<()> {
+        let mut place = D::place(self).source.write().await;
+        ensure!(
+            matches!(&*place, Source::Lost(_)),
+            "{} are not lost",
+            D::NAME
+        );
+        self.set_moved_mark::<D>(None).await?;
+        *place = Source::Main;
+        Ok(())
     }
 
     async fn export_domain<D: Return>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {

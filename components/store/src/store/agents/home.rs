@@ -14,6 +14,7 @@ pub(in crate::store) mod copy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod observed;
 pub mod place;
+pub mod restored;
 pub mod rows;
 
 use change::{Change, Done, Outside};

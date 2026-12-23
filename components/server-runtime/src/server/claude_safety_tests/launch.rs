@@ -360,3 +360,44 @@ async fn an_unreadable_catalog_refuses_and_sends_nothing() {
     assert_eq!(machine.settled().await.len(), 1);
     controller.end(End::Crash).await;
 }
+
+/// A ledger from an older backup lacks the Agent of a Claude session. The
+/// session is refused, and does not start later by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_agent_the_restored_ledger_lacks_sends_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let machine = Machine::default();
+    let controller = HubController::start(dir, &machine).await;
+    let home = move_catalog(&controller, dir).await;
+    let state = crate::server::principal::tests::state(dir);
+    let (file, old) = (state.join("home.sqlite3"), dir.join("old.sqlite3"));
+    crate::actor_ledger::Connection::open(&file)
+        .unwrap()
+        .execute("VACUUM INTO ?", [old.to_str().unwrap()])
+        .unwrap();
+    recorded(&controller, &machine, false).await;
+    machine.finish_all();
+    assert_eq!(machine.settled().await.len(), 1);
+    controller.end(End::Release).await;
+    drop(home);
+
+    for end in ["home.sqlite3", "home.sqlite3-wal", "home.sqlite3-shm"] {
+        let _ = std::fs::remove_file(state.join(end));
+    }
+    std::fs::copy(&old, &file).unwrap();
+    let controller = HubController::start_with(dir, &machine, Some(state.clone())).await;
+    let difference = controller.store().catalog_difference().await.unwrap();
+    let loses = &difference.unwrap()["home"]["loses"];
+    assert_eq!(loses["bound_sessions"], 1);
+    controller.submit(SESSION, "second", "Again").await;
+    assert_eq!(machine.settled().await.len(), 1);
+    let why = controller.explain().await;
+    assert!(why.contains("catalog_differs_after_restore"), "{why}");
+    assert_eq!(controller.seen(SESSION, "Again"), (1, 0, 0));
+    controller.end(End::Crash).await;
+
+    let controller = HubController::start_with(dir, &machine, Some(state)).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    controller.end(End::Crash).await;
+}
