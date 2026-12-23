@@ -1021,7 +1021,7 @@ async fn floors(store: &Store, owner: &str, agent: &str, revision: i64) -> Vec<F
         let bindings = names
             .iter()
             .map(|name| {
-                let server = json!({"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))});
+                let server = json!({"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))});
                 serde_json::from_value(json!({"name":name,"server":server,"tools":["list","write"],"sources":["public"]})).unwrap()
             })
             .collect();

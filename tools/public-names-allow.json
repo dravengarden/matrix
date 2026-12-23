@@ -320,7 +320,7 @@
   "components/store/src/session_workspace.rs": 1,
   "components/store/src/session_workspace/colocated.rs": 1,
   "components/store/src/store/admission_shadow.rs": 4,
-  "components/store/src/store/agents/sequence.rs": 2,
+  "components/store/src/store/agents/sequence.rs": 3,
   "components/store/src/store/auth_generation_retention.rs": 11,
   "components/store/src/store/automations/binding.rs": 1,
   "components/store/src/store/automations/fixtures.rs": 4,
