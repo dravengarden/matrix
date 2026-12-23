@@ -11,12 +11,13 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::home_admission_http::HomeAdmissionHttpService;
-use crate::actor_ledger::Connection;
-use crate::actor_runtime::{ActorCall, ActorInput, Decision, RustActor};
+use crate::actor_ledger::{Connection, CoreTx};
+use crate::actor_runtime::{ActorCall, ActorInput, CoreRows, Decision, RustActor};
 use crate::core::Hub;
+use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
-    LibraryCommands,
+    LibraryCommands, folders,
     rows::{self, Command, LibraryTables, Reply},
 };
 
@@ -29,6 +30,20 @@ pub struct Library {
     writes: u64,
 }
 
+/// What a command needs of the rows.
+pub enum Facts {
+    None,
+    /// The list that the command replaces.
+    Order(Option<String>),
+    Folders(SessionFolders),
+}
+
+/// Only this actor writes the rows, and a turn commits only on the state it
+/// has read. So the facts still hold.
+fn write(rows: impl FnOnce(&CoreTx<'_, LibraryTables>) -> Result<()> + Send + 'static) -> CoreRows {
+    Box::new(move |home, _| home.core::<LibraryTables, _>(rows))
+}
+
 pub struct LibraryActor;
 
 impl RustActor for LibraryActor {
@@ -36,8 +51,7 @@ impl RustActor for LibraryActor {
     const PREFIX: &'static str = LIBRARY;
     type State = Library;
     type Command = Command;
-    /// The list that the command replaces.
-    type Facts = Option<String>;
+    type Facts = Facts;
     type Reply = Reply;
 
     fn facts(
@@ -45,11 +59,14 @@ impl RustActor for LibraryActor {
         db: &Connection,
         _: ActorCall<'_>,
         input: &ActorInput<Command>,
-    ) -> Result<Option<String>> {
-        match input {
-            ActorInput::Command(Command::SetOrder { key, .. }) => rows::order(db, key),
-            ActorInput::Delivered(_) => Ok(None),
-        }
+    ) -> Result<Facts> {
+        Ok(match input {
+            ActorInput::Command(Command::SetOrder { key, .. }) => {
+                Facts::Order(rows::order(db, key)?)
+            }
+            ActorInput::Command(Command::Folders(_)) => Facts::Folders(folders::read(db)?.tree()?),
+            _ => Facts::None,
+        })
     }
 
     fn apply(
@@ -57,21 +74,36 @@ impl RustActor for LibraryActor {
         call: ActorCall<'_>,
         state: Option<Library>,
         input: ActorInput<Command>,
-        stored: Option<String>,
+        facts: Facts,
     ) -> Result<Decision<Library, Reply>> {
         ensure!(call.actor == LIBRARY, "a Home has one library");
-        let ActorInput::Command(Command::SetOrder { key, keys }) = input else {
+        let ActorInput::Command(command) = input else {
             bail!("the library takes no messages");
         };
-        let value = serde_json::to_string(&keys)?;
-        if stored.as_ref() == Some(&value) {
-            return Ok(Decision::keep(Reply::Unchanged));
-        }
-        let writes = state.unwrap_or_default().writes + 1;
-        let mut decision = Decision::change(Library { writes }, Reply::Stored);
-        decision.rows = Some(Box::new(move |home, _| {
-            home.core::<LibraryTables, _>(|tx| rows::set_order(tx, &key, &value))
-        }));
+        let library = Library {
+            writes: state.unwrap_or_default().writes + 1,
+        };
+        let mut decision = Decision::change(library, Reply::Stored);
+        decision.rows = Some(match (command, facts) {
+            (Command::SetOrder { key, keys }, Facts::Order(stored)) => {
+                let value = serde_json::to_string(&keys)?;
+                if stored.as_ref() == Some(&value) {
+                    return Ok(Decision::keep(Reply::Unchanged));
+                }
+                write(move |tx| rows::set_order(tx, &key, &value))
+            }
+            (Command::Folders(change), Facts::Folders(tree)) => {
+                let written = folders::decide(tree, &change)?;
+                let now = chrono::Utc::now().timestamp_millis();
+                write(move |tx| folders::write(tx, &written, now))
+            }
+            (Command::Forget { sessions }, _) => write(move |tx| {
+                sessions
+                    .iter()
+                    .try_for_each(|session| folders::forget(tx, session).map(drop))
+            }),
+            _ => bail!("the library read something else"),
+        });
         Ok(decision)
     }
 }

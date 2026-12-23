@@ -23,6 +23,8 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod folders;
+
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_LIBRARY_DIR";
 /// A `SQLite` file with only the order rows of a real Store.

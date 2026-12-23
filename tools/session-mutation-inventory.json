@@ -645,7 +645,8 @@
   },
   "components/server-runtime/src/server/library.rs": {
     "call:set_order": 1,
-    "call:settle_library": 1
+    "call:settle_library": 1,
+    "ordering:folders": 4
   },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
@@ -1454,6 +1455,7 @@
     "ordering:sessions": 3
   },
   "components/store/src/store/library/rows.rs": {
+    "ordering:folders": 1,
     "ordering:sessions": 1
   },
   "components/store/src/store/managed_calls.rs": {

@@ -10,7 +10,8 @@ pub struct LibraryTables;
 
 impl CoreTables for LibraryTables {
     const NAME: &'static str = "library";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         -- `value` is the JSON list of all keys, first to last.
         CREATE TABLE core_library_orders(
             list TEXT NOT NULL CHECK(list IN ('sessions','workspace')),
@@ -25,7 +26,37 @@ impl CoreTables for LibraryTables {
             digest TEXT NOT NULL,
             at_ms INTEGER NOT NULL
         ) STRICT;
-    "];
+    ",
+        "
+        CREATE TABLE core_library_folders(
+            id TEXT PRIMARY KEY,
+            owner TEXT,
+            name TEXT NOT NULL,
+            parent TEXT,
+            project TEXT,
+            position INTEGER NOT NULL,
+            -- JSON. It can have fields of a later release.
+            defaults TEXT NOT NULL,
+            trashed_at_ms INTEGER,
+            revision INTEGER NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        ) STRICT;
+        -- Sessions that a user has put somewhere. An empty folder is the top
+        -- level; a session without a row follows its project.
+        CREATE TABLE core_library_places(
+            session TEXT PRIMARY KEY,
+            folder TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE core_library_folders_moved(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            folders INTEGER NOT NULL,
+            places INTEGER NOT NULL,
+            digest TEXT NOT NULL,
+            at_ms INTEGER NOT NULL
+        ) STRICT;
+    ",
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -75,6 +106,10 @@ impl Key {
 pub enum Command {
     /// Replace a whole list. The last one wins.
     SetOrder { key: Key, keys: Vec<String> },
+    /// Change the folders, or the places of sessions.
+    Folders(super::folders::Change),
+    /// These sessions no longer exist.
+    Forget { sessions: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

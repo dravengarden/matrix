@@ -1,0 +1,315 @@
+//! Folders and the places of sessions in the Home ledger. Nothing uses them
+//! yet. The rules are those of [`SessionFolders`], which the Hub uses too.
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::{StorageBackend, Store, rows::LibraryTables, sql};
+use crate::{
+    actor_ledger::{Connection, CoreTx},
+    session_folders::{FolderActor, FolderEffects, SessionFolder, SessionFolders, defaults},
+    store::SessionFolderRow,
+};
+
+/// One change of a user, as the client sends it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub user: Option<String>,
+    pub sees_all: bool,
+    pub mutation: String,
+    /// The Hub leaves out sessions that do not exist: only it knows them.
+    pub args: serde_json::Value,
+}
+
+/// Why a user cannot make a change. Nothing is stored, and the same operation
+/// can be tried again.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A folder row with its stored text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct Folder {
+    pub id: String,
+    pub owner_user_id: Option<String>,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub project: Option<String>,
+    pub position: i64,
+    pub defaults_json: String,
+    pub trashed_at_ms: Option<i64>,
+    pub folder_revision: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Every folder and every explicit place, in the order of their IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Contents {
+    pub folders: Vec<Folder>,
+    /// Session and folder; an empty folder is the top level.
+    pub places: Vec<(String, String)>,
+}
+
+/// # Errors
+/// When a row cannot be read.
+pub fn read(db: &Connection) -> Result<Contents> {
+    let folders = db
+        .prepare(
+            "SELECT id,owner,name,parent,project,position,defaults,trashed_at_ms,revision,
+                    created_at_ms,updated_at_ms
+             FROM core_library_folders ORDER BY id",
+        )?
+        .query_map([], |row| {
+            Ok(Folder {
+                id: row.get(0)?,
+                owner_user_id: row.get(1)?,
+                name: row.get(2)?,
+                parent_id: row.get(3)?,
+                project: row.get(4)?,
+                position: row.get(5)?,
+                defaults_json: row.get(6)?,
+                trashed_at_ms: row.get(7)?,
+                folder_revision: row.get(8)?,
+                created_at_ms: row.get(9)?,
+                updated_at_ms: row.get(10)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let places = db
+        .prepare("SELECT session,folder FROM core_library_places ORDER BY session")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(Contents { folders, places })
+}
+
+impl Contents {
+    /// What the rules work on.
+    ///
+    /// # Errors
+    /// When the defaults of a folder are not readable.
+    pub fn tree(self) -> Result<SessionFolders> {
+        let mut tree = SessionFolders::default();
+        let folders = self.folders.into_iter().map(|row| {
+            SessionFolderRow {
+                id: row.id,
+                owner_user_id: row.owner_user_id,
+                name: row.name,
+                parent_id: row.parent_id,
+                project: row.project,
+                position: row.position,
+                defaults_json: row.defaults_json,
+                trashed_at_ms: row.trashed_at_ms,
+            }
+            .into_folder()
+        });
+        tree.set_folders(folders.collect::<Result<_>>()?);
+        for (session, folder) in self.places {
+            tree.restore_placement(session, folder);
+        }
+        Ok(tree)
+    }
+
+    /// Store these rows unchanged, compare them, and take over the folders.
+    ///
+    /// # Errors
+    /// When the ledger has folders already, or the rows differ.
+    pub fn import(&self, tx: &CoreTx<'_, LibraryTables>, at_ms: i64) -> Result<()> {
+        ensure!(
+            read(tx)? == Self::default(),
+            "the ledger already has folders"
+        );
+        for row in &self.folders {
+            tx.execute(
+                "INSERT INTO core_library_folders VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    row.id,
+                    row.owner_user_id,
+                    row.name,
+                    row.parent_id,
+                    row.project,
+                    row.position,
+                    row.defaults_json,
+                    row.trashed_at_ms,
+                    row.folder_revision,
+                    row.created_at_ms,
+                    row.updated_at_ms
+                ],
+            )?;
+        }
+        for (session, folder) in &self.places {
+            tx.execute(
+                "INSERT INTO core_library_places VALUES(?,?)",
+                [session, folder],
+            )?;
+        }
+        ensure!(read(tx)? == *self, "the imported folders differ");
+        tx.execute(
+            "INSERT INTO core_library_folders_moved VALUES(1,?,?,?,?)",
+            params![
+                self.folders.len(),
+                self.places.len(),
+                crate::digest::hex_sha256(&serde_json::to_vec(self)?),
+                at_ms
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// What a change writes.
+pub struct Written {
+    owner: Option<(Option<String>, Vec<SessionFolder>)>,
+    places: Vec<(String, Option<String>)>,
+}
+
+/// Decide a change with the rules of the Hub.
+///
+/// # Errors
+/// [`Refused`] with the reason for the user.
+pub fn decide(mut tree: SessionFolders, change: &Change) -> Result<Written> {
+    let actor = FolderActor {
+        user_id: change.user.clone(),
+        sees_all: change.sees_all,
+    };
+    let FolderEffects {
+        replaced_owner,
+        placements,
+    } = tree
+        .apply(&actor, &change.mutation, &change.args)
+        .map_err(Refused)?;
+    Ok(Written {
+        owner: replaced_owner.map(|owner| {
+            let folders = tree.folders_of(owner.as_deref());
+            (owner, folders)
+        }),
+        places: placements,
+    })
+}
+
+/// # Errors
+/// When a row cannot be written.
+pub fn write(tx: &CoreTx<'_, LibraryTables>, written: &Written, now_ms: i64) -> Result<()> {
+    if let Some((owner, folders)) = &written.owner {
+        replace(tx, owner.as_deref(), folders, now_ms)?;
+    }
+    for (session, folder) in &written.places {
+        match folder {
+            Some(folder) => tx.execute(
+                "INSERT INTO core_library_places VALUES(?,?)
+                 ON CONFLICT(session) DO UPDATE SET folder=excluded.folder",
+                [session, folder],
+            )?,
+            None => forget(tx, session)?,
+        };
+    }
+    Ok(())
+}
+
+/// The session is gone, or follows its project again.
+///
+/// # Errors
+/// When the row cannot be removed.
+pub fn forget(tx: &CoreTx<'_, LibraryTables>, session: &str) -> Result<usize> {
+    Ok(tx.execute("DELETE FROM core_library_places WHERE session=?", [session])?)
+}
+
+/// All folders of one owner. Like the trigger of the main Store, this raises
+/// the revision of each folder that stays, changed or not: a preview of an
+/// Agent replacement was made for the revisions of all of them.
+fn replace(
+    tx: &CoreTx<'_, LibraryTables>,
+    owner: Option<&str>,
+    folders: &[SessionFolder],
+    now_ms: i64,
+) -> Result<()> {
+    let stored: BTreeMap<String, String> = tx
+        .prepare("SELECT id,defaults FROM core_library_folders WHERE owner IS ?")?
+        .query_map([owner], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for id in stored.keys() {
+        if !folders.iter().any(|folder| folder.id == *id) {
+            tx.execute("DELETE FROM core_library_folders WHERE id=?", [id])?;
+        }
+    }
+    for folder in folders {
+        let previous = stored.get(&folder.id).map(String::as_str);
+        tx.execute(
+            "INSERT INTO core_library_folders VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)
+             ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, name=excluded.name,
+                 parent=excluded.parent, project=excluded.project,
+                 position=excluded.position, defaults=excluded.defaults,
+                 trashed_at_ms=excluded.trashed_at_ms, revision=revision+1,
+                 updated_at_ms=excluded.updated_at_ms",
+            params![
+                folder.id,
+                folder.owner_user_id,
+                folder.name,
+                folder.parent,
+                folder.project,
+                folder.position,
+                defaults::stored_json(&folder.defaults, previous)?,
+                folder.trashed_at_ms,
+                now_ms
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// The folders and places of the main Store, unchanged.
+    ///
+    /// # Errors
+    /// When the Store cannot be read.
+    pub async fn main_folders(&self) -> Result<Contents> {
+        macro_rules! read {
+            ($db:expr, $created:literal, $updated:literal, $deleted:literal) => {
+                Contents {
+                    folders: sql::query_as(concat!(
+                        "SELECT id,owner_user_id,name,parent_id,project,position,defaults_json,\
+                         trashed_at_ms,folder_revision,",
+                        $created,
+                        " AS created_at_ms,",
+                        $updated,
+                        " AS updated_at_ms FROM session_folders"
+                    ))
+                    .fetch_all(&$db.pool)
+                    .await?,
+                    places: sql::query_as(concat!(
+                        "SELECT id,folder_id FROM sessions WHERE folder_id IS NOT NULL AND ",
+                        $deleted,
+                        " IS NULL"
+                    ))
+                    .fetch_all(&$db.pool)
+                    .await?,
+                }
+            };
+        }
+        let mut contents = match &self.backend {
+            StorageBackend::Postgres(db) => read!(
+                db,
+                "(EXTRACT(EPOCH FROM created_at)*1000)::BIGINT",
+                "(EXTRACT(EPOCH FROM updated_at)*1000)::BIGINT",
+                "deleted_at"
+            ),
+            StorageBackend::Sqlite(db) => {
+                read!(db, "created_at_ms", "updated_at_ms", "deleted_at_ms")
+            }
+        };
+        // The order of a database can depend on its locale.
+        contents.folders.sort_by(|a, b| a.id.cmp(&b.id));
+        contents.places.sort();
+        Ok(contents)
+    }
+}
