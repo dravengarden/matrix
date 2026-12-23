@@ -1507,7 +1507,7 @@ methods of the Store as before.
   seen failures as new and push them again, so the host has to refuse it. Built, and neither read nor written by a release yet:
   `READER` and `WRITES` are unchanged.
 - **The move** has the common steps of `store/ledger_place.rs`
-  ([domains.md](domains.md#built-and-not-in-use)): a person starts it, and reads
+  ([domains.md](domains.md#built-and-what-a-release-does)): a person starts it, and reads
   and writes wait until it is done. One ledger commit decides. A failed move
   leaves them in the main Store. There is no way back; the rollback floor is the
   protection.

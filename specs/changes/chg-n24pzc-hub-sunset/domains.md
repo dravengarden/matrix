@@ -516,7 +516,8 @@ Only the activator raises it, never a person: it does so while it activates a re
 whose `writer` is above the floor. So this step is the activation of the release with
 `WRITES` 2 and 3 (`writer` 3). As user `draven` on Hawk, first read:
 
-    D=/var/lib/hawk-component-deployments/cowboy-controller
+    D=$(dirname "$(systemctl show matrix -p Environment --value | tr ' ' '\n' |
+      sed -n 's/^MATRIX_LEDGER_READER_FLOOR=//p')")
     jq '{revision,activeRelease,outcome}' $D/current.json
     jq .actorLedger "$(jq -r .activeRelease $D/current.json)"/etc/*-release/source.json
     jq .readerSchema $D/actor-ledger-reader-floor.json
@@ -530,15 +531,15 @@ Then, in a clean checkout of the revision to release:
 
     nix build .#matrix-controller-release --out-link result-controller
     jq .actorLedger result-controller/etc/*-release/source.json
-    nix develop /home/draven/columbus/infra/machines -c \
-      just --justfile /home/draven/columbus/infra/machines/justfile \
+    nix develop ~/columbus/infra/machines -c \
+      just --justfile ~/columbus/infra/machines/justfile \
       matrix-controller-activate "$(readlink -f result-controller)"
 
 The new release must show `readerSchema` 5 and `writerSchema` 3 before the last
-command. Give no recovery release: the activator would then compare with that one. Afterwards
-repeat the first four lines. Expected: the new revision, `succeeded`, `writerSchema` 3
-and floor 3, with the reader release as `anchorRelease` in the floor file. Nothing has
-moved yet.
+command. Give no recovery release: the activator would then compare with that one too.
+Afterwards repeat the first reads. Expected: the new revision, `succeeded`,
+`writerSchema` 3 and floor 3, with the reader release as `anchorRelease` in the floor
+file. Nothing has moved yet.
 
 **What can no longer be undone.** The activator writes the floor after its checks and
 before it starts the new release. From that moment, also if the new release then fails
