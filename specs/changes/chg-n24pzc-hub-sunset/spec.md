@@ -691,8 +691,9 @@ answers for it, for all members of one operation at once:
 4. *Apply.* The Hub shows the result and deletes the reservation rows. After an
    abort it first removes the marks it has written.
 
-At start, before sessions are loaded, each reservation row is settled by what
-the ledger says about its operation. One that is still open or unknown there is
+At start, each reservation row is settled by what the ledger says about its
+operation: a move into the Trash before sessions are loaded, a restore after
+that and before any timer is armed (see "Timers"). One that is still open or unknown there is
 aborted.
 If the ledger cannot be read, the members stay reserved and take no work.
 A backup copies the main Store first, so a Trash move between the two copies
@@ -705,10 +706,11 @@ actor, only the member that answers changes.
 
 **Timers.** A scheduled draft or wakeup that comes due in the Trash is never
 sent; it stays as a draft without a time. A restore therefore settles the missed
-timers in the same SQL transaction that clears the marks, also when a start
-finishes it after a crash. Otherwise the start would find them overdue and send
-them. A move into the Trash that is aborted arms what came due meanwhile, as
-today. At a start the reservations are settled before any timer is armed.
+timers in a write before the one that clears the marks, as today. A start that
+finishes a decided restore keeps to the same order: the sessions load with their
+marks, the Hub settles their timers, and only then are the marks cleared.
+Otherwise the start would find the timers overdue and send them. A move into the
+Trash that is aborted arms what came due meanwhile, as today.
 
 **What stays in the main Store after B.** Session state, work and parent edges,
 and the owner, status and project of a session. They reach `library` as input,
@@ -790,7 +792,8 @@ and by the session actors later:
 | `reserved()` | At start: each reservation that is left, by operation |
 
 The reservation is one new table of the main Store: `session_reservations
-(session_id PRIMARY KEY, operation_id, reserved_at_ms)`. The sidebar parent stays
+(session_id PRIMARY KEY, operation_id, direction, reserved_at_ms)`. It is built
+in `components/store/src/store/session_trash/reservations.rs` and not used yet. The sidebar parent stays
 a fact of the session. `library` neither stores nor changes it, and gets the
 result of the parent rules only through `members`. So `session_sidebar_detached`
 stays with the session.

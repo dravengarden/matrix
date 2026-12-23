@@ -85,7 +85,7 @@ mod provider_reload;
 pub mod route_receipts;
 pub mod serialized_requirements;
 mod session_trash;
-pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
+pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult, reservations};
 pub mod subagents;
 pub mod worker_tasks;
 pub mod workflows;
