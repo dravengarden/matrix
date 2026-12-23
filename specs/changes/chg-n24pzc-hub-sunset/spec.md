@@ -1036,11 +1036,10 @@ come before the first session becomes an actor.
 
 | Switch | Moves | Needs | Format |
 | --- | --- | --- | --- |
-| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 5 |
-| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 6 |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
 
-The formats are the next free numbers when the code lands: 3 is transcripts and
-4 is notifications.
+The table under [Rollback floor](#rollback-floor) has all numbers.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
