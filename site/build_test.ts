@@ -149,7 +149,6 @@ test("website explains telemetry activation, routing, and privacy", async () => 
   for (const phrase of [
     'id="telemetry"',
     "private local SQLite segments",
-    "local Clio diagnostics",
     "<dt>Logs</dt>",
     "<dt>Metrics</dt>",
     "<dt>Traces</dt>",

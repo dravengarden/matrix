@@ -1026,7 +1026,7 @@ time grammars, cursor shapes and defaults remain unchanged.
    no-store, Retry-After: 2 and
    `{"error":"observability readers busy; retry after 2s; do not read raw storage"}`
    (MCP `http_429`). Respect the guidance and back off; do not bypass typed
-   reads by querying raw Clio/UI files or journals. Only a confirmed reader
+   reads by querying raw stores, files or journals. Only a confirmed reader
    bug justifies diagnosing the reader itself.
 5. **Compact defaults and progressive power.** The default overview is a
    <=10 KiB projection; trends are opt-in and at most 12 points per row.
@@ -1043,7 +1043,7 @@ time grammars, cursor shapes and defaults remain unchanged.
 
 Matrix Evals shares the analytical reader admission across its aggregate and
 exemplar reads and only coalesces in-flight work. The raw exemplar read pins its observation bounds and binds cursors to
-the active registry digest and rollup watermark. See [Evals](evals.md).
+the active registry digest and watermark. See [Evals](evals.md).
 
 See the [approved analytical design](design/matrix-analytical-mcp-query-contract.md)
 for query fields and invariants.

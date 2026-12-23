@@ -199,8 +199,6 @@ pub const EXPERIMENTS_HARD_SRM_ALPHA: Key<String> =
 
 pub const EVALS_MODE: Key<String> = Key::new(Scope::Service, "evals.mode");
 pub const EVALS_RAW_RETENTION_DAYS: Key<i64> = Key::new(Scope::Service, "evals.raw_retention_days");
-pub const EVALS_HOURLY_RETENTION_DAYS: Key<i64> =
-    Key::new(Scope::Service, "evals.hourly_retention_days");
 
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
@@ -775,16 +773,9 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
     Field {
         key: "evals.raw_retention_days",
         kind: Kind::Integer { min: 7, max: 365 },
-        default: Value::Integer(90),
+        default: Value::Integer(14),
         reload: Reload::Live,
-        doc: "Retention window in days for raw Evals facts and account snapshots.\nOperator-only host setting.",
-    },
-    Field {
-        key: "evals.hourly_retention_days",
-        kind: Kind::Integer { min: 30, max: 1825 },
-        default: Value::Integer(365),
-        reload: Reload::Live,
-        doc: "Retention window in days for hourly Evals rollups. Daily rollups are retained.\nOperator-only host setting.",
+        doc: "Days that the Controller keeps an Evals fact after it was written and sent to Vela.\nFacts that were not sent are always kept. Operator-only host setting.",
     },
     Field {
         key: "doc_translation.max_concurrency",

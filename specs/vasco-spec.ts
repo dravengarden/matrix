@@ -323,6 +323,8 @@ export default defineSpecConfig({
         "src/worker_telemetry.rs",
         "src/ui_logs.rs",
         "src/ui_logs/**",
+        "src/vela.rs",
+        "src/vela/**",
         "components/server-runtime/src/server/signal_digest/**",
         "src/memory_observability.rs",
         "components/server-runtime/src/server/observability_api.rs",

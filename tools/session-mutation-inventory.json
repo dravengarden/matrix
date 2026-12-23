@@ -1487,15 +1487,6 @@
   "components/store/src/store/eval_facts/events_map.rs": {
     "call:finish_user": 3
   },
-  "components/store/src/store/eval_facts/session_rollups.rs": {
-    "call:begin_eval_read_snapshot": 1,
-    "call:publish_eval_session_day": 1,
-    "call:upsert_eval_session_rollups_for_day": 1
-  },
-  "components/store/src/store/eval_facts/tier_reads.rs": {
-    "call:begin_eval_read_snapshot": 1,
-    "call:begin_with": 2
-  },
   "components/store/src/store/eval_sources/events.rs": {
     "call:mark_session_dirty": 1
   },

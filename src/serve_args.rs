@@ -256,9 +256,33 @@ pub struct ServeArgs {
     #[arg(long, env = "MATRIX_LEDGER_READER_FLOOR", value_name = "PATH")]
     pub ledger_reader_floor: Option<PathBuf>,
 
-    /// Vela collector on a loopback address that gets a copy of the Evals facts.
+    /// Vela collector on a loopback address that gets the Evals facts. The
+    /// Evals reads get their numbers from its `--vela-data-dir`.
     #[arg(long, env = "MATRIX_EVALS_VELA_URL", value_name = "URL")]
     pub evals_vela_url: Option<String>,
+
+    /// Vela collector on a loopback address that keeps the diagnostic records
+    /// of the browser UI. Without it Matrix does not keep them.
+    #[arg(
+        long,
+        env = "MATRIX_UI_LOGS_VELA_URL",
+        value_name = "URL",
+        requires = "vela_data_dir"
+    )]
+    pub ui_logs_vela_url: Option<String>,
+
+    /// The `data_dir` of that Vela collector, which `vela sql` reads.
+    #[arg(long, env = "MATRIX_VELA_DATA_DIR", value_name = "PATH")]
+    pub vela_data_dir: Option<PathBuf>,
+
+    /// The `vela` program that reads the data directory.
+    #[arg(
+        long,
+        env = "MATRIX_VELA_BIN",
+        value_name = "PATH",
+        default_value = "vela"
+    )]
+    pub vela_bin: PathBuf,
 
     /// Restrict a Provider's sessions, login executor and usage commands to an
     /// enrolled Machine. Repeat provider=machine to permit multiple Machines.
@@ -342,6 +366,13 @@ pub enum CodeNavigationAdmission {
 }
 
 impl ServeArgs {
+    /// The one reader of the store of Vela, if there is a store.
+    #[must_use]
+    pub fn vela_reader(&self) -> Option<crate::vela::sql::Reader> {
+        let store = self.vela_data_dir.clone()?;
+        Some(crate::vela::sql::Reader::new(self.vela_bin.clone(), store))
+    }
+
     pub fn runtime_restrictions(
         &self,
     ) -> anyhow::Result<crate::project_placement::RuntimeRestrictions> {
@@ -385,6 +416,9 @@ impl ServeArgs {
         args.core_security_config = None;
         args.home_admission_config = None;
         args.ledger_reader_floor = None;
+        args.evals_vela_url = None;
+        args.ui_logs_vela_url = None;
+        args.vela_data_dir = None;
         args.auth_config = None;
         args.cardea_oidc_config = None;
         args.database_url = None;

@@ -65,8 +65,7 @@ export function formatInterval(ci: EvalsInterval, unit: EvalsUnit): string | nul
 }
 
 const REASONS: Record<string, string> = {
-  hourly_tier: "hourly tier (point estimate only)",
-  session_tier_not_covered: "session tier does not cover the window",
+  no_exposure: "nothing to count",
   insufficient_units: "too few sessions",
   budget_exhausted: "read budget exhausted",
   short_baseline: "fewer than 14 baseline days",
@@ -169,16 +168,6 @@ export function freshnessLabel(
   return `Complete through ${formatTimestamp(completeThroughMs)} (${formatDuration(asOfMs - completeThroughMs)} behind)`;
 }
 
-const TIERS: Record<string, string> = {
-  session_daily: "Session-daily",
-  hourly: "Hourly",
-  daily: "Daily",
-  raw: "Raw",
-};
-export function tierLabel(tier: string | undefined): string {
-  return tier ? (TIERS[tier] ?? tier) : "—";
-}
-
 export function directionLabel(direction: string): string {
   return direction === "higher_is_better"
     ? "higher is better"
@@ -235,7 +224,6 @@ export function scorecardCsv(overview: EvalsOverview): CsvTable {
       "unit",
       "direction",
       "lifecycle",
-      "tier",
       "estimate",
       "ci_lower",
       "ci_upper",
@@ -260,7 +248,6 @@ export function scorecardCsv(overview: EvalsOverview): CsvTable {
         m.unit,
         m.direction,
         m.lifecycle,
-        m.tier,
         m.estimate,
         ...ci(m.ci),
         m.ci_method,
@@ -398,7 +385,7 @@ export function exemplarsCsv(sessions: readonly EvalsExemplarSession[]): CsvTabl
 
 export function healthTables(
   health: EvalsHealth,
-): Record<"lanes" | "projectors" | "coverage" | "facts", CsvTable> {
+): Record<"lanes" | "projectors" | "facts", CsvTable> {
   return {
     lanes: {
       name: "lanes-24h",
@@ -421,15 +408,6 @@ export function healthTables(
         p.last_error_code,
       ]),
     },
-    coverage: {
-      name: "session-tier-coverage",
-      header: ["family", "from_day_utc", "to_day_utc"],
-      rows: (health.rollups?.session_daily?.covered ?? []).map((c) => [
-        c.family,
-        formatDay(c.from_day_ms),
-        formatDay(c.to_day_ms),
-      ]),
-    },
     facts: {
       name: "facts-24h",
       header: ["family", "rows", "schema_version"],
@@ -442,15 +420,10 @@ export function healthTables(
   };
 }
 
-/** Hourly series exist only for windows the hourly tier covers (7 d). */
+/** Hourly series of more than 7 days are too long for the charts. */
 export function effectiveGranularity(
   window: EvalsWindow,
   granularity: EvalsGranularity,
 ): EvalsGranularity {
   return granularity === "hour" && (window === "28d" || window === "90d") ? "day" : granularity;
-}
-
-export function hourlyBuckets(window: EvalsWindow, granularity: EvalsGranularity): boolean {
-  const effective = effectiveGranularity(window, granularity);
-  return effective === "hour" || (effective === "auto" && window === "1d");
 }

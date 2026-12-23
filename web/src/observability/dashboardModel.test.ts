@@ -119,7 +119,6 @@ test("anomaly domain chips are the registered domains, plus bounded runtime inci
   report.ui_anomalies = {
     ...report.ui_anomalies,
     retention_limited: false,
-    degraded_layout: false,
   };
   assert.equal(anomalyDomainOptions(report).options[2]?.label, "richtext · 0");
 });

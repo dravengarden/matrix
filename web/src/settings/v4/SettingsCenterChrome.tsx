@@ -54,7 +54,7 @@ export const SETTINGS_SECTION_META = [
   { icon: ExtensionOutlined, description: "Accounts, sign-in, model supply and releases" },
   { icon: ComputerOutlined, description: "Inventory, workspaces, rollout and placement" },
   { icon: DataUsageOutlined, description: "Provider usage, quota windows, Status Bar and cache" },
-  { icon: MonitorHeartOutlined, description: "Read-only performance, bugs, logs and Clio health" },
+  { icon: MonitorHeartOutlined, description: "Read-only performance, bugs, logs and storage health" },
   {
     icon: SystemUpdateAlt,
     description: "Read-only fleet drift, Plugins, runtimes and rollout receipts",
