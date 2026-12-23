@@ -32,6 +32,35 @@ use crate::server::{
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
 
+/// Stops prompts that left the queue, before their dispatch begins.
+pub(super) struct Gate {
+    open: watch::Sender<bool>,
+    left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            open: watch::channel(true).0,
+            left: Arc::default(),
+        }
+    }
+}
+
+impl Gate {
+    pub(super) fn open(&self, open: bool) {
+        self.open.send_replace(open);
+    }
+
+    /// How often `id` has left the queue.
+    pub(super) fn left(&self, id: &str) -> usize {
+        let left = self.left.lock();
+        left.iter()
+            .filter(|left| left.as_deref() == Some(id))
+            .count()
+    }
+}
+
 pub(super) struct HubController {
     fixture: Fixture,
     machine: Machine,
@@ -51,6 +80,12 @@ impl HubController {
         self.fixture.state.hub.clone()
     }
 
+    /// The Machine is gone, for the Controller too.
+    pub(super) fn disconnect(&self) {
+        self.machine.drop_connection();
+        self.fixture.state.runtime_router.disconnect_all();
+    }
+
     pub(super) fn store(&self) -> crate::store::Store {
         self.fixture.state.store.clone().unwrap()
     }
@@ -60,6 +95,16 @@ impl HubController {
         directory: &Path,
         machine: &Machine,
         home: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::start_held(directory, machine, home, &Gate::default()).await
+    }
+
+    /// Prompts that left the queue get no further while `gate` is closed.
+    pub(super) async fn start_held(
+        directory: &Path,
+        machine: &Machine,
+        home: Option<std::path::PathBuf>,
+        gate: &Gate,
     ) -> Self {
         let database = directory.join("matrix.sqlite");
         let restarted = database.exists();
@@ -95,8 +140,28 @@ impl HubController {
         }
         store.locate_library(home, None).await.unwrap();
         restore_hub_from_store(&store, &hub).await.unwrap();
-        let (dispatch, requests) = mpsc::channel::<DispatchReq>(1_024);
+        let (dispatch, mut left) = mpsc::channel::<DispatchReq>(1_024);
         hub.set_dispatch_tx(dispatch);
+        let (pass, requests) = mpsc::channel::<DispatchReq>(1_024);
+        let (wait, mut waiting) = mpsc::channel::<DispatchReq>(1_024);
+        let mut open = gate.open.subscribe();
+        let seen = Arc::clone(&gate.left);
+        // Counted at once, also behind a prompt that is held.
+        tokio::spawn(async move {
+            while let Some(request) = left.recv().await {
+                seen.lock().push(request.cmid.clone());
+                if wait.send(request).await.is_err() {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(request) = waiting.recv().await {
+                if open.wait_for(|open| *open).await.is_err() || pass.send(request).await.is_err() {
+                    return;
+                }
+            }
+        });
         let scheduler =
             startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
         provider_accounts::controls::start(&state.accounts);
@@ -553,11 +618,15 @@ impl Controller for HubController {
                 // The dead process must not reach the next one's Machine.
                 router.disconnect_all();
             }
-            End::Release => {
+            End::Release | End::Cut => {
                 self.stop.send_replace(true);
                 router.disconnect_all();
                 self.scheduler.abort();
-                self.dispatcher.await.unwrap();
+                if matches!(how, End::Cut) {
+                    self.dispatcher.abort();
+                } else {
+                    self.dispatcher.await.unwrap();
+                }
                 self.stop_writer.send_replace(true);
                 self.writer.await.unwrap();
                 self.machine.drop_connection();

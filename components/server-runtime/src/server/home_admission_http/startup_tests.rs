@@ -455,7 +455,7 @@ fn interrupted_first_initialization_recovers_only_lease_and_regular_temps() {
 #[test]
 fn floor_store_refuses_symlinks() {
     use std::os::unix::fs::symlink;
-    for name in [LOCK, SNAPSHOT, ".netmap-stale.tmp"] {
+    for name in [LOCK, SNAPSHOT, ".netmap-stale.tmp", file_origin::WITNESS] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("state");
         fs::create_dir(&dir).unwrap();
@@ -715,6 +715,121 @@ async fn the_diagnostics_show_a_restored_ledger() -> Result<()> {
     let (_, files) = start().await?;
     assert_eq!(files["ledger"]["status"], "continued");
     assert_eq!(files["ledger"]["last_restore"]["cause"], "snapshot");
+    Ok(())
+}
+
+/// A Controller start in its order: the main Store is observed and migrated,
+/// then the Home opens.
+struct NewHome {
+    tmp: tempfile::TempDir,
+    config: Vec<u8>,
+}
+
+impl NewHome {
+    fn new() -> Result<Self> {
+        let tmp = tempfile::tempdir()?;
+        fs::create_dir(tmp.path().join("state"))?;
+        let config = serde_json::to_vec(&config(tmp.path()))?;
+        Ok(Self { tmp, config })
+    }
+
+    fn state(&self) -> PathBuf {
+        self.tmp.path().join("state")
+    }
+
+    /// Up to the point where the Home opens.
+    async fn observe(&self) -> Result<Store> {
+        let main = self.tmp.path().join("main.sqlite3");
+        let url = format!("sqlite://{}", main.display());
+        let store = Store::connect(&url, self.tmp.path().join("artifacts")).await?;
+        store.observe_origin(self.state()).await?;
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    async fn start(&self) -> Result<OpenedHomeAdmission> {
+        let store = Box::pin(self.observe()).await?;
+        Box::pin(open_config(
+            &self.config,
+            Arc::new(|_| Ok(())),
+            None,
+            None,
+            cardea_auth(None),
+            Some(store.origins().clone()),
+        ))
+        .await
+    }
+
+    async fn refused(&self, case: &str) {
+        let error = self.start().await.err().expect(case);
+        assert!(
+            format!("{error:#}").contains("missing Home floors"),
+            "{case}: {error:#}"
+        );
+        assert!(!self.state().join(SNAPSHOT).exists(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_home_starts_in_an_empty_directory() -> Result<()> {
+    let home = NewHome::new()?;
+    assert_eq!(fs::read_dir(home.state())?.count(), 0);
+    for epoch in 1..=2 {
+        let opened = home.start().await?;
+        assert_eq!(epoch_of(&opened)?, epoch);
+        opened.shutdown().await?;
+    }
+    // Starts that ended before the Home opened, one while writing the witness.
+    let home = NewHome::new()?;
+    let partial = home.state().join(".file-witness-stale.tmp");
+    drop(home.observe().await?);
+    drop(home.observe().await?);
+    fs::write(&partial, b"partial")?;
+    assert_eq!(epoch_of(&home.start().await?)?, 1);
+    assert!(!partial.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_home_that_lost_its_floors_is_refused_whatever_else_it_lost() -> Result<()> {
+    let state = [
+        SNAPSHOT,
+        "home.sqlite3",
+        "home-epoch.json",
+        file_origin::WITNESS,
+    ];
+    // Bit by bit which of the other files are lost with the floors.
+    for lost in 0..8 {
+        let home = NewHome::new()?;
+        home.start().await?.shutdown().await?;
+        fs::remove_file(home.state().join(SNAPSHOT))?;
+        for (bit, name) in state[1..].iter().enumerate() {
+            if lost & (1 << bit) != 0 {
+                fs::remove_file(home.state().join(name))?;
+            }
+        }
+        home.refused(&format!("lost {lost:03b}")).await;
+        home.refused(&format!("lost {lost:03b}, again")).await;
+    }
+    // Nothing is left: the main Store knows that it had a Home.
+    let home = NewHome::new()?;
+    home.start().await?.shutdown().await?;
+    fs::remove_dir_all(home.state())?;
+    fs::create_dir(home.state())?;
+    home.refused("emptied").await;
+    home.refused("emptied, again").await;
+    // The witness alone, which still knows the ledger.
+    let home = NewHome::new()?;
+    home.start().await?.shutdown().await?;
+    let witness = fs::read(home.state().join(file_origin::WITNESS))?;
+    fs::remove_dir_all(home.state())?;
+    fs::create_dir(home.state())?;
+    fs::write(home.state().join(file_origin::WITNESS), witness)?;
+    home.refused("only the witness").await;
+    // One that cannot be read says nothing about a Home.
+    let home = NewHome::new()?;
+    fs::write(home.state().join(file_origin::WITNESS), b"{")?;
+    home.refused("damaged witness").await;
     Ok(())
 }
 

@@ -21,6 +21,18 @@ pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
 mod recovery_tests;
 #[cfg(test)]
 mod tests;
+
+/// Complete a call of `parent`, and send it the notice.
+#[cfg(test)]
+pub(in crate::server) async fn complete_and_notify(
+    hub: &Hub,
+    store: &Store,
+    parent: &str,
+    call_id: &str,
+) {
+    let done = tests::admit_and_complete_call(store, parent, call_id, now_ms()).await;
+    super::runner::outcome::notify_parent_in(hub, Some(store), &done).await;
+}
 #[cfg(test)]
 mod unreadable_tests;
 

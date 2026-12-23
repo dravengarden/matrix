@@ -64,6 +64,10 @@ struct State {
     lost_prompt: Option<String>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
+    /// Lose every acknowledgement of an event, so that it is sent again.
+    loses_acks: bool,
+    /// Those that were lost: session and sequence.
+    lost_acks: Vec<(String, u64)>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -207,6 +211,25 @@ impl Machine {
     /// Workers go on, but the Controller hears nothing until it connects anew.
     pub(super) fn hold_events(&self, hold: bool) {
         self.0.lock().holds_events = hold;
+    }
+
+    pub(super) fn lose_acks(&self, lose: bool) {
+        self.0.lock().loses_acks = lose;
+    }
+
+    /// How often the last event of `session` was acknowledged in vain.
+    pub(super) fn lost_acks(&self, session: &str) -> usize {
+        let state = self.0.lock();
+        let last = state.workers[session].last_seq;
+        let lost = state.lost_acks.iter();
+        lost.filter(|(id, seq)| id == session && *seq >= last)
+            .count()
+    }
+
+    /// Every event of `session` counts as acknowledged.
+    pub(super) fn forget_events(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unread.clear();
     }
 
     /// The worker of `session` returns a prompt it never ran.
@@ -415,7 +438,9 @@ impl Machine {
                 runtime_seq,
                 ..
             } => {
-                if let Some(worker) = state.workers.get_mut(&session_id) {
+                if state.loses_acks {
+                    state.lost_acks.push((session_id, runtime_seq));
+                } else if let Some(worker) = state.workers.get_mut(&session_id) {
                     worker.unread.retain(|(seq, _)| *seq > runtime_seq);
                 }
             }
