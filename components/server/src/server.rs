@@ -490,11 +490,15 @@ async fn open_home_service(
             .provider("cardea")
             .cloned()
             .zip(state.store.clone()),
+        state.store.as_ref().map(|store| store.origins().clone()),
     )
     .await
     .context("opening Home admission")?;
     let home = reconcile_home_service(opened).await?;
     if let Some(home) = &home {
+        if let Some(store) = &state.store {
+            home.service.show_origins(store.origins().clone()).await;
+        }
         home.service
             .start_maintenance(HOME_MAINTENANCE, state.shutdown.clone())
             .await?;

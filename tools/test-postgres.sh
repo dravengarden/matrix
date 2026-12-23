@@ -19,7 +19,7 @@ done
 
 # libpq/SQLx must not discover a service, password file, socket, or database from
 # the invoking shell. No ambient database address is ever used, even on failure.
-for fixture_variable in "${!PG@}" COWBOY_TEST_POSTGRES_URL COWBOY_PROVIDER_PACKAGE_PATH; do
+for fixture_variable in "${!PG@}" COWBOY_TEST_POSTGRES_URL MATRIX_TEST_POSTGRES_URL COWBOY_PROVIDER_PACKAGE_PATH; do
   unset "$fixture_variable"
 done
 export PGPASSFILE=/dev/null PGSERVICEFILE=/dev/null
@@ -33,7 +33,7 @@ scratch="$(bash tools/gate-tmpdir.sh)"
 # `just test-postgres` passes the `just test` selection: the same package and
 # feature graph reuses those test executables instead of recompiling the
 # workspace under a different dependency feature unification.
-read -r -a fixture_cargo_args <<< "${MATRIX_RUST_TEST_ARGS:---all-features --locked -p cowboy -p matrix-store -p matrix-server-auth -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server --lib}"
+read -r -a fixture_cargo_args <<< "${MATRIX_RUST_TEST_ARGS:---all-features --locked -p cowboy -p matrix-store -p matrix-server-auth -p matrix-server-accounts -p matrix-server-runtime -p matrix-server-agent-api -p matrix-server --lib}"
 if [[ -n "${MATRIX_TEST_GRAPH_ARTIFACTS:-}" && -r "$MATRIX_TEST_GRAPH_ARTIFACTS" ]]; then
   fixture_artifacts="$(cat "$MATRIX_TEST_GRAPH_ARTIFACTS")"
 else
@@ -47,7 +47,7 @@ fixture_binary_for() {
 }
 fixture_binaries=()
 fixture_tests=()
-for fixture_crate in cowboy:cowboy matrix-store:matrix_store matrix-server-auth:matrix_server_auth matrix-server-runtime:matrix_server_runtime matrix-server-agent-api:matrix_server_agent_api matrix-server:matrix_server; do
+for fixture_crate in cowboy:cowboy matrix-store:matrix_store matrix-server-auth:matrix_server_auth matrix-server-accounts:matrix_server_accounts matrix-server-runtime:matrix_server_runtime matrix-server-agent-api:matrix_server_agent_api matrix-server:matrix_server; do
   fixture_binary="$(fixture_binary_for "${fixture_crate#*:}")"
   if [[ ! -f "$fixture_binary" || ! -x "$fixture_binary" ]]; then
     echo "Cargo did not produce exactly one ${fixture_crate%%:*} library test executable" >&2
@@ -126,10 +126,11 @@ mkdir "$fixture_root/logs"
 run_fixture() {
   local fixture_index="$1" fixture_binary="$2" fixture_test="$3"
   local fixture_database="cowboy_test_$fixture_index"
+  local fixture_url="postgresql://cowboy_test@localhost/$fixture_database?host=$fixture_root/socket&sslmode=disable"
   createdb --host="$fixture_root/socket" --port=5432 --username=cowboy_test \
     --maintenance-db=postgres --template=template0 "$fixture_database"
   TMPDIR="$fixture_root/tmp" \
-    COWBOY_TEST_POSTGRES_URL="postgresql://cowboy_test@localhost/$fixture_database?host=$fixture_root/socket&sslmode=disable" \
+    COWBOY_TEST_POSTGRES_URL="$fixture_url" MATRIX_TEST_POSTGRES_URL="$fixture_url" \
     "$fixture_binary" "$fixture_test" --exact --ignored --nocapture
 }
 declare -A fixture_running=()

@@ -218,8 +218,12 @@ impl Fake {
 }
 
 async fn fixture() -> (Arc<Fake>, Controls, tempfile::TempDir) {
+    fixture_on("sqlite::memory:").await
+}
+
+async fn fixture_on(url: &str) -> (Arc<Fake>, Controls, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+    let store = Store::connect(url, root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
@@ -794,6 +798,7 @@ async fn the_first_dispatch_after_a_rate_limit_ends_resumes_the_account() {
 }
 
 mod logout_tests;
+mod outage_tests;
 mod quota_hold_tests;
 mod rate_limit_tests;
 

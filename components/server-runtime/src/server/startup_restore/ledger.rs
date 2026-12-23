@@ -36,6 +36,14 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
         .context("locating the sidebar orders")
 }
 
+/// Record whether the main Store was restored, before anything writes to it.
+pub(super) async fn observe_origin(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let Some(config) = args.home_admission_config.as_deref() else {
+        return Ok(());
+    };
+    store.observe_origin(state_dir(config)?).await
+}
+
 /// Tell the Store where moved transcripts are, and settle which ones moved.
 /// Before the Hub restores the sessions. A ledger that cannot be read now makes
 /// its sessions unavailable, not the start.

@@ -132,10 +132,16 @@ fn a_deleted_fork_keeps_its_own_parent_only_while_it_has_forks() {
     let mut setup = Setup::new();
     setup.send("e", 1, turn_end(), 0);
     setup.hub("fork", freeze(1, "child"));
-    let child = StoredSession {
-        next_seq: 1,
-        ..StoredSession::default()
-    };
+    // The fork starts after the shared rows, and its start is stored first.
+    setup.record.write(|tx| {
+        tx.execute(
+            "INSERT INTO core_transcript_sessions(session_id,next_seq,projection)
+             VALUES('child',1,'{}')",
+            [],
+        )?;
+        Ok(())
+    });
+    let child = setup.record.load("child").unwrap().unwrap();
     setup.writer.open("child", child).unwrap();
     let grandchild = freeze(1, "grandchild");
     setup.writer.hub("child", "fork", grandchild, 0).unwrap();

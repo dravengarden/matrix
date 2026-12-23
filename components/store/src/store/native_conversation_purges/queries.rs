@@ -7,8 +7,9 @@ use sqlx::{Postgres, Sqlite, Transaction};
 
 use super::children::{Moved, Target, names_child};
 use super::{
-    DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationReferenceState,
-    PurgeTuple, fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
+    DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationPurgeCount,
+    NativeConversationPurgeRecord, NativeConversationReferenceState, PurgeTuple,
+    fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
     tuple_to_record, uuid_advisory_lock_key,
 };
 use crate::store::transcripts::Within;
@@ -25,6 +26,9 @@ fn deferred_detail(state: NativeConversationReferenceState) -> &'static str {
         }
         NativeConversationReferenceState::PinnedByUninstall => {
             "machine provider still pinned by unfinished plugin uninstall"
+        }
+        NativeConversationReferenceState::KeptForSession => {
+            "its session still exists and was not cleared"
         }
         NativeConversationReferenceState::Unreferenced => "",
     }
@@ -192,6 +196,108 @@ macro_rules! session_names {
 session_names!(session_names_pg, Postgres);
 session_names!(session_names_sqlite, Sqlite);
 
+/// Whether a session still keeps the conversation, although it may have replaced
+/// it: the source session until its owner cleared it, in the Trash even then,
+/// and any other session that has not cleared it. Only the hard delete removes
+/// these rows.
+macro_rules! kept {
+    ($deleted:literal, $source:literal, $conversation:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM sessions s \
+               LEFT JOIN session_native_conversations r \
+                 ON r.session_id = s.id AND r.native_conversation_id = ",
+            $conversation,
+            " WHERE s.id = ",
+            $source,
+            " AND (r.cleared_at_ms IS NULL \
+                 OR s.trashed_at_ms IS NOT NULL OR s.",
+            $deleted,
+            " IS NOT NULL)) \
+             OR EXISTS (SELECT 1 FROM session_native_conversations r \
+               WHERE r.native_conversation_id = ",
+            $conversation,
+            " AND r.session_id <> ",
+            $source,
+            " AND r.cleared_at_ms IS NULL))"
+        )
+    };
+}
+
+macro_rules! session_keeps {
+    ($name:ident, $count:ident, $db:ty, $deleted:literal) => {
+        async fn $name(
+            tx: &mut Transaction<'_, $db>,
+            source_session_id: &str,
+            native_conversation_id: &str,
+        ) -> Result<bool> {
+            sql::query_scalar(concat!("SELECT ", kept!($deleted, "$1", "$2")))
+                .bind(source_session_id)
+                .bind(native_conversation_id)
+                .fetch_one(&mut **tx)
+                .await
+                .context("check the sessions that keep a native conversation")
+        }
+
+        pub(super) async fn $count(
+            pool: &sqlx::Pool<$db>,
+        ) -> Result<Vec<NativeConversationPurgeCount>> {
+            sql::query_as(concat!(
+                "SELECT machine_id, provider_id, state, class, COUNT(*) AS conversations \
+                 FROM (SELECT machine_id, provider_id, state, CASE WHEN ",
+                kept!($deleted, "p.source_session_id", "p.native_conversation_id"),
+                " THEN 'kept' ELSE 'releasable' END AS class \
+                   FROM native_conversation_purges p) AS judged \
+                 GROUP BY machine_id, provider_id, state, class \
+                 ORDER BY machine_id, provider_id, state, class"
+            ))
+            .fetch_all(pool)
+            .await
+            .context("count native conversation purges")
+        }
+    };
+}
+session_keeps!(session_keeps_pg, count_by_class_pg, Postgres, "deleted_at");
+session_keeps!(
+    session_keeps_sqlite,
+    count_by_class_sqlite,
+    Sqlite,
+    "deleted_at_ms"
+);
+
+/// A claim from before the rule whose conversation a session still keeps. The
+/// Machine may know an earlier attempt, so the row stays `purging` and new
+/// references stay out, but the Machine is not asked again.
+macro_rules! hold_kept_claim {
+    ($name:ident, $keeps:ident, $db:ty) => {
+        async fn $name(
+            tx: &mut Transaction<'_, $db>,
+            record: &NativeConversationPurgeRecord,
+            now_ms: i64,
+        ) -> Result<bool> {
+            let source = &record.source_session_id;
+            if !$keeps(tx, source, &record.native_conversation_id).await? {
+                return Ok(false);
+            }
+            let state = NativeConversationReferenceState::KeptForSession;
+            sql::query(
+                "UPDATE native_conversation_purges \
+                 SET next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
+                 WHERE operation_id = $1 AND state = 'purging'",
+            )
+            .bind(&record.operation_id)
+            .bind(now_ms.saturating_add(DEFERRED_RECHECK_MS))
+            .bind(deferred_detail(state))
+            .bind(now_ms)
+            .execute(&mut **tx)
+            .await
+            .context("hold a native purge claim")?;
+            Ok(true)
+        }
+    };
+}
+hold_kept_claim!(hold_kept_claim_pg, session_keeps_pg, Postgres);
+hold_kept_claim!(hold_kept_claim_sqlite, session_keeps_sqlite, Sqlite);
+
 pub(in crate::store) async fn check_references_pg_tx(
     tx: &mut Transaction<'_, Postgres>,
     machine_id: &str,
@@ -221,6 +327,10 @@ pub(in crate::store) async fn check_references_pg_tx(
         {
             return Ok(NativeConversationReferenceState::RetainedByLiveSession);
         }
+    }
+
+    if session_keeps_pg(tx, source_session_id, native_conversation_id).await? {
+        return Ok(NativeConversationReferenceState::KeptForSession);
     }
 
     let active_call: bool = sql::query_scalar(
@@ -284,6 +394,10 @@ pub(super) async fn check_references_sqlite_tx(
         {
             return Ok(NativeConversationReferenceState::RetainedByLiveSession);
         }
+    }
+
+    if session_keeps_sqlite(tx, source_session_id, native_conversation_id).await? {
+        return Ok(NativeConversationReferenceState::KeptForSession);
     }
 
     let active_call: i64 = sql::query_scalar(
@@ -356,6 +470,14 @@ pub(super) async fn claim_pg(
         .checked_add(1)
         .context("PG native purge attempt counter overflow")?;
     if record.state == "purging" {
+        if hold_kept_claim_pg(&mut tx, &record, now_ms).await? {
+            sql::commit(tx).await?;
+            let state = NativeConversationReferenceState::KeptForSession;
+            return Ok(NativeConversationPurgeClaim::Deferred {
+                state,
+                detail: deferred_detail(state).to_owned(),
+            });
+        }
         sql::query(
             "UPDATE native_conversation_purges \
              SET attempts = $2, next_attempt_at_ms = $3, updated_at_ms = $4 \
@@ -546,6 +668,14 @@ async fn claim_sqlite(
         .checked_add(1)
         .context("SQLite native purge attempt counter overflow")?;
     if record.state == "purging" {
+        if hold_kept_claim_sqlite(&mut tx, &record, now_ms).await? {
+            sql::commit(tx).await?;
+            let state = NativeConversationReferenceState::KeptForSession;
+            return Ok(NativeConversationPurgeClaim::Deferred {
+                state,
+                detail: deferred_detail(state).to_owned(),
+            });
+        }
         sql::query(
             "UPDATE native_conversation_purges \
              SET attempts = ?2, next_attempt_at_ms = ?3, updated_at_ms = ?4 \

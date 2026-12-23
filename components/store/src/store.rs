@@ -70,11 +70,13 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub use ledger_place::LedgerUnavailable;
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
@@ -529,8 +531,10 @@ pub struct Store {
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    origins: std::sync::Arc<crate::file_origin::Origins>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
+    moved: std::sync::Arc<ledger_place::Places>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1392,6 +1396,27 @@ impl Store {
         }
     }
 
+    /// Which of the database files were restored, as far as this start knows.
+    #[must_use]
+    pub fn origins(&self) -> &std::sync::Arc<crate::file_origin::Origins> {
+        &self.origins
+    }
+
+    /// Record whether this Store was restored. Only the Controller that serves
+    /// it asks, before anything writes. `home` is the state directory of the
+    /// Home; PostgreSQL and a Store in memory stay unobserved.
+    pub async fn observe_origin(&self, home: std::path::PathBuf) -> Result<()> {
+        self.origins.locate(home);
+        let StorageBackend::Sqlite(storage) = &self.backend else {
+            return Ok(());
+        };
+        let Some(path) = storage.database_path.clone() else {
+            return Ok(());
+        };
+        let origins = std::sync::Arc::clone(&self.origins);
+        Ok(tokio::task::spawn_blocking(move || origins.observe_main(&path)).await?)
+    }
+
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
         self.keep_retired_ci_tables().await?;
@@ -2022,11 +2047,7 @@ impl Store {
         dispatch_storage!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
-    /// Delete a product user. Login sessions and API tokens cascade.
-    ///
-    /// # Errors
-    /// Returns when the delete fails.
-    pub async fn delete_user(&self, id: &str) -> Result<()> {
+    async fn delete_main_user(&self, id: &str) -> Result<()> {
         dispatch_storage!(self, delete_user(id))
     }
 
@@ -5832,11 +5853,17 @@ impl PostgresStorage {
         let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
         preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
-        sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("soft-delete session {session_id}"))?;
+        // The Hub forgets the session, so a later exit of its worker is not
+        // written any more: the deletion records the end itself.
+        sql::query(
+            "UPDATE sessions SET deleted_at = now(), \
+             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("soft-delete session {session_id}"))?;
         sql::commit(tx).await?;
         Ok(())
     }

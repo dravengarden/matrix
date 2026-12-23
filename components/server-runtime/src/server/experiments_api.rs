@@ -54,7 +54,9 @@ fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Res
 
 fn map_store_error(error: &anyhow::Error) -> Response {
     let msg = error.to_string();
-    let (status, code) = if msg.contains("not_found") || msg.contains("proposal_not_found") {
+    let (status, code) = if error.is::<crate::store::LedgerUnavailable>() {
+        (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+    } else if msg.contains("not_found") || msg.contains("proposal_not_found") {
         (StatusCode::NOT_FOUND, "not_found")
     } else if msg.contains("revision_conflict") {
         (StatusCode::CONFLICT, "revision_conflict")

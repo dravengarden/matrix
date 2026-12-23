@@ -240,6 +240,7 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::limiter::{Limiter, Outcome};
 
     fn completion(generation: u64) -> Scope {
         serde_json::from_value::<NativeCompletion>(serde_json::json!({
@@ -397,5 +398,67 @@ mod tests {
         entry.last_attempt_at_ms = 1000;
         entry.finish(&portable(4), Err("portable_usage_replica_pending"));
         assert_eq!(entry.last_attempt_at_ms, 0);
+    }
+
+    /// The collector's rule for one pass (`refresh_owned`): an observation is
+    /// due, and the limiter grants the request.
+    fn collector_starts(limiter: &Limiter, mut reading: impl FnMut(&mut Entry)) -> Vec<i64> {
+        let mut entry = Entry::default();
+        let mut starts = Vec::new();
+        for minute in 0..24 * 60 {
+            let now = 1_797_724_800_000 + minute * 60_000;
+            reading(&mut entry);
+            if entry.due(now)
+                && let Ok(permit) = limiter.start_bounded("anthropic", "a", now, now + 45_000)
+            {
+                entry.last_attempt_at_ms = now;
+                starts.push(now);
+                // One request in five fails, by a fixed pattern of time.
+                let outcome = match minute / 60 % 5 {
+                    3 => Outcome::Failure,
+                    _ => Outcome::Success,
+                };
+                permit.finish(outcome, now + 2_000);
+            }
+        }
+        starts
+    }
+
+    /// Losing the readings, or keeping only one from long ago, never makes the
+    /// Controller ask more often than the limiter alone allows, and with
+    /// successful requests not once more than with every reading in place.
+    #[test]
+    fn a_missing_or_old_reading_is_not_asked_for_more_often() {
+        let kept = collector_starts(&Limiter::new(None), |_| {});
+        let missing = collector_starts(&Limiter::new(None), |entry| *entry = Entry::default());
+        let old = collector_starts(&Limiter::new(None), |entry| {
+            entry.last_attempt_at_ms = 1_000;
+        });
+        let limiter = Limiter::new(None);
+        let interval = limiter.account_interval_ms();
+        let mut alone = Vec::new();
+        for minute in 0..24 * 60 {
+            let now = 1_797_724_800_000 + minute * 60_000;
+            if let Ok(permit) = limiter.start_bounded("anthropic", "a", now, now + 45_000) {
+                alone.push(now);
+                let failed = minute / 60 % 5 == 3;
+                let outcome = if failed {
+                    Outcome::Failure
+                } else {
+                    Outcome::Success
+                };
+                permit.finish(outcome, now + 2_000);
+            }
+        }
+        assert!(kept.len() > 100, "{}", kept.len());
+        assert_eq!(missing, alone);
+        assert_eq!(old, alone);
+        // Apart from the quick retries after a failure the interval holds.
+        let hour = |at: &i64| (at - 1_797_724_800_000) / 3_600_000;
+        for pair in missing.windows(2).filter(|pair| hour(&pair[0]) % 5 != 3) {
+            assert!(pair[1] - pair[0] >= interval, "{pair:?}");
+        }
+        let calm = |starts: &[i64]| starts.iter().filter(|at| hour(at) < 3).count();
+        assert_eq!(calm(&missing), calm(&kept));
     }
 }

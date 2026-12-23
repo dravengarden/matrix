@@ -224,5 +224,14 @@ fn the_statements_on_receipts_are_in_known_files() {
         files_with(&root.join(directory), &statements, &mut found);
     }
     found.sort();
-    assert_eq!(found, ["agent_api_operations.rs", "receipts_tests.rs"]);
+    assert_eq!(
+        found,
+        [
+            "agent_api_operations.rs",
+            "ledger.rs",
+            "ledger_place.rs",
+            "receipts_tests.rs",
+            "rehearsal_tests.rs"
+        ]
+    );
 }

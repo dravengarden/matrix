@@ -36,12 +36,18 @@ function firstVisibleTableRow(row: HTMLElement, top: number) {
   );
 }
 
+/** Scroll events of one gesture, momentum included, come closer than this. */
+const SETTLED_MS = 140;
+/** Screens translated ahead of the reader, in the direction of travel. */
+const READ_AHEAD_SCREENS = 2;
+
 /** The scrollport (not the window) determines comparison layout and priority. */
 export function useDocViewport(blocks: readonly DocumentBlock[]) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
   const anchor = useRef<ScrollAnchor | null>(null);
+  const lastScroll = useRef(Number.NEGATIVE_INFINITY);
   const [visible, setVisible] = useState<number[]>([]);
   const [tableRows, setTableRows] = useState<ReadonlySet<string>>(new Set());
   const [wide, setWide] = useState(false);
@@ -87,37 +93,64 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
           ) ?? row);
     scroller.scrollTop += target.getBoundingClientRect().top - captured.top;
   }, []);
+  /** Whether a row may change its text now. Setting `scrollTop` during a
+   * gesture stops iOS momentum, so while the reader scrolls only rows below the
+   * screen change. A row holding the selection waits until it is released. */
+  const mayChange = useCallback((index: number) => {
+    const scroller = scrollRef.current;
+    const row = rowRefs.current[index];
+    if (!scroller || !row) return true;
+    const selection = document.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(row, true)) return false;
+    if (performance.now() - lastScroll.current > SETTLED_MS) return true;
+    return row.getBoundingClientRect().top >= scroller.getBoundingClientRect().bottom;
+  }, []);
+  /** Call back after a pause, by when the reader may have settled. */
+  const whenSettled = useCallback((callback: () => void) => {
+    const timer = setTimeout(callback, SETTLED_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
     let frame = 0;
+    let lastTop = scroll.scrollTop;
+    let upward = false;
     function measure() {
       frame = 0;
       if (!scroll) return;
       const bounds = scroll.getBoundingClientRect();
-      const next: number[] = [];
+      if (scroll.scrollTop !== lastTop) upward = scroll.scrollTop < lastTop;
+      lastTop = scroll.scrollTop;
+      const onScreen: number[] = [];
+      const above: number[] = [];
+      const ahead: number[] = [];
       const table = new Set<string>();
       if (bounds.height > 0 && bounds.width > 0) {
-        const below = bounds.bottom + bounds.height;
-        const start = firstIntersecting(rowRefs.current, blocks.length, bounds.top);
+        const reach = bounds.height * READ_AHEAD_SCREENS;
+        const top = upward ? bounds.top - reach : bounds.top;
+        const below = upward ? bounds.bottom : bounds.bottom + reach;
+        const start = firstIntersecting(rowRefs.current, blocks.length, top);
         for (let i = start; i < blocks.length; i++) {
           const row = rowRefs.current[i];
           if (!row) continue;
           const rect = row.getBoundingClientRect();
           if (rect.top >= below) break;
-          if (rect.bottom <= bounds.top) continue;
-          next.push(i);
+          if (rect.bottom <= top) continue;
+          if (rect.bottom <= bounds.top) above.push(i);
+          else (rect.top < bounds.bottom ? onScreen : ahead).push(i);
           if (blocks[i]?.table) {
             for (const tr of row.querySelectorAll<HTMLElement>("[data-doc-table-row]")) {
               const rect = tr.getBoundingClientRect();
               if (rect.top >= below) break;
-              if (rect.bottom > bounds.top)
-                table.add(tableRowKey(i, Number(tr.dataset.docTableRow)));
+              if (rect.bottom > top) table.add(tableRowKey(i, Number(tr.dataset.docTableRow)));
             }
           }
         }
       }
+      // By priority: what is read now, then the nearest rows ahead.
+      const next = [...onScreen, ...above.reverse(), ...ahead];
       setVisible((previous) => (sameIndices(previous, next) ? previous : next));
       setTableRows((previous) => (sameSet(previous, table) ? previous : table));
       setWide(scroll.clientWidth >= 960);
@@ -125,17 +158,32 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(measure);
     };
-    scroll.addEventListener("scroll", schedule, { passive: true });
+    const scrolled = () => {
+      lastScroll.current = performance.now();
+      schedule();
+    };
+    scroll.addEventListener("scroll", scrolled, { passive: true });
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     resize?.observe(scroll);
     if (contentRef.current) resize?.observe(contentRef.current);
     measure();
     return () => {
-      scroll.removeEventListener("scroll", schedule);
+      scroll.removeEventListener("scroll", scrolled);
       resize?.disconnect();
       cancelAnimationFrame(frame);
       anchor.current = null;
     };
   }, [blocks]);
-  return { scrollRef, contentRef, rowRefs, visible, tableRows, wide, capture, restore };
+  return {
+    scrollRef,
+    contentRef,
+    rowRefs,
+    visible,
+    tableRows,
+    wide,
+    capture,
+    restore,
+    mayChange,
+    whenSettled,
+  };
 }
