@@ -27,8 +27,8 @@ import {
   type UsageAccountCard,
   usageCardManageUrl,
   usageCardResetSchedule,
+  usageResetNotice,
   usageResetTarget,
-  usageResetUnavailableMessage,
 } from "../usageAccounts";
 import type { UsageResetTarget } from "../usageApi";
 import {
@@ -47,6 +47,7 @@ import {
 } from "../usageLimits";
 import {
   PendingResetSchedule,
+  ResetMessages,
   UsageResetActions,
   UsageResetFields,
   useUsageResetFlow,
@@ -277,12 +278,14 @@ export function DesktopUsageExtras({
   usage,
   target,
   schedule,
+  notice,
   onUsageChanged,
 }: {
   usage: ProviderUsage;
   /** This card's own reset lane, if it owns reset actions. */
   target: UsageResetTarget | undefined;
   schedule: { fire_at_ms: number } | undefined;
+  notice?: { paused: boolean; message: string } | undefined;
   onUsageChanged: () => Promise<void>;
 }): React.JSX.Element {
   const resetCredits = record(usage.rate_limits?.rateLimitResetCredits);
@@ -332,7 +335,7 @@ export function DesktopUsageExtras({
             {reset.mode === "schedule" ? "Schedule nearest reset" : "Use nearest reset now?"}
           </DialogTitle>
           <DialogContent>
-            <UsageResetFields flow={reset} />
+            <UsageResetFields flow={reset} notice={notice} />
           </DialogContent>
           <DialogActions>
             <UsageResetActions flow={reset} />
@@ -406,7 +409,7 @@ export function DesktopProviderUsage({
   const resetSchedule = schedule ?? usageCardResetSchedule(account);
   const creditList = record(usage.rate_limits?.rateLimitResetCredits)?.credits;
   const hasCreditList = Array.isArray(creditList) && creditList.length > 0;
-  const resetUnavailable = usageResetUnavailableMessage(account);
+  const resetNotice = usageResetNotice(account);
   const manageUrl = usageCardManageUrl(account);
   const [details, setDetails] = useState(false);
   const limits = usageLimits(usage);
@@ -467,11 +470,7 @@ export function DesktopProviderUsage({
           emptyMessage={usageContext.emptyMessage}
         />
       </PluginSlot>
-      {resetUnavailable !== undefined && (
-        <Typography variant="caption" color="text.secondary" data-reset-unavailable>
-          {resetUnavailable}
-        </Typography>
-      )}
+      <ResetMessages account={account} />
       {account.native && resetSchedule && (resetTarget === undefined || !hasCreditList) && (
         <PendingResetSchedule
           accountId={account.id}
@@ -517,6 +516,7 @@ export function DesktopProviderUsage({
             usage={usage}
             target={resetTarget}
             schedule={resetSchedule}
+            notice={resetNotice}
             onUsageChanged={onUsageChanged}
           />
         )}

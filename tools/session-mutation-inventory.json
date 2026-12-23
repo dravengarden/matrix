@@ -120,7 +120,8 @@
   },
   "components/server-accounts/src/server/provider_accounts/usage.rs": {
     "call:clear_native_login_renewal": 1,
-    "call:record_native_login_renewal": 2
+    "call:record_native_login_renewal": 2,
+    "call:reset_notice": 1
   },
   "components/server-accounts/src/server/provider_accounts/usage/pools.rs": {
     "call:record_verified_pool": 1
@@ -135,6 +136,7 @@
   "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs": {
     "call:claim_account_reset_schedule": 2,
     "call:delete_account_reset_schedule": 1,
+    "call:reset_notice": 1,
     "call:upsert_account_reset_schedule": 1
   },
   "components/server-accounts/src/server/standalone_browsers.rs": {
@@ -1833,6 +1835,7 @@
     "call:upsert_event_batch": 1
   },
   "components/store/src/store/restored_resets.rs": {
+    "call:reset_timers_may_run": 1,
     "call:withdraw_restored_resets": 1,
     "sql:delete_from:provider_account_reset_schedules": 1,
     "sql:delete_from:settings": 1,

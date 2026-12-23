@@ -24,6 +24,24 @@ const NOT_OBSERVED: &str = "The server could not tell whether its database was r
      backup. The reset stays scheduled, but none is sent until the server has restarted and can \
      tell.";
 
+const PAUSED: &str = "The scheduled reset is paused until the server restarts and can check that \
+     its database was not restored from a backup.";
+const WILL_NOT_RUN: &str = "A new scheduled reset will not run until the server restarts and can \
+     check that its database was not restored from a backup.";
+/// How long the owner sees that a schedule was withdrawn.
+const SHOW_WITHDRAWN_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// What the owner should know about an account's scheduled resets, in one
+/// sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "snake_case")]
+pub enum ResetNotice {
+    /// No scheduled reset runs in this process.
+    Paused(&'static str),
+    /// The last schedule was withdrawn after a restore.
+    Withdrawn(&'static str),
+}
+
 /// One line in the log of resets for each schedule. A named account's schedule
 /// is logged under its lane, like its resets.
 const LOG: [&str; 2] = [
@@ -94,6 +112,40 @@ impl Store {
     #[must_use]
     pub fn reset_timers_may_run(&self) -> bool {
         self.reset_timers.load(Ordering::Acquire)
+    }
+
+    /// The notice for a named account. `scheduled`: it has a schedule now.
+    ///
+    /// # Errors
+    /// If the log of resets cannot be read.
+    pub async fn reset_notice(
+        &self,
+        account_id: &str,
+        scheduled: bool,
+        now_ms: i64,
+    ) -> Result<Option<ResetNotice>> {
+        if !self.reset_timers_may_run() {
+            let message = if scheduled { PAUSED } else { WILL_NOT_RUN };
+            return Ok(Some(ResetNotice::Paused(message)));
+        }
+        // Only an SQLite Store withdraws after a restore.
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(None);
+        };
+        if scheduled {
+            return Ok(None);
+        }
+        let last: Option<(String, i64)> = sql::query_as(
+            "SELECT message, created_at_ms FROM provider_action_logs \
+             WHERE provider = 'account-' || $1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(&db.pool)
+        .await?;
+        let shown = last.is_some_and(|(message, at_ms)| {
+            message == WITHDRAWN && now_ms.saturating_sub(at_ms) < SHOW_WITHDRAWN_MS
+        });
+        Ok(shown.then_some(ResetNotice::Withdrawn(WITHDRAWN)))
     }
 
     /// `None` if the file should have been observed and was not.

@@ -206,6 +206,10 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
         assert!(store.withdraw_resets_after_restore(42).await.is_empty());
         assert!(!store.reset_timers_may_run());
         assert_eq!(schedules(store).await, (1, true));
+        for scheduled in [true, false] {
+            let notice = store.reset_notice("acct", scheduled, 42).await.unwrap();
+            assert_eq!(serde_json::json!(notice)["kind"], "paused");
+        }
         let logs = store.provider_action_logs(2).await.unwrap();
         let lanes: Vec<_> = logs.iter().map(|log| log.provider.as_str()).collect();
         assert!(lanes.contains(&"account-acct") && lanes.contains(&"codex"));
@@ -230,6 +234,28 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
     let withdrawn = store.withdraw_resets_after_restore(42).await;
     assert_eq!(withdrawn, ["account-acct", "codex"]);
     assert!(store.reset_timers_may_run());
+
+    // The owner sees why it is gone, for a week or until the next entry.
+    let notice = async |scheduled, at| {
+        let notice = store.reset_notice("acct", scheduled, at).await.unwrap();
+        notice.map(|notice| serde_json::json!(notice)["kind"].clone())
+    };
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    assert_eq!(notice(false, 43).await, Some("withdrawn".into()));
+    assert_eq!(notice(false, 42 + 7 * DAY).await, None);
+    assert_eq!(notice(true, 43).await, None);
+    let entry = store.append_provider_action_log(
+        "account-acct",
+        "manual",
+        "succeeded",
+        "provider_response",
+        "Reset",
+        None,
+        None,
+        44,
+    );
+    entry.await.unwrap();
+    assert_eq!(notice(false, 45).await, None);
 }
 
 /// Nobody can observe it, so its schedules stay and the timers run.

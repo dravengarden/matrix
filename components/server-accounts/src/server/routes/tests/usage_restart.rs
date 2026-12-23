@@ -311,7 +311,12 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     let client = AccountTestClient::new(routes, auth.unwrap()).await;
     let path = format!("{ROOT}/{}/usage/reset/schedule", scene.account.as_str());
     let body = json!({"confirm":"confirm","fire_at_ms":now_ms() + 10 * MINUTE});
-    allowed::ok(&client, "PUT", &path, body).await;
+    // No start has checked this Store, so the owner reads that it will not run.
+    let set = allowed::ok(&client, "PUT", &path, body).await;
+    assert_eq!(set["reset_notice"]["kind"], "paused");
+    let usage = format!("{ROOT}/{}/usage", scene.account.as_str());
+    let read = async || allowed::ok(&client, "GET", &usage, Value::Null).await;
+    assert_eq!(read().await["reset_notice"], set["reset_notice"]);
     let store = scene.state.store.clone().unwrap();
     let account = scene.account.as_str().to_owned();
     let backup = store.account_reset_schedule("owner", &account).await;
@@ -362,6 +367,9 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     store.origins().suppose(main, Some(1));
     let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
     assert_eq!(withdrawn, [format!("account-{account}")]);
+    let shown = read().await;
+    assert_eq!(shown["reset_notice"]["kind"], "withdrawn");
+    assert!(shown["reset_schedule"].is_null());
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().resets, 2);
 }

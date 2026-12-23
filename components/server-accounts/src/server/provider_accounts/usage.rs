@@ -544,6 +544,11 @@ async fn read_one_with(
     if let Ok(Some(schedule)) = store.account_reset_schedule(owner, id.as_str()).await {
         value["reset_schedule"] = json!({"fire_at_ms":schedule.fire_at_ms});
     }
+    let scheduled = value["reset_schedule"].is_object();
+    let notice = store.reset_notice(id.as_str(), scheduled, now_ms()).await;
+    if let Ok(Some(notice)) = notice {
+        value["reset_notice"] = json!(notice);
+    }
     let target = match target_with(state, owner, id, snapshot).await {
         Ok(target) => target,
         Err(code) => {
