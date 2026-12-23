@@ -9,6 +9,10 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The remote reader could not run or exited early, such as when a catalog
+/// names a CLI that the remote host has since collected.
+pub(super) const REMOTE_READER_FAILED: &str = "remote diagnostic reader failed";
+
 /// Read authority is the host account. Remote implementations run the identical
 /// bounded query at the source; they never copy a database or ship an idle feed.
 pub trait LogSource {
@@ -342,9 +346,11 @@ impl Source {
                 bytes.len() <= 8 * 1024 * 1024,
                 "remote response exceeds limit"
             );
+            let status = child.wait().await?;
             ensure!(
-                child.wait().await?.success(),
-                "remote diagnostic query failed"
+                status.success(),
+                "{REMOTE_READER_FAILED} on {}: {status}",
+                self.name
             );
             let reply: Reply =
                 serde_json::from_slice(&bytes).context("invalid remote diagnostic reply")?;

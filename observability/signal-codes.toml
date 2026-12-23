@@ -1423,7 +1423,7 @@ owner = "src/worker_execution.rs"
 disposition = "info"
 description = "cowboy execution tool overhead"
 fingerprint = []
-fields = { "duration_ms" = "scalar", "executed_ms" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
+fields = { "count" = "scalar", "duration_ms" = "scalar", "executed_ms" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
 
 [codes."cowboy.execution.tool_untimed"]
 level = "info"
@@ -1432,7 +1432,7 @@ owner = "src/worker_execution.rs"
 disposition = "info"
 description = "cowboy execution tool untimed"
 fingerprint = []
-fields = { "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
+fields = { "count" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
 
 [codes."cowboy.execution.tree_capacity"]
 level = "warning"
@@ -2788,7 +2788,7 @@ owner = "web/src/uiTelemetry.ts"
 disposition = "fix"
 description = "Persistent client signal spool is unavailable"
 fingerprint = ["phase", "kind"]
-fields = { phase = "string", kind = "string" }
+fields = { phase = "string", kind = "string", error_code = "string", native_error_name = "string" }
 
 [codes."network.http_failed"]
 level = "warning"
@@ -2807,7 +2807,7 @@ owner = "web/src/api/httpClient.ts"
 disposition = "info"
 description = "Product HTTP path had successful traffic"
 fingerprint = ["route_class"]
-fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer", visibility_start = "string", hidden_during_request = "boolean" }
+fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer", visibility_start = "string", hidden_during_request = "boolean", coalesced = "integer" }
 
 [codes."signals.action_failed"]
 level = "warning"
