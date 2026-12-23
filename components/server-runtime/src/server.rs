@@ -43,6 +43,7 @@ pub mod native_conversation_gc;
 pub use matrix_server_auth::server::secure_transport;
 pub mod colocated_preparation;
 pub mod send_delivery;
+pub mod session_actor;
 pub mod session_configuration;
 pub mod session_context;
 pub mod session_create_replay;
