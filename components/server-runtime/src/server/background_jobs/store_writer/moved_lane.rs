@@ -38,7 +38,7 @@ use crate::store::native_conversation_purges::envelope_subagent_child_uuid;
 use crate::transcript::images;
 use crate::transcript::record::{Commit, StoredSession};
 use crate::transcript::sqlite;
-use crate::transcript::writer::{Decided, Output, TranscriptWriter, WriterPolicy};
+use crate::transcript::writer::{Decided, TranscriptWriter, WriterPolicy};
 
 const NOT_STORED: &str = "the transcript ledger did not take earlier rows of this session";
 const HELD: &str = "the transcript of this session is held";
@@ -355,18 +355,9 @@ impl MovedLane {
                 let step = Decided::default();
                 self.push(id, Item::Rows(Rows { step, open: true }), 64);
             }
-            MovedMark::End {
-                worker_epoch,
-                runtime_seq,
-                skipped,
-            } => {
-                let output = Output {
-                    worker_epoch,
-                    runtime_seq,
-                    skipped,
-                };
+            MovedMark::End { output } => {
                 if let Some(rows) = self.open_step(id) {
-                    rows.step.output = Some(output);
+                    rows.step.output = output;
                     rows.open = false;
                 } else {
                     self.hold(id, "a worker event ended without its beginning");

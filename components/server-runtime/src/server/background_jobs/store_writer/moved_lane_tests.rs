@@ -10,6 +10,7 @@ use crate::agent_model::Event;
 use crate::core::{PersistenceHealth, StoreSink};
 use crate::server::background_jobs::run_store_writer_with_lane;
 use crate::store::fixtures::{TranscriptHome, session};
+use crate::transcript::writer::Output;
 
 const WORKS: u8 = 0;
 const FAILS: u8 = 1;
@@ -143,12 +144,12 @@ impl World {
     }
 
     fn end(&self, id: &str, runtime_seq: u64) {
-        let mark = MovedMark::End {
+        let output = Some(Output {
             worker_epoch: "w".to_owned(),
             runtime_seq,
             skipped: None,
-        };
-        self.mark(id, mark);
+        });
+        self.mark(id, MovedMark::End { output });
     }
 
     /// Whether everything before it, of one session or of all, is stored.
@@ -225,6 +226,28 @@ async fn a_worker_event_is_acknowledged_after_all_its_rows() {
     // The effects are in the main Store, too.
     let position = "SELECT CAST(next_seq AS TEXT) FROM sessions WHERE id = 'moved'";
     assert_eq!(world.store.texts(position).await, ["3"]);
+}
+
+/// The second half of an event whose return has to be saved in between.
+#[tokio::test]
+async fn an_event_with_a_save_of_its_own_is_finished_after_the_save() {
+    let mut world = world(Limits::default()).await;
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.mark("moved", MovedMark::End { output: None });
+    world.send(title("moved", "saved"));
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    // Here a crash repeats the event: its row and the save are durable, and
+    // the ledger still waits for it.
+    assert_eq!(world.stored("moved").await, (2, 0));
+    assert_eq!(world.title_of("moved").await, "saved");
+    assert!(world.reports.try_recv().is_err(), "nothing to acknowledge");
+
+    world.mark("moved", MovedMark::Begin);
+    world.end("moved", 1);
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    assert_eq!(world.stored("moved").await, (2, 1));
+    assert_eq!(world.report().await, stored("moved", 1));
 }
 
 #[tokio::test]

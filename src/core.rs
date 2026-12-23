@@ -1318,14 +1318,16 @@ pub struct HubMemoryStats {
 pub enum MovedMark {
     /// The following rows come from one worker event.
     Begin,
-    /// They are complete, and the event may be acknowledged once they are
-    /// durable.
+    /// They are complete. With `output` the event itself is finished too, and
+    /// may be acknowledged once they are durable.
+    ///
+    /// An event that needs one more write in the main Store, which may only
+    /// follow its rows, takes two steps: its rows without `output`, and after
+    /// that write an empty step with it. A crash between them repeats the
+    /// event, and never loses it.
     End {
-        worker_epoch: String,
-        runtime_seq: u64,
-        /// Why the event is refused for good, if it is.
         #[serde(skip)]
-        skipped: Option<crate::transcript::position::SkipReason>,
+        output: Option<crate::transcript::writer::Output>,
     },
     /// The projection stopped in the middle. None of it counts.
     Abort,
