@@ -52,6 +52,8 @@ impl CoreTables for LibraryTables {
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             folders INTEGER NOT NULL,
             places INTEGER NOT NULL,
+            -- Folders whose parent did not exist; now at the top level.
+            orphans INTEGER NOT NULL,
             digest TEXT NOT NULL,
             at_ms INTEGER NOT NULL
         ) STRICT;

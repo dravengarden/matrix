@@ -678,9 +678,11 @@ change does not use up its ID, as today.
 
 **Folders of several owners.** Today, removing a folder that holds a folder of
 another owner moves that one up in memory, but only the rows of the first owner
-are written. After a restart it names a parent that is gone. The ledger writes the
-same rows. A Home with one owner is not affected. To fix it, `library` would write
-every owner whose folders changed; that is a separate decision.
+are written. After a restart it names a parent that is gone. The ledger writes
+the folders of every owner who has a changed one, in the same commit. The import
+puts a folder whose parent does not exist at the top level, where the sidebar
+already shows it, and keeps its position. It counts and logs them and drops none.
+A Home with one owner is not affected.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
@@ -884,6 +886,7 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/library.rs::moving_and_reordering_the_sidebar_sends_a_machine_nothing`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_and_places_change_like_today_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_are_imported_once_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::removing_a_folder_stores_the_folders_of_another_owner_in_it`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

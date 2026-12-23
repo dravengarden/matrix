@@ -1,6 +1,6 @@
 //! Folders and the places of sessions in the Home ledger. Nothing uses them
 //! yet. The rules are those of [`SessionFolders`], which the Hub uses too.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -120,11 +120,31 @@ impl Contents {
         Ok(tree)
     }
 
-    /// Store these rows unchanged, compare them, and take over the folders.
+    /// Put each folder whose parent does not exist at the top level, where the
+    /// sidebar shows it already. Its position stays. Returns their IDs.
+    ///
+    /// The main Store has such rows when a folder was removed that held a folder
+    /// of another owner: only the rows of the first owner were written.
+    fn adopt_orphans(&mut self) -> Vec<String> {
+        let known: BTreeSet<String> = self.folders.iter().map(|row| row.id.clone()).collect();
+        let mut adopted = Vec::new();
+        for row in &mut self.folders {
+            if row.parent_id.as_ref().is_some_and(|id| !known.contains(id)) {
+                row.parent_id = None;
+                adopted.push(row.id.clone());
+            }
+        }
+        adopted
+    }
+
+    /// Store these rows, compare them, and take over the folders. All rows
+    /// stay as they are, except for folders without their parent: those go to
+    /// the top level, and their IDs are returned.
     ///
     /// # Errors
     /// When the ledger has folders already, or the rows differ.
-    pub fn import(&self, tx: &CoreTx<'_, LibraryTables>, at_ms: i64) -> Result<()> {
+    pub fn import(mut self, tx: &CoreTx<'_, LibraryTables>, at_ms: i64) -> Result<Vec<String>> {
+        let adopted = self.adopt_orphans();
         ensure!(
             read(tx)? == Self::default(),
             "the ledger already has folders"
@@ -153,27 +173,36 @@ impl Contents {
                 [session, folder],
             )?;
         }
-        ensure!(read(tx)? == *self, "the imported folders differ");
+        ensure!(read(tx)? == self, "the imported folders differ");
         tx.execute(
-            "INSERT INTO core_library_folders_moved VALUES(1,?,?,?,?)",
+            "INSERT INTO core_library_folders_moved VALUES(1,?,?,?,?,?)",
             params![
                 self.folders.len(),
                 self.places.len(),
-                crate::digest::hex_sha256(&serde_json::to_vec(self)?),
+                adopted.len(),
+                crate::digest::hex_sha256(&serde_json::to_vec(&self)?),
                 at_ms
             ],
         )?;
-        Ok(())
+        if !adopted.is_empty() {
+            tracing::warn!(
+                folders = ?adopted,
+                "folders without their parent are now at the top level"
+            );
+        }
+        Ok(adopted)
     }
 }
 
 /// What a change writes.
 pub struct Written {
-    owner: Option<(Option<String>, Vec<SessionFolder>)>,
+    /// All folders of each owner who has a changed one.
+    owners: Vec<(Option<String>, Vec<SessionFolder>)>,
     places: Vec<(String, Option<String>)>,
 }
 
-/// Decide a change with the rules of the Hub.
+/// Decide a change with the rules of the Hub. Removing a folder can move a
+/// folder of another owner, so the rows of that owner change with it.
 ///
 /// # Errors
 /// [`Refused`] with the reason for the user.
@@ -182,25 +211,43 @@ pub fn decide(mut tree: SessionFolders, change: &Change) -> Result<Written> {
         user_id: change.user.clone(),
         sees_all: change.sees_all,
     };
+    let before = by_owner(&tree);
     let FolderEffects {
         replaced_owner,
         placements,
     } = tree
         .apply(&actor, &change.mutation, &change.args)
         .map_err(Refused)?;
+    let mut after = by_owner(&tree);
+    after.retain(|owner, folders| {
+        replaced_owner.as_ref() == Some(owner) || before.get(owner) != Some(folders)
+    });
+    // The owner who removed the last folder.
+    if let Some(owner) = replaced_owner {
+        after.entry(owner).or_default();
+    }
     Ok(Written {
-        owner: replaced_owner.map(|owner| {
-            let folders = tree.folders_of(owner.as_deref());
-            (owner, folders)
-        }),
+        owners: after.into_iter().collect(),
         places: placements,
     })
+}
+
+fn by_owner(tree: &SessionFolders) -> BTreeMap<Option<String>, Vec<SessionFolder>> {
+    let mut owners: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for folder in tree.folders() {
+        let owner = owners.entry(folder.owner_user_id.clone()).or_default();
+        owner.push(folder.clone());
+    }
+    for folders in owners.values_mut() {
+        folders.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    owners
 }
 
 /// # Errors
 /// When a row cannot be written.
 pub fn write(tx: &CoreTx<'_, LibraryTables>, written: &Written, now_ms: i64) -> Result<()> {
-    if let Some((owner, folders)) = &written.owner {
+    for (owner, folders) in &written.owners {
         replace(tx, owner.as_deref(), folders, now_ms)?;
     }
     for (session, folder) in &written.places {

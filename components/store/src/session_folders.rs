@@ -843,7 +843,7 @@ impl SessionFolders {
         self.folders.iter().any(|folder| folder.id == id)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
     pub fn folders(&self) -> &[SessionFolder] {
         &self.folders
     }

@@ -23,7 +23,7 @@ fn rows_of(db: &Connection) -> Result<Contents> {
 }
 
 /// Copy what the main Store has, like the later move.
-async fn import(store: &Store, home: &OpenedHomeAdmission) -> Contents {
+async fn import(store: &Store, home: &OpenedHomeAdmission) -> (Contents, Vec<String>) {
     let contents = store.main_folders().await.unwrap();
     let ledger = home.service.ledger().await.unwrap();
     let install = ledger.clone();
@@ -32,11 +32,11 @@ async fn import(store: &Store, home: &OpenedHomeAdmission) -> Contents {
         .unwrap()
         .unwrap();
     let rows = contents.clone();
-    ledger
+    let orphans = ledger
         .core::<LibraryTables, _>(WriteClass::Control, move |tx| rows.import(tx, 1))
         .await
         .unwrap();
-    contents
+    (contents, orphans)
 }
 
 /// None if this operation is already stored.
@@ -53,10 +53,6 @@ struct Today {
 }
 
 impl Today {
-    async fn restart(&mut self) {
-        self.tree = self.store.main_folders().await.unwrap().tree().unwrap();
-    }
-
     async fn change(&mut self, change: &Change) -> Result<(), String> {
         let actor = FolderActor {
             user_id: change.user.clone(),
@@ -175,16 +171,17 @@ fn random_change(random: &mut StdRng, tree: &SessionFolders, n: usize) -> Change
 #[tokio::test(flavor = "multi_thread")]
 async fn folders_and_places_change_like_today_over_random_changes() {
     for seed_number in 0..4 {
-        // Removing a folder also moves the folders of another owner in it, but
-        // only the rows of the first owner are written. So with mixed owners
-        // memory and rows differ until a restart, and the rows count here.
+        // Removing a folder also moves the folders of another owner in it, and
+        // today only the rows of the first owner are written. So with mixed
+        // owners the memory of today is the measure, not its rows.
         let mixed = seed_number % 2 == 1;
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let store = store(dir).await;
         seed(&store).await;
         let mut home = open(dir).await;
-        let imported = import(&store, &home).await;
+        let (imported, orphans) = import(&store, &home).await;
+        assert!(orphans.is_empty());
         assert_eq!(imported, ledger_folders(&home).await);
         let mut today = Today {
             tree: imported.tree().unwrap(),
@@ -215,9 +212,8 @@ async fn folders_and_places_change_like_today_over_random_changes() {
             }
             let ledger = ledger_folders(&home).await;
             let main = today.store.main_folders().await.unwrap();
-            assert_eq!(timeless(ledger.clone()), timeless(main), "{change:?}");
-            if mixed {
-                today.restart().await;
+            if !mixed {
+                assert_eq!(timeless(ledger.clone()), timeless(main), "{change:?}");
             }
             // A new folder is last in the list until a restart sorts it by
             // position. The ledger always gives the sorted list.
@@ -271,7 +267,7 @@ async fn folders_are_imported_once_or_not_at_all() {
     let store = store(dir).await;
     seed(&store).await;
     let home = open(dir).await;
-    let imported = import(&store, &home).await;
+    let (imported, _) = import(&store, &home).await;
     assert_eq!(imported.folders.len(), 5);
     assert_eq!(imported.places.len(), 6);
     let ledger = home.service.ledger().await.unwrap();
@@ -280,5 +276,92 @@ async fn folders_are_imported_once_or_not_at_all() {
         .await;
     assert!(again.unwrap_err().to_string().contains("already has"));
     drop(ledger);
+    home.shutdown().await.unwrap();
+}
+
+fn as_admin(mutation: &str, args: Value) -> Change {
+    Change {
+        user: Some("alice".into()),
+        sees_all: true,
+        mutation: mutation.into(),
+        args,
+    }
+}
+
+/// A folder of Bob in one of Alice. Alice removes hers.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_folder_stores_the_folders_of_another_owner_in_it() {
+    let nest = as_admin("move", json!({"id": "b0", "parent": "a1"}));
+    let remove = as_admin("remove", json!({"id": "a1"}));
+    let row = |contents: &Contents, id: &str| {
+        let row = contents.folders.iter().find(|row| row.id == id);
+        row.map(|row| (row.parent_id.clone(), row.position, row.folder_revision))
+    };
+
+    // Today the row of Bob keeps naming the folder that is gone.
+    let old_dir = tempfile::tempdir().unwrap();
+    let old = store(old_dir.path()).await;
+    seed(&old).await;
+    let mut today = Today {
+        tree: old.main_folders().await.unwrap().tree().unwrap(),
+        store: old,
+    };
+    today.change(&nest).await.unwrap();
+    today.change(&remove).await.unwrap();
+    let left = today.store.main_folders().await.unwrap();
+    let orphan = row(&left, "b0").unwrap();
+    assert_eq!(orphan.0.as_deref(), Some("a1"));
+
+    // The import takes it to the top level and keeps every other value.
+    let home = open(old_dir.path()).await;
+    let (_, orphans) = import(&today.store, &home).await;
+    assert_eq!(orphans, ["b0"]);
+    let moved = ledger_folders(&home).await;
+    assert_eq!(moved.folders.len(), left.folders.len());
+    assert_eq!(row(&moved, "b0"), Some((None, orphan.1, orphan.2)));
+    let mut expected = left;
+    let place = expected.folders.iter().position(|row| row.id == "b0");
+    expected.folders[place.unwrap()].parent_id = None;
+    assert_eq!(moved, expected);
+    home.shutdown().await.unwrap();
+    let ledger = state(old_dir.path()).join("home.sqlite3");
+    let query = "SELECT CAST(orphans AS TEXT) FROM core_library_folders_moved";
+    assert_eq!(rows(&ledger, query), [["1"]]);
+
+    // The ledger writes both owners in one commit, and no third one.
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let new = store(dir).await;
+    seed(&new).await;
+    let home = open(dir).await;
+    import(&new, &home).await;
+    command(&home, "nest", Command::Folders(nest))
+        .await
+        .unwrap();
+    let before = ledger_folders(&home).await;
+    command(&home, "remove", Command::Folders(remove))
+        .await
+        .unwrap();
+    let after = ledger_folders(&home).await;
+    // The same tree as in the memory of today, and now stored.
+    let mut sorted = today.tree.clone();
+    sorted.set_folders(sorted.folders().to_vec());
+    assert_eq!(after.clone().tree().unwrap().value(), sorted.value());
+    let (parent, _, revision) = row(&after, "b0").unwrap();
+    assert_eq!(parent.as_deref(), Some("a0"));
+    assert_eq!(revision, row(&before, "b0").unwrap().2 + 1);
+    assert_eq!(row(&after, "a1"), None);
+    assert_eq!(
+        row(&after, "a0").unwrap().2,
+        row(&before, "a0").unwrap().2 + 1
+    );
+    assert_eq!(row(&after, "shared"), row(&before, "shared"));
+
+    let runtime = Arc::downgrade(&home.runtime().unwrap());
+    home.shutdown().await.unwrap();
+    drop(home);
+    gone(&runtime).await;
+    let home = open(dir).await;
+    assert_eq!(ledger_folders(&home).await, after);
     home.shutdown().await.unwrap();
 }

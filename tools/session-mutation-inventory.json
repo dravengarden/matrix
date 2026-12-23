@@ -1447,6 +1447,9 @@
   "components/store/src/store/ledger_images.rs": {
     "sql:insert_into:settings": 1
   },
+  "components/store/src/store/library/folders.rs": {
+    "ordering:folders": 1
+  },
   "components/store/src/store/library/place.rs": {
     "call:clear_orders_mark": 2,
     "call:move_library_as": 2,
