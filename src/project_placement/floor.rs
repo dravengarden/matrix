@@ -469,7 +469,7 @@ exactly_one_machine = true
             r#"version = 1
 [machines."{}"]
 trusted_tags = ["egress-ovh","ipv4-static","antigravity-runtime"]
-ipv4_egress = "40.160.141.233"
+ipv4_egress = "192.0.2.10"
 floor_file_digest = "{}"
 [machines."{}"]
 trusted_tags = ["antigravity-runtime"]
@@ -502,8 +502,8 @@ exactly_one_machine = false
         for invalid in [
             s.replace("true", "false"),
             s.replace("false", "true"),
-            s.replace("ipv4_egress = \"40.160.141.233\"\n", ""),
-            s.replace("40.160.141.233", "127.0.0.1"),
+            s.replace("ipv4_egress = \"192.0.2.10\"\n", ""),
+            s.replace("192.0.2.10", "127.0.0.1"),
             s.replace(
                 r#"require_all = ["egress-ovh","ipv4-static"]"#,
                 r#"require_all = ["ipv4-static"]"#,
@@ -537,14 +537,14 @@ exactly_one_machine = false
         }
         let pinned = s.replacen(
             r#"trusted_tags = ["antigravity-runtime"]"#,
-            "trusted_tags = [\"antigravity-runtime\"]\nipv4_egress = \"192.168.0.96\"",
+            "trusted_tags = [\"antigravity-runtime\"]\nipv4_egress = \"192.168.1.10\"",
             1,
         );
         let policy = Policy::parse(&pinned).unwrap();
         let mut proof = VerifiedEgress {
             enrollment: &"c".repeat(64),
             digest: &"d".repeat(64),
-            address: "192.168.0.96".parse().unwrap(),
+            address: "192.168.1.10".parse().unwrap(),
             ipv4_only: true,
             authorized: super::super::observation::Authorization {
                 anthropic: true,
@@ -552,7 +552,7 @@ exactly_one_machine = false
             },
         };
         assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_ok());
-        proof.address = "192.168.0.57".parse().unwrap();
+        proof.address = "192.168.1.11".parse().unwrap();
         assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_err());
     }
 
@@ -564,7 +564,7 @@ exactly_one_machine = false
         let ovh_proof = VerifiedEgress {
             enrollment: &"a".repeat(64),
             digest: &"b".repeat(64),
-            address: "40.160.141.233".parse().unwrap(),
+            address: "192.0.2.10".parse().unwrap(),
             ipv4_only: true,
             authorized: super::super::observation::Authorization {
                 anthropic: true,
@@ -588,9 +588,9 @@ exactly_one_machine = false
         let with_ultra = Policy::parse(&format!("{text}{ultra}")).unwrap();
         assert!(with_ultra.vendor.google.runtime.ultra.is_some());
         for (slot, digest, address) in [
-            ("a", "b", "40.160.141.233"),
-            ("c", "d", "192.168.0.96"),
-            ("e", "f", "192.168.0.57"),
+            ("a", "b", "192.0.2.10"),
+            ("c", "d", "192.168.1.10"),
+            ("e", "f", "192.168.1.11"),
         ] {
             let proof = VerifiedEgress {
                 enrollment: &slot.repeat(64),
