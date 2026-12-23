@@ -1643,6 +1643,18 @@ switches to it before the first call moves and compares both ways once. If the A
 does not answer, the audit reports "unavailable", as it does today without a
 database, and never counts what is left.
 
+The same API says how complete the cache facts of moved transcripts are. This
+part is needed earlier, before the first transcript moves (Stage 6):
+
+- `moved_turns_without_facts`, at the top level of the first page only, is
+  `Store::moved_turns_without_facts(since)` for the start of the asked range.
+- 0 means complete, more than 0 incomplete. `null` means that a transcript could
+  not be read: it is logged, it is never sent as 0, and the calls are still
+  answered. The audit reports `null`, a missing field and no answer as "unknown".
+- It reads the transcripts of all moved sessions, so only a request to this API
+  asks for it, never a metric or a poll.
+- The audit still checks `events` itself for sessions that have not moved.
+
 #### Before Stage 9: what Stages 6 to 8 break
 
 Calls stay in the main Store while transcripts and sessions leave it. These must
