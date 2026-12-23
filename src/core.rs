@@ -3294,12 +3294,16 @@ impl Hub {
 
     /// One internal setting; JSON null means absent.
     pub fn setting(&self, key: &str) -> Option<serde_json::Value> {
-        self.inner
-            .settings
-            .lock()
-            .get(key)
-            .filter(|value| !value.is_null())
-            .cloned()
+        let [value] = self.settings_at([key]);
+        value.filter(|value| !value.is_null())
+    }
+
+    /// The stored values of `keys` as of one moment, without copying the rest.
+    /// Unlike [`Self::setting`] this returns a stored null as it is.
+    #[must_use]
+    pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
+        let settings = self.inner.settings.lock();
+        keys.map(|key| settings.get(key).cloned())
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
