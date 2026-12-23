@@ -100,9 +100,9 @@ ownership.
 | `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, work leases, reservation | Rust |
 | `library` | Folders, order and place of top-level sessions, draft documents, Trash and purge operations. One per Home | Rust |
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
-| `doc:<id>`, `project:<id>`, `principal:<user>` | Widget bodies; project defaults; preferences | Rust |
-| `catalog`, `plugin:<id>`, `agent:<id>`, `signal` | Models, routes, installs, agent definitions, incidents | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `doc:<id>`, `principal:<user>` | Widget bodies; preferences | Rust |
+| `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
+| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -376,6 +376,24 @@ Rules that keep this true: the schema only grows; a new field or command is read
 by one release before another writes it; the startup check also opens the ledger;
 the NixOS bootstrap release is moved past the floor first.
 
+Each format number says what the ledger holds. A release reads a number before
+another release writes it.
+
+| Format | Means | Stage |
+| --- | --- | --- |
+| 2 | Preferences are in the ledger | 10 |
+| 3 | Transcripts | 6 |
+| 4 | Notification deliveries | 10 |
+| 5 | Library: order of sessions | 7 |
+| 6 | Library: folders, places, draft documents, Trash | 7 |
+| 7 | Catalog | 10 |
+| 8 | Task acknowledgements | 9 |
+| 9 | Incidents | 10 |
+| 10 | Sessions are actors | 7 |
+| 11 | Project placement | 10 |
+| 12 | Receipts of the Agent API | 10 |
+| 13 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+
 | Situation | Way back |
 | --- | --- |
 | A candidate does not start or is not healthy | The activator returns to the previous release, which knows the ledger. No person needed; exists today |
@@ -508,6 +526,244 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### The Session actor
+
+Design of Stage 7; only the rules in `components/session-rules` exist. Numbers
+are from the live database of 2026-12-23. What was decided for it is under
+[Decisions](#decisions-on-the-session-actor).
+
+**All of it is a Rust slot, none of it a Pack.** Every prompt, turn end and
+queue edit goes through it, its rules exist in Rust, and its mistakes can send a
+prompt twice. Policy that changes often stays outside as a Pack (quota, swarm,
+workflow, automation, Supervisor). A Pack can ask a session for something, and
+the session decides.
+
+#### State and rows
+
+The actor's state is what a decision needs. Text and lists that grow are Core
+rows of the domain `session`, written in the commit of the same turn. The state
+is copied into the history at each turn, and today drafts alone reach 460 KB in
+one session.
+
+| Place | Content |
+| --- | --- |
+| State, target 8 KiB, limit 64 KiB | One field per rule family; identity (Provider, account, Machine, pins); order and kind of queue and draft items, without text; the prompt in flight; holds; timers with their generation; open operations (Clear, fork, handoff, reservation); clear generation; an optional `supervisor`, always empty for now |
+| `core_session_owners` | Session, `hub` or `actor`, generation. No row means Hub |
+| `core_session_items` | Text and attachments of a queue item, draft or notice. A large one is an Object |
+| `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches` |
+| `core_session_commands` | A client's `cmid` or request ID and its result, for the life of the session |
+| `core_session_work` | Leases, and the state of each notice and round |
+| `core_session_details` | Option lists of the agent, usage and other values that no rule reads |
+
+Not in the actor: the worker's live state, background work, last activity and
+memory pressure. The Controller observes them and passes them in with a command.
+A start of the Controller writes nothing for an idle session.
+
+#### Commands
+
+A repeated operation ID changes nothing. The ledger keeps IDs per user, not per
+actor, and forgets them after 30 days. So every ID starts with
+`session/<id>/`, and what must never happen twice is also refused by a row.
+
+| Command | Operation ID after the prefix |
+| --- | --- |
+| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<cmid or request ID>` |
+| Rename, configure, clear, fork, handoff | `request/<ID>`; a Controller-made ID if the client has none |
+| Decision of the transcript | `inbox/<source>` |
+| Observation of a worker | `worker/<epoch>/<number>` |
+| The queue may go on: account released, memory free, worker ready | `drain/<boot>/<number>` |
+| Reserve and release of `library` | `reserve/<operation>`, `release/<operation>` |
+| Leases, notices and rounds | [Work leases, notices and rounds](#work-leases-notices-and-rounds) |
+
+#### Effects
+
+| Effect | Class | After an uncertain result |
+| --- | --- | --- |
+| `prompt`, also for a steer or an interrupt that carries a message | 3 | Never repeated. The session shows it as unconfirmed |
+| `cancel` of a turn, answer to a permission | 3 | Not repeated. The next observation of the worker shows the result |
+| `worker.start`, `worker.stop`, `configure`, native fork | 2 | Ask the Machine for its receipt |
+| Transcript operations: clear, freeze for a fork | 1 | Repeated with the same ID |
+
+**A prompt is proposed only when it can leave now.** The drain command carries
+what the Controller sees (worker ready, account admitted, memory). The rules
+decide, move the item from the queue to "in flight" and propose the effect. A
+queue item is never an open effect, so the owner can edit and cancel it, and
+waiting costs nothing. The handler then:
+
+1. Checks the account, the Trash mark and the context again. A refusal is
+   `NotApplied`: the item goes back to the front, and only a new drain command
+   tries again.
+2. Arms the echo in the transcript (`HubChange::Dispatch`) and waits until that
+   is durable.
+3. Writes the frame through the protected write of today (`reserve_for_write`),
+   with its account gate.
+4. Settles on the worker's `CommandAck`: accepted is applied, refused is not
+   applied and withdraws the echo. No answer is unknown.
+
+**An unconfirmed prompt** holds the queue. Three things end that: its echo or
+turn in the transcript (it was sent), the worker's `PromptUndelivered` (it was
+not, and goes back to the queue as today), or a full report of the Machine
+without a trace of it (it becomes a draft, and the owner decides). Nothing else
+releases it, and no timer sends.
+
+#### Order with the transcript
+
+The transcript writer and the actor commit on their own, in the same ledger.
+
+- The row comes first. A turn end is stored, then the actor reads it from the
+  inbox. The turn that takes a decision also marks it consumed
+  (`transcript::sqlite::consume` in the turn's rows), so both happen or neither.
+- One reader for each session takes the inbox in order. A failing entry stops
+  its session and no other.
+- An entry from before the last start is marked as such. It completes the turn
+  it names, but starts nothing: the queue goes on after the usual reconciliation
+  with the worker, one head per session.
+- The user's text enters the transcript through the worker's echo, as today. The
+  actor writes no row of its own for it.
+
+#### Who decides while both exist
+
+`core_session_owners` decides, and only the commit that moves a session changes
+it. The Controller loads it at start and routes each command under the lane of
+the session.
+
+| Question | Hub session | Actor session |
+| --- | --- | --- |
+| Queue, turn, configuration, Clear | Hub under its lock | Actor |
+| Trash, restore, purge of a mixed group | Its member interface | The same calls as commands; `library` asks each owner |
+| Leases | `session_work` | `core_session_work`. A call in the main Store takes its lease first |
+| Handoff between owners | The source gives the items away in one commit under a fixed ID, then the target takes them. A crash in between leaves them with the operation, not in both queues | The same |
+| Account hold, spacing, memory | Controller | Controller, the same code |
+| Reads: list, open, search | Hub memory | A copy in Hub memory, filled from committed state. The Hub refuses to change it |
+
+The last point needs a check for every place in the Hub that changes a session.
+`tools/session-mutation-inventory.json` lists them. A test asserts that each one
+refuses a session that is not the Hub's, and the triggers in the main Store
+refuse the write if one is missed.
+
+#### Import, return and rollback
+
+**One way in.** A new session is created as today, in the main Store, together
+with its experiment assignment and the row that other tables refer to. It moves
+before its first prompt. So new and old sessions use the same import. If the
+Controller stops in between, it is an ordinary Hub session.
+
+1. Its transcript is in the ledger already (format 3).
+2. No turn, no open effect, no unconfirmed prompt, no open operation and no
+   reservation. No row in `session_work` either, which also lists watches and
+   unsettled notices: work that began under the Hub ends under the Hub. Only
+   the session's own scheduled wakeup moves with it.
+3. Fence, idle check, load and comparison as in
+   [Moving a session](#moving-a-session). A settings key or value that the import
+   does not know refuses this session.
+4. One commit writes the state, the rows, the owner, and hands the inbox to the
+   actor (`transcript::sqlite::transfer`).
+
+Moving creates no effect and no message. An overdue timer becomes a wake and
+follows the rules for a timer found late.
+
+**Back:** as in [Moving a session](#moving-a-session). An unconfirmed prompt goes
+back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
+repeat. The actor stays behind as "returned" and refuses every command; a later
+import replaces its state under a higher generation.
+
+**Rollback of a release:** ledger format 10 means "sessions are actors". A
+release reads it before another one writes it, and the floor excludes older ones.
+
+#### Clear, fork, Trash and purge
+
+- **Clear.** One turn raises the clear generation, drops the native
+  conversation, ends the notices as read and opens the operation. The transcript
+  is cleared by a Class 1 effect with that ID. Queued prompts wait until it is
+  done. A message of an older generation is dropped.
+- **Fork and handoff.** The source records a capture, which refuses a Clear, and
+  freezes the transcript for the fork's ID. The new session refers to the frozen
+  rows. The capture ends when the new session exists or its creation is given
+  up.
+- **Trash.** `reserve` answers no while a turn, an unconfirmed prompt, a lease or
+  an operation is open. From "reserved" on, the session takes no prompt and
+  grants no lease. `release` sets or removes the mark. In the Trash no timer
+  sends; on restore, missed ones are put aside as drafts.
+- **Purge.** `library` owns the operation. The session confirms the claim by its
+  exact Trash time and stops its worker. Then one commit deletes its rows and the
+  actor. Transcript rows that a fork reads stay until the fork gives them up.
+
+#### Work leases, notices and rounds
+
+Agreed with the calls track; the types are in
+`components/session-rules/src/work.rs`. Nothing uses them yet. Differences from
+the first proposal:
+
+- A lease has the stages `granted`, `kept`, `cleanup` and `ended`. `cleanup` lets
+  a session go to the Trash but blocks its purge, as `session_work` does today
+  for a command whose process still has to be cleaned up.
+- The session keeps the state of each item until it is purged itself. So
+  `unknown` always means "never taken".
+- `Round` answers with `from_seq`, the first sequence that can belong to the
+  prompt. It is stored with the armed echo and survives a crash.
+- A lease that was not kept ends by a wake of the session.
+- A refusal is not stored. The same command can be given again under its ID.
+- A notice names its origin (one of the seven of today), and its ID is the `cmid`
+  of its prompt and echo. A client's `cmid` may not start like a notice's, as
+  today. The actor writes nothing to `prompt_dispatches`; the calls side takes
+  `sent` or `unconfirmed` from the session instead.
+
+#### Slices
+
+Each is dark: nothing outside tests calls it.
+
+1. State, rows and transitions of queue, drafts, turn and holds. The same random
+   commands go to the Hub and to the actor, and both must show the same queue,
+   drafts, flight and dispatches.
+2. Dispatch with its handler and a fake Machine. Crash tests before and after
+   each step, and the `claude_safety` suite on the actor.
+3. Leases, notices, rounds, reservation; the fence with its triggers.
+4. Import and return, on a private copy of the live database: every session in
+   and out again, equal in every column and setting.
+5. Clear, fork and handoff, configuration and pins, timers.
+
+#### Decisions on the Session actor
+
+Made on 2026-12-23.
+
+1. **Prompts of sessions have a lane of their own** in the scheduler: at most one
+   in flight per session, paced by today's account gate and spacing. The Packs'
+   lane keeps its limits (req-ab5309). Conditions:
+   - Concurrency and spacing per account are exactly today's. A test runs many
+     sessions of one account through the Hub and through the actor.
+   - The scheduler itself refuses `claude-code` until Stage 8, whoever calls it.
+   - At a start, prompts that were certainly not sent leave one at a time through
+     the gate, as today.
+   - The change to the scheduler is reviewed on its own before it is merged.
+2. **Widgets, pinned documents and folders stay out of Stage 7.** They stay in the
+   main Store, keyed by session and outside the fence. Experiments are moved by
+   their own track. The session asks one function for its assignment.
+3. **The first session of a Provider moves when every command that Provider offers
+   works on the actor.** The list of commands per Provider is kept here, and a
+   test compares it with the code, so a new command cannot be forgotten. It comes
+   with the first slice.
+4. **Context identity in worker frames is not part of Stage 7.** Today's limit
+   stays (`src/core/runtime_epoch_fence.rs`) until the next worker release.
+5. **IDs made by clients are remembered for the life of the session**, as Core
+   rows. A very old repeat is refused, and the client sees that.
+
+IDs that the Controller makes keep their rule of today:
+
+| ID | Made from | Used again |
+| --- | --- | --- |
+| Notice, managed call, super-agent prompt | The completion, call or operation | Never. Remembered like a client's |
+| Prompt without an ID of its own, code intelligence | A new UUID | Never |
+| Wakeup (`__wake__`) | Session and time of the wakeup | Never for one wakeup. A second firing of the same time is a duplicate |
+| Scheduled draft (`__sched__`) | Session and draft | When the owner schedules the same draft again |
+| Retry of a turn | Session and the message that is retried | When the owner retries the same message again |
+| Continuation (`__cont__`) | Written by old releases only | Never made any more |
+
+Using one of the last two again cannot repeat an uncertain prompt. While a prompt
+with that ID is in flight or unconfirmed, the session refuses a second dispatch
+of it. It leaves that state only by evidence, or by becoming a draft without a
+timer. After that, only the owner sends it, schedules it or retries it. Each
+dispatch has its own effect ID, so two of them are never taken for one.
+
 ### Moving preferences
 
 Preferences move as one domain, for all owners at once. Three tables of the main
@@ -613,7 +869,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: switch A is built and does not run yet. B is a design.
+Status: switch A is built and does not run yet. Of B, the reservation of
+sessions, the folders with their places, and moving both into the Trash and back
+are built, and nothing uses them.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -656,11 +914,13 @@ alone, and nothing decides on them.
 | Native purges, worktree deletions | 453 (451 open, all Antigravity), 574 | 143 KB |
 
 **Shape.** The mixed order alone is above the 64 KiB limit of a state, and 512
-folders with defaults can be too. So the state holds only a write counter and
-the open operation. Everything else is Core rows, written by the actor's own
-turn: `core_library_orders` (one row per list), `_folders`, `_places` (one per
-session, with its Trash time), `_documents` with history and Trash data, `_operations`, `_members`
-and `_receipts`. The folder rules are already one type without I/O
+folders with defaults can be too. So the state holds only a write counter.
+Everything else is Core rows, written by the actor's own turn:
+`core_library_orders` (one row per list), `_folders`, `_places` (one per session
+that a user has put somewhere), `_operations` with the sessions of each, and
+later the documents with their history, Trash data and receipts. One index allows
+only one open operation. A move into the Trash raises the revision of the moved
+folders only, a restore that of all folders of the owner, both as today. The folder rules are already one type without I/O
 (`SessionFolders` in `components/store/src/session_folders.rs`). The Hub and
 the actor call the same functions, so there is no second set of rules.
 
@@ -677,15 +937,25 @@ the actor call the same functions, so there is no second set of rules.
 | Draft document change, transfer, restore | The client's `operation_id` with its request hash. All 172 receipts move |
 | Agent archive or replacement | The operation ID of the replacement |
 
-Today the seen mutation IDs of folders are in memory only. In the ledger a
-repeat after a restart gets the first answer.
+Today the seen mutation IDs of folders are in memory only. The ledger recognizes
+a repeat after a restart too, and the Hub confirms it to the client. A refused
+change does not use up its ID, as today.
+
+**Folders of several owners.** Today, removing a folder that holds a folder of
+another owner moves that one up in memory, but only the rows of the first owner
+are written. After a restart it names a parent that is gone. The ledger writes
+the folders of every owner who has a changed one, in the same commit. The import
+puts a folder whose parent does not exist at the top level, where the sidebar
+already shows it, and keeps its position. It counts and logs them and drops none.
+A Home with one owner is not affected.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
 
 1. *Record.* The Hub works out the member list with today's rules (owner,
    cascade, project binding, exclusions) and passes it in. `library` checks the
-   folder part and stores the operation with its deadline.
+   folder part and stores the operation. It needs a deadline only once members
+   are actors: until then one task runs all steps, and a start ends the rest.
 2. *Reserve.* Under its lock the Hub sets `trash_pending`. Then the write queue
    is flushed, and one SQL transaction runs exactly the checks of
    `trash_idle_sessions`. It writes the Trash marks and cascade at once,
@@ -771,9 +1041,13 @@ not stop. The question for the receipt also takes the row lock that the agent
 transaction takes first, and so waits for one that still runs, also after a lost
 connection or a restart. Until the answer is there the operation stays open.
 
-A replacement does not raise `folder_revision`, and this stays so. A repeated
-step 3 therefore recognizes its own work by `default_agent_id` and
-`_agent_epoch`, not by the revision.
+A trigger raises `folder_revision` on every update of a folder row, also for a
+replacement. The rows of one owner are always written together, so each folder
+change raises the revision of all folders of that owner. `library` does the same,
+and a preview is refused after the same changes as today. Step 3 raises the
+revision too, so a repeat cannot compare it with the recorded one. It is safe
+because the folders and the end of the operation are one commit: an operation
+that has ended is not applied again.
 
 *Archiving* has the same hold, also when a Blueprint deletes the agent. It has no
 folder part, but its check covers folders in Trash too. It gets that second list
@@ -876,6 +1150,15 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::an_unreadable_order_is_neither_guessed_nor_replaced`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_library_that_hangs_or_fails_holds_up_no_other_write`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/library.rs::moving_and_reordering_the_sidebar_sends_a_machine_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_and_places_change_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_are_imported_once_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::removing_a_folder_stores_the_folders_of_another_owner_in_it`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::trash_and_restore_store_the_same_as_today_wherever_the_process_ends`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::a_decision_is_final_and_its_id_is_not_used_twice`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::a_hold_and_its_marks_survive_a_restart`
 
 ### Moving notification deliveries
 
@@ -1395,6 +1678,63 @@ stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
 only the call's side.
 
+#### Messages to a session that has moved
+
+Agreed with the session track. Calls, commands, watches and notices are still
+rows of the main Store. The commands and their answers are in
+`components/session-rules/src/work.rs`, and the session's side is in the design
+of the session actor. The calls side is
+`components/server-runtime/src/server/managed_calls/moved_session.rs`, tested
+against a fake session. Nothing in production uses it yet. Its rules:
+
+- **Admission** is lease, insert, keep, start. The work starts only after `Kept`.
+  If the lease is gone, the work ends without having started, so a slow
+  Controller cannot leave work that the session does not know. After a crash the
+  row exists and `Keep` is repeated; without a row the deadline ends the lease.
+- **Both ends hold.** The parent has a lease as owner. The child of a call and the
+  target of a watch have one as participant, because both block Trash today.
+- **`unknown`** means that the session never took the command. Only then is it
+  given again after a crash, under the same ID.
+- **`unconfirmed`** is final for sending. Neither side sends that prompt or notice
+  again. Later rows of the transcript may still settle it.
+- **Echo, answer, usage and end of the turn** are read from the transcript.
+  Notices settle as with `project_moved_notices`. For peer and approval notices,
+  the origin that the Controller stamps on the echo takes the place of the
+  `prompt_dispatches` row, which such a session does not write. An echo without
+  an origin settles none of them.
+- **An error or no answer** changes nothing. The Controller looks and tries again.
+- **An echo that nobody can read.** It cannot be decoded and names no message, so
+  its notice would wait for ever. The session says when the turn that could have
+  used the notice is over. The Controller then reads the transcript to its end. A
+  row that still waits without an echo becomes `unknown` with the reason
+  `echo_unreadable`. Nothing is sent again. A readable echo that is found later
+  still marks it as arrived.
+- **The owner closes such a notice.** The view says that delivery was never
+  confirmed. Closing is a task acknowledgement of its own kind, not the "seen" of
+  a finished task. Only a person may do it, and only for `echo_unreadable`. The
+  row stays `unknown`, and the session is not told.
+
+##### Recovery skips moved sessions
+
+**Hard condition for Stage 7:** no session with calls moves before this holds.
+
+The recovery of today reads every `enqueued` or `dispatch_unconfirmed` notice,
+whoever owns the session, and acts through the Hub. For a moved session the actor
+does this work. If both did it, two sides would settle one row, and the Hub could
+queue a notice that the actor has sent.
+
+- Before it reads or writes a notice, recovery asks who owns the session. An owner
+  that cannot be read means "not now", never "the Hub".
+- This holds for all of them: calls (`notice_delivery.rs`), peer and approval
+  notices and the sweep of unconfirmed ones (`notice_delivery/s3.rs`), approvals
+  (`approval/recovery.rs`, `approval/launch.rs`), background commands, subagents
+  and workflows (their `reconcile.rs`), and the return of prompts by a Machine
+  (`src/remote_runtime/notice_recovery.rs`).
+- One test runs both sides against one moved session: every recovery above and
+  the actor, in either order and again after a restart. Each notice is queued
+  once, only the actor's side changes its row, and the Hub queues nothing. The
+  test needs the owner table of the session actor and is written with it.
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
@@ -1502,6 +1842,346 @@ pure function that the old code calls, and compares both on random input.
 5. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
    with it in Stage 11.
 
+### Moving accounts, auth and Machines
+
+Design only. Nothing here is built, and nothing moves before Stage 8. Every
+statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
+writers and readers". Rows are counts from the live database of 2026-12-23.
+
+These domains are **Core records**, not Packs: a Pack must not decide who may use
+an account or where a credential goes. `quota:<account>` stays a Pack actor for
+policy, with two corrections to the inventory:
+
+- `provider_account_controls` and `provider_account_stops` with their agent stops
+  are listed as `quota` state. They belong to the account records. The Claude hold
+  has to be read by the last check before a send, also when no Pack runs.
+- `provider_usage_producers` is listed with accounts, its events with the usage
+  projection. One transaction writes both, so they move together.
+
+#### What there is and where it goes
+
+`SA/` is `components/server-accounts/src/server/provider_accounts`, `RT/` is
+`components/server-runtime/src/server`.
+
+| Group | Tables | Rows | Goes to |
+| --- | --- | --- | --- |
+| Registry | `provider_account_registries` (one JSON document per owner, also with the Claude accounts), `account_metadata`, `provider_accounts`, `identities`, `entitlements`, `quota_pools`, links | 1, 11, 8, 8, 8, 8, 0 | `core_accounts_*` |
+| Logins and grants | `provider_login_operations`, `provider_native_generations`, renewals, grants, routes | 22, 3, 0, 0, 0 | `core_accounts_*` |
+| Hold and fences | `provider_account_controls`, `provider_account_fences` | 1, 0 | `core_holds_*` |
+| Revocation | `provider_account_operations`, `provider_account_stops`, agent stops | 46, 40, 1 | `core_accounts_*` |
+| Browsers | shares, members, bindings, placements, navigations | 1, 3, 4, 4, 0 | `core_accounts_*` |
+| Quota actions | reset schedules, scheduled actions, action logs | 0, 0, 28 | `quota` wakes and effects |
+| Admission policy | `p10_*`, `specialized_tool_*`, `passive_spend_ledger` | 1 in total | `quota`; `p10_account_grants` is a Core record |
+| Usage | `provider_usage_events` with `provider_usage_producers`; `usage_execution_machines` | 100, 4, 4 | Usage projection, with the watermark in the same commit |
+| Machines | `machines`, `machine_enrollment_tokens` | 5, 5 | `core_machines_*` |
+| Auth | `users`, sessions, devices, tokens, passkeys, ceremonies, logout IDs, audit, leases, waiters, `cardea_*`; also `browser_device_bindings`, which bind a sign-in to a device and no browser | 1 user, 75 sessions, 27 bindings | `auth.sqlite3`, a Core file of its own, see "Decided" |
+
+Credential vaults, signing keys and seeds are files and stay where they are. No
+step of this plan reads them.
+
+**State in memory.** It is not moved. Each entry is built again as it is today.
+
+| State | Writer | Reader | After the move |
+| --- | --- | --- | --- |
+| `Cache` in `SA/controls.rs`: controls, fences, pending signals, `loaded` | `refresh`, `enter`, `raise`, signals | Launch, dispatch and send checks | The same, loaded from the ledger |
+| `claude_paces` (`SA/controls/claude_pace.rs`) | Controller start, Machine connect, cut-off, starts | `start_wait`, `send_gate` | The same, in memory |
+| `quota_holds` (`account_controls/quota_hold.rs`) | Signals, `RT/quota_actor.rs` | `decide_quota`, dispatch | State of `quota`; the stored limit still decides when it is missing |
+| `UsageService`, `OWNER_REFRESHES`, `WAITING` | Collector | Usage views, collector | The same |
+| `BACKOFF`, `NUDGE`, `PENDING_CONTRADICTIONS` (`RT/provider_auth_flow/reconciler.rs:65`) | Login reconciler | The same | The same |
+| `LOCKS` (`RT/machine_handshake.rs:217`), `TARGETS`, Machine links, snapshots, auth sync flights, desired sets | Machine connection | Runtime | The same |
+| OIDC transactions, handoffs, device authorizations | Auth routes | Auth routes | The same |
+
+#### Transactions that span domains
+
+| Today, in one main transaction | Where | Replacement |
+| --- | --- | --- |
+| **Creation and send.** Locks registry and Machine, checks login receipt, generation and key fingerprint, stores the session, and holds the transaction while the frame is written | `provider_accounts/logins/native_admission.rs:777-920,923`, `provider_accounts/portable.rs:288,324`; callers in `src/remote_runtime/native_admission.rs` and `native_donor.rs` | Account generation and send gate. The session turn and the account check are one ledger commit; then the frame is written under the shared gate |
+| **Commands, subagents, workflows.** Lock the registry and refuse if the account is not available | `child_capacity.rs:140-230`, `background_commands/queries.rs:276-305` | `Accounts::admit(tx, account)`: the same pure decision on Core rows, called in the commit of the caller's actor |
+| **Account hold.** Control, revision and stop fences | `account_controls.rs:241,291` | One Core commit with the same rows |
+| **Quota outage.** The limit is a control; parked sessions wait on the cache, not in SQL | `SA/controls/quota.rs`, `SA/controls/dispatch.rs`, `RT/quota_actor.rs` | The control stays Core. `quota` gets a copy by message in the same commit and may only add a refusal |
+| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `usage_ingest.rs:76`, `sqlite.rs:5609` | One `Stream` commit with the same check. Acknowledged only after it |
+| **Enrolment.** Consumes the token and writes the Machine | `sqlite/machine_status.rs`, `RT/machine_api.rs`, `RT/machine_handshake.rs:321` | One Core commit |
+| **Machine revocation.** Machine and its tokens | `sqlite/machine_status.rs` | One Core commit under the gates of its accounts. The link is closed after it, as now |
+| **Account revocation.** Registry, receipt, logins, grants, shares; reads sessions, agents and placements | `provider_accounts.rs:506-640` | Gate alone, generation raised in one commit, gate released. Stops are effects |
+| **End of a revocation.** Reads commands, subagents, swarms and workflows before it reports success | `provider_accounts/revocation/completion.rs:16-105`, `revocation/stops.rs:139,266` | Succeeds when each open effect and lease of the old generation has ended |
+| **Login and logout of a person.** Session, device, lease and waiters; revocation and audit | `sqlite.rs:2415,2554,2924,3083` | One commit inside auth, wherever auth lives. No other domain joins it, except the step-up check of `portolan.rs:635` |
+| **Supply and Agents.** An offering or an Agent needs an existing account | `supply/extensions.rs`, `agents.rs:296-342`, `agents/replacement.rs` | With the catalog: same ledger, same commit |
+
+#### What has to move together
+
+Checked by reading each writing transaction, not only the table names. Two tables
+are tied when one transaction **writes** both. If it writes one and only reads or
+locks the other (`SET revision=revision`), they can move apart: a barrier in the
+process takes the place of the lock. Who writes the fact holds it alone; who
+decides on the fact holds it shared from the read to its own commit. No commit
+then spans two databases.
+
+| Group | Rows | Tied by | Can it move alone? |
+| --- | --- | --- | --- |
+| **A. Registry**: registry, metadata, identities, entitlements, pools, links, logins, generations, renewals, grants, receipts, stops, browsers | 168 | See below | No smaller part. One commit |
+| **B. Hold and fences** | 1 | `account_controls.rs` writes only these two tables. Others only read the state (`child_capacity.rs`, `background_commands/queries.rs`, `portable.rs:134`) | Yes |
+| **C. Machines, enrolment tokens, usage** | 114 | Usage only reads `machines`, but refers to it by foreign key. No transaction of A writes a Machine; its 14 no-op updates only lock the row and check "not revoked", mostly also the key | Yes. Usage before or with Machines |
+| **D. Reset schedules and actions** | 28 | Only themselves | Yes, with `quota` |
+| **E. Admission policy and tool grants** | 1 | They write their own rows and read A (`p10_management/grants.rs:259`) | Yes, after A |
+| **F. Auth** with device bindings | about 1,200 | Only themselves. `portolan.rs:635` reads a session for a confirmation | Yes |
+
+Group A holds together through these writes:
+
+- `mutate_provider_accounts` (`provider_accounts.rs:509`) writes registry, receipt
+  and metadata. A revocation also writes logins, grants, links, identities, share
+  members and stops.
+- `mutate_browser_shares` (`browser_shares.rs:688`) raises the registry's revision
+  with the shares and stores the receipt. `browser_revocations.rs:47` writes
+  receipt, placement and navigations.
+- `bind_native_login_identity` (`logins/native_binding.rs:8`) writes registry, login and
+  renewal. A grant writes registry and grant (`grants.rs:263-265`).
+- `ensure_custom_endpoint_account` (`supply/extensions.rs:747`) writes registry,
+  metadata, identity, entitlement and pool.
+
+All its rows belong to one owner, so it could move owner by owner; there is only
+one. An "owed" item as for preferences could split off browsers or pools, but
+12 or 8 rows less do not pay for a second kind of half-finished revocation. The risk of
+A is in its code, not in the number of rows. So each file moves behind the single
+source first, one small commit each, and is compared there.
+
+**When.** A does not technically need Stage 8: creation and send only read it. With
+the barrier it could move earlier. That would replace the check in front of every
+Claude send while Claude still uses the old path, so it waits for Stage 8 by
+choice. B waits for the same reason. C has to wait for the last session, because
+`sessions` refer to `machines`; a Machine enrolled in the ledger could not get a
+session in the main Store. `users` have the same limit through `sessions` and
+`experiments`.
+
+Plugin installs and uninstalls follow C in a move of their own. Resolving one only
+reads the connection of the Machine (`plugin_operations.rs:372`), but completing an
+uninstall also deletes its sessions, so they need Stage 8 as well.
+
+The end of a revocation reads commands, subagents, swarms and workflows. Either
+they moved in Stage 9, or the check reads them in the main Store under the barrier.
+
+#### Claude stays exactly the same
+
+**The hold.** Today `refusal_recorder` first parks the account in memory, then
+stores the control, and only then is the worker's event acknowledged. If storing
+fails, the Machine keeps the event and sends it again. After the move this is the
+same code with another `Store` source. Four rules for the move:
+
+1. It holds `Cache.writes`, so no control can change meanwhile. A refusal that
+   arrives waits: its account is already parked and its event not acknowledged. If
+   a signal is pending at the start of the move, the move does not begin.
+2. State, reason, end, `updated_at_ms` and `revision` are copied as they are. A
+   new revision or time would look like a new release and start another round of
+   spacing, and would detach the holds that `quota` keeps for that revision.
+3. A control that cannot be read closes: `loaded` is false and every Claude send
+   is refused. "No row" means "ok" only after a complete read of a source whose
+   move is recorded with its count and digest.
+4. The move releases nothing, writes no fence and sends nothing to a Machine.
+
+Storing a hold must not wait for a frame. Today a send to an existing session reads
+from a snapshot and does not block the writer of the control. Therefore the barrier
+of B covers a decision and its commit, never the frame. The check in memory, which
+sees a refusal at once, stays the last one before the frame.
+
+**The spacing** is in memory: 15 s between first starts, a round of at most 24 h
+after a release, and recovery after a start or connection. It depends on the start
+of the process and on the control's release time. Rule 2 keeps that time, so the
+move adds no round and skips none. The move runs at a start that happens anyway;
+its spacing is that of every start.
+
+**The usage collector** has its own loop (`SA/usage.rs::run`, one pass every
+60 s, accounts one after another, oldest first). Whether an account is asked is
+decided by `usage-rate-limits.json`. A reservation is written and synced before the
+request. A missing file means a quiet window of 5 minutes, an unreadable one means
+no request at all. This file and `usage-renewals.json` do **not** move with the
+accounts. They follow alone, last, with these rules:
+
+- One commit takes over all timestamps, failures and backoffs. Nothing starts at
+  zero. The reservation is committed before the request, never as background work.
+- The old file is not deleted and not written again. A ledger without the record
+  of the move is closed; it is not "missing", which would allow a request after
+  5 minutes.
+- The loop, its interval, the limits and the order stay. The wake of `quota` may
+  not replace the loop for Claude accounts in the same release.
+- `just claude-boundary-check` fingerprints this code. The change of the limiter's
+  storage has to be named there as an intended change.
+
+#### Why a rollback cannot lose a hold
+
+| Moment | Where the hold is | What a restart or rollback finds |
+| --- | --- | --- |
+| Before the ledger commit | Main Store | The main rows. A mark without a commit is taken back |
+| A refusal during the move | Memory, and unacknowledged at the Machine | The Machine sends the event again; it is stored where the domain is then |
+| After the ledger commit | Ledger | This release or a newer one reads the ledger |
+| Rollback to a release that reads the format | Ledger | The same hold, same revision |
+| Rollback to an older release | Ledger | Refused by the host's floor, and by the release itself. Otherwise it would show the old rows, perhaps without the hold |
+| Only one database restored | Lost | Closed. No Claude send until the matching file is back |
+
+A restore of both files from an older backup can miss a newer hold. That is so
+today as well. Therefore all Claude accounts start held after a restore, see
+"Decided".
+
+#### Order and crash points
+
+1. Write down today's answers as tests, and take the decisions out of the SQL as
+   pure functions (hold, outage, placement). No move, no change.
+2. One source for each domain: main tables, ledger, or **lost**. A test names the
+   files that may contain the SQL. The other domains call its functions.
+3. Core tables, import and comparison, not connected. Generation and gate, first
+   used by moved sessions of other providers next to the old protected write.
+4. A release that reads the new format. Then the host records the floor.
+5. After Stage 8, each at a person's request, each its own commit with its own
+   record of the move, and with some days in between:
+   1. **C**, usage and Machines. No rule about accounts changes. It uses the barrier
+      first, where a mistake cannot open an account.
+   2. **A**, the registry.
+   3. **B**, hold and fences. One row, compared by eye as well.
+6. **E** and supply. **F** into `auth.sqlite3`, at any time after its children.
+7. **D**. The limiter stays a file.
+
+If C is late, A and B can go before it; the barrier works in both directions.
+
+Each move of step 5 follows preferences:
+
+| Crash | After it |
+| --- | --- |
+| Before the mark | Nothing happened |
+| After the mark, before the ledger commit | Start finds no record in the ledger, takes the mark back and serves the main rows |
+| After the ledger commit, before the mark says "moved" | Start finds the record, completes the mark and serves the ledger. Nothing is copied again |
+| While a login, revocation, wipe or fence is under way | Its receipt is copied with its state. The reconciler continues it with the same operation ID. An uncertain one stays uncertain |
+| While a send is under way | The move takes the gates and the barrier alone and waits. If one does not come free within its limit, the move is given up and the mark taken back |
+
+The way back is the release from step 4, not an older one. There is no export.
+
+**Format.** A, B and C need a number each, because a release may read one and not
+the other, and after a move the floor must exclude every release that cannot. One
+reader may ship for all three. Quota actions need one more. The numbers are those
+of the table under "Rollback floor". Auth is not in the ledger: `auth.sqlite3` has
+a format of its own, and the host's floor has to cover it as well. `READER`
+may rise only in a release that serves everything of the format. For B that means
+the hold in every check, not only in the views.
+
+#### Decided
+
+By the owner on 2026-12-23. Nothing of it is built or switched on yet.
+
+1. **Auth has a file of its own**, `auth.sqlite3`, apart from the ledger and all
+   other data. It needs its own backup and its own restore drill, and file
+   protection that is the same as today's main Store or stricter.
+2. **After a restore from a backup all Claude accounts start held.** Only an
+   explicit action of the owner releases them, never a timer and never a
+   successful probe. No probe is sent.
+3. **Old rows with token hashes** are erased only after the new system has run
+   stably and a restore drill has passed, and only after asking the owner again.
+   The erasure itself is not approved.
+4. **The usage limiter stays a file.** What is said above about moving it
+   describes what a move would need; there is none. `usage-renewals.json` was not
+   part of the question. It stays a file as well unless there is a reason.
+5. **Enrolling and revoking a Machine from the command line** needs a signed-in
+   owner. One local emergency path remains. It works only on Hawk itself, is
+   logged, and cannot be reached over the network.
+
+What follows for the design, still to be worked out and reviewed before a merge:
+
+- *Restore.* See "Recognising a restore" under "Backup and restore". The hold
+  must be stored before anything is sent and stay until the owner's release. The
+  rows of the hold keep the restore epoch they have dealt with, for each file.
+- *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
+  writes the Machine in the same transaction today. With two files this needs an
+  order that is safe to repeat. It has to be settled before group C.
+
+#### Open points
+
+The receipts in group A name identities and key fingerprints. Step 2 of the order
+has to confirm that they hold no secret.
+
+For other tracks:
+
+| Track | Request |
+| --- | --- |
+| Ledger | Format numbers as above. A Core commit that can check another domain's Core rows. The barrier between both databases. A shared gate per account that is held over a frame write, with a time limit |
+| Session rules | The session turn carries account, generation and Machine, and stores them in the commit that proposes the send |
+| Queue | "Account held", "outage" and "next start" stay inputs. They never remove or resend a queued prompt |
+| Calls, commands, subagents, workflows | Call one function for the account check instead of SQL of their own. Open work names its account generation, so that a revocation can count it |
+| Catalog, Agents | `entitlements` move with the registry. Offerings and `agents.rs` stop writing `account_metadata` directly |
+| Subagents | One function each for "how many workers run on this Machine" and "does this account still have one", swarm workers included |
+| Plugins | The Catalog keeps the signed releases that logins were made with. It reads the login receipts for that (`sqlite.rs:5063`) and needs a function instead |
+
+#### Left over from other domains
+
+**Swarms and automations in the account checks.** `child_capacity.rs` and
+`revocation/completion.rs:75` still count `swarm_members`. No code writes that
+table any more. They must **not** ask the ledger instead: a worker of a swarm is
+started through the subagent path (`RT/swarms/effects.rs::start`) and is a row of
+`subagent_sessions` with its account and Machine. Both checks count that row
+already. Counting the actor's members as well would count each worker twice, and
+would fill the limit of a Machine with half of its workers.
+
+A run of an automation is a session. A revocation captures the sessions of the
+account when it begins, and each needs a confirmed stop; `completion.rs` never read
+`automation_runs`. A run without a session yet cannot get one, because the
+creation finds the account revoked.
+
+So both follow the subagents: the terms for `swarm_members` go away together
+with the table, and the count of `subagent_sessions` changes its source when
+subagents move. A test has to show first that a swarm's worker takes a place on
+its Machine and holds back the end of a revocation.
+
+**Push subscriptions** (`web_push_subscriptions`, capabilities, automation
+preferences; no rows). They hold the keys of a browser and an address that anyone
+can send to, so they count as secrets and belong to group F. The three tables move
+together: the generation of the subscription guards the other two and the late
+"gone" answer of a push service. A sign-out removes them in a second transaction
+after the session (`product_auth_api.rs:1003`); in one place both are one commit,
+and a crash can no longer leave a signed-out browser subscribed. A removal also
+writes the Portolan outbox, which stays an "owed" item until `catalog` has it. The
+delivery handler reads one subscription at the moment of the push. No key enters
+an effect, a message or the state of `principal:<user>`. The VAPID key stays a
+file.
+
+**Commands that open the Store themselves** (`components/cli/src/cli.rs`):
+
+| Command | Today | Before group C moves |
+| --- | --- | --- |
+| `machine-enroll`, `machine-revoke` | A second process migrates the main Store and writes `machines` or a token | They ask the Controller. A second process is outside the barrier, and after the move it would write the rows left behind: a revocation would report success and revoke nothing |
+| `store-copy` | Copies PostgreSQL into a new SQLite file | It refuses a source with a mark of a moved domain, because the copy would be without the ledger's part. Ends with PostgreSQL in Stage 11 |
+
+Until the first two can ask the Controller they have to fail, with a clear text,
+as soon as the mark is set. Today access to the file is enough to use them. Asking
+the Controller needs an identity, so this is a question of access for the owner.
+
+**Known gaps today**, found in the review of OVH and not caused by this plan. Both
+are for a later fix of the Machine, which this change does not touch:
+
+- A Machine replaces a worker after a rollout by itself
+  (`try_admit_rollout_cutover` in `machine_broker/crashed_drain.rs`). It asks its
+  own admission, not the Controller's hold. So the worker of a held account can be
+  stopped and started again. Neither the hold nor its move covers this.
+- `authentication_failed` (a 403) and a disabled account, reported as
+  `invalid_request`, are no hold (`claude_hold.rs::classify`). If a start fails
+  with one of them, the Machine can still start a second time with its previous
+  generation (`machine_broker.rs`, "worker generation failed; falling back").
+
+The move copies the rules as they are. It neither closes these gaps nor may widen
+them.
+
+**What has to be proven before step 5.** These tests do not exist yet:
+
+- The same answers from both sources over random changes, errors included.
+- A kill at each crash point, with a Claude hold set before, during and after.
+- A fake Machine sees the same frames at the same times, over a move, a restart
+  and a rollback; a held account gets none.
+- The collector asks a fake provider no more often than without the move.
+- For each barrier: a revocation, an enrolment or a hold against a decision that
+  runs at the same time. The result is one of the two orders, never a mix.
+
+### Moving plugins, projects, subagents, receipts and experiments
+
+Design only, in [domains.md](domains.md), one section for each. Plugins and the
+placement of projects move with the Machine registry in Stage 10 and send nothing
+to a Machine. Observed subagents move with the transcript of their parent, Agent
+API receipts and the assignment to an experiment with their session, managed
+subagents with calls.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
@@ -1600,6 +2280,44 @@ After a restore, deleted sessions must not come back:
   protocol, so OVH cannot answer it. There a session stays closed until the user
   opens it, and the Machine refuses an ID that is in its journal.
 
+#### Recognising a restore
+
+One component, `components/store/src/file_origin.rs`, for the main Store, the
+ledger and later `auth.sqlite3`. Decided on 2026-12-23.
+
+1. **The copy says that it is one.** The backup marks each finished copy with
+   SQLite's `application_id` and one row with the snapshot ID and its time; the
+   live file never (Columbus, `home-backup.py`). The start that opens a marked file
+   records the restore and removes the mark in one transaction of that file,
+   before anything else writes to it. This also finds a file that was put back alone
+   and a backup of the start that is still running.
+2. **A witness for other copies.** Each start counts up in the file, with a random
+   ID, and writes the same to `file-witness.json` beside the ledger. No backup
+   contains it. Another value, or no witness, means restored. The witness is
+   written before the file and settled after it, so a crash between the two is no
+   difference.
+3. **The first start with this mechanism** is a case of its own. A file without a
+   counter is accepted only if the witness has nothing about it, and if there is no
+   witness at all only in a Home that has its `home-epoch.json` or is being set up.
+   Every other file without a counter was restored.
+
+`restored_since(file, epoch)` compares the last restore of the file with the epoch
+the domain has dealt with, which the domain keeps in its own rows. It compares for
+equality, because a restore can also bring an older epoch back. What could not be
+observed counts as restored.
+
+Until the domains use it, it only records and is shown as `files` in the
+diagnostics of the Home. How the ledger recovers does not change: that is still
+decided by `home-epoch.json`.
+
+The witness is a file of its own because the record in `home-epoch.json` refuses
+unknown fields. With a new field in it, a rollback to an earlier release would not
+start.
+
+Not recognised: a copy without a mark that is put back before the next start, and a
+copy from before this mechanism put back after the witness was lost as well. A main
+Store in PostgreSQL and a Controller without a Home are not observed.
+
 ### Stages and tracks
 
 Sizes: S is one change, M a few, L about ten, XL more. A stage may be developed
@@ -1613,8 +2331,8 @@ before its needs are met; only its switch waits.
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
 | **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls |
-| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider. Widgets, pinned documents and experiments move on their own | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls, and recovery that [skips moved sessions](#recovery-skips-moved-sessions) |
+| **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
 | **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
 | **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
@@ -1637,20 +2355,17 @@ Three domains wait, although their tables are empty or small:
   the runtime loads only Packs so far. The Supervisor also reads preferences
   inside the Controller, so a Pack would put a workerd call on that path.
 
-- **Experiments move with the sessions in Stages 7 and 8.** A session is assigned
-  to its experiment inside the transaction that creates the session, and the
-  native Claude login path uses that transaction too. The assignment refers to
-  the experiment row, and the safety stop is read together with the assignment.
-  Moving experiments earlier would change session creation for Claude before
-  Claude sessions move.
-- **Stage 7 gives worker frames a context identity.** Today a Clear fences the
-  worker epochs that the Controller has seen, and the native IDs it discarded.
-  After a restart, a worker from before the Clear can still write frames without
-  an ID into the new context until it reports its old native ID. The session
-  actor closes this: a frame names the context it belongs to, and the actor
-  refuses one from another context. This changes the worker protocol, so it is
-  released with its own Claude boundary review. Until then the limit is
-  documented in `src/core/runtime_epoch_fence.rs`.
+- **Experiments are moved by their own track.** A session is assigned to its
+  experiment in the transaction that creates the session, and the native Claude
+  login path uses that transaction too. So the move must leave session creation
+  for Claude as it is. The safety stop is read together with the assignment.
+- **The next worker release gives worker frames a context identity.** Today a
+  Clear fences the worker epochs that the Controller has seen, and the native IDs
+  it discarded. After a restart, a worker from before the Clear can still write
+  frames without an ID into the new context until it reports its old native ID.
+  A frame that names its context closes this. It changes the worker protocol, so
+  it is not part of Stage 7 and is released with its own Claude boundary review.
+  Until then the limit is documented in `src/core/runtime_epoch_fence.rs`.
 
 **Automation and agents.** An automation revision copies the agent revision and
 binding it was approved with, so the approval never depends on agent tables

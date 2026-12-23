@@ -70,6 +70,7 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
@@ -136,6 +137,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
+pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;
@@ -528,8 +530,10 @@ pub struct Store {
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    origins: std::sync::Arc<crate::file_origin::Origins>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
+    moved: std::sync::Arc<ledger_place::Places>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1391,6 +1395,27 @@ impl Store {
         }
     }
 
+    /// Which of the database files were restored, as far as this start knows.
+    #[must_use]
+    pub fn origins(&self) -> &std::sync::Arc<crate::file_origin::Origins> {
+        &self.origins
+    }
+
+    /// Record whether this Store was restored. Only the Controller that serves
+    /// it asks, before anything writes. `home` is the state directory of the
+    /// Home; PostgreSQL and a Store in memory stay unobserved.
+    pub async fn observe_origin(&self, home: std::path::PathBuf) -> Result<()> {
+        self.origins.locate(home);
+        let StorageBackend::Sqlite(storage) = &self.backend else {
+            return Ok(());
+        };
+        let Some(path) = storage.database_path.clone() else {
+            return Ok(());
+        };
+        let origins = std::sync::Arc::clone(&self.origins);
+        Ok(tokio::task::spawn_blocking(move || origins.observe_main(&path)).await?)
+    }
+
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
         self.keep_retired_ci_tables().await?;
@@ -1891,19 +1916,6 @@ impl Store {
     /// and its active or retired agents. The historical name is retained.
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
         dispatch_storage!(self, deleted_session_generations())
-    }
-
-    /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
-    /// compensation may still reactivate the removed generation.
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        dispatch_storage!(self, unfinished_plugin_uninstalls())
-    }
-
-    /// Generation digests Devices still target: every open install operation
-    /// and the newest operation of each (Machine, Plugin), whatever its phase,
-    /// so Catalog retention keeps what an installed Device resolves.
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        dispatch_storage!(self, plugin_install_generation_digests())
     }
 
     pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
@@ -5868,32 +5880,6 @@ impl PostgresStorage {
         .fetch_all(&self.pool)
         .await
         .context("list PostgreSQL native login generations")
-    }
-
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
-             FROM plugin_install_operations AS operation \
-             WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
-             AND (operation.phase NOT IN ('completed', 'aborted') \
-                  OR operation.created_at_ms = ( \
-                      SELECT max(latest.created_at_ms) FROM plugin_install_operations AS latest \
-                      WHERE latest.machine_id = operation.machine_id \
-                      AND latest.plugin_id = operation.plugin_id))",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list targeted Plugin generations")
-    }
-
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished Plugin uninstalls")
     }
 
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {

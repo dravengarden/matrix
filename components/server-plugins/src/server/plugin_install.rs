@@ -153,6 +153,11 @@ enum Precondition {
     MachineCapability,
     /// The Controller's persistence is unavailable.
     Storage,
+    /// The intent was not recorded: the approval expired while it waited, or the
+    /// journal failed before its commit.
+    NotRecorded,
+    /// The install journal has no room, and nothing was written to it.
+    JournalFull,
 }
 
 impl Precondition {
@@ -178,6 +183,12 @@ impl Precondition {
             }
             Self::Storage => {
                 "Plugin installation was not sent: Controller persistence is unavailable."
+            }
+            Self::NotRecorded => {
+                "Plugin installation was not sent: it could not be recorded before the approval expired or the storage failed. The installed Plugin is unchanged and stays usable. Confirm again."
+            }
+            Self::JournalFull => {
+                "Plugin installation was not sent: the install journal has too many open operations. The installed Plugin is unchanged and stays usable. Resolve open operations, then confirm again."
             }
         }
     }
@@ -475,6 +486,62 @@ pub async fn dispatch(
         .await
 }
 
+/// Write the intent, then coordinate. Only what the journal has accepted is
+/// ever sent.
+async fn admit(
+    store: &Store,
+    intent: &InstallIntent,
+    effects: &impl Effects,
+    fence: &mut InstallationFence,
+) -> Outcome {
+    // Even COMMIT failure may be ambiguous. From here, only a durable terminal
+    // transition can release this process's reservation.
+    fence.disposition = Disposition::Uncertain;
+    if let Err(error) = store.begin_plugin_install(intent).await {
+        if error.is::<crate::store::InstallJournalFull>() {
+            // Refused inside the transaction: there is nothing to reconcile, and
+            // a fence would hold back every prompt for this Plugin.
+            tracing::error!(
+                machine = %intent.machine_id,
+                plugin = %intent.plugin_id,
+                "Plugin installation refused: {error}"
+            );
+            fence.disposition = Disposition::Previous;
+            return Outcome::NotDispatched(Precondition::JournalFull);
+        }
+        if error.is::<crate::store::InstallNotWritten>() {
+            tracing::error!(
+                machine = %intent.machine_id,
+                plugin = %intent.plugin_id,
+                error = %format!("{error:#}"),
+                "Plugin installation refused before anything was written"
+            );
+            fence.disposition = Disposition::Previous;
+            return Outcome::NotDispatched(Precondition::NotRecorded);
+        }
+        tracing::warn!(
+            machine = %intent.machine_id,
+            plugin = %intent.plugin_id,
+            error = %format!("{error:#}"),
+            "Plugin installation intent may be recorded"
+        );
+        return Outcome::NeedsReconcile;
+    }
+    let mut progress = Progress::new(store, intent);
+    match coordinate(effects, fence, &mut progress).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::warn!(
+                operation = %intent.operation_id,
+                error = %format!("{error:#}"),
+                "Plugin installation stopped before a terminal phase"
+            );
+            progress.storage_failure().await;
+            Outcome::NeedsReconcile
+        }
+    }
+}
+
 async fn run_admitted(effects: LiveEffects, mut fence: InstallationFence) -> Response {
     // Preserve the existing typed compatibility response at initial admission.
     match plugin_install_compatibility(&effects.state, &effects.machine, effects.release.desired())
@@ -504,26 +571,7 @@ async fn run_admitted(effects: LiveEffects, mut fence: InstallationFence) -> Res
     if let Err(precondition) = effects.authorized().await {
         return Outcome::NotDispatched(precondition).response();
     }
-    // Even COMMIT failure may be ambiguous. From here, only a durable terminal
-    // transition can release this process's reservation.
-    fence.disposition = Disposition::Uncertain;
-    let result = if store.begin_plugin_install(&effects.intent).await.is_ok() {
-        let mut progress = Progress::new(store, &effects.intent);
-        match coordinate(&effects, &mut fence, &mut progress).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                tracing::warn!(
-                    operation = %effects.intent.operation_id,
-                    error = %format!("{error:#}"),
-                    "Plugin installation stopped before a terminal phase"
-                );
-                progress.storage_failure().await;
-                Outcome::NeedsReconcile
-            }
-        }
-    } else {
-        Outcome::NeedsReconcile
-    };
+    let result = admit(store, &effects.intent, &effects, &mut fence).await;
     let mut response = result.response();
     if let Ok(id) = HeaderValue::from_str(&effects.intent.operation_id) {
         response

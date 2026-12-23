@@ -1,7 +1,14 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
+import * as http from "../api/httpClient";
+import { rt } from "../store/state";
 import type { QueuedMessage } from "../store/types";
-import { deliverDraftRow, matchingDraftDeliverySource } from "./stagedRowDelivery";
+import {
+  deliverDraftRow,
+  matchingDraftDeliverySource,
+  notifyDeliveryFailure,
+  validateStagedTurn,
+} from "./stagedRowDelivery";
 
 const draft: QueuedMessage = {
   id: "draft",
@@ -67,5 +74,35 @@ test("legacy scheduled drafts cannot be delivered, even with a valid turn target
       ),
       false,
     );
+  }
+});
+
+test("a queued steer that came too late says that the message runs from the queue", async () => {
+  const request = spyOn(http, "apiFetch").mockImplementation(async () =>
+    Response.json({ steer: false, target: null, controls: {} }),
+  );
+  const target = { worker_epoch: "worker", turn_id: "ended" };
+  const report = async (kind: "queued" | "draft", mode: "steer" | "wrap_up") => {
+    try {
+      await validateStagedTurn("late-steer", kind, mode, target, false);
+    } catch (error) {
+      notifyDeliveryFailure(error, "Delivery failed.");
+    }
+    return rt.state.lastError;
+  };
+  try {
+    const late = await report("queued", "steer");
+    assert.equal(late?.severity, "info");
+    assert.equal(late?.message, "That turn has ended. This message runs from the queue instead.");
+    for (const [kind, mode] of [
+      ["draft", "steer"],
+      ["queued", "wrap_up"],
+    ] as const) {
+      const failed = await report(kind, mode);
+      assert.equal(failed?.severity, "error");
+      assert.match(failed?.message ?? "", /^The active turn changed\./);
+    }
+  } finally {
+    request.mockRestore();
   }
 });

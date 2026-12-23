@@ -511,7 +511,8 @@ export function ConversationEmptyView({
   );
   // Every empty state is a writing surface now: a prompt typed while the agent
   // boots is QUEUED (the daemon drains it on the Running edge), so tapping the
-  // empty transcript to focus the composer is valid during startup too. Only the
+  // empty transcript (Enter on Desktop) to focus the composer is valid during
+  // startup too. Only the
   // live-region role still distinguishes them — the startup state is an
   // announcement, the others are landmarks.
   const announces = kind === "preparing";
@@ -550,7 +551,9 @@ export function ConversationEmptyView({
       aria-live="polite"
       aria-label={preparing ? `${title}. ${detail}` : title}
       onClick={(event): void => {
-        if (!writeFromEmpty(event)) return;
+        // On Desktop a press lights the pane it lands in. Sending the click on
+        // to the composer would take that highlight away again on release.
+        if (desktop || !writeFromEmpty(event)) return;
         focusPrimaryComposer();
       }}
       onKeyDown={(event): void => {
@@ -577,7 +580,7 @@ export function ConversationEmptyView({
         textAlign: "center",
         gap: 1.25,
         color: "text.secondary",
-        cursor: "text",
+        cursor: desktop ? "default" : "text",
         userSelect: "none",
         WebkitUserSelect: "none",
         outline: "none",

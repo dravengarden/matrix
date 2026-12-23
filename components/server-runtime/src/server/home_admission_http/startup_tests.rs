@@ -129,6 +129,7 @@ async fn rejects_cardea_principal_and_receipt_pins_without_pack_runtime() -> Res
             None,
             Some(profile),
             cardea_auth(None),
+            None,
         )
         .await;
         assert!(result.is_err());
@@ -664,6 +665,56 @@ async fn a_restored_ledger_is_recovered_past_every_epoch_the_home_issued() -> Re
     fs::remove_file(&ledger)?;
     assert!(start().await.is_err());
     assert!(!ledger.exists());
+    Ok(())
+}
+
+/// Records only: whatever it finds, the Home opens as it did before.
+#[tokio::test]
+async fn the_diagnostics_show_a_restored_ledger() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let bytes = serde_json::to_vec(&config(tmp.path()))?;
+    let start = async || -> Result<(OpenedHomeAdmission, Value)> {
+        let origins = Arc::new(Origins::default());
+        origins.locate(state.clone());
+        let opened = Box::pin(open_config(
+            &bytes,
+            Arc::new(|_| Ok(())),
+            None,
+            None,
+            cardea_auth(None),
+            Some(origins.clone()),
+        ))
+        .await?;
+        opened.service.show_origins(origins).await;
+        let response = app(opened.service.clone())
+            .oneshot(Request::get("/v1/home/diagnostics").body(Body::empty())?)
+            .await?;
+        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        let files = serde_json::from_slice::<Value>(&body)?["files"].clone();
+        Ok((opened, files))
+    };
+    let (opened, files) = start().await?;
+    assert_eq!(files["ledger"]["status"], "introduced");
+    assert_eq!(files["main"], json!({"status": "unobserved"}));
+    let mut backup = opened.runtime()?.backup()?;
+    backup.vacuum_into(&tmp.path().join("copy"))?;
+    drop(backup);
+    drop(opened);
+    let (opened, files) = start().await?;
+    assert_eq!(files["ledger"]["status"], "continued");
+    drop(opened);
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(state.join(format!("home.sqlite3{suffix}")));
+    }
+    fs::copy(tmp.path().join("copy"), state.join("home.sqlite3"))?;
+    let (opened, files) = start().await?;
+    assert_eq!(files["ledger"]["status"], "restored");
+    assert_eq!(files["ledger"]["last_restore"]["cause"], "snapshot");
+    drop(opened);
+    let (_, files) = start().await?;
+    assert_eq!(files["ledger"]["status"], "continued");
+    assert_eq!(files["ledger"]["last_restore"]["cause"], "snapshot");
     Ok(())
 }
 

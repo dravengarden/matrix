@@ -11,6 +11,7 @@ use std::{
 use crate::{
     actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
+    file_origin::Origins,
 };
 use crate::{
     deploy_activator::{CardeaV4DeployConsumeClient, DeployConsumeClient, DeployReceiptProfile},
@@ -198,6 +199,9 @@ struct HomeAdmissionStartupConfig {
     netmap_verifier_keys: Vec<String>,
     #[serde(default)]
     pack_runtime: Option<PackRuntimeStartupConfig>,
+    /// Records whether the ledger was restored; not a setting.
+    #[serde(skip)]
+    origins: Option<Arc<Origins>>,
 }
 
 #[derive(Deserialize)]
@@ -701,7 +705,7 @@ fn open_parts(
         wal_cap_frames: DEFAULT_WAL_CAP_FRAMES,
     };
     let startup = epoch_record::startup(&config.state_dir, &settings.home_id)?;
-    let writer = HomeWriter::open(
+    let writer = HomeWriter::open_observed(
         &config.state_dir,
         settings.daily_budget_cap_minor,
         settings.wal_cap_frames,
@@ -710,6 +714,7 @@ fn open_parts(
             deleted: &[],
             revoked: &revoked,
         },
+        config.origins.as_deref(),
     )?;
     epoch_record::record(&config.state_dir, &settings.home_id, writer.epoch()?)?;
     let host = Arc::new(PinnedHomeAdmissionHost {
@@ -795,13 +800,14 @@ pub async fn open_from_config_file(
     path: &Path,
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_from_config_file_with_cardea(path, on_disconnect, None).await
+    open_from_config_file_with_cardea(path, on_disconnect, None, None).await
 }
 
 pub async fn open_from_config_file_with_cardea(
     path: &Path,
     on_disconnect: Disconnect,
     cardea: Option<(Arc<OidcProvider>, Store)>,
+    origins: Option<Arc<Origins>>,
 ) -> Result<OpenedHomeAdmission> {
     let path = path.to_owned();
     let bytes = tokio::task::spawn_blocking(move || read_trusted_config(&path, Some(0))).await??;
@@ -812,6 +818,7 @@ pub async fn open_from_config_file_with_cardea(
         Some(0),
         provider.as_deref().and_then(OidcProvider::v4),
         cardea_auth(cardea),
+        origins,
     )
     .await
 }
@@ -834,7 +841,7 @@ pub async fn open_from_config_json(
     bytes: &[u8],
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, None, cardea_auth(None)).await
+    open_config(bytes, on_disconnect, None, None, cardea_auth(None), None).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -843,7 +850,7 @@ pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>
     on_disconnect: Disconnect,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, None, auth).await
+    open_config(bytes, on_disconnect, None, None, auth, None).await
 }
 
 async fn open_config<C: DeployConsumeClient + 'static>(
@@ -852,8 +859,10 @@ async fn open_config<C: DeployConsumeClient + 'static>(
     expected_owner_uid: Option<u32>,
     profile: Option<&Profile>,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
+    origins: Option<Arc<Origins>>,
 ) -> Result<OpenedHomeAdmission> {
     let mut config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+    config.origins = origins;
     let pins = config.pins()?;
     if let Some(profile) = profile {
         check_cardea_pins(&pins.keys, profile)?;

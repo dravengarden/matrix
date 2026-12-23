@@ -190,8 +190,8 @@ function DocStatus({ c, props }: { c: Controller; props: DocReviewProps }) {
           tone="warning"
           action={
             <Action disabled={!c.canReload} shortcut="gR" onClick={c.reload}>
-                Retry
-              </Action>
+              Retry
+            </Action>
           }
         >
           Worktree temporarily unavailable — retaining last snapshot. {props.error}
@@ -298,7 +298,7 @@ function DocNotices({ c, props }: { c: Controller; props: DocReviewProps }) {
             </Action>
           }
         >
-          English only —{" "}
+          {c.translation.englishOnly ? "English only" : "Some text stays in English"} —{" "}
           {translationDegradedMessage(c.translation.degradedReason, c.translation.degradedMessage)}
         </Notice>
       )}
@@ -326,12 +326,8 @@ function ReviewDocument(props: DocReviewProps) {
         <DocReviewHeader c={c} props={props} />
         <DocNotices c={c} props={props} />
         <Stack direction="row" sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-          <Box
-            ref={c.viewport.scrollRef}
-            data-cockpit-reader-scroll
-            sx={docReaderSx}
-          >
-            <Box sx={docPageSx(c.reading.mode === "bilingual" && !c.translation.degradedReason)}>
+          <Box ref={c.viewport.scrollRef} data-cockpit-reader-scroll sx={docReaderSx}>
+            <Box sx={docPageSx(c.reading.mode === "bilingual" && !c.translation.englishOnly)}>
               <DocDiff c={c} props={props} />
               <BilingualDocRows
                 c={c}

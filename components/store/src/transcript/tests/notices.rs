@@ -496,3 +496,42 @@ async fn an_unclear_end_does_not_hide_a_later_completed_turn() {
     garble(0);
     assert!(!consumed().await.is_ok_and(|consumed| consumed));
 }
+
+/// Its actor writes no `prompt_dispatches`; the origin on the echo is the proof.
+#[tokio::test]
+async fn an_actors_echo_needs_its_origin() {
+    let stamped = |seq, cmid: &str, origin: serde_json::Value| {
+        let mut echo = prompt(seq, cmid, "notice");
+        let Event::Update { update } = &mut echo.event else {
+            unreachable!()
+        };
+        update["promptOrigin"] = origin;
+        echo
+    };
+    let peer = "session-notice:s-never-sent";
+    let own = json!({"actor": "cowboy", "source": "session_notice"});
+    let person = json!({"actor": "human", "source": "composer"});
+    for (echo, state) in [
+        (stamped(0, peer, own.clone()), "consumed turn_completed 0"),
+        (stamped(0, peer, person), "enqueued  "),
+        (prompt(0, peer, "notice"), "enqueued  "),
+    ] {
+        let home = directory();
+        let rows = [echo, end(1), prompt(2, "call-notice:s-a", "a"), end(3)];
+        let old = moved(home.path(), &rows).await;
+        let peer_state = || {
+            let all = notices(&old.db, "s");
+            let one = all.iter().find_map(|(state, _)| state.strip_prefix(peer));
+            one.unwrap().trim_start().to_owned()
+        };
+        // While the Hub queues for the session, the missing dispatch counts.
+        old.store.project_moved_notices("s", 0).await.unwrap();
+        assert_eq!(peer_state(), "enqueued  ");
+        for _ in 0..2 {
+            assert_eq!(old.store.project_actor_notices("s", 0).await.unwrap(), 4);
+            assert_eq!(peer_state(), state);
+        }
+        let all = notices(&old.db, "s");
+        assert_eq!(all[0].0, "call-notice:s-a consumed turn_completed 2");
+    }
+}

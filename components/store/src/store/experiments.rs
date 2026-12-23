@@ -2,6 +2,14 @@
 //! and live `decision_rule_insitu_v1` evaluation for Cowboy session-level A/B
 //! experimentation.
 
+mod assignment;
+#[cfg(test)]
+mod assignment_tests;
+mod ledger;
+mod ledger_changes;
+mod ledger_main;
+#[cfg(test)]
+mod ledger_tests;
 pub mod queries;
 mod queries_metrics;
 mod queries_proposals;
@@ -12,6 +20,7 @@ mod telemetry_types;
 mod tests;
 pub mod types;
 
+pub(in crate::store) use ledger::ExperimentTables;
 pub use queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport};
 pub(in crate::store) use queries::{enroll_session_in_tx_pg, enroll_session_in_tx_sqlite};
 pub use stats::{

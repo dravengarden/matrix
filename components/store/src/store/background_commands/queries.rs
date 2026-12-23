@@ -140,6 +140,7 @@ macro_rules! bg_impl {
             pub(super) async fn admit_background_command(
                 &self,
                 req: AdmitBackgroundCommand,
+                leased: Option<i64>,
             ) -> Result<AdmitBackgroundCommandOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin_sql, "background_commands::admit_background_command").await?;
 
@@ -153,7 +154,7 @@ macro_rules! bg_impl {
                     .bind(&req.session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
-                if session_ok.is_none() {
+                if leased.is_none() && session_ok.is_none() {
                     sql::rollback(tx).await?;
                     return Ok(AdmitBackgroundCommandOutcome::Refused {
                         code: "session_unavailable",
@@ -190,6 +191,7 @@ macro_rules! bg_impl {
                 .fetch_optional(&mut *tx)
                 .await?
                 .unwrap_or(0);
+                let clear_gen = leased.unwrap_or(clear_gen);
                 if let Some(expected) = req.expected_clear_generation
                     && expected != clear_gen
                 {

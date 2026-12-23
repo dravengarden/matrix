@@ -11,27 +11,28 @@
 )]
 
 use crate::store::observed_sql as sql;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
+use super::assignment::{NewSession, Question};
+use super::ledger::Definition;
 use super::queries_metrics::{
     CallAggState, RawFactRow, RawMetricsInputs, SessionTurnAgg, assemble_experiment_metrics_report,
     fold_call_fact_row,
 };
 use super::stats::GuardrailEvaluation;
 use super::types::{
-    AssignmentSource, ContinuationPolicy, ExperimentActorKind, ExperimentAuditRecord,
-    ExperimentDecisionSnapshotRecord, ExperimentLayer, ExperimentMcpCallFact,
-    ExperimentPolicyFloors, ExperimentProposalRecord, ExperimentRecord, ExperimentRevisionRecord,
-    ExperimentSpec, ExperimentState, ExposureState, FactBatchIngestResult, ForkPolicy,
-    ProposalAction, ProposalState, SessionEnrollmentInput, SessionExperimentAssignmentRecord,
-    arm_capability_key, deterministic_bucket, resolved_target_for_arm, salted_owner_hash,
+    AssignmentSource, ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
+    ExperimentLayer, ExperimentMcpCallFact, ExperimentPolicyFloors, ExperimentProposalRecord,
+    ExperimentRecord, ExperimentRevisionRecord, ExperimentSpec, ExperimentState, ExposureState,
+    FactBatchIngestResult, ProposalAction, ProposalState, SessionEnrollmentInput,
+    SessionExperimentAssignmentRecord, salted_owner_hash,
 };
 use crate::model::SessionMeta;
-use crate::store::{PostgresStorage, SqliteStorage, origin_to_str};
+use crate::store::{PostgresStorage, SqliteStorage};
 
 pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -83,154 +84,6 @@ pub struct ExperimentMetricsReport {
     pub subagent_summary: Value,
     pub guardrail: GuardrailEvaluation,
     pub cohort_counts: Vec<Value>,
-}
-
-fn plan_fork_inherited_assignment(
-    exp: &ExperimentRecord,
-    spec: &ExperimentSpec,
-    meta: &SessionMeta,
-    enrollment: Option<&SessionEnrollmentInput>,
-    session_created_at_ms: i64,
-    assigned_at_ms: i64,
-) -> Option<(SessionExperimentAssignmentRecord, bool)> {
-    if spec.targeting.fork_policy != ForkPolicy::InheritNonRandomized {
-        return None;
-    }
-    let parent_row = enrollment.and_then(|e| {
-        e.parent_assignments
-            .iter()
-            .find(|a| a.experiment_id == exp.id && a.arm_id.is_some())
-    })?;
-    let parent_arm_id = parent_row.arm_id.as_deref()?;
-    let arm = spec.arms.iter().find(|a| a.id == parent_arm_id)?;
-    let cap_key = arm_capability_key(exp.layer, &arm.overrides);
-    if enrollment.is_none_or(|e| e.check_arm_readiness(exp.layer, arm).is_err()) {
-        return None;
-    }
-    let readiness = enrollment.and_then(|e| e.endpoint_readiness.get(&cap_key));
-    let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
-    Some((
-        SessionExperimentAssignmentRecord {
-            agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
-            session_id: meta.id.clone(),
-            session_created_at_ms,
-            experiment_id: exp.id.clone(),
-            experiment_revision: exp.revision,
-            layer: exp.layer,
-            arm_id: Some(arm.id.clone()),
-            assignment_prob_bps: None,
-            assignment_source: AssignmentSource::ForkInherited,
-            exposure_state: ExposureState::AssignedPending,
-            ineligible_reason: None,
-            resolved_target_json: target_json,
-            assigned_at_ms,
-        },
-        true,
-    ))
-}
-
-fn plan_session_assignment_for_experiment(
-    exp: &ExperimentRecord,
-    meta: &SessionMeta,
-    enrollment: Option<&SessionEnrollmentInput>,
-    origin_str: &str,
-    session_created_at_ms: i64,
-    assigned_at_ms: i64,
-) -> Result<Option<(SessionExperimentAssignmentRecord, bool)>> {
-    let spec = exp.parsed_spec()?;
-
-    if meta.forked_from.is_some() {
-        return Ok(plan_fork_inherited_assignment(
-            exp,
-            &spec,
-            meta,
-            enrollment,
-            session_created_at_ms,
-            assigned_at_ms,
-        ));
-    }
-
-    if meta.continued_from.is_some()
-        && spec.targeting.continuation_policy == ContinuationPolicy::BaselineUnassigned
-    {
-        return Ok(None);
-    }
-
-    let default_input = SessionEnrollmentInput::default();
-    let ctx = enrollment.unwrap_or(&default_input);
-    if ctx
-        .matches_targeting(
-            &spec,
-            &meta.provider,
-            meta.provider_account_id.as_str(),
-            &meta.machine_id,
-            meta.workspace_id.as_deref(),
-            origin_str,
-            meta.system,
-        )
-        .is_err()
-    {
-        return Ok(None);
-    }
-
-    let ineligible_reason = if enrollment.is_none() {
-        Some("readiness_not_evaluated".to_owned())
-    } else {
-        ctx.check_spec_readiness(exp.layer, &spec).err()
-    };
-
-    if let Some(reason) = ineligible_reason {
-        return Ok(Some((
-            SessionExperimentAssignmentRecord {
-                agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
-                session_id: meta.id.clone(),
-                session_created_at_ms,
-                experiment_id: exp.id.clone(),
-                experiment_revision: exp.revision,
-                layer: exp.layer,
-                arm_id: None,
-                assignment_prob_bps: None,
-                assignment_source: AssignmentSource::Ineligible,
-                exposure_state: ExposureState::AssignedUnexposed,
-                ineligible_reason: Some(reason),
-                resolved_target_json: "{}".to_owned(),
-                assigned_at_ms,
-            },
-            false,
-        )));
-    }
-
-    let bucket = deterministic_bucket(
-        &exp.id,
-        exp.revision,
-        &spec.seed,
-        &meta.id,
-        session_created_at_ms,
-    );
-    let Some(arm) = spec.arm_for_bucket(bucket) else {
-        return Ok(None);
-    };
-    let cap_key = arm_capability_key(exp.layer, &arm.overrides);
-    let readiness = ctx.endpoint_readiness.get(&cap_key);
-    let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
-    Ok(Some((
-        SessionExperimentAssignmentRecord {
-            agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
-            session_id: meta.id.clone(),
-            session_created_at_ms,
-            experiment_id: exp.id.clone(),
-            experiment_revision: exp.revision,
-            layer: exp.layer,
-            arm_id: Some(arm.id.clone()),
-            assignment_prob_bps: Some(i64::from(arm.weight_bps)),
-            assignment_source: AssignmentSource::Randomized,
-            exposure_state: ExposureState::AssignedPending,
-            ineligible_reason: None,
-            resolved_target_json: target_json,
-            assigned_at_ms,
-        },
-        true,
-    )))
 }
 
 macro_rules! impl_experiments_backend {
@@ -348,7 +201,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_rev(row: &$row_ty) -> Result<ExperimentRevisionRecord> {
+        pub(super) fn $dec_rev(row: &$row_ty) -> Result<ExperimentRevisionRecord> {
             Ok(ExperimentRevisionRecord {
                 experiment_id: row.try_get("experiment_id")?,
                 revision: row.try_get("revision")?,
@@ -404,7 +257,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_snap(row: &$row_ty) -> Result<ExperimentDecisionSnapshotRecord> {
+        pub(super) fn $dec_snap(row: &$row_ty) -> Result<ExperimentDecisionSnapshotRecord> {
             Ok(ExperimentDecisionSnapshotRecord {
                 snapshot_id: row.try_get("snapshot_id")?,
                 experiment_id: row.try_get("experiment_id")?,
@@ -422,7 +275,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_audit(row: &$row_ty) -> Result<ExperimentAuditRecord> {
+        pub(super) fn $dec_audit(row: &$row_ty) -> Result<ExperimentAuditRecord> {
             Ok(ExperimentAuditRecord {
                 id: row.try_get("id")?,
                 experiment_id: row.try_get("experiment_id")?,
@@ -445,19 +298,9 @@ macro_rules! impl_experiments_backend {
             meta: &SessionMeta,
             enrollment: Option<&SessionEnrollmentInput>,
         ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-            // System sessions and managed children are strictly excluded.
-            if meta.system {
-                return Ok(Vec::new());
-            }
-            let Some(owner_user_id) = meta.owner_user_id.as_deref() else {
+            let Some(question) = Question::of(meta, enrollment) else {
                 return Ok(Vec::new());
             };
-            if let Some(input) = enrollment
-                && !input.enabled
-                && input.debug_pin.is_none()
-            {
-                return Ok(Vec::new());
-            }
 
             // Read the authoritative session incarnation timestamp committed in this tx.
             let created_sql = concat!(
@@ -468,105 +311,47 @@ macro_rules! impl_experiments_backend {
                 .fetch_one(&mut **tx)
                 .await
                 .with_context(|| format!("read session incarnation timestamp for {}", meta.id))?;
-            let assigned_at_ms = now_ms();
-            let mut results = Vec::new();
-
-            // 1. Creation-time authorized debug pin (never post-hoc!).
-            if let Some(pin) = enrollment.and_then(|e| e.debug_pin.as_ref()) {
-                let row: Option<$row_ty> = sql::query(
-                    "SELECT id, owner_user_id, name, description, layer, state, revision, \
-                     spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
-                     halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
-                     FROM experiments WHERE id = $1 AND owner_user_id = $2",
-                )
-                .bind(&pin.experiment_id)
-                .bind(owner_user_id)
-                .fetch_optional(&mut **tx)
-                .await?;
-                let exp = row
-                    .map(|r| $dec_exp(&r))
-                    .transpose()?
-                    .ok_or_else(|| anyhow::anyhow!("experiment_not_found"))?;
-                ensure!(
-                    !exp.safety_fenced && exp.state != ExperimentState::HaltedSafety,
-                    "experiment_safety_fenced"
-                );
-                let spec = exp.parsed_spec()?;
-                let arm = spec
-                    .arms
-                    .iter()
-                    .find(|a| a.id == pin.arm_id)
-                    .ok_or_else(|| anyhow::anyhow!("arm_not_found"))?;
-                let cap_key = arm_capability_key(exp.layer, &arm.overrides);
-                let enrollment_ctx = enrollment.ok_or_else(|| {
-                    anyhow::anyhow!("debug_pin_endpoint_not_ready: readiness_not_evaluated")
-                })?;
-                enrollment_ctx
-                    .check_arm_readiness(exp.layer, arm)
-                    .map_err(|reason| anyhow::anyhow!("debug_pin_endpoint_not_ready: {reason}"))?;
-                let readiness = enrollment_ctx.endpoint_readiness.get(&cap_key);
-                let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
-                let record = SessionExperimentAssignmentRecord {
-                    agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
-                    session_id: meta.id.clone(),
-                    session_created_at_ms,
-                    experiment_id: exp.id.clone(),
-                    experiment_revision: exp.revision,
-                    layer: exp.layer,
-                    arm_id: Some(arm.id.clone()),
-                    assignment_prob_bps: None,
-                    assignment_source: AssignmentSource::DebugPin,
-                    exposure_state: ExposureState::AssignedPending,
-                    ineligible_reason: None,
-                    resolved_target_json: target_json,
-                    assigned_at_ms,
-                };
-                $insert_assign_fn(tx, &record).await?;
-                results.push(record);
-                return Ok(results);
-            }
-
-            // 2. Fetch running, non-fenced experiments for this owner.
-            let rows: Vec<$row_ty> = sql::query(
-                "SELECT id, owner_user_id, name, description, layer, state, revision, \
-                 spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
-                 halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
-                 FROM experiments \
-                 WHERE owner_user_id = $1 AND state = 'running' AND safety_fenced = 0 \
-                 ORDER BY layer ASC, id ASC",
-            )
-            .bind(owner_user_id)
-            .fetch_all(&mut **tx)
-            .await?;
-            if rows.is_empty() {
-                return Ok(results);
-            }
-
-            let origin_str = origin_to_str(meta.origin);
-            let mut claimed_layers = BTreeSet::new();
-
-            for row in rows {
-                let exp = $dec_exp(&row)?;
-                if claimed_layers.contains(&exp.layer) {
-                    continue;
+            let session = NewSession {
+                meta,
+                enrollment,
+                created_at_ms: session_created_at_ms,
+                assigned_at_ms: now_ms(),
+            };
+            let assignments = match question {
+                Question::Pinned { owner, pin } => {
+                    let row: Option<$row_ty> = sql::query(
+                        "SELECT id, owner_user_id, name, description, layer, state, revision, \
+                         spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
+                         halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
+                         FROM experiments WHERE id = $1 AND owner_user_id = $2",
+                    )
+                    .bind(&pin.experiment_id)
+                    .bind(owner)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    let experiment = row.map(|row| $dec_exp(&row)).transpose()?;
+                    vec![session.pinned(pin, experiment.as_ref())?]
                 }
-                if let Some((record, claims_layer)) = plan_session_assignment_for_experiment(
-                    &exp,
-                    meta,
-                    enrollment,
-                    origin_str,
-                    session_created_at_ms,
-                    assigned_at_ms,
-                )? {
-                    $insert_assign_fn(tx, &record).await?;
-                    if claims_layer {
-                        claimed_layers.insert(exp.layer);
-                    }
-                    results.push(record);
+                Question::Running { owner } => {
+                    let rows: Vec<$row_ty> = sql::query(
+                        "SELECT id, owner_user_id, name, description, layer, state, revision, \
+                         spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
+                         halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
+                         FROM experiments \
+                         WHERE owner_user_id = $1 AND state = 'running' AND safety_fenced = 0 \
+                         ORDER BY layer ASC, id ASC",
+                    )
+                    .bind(owner)
+                    .fetch_all(&mut **tx)
+                    .await?;
+                    let running = rows.iter().map($dec_exp).collect::<Result<Vec<_>>>()?;
+                    session.running(&running)?
                 }
+            };
+            for assignment in &assignments {
+                $insert_assign_fn(tx, assignment).await?;
             }
-
-            Ok(results)
+            Ok(assignments)
         }
 
         impl $storage {
@@ -1386,18 +1171,15 @@ macro_rules! impl_experiments_backend {
 
             pub(super) async fn compute_experiment_metrics_report(
                 &self,
-                owner_user_id: &str,
-                experiment_id: &str,
+                definition: Definition,
                 mode: &str,
                 provider_filter: Option<&str>,
                 floors: ExperimentPolicyFloors,
                 facts_loss_detected: bool,
                 cutoff_ms: i64,
             ) -> Result<ExperimentMetricsReport> {
-                let exp = self
-                    .get_experiment(owner_user_id, experiment_id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("not_found"))?;
+                let exp = definition.record.clone();
+                let experiment_id = exp.id.as_str();
                 let spec = exp.parsed_spec()?;
 
                 let assign_rows: Vec<$row_ty> = sql::query(
@@ -1417,7 +1199,8 @@ macro_rules! impl_experiments_backend {
                 let mut assignments = Vec::with_capacity(assign_rows.len());
                 let mut session_provider_map: BTreeMap<(String, i64, i32), String> = BTreeMap::new();
                 for r in &assign_rows {
-                    let rec = $dec_assign(r)?;
+                    let mut rec = $dec_assign(r)?;
+                    definition.fence(&mut rec);
                     let prov: String = r.try_get("session_provider")?;
                     session_provider_map.insert(
                         (rec.session_id.clone(), rec.session_created_at_ms, rec.agent_no),

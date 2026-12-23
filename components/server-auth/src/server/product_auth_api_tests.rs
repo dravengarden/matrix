@@ -1293,6 +1293,7 @@ fn classify_route_table_matches_capability_matrix() {
     );
     for (method, path) in [
         (Method::POST, "/api/doc-translation/blocks"),
+        (Method::POST, "/api/doc-translation/cached"),
         (Method::GET, "/api/doc-translation/stats"),
         (Method::GET, "/api/review-recognizers"),
     ] {

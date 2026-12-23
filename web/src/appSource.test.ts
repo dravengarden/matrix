@@ -180,6 +180,7 @@ export const SPLIT_SOURCES = {
     "./store/queueCore.ts",
     "./store/queueRecovery.ts",
     "./store/queueActions.ts",
+    "./store/currentTurnSend.ts",
     "./store/inbound.ts",
     "./store/connection.ts",
     "./store/sessionActions.ts",
