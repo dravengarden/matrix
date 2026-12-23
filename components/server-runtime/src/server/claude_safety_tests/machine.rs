@@ -64,6 +64,8 @@ struct State {
     lost_prompt: Option<String>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
+    /// Still answer commands while it does.
+    answers: bool,
     /// Lose every acknowledgement of an event, so that it is sent again.
     loses_acks: bool,
     /// Those that were lost: session and sequence.
@@ -211,6 +213,12 @@ impl Machine {
     /// Workers go on, but the Controller hears nothing until it connects anew.
     pub(super) fn hold_events(&self, hold: bool) {
         self.0.lock().holds_events = hold;
+    }
+
+    /// The Controller hears that its commands arrived, also while it hears of
+    /// no event.
+    pub(super) fn answer_commands(&self, answer: bool) {
+        self.0.lock().answers = answer;
     }
 
     pub(super) fn lose_acks(&self, lose: bool) {
@@ -526,7 +534,7 @@ fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
 }
 
 fn acknowledge(state: &State, session_id: String, command_id: String) {
-    if state.holds_events {
+    if state.holds_events && !state.answers {
         return;
     }
     state.send(Frame::CommandAck {

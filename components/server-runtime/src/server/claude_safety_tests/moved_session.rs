@@ -204,15 +204,17 @@ async fn what_a_crash_lost_comes_again_once() {
 }
 
 /// The queue row of a returned prompt is saved, and the Controller stops
-/// before the ledger has the event. The queue sends the prompt again, and then
-/// the event comes once more.
-#[tokio::test]
-async fn a_return_that_comes_again_does_not_touch_the_second_dispatch() {
+/// before the Machine hears that the event was taken. The queue sends the
+/// prompt again, and then the event comes once more, over a new connection.
+/// If the Controller has not heard by then that the second dispatch `arrived`,
+/// it keeps the prompt as a draft too, as after any lost connection. Only the
+/// owner can send that.
+async fn a_return_comes_again_after_the_second_dispatch(session: &str, arrived: bool) {
     let mut scene = Scene::new().await;
     scene.machine.lose_prompts(true);
     scene
         .controller
-        .submit(MOVED, "owner", "from the owner")
+        .submit(session, "owner", "from the owner")
         .await;
     until("the prompt is on its way", async || {
         scene.machine.lost_prompt().is_some()
@@ -220,20 +222,25 @@ async fn a_return_that_comes_again_does_not_touch_the_second_dispatch() {
     .await;
     scene.machine.lose_prompts(false);
     scene.gate.open(false);
-    scene.mode(FAILS_POSITIONS);
+    if session == MOVED {
+        scene.mode(FAILS_POSITIONS);
+    } else {
+        scene.machine.lose_acks(true);
+    }
     let command = scene.machine.lost_prompt().unwrap();
     scene
         .machine
-        .return_prompt(MOVED, &command, "owner", "from the owner");
+        .return_prompt(session, &command, "owner", "from the owner");
     until(
         "the prompt is saved and leaves the queue again",
         async || scene.gate.left("owner") == 2,
     )
     .await;
-    assert_eq!(scene.machine.unread(MOVED), 1);
+    assert_eq!(scene.machine.unread(session), 1);
 
     // The event is not there yet when the queue goes on.
     scene.machine.hold_events(true);
+    scene.machine.answer_commands(arrived);
     scene = scene.crash().await;
     until("the queue goes on", async || scene.gate.left("owner") == 3).await;
     scene.gate.open(true);
@@ -242,15 +249,46 @@ async fn a_return_that_comes_again_does_not_touch_the_second_dispatch() {
         "{}",
         scene.controller.explain().await
     );
+    // Time for the answer.
+    assert_eq!(scene.machine.settled().await.len(), 3);
     scene.machine.hold_events(false);
+    scene.machine.lose_acks(false);
     scene.mode(WORKS);
     scene.controller.reconnect(&scene.machine).await;
-    scene.taken(MOVED).await;
-    assert_eq!(scene.queued(MOVED), 0, "not pulled back");
-    assert_eq!(scene.controller.drafts(MOVED), 0);
+    scene.taken(session).await;
     let delivered = scene.machine.settled().await;
-    assert_eq!(delivered.len(), 3, "no second dispatch: {delivered:?}");
-    assert!(!scene.controller.hub().output_is_held(MOVED));
+    let queue = scene.controller.hub().queue_and_drafts(session, |_| true);
+    let state = format!(
+        "{queue:?}\nleft {}\n{delivered:?}\n{}\n{:#?}",
+        scene.gate.left("owner"),
+        scene.controller.explain().await,
+        scene.machine.frames(),
+    );
+    assert_eq!(scene.queued(session), 0, "not pulled back: {state}");
+    let drafts = scene.controller.drafts(session);
+    assert_eq!(drafts, usize::from(!arrived), "{state}");
+    assert_eq!(delivered.len(), 3, "no second dispatch: {state}");
+    assert!(!scene.controller.hub().output_is_held(session));
+}
+
+#[tokio::test]
+async fn a_return_that_comes_again_does_not_touch_the_second_dispatch() {
+    a_return_comes_again_after_the_second_dispatch(MOVED, true).await;
+}
+
+#[tokio::test]
+async fn nor_does_it_for_a_session_in_the_main_store() {
+    a_return_comes_again_after_the_second_dispatch(OTHER, true).await;
+}
+
+#[tokio::test]
+async fn nor_when_the_second_dispatch_was_not_answered() {
+    a_return_comes_again_after_the_second_dispatch(MOVED, false).await;
+}
+
+#[tokio::test]
+async fn nor_when_it_was_not_answered_in_the_main_store() {
+    a_return_comes_again_after_the_second_dispatch(OTHER, false).await;
 }
 
 /// A held session does nothing by itself, whatever it is asked.
@@ -343,7 +381,7 @@ async fn nothing_ends_or_copies_a_session_before_its_rows_are_applied() {
     // A deletion waits in the queue until the ledger works again.
     session_trash::delete_now(state, MOVED).unwrap();
     let deleted = "SELECT CAST(next_seq AS TEXT) FROM sessions \
-                   WHERE id = 'codex' AND deleted_at_ms IS NOT NULL";
+                   WHERE id = 'moved' AND deleted_at_ms IS NOT NULL";
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(store.texts(deleted).await.is_empty());
     scene.mode(WORKS);
