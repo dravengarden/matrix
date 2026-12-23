@@ -1,0 +1,2559 @@
+0
+  install loki: ok
+  000-000 prepared>installing -: ok => installing - - -
+  install victoria: ok
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  000-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  000-001 syncing_authentication>installing -: ok => installing - - -
+  install tempo: ok
+  000-002 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: ok
+  000-003 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  000-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  install loki: install slot unavailable
+  install victoria: install slot unavailable
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  000-003 reconcile applied: installation is not eligible for terminal receipt reconciliation => syncing_authentication - - -
+  install grafana again: install slot unavailable
+  000-003 syncing_authentication>installing -: ok => installing - - -
+  000-003 receipt applied: ok => machine_acknowledged - - applied
+  000-003 machine_acknowledged>authentication_pending authentication_sync_failed: ok => authentication_pending authentication_sync_failed - applied
+  install loki: install slot unavailable
+  uninstall grafana: ok
+  000-003 machine_acknowledged>needs_attention storage_failure: install evidence changed => authentication_pending authentication_sync_failed - applied
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  000-000 installing>machine_acknowledged -: ok => machine_acknowledged - - -
+  000-004 prepared>aborted machine_rejected: ok => aborted machine_rejected - -
+  install victoria: install slot unavailable
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  000-002 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  000-003 authentication_pending>aborted authentication_sync_failed: invalid install transition => authentication_pending authentication_sync_failed - applied
+  000-003 authentication_pending>authentication_pending preconditions_changed: invalid install transition => authentication_pending authentication_sync_failed - applied
+  000-004 resolve: operation may already have effects => aborted machine_rejected - -
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  000-000 after:  => needs_attention interrupted machine_acknowledged -
+  000-001 after:  => needs_attention interrupted installing -
+  000-002 after:  => needs_attention interrupted syncing_authentication -
+  000-003 after:  => authentication_pending authentication_sync_failed - applied
+  000-004 after:  => aborted machine_rejected - -
+1
+  install loki: ok
+  install victoria: ok
+  001-000 abort unsent: install was not retired before dispatch => prepared - - -
+  001-001 prepared>installing -: ok => installing - - -
+  install loki: install slot unavailable
+  001-000 abort unsent: install was not retired before dispatch => prepared - - -
+  install victoria: install slot unavailable
+  001-001 receipt applied: ok => machine_acknowledged - - applied
+  uninstall grafana: ok
+  001-002 commit: uninstall completion precondition changed => prepared - - -
+  install tempo: ok
+  001-002 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  001-000 prepared>installing authentication_sync_failed: invalid install phase/problem combination => prepared - - -
+  001-003 prepared>aborted transport_not_sent: ok => aborted transport_not_sent - -
+  install tempo: ok
+  001-002 stopping_sessions>uninstalling interrupted: ok => uninstalling interrupted - -
+  001-004 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  001-004 abort unsent: install was not retired before dispatch => prepared - - -
+  001-003 aborted>prepared -: invalid install transition => aborted transport_not_sent - -
+  install victoria: install slot unavailable
+  install grafana: install slot unavailable
+  001-002 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  001-004 receipt unknown:prepared: install receipt compare-and-swap failed => prepared - - -
+  001-004 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  001-002 machine_uninstalled>restoring_machine interrupted: ok => restoring_machine interrupted interrupted -
+  001-002 stopping_sessions>uninstalling -: uninstall phase changed; reconcile the same operation => restoring_machine interrupted interrupted -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  001-004 receipt unknown:activating: install receipt compare-and-swap failed => prepared - - -
+  001-002 resolve: operation may already have effects => restoring_machine interrupted interrupted -
+  001-004 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  001-002 commit: uninstall completion precondition changed => restoring_machine interrupted interrupted -
+  001-004 resolve staging: installation staging resolution is not authorized => aborted authentication_sync_failed - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana"]
+  001-000 after:  => needs_attention interrupted prepared -
+  001-001 after:  => needs_attention interrupted machine_acknowledged applied
+  001-003 after:  => aborted transport_not_sent - -
+  001-004 after:  => aborted authentication_sync_failed - -
+  001-002 after:  => needs_attention interrupted interrupted restoring_machine
+2
+  uninstall loki: ok
+  002-000 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  uninstall grafana: ok
+  002-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  002-000 stopping_sessions>uninstalling interrupted: ok => uninstalling interrupted - -
+  002-000 uninstalling>compensated unknown_machine_outcome: invalid uninstall transition => uninstalling interrupted - -
+  002-000 uninstalling>needs_attention -: ok => needs_attention - - uninstalling
+  002-001 stopping_sessions>needs_attention unknown_machine_outcome: ok => needs_attention unknown_machine_outcome - stopping_sessions
+  002-001 resolve: operation may already have effects => needs_attention unknown_machine_outcome - stopping_sessions
+  002-000 resolve: operation may already have effects => needs_attention - - uninstalling
+  002-000 resolve: operation may already have effects => needs_attention - - uninstalling
+  install tempo: ok
+  002-002 prepared>needs_attention transport_not_sent: ok => needs_attention transport_not_sent prepared -
+  install victoria: ok
+  002-003 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  002-002 abort unsent: ok => aborted transport_not_sent - -
+  install victoria: ok
+  002-001 resolve: operation may already have effects => needs_attention unknown_machine_outcome - stopping_sessions
+  002-004 prepared>machine_acknowledged -: invalid install transition => prepared - - -
+  002-001 resolve: operation may already have effects => needs_attention unknown_machine_outcome - stopping_sessions
+  uninstall grafana: the database refused
+  002-004 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  002-004 resolve staging: installation staging resolution is not authorized => prepared - - -
+  install grafana: install slot unavailable
+  002-004 receipt pending:staging: install receipt compare-and-swap failed => prepared - - -
+  002-004 prepared>installing -: ok => installing - - -
+  uninstall tempo: ok
+  002-004 receipt applied: ok => machine_acknowledged - - applied
+  002-004 machine_acknowledged>completed machine_rejected: invalid install phase/problem combination => machine_acknowledged - - applied
+  002-002 prepared>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  002-001 needs_attention>stopping_sessions -: invalid uninstall transition => needs_attention unknown_machine_outcome - stopping_sessions
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana", "loki", "tempo"]
+  002-002 after:  => aborted transport_not_sent - -
+  002-003 after:  => aborted authentication_sync_failed - -
+  002-004 after:  => needs_attention interrupted machine_acknowledged applied
+  002-000 after:  => needs_attention - - uninstalling
+  002-001 after:  => needs_attention unknown_machine_outcome - stopping_sessions
+  002-005 after:  => needs_attention interrupted - prepared
+3
+  uninstall victoria: ok
+  install grafana: ok
+  uninstall tempo: ok
+  003-002 commit: uninstall completion precondition changed => prepared - - -
+  003-002 prepared>aborted -: ok => aborted - - -
+  003-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  003-001 syncing_authentication>installing -: ok => installing - - -
+  install grafana: install slot unavailable
+  003-001 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  003-002 aborted>compensated storage_failure: invalid uninstall transition => aborted - - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["victoria"]
+  003-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging
+  003-000 after:  => needs_attention interrupted - prepared
+  003-002 after:  => aborted - - -
+  uninstall victoria: the database refused
+  003-002 aborted>completed storage_failure: invalid uninstall transition => aborted - - -
+  003-001 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging
+  003-001 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall grafana: ok
+  003-001 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall victoria: the database refused
+  003-001 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  003-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-000 after:  => needs_attention interrupted - prepared
+  003-002 after:  => aborted - - -
+  003-003 after:  => needs_attention interrupted - prepared
+  003-001 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-001 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall grafana: the database refused
+  003-001 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall loki: ok
+  003-002 aborted>completed -: invalid uninstall transition => aborted - - -
+  003-001 reconcile pending:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-001 abort unsent: install was not retired before dispatch => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-001 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-001 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-001 needs_attention>completed -: invalid install transition => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-002 commit: uninstall completion precondition changed => aborted - - -
+  uninstall victoria: the database refused
+  install tempo: ok
+  install victoria again: install slot unavailable
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana", "loki", "victoria"]
+  003-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  003-005 after:  => needs_attention interrupted prepared -
+  003-000 after:  => needs_attention interrupted - prepared
+  003-002 after:  => aborted - - -
+  003-003 after:  => needs_attention interrupted - prepared
+  003-004 after:  => needs_attention interrupted - prepared
+4
+  uninstall loki: ok
+  install loki: install slot unavailable
+  004-000 prepared>restoring_machine -: invalid uninstall transition => prepared - - -
+  004-000 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  004-000 aborted>prepared -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  install victoria: ok
+  004-001 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  install grafana: ok
+  004-000 aborted>aborted machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  004-001 prepared>needs_attention machine_rejected: ok => needs_attention machine_rejected prepared -
+  004-002 resolve staging: installation staging resolution is not authorized => prepared - - -
+  004-002 abort unsent: install was not retired before dispatch => prepared - - -
+  004-000 restoring_machine>restoring_machine -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  install grafana: install slot unavailable
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  004-001 after:  => needs_attention machine_rejected prepared -
+  004-002 after:  => needs_attention interrupted prepared -
+  004-000 after:  => aborted unknown_machine_outcome - -
+  install tempo: ok
+  install tempo: install slot unavailable
+  004-000 aborted>uninstalling machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  004-001 abort unsent: ok => aborted transport_not_sent - -
+  uninstall loki: ok
+  004-003 prepared>installing -: ok => installing - - -
+  install tempo: install slot unavailable
+  004-000 aborted>completed unknown_machine_outcome: invalid uninstall transition => aborted unknown_machine_outcome - -
+  install victoria: ok
+  004-000 aborted>aborted -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  004-005 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  004-004 commit: uninstall completion precondition changed => prepared - - -
+  004-002 abort unsent: ok => aborted transport_not_sent - -
+  004-004 prepared>aborted interrupted: ok => aborted interrupted - -
+  004-003 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => installing - - -
+  004-005 aborted>needs_attention interrupted: invalid install transition => aborted preconditions_changed - -
+  004-004 aborted>aborted machine_rejected: invalid uninstall transition => aborted interrupted - -
+  004-005 aborted>prepared -: invalid install transition => aborted preconditions_changed - -
+  install victoria again: install slot unavailable
+  restart: fences {"tempo"}, unfinished uninstalls []
+  004-001 after:  => aborted transport_not_sent - -
+  004-002 after:  => aborted transport_not_sent - -
+  004-003 after:  => needs_attention interrupted installing -
+  004-005 after:  => aborted preconditions_changed - -
+  004-000 after:  => aborted unknown_machine_outcome - -
+  004-004 after:  => aborted interrupted - -
+5
+  install loki: ok
+  005-000 prepared>aborted -: install transition lacks evidence => prepared - - -
+  005-000 prepared>installing -: ok => installing - - -
+  005-000 receipt unknown:activating: ok => needs_attention unknown_machine_outcome installing unknown:activating
+  uninstall victoria: ok
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["victoria"]
+  005-000 after:  => needs_attention unknown_machine_outcome installing unknown:activating
+  005-001 after:  => needs_attention interrupted - prepared
+  005-000 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:activating
+  005-000 resolve staging: installation staging resolution is not authorized => needs_attention unknown_machine_outcome installing unknown:activating
+  005-001 needs_attention>restoring_machine -: invalid uninstall transition => needs_attention interrupted - prepared
+  005-001 needs_attention>uninstalling interrupted: invalid uninstall transition => needs_attention interrupted - prepared
+  uninstall grafana: ok
+  005-000 reconcile unknown:activating: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:activating
+  005-000 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:activating
+  005-001 resolve: ok => aborted interrupted - prepared
+  005-000 abort unsent: install was not retired before dispatch => needs_attention unknown_machine_outcome installing unknown:activating
+  uninstall grafana: the database refused
+  005-002 uninstalling>needs_attention interrupted: uninstall phase changed; reconcile the same operation => prepared - - -
+  005-000 resolve staging: installation staging resolution is not authorized => needs_attention unknown_machine_outcome installing unknown:activating
+  005-000 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:activating
+  005-002 prepared>stopping_sessions machine_rejected: ok => stopping_sessions machine_rejected - -
+  install victoria: ok
+  005-003 prepared>syncing_authentication interrupted: invalid install phase/problem combination => prepared - - -
+  005-000 resolve staging: installation staging resolution is not authorized => needs_attention unknown_machine_outcome installing unknown:activating
+  install victoria: install slot unavailable
+  005-003 prepared>needs_attention storage_failure: ok => needs_attention storage_failure prepared -
+  install grafana: install slot unavailable
+  uninstall grafana: the database refused
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana"]
+  005-000 after:  => needs_attention unknown_machine_outcome installing unknown:activating
+  005-003 after:  => needs_attention storage_failure prepared -
+  005-001 after:  => aborted interrupted - prepared
+  005-002 after:  => needs_attention interrupted - stopping_sessions
+  uninstall grafana: the database refused
+  005-003 abort unsent: ok => aborted transport_not_sent - -
+  005-002 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  install tempo: ok
+  005-004 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  005-003 aborted>authentication_pending machine_rejected: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["grafana"]
+  005-000 after:  => needs_attention unknown_machine_outcome installing unknown:activating
+  005-003 after:  => aborted transport_not_sent - -
+  005-004 after:  => needs_attention interrupted prepared -
+  005-001 after:  => aborted interrupted - prepared
+  005-002 after:  => needs_attention interrupted - stopping_sessions
+6
+  install grafana: ok
+  uninstall tempo: ok
+  006-000 prepared>installing -: ok => installing - - -
+  006-000 receipt applied: ok => machine_acknowledged - - applied
+  006-000 machine_acknowledged>authentication_pending -: invalid install phase/problem combination => machine_acknowledged - - applied
+  uninstall victoria: ok
+  006-002 prepared>stopping_sessions interrupted: ok => stopping_sessions interrupted - -
+  006-000 machine_acknowledged>completed -: ok => completed - - applied
+  006-001 resolve: operation may already have effects => prepared - - -
+  006-000 resolve staging: installation staging resolution is not authorized => completed - - applied
+  uninstall tempo: the database refused
+  006-000 completed>needs_attention interrupted: invalid install transition => completed - - applied
+  006-000 completed>prepared -: invalid install transition => completed - - applied
+  uninstall victoria: the database refused
+  006-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  006-001 stopping_sessions>needs_attention -: ok => needs_attention - - stopping_sessions
+  uninstall tempo: the database refused
+  uninstall victoria: the database refused
+  install tempo: install slot unavailable
+  uninstall loki: ok
+  uninstall tempo: the database refused
+  006-002 compensated>uninstalling -: invalid uninstall transition => stopping_sessions interrupted - -
+  006-000 completed>authentication_pending unknown_machine_outcome: invalid install transition => completed - - applied
+  006-000 resolve staging: installation staging resolution is not authorized => completed - - applied
+  uninstall loki: the database refused
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "tempo", "victoria"]
+  006-000 after:  => completed - - applied
+  006-001 after:  => needs_attention - - stopping_sessions
+  006-002 after:  => needs_attention interrupted - stopping_sessions
+  006-003 after:  => needs_attention interrupted - prepared
+  006-003 resolve: ok => aborted interrupted - prepared
+  006-000 completed>aborted transport_not_sent: invalid install transition => completed - - applied
+  006-000 completed>completed -: invalid install transition => completed - - applied
+  uninstall grafana: ok
+  install loki: ok
+  uninstall tempo: the database refused
+  uninstall tempo: the database refused
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana", "tempo", "victoria"]
+  006-000 after:  => completed - - applied
+  006-005 after:  => needs_attention interrupted prepared -
+  006-001 after:  => needs_attention - - stopping_sessions
+  006-002 after:  => needs_attention interrupted - stopping_sessions
+  006-003 after:  => aborted interrupted - prepared
+  006-004 after:  => needs_attention interrupted - prepared
+7
+  install loki: ok
+  install grafana: ok
+  007-001 prepared>aborted -: install transition lacks evidence => prepared - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  007-000 prepared>aborted interrupted: invalid install phase/problem combination => prepared - - -
+  007-001 prepared>completed -: invalid install transition => prepared - - -
+  007-001 machine_acknowledged>authentication_pending unknown_machine_outcome: install evidence changed => prepared - - -
+  007-001 prepared>machine_acknowledged -: invalid install transition => prepared - - -
+  install loki: install slot unavailable
+  007-001 prepared>installing -: ok => installing - - -
+  007-001 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => installing - - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  007-001 receipt applied: ok => machine_acknowledged - - applied
+  uninstall tempo: ok
+  007-001 machine_acknowledged>completed -: ok => completed - - applied
+  install loki: install slot unavailable
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["tempo"]
+  007-000 after:  => needs_attention interrupted prepared -
+  007-001 after:  => completed - - applied
+  007-002 after:  => needs_attention interrupted - prepared
+  install victoria again: install slot unavailable
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["tempo"]
+  007-000 after:  => needs_attention interrupted prepared -
+  007-001 after:  => completed - - applied
+  007-002 after:  => needs_attention interrupted - prepared
+8
+  uninstall grafana: ok
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  008-000 after:  => needs_attention interrupted - prepared
+  008-000 resolve: ok => aborted interrupted - prepared
+  install loki: ok
+  uninstall grafana: ok
+  install loki: install slot unavailable
+  008-002 prepared>aborted -: ok => aborted - - -
+  008-001 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  uninstall grafana: ok
+  008-001 aborted>needs_attention authentication_sync_failed: invalid install transition => aborted preconditions_changed - -
+  008-001 completed>prepared -: invalid install transition => aborted preconditions_changed - -
+  008-001 authentication_pending>needs_attention interrupted: invalid install transition => aborted preconditions_changed - -
+  008-000 aborted>prepared unknown_machine_outcome: invalid uninstall transition => aborted interrupted - prepared
+  008-000 aborted>completed -: invalid uninstall transition => aborted interrupted - prepared
+  install victoria: ok
+  008-000 resolve: operation may already have effects => aborted interrupted - prepared
+  install loki again: install slot unavailable
+  008-004 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  008-002 commit: uninstall completion precondition changed => aborted - - -
+  install loki: ok
+  008-005 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  008-005 syncing_authentication>needs_attention preconditions_changed: ok => needs_attention preconditions_changed syncing_authentication -
+  install tempo: ok
+  008-006 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  008-002 aborted>aborted -: invalid uninstall transition => aborted - - -
+  008-006 abort unsent: install was not retired before dispatch => syncing_authentication - - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  008-001 after:  => aborted preconditions_changed - -
+  008-004 after:  => needs_attention interrupted prepared -
+  008-005 after:  => needs_attention preconditions_changed syncing_authentication -
+  008-006 after:  => needs_attention interrupted syncing_authentication -
+  008-000 after:  => aborted interrupted - prepared
+  008-002 after:  => aborted - - -
+  008-003 after:  => needs_attention interrupted - prepared
+  008-002 resolve: operation may already have effects => aborted - - -
+  008-006 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  008-006 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  008-006 abort unsent: install was not retired before dispatch => needs_attention interrupted syncing_authentication -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  008-001 after:  => aborted preconditions_changed - -
+  008-004 after:  => needs_attention interrupted prepared -
+  008-005 after:  => needs_attention preconditions_changed syncing_authentication -
+  008-006 after:  => needs_attention interrupted syncing_authentication -
+  008-000 after:  => aborted interrupted - prepared
+  008-002 after:  => aborted - - -
+  008-003 after:  => needs_attention interrupted - prepared
+  008-006 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  008-006 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  008-001 after:  => aborted preconditions_changed - -
+  008-004 after:  => needs_attention interrupted prepared -
+  008-005 after:  => needs_attention preconditions_changed syncing_authentication -
+  008-006 after:  => needs_attention interrupted syncing_authentication -
+  008-000 after:  => aborted interrupted - prepared
+  008-002 after:  => aborted - - -
+  008-003 after:  => needs_attention interrupted - prepared
+9
+  uninstall grafana: ok
+  009-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  009-000 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  009-000 resolve: operation may already have effects => uninstalling - - -
+  install victoria: ok
+  009-001 prepared>aborted -: install transition lacks evidence => prepared - - -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  009-001 prepared>syncing_authentication unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  009-001 prepared>installing -: ok => installing - - -
+  install victoria: install slot unavailable
+  009-000 uninstalling>restoring_machine interrupted: ok => restoring_machine interrupted interrupted -
+  009-000 restoring_machine>completed -: invalid uninstall transition => restoring_machine interrupted interrupted -
+  009-001 receipt pending:staging: ok => needs_attention unknown_machine_outcome installing pending:staging
+  009-001 resolve staging: installation staging resolution is not authorized => needs_attention unknown_machine_outcome installing pending:staging
+  install victoria: install slot unavailable
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  009-000 restoring_machine>needs_attention storage_failure: ok => needs_attention storage_failure interrupted restoring_machine
+  009-000 resolve: operation may already have effects => needs_attention storage_failure interrupted restoring_machine
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  009-000 resolve: operation may already have effects => needs_attention storage_failure interrupted restoring_machine
+  install grafana: install slot unavailable
+  install grafana: install slot unavailable
+  009-001 resolve staging: installation staging resolution is not authorized => needs_attention unknown_machine_outcome installing pending:staging
+  009-001 abort unsent: install was not retired before dispatch => needs_attention unknown_machine_outcome installing pending:staging
+  009-001 reconcile rejected: rejected installation receipt cannot follow staging => needs_attention unknown_machine_outcome installing pending:staging
+  009-001 reconcile unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  009-001 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  009-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  009-000 after:  => needs_attention storage_failure interrupted restoring_machine
+  009-000 resolve: operation may already have effects => needs_attention storage_failure interrupted restoring_machine
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  009-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  009-000 after:  => needs_attention storage_failure interrupted restoring_machine
+  install tempo: ok
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls ["grafana"]
+  009-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  009-002 after:  => needs_attention interrupted prepared -
+  009-000 after:  => needs_attention storage_failure interrupted restoring_machine
+10
+  uninstall grafana: ok
+  010-000 prepared>stopping_sessions machine_rejected: ok => stopping_sessions machine_rejected - -
+  010-000 stopping_sessions>uninstalling storage_failure: ok => uninstalling storage_failure - -
+  010-000 commit: uninstall completion precondition changed => uninstalling storage_failure - -
+  install grafana: install slot unavailable
+  010-000 uninstalling>restoring_machine interrupted: ok => restoring_machine interrupted interrupted -
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  010-000 after:  => needs_attention interrupted interrupted restoring_machine
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  010-000 after:  => needs_attention interrupted interrupted restoring_machine
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  uninstall victoria: ok
+  010-001 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  uninstall tempo: ok
+  010-001 stopping_sessions>uninstalling unknown_machine_outcome: ok => uninstalling unknown_machine_outcome - -
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  install grafana: install slot unavailable
+  install grafana: install slot unavailable
+  uninstall tempo: the database refused
+  install tempo: install slot unavailable
+  install grafana: install slot unavailable
+  010-002 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  010-001 resolve: operation may already have effects => uninstalling unknown_machine_outcome - -
+  010-002 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  install grafana: install slot unavailable
+  010-002 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  install grafana: install slot unavailable
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  install grafana: install slot unavailable
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  010-001 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  010-002 resolve: operation may already have effects => machine_uninstalled - - -
+  010-000 resolve: operation may already have effects => needs_attention interrupted interrupted restoring_machine
+  010-000 restoring_machine>restoring_sessions storage_failure: uninstall phase changed; reconcile the same operation => needs_attention interrupted interrupted restoring_machine
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["grafana", "tempo", "victoria"]
+  010-000 after:  => needs_attention interrupted interrupted restoring_machine
+  010-001 after:  => needs_attention interrupted - machine_uninstalled
+  010-002 after:  => needs_attention interrupted - machine_uninstalled
+11
+  install victoria: ok
+  011-000 prepared>installing -: ok => installing - - -
+  install grafana: ok
+  011-001 prepared>installing -: ok => installing - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  011-000 after:  => needs_attention interrupted installing -
+  011-001 after:  => needs_attention interrupted installing -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  011-000 after:  => needs_attention interrupted installing -
+  011-001 after:  => needs_attention interrupted installing -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  011-000 after:  => needs_attention interrupted installing -
+  011-001 after:  => needs_attention interrupted installing -
+  install tempo again: install slot unavailable
+  install tempo: ok
+  011-000 reconcile applied: ok => machine_acknowledged - - applied
+  011-002 receipt unknown:staging: install receipt compare-and-swap failed => prepared - - -
+  011-002 prepared>aborted transport_not_sent: ok => aborted transport_not_sent - -
+  011-002 receipt rejected: install receipt compare-and-swap failed => aborted transport_not_sent - -
+  011-000 machine_acknowledged>completed -: ok => completed - - applied
+  install victoria: ok
+  install grafana: install slot unavailable
+  011-003 prepared>aborted -: install transition lacks evidence => prepared - - -
+  uninstall loki: ok
+  011-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  011-004 prepared>aborted machine_rejected: ok => aborted machine_rejected - -
+  011-004 resolve: operation may already have effects => aborted machine_rejected - -
+  011-004 aborted>needs_attention -: invalid uninstall transition => aborted machine_rejected - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  011-000 after:  => completed - - applied
+  011-001 after:  => needs_attention interrupted installing -
+  011-002 after:  => aborted transport_not_sent - -
+  011-003 after:  => needs_attention interrupted syncing_authentication -
+  011-004 after:  => aborted machine_rejected - -
+12
+  restart: fences {}, unfinished uninstalls []
+  restart: fences {}, unfinished uninstalls []
+  uninstall grafana: ok
+  012-000 resolve: operation may already have effects => prepared - - -
+  012-000 prepared>aborted machine_rejected: ok => aborted machine_rejected - -
+  012-000 aborted>aborted machine_rejected: invalid uninstall transition => aborted machine_rejected - -
+  uninstall grafana: ok
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  012-000 after:  => aborted machine_rejected - -
+  012-001 after:  => needs_attention interrupted - prepared
+  uninstall victoria: ok
+  012-000 resolve: operation may already have effects => aborted machine_rejected - -
+  012-002 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  012-001 needs_attention>restoring_machine machine_rejected: invalid uninstall transition => needs_attention interrupted - prepared
+  install loki: ok
+  012-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  012-001 resolve: ok => aborted interrupted - prepared
+  012-003 syncing_authentication>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  uninstall loki: ok
+  012-003 aborted>completed -: invalid install transition => aborted authentication_sync_failed - -
+  012-003 resolve staging: installation staging resolution is not authorized => aborted authentication_sync_failed - -
+  012-004 prepared>aborted interrupted: ok => aborted interrupted - -
+  uninstall grafana: ok
+  012-003 receipt unknown:staging: install receipt compare-and-swap failed => aborted authentication_sync_failed - -
+  012-003 aborted>aborted transport_not_sent: invalid install transition => aborted authentication_sync_failed - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  012-003 after:  => aborted authentication_sync_failed - -
+  012-000 after:  => aborted machine_rejected - -
+  012-001 after:  => aborted interrupted - prepared
+  012-002 after:  => needs_attention interrupted - stopping_sessions
+  012-004 after:  => aborted interrupted - -
+  012-005 after:  => needs_attention interrupted - prepared
+  012-003 prepared>needs_attention transport_not_sent: install evidence changed => aborted authentication_sync_failed - -
+  012-003 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => aborted authentication_sync_failed - -
+  012-003 resolve staging: installation staging resolution is not authorized => aborted authentication_sync_failed - -
+  install loki: ok
+  install grafana: install slot unavailable
+  012-001 aborted>stopping_sessions interrupted: invalid uninstall transition => aborted interrupted - prepared
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  012-003 after:  => aborted authentication_sync_failed - -
+  012-006 after:  => needs_attention interrupted prepared -
+  012-000 after:  => aborted machine_rejected - -
+  012-001 after:  => aborted interrupted - prepared
+  012-002 after:  => needs_attention interrupted - stopping_sessions
+  012-004 after:  => aborted interrupted - -
+  012-005 after:  => needs_attention interrupted - prepared
+13
+  install grafana: ok
+  013-000 prepared>installing -: ok => installing - - -
+  install loki again: install slot unavailable
+  013-000 receipt applied: ok => machine_acknowledged - - applied
+  013-000 machine_acknowledged>authentication_pending machine_rejected: invalid install phase/problem combination => machine_acknowledged - - applied
+  013-000 prepared>syncing_authentication -: install evidence changed => machine_acknowledged - - applied
+  013-000 machine_acknowledged>authentication_pending preconditions_changed: invalid install phase/problem combination => machine_acknowledged - - applied
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  013-000 machine_acknowledged>completed -: ok => completed - - applied
+  013-000 completed>needs_attention preconditions_changed: invalid install transition => completed - - applied
+  013-000 completed>syncing_authentication -: invalid install transition => completed - - applied
+  uninstall loki: ok
+  install grafana: ok
+  013-001 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  013-001 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  install tempo: ok
+  install tempo: install slot unavailable
+  013-003 prepared>installing -: ok => installing - - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki"]
+  013-000 after:  => completed - - applied
+  013-002 after:  => needs_attention interrupted prepared -
+  013-003 after:  => needs_attention interrupted installing -
+  013-001 after:  => needs_attention interrupted - uninstalling
+  013-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  install tempo: install slot unavailable
+  install loki again: install slot unavailable
+  013-001 commit: uninstall completion precondition changed => needs_attention interrupted - uninstalling
+  013-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki"]
+  013-000 after:  => completed - - applied
+  013-002 after:  => needs_attention interrupted prepared -
+  013-003 after:  => needs_attention interrupted installing -
+  013-001 after:  => needs_attention interrupted - uninstalling
+14
+  install grafana: ok
+  014-000 prepared>installing -: ok => installing - - -
+  uninstall tempo: ok
+  014-001 compensated>stopping_sessions -: invalid uninstall transition => prepared - - -
+  uninstall victoria: ok
+  014-000 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  install loki: ok
+  014-003 prepared>installing -: ok => installing - - -
+  014-003 receipt rejected: ok => aborted machine_rejected - rejected
+  014-003 prepared>syncing_authentication -: install evidence changed => aborted machine_rejected - rejected
+  014-003 aborted>installing -: invalid install transition => aborted machine_rejected - rejected
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["tempo", "victoria"]
+  014-000 after:  => needs_attention unknown_machine_outcome installing unknown:staging
+  014-003 after:  => aborted machine_rejected - rejected
+  014-001 after:  => needs_attention interrupted - prepared
+  014-002 after:  => needs_attention interrupted - prepared
+  install grafana: install slot unavailable
+  install tempo: install slot unavailable
+  014-001 resolve: ok => aborted interrupted - prepared
+  install loki: ok
+  014-004 prepared>installing -: ok => installing - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["victoria"]
+  014-000 after:  => needs_attention unknown_machine_outcome installing unknown:staging
+  014-003 after:  => aborted machine_rejected - rejected
+  014-004 after:  => needs_attention interrupted installing -
+  014-001 after:  => aborted interrupted - prepared
+  014-002 after:  => needs_attention interrupted - prepared
+  014-000 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  014-000 reconcile unknown:activating: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  014-001 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  014-000 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  014-002 resolve: ok => aborted interrupted - prepared
+  014-000 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall victoria: ok
+  014-002 aborted>uninstalling -: invalid uninstall transition => aborted interrupted - prepared
+  install victoria: install slot unavailable
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["victoria"]
+  014-000 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  014-003 after:  => aborted machine_rejected - rejected
+  014-004 after:  => needs_attention interrupted installing -
+  014-001 after:  => aborted interrupted - prepared
+  014-002 after:  => aborted interrupted - prepared
+  014-005 after:  => needs_attention interrupted - prepared
+15
+  uninstall loki: ok
+  015-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  015-000 aborted>restoring_sessions -: invalid uninstall transition => stopping_sessions - - -
+  015-000 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  install grafana: ok
+  015-001 prepared>aborted transport_not_sent: ok => aborted transport_not_sent - -
+  uninstall grafana: ok
+  install grafana: install slot unavailable
+  015-001 aborted>installing -: invalid install transition => aborted transport_not_sent - -
+  015-002 compensated>prepared storage_failure: invalid uninstall transition => prepared - - -
+  015-001 aborted>authentication_pending interrupted: invalid install transition => aborted transport_not_sent - -
+  015-001 aborted>installing -: invalid install transition => aborted transport_not_sent - -
+  015-001 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  015-001 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  install tempo again: install slot unavailable
+  015-001 aborted>aborted unknown_machine_outcome: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["grafana", "loki"]
+  015-001 after:  => aborted transport_not_sent - -
+  015-000 after:  => needs_attention interrupted - uninstalling
+  015-002 after:  => needs_attention interrupted - prepared
+  install tempo: ok
+  install tempo: install slot unavailable
+  015-002 needs_attention>completed -: invalid uninstall transition => needs_attention interrupted - prepared
+  uninstall loki: the database refused
+  015-002 resolve: ok => aborted interrupted - prepared
+  015-003 prepared>installing -: ok => installing - - -
+  015-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  015-002 aborted>uninstalling -: invalid uninstall transition => aborted interrupted - prepared
+  015-002 aborted>completed machine_rejected: invalid uninstall transition => aborted interrupted - prepared
+  015-003 abort unsent: install was not retired before dispatch => installing - - -
+  install loki: install slot unavailable
+  install loki: install slot unavailable
+  015-003 receipt rejected: ok => aborted machine_rejected - rejected
+  015-003 aborted>needs_attention transport_not_sent: invalid install transition => aborted machine_rejected - rejected
+  uninstall tempo: ok
+  015-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  uninstall tempo: the database refused
+  015-003 machine_acknowledged>completed -: install evidence changed => aborted machine_rejected - rejected
+  015-002 aborted>stopping_sessions interrupted: invalid uninstall transition => aborted interrupted - prepared
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  015-001 after:  => aborted transport_not_sent - -
+  015-003 after:  => aborted machine_rejected - rejected
+  015-000 after:  => needs_attention interrupted - uninstalling
+  015-002 after:  => aborted interrupted - prepared
+  015-004 after:  => needs_attention interrupted - prepared
+16
+  uninstall victoria: ok
+  install tempo: ok
+  016-001 prepared>authentication_pending machine_rejected: invalid install transition => prepared - - -
+  016-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  restart: fences {"tempo", "victoria"}, unfinished uninstalls ["victoria"]
+  016-001 after:  => needs_attention interrupted syncing_authentication -
+  016-000 after:  => needs_attention interrupted - prepared
+  016-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  install victoria again: install slot unavailable
+  install victoria: install slot unavailable
+  install grafana: ok
+  uninstall loki: ok
+  016-002 prepared>installing -: ok => installing - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  016-002 installing>machine_acknowledged -: ok => machine_acknowledged - - -
+  016-002 machine_acknowledged>completed -: ok => completed - - -
+  016-000 resolve: ok => aborted interrupted - prepared
+  uninstall loki: the database refused
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["loki"]
+  016-001 after:  => needs_attention interrupted syncing_authentication -
+  016-002 after:  => completed - - -
+  016-000 after:  => aborted interrupted - prepared
+  016-003 after:  => needs_attention interrupted - prepared
+  uninstall grafana: ok
+  uninstall grafana: the database refused
+  uninstall grafana: the database refused
+  uninstall victoria: ok
+  016-002 completed>aborted storage_failure: invalid install transition => completed - - -
+  016-004 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  install grafana: install slot unavailable
+  016-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  016-000 aborted>compensated -: invalid uninstall transition => aborted interrupted - prepared
+  016-001 reconcile pending:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  016-002 completed>needs_attention -: invalid install transition => completed - - -
+  016-002 completed>needs_attention preconditions_changed: invalid install transition => completed - - -
+  016-005 prepared>aborted machine_rejected: ok => aborted machine_rejected - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["grafana", "loki"]
+  016-001 after:  => needs_attention interrupted syncing_authentication -
+  016-002 after:  => completed - - -
+  016-000 after:  => aborted interrupted - prepared
+  016-003 after:  => needs_attention interrupted - prepared
+  016-004 after:  => needs_attention interrupted - stopping_sessions
+  016-005 after:  => aborted machine_rejected - -
+17
+  uninstall grafana: ok
+  uninstall victoria: ok
+  017-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  017-000 stopping_sessions>restoring_sessions -: invalid uninstall transition => stopping_sessions - - -
+  uninstall tempo: ok
+  017-000 stopping_sessions>prepared -: invalid uninstall transition => stopping_sessions - - -
+  017-001 resolve: operation may already have effects => prepared - - -
+  017-000 stopping_sessions>uninstalling interrupted: ok => uninstalling interrupted - -
+  017-000 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  017-002 prepared>needs_attention -: ok => needs_attention - - prepared
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-000 machine_uninstalled>restoring_machine -: ok => restoring_machine - - -
+  017-000 restoring_machine>restoring_sessions unknown_machine_outcome: ok => restoring_sessions unknown_machine_outcome - -
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-001 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  017-001 aborted>machine_uninstalled machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  017-000 restoring_sessions>compensated machine_rejected: ok => compensated machine_rejected - -
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  017-000 after:  => compensated machine_rejected - -
+  017-001 after:  => aborted unknown_machine_outcome - -
+  017-002 after:  => needs_attention - - prepared
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-000 uninstalling>machine_uninstalled machine_rejected: uninstall phase changed; reconcile the same operation => compensated machine_rejected - -
+  017-001 aborted>restoring_sessions unknown_machine_outcome: invalid uninstall transition => aborted unknown_machine_outcome - -
+  017-000 compensated>compensated machine_rejected: invalid uninstall transition => compensated machine_rejected - -
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-001 aborted>stopping_sessions unknown_machine_outcome: invalid uninstall transition => aborted unknown_machine_outcome - -
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  017-000 after:  => compensated machine_rejected - -
+  017-001 after:  => aborted unknown_machine_outcome - -
+  017-002 after:  => needs_attention - - prepared
+  017-000 compensated>needs_attention -: invalid uninstall transition => compensated machine_rejected - -
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-001 aborted>compensated -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  017-001 aborted>compensated -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  017-001 aborted>stopping_sessions machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  017-002 commit: uninstall completion precondition changed => needs_attention - - prepared
+  017-000 resolve: operation may already have effects => compensated machine_rejected - -
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  017-002 resolve: operation may already have effects => needs_attention - - prepared
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  017-000 after:  => compensated machine_rejected - -
+  017-001 after:  => aborted unknown_machine_outcome - -
+  017-002 after:  => needs_attention - - prepared
+18
+  install victoria: ok
+  018-000 prepared>installing -: ok => installing - - -
+  restart: fences {"victoria"}, unfinished uninstalls []
+  018-000 after:  => needs_attention interrupted installing -
+  install loki: ok
+  uninstall grafana: ok
+  018-001 authentication_pending>completed -: invalid install transition => prepared - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana"]
+  018-000 after:  => needs_attention interrupted installing -
+  018-001 after:  => needs_attention interrupted prepared -
+  018-002 after:  => needs_attention interrupted - prepared
+  install grafana: install slot unavailable
+  018-002 resolve: ok => aborted interrupted - prepared
+  restart: fences {"loki", "victoria"}, unfinished uninstalls []
+  018-000 after:  => needs_attention interrupted installing -
+  018-001 after:  => needs_attention interrupted prepared -
+  018-002 after:  => aborted interrupted - prepared
+  018-002 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  018-002 resolve: operation may already have effects => aborted interrupted - prepared
+  018-002 aborted>restoring_machine storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  018-001 receipt unknown:prepared: install receipt compare-and-swap failed => needs_attention interrupted prepared -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls []
+  018-000 after:  => needs_attention interrupted installing -
+  018-001 after:  => needs_attention interrupted prepared -
+  018-002 after:  => aborted interrupted - prepared
+  018-002 aborted>needs_attention unknown_machine_outcome: invalid uninstall transition => aborted interrupted - prepared
+  018-002 aborted>machine_uninstalled -: invalid uninstall transition => aborted interrupted - prepared
+  install victoria again: install slot unavailable
+  018-002 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  install grafana: ok
+  018-003 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  install victoria: install slot unavailable
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: install slot unavailable
+  018-003 authentication_pending>machine_acknowledged -: invalid install transition => prepared - - -
+  018-002 aborted>stopping_sessions storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  018-002 aborted>prepared -: invalid uninstall transition => aborted interrupted - prepared
+  018-003 needs_attention>aborted storage_failure: invalid install transition => prepared - - -
+  018-003 prepared>installing -: ok => installing - - -
+  018-003 resolve staging: installation staging resolution is not authorized => installing - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls []
+  018-000 after:  => needs_attention interrupted installing -
+  018-001 after:  => needs_attention interrupted prepared -
+  018-003 after:  => needs_attention interrupted installing -
+  018-002 after:  => aborted interrupted - prepared
+  018-000 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  018-003 reconcile rejected: ok => aborted machine_rejected - rejected
+  restart: fences {"loki", "victoria"}, unfinished uninstalls []
+  018-000 after:  => needs_attention interrupted installing -
+  018-001 after:  => needs_attention interrupted prepared -
+  018-003 after:  => aborted machine_rejected - rejected
+  018-002 after:  => aborted interrupted - prepared
+19
+  uninstall grafana: ok
+  019-000 prepared>aborted -: ok => aborted - - -
+  019-000 aborted>completed -: invalid uninstall transition => aborted - - -
+  019-000 completed>completed storage_failure: invalid uninstall transition => aborted - - -
+  restart: fences {}, unfinished uninstalls []
+  019-000 after:  => aborted - - -
+  019-000 aborted>machine_uninstalled -: invalid uninstall transition => aborted - - -
+  019-000 aborted>machine_uninstalled -: invalid uninstall transition => aborted - - -
+  019-000 aborted>uninstalling unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  019-000 aborted>restoring_machine unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  uninstall grafana: ok
+  019-001 commit: uninstall completion precondition changed => prepared - - -
+  019-000 aborted>needs_attention -: invalid uninstall transition => aborted - - -
+  install loki: ok
+  019-001 prepared>aborted -: ok => aborted - - -
+  019-000 aborted>restoring_machine -: invalid uninstall transition => aborted - - -
+  019-000 aborted>prepared interrupted: invalid uninstall transition => aborted - - -
+  019-000 commit: uninstall completion precondition changed => aborted - - -
+  restart: fences {"loki"}, unfinished uninstalls []
+  019-002 after:  => needs_attention interrupted prepared -
+  019-000 after:  => aborted - - -
+  019-001 after:  => aborted - - -
+  019-001 aborted>compensated -: invalid uninstall transition => aborted - - -
+  uninstall grafana: ok
+  uninstall victoria: ok
+  019-002 resolve staging: installation staging resolution is not authorized => needs_attention interrupted prepared -
+  019-000 aborted>restoring_sessions unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  019-000 aborted>prepared -: invalid uninstall transition => aborted - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  019-002 after:  => needs_attention interrupted prepared -
+  019-000 after:  => aborted - - -
+  019-001 after:  => aborted - - -
+  019-003 after:  => needs_attention interrupted - prepared
+  019-004 after:  => needs_attention interrupted - prepared
+  install victoria: install slot unavailable
+  019-000 aborted>restoring_machine interrupted: invalid uninstall transition => aborted - - -
+  install grafana: install slot unavailable
+  019-000 commit: uninstall completion precondition changed => aborted - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  019-002 after:  => needs_attention interrupted prepared -
+  019-000 after:  => aborted - - -
+  019-001 after:  => aborted - - -
+  019-003 after:  => needs_attention interrupted - prepared
+  019-004 after:  => needs_attention interrupted - prepared
+  019-002 abort unsent: ok => aborted transport_not_sent - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["grafana", "victoria"]
+  019-002 after:  => aborted transport_not_sent - -
+  019-000 after:  => aborted - - -
+  019-001 after:  => aborted - - -
+  019-003 after:  => needs_attention interrupted - prepared
+  019-004 after:  => needs_attention interrupted - prepared
+20
+  restart: fences {}, unfinished uninstalls []
+  install grafana: ok
+  020-000 prepared>installing -: ok => installing - - -
+  020-000 receipt rejected: ok => aborted machine_rejected - rejected
+  020-000 installing>machine_acknowledged -: install evidence changed => aborted machine_rejected - rejected
+  install victoria again: install slot unavailable
+  020-000 aborted>needs_attention unknown_machine_outcome: invalid install transition => aborted machine_rejected - rejected
+  uninstall grafana: ok
+  020-000 aborted>syncing_authentication -: invalid install transition => aborted machine_rejected - rejected
+  uninstall grafana: the database refused
+  020-001 restoring_sessions>compensated machine_rejected: uninstall phase changed; reconcile the same operation => prepared - - -
+  020-000 needs_attention>installing -: invalid install transition => aborted machine_rejected - rejected
+  020-000 aborted>authentication_pending interrupted: invalid install transition => aborted machine_rejected - rejected
+  020-001 prepared>stopping_sessions machine_rejected: ok => stopping_sessions machine_rejected - -
+  020-000 aborted>aborted authentication_sync_failed: invalid install transition => aborted machine_rejected - rejected
+  020-000 aborted>completed -: invalid install transition => aborted machine_rejected - rejected
+  020-001 resolve: operation may already have effects => stopping_sessions machine_rejected - -
+  install loki again: install slot unavailable
+  020-001 resolve: operation may already have effects => stopping_sessions machine_rejected - -
+  install tempo: ok
+  install victoria again: install slot unavailable
+  020-001 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  020-002 prepared>installing -: ok => installing - - -
+  install victoria: ok
+  020-003 resolve staging: installation staging resolution is not authorized => prepared - - -
+  020-003 abort unsent: install was not retired before dispatch => prepared - - -
+  uninstall loki: ok
+  020-004 resolve: operation may already have effects => prepared - - -
+  020-004 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  020-004 commit: uninstall completion precondition changed => aborted unknown_machine_outcome - -
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  020-000 after:  => aborted machine_rejected - rejected
+  020-002 after:  => needs_attention interrupted installing -
+  020-003 after:  => needs_attention interrupted prepared -
+  020-001 after:  => needs_attention interrupted - uninstalling
+  020-004 after:  => aborted unknown_machine_outcome - -
+21
+  install loki: ok
+  install tempo again: install slot unavailable
+  021-000 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  021-000 syncing_authentication>installing -: ok => installing - - -
+  021-000 receipt applied: ok => machine_acknowledged - - applied
+  install tempo: ok
+  021-001 prepared>installing -: ok => installing - - -
+  021-001 receipt applied: ok => machine_acknowledged - - applied
+  restart: fences {"loki", "tempo"}, unfinished uninstalls []
+  021-000 after:  => needs_attention interrupted machine_acknowledged applied
+  021-001 after:  => needs_attention interrupted machine_acknowledged applied
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  install tempo: install slot unavailable
+  021-001 reconcile pending:activating: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted machine_acknowledged applied
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  021-001 receipt applied: install receipt compare-and-swap failed => needs_attention interrupted machine_acknowledged applied
+  021-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  021-001 needs_attention>authentication_pending authentication_sync_failed: invalid install transition => needs_attention interrupted machine_acknowledged applied
+  021-000 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  021-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  install tempo: install slot unavailable
+  restart: fences {"loki", "tempo"}, unfinished uninstalls []
+  021-000 after:  => needs_attention interrupted machine_acknowledged applied
+  021-001 after:  => needs_attention interrupted machine_acknowledged applied
+  021-001 needs_attention>prepared -: invalid install transition => needs_attention interrupted machine_acknowledged applied
+  021-001 reconcile rejected: acknowledged installation recovery must retain its applied receipt => needs_attention interrupted machine_acknowledged applied
+  021-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  021-000 reconcile rejected: acknowledged installation recovery must retain its applied receipt => needs_attention interrupted machine_acknowledged applied
+  021-001 needs_attention>prepared -: invalid install transition => needs_attention interrupted machine_acknowledged applied
+  021-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  restart: fences {"loki", "tempo"}, unfinished uninstalls []
+  021-000 after:  => needs_attention interrupted machine_acknowledged applied
+  021-001 after:  => needs_attention interrupted machine_acknowledged applied
+22
+  uninstall grafana: ok
+  022-000 resolve: operation may already have effects => prepared - - -
+  uninstall tempo: ok
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls ["grafana", "tempo"]
+  022-000 after:  => needs_attention interrupted - prepared
+  022-001 after:  => needs_attention interrupted - prepared
+  022-001 resolve: ok => aborted interrupted - prepared
+  022-001 aborted>machine_uninstalled machine_rejected: invalid uninstall transition => aborted interrupted - prepared
+  uninstall tempo: ok
+  022-000 needs_attention>aborted -: invalid uninstall transition => needs_attention interrupted - prepared
+  022-001 resolve: operation may already have effects => aborted interrupted - prepared
+  022-001 resolve: operation may already have effects => aborted interrupted - prepared
+  install victoria: ok
+  022-001 aborted>restoring_machine storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  022-003 completed>prepared -: invalid install transition => prepared - - -
+  022-001 aborted>completed interrupted: invalid uninstall transition => aborted interrupted - prepared
+  install grafana: install slot unavailable
+  022-003 prepared>installing transport_not_sent: invalid install phase/problem combination => prepared - - -
+  install victoria: install slot unavailable
+  install victoria: install slot unavailable
+  install victoria: install slot unavailable
+  022-002 prepared>aborted interrupted: ok => aborted interrupted - -
+  022-001 aborted>uninstalling interrupted: invalid uninstall transition => aborted interrupted - prepared
+  022-003 abort unsent: install was not retired before dispatch => prepared - - -
+  install tempo: ok
+  022-004 prepared>aborted -: install transition lacks evidence => prepared - - -
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  022-003 after:  => needs_attention interrupted prepared -
+  022-004 after:  => needs_attention interrupted prepared -
+  022-000 after:  => needs_attention interrupted - prepared
+  022-001 after:  => aborted interrupted - prepared
+  022-002 after:  => aborted interrupted - -
+23
+  uninstall tempo: ok
+  023-000 resolve: operation may already have effects => prepared - - -
+  uninstall tempo: the database refused
+  install tempo: install slot unavailable
+  install victoria: ok
+  023-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  023-001 reconcile applied: installation is not eligible for terminal receipt reconciliation => syncing_authentication - - -
+  023-001 syncing_authentication>installing -: ok => installing - - -
+  023-000 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  023-000 commit: uninstall completion precondition changed => aborted unknown_machine_outcome - -
+  023-001 reconcile rejected: installation is not eligible for terminal receipt reconciliation => installing - - -
+  install loki: ok
+  023-000 aborted>stopping_sessions unknown_machine_outcome: invalid uninstall transition => aborted unknown_machine_outcome - -
+  023-002 prepared>installing -: ok => installing - - -
+  023-002 resolve staging: installation staging resolution is not authorized => installing - - -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls []
+  023-001 after:  => needs_attention interrupted installing -
+  023-002 after:  => needs_attention interrupted installing -
+  023-000 after:  => aborted unknown_machine_outcome - -
+  023-002 reconcile applied: ok => machine_acknowledged - - applied
+  install tempo: ok
+  023-002 machine_acknowledged>completed machine_rejected: invalid install phase/problem combination => machine_acknowledged - - applied
+  023-003 prepared>authentication_pending storage_failure: invalid install transition => prepared - - -
+  023-000 machine_uninstalled>restoring_machine unknown_machine_outcome: uninstall phase changed; reconcile the same operation => aborted unknown_machine_outcome - -
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  023-001 after:  => needs_attention interrupted installing -
+  023-002 after:  => needs_attention interrupted machine_acknowledged applied
+  023-003 after:  => needs_attention interrupted prepared -
+  023-000 after:  => aborted unknown_machine_outcome - -
+  023-002 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  023-003 abort unsent: ok => aborted transport_not_sent - -
+  023-000 aborted>compensated machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  023-001 reconcile applied: ok => machine_acknowledged - - applied
+  023-000 needs_attention>uninstalling -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  023-003 aborted>aborted interrupted: invalid install transition => aborted transport_not_sent - -
+  023-002 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted machine_acknowledged applied
+  023-003 aborted>authentication_pending interrupted: invalid install transition => aborted transport_not_sent - -
+  023-003 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  install tempo: ok
+  023-004 receipt unknown:staging: install receipt compare-and-swap failed => prepared - - -
+  023-000 resolve: operation may already have effects => aborted unknown_machine_outcome - -
+  install tempo again: install slot unavailable
+  023-004 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  023-001 after:  => needs_attention interrupted machine_acknowledged applied
+  023-002 after:  => needs_attention interrupted machine_acknowledged applied
+  023-003 after:  => aborted transport_not_sent - -
+  023-004 after:  => needs_attention interrupted prepared -
+  023-000 after:  => aborted unknown_machine_outcome - -
+24
+  uninstall grafana: ok
+  uninstall grafana: the database refused
+  install loki: ok
+  install tempo: ok
+  024-001 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  024-000 commit: uninstall completion precondition changed => prepared - - -
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls ["grafana"]
+  024-001 after:  => aborted authentication_sync_failed - -
+  024-002 after:  => needs_attention interrupted prepared -
+  024-000 after:  => needs_attention interrupted - prepared
+  024-002 abort unsent: ok => aborted transport_not_sent - -
+  restart: fences {"grafana"}, unfinished uninstalls ["grafana"]
+  024-001 after:  => aborted authentication_sync_failed - -
+  024-002 after:  => aborted transport_not_sent - -
+  024-000 after:  => needs_attention interrupted - prepared
+  024-000 resolve: ok => aborted interrupted - prepared
+  024-002 resolve staging: installation staging resolution is not authorized => aborted transport_not_sent - -
+  install victoria: ok
+  024-001 aborted>syncing_authentication -: invalid install transition => aborted authentication_sync_failed - -
+  install victoria again: install slot unavailable
+  024-002 aborted>needs_attention storage_failure: invalid install transition => aborted transport_not_sent - -
+  024-003 prepared>installing -: ok => installing - - -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  024-002 needs_attention>needs_attention machine_rejected: invalid install transition => aborted transport_not_sent - -
+  024-000 resolve: operation may already have effects => aborted interrupted - prepared
+  024-000 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  024-001 aborted>prepared -: invalid install transition => aborted authentication_sync_failed - -
+  uninstall tempo: ok
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  024-003 receipt applied: ok => machine_acknowledged - - applied
+  024-000 aborted>completed -: invalid uninstall transition => aborted interrupted - prepared
+  024-000 aborted>stopping_sessions interrupted: invalid uninstall transition => aborted interrupted - prepared
+  024-004 prepared>aborted interrupted: ok => aborted interrupted - -
+  024-003 abort unsent: install was not retired before dispatch => machine_acknowledged - - applied
+  024-003 machine_acknowledged>needs_attention unknown_machine_outcome: install progress lacks matching Machine evidence => machine_acknowledged - - applied
+  024-004 aborted>restoring_machine interrupted: invalid uninstall transition => aborted interrupted - -
+  024-002 aborted>aborted -: invalid install transition => aborted transport_not_sent - -
+  024-003 machine_acknowledged>authentication_pending unknown_machine_outcome: invalid install phase/problem combination => machine_acknowledged - - applied
+  024-000 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  install grafana: ok
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  024-001 after:  => aborted authentication_sync_failed - -
+  024-002 after:  => aborted transport_not_sent - -
+  024-003 after:  => needs_attention interrupted machine_acknowledged applied
+  024-005 after:  => needs_attention interrupted prepared -
+  024-000 after:  => aborted interrupted - prepared
+  024-004 after:  => aborted interrupted - -
+25
+  uninstall tempo: ok
+  025-000 resolve: operation may already have effects => prepared - - -
+  025-000 machine_uninstalled>completed -: invalid uninstall transition => prepared - - -
+  025-000 prepared>completed -: invalid uninstall transition => prepared - - -
+  install grafana: ok
+  install tempo again: install slot unavailable
+  install grafana: install slot unavailable
+  025-001 prepared>installing -: ok => installing - - -
+  025-001 receipt rejected: ok => aborted machine_rejected - rejected
+  025-001 aborted>prepared -: invalid install transition => aborted machine_rejected - rejected
+  025-001 resolve staging: installation staging resolution is not authorized => aborted machine_rejected - rejected
+  025-000 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  uninstall grafana: ok
+  025-002 resolve: operation may already have effects => prepared - - -
+  025-000 resolve: operation may already have effects => stopping_sessions storage_failure - -
+  uninstall tempo: the database refused
+  025-001 aborted>needs_attention storage_failure: invalid install transition => aborted machine_rejected - rejected
+  025-001 aborted>machine_acknowledged -: invalid install transition => aborted machine_rejected - rejected
+  uninstall victoria: ok
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["grafana", "tempo", "victoria"]
+  025-001 after:  => aborted machine_rejected - rejected
+  025-000 after:  => needs_attention interrupted - stopping_sessions
+  025-002 after:  => needs_attention interrupted - prepared
+  025-003 after:  => needs_attention interrupted - prepared
+  025-002 resolve: ok => aborted interrupted - prepared
+  025-001 aborted>aborted preconditions_changed: invalid install transition => aborted machine_rejected - rejected
+  025-000 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  restart: fences {"tempo", "victoria"}, unfinished uninstalls ["tempo", "victoria"]
+  025-001 after:  => aborted machine_rejected - rejected
+  025-000 after:  => needs_attention interrupted - stopping_sessions
+  025-002 after:  => aborted interrupted - prepared
+  025-003 after:  => needs_attention interrupted - prepared
+  025-002 aborted>needs_attention storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  025-001 prepared>aborted authentication_sync_failed: install evidence changed => aborted machine_rejected - rejected
+  install tempo: install slot unavailable
+  025-003 commit: uninstall completion precondition changed => needs_attention interrupted - prepared
+  025-001 aborted>authentication_pending interrupted: invalid install transition => aborted machine_rejected - rejected
+  install grafana: ok
+  025-004 prepared>installing -: ok => installing - - -
+  025-004 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  025-004 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  restart: fences {"tempo", "victoria"}, unfinished uninstalls ["tempo", "victoria"]
+  025-001 after:  => aborted machine_rejected - rejected
+  025-004 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  025-000 after:  => needs_attention interrupted - stopping_sessions
+  025-002 after:  => aborted interrupted - prepared
+  025-003 after:  => needs_attention interrupted - prepared
+26
+  install grafana: ok
+  uninstall victoria: ok
+  install loki: ok
+  026-002 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  026-001 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  026-002 syncing_authentication>aborted -: install transition lacks evidence => syncing_authentication - - -
+  026-000 resolve staging: installation staging resolution is not authorized => prepared - - -
+  026-002 syncing_authentication>aborted -: install transition lacks evidence => syncing_authentication - - -
+  026-002 syncing_authentication>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  install grafana again: install slot unavailable
+  026-002 aborted>installing interrupted: invalid install transition => aborted authentication_sync_failed - -
+  026-001 stopping_sessions>uninstalling interrupted: ok => uninstalling interrupted - -
+  026-001 uninstalling>restoring_machine -: ok => restoring_machine - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  026-001 commit: uninstall completion precondition changed => restoring_machine - - -
+  026-002 aborted>installing -: invalid install transition => aborted authentication_sync_failed - -
+  install grafana: install slot unavailable
+  026-002 receipt applied: install receipt compare-and-swap failed => aborted authentication_sync_failed - -
+  install tempo: ok
+  install tempo: install slot unavailable
+  install tempo: install slot unavailable
+  install tempo: install slot unavailable
+  uninstall loki: ok
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  026-000 after:  => needs_attention interrupted prepared -
+  026-002 after:  => aborted authentication_sync_failed - -
+  026-003 after:  => needs_attention interrupted prepared -
+  026-001 after:  => needs_attention interrupted - restoring_machine
+  026-004 after:  => needs_attention interrupted - prepared
+  026-003 abort unsent: ok => aborted transport_not_sent - -
+  uninstall loki: the database refused
+  026-003 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  026-003 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  026-004 resolve: ok => aborted interrupted - prepared
+  026-004 aborted>uninstalling -: invalid uninstall transition => aborted interrupted - prepared
+  026-003 aborted>prepared -: invalid install transition => aborted transport_not_sent - -
+  026-003 receipt unknown:staging: install receipt compare-and-swap failed => aborted transport_not_sent - -
+  026-003 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => aborted transport_not_sent - -
+  026-003 aborted>needs_attention authentication_sync_failed: invalid install transition => aborted transport_not_sent - -
+  026-001 needs_attention>completed -: invalid uninstall transition => needs_attention interrupted - restoring_machine
+  install loki: ok
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["victoria"]
+  026-000 after:  => needs_attention interrupted prepared -
+  026-002 after:  => aborted authentication_sync_failed - -
+  026-003 after:  => aborted transport_not_sent - -
+  026-005 after:  => needs_attention interrupted prepared -
+  026-001 after:  => needs_attention interrupted - restoring_machine
+  026-004 after:  => aborted interrupted - prepared
+27
+  uninstall loki: ok
+  027-000 prepared>stopping_sessions interrupted: ok => stopping_sessions interrupted - -
+  027-000 stopping_sessions>uninstalling storage_failure: ok => uninstalling storage_failure - -
+  027-000 uninstalling>restoring_machine storage_failure: ok => restoring_machine storage_failure storage_failure -
+  uninstall loki: the database refused
+  install loki: install slot unavailable
+  027-000 restoring_machine>restoring_sessions -: ok => restoring_sessions - storage_failure -
+  027-000 restoring_sessions>compensated -: ok => compensated - storage_failure -
+  027-000 commit: uninstall completion precondition changed => compensated - storage_failure -
+  027-000 compensated>restoring_machine -: invalid uninstall transition => compensated - storage_failure -
+  install victoria: ok
+  027-000 compensated>uninstalling unknown_machine_outcome: invalid uninstall transition => compensated - storage_failure -
+  027-001 prepared>syncing_authentication transport_not_sent: invalid install phase/problem combination => prepared - - -
+  027-000 compensated>needs_attention machine_rejected: invalid uninstall transition => compensated - storage_failure -
+  027-001 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  027-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  027-001 syncing_authentication>syncing_authentication -: invalid install transition => syncing_authentication - - -
+  install grafana: ok
+  install tempo: ok
+  027-000 commit: uninstall completion precondition changed => compensated - storage_failure -
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  install loki: ok
+  027-000 compensated>compensated machine_rejected: invalid uninstall transition => compensated - storage_failure -
+  027-004 prepared>installing -: ok => installing - - -
+  027-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  027-000 commit: uninstall completion precondition changed => compensated - storage_failure -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: install slot unavailable
+  027-003 syncing_authentication>installing -: ok => installing - - -
+  027-004 resolve staging: installation staging resolution is not authorized => installing - - -
+  027-000 compensated>restoring_sessions -: invalid uninstall transition => compensated - storage_failure -
+  027-000 restoring_sessions>compensated unknown_machine_outcome: uninstall phase changed; reconcile the same operation => compensated - storage_failure -
+  install tempo: install slot unavailable
+  027-000 compensated>stopping_sessions interrupted: invalid uninstall transition => compensated - storage_failure -
+  027-004 resolve staging: installation staging resolution is not authorized => installing - - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls []
+  027-001 after:  => needs_attention interrupted syncing_authentication -
+  027-002 after:  => needs_attention interrupted prepared -
+  027-003 after:  => needs_attention interrupted installing -
+  027-004 after:  => needs_attention interrupted installing -
+  027-000 after:  => compensated - storage_failure -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls []
+  027-001 after:  => needs_attention interrupted syncing_authentication -
+  027-002 after:  => needs_attention interrupted prepared -
+  027-003 after:  => needs_attention interrupted installing -
+  027-004 after:  => needs_attention interrupted installing -
+  027-000 after:  => compensated - storage_failure -
+28
+  uninstall grafana: ok
+  028-000 prepared>stopping_sessions interrupted: ok => stopping_sessions interrupted - -
+  install victoria: ok
+  028-000 commit: uninstall completion precondition changed => stopping_sessions interrupted - -
+  028-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  028-001 syncing_authentication>aborted interrupted: invalid install phase/problem combination => syncing_authentication - - -
+  028-000 stopping_sessions>restoring_sessions storage_failure: invalid uninstall transition => stopping_sessions interrupted - -
+  028-000 stopping_sessions>stopping_sessions -: invalid uninstall transition => stopping_sessions interrupted - -
+  028-001 syncing_authentication>aborted machine_rejected: invalid install phase/problem combination => syncing_authentication - - -
+  028-000 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  028-001 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => syncing_authentication - - -
+  028-000 commit: uninstall completion precondition changed => uninstalling machine_rejected - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["grafana"]
+  028-001 after:  => needs_attention interrupted syncing_authentication -
+  028-000 after:  => needs_attention interrupted - uninstalling
+  028-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  install loki: ok
+  install tempo: ok
+  028-003 prepared>aborted unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  028-001 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  028-003 prepared>installing -: ok => installing - - -
+  install tempo: install slot unavailable
+  028-003 receipt applied: ok => machine_acknowledged - - applied
+  028-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  install tempo: install slot unavailable
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  028-003 machine_acknowledged>completed -: ok => completed - - applied
+  uninstall grafana: the database refused
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  028-003 completed>needs_attention unknown_machine_outcome: invalid install transition => completed - - applied
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  028-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls ["grafana"]
+  028-001 after:  => needs_attention interrupted syncing_authentication -
+  028-002 after:  => needs_attention interrupted prepared -
+  028-003 after:  => completed - - applied
+  028-000 after:  => needs_attention interrupted - uninstalling
+29
+  install grafana: ok
+  029-000 prepared>aborted unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  uninstall loki: ok
+  uninstall victoria: ok
+  029-000 prepared>syncing_authentication storage_failure: invalid install phase/problem combination => prepared - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  029-000 receipt pending:prepared: install receipt compare-and-swap failed => prepared - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  029-001 prepared>aborted machine_rejected: ok => aborted machine_rejected - -
+  install loki: ok
+  029-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  029-003 syncing_authentication>installing -: ok => installing - - -
+  uninstall tempo: ok
+  029-001 commit: uninstall completion precondition changed => aborted machine_rejected - -
+  029-004 resolve: operation may already have effects => prepared - - -
+  install loki: install slot unavailable
+  install loki: install slot unavailable
+  029-002 prepared>needs_attention -: ok => needs_attention - - prepared
+  029-003 receipt rejected: ok => aborted machine_rejected - rejected
+  029-001 aborted>compensated -: invalid uninstall transition => aborted machine_rejected - -
+  install loki: ok
+  029-005 prepared>installing -: ok => installing - - -
+  029-005 installing>installing -: invalid install transition => installing - - -
+  uninstall tempo: the database refused
+  029-003 aborted>syncing_authentication -: invalid install transition => aborted machine_rejected - rejected
+  uninstall tempo: the database refused
+  029-005 installing>needs_attention interrupted: ok => needs_attention interrupted installing -
+  029-002 resolve: operation may already have effects => needs_attention - - prepared
+  029-005 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  install victoria: install slot unavailable
+  install tempo: install slot unavailable
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["tempo", "victoria"]
+  029-000 after:  => needs_attention interrupted prepared -
+  029-003 after:  => aborted machine_rejected - rejected
+  029-005 after:  => needs_attention interrupted installing -
+  029-001 after:  => aborted machine_rejected - -
+  029-002 after:  => needs_attention - - prepared
+  029-004 after:  => needs_attention interrupted - prepared
+30
+  install grafana: ok
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  030-000 prepared>machine_acknowledged -: invalid install transition => prepared - - -
+  030-000 prepared>needs_attention preconditions_changed: ok => needs_attention preconditions_changed prepared -
+  030-000 abort unsent: ok => aborted transport_not_sent - -
+  030-000 aborted>needs_attention -: invalid install transition => aborted transport_not_sent - -
+  030-000 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  install grafana: ok
+  install victoria: ok
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  030-000 after:  => aborted transport_not_sent - -
+  030-001 after:  => needs_attention interrupted prepared -
+  030-002 after:  => needs_attention interrupted prepared -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  install loki: ok
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  uninstall tempo: ok
+  030-000 aborted>needs_attention -: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["tempo"]
+  030-000 after:  => aborted transport_not_sent - -
+  030-001 after:  => needs_attention interrupted prepared -
+  030-002 after:  => needs_attention interrupted prepared -
+  030-003 after:  => needs_attention interrupted prepared -
+  030-004 after:  => needs_attention interrupted - prepared
+  030-004 resolve: ok => aborted interrupted - prepared
+  030-003 abort unsent: ok => aborted transport_not_sent - -
+  030-001 needs_attention>needs_attention interrupted: invalid install transition => needs_attention interrupted prepared -
+  030-003 aborted>authentication_pending unknown_machine_outcome: invalid install transition => aborted transport_not_sent - -
+  030-004 aborted>stopping_sessions storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  install victoria: install slot unavailable
+  install loki: ok
+  030-005 prepared>installing -: ok => installing - - -
+  030-001 abort unsent: ok => aborted transport_not_sent - -
+  install loki: install slot unavailable
+  030-004 resolve: operation may already have effects => aborted interrupted - prepared
+  install grafana again: install slot unavailable
+  030-005 receipt rejected: ok => aborted machine_rejected - rejected
+  restart: fences {"victoria"}, unfinished uninstalls []
+  030-000 after:  => aborted transport_not_sent - -
+  030-001 after:  => aborted transport_not_sent - -
+  030-002 after:  => needs_attention interrupted prepared -
+  030-003 after:  => aborted transport_not_sent - -
+  030-005 after:  => aborted machine_rejected - rejected
+  030-004 after:  => aborted interrupted - prepared
+31
+  install grafana: ok
+  uninstall tempo: ok
+  031-000 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  031-000 aborted>prepared -: invalid install transition => aborted authentication_sync_failed - -
+  031-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  install victoria again: install slot unavailable
+  031-000 aborted>syncing_authentication -: invalid install transition => aborted authentication_sync_failed - -
+  031-000 abort unsent: install was not retired before dispatch => aborted authentication_sync_failed - -
+  031-000 aborted>authentication_pending transport_not_sent: invalid install transition => aborted authentication_sync_failed - -
+  031-001 stopping_sessions>needs_attention -: ok => needs_attention - - stopping_sessions
+  031-000 reconcile rejected: installation is not eligible for terminal receipt reconciliation => aborted authentication_sync_failed - -
+  031-000 aborted>prepared -: invalid install transition => aborted authentication_sync_failed - -
+  install grafana: ok
+  install loki: ok
+  uninstall tempo: the database refused
+  031-001 needs_attention>compensated storage_failure: invalid uninstall transition => needs_attention - - stopping_sessions
+  031-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  install victoria: ok
+  031-001 commit: uninstall completion precondition changed => needs_attention - - stopping_sessions
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["tempo"]
+  031-000 after:  => aborted authentication_sync_failed - -
+  031-002 after:  => needs_attention interrupted prepared -
+  031-003 after:  => needs_attention interrupted syncing_authentication -
+  031-004 after:  => needs_attention interrupted prepared -
+  031-001 after:  => needs_attention - - stopping_sessions
+  031-001 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  031-001 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  031-004 abort unsent: ok => aborted transport_not_sent - -
+  031-004 aborted>prepared -: invalid install transition => aborted transport_not_sent - -
+  031-001 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  031-004 receipt unknown:staging: install receipt compare-and-swap failed => aborted transport_not_sent - -
+  031-002 abort unsent: ok => aborted transport_not_sent - -
+  031-001 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  031-001 commit: uninstall completion precondition changed => needs_attention - - stopping_sessions
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["tempo"]
+  031-000 after:  => aborted authentication_sync_failed - -
+  031-002 after:  => aborted transport_not_sent - -
+  031-003 after:  => needs_attention interrupted syncing_authentication -
+  031-004 after:  => aborted transport_not_sent - -
+  031-001 after:  => needs_attention - - stopping_sessions
+  install victoria: ok
+  031-005 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  install loki: install slot unavailable
+  031-005 aborted>machine_acknowledged -: invalid install transition => aborted authentication_sync_failed - -
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["tempo"]
+  031-000 after:  => aborted authentication_sync_failed - -
+  031-002 after:  => aborted transport_not_sent - -
+  031-003 after:  => needs_attention interrupted syncing_authentication -
+  031-004 after:  => aborted transport_not_sent - -
+  031-005 after:  => aborted authentication_sync_failed - -
+  031-001 after:  => needs_attention - - stopping_sessions
+32
+  install grafana: ok
+  uninstall loki: ok
+  032-001 prepared>completed interrupted: invalid uninstall transition => prepared - - -
+  032-000 abort unsent: install was not retired before dispatch => prepared - - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["loki"]
+  032-000 after:  => needs_attention interrupted prepared -
+  032-001 after:  => needs_attention interrupted - prepared
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["loki"]
+  032-000 after:  => needs_attention interrupted prepared -
+  032-001 after:  => needs_attention interrupted - prepared
+  install grafana: install slot unavailable
+  032-001 resolve: ok => aborted interrupted - prepared
+  032-000 abort unsent: ok => aborted transport_not_sent - -
+  install loki: ok
+  032-001 commit: uninstall completion precondition changed => aborted interrupted - prepared
+  032-001 commit: uninstall completion precondition changed => aborted interrupted - prepared
+  install tempo: ok
+  032-001 aborted>compensated -: invalid uninstall transition => aborted interrupted - prepared
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: ok
+  032-001 aborted>uninstalling -: invalid uninstall transition => aborted interrupted - prepared
+  032-004 resolve staging: installation staging resolution is not authorized => prepared - - -
+  032-000 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  032-004 abort unsent: install was not retired before dispatch => prepared - - -
+  032-004 abort unsent: install was not retired before dispatch => prepared - - -
+  032-001 aborted>restoring_machine -: invalid uninstall transition => aborted interrupted - prepared
+  032-001 aborted>prepared machine_rejected: invalid uninstall transition => aborted interrupted - prepared
+  032-003 resolve staging: installation staging resolution is not authorized => prepared - - -
+  032-004 prepared>completed -: invalid install transition => prepared - - -
+  032-004 abort unsent: install was not retired before dispatch => prepared - - -
+  032-001 aborted>prepared machine_rejected: invalid uninstall transition => aborted interrupted - prepared
+  032-003 abort unsent: install was not retired before dispatch => prepared - - -
+  032-001 aborted>stopping_sessions -: invalid uninstall transition => aborted interrupted - prepared
+  032-004 machine_acknowledged>authentication_pending transport_not_sent: install evidence changed => prepared - - -
+  032-004 prepared>needs_attention interrupted: ok => needs_attention interrupted prepared -
+  032-004 abort unsent: ok => aborted transport_not_sent - -
+  uninstall victoria: ok
+  032-004 resolve staging: installation staging resolution is not authorized => aborted transport_not_sent - -
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls ["victoria"]
+  032-000 after:  => aborted transport_not_sent - -
+  032-002 after:  => needs_attention interrupted prepared -
+  032-003 after:  => needs_attention interrupted prepared -
+  032-004 after:  => aborted transport_not_sent - -
+  032-001 after:  => aborted interrupted - prepared
+  032-005 after:  => needs_attention interrupted - prepared
+33
+  restart: fences {}, unfinished uninstalls []
+  uninstall grafana: ok
+  033-000 prepared>aborted -: ok => aborted - - -
+  install grafana: ok
+  uninstall tempo: ok
+  033-001 prepared>installing -: ok => installing - - -
+  033-000 aborted>machine_uninstalled -: invalid uninstall transition => aborted - - -
+  033-001 installing>machine_acknowledged -: ok => machine_acknowledged - - -
+  033-000 aborted>restoring_sessions unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls ["tempo"]
+  033-001 after:  => needs_attention interrupted machine_acknowledged -
+  033-000 after:  => aborted - - -
+  033-002 after:  => needs_attention interrupted - prepared
+  uninstall loki: ok
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  033-001 after:  => needs_attention interrupted machine_acknowledged -
+  033-000 after:  => aborted - - -
+  033-002 after:  => needs_attention interrupted - prepared
+  033-003 after:  => needs_attention interrupted - prepared
+  033-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  033-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  033-000 aborted>compensated -: invalid uninstall transition => aborted - - -
+  033-001 abort unsent: install was not retired before dispatch => needs_attention interrupted machine_acknowledged -
+  install tempo: install slot unavailable
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  033-001 after:  => needs_attention interrupted machine_acknowledged -
+  033-000 after:  => aborted - - -
+  033-002 after:  => needs_attention interrupted - prepared
+  033-003 after:  => needs_attention interrupted - prepared
+  033-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  033-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  uninstall loki: the database refused
+  install victoria again: install slot unavailable
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  033-000 aborted>prepared -: invalid uninstall transition => aborted - - -
+  033-002 resolve: ok => aborted interrupted - prepared
+  uninstall victoria: ok
+  033-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  install tempo: ok
+  033-005 resolve staging: installation staging resolution is not authorized => prepared - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  033-001 after:  => needs_attention interrupted machine_acknowledged -
+  033-005 after:  => needs_attention interrupted prepared -
+  033-000 after:  => aborted - - -
+  033-002 after:  => aborted interrupted - prepared
+  033-003 after:  => needs_attention interrupted - prepared
+  033-004 after:  => needs_attention interrupted - prepared
+34
+  install loki: ok
+  034-000 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  034-000 syncing_authentication>aborted -: install transition lacks evidence => syncing_authentication - - -
+  034-000 syncing_authentication>installing -: ok => installing - - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  034-000 receipt applied: ok => machine_acknowledged - - applied
+  034-000 reconcile applied: installation is not eligible for terminal receipt reconciliation => machine_acknowledged - - applied
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: ok
+  034-001 resolve staging: installation staging resolution is not authorized => prepared - - -
+  install victoria again: install slot unavailable
+  034-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  034-001 syncing_authentication>aborted unknown_machine_outcome: invalid install phase/problem combination => syncing_authentication - - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls []
+  034-000 after:  => needs_attention interrupted machine_acknowledged applied
+  034-001 after:  => needs_attention interrupted syncing_authentication -
+  034-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  restart: fences {"grafana", "loki"}, unfinished uninstalls []
+  034-000 after:  => needs_attention interrupted machine_acknowledged applied
+  034-001 after:  => needs_attention interrupted syncing_authentication -
+  034-001 reconcile pending:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  034-000 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted machine_acknowledged applied
+  034-000 needs_attention>syncing_authentication -: invalid install transition => needs_attention interrupted machine_acknowledged applied
+  install loki: install slot unavailable
+  034-001 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls []
+  034-000 after:  => needs_attention interrupted machine_acknowledged applied
+  034-001 after:  => needs_attention interrupted syncing_authentication -
+35
+  restart: fences {}, unfinished uninstalls []
+  install grafana: ok
+  035-000 prepared>syncing_authentication interrupted: invalid install phase/problem combination => prepared - - -
+  035-000 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  035-000 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  uninstall victoria: ok
+  035-000 resolve staging: installation staging resolution is not authorized => prepared - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  035-000 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  035-001 restoring_sessions>compensated -: uninstall phase changed; reconcile the same operation => prepared - - -
+  035-000 machine_acknowledged>authentication_pending storage_failure: install evidence changed => syncing_authentication - - -
+  035-000 needs_attention>machine_acknowledged -: invalid install transition => syncing_authentication - - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["victoria"]
+  035-000 after:  => needs_attention interrupted syncing_authentication -
+  035-001 after:  => needs_attention interrupted - prepared
+  035-000 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  035-000 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  035-000 receipt unknown:prepared: install receipt compare-and-swap failed => needs_attention interrupted syncing_authentication -
+  install tempo: ok
+  035-001 resolve: ok => aborted interrupted - prepared
+  035-002 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  035-002 syncing_authentication>installing -: ok => installing - - -
+  install grafana: install slot unavailable
+  035-001 aborted>prepared unknown_machine_outcome: invalid uninstall transition => aborted interrupted - prepared
+  035-001 commit: uninstall completion precondition changed => aborted interrupted - prepared
+  035-002 receipt applied: ok => machine_acknowledged - - applied
+  035-002 machine_acknowledged>completed -: ok => completed - - applied
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  035-002 receipt applied: install receipt compare-and-swap failed => completed - - applied
+  035-002 completed>needs_attention unknown_machine_outcome: invalid install transition => completed - - applied
+  install grafana: install slot unavailable
+  restart: fences {"grafana"}, unfinished uninstalls []
+  035-000 after:  => needs_attention interrupted syncing_authentication -
+  035-002 after:  => completed - - applied
+  035-001 after:  => aborted interrupted - prepared
+36
+  install tempo: ok
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  install victoria: ok
+  uninstall grafana: ok
+  036-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  install loki: ok
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  036-002 machine_uninstalled>completed -: invalid uninstall transition => prepared - - -
+  install victoria again: install slot unavailable
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  036-002 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  036-003 prepared>aborted -: install transition lacks evidence => prepared - - -
+  036-003 prepared>installing -: ok => installing - - -
+  036-003 abort unsent: install was not retired before dispatch => installing - - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  036-000 after:  => needs_attention interrupted prepared -
+  036-001 after:  => needs_attention interrupted syncing_authentication -
+  036-003 after:  => needs_attention interrupted installing -
+  036-002 after:  => needs_attention interrupted - stopping_sessions
+  036-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  036-002 restoring_machine>restoring_sessions unknown_machine_outcome: uninstall phase changed; reconcile the same operation => needs_attention interrupted - stopping_sessions
+  036-002 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  036-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  036-002 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  036-002 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  install grafana: install slot unavailable
+  036-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  036-002 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  install victoria: install slot unavailable
+  uninstall grafana: the database refused
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  036-000 after:  => needs_attention interrupted prepared -
+  036-001 after:  => needs_attention interrupted syncing_authentication -
+  036-003 after:  => needs_attention interrupted installing -
+  036-002 after:  => needs_attention interrupted - stopping_sessions
+37
+  uninstall grafana: ok
+  037-000 commit: uninstall completion precondition changed => prepared - - -
+  uninstall victoria: ok
+  037-001 prepared>aborted -: ok => aborted - - -
+  037-001 aborted>needs_attention unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  037-001 aborted>completed interrupted: invalid uninstall transition => aborted - - -
+  install loki: ok
+  install victoria: ok
+  037-001 aborted>completed machine_rejected: invalid uninstall transition => aborted - - -
+  install victoria: install slot unavailable
+  037-001 restoring_sessions>needs_attention -: uninstall phase changed; reconcile the same operation => aborted - - -
+  037-003 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  install tempo: ok
+  037-004 prepared>installing -: ok => installing - - -
+  037-004 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  037-000 commit: uninstall completion precondition changed => prepared - - -
+  037-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  037-004 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging
+  install grafana again: install slot unavailable
+  037-004 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging
+  037-004 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-001 aborted>restoring_machine machine_rejected: invalid uninstall transition => aborted - - -
+  037-000 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  install loki: install slot unavailable
+  037-001 commit: uninstall completion precondition changed => aborted - - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["grafana"]
+  037-002 after:  => needs_attention interrupted prepared -
+  037-003 after:  => aborted authentication_sync_failed - -
+  037-004 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-000 after:  => needs_attention interrupted - uninstalling
+  037-001 after:  => aborted - - -
+  037-004 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  037-004 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-000 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  037-004 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-004 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  uninstall grafana: the database refused
+  uninstall tempo: ok
+  037-004 receipt applied: install receipt compare-and-swap failed => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-002 abort unsent: ok => aborted transport_not_sent - -
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls ["grafana", "tempo"]
+  037-002 after:  => aborted transport_not_sent - -
+  037-003 after:  => aborted authentication_sync_failed - -
+  037-004 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  037-000 after:  => needs_attention interrupted - uninstalling
+  037-001 after:  => aborted - - -
+  037-005 after:  => needs_attention interrupted - prepared
+38
+  install loki: ok
+  038-000 prepared>installing -: ok => installing - - -
+  install loki: install slot unavailable
+  install tempo: ok
+  038-001 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  install loki: install slot unavailable
+  038-001 syncing_authentication>installing -: install evidence changed => aborted preconditions_changed - -
+  038-001 aborted>authentication_pending machine_rejected: invalid install transition => aborted preconditions_changed - -
+  uninstall tempo: ok
+  038-001 aborted>machine_acknowledged -: invalid install transition => aborted preconditions_changed - -
+  038-002 prepared>completed machine_rejected: invalid uninstall transition => prepared - - -
+  038-001 aborted>completed -: invalid install transition => aborted preconditions_changed - -
+  038-001 aborted>authentication_pending storage_failure: invalid install transition => aborted preconditions_changed - -
+  038-001 abort unsent: install was not retired before dispatch => aborted preconditions_changed - -
+  038-001 aborted>needs_attention storage_failure: invalid install transition => aborted preconditions_changed - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  038-002 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  038-002 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  038-001 aborted>aborted storage_failure: invalid install transition => aborted preconditions_changed - -
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["tempo"]
+  038-000 after:  => needs_attention interrupted installing -
+  038-001 after:  => aborted preconditions_changed - -
+  038-002 after:  => needs_attention interrupted - uninstalling
+  038-001 aborted>installing -: invalid install transition => aborted preconditions_changed - -
+  038-002 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  uninstall grafana: ok
+  uninstall victoria: ok
+  038-004 prepared>aborted storage_failure: ok => aborted storage_failure - -
+  038-001 aborted>machine_acknowledged -: invalid install transition => aborted preconditions_changed - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  install victoria: ok
+  038-003 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  038-005 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  038-005 needs_attention>completed -: invalid install transition => syncing_authentication - - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  038-004 resolve: operation may already have effects => aborted storage_failure - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana", "tempo"]
+  038-000 after:  => needs_attention interrupted installing -
+  038-001 after:  => aborted preconditions_changed - -
+  038-005 after:  => needs_attention interrupted syncing_authentication -
+  038-002 after:  => needs_attention interrupted - uninstalling
+  038-003 after:  => needs_attention interrupted - stopping_sessions
+  038-004 after:  => aborted storage_failure - -
+39
+  install victoria: ok
+  039-000 prepared>machine_acknowledged -: invalid install transition => prepared - - -
+  039-000 syncing_authentication>authentication_pending authentication_sync_failed: invalid install transition => prepared - - -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  039-000 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  install victoria: install slot unavailable
+  039-000 prepared>needs_attention preconditions_changed: ok => needs_attention preconditions_changed prepared -
+  restart: fences {"victoria"}, unfinished uninstalls []
+  039-000 after:  => needs_attention preconditions_changed prepared -
+  uninstall tempo: ok
+  install tempo: install slot unavailable
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  039-000 abort unsent: ok => aborted transport_not_sent - -
+  039-000 aborted>installing -: invalid install transition => aborted transport_not_sent - -
+  039-001 prepared>aborted -: ok => aborted - - -
+  039-000 reconcile pending:prepared: installation is not eligible for terminal receipt reconciliation => aborted transport_not_sent - -
+  restart: fences {}, unfinished uninstalls []
+  039-000 after:  => aborted transport_not_sent - -
+  039-001 after:  => aborted - - -
+  uninstall loki: ok
+  039-001 aborted>needs_attention -: invalid uninstall transition => aborted - - -
+  039-001 aborted>needs_attention -: invalid uninstall transition => aborted - - -
+  039-000 resolve staging: installation staging resolution is not authorized => aborted transport_not_sent - -
+  039-000 resolve staging: installation staging resolution is not authorized => aborted transport_not_sent - -
+  039-002 prepared>uninstalling storage_failure: invalid uninstall transition => prepared - - -
+  039-000 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  install loki: install slot unavailable
+  039-001 resolve: operation may already have effects => aborted - - -
+  039-002 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  039-001 aborted>restoring_machine -: invalid uninstall transition => aborted - - -
+  039-000 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => aborted transport_not_sent - -
+  install loki: install slot unavailable
+  uninstall tempo: ok
+  039-000 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  039-003 prepared>needs_attention -: ok => needs_attention - - prepared
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  039-000 after:  => aborted transport_not_sent - -
+  039-001 after:  => aborted - - -
+  039-002 after:  => needs_attention interrupted - stopping_sessions
+  039-003 after:  => needs_attention - - prepared
+40
+  uninstall tempo: ok
+  040-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  install tempo: install slot unavailable
+  040-000 stopping_sessions>needs_attention -: ok => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 needs_attention>uninstalling -: invalid uninstall transition => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  040-000 after:  => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 needs_attention>needs_attention -: invalid uninstall transition => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 commit: uninstall completion precondition changed => needs_attention - - stopping_sessions
+  040-000 commit: uninstall completion precondition changed => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  040-000 after:  => needs_attention - - stopping_sessions
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  uninstall grafana: ok
+  040-001 prepared>aborted -: ok => aborted - - -
+  040-001 aborted>compensated -: invalid uninstall transition => aborted - - -
+  040-000 resolve: operation may already have effects => needs_attention - - stopping_sessions
+  install victoria: ok
+  install tempo: install slot unavailable
+  040-001 aborted>completed -: invalid uninstall transition => aborted - - -
+  install grafana: ok
+  040-002 prepared>installing -: ok => installing - - -
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["tempo"]
+  040-002 after:  => needs_attention interrupted installing -
+  040-003 after:  => needs_attention interrupted prepared -
+  040-000 after:  => needs_attention - - stopping_sessions
+  040-001 after:  => aborted - - -
+41
+  uninstall loki: ok
+  install grafana: ok
+  041-001 prepared>aborted interrupted: invalid install phase/problem combination => prepared - - -
+  041-000 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  041-001 prepared>installing authentication_sync_failed: invalid install phase/problem combination => prepared - - -
+  041-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  041-000 resolve: operation may already have effects => stopping_sessions unknown_machine_outcome - -
+  uninstall loki: the database refused
+  install loki: install slot unavailable
+  041-000 stopping_sessions>prepared -: invalid uninstall transition => stopping_sessions unknown_machine_outcome - -
+  041-001 syncing_authentication>installing machine_rejected: invalid install phase/problem combination => syncing_authentication - - -
+  041-000 prepared>stopping_sessions unknown_machine_outcome: uninstall phase changed; reconcile the same operation => stopping_sessions unknown_machine_outcome - -
+  uninstall tempo: ok
+  041-001 syncing_authentication>installing interrupted: invalid install phase/problem combination => syncing_authentication - - -
+  041-001 receipt rejected: install receipt compare-and-swap failed => syncing_authentication - - -
+  041-001 completed>installing -: invalid install transition => syncing_authentication - - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  041-001 after:  => needs_attention interrupted syncing_authentication -
+  041-000 after:  => needs_attention interrupted - stopping_sessions
+  041-002 after:  => needs_attention interrupted - prepared
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  install loki: install slot unavailable
+  uninstall loki: the database refused
+  install grafana: install slot unavailable
+  041-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  041-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  install grafana: install slot unavailable
+  041-001 reconcile rejected: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted syncing_authentication -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  041-001 after:  => needs_attention interrupted syncing_authentication -
+  041-000 after:  => needs_attention interrupted - stopping_sessions
+  041-002 after:  => needs_attention interrupted - prepared
+  041-000 commit: uninstall completion precondition changed => needs_attention interrupted - stopping_sessions
+  041-001 abort unsent: install was not retired before dispatch => needs_attention interrupted syncing_authentication -
+  uninstall victoria: ok
+  041-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  041-000 resolve: operation may already have effects => needs_attention interrupted - stopping_sessions
+  uninstall loki: the database refused
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "tempo", "victoria"]
+  041-001 after:  => needs_attention interrupted syncing_authentication -
+  041-000 after:  => needs_attention interrupted - stopping_sessions
+  041-002 after:  => needs_attention interrupted - prepared
+  041-003 after:  => needs_attention interrupted - prepared
+42
+  install tempo: ok
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  uninstall grafana: ok
+  042-000 abort unsent: install was not retired before dispatch => prepared - - -
+  042-001 prepared>aborted -: ok => aborted - - -
+  042-001 aborted>aborted -: invalid uninstall transition => aborted - - -
+  042-001 resolve: operation may already have effects => aborted - - -
+  042-000 prepared>installing -: ok => installing - - -
+  042-000 receipt pending:staging: ok => needs_attention unknown_machine_outcome installing pending:staging
+  042-000 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing pending:staging
+  uninstall victoria: ok
+  042-000 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing pending:staging
+  install tempo: install slot unavailable
+  042-000 reconcile unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  042-001 commit: uninstall completion precondition changed => aborted - - -
+  042-000 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  install victoria: install slot unavailable
+  042-000 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  install loki: ok
+  042-003 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  uninstall tempo: ok
+  uninstall tempo: the database refused
+  042-002 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  042-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  042-002 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  042-003 resolve staging: installation staging resolution is not authorized => syncing_authentication - - -
+  042-000 resolve staging: install staging slot is already resolved => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  042-004 prepared>aborted -: ok => aborted - - -
+  042-003 syncing_authentication>aborted transport_not_sent: ok => aborted transport_not_sent - -
+  042-003 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  uninstall loki: ok
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  042-000 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  042-003 after:  => aborted transport_not_sent - -
+  042-001 after:  => aborted - - -
+  042-002 after:  => needs_attention interrupted - uninstalling
+  042-004 after:  => aborted - - -
+  042-005 after:  => needs_attention interrupted - prepared
+43
+  install victoria: ok
+  restart: fences {"victoria"}, unfinished uninstalls []
+  043-000 after:  => needs_attention interrupted prepared -
+  install tempo: ok
+  043-001 prepared>installing -: ok => installing - - -
+  043-001 abort unsent: install was not retired before dispatch => installing - - -
+  install loki: ok
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  043-000 after:  => needs_attention interrupted prepared -
+  043-001 after:  => needs_attention interrupted installing -
+  043-002 after:  => needs_attention interrupted prepared -
+  install tempo: install slot unavailable
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  043-000 after:  => needs_attention interrupted prepared -
+  043-001 after:  => needs_attention interrupted installing -
+  043-002 after:  => needs_attention interrupted prepared -
+  043-002 needs_attention>syncing_authentication -: invalid install transition => needs_attention interrupted prepared -
+  043-002 abort unsent: ok => aborted transport_not_sent - -
+  043-002 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  install loki: ok
+  043-003 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  043-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  043-003 reconcile rejected: installation is not eligible for terminal receipt reconciliation => syncing_authentication - - -
+  043-003 syncing_authentication>installing -: ok => installing - - -
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  043-003 receipt applied: ok => machine_acknowledged - - applied
+  043-003 machine_acknowledged>completed unknown_machine_outcome: invalid install phase/problem combination => machine_acknowledged - - applied
+  043-003 machine_acknowledged>authentication_pending -: invalid install phase/problem combination => machine_acknowledged - - applied
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls []
+  043-000 after:  => needs_attention interrupted prepared -
+  043-001 after:  => needs_attention interrupted installing -
+  043-002 after:  => aborted transport_not_sent - -
+  043-003 after:  => needs_attention interrupted machine_acknowledged applied
+44
+  install tempo: ok
+  install tempo: install slot unavailable
+  044-000 prepared>installing -: ok => installing - - -
+  install grafana again: install slot unavailable
+  044-000 receipt applied: ok => machine_acknowledged - - applied
+  restart: fences {"tempo"}, unfinished uninstalls []
+  044-000 after:  => needs_attention interrupted machine_acknowledged applied
+  044-000 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted machine_acknowledged applied
+  install victoria: ok
+  install tempo: install slot unavailable
+  uninstall loki: ok
+  044-001 prepared>installing -: ok => installing - - -
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls ["loki"]
+  044-000 after:  => needs_attention interrupted machine_acknowledged applied
+  044-001 after:  => needs_attention interrupted installing -
+  044-002 after:  => needs_attention interrupted - prepared
+  044-002 resolve: ok => aborted interrupted - prepared
+  uninstall grafana: ok
+  044-000 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged applied
+  044-001 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  044-003 prepared>aborted -: ok => aborted - - -
+  044-001 reconcile rejected: ok => aborted machine_rejected - rejected
+  044-001 aborted>aborted unknown_machine_outcome: invalid install transition => aborted machine_rejected - rejected
+  044-002 aborted>aborted -: invalid uninstall transition => aborted interrupted - prepared
+  044-001 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => aborted machine_rejected - rejected
+  044-001 syncing_authentication>installing -: install evidence changed => aborted machine_rejected - rejected
+  044-001 abort unsent: install was not retired before dispatch => aborted machine_rejected - rejected
+  044-001 aborted>prepared -: invalid install transition => aborted machine_rejected - rejected
+  044-003 aborted>compensated unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  install grafana: ok
+  044-004 abort unsent: install was not retired before dispatch => prepared - - -
+  044-002 aborted>completed -: invalid uninstall transition => aborted interrupted - prepared
+  044-004 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  044-000 abort unsent: install was not retired before dispatch => needs_attention interrupted machine_acknowledged applied
+  install grafana: install slot unavailable
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  044-003 aborted>stopping_sessions unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  044-004 prepared>installing -: ok => installing - - -
+  restart: fences {"grafana", "tempo"}, unfinished uninstalls []
+  044-000 after:  => needs_attention interrupted machine_acknowledged applied
+  044-001 after:  => aborted machine_rejected - rejected
+  044-004 after:  => needs_attention interrupted installing -
+  044-002 after:  => aborted interrupted - prepared
+  044-003 after:  => aborted - - -
+45
+  install victoria: ok
+  install grafana: ok
+  045-000 prepared>machine_acknowledged -: invalid install transition => prepared - - -
+  045-001 prepared>aborted unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  install grafana: install slot unavailable
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana again: install slot unavailable
+  045-001 needs_attention>machine_acknowledged -: invalid install transition => prepared - - -
+  install loki: ok
+  045-002 abort unsent: install was not retired before dispatch => prepared - - -
+  045-002 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  045-001 resolve staging: installation staging resolution is not authorized => prepared - - -
+  045-001 needs_attention>aborted interrupted: invalid install transition => prepared - - -
+  045-001 prepared>installing -: ok => installing - - -
+  045-002 abort unsent: install was not retired before dispatch => aborted preconditions_changed - -
+  045-000 prepared>prepared -: invalid install transition => prepared - - -
+  045-002 aborted>machine_acknowledged -: invalid install transition => aborted preconditions_changed - -
+  uninstall tempo: ok
+  045-002 aborted>machine_acknowledged transport_not_sent: invalid install transition => aborted preconditions_changed - -
+  045-003 prepared>completed -: invalid uninstall transition => prepared - - -
+  045-002 aborted>prepared -: invalid install transition => aborted preconditions_changed - -
+  045-003 prepared>aborted storage_failure: ok => aborted storage_failure - -
+  045-002 aborted>completed -: invalid install transition => aborted preconditions_changed - -
+  045-003 commit: uninstall completion precondition changed => aborted storage_failure - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  045-000 after:  => needs_attention interrupted prepared -
+  045-001 after:  => needs_attention interrupted installing -
+  045-002 after:  => aborted preconditions_changed - -
+  045-003 after:  => aborted storage_failure - -
+46
+  uninstall tempo: ok
+  046-000 prepared>aborted -: ok => aborted - - -
+  046-000 aborted>completed -: invalid uninstall transition => aborted - - -
+  046-000 aborted>stopping_sessions unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  046-000 aborted>restoring_sessions machine_rejected: invalid uninstall transition => aborted - - -
+  046-000 resolve: operation may already have effects => aborted - - -
+  install tempo: ok
+  046-001 prepared>needs_attention machine_rejected: ok => needs_attention machine_rejected prepared -
+  046-000 aborted>uninstalling storage_failure: invalid uninstall transition => aborted - - -
+  046-000 aborted>completed -: invalid uninstall transition => aborted - - -
+  046-001 abort unsent: ok => aborted transport_not_sent - -
+  restart: fences {}, unfinished uninstalls []
+  046-001 after:  => aborted transport_not_sent - -
+  046-000 after:  => aborted - - -
+  046-000 aborted>restoring_sessions -: invalid uninstall transition => aborted - - -
+  046-000 aborted>aborted unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  046-001 resolve staging: installation staging resolution is not authorized => aborted transport_not_sent - -
+  046-001 aborted>authentication_pending authentication_sync_failed: invalid install transition => aborted transport_not_sent - -
+  046-001 aborted>prepared -: invalid install transition => aborted transport_not_sent - -
+  046-000 resolve: operation may already have effects => aborted - - -
+  046-001 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  046-001 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  046-000 aborted>uninstalling -: invalid uninstall transition => aborted - - -
+  uninstall tempo: ok
+  install grafana: ok
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  046-003 prepared>installing -: ok => installing - - -
+  046-000 commit: uninstall completion precondition changed => aborted - - -
+  uninstall tempo: the database refused
+  046-000 aborted>aborted interrupted: invalid uninstall transition => aborted - - -
+  046-000 aborted>completed machine_rejected: invalid uninstall transition => aborted - - -
+  046-002 commit: uninstall completion precondition changed => prepared - - -
+  install loki: ok
+  046-000 aborted>prepared -: invalid uninstall transition => aborted - - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["tempo"]
+  046-001 after:  => aborted transport_not_sent - -
+  046-003 after:  => needs_attention interrupted installing -
+  046-004 after:  => needs_attention interrupted prepared -
+  046-000 after:  => aborted - - -
+  046-002 after:  => needs_attention interrupted - prepared
+47
+  uninstall loki: ok
+  uninstall victoria: ok
+  install grafana: ok
+  047-000 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  047-002 resolve staging: installation staging resolution is not authorized => prepared - - -
+  install victoria: install slot unavailable
+  047-000 stopping_sessions>uninstalling unknown_machine_outcome: ok => uninstalling unknown_machine_outcome - -
+  install victoria again: install slot unavailable
+  047-002 prepared>aborted -: install transition lacks evidence => prepared - - -
+  047-002 resolve staging: installation staging resolution is not authorized => prepared - - -
+  047-002 abort unsent: install was not retired before dispatch => prepared - - -
+  uninstall victoria: the database refused
+  047-001 restoring_machine>needs_attention storage_failure: uninstall phase changed; reconcile the same operation => prepared - - -
+  uninstall tempo: ok
+  047-003 prepared>needs_attention -: ok => needs_attention - - prepared
+  047-000 stopping_sessions>uninstalling machine_rejected: uninstall phase changed; reconcile the same operation => uninstalling unknown_machine_outcome - -
+  uninstall tempo: the database refused
+  047-002 prepared>installing -: ok => installing - - -
+  047-002 installing>aborted machine_rejected: install transition lacks evidence => installing - - -
+  047-000 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  047-003 resolve: operation may already have effects => needs_attention - - prepared
+  047-000 commit: ok => completed - - -
+  047-002 installing>machine_acknowledged -: ok => machine_acknowledged - - -
+  restart: fences {"grafana", "tempo", "victoria"}, unfinished uninstalls ["tempo", "victoria"]
+  047-002 after:  => needs_attention interrupted machine_acknowledged -
+  047-000 after:  => completed - - -
+  047-001 after:  => needs_attention interrupted - prepared
+  047-003 after:  => needs_attention - - prepared
+  047-002 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  047-002 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  047-002 resolve staging: installation staging resolution is not authorized => needs_attention interrupted machine_acknowledged -
+  uninstall loki: ok
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "tempo", "victoria"]
+  047-002 after:  => needs_attention interrupted machine_acknowledged -
+  047-000 after:  => completed - - -
+  047-001 after:  => needs_attention interrupted - prepared
+  047-003 after:  => needs_attention - - prepared
+  047-004 after:  => needs_attention interrupted - prepared
+  047-000 completed>needs_attention storage_failure: invalid uninstall transition => completed - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  047-003 resolve: operation may already have effects => needs_attention - - prepared
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["loki", "tempo", "victoria"]
+  047-002 after:  => needs_attention interrupted machine_acknowledged -
+  047-000 after:  => completed - - -
+  047-001 after:  => needs_attention interrupted - prepared
+  047-003 after:  => needs_attention - - prepared
+  047-004 after:  => needs_attention interrupted - prepared
+48
+  install grafana: ok
+  048-000 completed>machine_acknowledged -: invalid install transition => prepared - - -
+  048-000 prepared>aborted unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  048-000 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  048-000 resolve staging: installation staging resolution is not authorized => syncing_authentication - - -
+  048-000 syncing_authentication>aborted interrupted: invalid install phase/problem combination => syncing_authentication - - -
+  048-000 syncing_authentication>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  048-000 aborted>machine_acknowledged -: invalid install transition => aborted preconditions_changed - -
+  uninstall tempo: ok
+  install grafana again: install slot unavailable
+  048-000 aborted>needs_attention authentication_sync_failed: invalid install transition => aborted preconditions_changed - -
+  048-000 aborted>prepared -: invalid install transition => aborted preconditions_changed - -
+  048-000 aborted>machine_acknowledged -: invalid install transition => aborted preconditions_changed - -
+  install victoria: ok
+  048-002 resolve staging: installation staging resolution is not authorized => prepared - - -
+  048-002 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  uninstall tempo: the database refused
+  048-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  048-001 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  048-002 aborted>completed -: invalid install transition => aborted authentication_sync_failed - -
+  restart: fences {"tempo"}, unfinished uninstalls ["tempo"]
+  048-000 after:  => aborted preconditions_changed - -
+  048-002 after:  => aborted authentication_sync_failed - -
+  048-001 after:  => needs_attention interrupted - uninstalling
+  048-002 aborted>installing -: invalid install transition => aborted authentication_sync_failed - -
+  048-002 aborted>authentication_pending -: invalid install transition => aborted authentication_sync_failed - -
+  048-000 aborted>prepared -: invalid install transition => aborted preconditions_changed - -
+  048-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  install grafana: ok
+  048-002 aborted>installing -: invalid install transition => aborted authentication_sync_failed - -
+  install loki: ok
+  048-000 aborted>installing -: invalid install transition => aborted preconditions_changed - -
+  048-001 commit: uninstall completion precondition changed => needs_attention interrupted - uninstalling
+  048-004 prepared>installing -: ok => installing - - -
+  048-001 needs_attention>restoring_machine storage_failure: invalid uninstall transition => needs_attention interrupted - uninstalling
+  048-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  install grafana: install slot unavailable
+  048-004 abort unsent: install was not retired before dispatch => installing - - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["tempo"]
+  048-000 after:  => aborted preconditions_changed - -
+  048-002 after:  => aborted authentication_sync_failed - -
+  048-003 after:  => needs_attention interrupted prepared -
+  048-004 after:  => needs_attention interrupted installing -
+  048-001 after:  => needs_attention interrupted - uninstalling
+49
+  install grafana: ok
+  049-000 prepared>installing -: ok => installing - - -
+  uninstall loki: ok
+  049-001 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  049-001 stopping_sessions>uninstalling storage_failure: ok => uninstalling storage_failure - -
+  uninstall tempo: ok
+  049-001 resolve: operation may already have effects => uninstalling storage_failure - -
+  restart: fences {"grafana", "loki", "tempo"}, unfinished uninstalls ["loki", "tempo"]
+  049-000 after:  => needs_attention interrupted installing -
+  049-001 after:  => needs_attention interrupted - uninstalling
+  049-002 after:  => needs_attention interrupted - prepared
+  049-000 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted installing -
+  049-000 resolve staging: installation staging resolution is not authorized => needs_attention interrupted installing -
+  049-000 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted installing -
+  049-002 resolve: ok => aborted interrupted - prepared
+  049-000 reconcile rejected: ok => aborted machine_rejected - rejected
+  install victoria: ok
+  049-000 abort unsent: install was not retired before dispatch => aborted machine_rejected - rejected
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki"]
+  049-000 after:  => aborted machine_rejected - rejected
+  049-003 after:  => needs_attention interrupted prepared -
+  049-001 after:  => needs_attention interrupted - uninstalling
+  049-002 after:  => aborted interrupted - prepared
+  049-002 aborted>completed machine_rejected: invalid uninstall transition => aborted interrupted - prepared
+  049-002 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  049-003 abort unsent: ok => aborted transport_not_sent - -
+  049-002 resolve: operation may already have effects => aborted interrupted - prepared
+  049-002 aborted>needs_attention -: invalid uninstall transition => aborted interrupted - prepared
+  049-003 abort unsent: install was not retired before dispatch => aborted transport_not_sent - -
+  049-003 aborted>installing -: invalid install transition => aborted transport_not_sent - -
+  049-002 aborted>completed storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  049-003 abort unsent: install was not retired before dispatch => aborted transport_not_sent - -
+  uninstall grafana: ok
+  049-003 aborted>needs_attention unknown_machine_outcome: invalid install transition => aborted transport_not_sent - -
+  049-003 abort unsent: install was not retired before dispatch => aborted transport_not_sent - -
+  049-001 completed>prepared -: invalid uninstall transition => needs_attention interrupted - uninstalling
+  049-002 compensated>aborted storage_failure: invalid uninstall transition => aborted interrupted - prepared
+  049-001 commit: uninstall completion precondition changed => needs_attention interrupted - uninstalling
+  049-003 aborted>installing -: invalid install transition => aborted transport_not_sent - -
+  049-003 aborted>needs_attention machine_rejected: invalid install transition => aborted transport_not_sent - -
+  049-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  049-004 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  049-004 resolve: operation may already have effects => stopping_sessions - - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["grafana", "loki"]
+  049-000 after:  => aborted machine_rejected - rejected
+  049-003 after:  => aborted transport_not_sent - -
+  049-001 after:  => needs_attention interrupted - uninstalling
+  049-002 after:  => aborted interrupted - prepared
+  049-004 after:  => needs_attention interrupted - stopping_sessions
+50
+  install tempo: ok
+  install loki: ok
+  050-001 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  050-001 prepared>installing machine_rejected: invalid install phase/problem combination => prepared - - -
+  uninstall grafana: ok
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  uninstall loki: uninstall journal capacity exhausted; retained evidence requires review
+  050-001 prepared>authentication_pending unknown_machine_outcome: invalid install transition => prepared - - -
+  install victoria: ok
+  050-002 prepared>stopping_sessions unknown_machine_outcome: ok => stopping_sessions unknown_machine_outcome - -
+  050-002 stopping_sessions>needs_attention machine_rejected: ok => needs_attention machine_rejected - stopping_sessions
+  install grafana: install slot unavailable
+  050-003 installing>aborted preconditions_changed: install transition lacks evidence => prepared - - -
+  050-003 resolve staging: installation staging resolution is not authorized => prepared - - -
+  install victoria: install slot unavailable
+  050-003 prepared>aborted unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  install loki: install slot unavailable
+  install tempo: install slot unavailable
+  050-002 resolve: operation may already have effects => needs_attention machine_rejected - stopping_sessions
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  050-002 resolve: operation may already have effects => needs_attention machine_rejected - stopping_sessions
+  050-001 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  050-002 commit: uninstall completion precondition changed => needs_attention machine_rejected - stopping_sessions
+  install tempo: install slot unavailable
+  050-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  050-000 after:  => needs_attention interrupted prepared -
+  050-001 after:  => needs_attention interrupted prepared -
+  050-003 after:  => needs_attention interrupted syncing_authentication -
+  050-002 after:  => needs_attention machine_rejected - stopping_sessions
+  050-003 resolve staging: installation staging resolution is not authorized => needs_attention interrupted syncing_authentication -
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls ["grafana"]
+  050-000 after:  => needs_attention interrupted prepared -
+  050-001 after:  => needs_attention interrupted prepared -
+  050-003 after:  => needs_attention interrupted syncing_authentication -
+  050-002 after:  => needs_attention machine_rejected - stopping_sessions
+51
+  install grafana: ok
+  051-000 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  051-000 machine_acknowledged>completed -: install evidence changed => prepared - - -
+  051-000 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  051-000 syncing_authentication>installing -: ok => installing - - -
+  051-000 receipt rejected: ok => aborted machine_rejected - rejected
+  restart: fences {}, unfinished uninstalls []
+  051-000 after:  => aborted machine_rejected - rejected
+  install grafana: ok
+  051-000 aborted>prepared -: invalid install transition => aborted machine_rejected - rejected
+  uninstall tempo: ok
+  install grafana: install slot unavailable
+  051-001 resolve staging: installation staging resolution is not authorized => prepared - - -
+  install victoria: ok
+  051-003 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  051-002 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  051-003 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  install tempo: ok
+  051-004 completed>completed -: invalid install transition => prepared - - -
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  051-002 aborted>aborted machine_rejected: invalid uninstall transition => aborted unknown_machine_outcome - -
+  051-004 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  install grafana: install slot unavailable
+  051-001 prepared>installing -: ok => installing - - -
+  051-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  051-004 abort unsent: install was not retired before dispatch => syncing_authentication - - -
+  051-004 syncing_authentication>machine_acknowledged -: invalid install transition => syncing_authentication - - -
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  051-004 resolve staging: installation staging resolution is not authorized => syncing_authentication - - -
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  uninstall grafana: uninstall journal capacity exhausted; retained evidence requires review
+  install loki: ok
+  restart: fences {"grafana", "loki", "tempo", "victoria"}, unfinished uninstalls []
+  051-000 after:  => aborted machine_rejected - rejected
+  051-001 after:  => needs_attention interrupted installing -
+  051-003 after:  => needs_attention interrupted syncing_authentication -
+  051-004 after:  => needs_attention interrupted syncing_authentication -
+  051-005 after:  => needs_attention interrupted prepared -
+  051-002 after:  => aborted unknown_machine_outcome - -
+52
+  install tempo: ok
+  install tempo: install slot unavailable
+  uninstall loki: ok
+  052-000 prepared>syncing_authentication unknown_machine_outcome: invalid install phase/problem combination => prepared - - -
+  052-000 resolve staging: installation staging resolution is not authorized => prepared - - -
+  052-000 prepared>aborted interrupted: invalid install phase/problem combination => prepared - - -
+  uninstall loki: the database refused
+  052-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  052-000 needs_attention>syncing_authentication -: invalid install transition => prepared - - -
+  install victoria: ok
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  052-001 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  052-001 uninstalling>stopping_sessions -: invalid uninstall transition => uninstalling machine_rejected - -
+  052-002 reconcile applied: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  052-001 uninstalling>restoring_machine -: ok => restoring_machine - - -
+  052-001 restoring_machine>restoring_sessions interrupted: ok => restoring_sessions interrupted - -
+  install tempo: install slot unavailable
+  uninstall grafana: ok
+  052-002 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  052-001 restoring_sessions>needs_attention -: ok => needs_attention - - restoring_sessions
+  install grafana: install slot unavailable
+  052-002 syncing_authentication>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  052-001 resolve: operation may already have effects => needs_attention - - restoring_sessions
+  052-002 aborted>installing -: invalid install transition => aborted authentication_sync_failed - -
+  052-003 prepared>aborted -: ok => aborted - - -
+  052-002 completed>prepared -: invalid install transition => aborted authentication_sync_failed - -
+  052-003 restoring_machine>needs_attention storage_failure: uninstall phase changed; reconcile the same operation => aborted - - -
+  052-002 aborted>completed -: invalid install transition => aborted authentication_sync_failed - -
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["loki"]
+  052-000 after:  => needs_attention interrupted prepared -
+  052-002 after:  => aborted authentication_sync_failed - -
+  052-001 after:  => needs_attention - - restoring_sessions
+  052-003 after:  => aborted - - -
+53
+  uninstall victoria: ok
+  053-000 commit: uninstall completion precondition changed => prepared - - -
+  053-000 resolve: operation may already have effects => prepared - - -
+  053-000 prepared>stopping_sessions interrupted: ok => stopping_sessions interrupted - -
+  053-000 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  053-000 uninstalling>uninstalling -: invalid uninstall transition => uninstalling - - -
+  053-000 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  053-000 machine_uninstalled>completed -: invalid uninstall transition => machine_uninstalled - - -
+  053-000 commit: ok => completed - - -
+  053-000 completed>stopping_sessions -: invalid uninstall transition => completed - - -
+  uninstall loki: ok
+  053-000 completed>restoring_machine -: invalid uninstall transition => completed - - -
+  053-001 prepared>stopping_sessions -: ok => stopping_sessions - - -
+  053-001 commit: uninstall completion precondition changed => stopping_sessions - - -
+  053-000 completed>aborted machine_rejected: invalid uninstall transition => completed - - -
+  053-001 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  053-000 commit: uninstall completion precondition changed => completed - - -
+  053-001 uninstalling>restoring_machine storage_failure: ok => restoring_machine storage_failure storage_failure -
+  053-000 stopping_sessions>needs_attention interrupted: uninstall phase changed; reconcile the same operation => completed - - -
+  053-000 completed>completed -: invalid uninstall transition => completed - - -
+  053-001 restoring_machine>restoring_sessions machine_rejected: ok => restoring_sessions machine_rejected storage_failure -
+  053-001 restoring_sessions>aborted -: invalid uninstall transition => restoring_sessions machine_rejected storage_failure -
+  053-000 commit: uninstall completion precondition changed => completed - - -
+  uninstall victoria: ok
+  053-000 completed>stopping_sessions -: invalid uninstall transition => completed - - -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  053-000 after:  => completed - - -
+  053-001 after:  => needs_attention interrupted storage_failure restoring_sessions
+  053-002 after:  => needs_attention interrupted - prepared
+  053-000 completed>aborted -: invalid uninstall transition => completed - - -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  053-000 after:  => completed - - -
+  053-001 after:  => needs_attention interrupted storage_failure restoring_sessions
+  053-002 after:  => needs_attention interrupted - prepared
+  053-002 needs_attention>uninstalling storage_failure: invalid uninstall transition => needs_attention interrupted - prepared
+  053-000 aborted>completed -: invalid uninstall transition => completed - - -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki", "victoria"]
+  053-000 after:  => completed - - -
+  053-001 after:  => needs_attention interrupted storage_failure restoring_sessions
+  053-002 after:  => needs_attention interrupted - prepared
+54
+  install tempo: ok
+  054-000 resolve staging: installation staging resolution is not authorized => prepared - - -
+  054-000 reconcile unknown:prepared: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  054-000 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  install victoria: ok
+  054-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  054-001 syncing_authentication>installing -: ok => installing - - -
+  054-001 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  uninstall loki: ok
+  054-001 resolve staging: ok => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  054-002 machine_uninstalled>completed storage_failure: invalid uninstall transition => prepared - - -
+  054-000 installing>aborted storage_failure: install transition lacks evidence => aborted preconditions_changed - -
+  install grafana: ok
+  054-003 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  054-002 prepared>aborted -: ok => aborted - - -
+  install victoria: ok
+  054-002 commit: uninstall completion precondition changed => aborted - - -
+  054-000 prepared>aborted transport_not_sent: install evidence changed => aborted preconditions_changed - -
+  054-004 receipt unknown:activating: install receipt compare-and-swap failed => prepared - - -
+  054-002 aborted>restoring_sessions unknown_machine_outcome: invalid uninstall transition => aborted - - -
+  054-004 prepared>needs_attention unknown_machine_outcome: ok => needs_attention unknown_machine_outcome prepared -
+  054-004 abort unsent: ok => aborted transport_not_sent - -
+  054-004 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  054-004 aborted>authentication_pending -: invalid install transition => aborted transport_not_sent - -
+  054-002 aborted>machine_uninstalled -: invalid uninstall transition => aborted - - -
+  restart: fences {"grafana"}, unfinished uninstalls []
+  054-000 after:  => aborted preconditions_changed - -
+  054-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging resolved
+  054-003 after:  => needs_attention interrupted syncing_authentication -
+  054-004 after:  => aborted transport_not_sent - -
+  054-002 after:  => aborted - - -
+55
+  install victoria: ok
+  install tempo again: install slot unavailable
+  install loki: ok
+  055-001 prepared>prepared -: invalid install transition => prepared - - -
+  uninstall tempo: ok
+  055-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  055-001 syncing_authentication>installing -: ok => installing - - -
+  055-001 receipt pending:activating: ok => needs_attention unknown_machine_outcome installing pending:activating
+  055-001 reconcile unknown:staging: staging evidence cannot replace a later Machine phase => needs_attention unknown_machine_outcome installing pending:activating
+  055-002 prepared>stopping_sessions interrupted: ok => stopping_sessions interrupted - -
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  055-002 stopping_sessions>uninstalling machine_rejected: ok => uninstalling machine_rejected - -
+  055-001 reconcile pending:staging: installation is not eligible for terminal receipt reconciliation => needs_attention unknown_machine_outcome installing pending:activating
+  install loki: install slot unavailable
+  uninstall tempo: the database refused
+  055-000 prepared>aborted preconditions_changed: ok => aborted preconditions_changed - -
+  055-001 reconcile unknown:staging: staging evidence cannot replace a later Machine phase => needs_attention unknown_machine_outcome installing pending:activating
+  055-002 uninstalling>machine_uninstalled -: ok => machine_uninstalled - - -
+  055-002 resolve: operation may already have effects => machine_uninstalled - - -
+  055-002 commit: ok => completed - - -
+  055-000 aborted>syncing_authentication -: invalid install transition => aborted preconditions_changed - -
+  restart: fences {"loki"}, unfinished uninstalls []
+  055-000 after:  => aborted preconditions_changed - -
+  055-001 after:  => needs_attention unknown_machine_outcome installing pending:activating
+  055-002 after:  => completed - - -
+  055-002 completed>stopping_sessions -: invalid uninstall transition => completed - - -
+  install tempo: ok
+  055-003 prepared>installing transport_not_sent: invalid install phase/problem combination => prepared - - -
+  055-003 prepared>syncing_authentication transport_not_sent: invalid install phase/problem combination => prepared - - -
+  055-002 completed>machine_uninstalled storage_failure: invalid uninstall transition => completed - - -
+  055-003 prepared>needs_attention preconditions_changed: ok => needs_attention preconditions_changed prepared -
+  install victoria again: install slot unavailable
+  055-003 abort unsent: ok => aborted transport_not_sent - -
+  restart: fences {"loki"}, unfinished uninstalls []
+  055-000 after:  => aborted preconditions_changed - -
+  055-001 after:  => needs_attention unknown_machine_outcome installing pending:activating
+  055-003 after:  => aborted transport_not_sent - -
+  055-002 after:  => completed - - -
+56
+  uninstall loki: ok
+  uninstall tempo: ok
+  install grafana: ok
+  056-002 completed>prepared machine_rejected: invalid install transition => prepared - - -
+  056-002 syncing_authentication>aborted preconditions_changed: install evidence changed => prepared - - -
+  056-001 prepared>aborted unknown_machine_outcome: ok => aborted unknown_machine_outcome - -
+  install tempo: ok
+  056-003 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  056-002 prepared>aborted transport_not_sent: ok => aborted transport_not_sent - -
+  056-003 prepared>completed -: invalid install transition => prepared - - -
+  056-000 resolve: operation may already have effects => prepared - - -
+  056-000 resolve: operation may already have effects => prepared - - -
+  restart: fences {"loki", "tempo"}, unfinished uninstalls ["loki"]
+  056-002 after:  => aborted transport_not_sent - -
+  056-003 after:  => needs_attention interrupted prepared -
+  056-000 after:  => needs_attention interrupted - prepared
+  056-001 after:  => aborted unknown_machine_outcome - -
+  056-000 resolve: ok => aborted interrupted - prepared
+  uninstall victoria: ok
+  056-002 aborted>authentication_pending authentication_sync_failed: invalid install transition => aborted transport_not_sent - -
+  056-003 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted prepared -
+  056-001 aborted>machine_uninstalled -: invalid uninstall transition => aborted unknown_machine_outcome - -
+  restart: fences {"tempo", "victoria"}, unfinished uninstalls ["victoria"]
+  056-002 after:  => aborted transport_not_sent - -
+  056-003 after:  => needs_attention interrupted prepared -
+  056-000 after:  => aborted interrupted - prepared
+  056-001 after:  => aborted unknown_machine_outcome - -
+  056-004 after:  => needs_attention interrupted - prepared
+  056-003 abort unsent: ok => aborted transport_not_sent - -
+  056-003 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  install grafana: ok
+  056-005 prepared>aborted machine_rejected: invalid install phase/problem combination => prepared - - -
+  056-005 resolve staging: installation staging resolution is not authorized => prepared - - -
+  056-002 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  uninstall victoria: the database refused
+  056-005 prepared>installing storage_failure: invalid install phase/problem combination => prepared - - -
+  056-001 resolve: operation may already have effects => aborted unknown_machine_outcome - -
+  056-003 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls ["victoria"]
+  056-002 after:  => aborted transport_not_sent - -
+  056-003 after:  => aborted transport_not_sent - -
+  056-005 after:  => needs_attention interrupted prepared -
+  056-000 after:  => aborted interrupted - prepared
+  056-001 after:  => aborted unknown_machine_outcome - -
+  056-004 after:  => needs_attention interrupted - prepared
+  056-005 abort unsent: ok => aborted transport_not_sent - -
+  056-004 needs_attention>restoring_machine -: invalid uninstall transition => needs_attention interrupted - prepared
+  install loki: ok
+  install tempo: ok
+  056-007 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  install loki: install slot unavailable
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls ["victoria"]
+  056-002 after:  => aborted transport_not_sent - -
+  056-003 after:  => aborted transport_not_sent - -
+  056-005 after:  => aborted transport_not_sent - -
+  056-006 after:  => needs_attention interrupted prepared -
+  056-007 after:  => needs_attention interrupted syncing_authentication -
+  056-000 after:  => aborted interrupted - prepared
+  056-001 after:  => aborted unknown_machine_outcome - -
+  056-004 after:  => needs_attention interrupted - prepared
+57
+  install tempo: ok
+  057-000 prepared>installing -: ok => installing - - -
+  uninstall tempo: uninstall journal capacity exhausted; retained evidence requires review
+  install grafana: ok
+  057-001 resolve staging: installation staging resolution is not authorized => prepared - - -
+  057-000 receipt rejected: ok => aborted machine_rejected - rejected
+  install tempo: ok
+  057-002 authentication_pending>syncing_authentication -: invalid install transition => prepared - - -
+  057-002 prepared>completed -: invalid install transition => prepared - - -
+  uninstall loki: ok
+  install loki: install slot unavailable
+  057-002 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  057-003 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  057-002 syncing_authentication>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  057-003 stopping_sessions>uninstalling -: ok => uninstalling - - -
+  057-002 aborted>syncing_authentication -: invalid install transition => aborted authentication_sync_failed - -
+  057-003 uninstalling>machine_uninstalled unknown_machine_outcome: ok => machine_uninstalled unknown_machine_outcome - -
+  057-002 aborted>installing -: invalid install transition => aborted authentication_sync_failed - -
+  uninstall loki: the database refused
+  057-002 aborted>syncing_authentication -: invalid install transition => aborted authentication_sync_failed - -
+  057-002 reconcile pending:prepared: installation is not eligible for terminal receipt reconciliation => aborted authentication_sync_failed - -
+  057-003 machine_uninstalled>completed -: invalid uninstall transition => machine_uninstalled unknown_machine_outcome - -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["loki"]
+  057-000 after:  => aborted machine_rejected - rejected
+  057-001 after:  => needs_attention interrupted prepared -
+  057-002 after:  => aborted authentication_sync_failed - -
+  057-003 after:  => needs_attention interrupted - machine_uninstalled
+  057-003 resolve: operation may already have effects => needs_attention interrupted - machine_uninstalled
+  057-003 resolve: operation may already have effects => needs_attention interrupted - machine_uninstalled
+  057-003 resolve: operation may already have effects => needs_attention interrupted - machine_uninstalled
+  install loki: install slot unavailable
+  057-002 aborted>needs_attention preconditions_changed: invalid install transition => aborted authentication_sync_failed - -
+  install grafana: install slot unavailable
+  057-002 receipt unknown:activating: install receipt compare-and-swap failed => aborted authentication_sync_failed - -
+  057-001 reconcile applied: installation is not eligible for terminal receipt reconciliation => needs_attention interrupted prepared -
+  restart: fences {"grafana", "loki"}, unfinished uninstalls ["loki"]
+  057-000 after:  => aborted machine_rejected - rejected
+  057-001 after:  => needs_attention interrupted prepared -
+  057-002 after:  => aborted authentication_sync_failed - -
+  057-003 after:  => needs_attention interrupted - machine_uninstalled
+58
+  restart: fences {}, unfinished uninstalls []
+  install grafana: ok
+  058-000 receipt applied: install receipt compare-and-swap failed => prepared - - -
+  restart: fences {"grafana"}, unfinished uninstalls []
+  058-000 after:  => needs_attention interrupted prepared -
+  058-000 authentication_pending>authentication_pending transport_not_sent: invalid install transition => needs_attention interrupted prepared -
+  058-000 abort unsent: ok => aborted transport_not_sent - -
+  058-000 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  058-000 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  058-000 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  058-000 aborted>syncing_authentication -: invalid install transition => aborted transport_not_sent - -
+  058-000 aborted>aborted authentication_sync_failed: invalid install transition => aborted transport_not_sent - -
+  uninstall loki: ok
+  058-000 aborted>completed -: invalid install transition => aborted transport_not_sent - -
+  058-000 abort unsent: install was not retired before dispatch => aborted transport_not_sent - -
+  058-001 prepared>stopping_sessions storage_failure: ok => stopping_sessions storage_failure - -
+  install loki: install slot unavailable
+  058-001 stopping_sessions>uninstalling unknown_machine_outcome: ok => uninstalling unknown_machine_outcome - -
+  058-000 aborted>prepared -: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"loki"}, unfinished uninstalls ["loki"]
+  058-000 after:  => aborted transport_not_sent - -
+  058-001 after:  => needs_attention interrupted - uninstalling
+  install grafana again: install slot unavailable
+  058-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  058-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  058-000 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  058-001 resolve: operation may already have effects => needs_attention interrupted - uninstalling
+  058-000 aborted>aborted authentication_sync_failed: invalid install transition => aborted transport_not_sent - -
+  058-000 reconcile unknown:staging: installation is not eligible for terminal receipt reconciliation => aborted transport_not_sent - -
+  install victoria: ok
+  uninstall victoria: uninstall journal capacity exhausted; retained evidence requires review
+  058-002 reconcile pending:activating: installation is not eligible for terminal receipt reconciliation => prepared - - -
+  restart: fences {"loki", "victoria"}, unfinished uninstalls ["loki"]
+  058-000 after:  => aborted transport_not_sent - -
+  058-002 after:  => needs_attention interrupted prepared -
+  058-001 after:  => needs_attention interrupted - uninstalling
+  058-001 needs_attention>prepared -: invalid uninstall transition => needs_attention interrupted - uninstalling
+  058-002 receipt applied: install receipt compare-and-swap failed => needs_attention interrupted prepared -
+  install tempo: ok
+  restart: fences {"loki", "tempo", "victoria"}, unfinished uninstalls ["loki"]
+  058-000 after:  => aborted transport_not_sent - -
+  058-002 after:  => needs_attention interrupted prepared -
+  058-003 after:  => needs_attention interrupted prepared -
+  058-001 after:  => needs_attention interrupted - uninstalling
+59
+  install grafana: ok
+  059-000 prepared>aborted storage_failure: invalid install phase/problem combination => prepared - - -
+  restart: fences {"grafana"}, unfinished uninstalls []
+  059-000 after:  => needs_attention interrupted prepared -
+  059-000 abort unsent: ok => aborted transport_not_sent - -
+  install grafana: ok
+  059-001 prepared>syncing_authentication -: ok => syncing_authentication - - -
+  059-001 syncing_authentication>aborted unknown_machine_outcome: invalid install phase/problem combination => syncing_authentication - - -
+  059-001 syncing_authentication>installing -: ok => installing - - -
+  059-001 receipt unknown:staging: ok => needs_attention unknown_machine_outcome installing unknown:staging
+  install tempo: ok
+  059-002 prepared>aborted authentication_sync_failed: ok => aborted authentication_sync_failed - -
+  059-002 aborted>aborted unknown_machine_outcome: invalid install transition => aborted authentication_sync_failed - -
+  059-000 completed>installing -: invalid install transition => aborted transport_not_sent - -
+  install victoria: ok
+  059-003 prepared>prepared -: invalid install transition => prepared - - -
+  059-000 aborted>machine_acknowledged -: invalid install transition => aborted transport_not_sent - -
+  restart: fences {"grafana", "victoria"}, unfinished uninstalls []
+  059-000 after:  => aborted transport_not_sent - -
+  059-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging
+  059-002 after:  => aborted authentication_sync_failed - -
+  059-003 after:  => needs_attention interrupted prepared -
+  install loki: ok
+  install victoria again: install slot unavailable
+  install loki: install slot unavailable
+  059-004 prepared>completed -: invalid install transition => prepared - - -
+  restart: fences {"grafana", "loki", "victoria"}, unfinished uninstalls []
+  059-000 after:  => aborted transport_not_sent - -
+  059-001 after:  => needs_attention unknown_machine_outcome installing unknown:staging
+  059-002 after:  => aborted authentication_sync_failed - -
+  059-003 after:  => needs_attention interrupted prepared -
+  059-004 after:  => needs_attention interrupted prepared -
