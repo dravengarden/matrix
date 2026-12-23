@@ -10,7 +10,7 @@ use super::{directory, open_home};
 use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
 use crate::store::Store;
-use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript};
+use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
 use crate::transcript::import::{Handover, copy, finish, is_moved};
 
 /// What the read interface has to say about a row without its content.
@@ -47,7 +47,7 @@ fn expected(whole: &[Row], find: &Find<'_>) -> Vec<Row> {
     rows
 }
 
-async fn ask(rows: &mut Transcript) -> String {
+async fn ask(rows: &mut Transcript<'_>) -> String {
     let whole = rows.find(&Find::default()).await.unwrap();
     let bounds = rows.bounds(0..u64::MAX).await.unwrap();
     assert_eq!(usize::try_from(bounds.count).unwrap(), whole.len());
@@ -165,6 +165,80 @@ async fn a_moved_session_is_never_read_from_its_old_rows() {
     assert_eq!(old.db.execute(marks, []).unwrap(), 2);
     let store = located(&old, home.path()).await;
     assert_eq!(count(&store, "s").await.unwrap(), ROWS);
+}
+
+/// The number of rows that a transaction of the main Store sees, `None` for a
+/// moved session.
+async fn count_in(tx: &mut sqlx::SqliteConnection, id: &str) -> Option<u64> {
+    match Store::transcript_in(tx, id).await.unwrap() {
+        Within::Here(mut rows) => Some(rows.bounds(0..u64::MAX).await.unwrap().count),
+        Within::Moved => None,
+    }
+}
+
+#[tokio::test]
+async fn a_transaction_reads_its_own_rows_and_none_of_a_moved_session() {
+    use sqlx::Connection as _;
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    small(&old, "stays").await;
+    let url = format!("sqlite://{}", old.db.path().unwrap());
+    let mut db = sqlx::SqliteConnection::connect(&url).await.unwrap();
+
+    let mut tx = db.begin().await.unwrap();
+    let last = "DELETE FROM events WHERE session_id='stays' AND seq=0";
+    sqlx::query(last).execute(&mut *tx).await.unwrap();
+    assert_eq!(count_in(&mut tx, "stays").await, Some(ROWS - 1));
+    // The same answers as from outside, and the transaction goes on afterwards.
+    let Within::Here(mut rows) = Store::transcript_in(&mut *tx, "s").await.unwrap() else {
+        panic!("not moved yet");
+    };
+    let inside = ask(&mut rows).await;
+    drop(rows);
+    let outside = ask(&mut old.store.transcript("s").await.unwrap()).await;
+    assert_eq!(inside, outside);
+    assert_eq!(count_in(&mut tx, "stays").await, Some(ROWS - 1));
+    tx.rollback().await.unwrap();
+    assert_eq!(count_in(&mut db, "stays").await, Some(ROWS));
+
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    assert_eq!(count_in(&mut db, "s").await, None);
+    assert_eq!(count_in(&mut db, "stays").await, Some(ROWS));
+}
+
+#[tokio::test]
+async fn the_marks_follow_the_ledger_at_start() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    for id in ["restored", "crashed", "never", "elsewhere"] {
+        small(&old, id).await;
+    }
+    for id in ["restored", "crashed"] {
+        let moved = finish(&old.gate, &old.store, &ledger, id, Handover::default(), 5).await;
+        assert!(moved.unwrap().is_some());
+    }
+    old.store.unmark_transcript("restored").await.unwrap();
+    old.store.mark_transcript("crashed", false).await.unwrap();
+    old.store.mark_transcript("never", false).await.unwrap();
+    old.store.mark_transcript("elsewhere", true).await.unwrap();
+    let located = old.store.locate_transcripts(home.path().to_owned());
+    located.await.unwrap();
+    for _ in 0..2 {
+        old.store.settle_transcript_marks().await.unwrap();
+        let marks = "SELECT substr(key,27)||'='||value FROM settings
+            WHERE key LIKE 'transcript_ledger:session:%' ORDER BY key";
+        let mut marks = old.db.prepare(marks).unwrap();
+        let marks = marks.query_map([], |row| row.get(0)).unwrap();
+        let marks: Vec<String> = marks.collect::<Result<_, _>>().unwrap();
+        let moved = ["crashed", "elsewhere", "restored"];
+        assert_eq!(marks, moved.map(|id| format!("{id}=\"moved\"")));
+    }
+    assert_eq!(count(&old.store, "never").await.unwrap(), ROWS);
+    assert!(count(&old.store, "elsewhere").await.is_err());
 }
 
 /// A move that fails before its commit leaves no mark behind.

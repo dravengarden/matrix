@@ -1700,6 +1700,19 @@ async fn retirement_settles_only_rejected_enrolled_intake_registrations() {
             .filter(|(id, _)| !settled.contains(&id.as_str()))
             .collect::<Vec<_>>()
     };
+    // Nothing settles while nobody can tell whether the transcript is empty.
+    store.mark_transcript("intake", true).await.unwrap();
+    let settleable = store.live_retired_default_sessions_settleable();
+    assert!(
+        settleable
+            .await
+            .unwrap()
+            .iter()
+            .all(|(_, settles)| !settles)
+    );
+    let settled = store.settle_retired_intake_registrations().await;
+    assert!(settled.unwrap().is_empty());
+    store.unmark_transcript("intake").await.unwrap();
     assert_eq!(
         store
             .live_retired_default_sessions_settleable()

@@ -731,6 +731,19 @@ export function readCacheTelemetryAudit(
       });
     }
 
+    // The turns of a session that moved to the home ledger are not in `events`.
+    const hasSettings = db
+      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+      .get();
+    const moved = hasSettings
+      ? db
+          .query("SELECT 1 FROM settings WHERE key GLOB 'transcript_ledger:session:*' LIMIT 1")
+          .get()
+      : null;
+    if (moved !== null) {
+      throw new Error("transcript_unavailable: sessions have moved to the home ledger");
+    }
+
     // Fallback reader matches queries.rs exactly:
     // - Find the nearest preceding canonical TurnEnd by `(session_id, seq)`
     //   across ALL history (not filtered by `since`) so the first in-window turn
