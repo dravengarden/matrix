@@ -20,6 +20,7 @@ use std::collections::HashMap;
 mod echo;
 mod moved;
 mod projection;
+pub(in crate::store) use projection::joined_a_turn;
 mod tables;
 mod told;
 pub(in crate::store) use projection::{

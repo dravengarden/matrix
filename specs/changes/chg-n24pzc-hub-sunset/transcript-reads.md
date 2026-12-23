@@ -34,12 +34,12 @@ tools outside the Store.
 | --- | --- | --- |
 | `restore.rs`, `sqlite/startup.rs`: `load_restore_index` | Per session at start: count, first, last, context marker, turn evidence, sign-in needed, last activity | `bounds`, `outline`, `find` newest by kind |
 | the same: `load_restore_tail` | Newest rows up to a byte limit | `find` newest with `bytes` |
-| `session_lineage/explore.rs`: summaries, bounds, `lineage_question_page_at` | Questions over a chain of forks | `forked_transcript`, then as above |
-| `session_lineage/sqlite.rs`, `pg.rs`: `session_has_live_events_before`, `read_history_page_in_tx` | Paging into a parent | `forked_transcript`, `bounds`, `find` |
+| `session_lineage/explore.rs`: summaries, bounds, `lineage_question_page_at` | Questions over a chain of forks | `Store::ledger_lineage` for a moved parent; the query stays for others (done) |
+| `session_lineage/sqlite.rs`, `pg.rs`: `session_has_live_events_before`, `read_history_page_in_tx` | Paging into a parent | The same. The edge is read again after the rows, which are in the other database (done) |
 | the same: `seal_session_prefix_*` | Copy a parent's rows to the archive before a clear or delete. **T** | None: the ledger holds the rows for the fork |
 | the same: `prune_*_artifacts` | Images that rows name | `Store::ledger_images` (done) |
-| `session_lineage/turns_and_receipts.rs`: `find_message_turn_before_seq`, `latest_context_clear_seq` | Where a fork starts | `outline` by kind, `find` for the message ID |
-| `context_start.rs`: `latest_context_boundary`, `context_opening_prompt_rows` | Start of the current context | `find` newest by kind; `find` by kind |
+| `session_lineage/turns_and_receipts.rs`: `find_message_turn_before_seq`, `latest_context_clear_seq` | Where a fork starts | `Store::ledger_transcript`: `outline` by kind, `find` for the message ID (done) |
+| `context_start.rs`: `latest_context_boundary`, `context_opening_prompt_rows` | Start of the current context | The same: `find` newest by kind; `find` by kind (done) |
 | `transcript_anchors.rs`: `transcript_anchor`, `subagent_anchor_row`, `subagent_anchor_page` | The row of a key | `anchor`, `anchored` |
 | the same: `recent_transcript_anchors`, `recent_subagent_snapshots` | Anchor index at start, over all sessions | A method over all moved sessions is missing |
 | the same: `calls_missing_anchor` | Calls without a row, joined with calls | Two steps, `anchor` |

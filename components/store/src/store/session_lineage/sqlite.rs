@@ -3,7 +3,7 @@ use crate::store::observed_sql as sql;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use chrono::Utc;
 use futures::TryStreamExt as _;
 use sqlx::{Row as _, Sqlite, Transaction};
@@ -13,8 +13,10 @@ use super::{
     LineageHistoryPage, MAX_MATERIALIZED_HOPS, decode_lineage_events, empty_sealed_page,
     next_segment_id, to_i64_seq,
 };
+use crate::store::Store;
 use crate::store::eval_sources::pre_delete::Prepared;
 use crate::store::sqlite::SqliteStorage;
+use crate::store::transcripts::Within;
 
 #[derive(sqlx::FromRow)]
 struct SqliteEdgeRow {
@@ -318,34 +320,74 @@ impl SqliteStorage {
         page_size: usize,
     ) -> Result<LineageHistoryOutcome> {
         let mut tx = sql::begin(&self.pool).await?;
-        let row = sql::query_as::<_, SqliteEdgeRow>(&format!(
-            "{EDGE_SELECT} WHERE child_session_id = ?1 AND parent_session_id = ?2 \
-             AND NOT display_detached ORDER BY hop_order ASC LIMIT 1"
-        ))
-        .bind(child_session_id)
-        .bind(hop_parent_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .context("SELECT SQLite snapshot lineage edge")?;
-        let Some(edge) = row.map(LineageEdge::from) else {
-            return Ok(LineageHistoryOutcome::NotFound);
+        let found = display_edge_in_tx(
+            &mut tx,
+            child_session_id,
+            hop_parent_id,
+            owner_user_id,
+            expected_edge_version,
+        );
+        let edge = match found.await? {
+            Ok(edge) => edge,
+            Err(outcome) => return Ok(outcome),
         };
-        if let Some(owner) = owner_user_id
-            && edge.owner_user_id != owner
-        {
-            return Ok(LineageHistoryOutcome::NotFound);
-        }
-        if let Some(expected) = expected_edge_version
-            && expected != edge.edge_version
-        {
-            return Ok(LineageHistoryOutcome::VersionConflict {
-                current_version: edge.edge_version,
-            });
-        }
         let page = read_history_page_in_tx(&mut tx, &edge, before_seq, page_size).await?;
         sql::commit(tx).await?;
         Ok(LineageHistoryOutcome::Page(page))
     }
+
+    /// The edge that shows `hop_parent_id` in the child, or why it does not.
+    pub(super) async fn display_edge(
+        &self,
+        child_session_id: &str,
+        hop_parent_id: &str,
+        owner_user_id: Option<&str>,
+        expected_edge_version: Option<u64>,
+    ) -> Result<Result<LineageEdge, LineageHistoryOutcome>> {
+        let mut tx = sql::begin(&self.pool).await?;
+        display_edge_in_tx(
+            &mut tx,
+            child_session_id,
+            hop_parent_id,
+            owner_user_id,
+            expected_edge_version,
+        )
+        .await
+    }
+}
+
+async fn display_edge_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    child_session_id: &str,
+    hop_parent_id: &str,
+    owner_user_id: Option<&str>,
+    expected_edge_version: Option<u64>,
+) -> Result<Result<LineageEdge, LineageHistoryOutcome>> {
+    let row = sql::query_as::<_, SqliteEdgeRow>(&format!(
+        "{EDGE_SELECT} WHERE child_session_id = ?1 AND parent_session_id = ?2 \
+             AND NOT display_detached ORDER BY hop_order ASC LIMIT 1"
+    ))
+    .bind(child_session_id)
+    .bind(hop_parent_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .context("SELECT SQLite snapshot lineage edge")?;
+    let Some(edge) = row.map(LineageEdge::from) else {
+        return Ok(Err(LineageHistoryOutcome::NotFound));
+    };
+    if let Some(owner) = owner_user_id
+        && edge.owner_user_id != owner
+    {
+        return Ok(Err(LineageHistoryOutcome::NotFound));
+    }
+    if let Some(expected) = expected_edge_version
+        && expected != edge.edge_version
+    {
+        return Ok(Err(LineageHistoryOutcome::VersionConflict {
+            current_version: edge.edge_version,
+        }));
+    }
+    Ok(Ok(edge))
 }
 
 async fn read_history_page_in_tx(
@@ -401,6 +443,14 @@ async fn read_history_page_in_tx(
             edge_version: edge.edge_version,
         });
     }
+    // Its old rows would be wrong. The caller asks the ledger first, so this is a
+    // change in between.
+    let kept = Store::transcript_in(&mut **tx, &edge.parent_session_id).await?;
+    ensure!(
+        matches!(kept, Within::Here(_)),
+        "transcript_unavailable: the rows of {} are in the ledger",
+        edge.parent_session_id
+    );
     let raw: Vec<(i64, String)> = sql::query_as(
         "SELECT seq, payload FROM events \
          WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",

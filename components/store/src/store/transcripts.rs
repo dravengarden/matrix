@@ -24,6 +24,7 @@ use crate::actor_ledger::LocalCas;
 
 #[cfg(test)]
 mod direct_reads;
+mod lineage;
 mod pages;
 
 /// What a row holds.
@@ -868,30 +869,9 @@ impl Store {
         let mut main = sql::begin(&db.pool).await.context("open transcript")?;
         // This read begins the snapshot. A move marks the session before it
         // commits, so without a mark these rows are the transcript.
-        let mark: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
-            .bind(mark_key(session_id))
-            .fetch_optional(&mut *main)
-            .await
-            .context("ask where the transcript is")?;
-        let home = self.transcripts.0.get();
-        let home = home.filter(|home| mark.is_some() || home.in_use.load(Ordering::Acquire));
-        if let Some(home) = home {
-            let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
-            if let Some(visible) = kept(&mut ledger, session_id, reader).await? {
-                return Ok(Transcript {
-                    session_id: session_id.to_owned(),
-                    snapshot: Snapshot::Sqlite(Tx::Own(ledger)),
-                    dialect: &LEDGER,
-                    visible,
-                    objects: Some(home.objects.clone()),
-                });
-            }
+        if let Some(moved) = self.moved_transcript(&mut main, session_id, reader).await? {
+            return Ok(moved);
         }
-        // Only the ledger can tell that a move did not happen.
-        ensure!(
-            mark.is_none() || (home.is_some() && mark.as_deref() == Some(MOVING)),
-            "transcript_unavailable: {session_id} has moved to a ledger that does not have it here"
-        );
         let visible = main_rows!(&mut main, session_id, reader);
         Ok(Transcript {
             session_id: session_id.to_owned(),
@@ -900,6 +880,53 @@ impl Store {
             visible,
             objects: None,
         })
+    }
+
+    /// The transcript for this reader, only when the ledger keeps it.
+    async fn if_in_ledger(
+        &self,
+        session_id: &str,
+        reader: As<'_>,
+    ) -> Result<Option<Transcript<'static>>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(None);
+        };
+        let mut main = sql::begin(&db.pool).await.context("open transcript")?;
+        self.moved_transcript(&mut main, session_id, reader).await
+    }
+
+    /// `None` when the rows in `main` are the transcript.
+    async fn moved_transcript(
+        &self,
+        main: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+        session_id: &str,
+        reader: As<'_>,
+    ) -> Result<Option<Transcript<'static>>> {
+        let mark: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
+            .bind(mark_key(session_id))
+            .fetch_optional(&mut **main)
+            .await
+            .context("ask where the transcript is")?;
+        let home = self.transcripts.0.get();
+        let home = home.filter(|home| mark.is_some() || home.in_use.load(Ordering::Acquire));
+        if let Some(home) = home {
+            let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
+            if let Some(visible) = kept(&mut ledger, session_id, reader).await? {
+                return Ok(Some(Transcript {
+                    session_id: session_id.to_owned(),
+                    snapshot: Snapshot::Sqlite(Tx::Own(ledger)),
+                    dialect: &LEDGER,
+                    visible,
+                    objects: Some(home.objects.clone()),
+                }));
+            }
+        }
+        // Only the ledger can tell that a move did not happen.
+        ensure!(
+            mark.is_none() || (home.is_some() && mark.as_deref() == Some(MOVING)),
+            "transcript_unavailable: {session_id} has moved to a ledger that does not have it here"
+        );
+        Ok(None)
     }
 
     /// Mark the session before the commit that moves it, and `done` after it.
