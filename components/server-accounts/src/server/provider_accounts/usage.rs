@@ -1177,6 +1177,9 @@ pub async fn run(state: Arc<AppState>) {
 }
 
 #[cfg(test)]
+pub(super) mod native_target_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

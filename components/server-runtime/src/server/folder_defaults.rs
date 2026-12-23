@@ -409,6 +409,35 @@ mod tests {
         }
     }
 
+    /// A changed digest is a changed answer.
+    #[test]
+    fn random_machines_are_chosen_as_recorded() {
+        use super::super::automations::placement_tests::{MACHINES, Rng, some_machines};
+        use sha2::{Digest as _, Sha256};
+        let policy = crate::project_placement::Configuration::bootstrap(None);
+        let mut rng = Rng(53);
+        let mut digest = Sha256::new();
+        for _ in 0..50_000 {
+            let mut machines = some_machines(&mut rng, 4);
+            for machine in &mut machines {
+                machine.connection_mode = rng.of(&["local", "outbound_wss"]).into();
+            }
+            let connected = rng.below(16);
+            let chosen = select_workspace(
+                &machines,
+                &policy,
+                |id| connected >> MACHINES.iter().position(|m| *m == id).unwrap() & 1 == 1,
+                rng.of(&[None, None, Some("hawk"), Some("nowhere")]),
+                rng.of(&[None, Some("p2"), Some("matrix"), Some("columbus")]),
+            );
+            digest.update(format!("{chosen:?}\n"));
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "1ae1e3c37e38b8c3e5f6db90f14ff41027934eb6509dfaa0367a267ec3a17d9c"
+        );
+    }
+
     #[test]
     fn automatic_placement_respects_explicit_bindings_and_revocation() {
         let machine = |id: &str, mode: &str| crate::store::MachineRecord {

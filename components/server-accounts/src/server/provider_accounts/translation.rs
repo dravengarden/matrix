@@ -467,6 +467,39 @@ pub async fn owns_codex_account(
 mod tests {
     use super::*;
 
+    /// A changed digest is a changed answer.
+    #[test]
+    fn random_candidates_are_ordered_as_recorded() {
+        const MACHINES: [&str; 4] = ["falcon", "hawk", "ovh", "sparrow"];
+        let mut rng = super::super::usage::native_target_tests::Rng(52);
+        let mut digest = sha2::Sha256::new();
+        for _ in 0..200_000 {
+            let mut some = |of: u64| {
+                let chosen = MACHINES.into_iter().filter(|_| rng.below(of) > 0);
+                chosen.map(str::to_owned).collect::<Vec<_>>()
+            };
+            let (connected, preferred) = (some(4), some(2));
+            let candidates: Vec<_> = some(4)
+                .into_iter()
+                .map(|machine_id| Candidate {
+                    machine_id,
+                    current: rng.below(4) > 0,
+                    translation: rng.below(4) > 0,
+                    admission: rng.below(4) > 0,
+                    allowed: rng.below(2) > 0,
+                })
+                .collect();
+            let pinned =
+                (rng.below(3) == 0).then(|| MACHINES[usize::try_from(rng.below(4)).unwrap()]);
+            let ordered = order(pinned, &preferred, &connected, &candidates);
+            digest.update(format!("{ordered:?}\n"));
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "34505b4e45713df577b3840f702c5e62b70a055c8ae49334fde05af1616a3dad"
+        );
+    }
+
     fn candidate(machine: &str) -> Candidate {
         Candidate {
             machine_id: machine.into(),

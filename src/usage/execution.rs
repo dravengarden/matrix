@@ -184,6 +184,10 @@ impl UsageService {
 }
 
 #[cfg(test)]
+#[path = "execution_route_tests.rs"]
+mod route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::machine_protocol::PluginInventory;

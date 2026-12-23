@@ -10,6 +10,8 @@ pub mod auth;
 mod effects;
 pub mod engine;
 pub mod ledger;
+#[cfg(test)]
+pub(super) mod placement_tests;
 mod push;
 #[cfg(test)]
 mod tests;
