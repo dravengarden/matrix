@@ -78,6 +78,7 @@ the dependency, and replace the `#[path]` module with
 | A running turn across a restart | `restart` | `runtime_reconciliation.rs` | done; which worker a Machine reported stays |
 | Background work and what pins a worker | `background` | `worker_background.rs` | done |
 | Reservation of a dormant session for another agent or for maintenance | `advance` | `session_agent_advance.rs` | done; installing the committed move stays |
+| Leases, notices and rounds of work for a session | `work` | none; calls and the session actor | types only |
 | Status and lifecycle transitions | - | `hub_events.rs`, `src/core.rs` | remaining, last: every family observes them |
 
 Not rules, and not meant for this crate: broadcast and synchronization
