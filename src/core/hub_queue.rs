@@ -15,6 +15,7 @@ pub use drafts::{
     RecoveryActivationReservation, RecoveryReserveErr,
 };
 mod explicit_intent;
+mod missed_timers;
 mod retry;
 mod returned_cancels;
 pub(in crate::core) use returned_cancels::LateCancel;
@@ -258,6 +259,7 @@ impl Hub {
             clearing: s.clear_pending,
             moving: s.handoff_fences.blocks_dispatch(),
             fork_staging: s.native_fork_staging,
+            unread: s.history_unavailable,
         }
     }
 

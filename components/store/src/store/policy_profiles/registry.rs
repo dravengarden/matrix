@@ -1,8 +1,12 @@
 //! Append-only owner registries. Only closed enum variants select SQL identifiers.
-use super::{EffectivePolicy, snapshot::canonical};
+use super::{
+    EffectivePolicy,
+    rules::{self, Adoption},
+    snapshot::canonical,
+};
 use crate::store::{
     PostgresStorage, SqliteStorage, StorageBackend, Store, mcp_servers::Server,
-    observed_sql as sql, reader_floor::AgentRevision, skills::Skill,
+    observed_sql as sql, portolan::authorization, reader_floor::AgentRevision, skills::Skill,
 };
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -69,7 +73,7 @@ pub struct Selection {
     pub revision: i64,
     pub constraints: Option<EffectivePolicy>,
 }
-fn matches_projection(
+pub(super) fn matches_projection(
     wanted: &Resource,
     stored: Resource,
     limits: Option<&EffectivePolicy>,
@@ -132,48 +136,23 @@ macro_rules! registry {
                 set: &[Selection],
             ) -> Result<()> {
                 let previous=self.bound_resources(tx,owner,agent,number-1).await?;
-                let mut remaining = projection(d);
-                let Resource::Profile(legacy)=remaining.remove(0) else {anyhow::bail!("missing_profile")};
-                let mut combined=EffectivePolicy::default();
-                let mut skills=Vec::new();
+                let mut adoption = Adoption::new(d, &previous)?;
                 for pin in set {
-                    let table = match pin.id.split_once('-').map(|p| p.0) {
-                        Some("pol") => "policy_profiles",
-                        Some("skl") => "skills",
-                        Some("mcp") => "mcp_servers",
-                        _ => anyhow::bail!("invalid_resource"),
-                    };
-                    let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND ($4 OR (archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)))")).bind(owner).bind(&pin.id).bind(pin.revision).bind(previous.iter().any(|b|b.selection==*pin)).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
-                    let (version, resource): (u8, Resource) = serde_json::from_str(&payload)?;
-                    ensure!(
-                        version == 1
-                            && resource.table().0 == table
-                            && resource.payload()? == (digest, payload),
-                        "invalid_resource"
-                    );
-                    if let Resource::Profile(mut policy)=resource {
-                        if let Some(limits)=&pin.constraints{policy.restrict(limits);}
-                        combined.restrict(&policy);
-                    }else{
-                        if let Resource::Skill(skill)=&resource{
-                            skills.push(skill.clone());
-                        }
-                        let old=previous.iter().find(|b|b.definition.identity()==resource.identity());
-                        if !old.is_some_and(|b|b.allows(&resource,pin)){
-                            let req=crate::store::portolan::authorization::request().context("step_up_required")?;
-                            req.check(owner,true)?;
-                            ensure!(matches!(req.purpose,crate::store::portolan::authorization::Purpose::AgentPatch{..}) && req.digest==adoption_digest(owner,agent,number-1,set),"step_up_required");
-                        }
-                        let index=remaining.iter().position(|wanted|matches_projection(wanted,resource.clone(),pin.constraints.as_ref())).context("rollback_mismatch")?;
-                        remaining.swap_remove(index);
-                    }
+                    let table = rules::table_of(pin)?;
+                    let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND ($4 OR (archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)))")).bind(owner).bind(&pin.id).bind(pin.revision).bind(adoption.keeps(pin)).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
+                    adoption.add(pin, payload, digest, || {
+                        let req = authorization::request().context("step_up_required")?;
+                        req.check(owner, true)?;
+                        ensure!(
+                            matches!(req.purpose, authorization::Purpose::AgentPatch { .. })
+                                && req.digest == adoption_digest(owner, agent, number - 1, set),
+                            "step_up_required"
+                        );
+                        Ok(())
+                    })?;
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                 }
-                let mut admitted=combined.clone();
-                admitted.restrict(&legacy);
-                ensure!(skills.iter().all(|skill|skill.compatible(&d.runtime,agent,&admitted)),"incompatible_skill");
-                ensure!(remaining.is_empty() && combined.rollback_parity(&legacy).is_ok(),"rollback_mismatch");
-                Ok(())
+                adoption.finish(d, agent)
             }
             pub(in crate::store) async fn index_resources(
                 &self,
@@ -197,10 +176,10 @@ macro_rules! registry {
                     if let Some(payload)=previous{
                         let old:AgentRevision=serde_json::from_str(&payload)?;
                         previous_pins=self.bound_resources(tx,owner,agent,number-1).await?;
-                        ensure!(previous_pins.iter().filter(|b|b.definition.identity().is_some()).count()==old.skills.len()+old.mcp_bindings.len(),"missing_resource");
+                        rules::complete(&old, &previous_pins)?;
                         let shared:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND (b.constraints IS NOT NULL OR EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) OR EXISTS(SELECT 1 FROM policy_profiles h WHERE h.owner_user_id=b.owner_user_id AND h.id=b.resource_id AND h.revision>b.resource_revision))) OR (SELECT COUNT(*) FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3)>1").bind(owner).bind(agent).bind(number-1).fetch_one(&mut **tx).await?;
                         if shared{
-                            ensure!(old.tool_ceiling()==d.tool_ceiling() && old.concurrency==d.concurrency && old.budgets==d.budgets,"explicit_profile_adoption_required");
+                            rules::keeps_profile(&old, d)?;
                             sql::query("INSERT INTO agent_policy_profiles(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) SELECT owner_user_id,agent_id,$4,resource_id,resource_revision,constraints FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3").bind(owner).bind(agent).bind(number-1).bind(number).execute(&mut **tx).await?;
                             carry.insert("policy_profiles");
                         }
@@ -209,12 +188,7 @@ macro_rules! registry {
                 for resource in projection(d) {
                     if carry.contains(resource.table().0){continue;}
                     let (table, _) = resource.table();
-                    if let Some(identity)=resource.identity()
-                      && let Some(old)=previous_pins.iter().find(|b|b.definition.identity()==Some(identity)){
-                        let pin=&old.selection;
-                        if let Resource::Skill(skill)=&old.definition{
-                            ensure!(skill.compatible(&d.runtime,agent,&EffectivePolicy{tools:d.tool_ceiling(),..Default::default()}),"incompatible_skill");
-                        }
+                    if let Some(pin)=rules::kept(&resource,&previous_pins,d,agent)? {
                         sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                         continue;
                     }
@@ -278,29 +252,7 @@ impl Store {
         expected: Option<(&str, i64)>,
         archive: bool,
     ) -> Result<(String, i64)> {
-        ensure!(
-            !owner.is_empty()
-                && expected.is_none_or(
-                    |(id, n)| n > 0 && id.starts_with(&format!("{}-", resource.table().1))
-                )
-                && (!archive || expected.is_some()),
-            "invalid_resource"
-        );
-        match resource {
-            Resource::Profile(p) => ensure!(
-                p.sandboxes.as_ref().is_none_or(|s| !s.is_empty()),
-                "invalid_profile"
-            ),
-            Resource::Skill(s) => ensure!(
-                !s.runtimes.is_empty() && !s.catalog_id.is_empty(),
-                "invalid_skill"
-            ),
-            Resource::Mcp(m) => ensure!(
-                m.supported() && !m.tools.is_empty() && !m.name.is_empty(),
-                "invalid_mcp"
-            ),
-            _ => anyhow::bail!("unresolved_resource"),
-        }
+        rules::appendable(owner, resource, expected, archive)?;
         let barrier = self.portolan.admit().await?;
         macro_rules! append {
             ($db:expr) => {{
@@ -345,33 +297,10 @@ impl Store {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct ProfileRow {
-    id: String,
-    revision: i64,
-    payload: String,
-    digest: String,
-    agent_id: String,
-    shared: bool,
-}
 impl Store {
     /// One card per pinned revision. A newer head does not change a consumer's view.
     pub async fn profile_cards(&self, owner: &str) -> Result<Vec<Card>> {
-        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.agent_id,EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) AS shared FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE p.owner_user_id=$1 AND a.archived=FALSE ORDER BY p.id,p.revision,b.agent_id";
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as::<_, ProfileRow>(QUERY)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, ProfileRow>(QUERY)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        };
+        let rows = self.catalog().cards(owner).await?;
         let mut cards = Vec::<Card>::new();
         for row in rows {
             if let Some(card) = cards
@@ -407,29 +336,10 @@ impl Store {
         agent: &str,
         revision: i64,
     ) -> Result<Vec<super::Floor>> {
-        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.constraints FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 ORDER BY p.id";
-        type Row = (String, i64, String, String, Option<String>);
-        let rows: Vec<Row> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(QUERY)
-                    .bind(owner)
-                    .bind(agent)
-                    .bind(revision)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(QUERY)
-                    .bind(owner)
-                    .bind(agent)
-                    .bind(revision)
-                    .fetch_all(&db.pool)
-                    .await?
-            }
-        };
+        let rows = self.catalog().profiles(owner, agent, revision).await?;
         ensure!(!rows.is_empty(), "missing_policy_profile");
         rows.into_iter()
-            .map(|(id, n, payload, digest, limits)| {
+            .map(|(id, n, limits, payload, digest)| {
                 let (schema, resource): (u8, Resource) = serde_json::from_str(&payload)?;
                 ensure!(
                     schema == 1 && resource.payload()? == (digest, payload),

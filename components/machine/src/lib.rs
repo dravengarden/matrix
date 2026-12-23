@@ -37,6 +37,12 @@ pub use cowboy::{
 pub use matrix_cli::machine_components;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use matrix_cli::machine_install;
+/// The Controller's own reading of a Claude refusal, compiled here from the
+/// same file: the store builds its account controls for the Controller only,
+/// and its module list is part of the worker generation.
+#[cfg(feature = "machine-host")]
+#[path = "../../store/src/account_controls/claude_refusal.rs"]
+pub mod claude_refusal;
 #[cfg(feature = "machine-host")]
 pub mod provider_usage_spool;
 

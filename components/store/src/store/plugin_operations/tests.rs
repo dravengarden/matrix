@@ -2,6 +2,7 @@ use super::*;
 use crate::plugin_operation::fixture;
 use crate::store::observed_sql as sql;
 
+mod random_journal;
 mod resolution;
 
 async fn advance_to_machine_commit(store: &Store, intent: &UninstallIntent) {

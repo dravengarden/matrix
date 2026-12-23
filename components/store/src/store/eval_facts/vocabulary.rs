@@ -261,6 +261,7 @@ pub(super) const DELEGATION_ERROR_CODES: &[&str] = &[
     "operation_conflict",
     "permission_denied",
     "preset_outside_tier",
+    "prompt_unconfirmed",
     "rate_limited",
     "refusal",
     "review_incomplete",

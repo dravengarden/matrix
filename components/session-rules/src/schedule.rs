@@ -43,6 +43,14 @@ pub fn unattended(earlier: u32) -> Option<u32> {
     (count <= MAX_UNATTENDED).then_some(count)
 }
 
+/// Whether a timer of a session that is in the Trash, or leaves it now, was
+/// missed. A missed one is never made up for: the owner put the session away,
+/// so only a person decides whether its prompt still goes out.
+#[must_use]
+pub const fn missed(fire_at_ms: i64, now: Now) -> bool {
+    fire_at_ms <= now.unix_ms()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timer {
     pub fire_at_ms: i64,

@@ -13,14 +13,17 @@ use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
 mod crash;
+mod deletes;
 mod images;
 mod import;
 mod inbox;
 mod ledger;
 mod legacy_projection;
 mod lifetime;
+mod notices;
 mod position;
 mod projection;
+mod readers;
 mod reads;
 mod writer;
 

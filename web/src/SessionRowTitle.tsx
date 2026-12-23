@@ -186,9 +186,13 @@ export function SessionIdentityTooltip({
   childSummary?: SessionChildSummary | undefined;
 }) {
   const machine = sessionMachinePresentation(session);
-  const status = session.startup_failed ? STARTUP_FAILURE_LABEL : statusLabel(session.status);
+  const status = session.startup_failed
+    ? STARTUP_FAILURE_LABEL
+    : (session.history_unavailable ?? statusLabel(session.status));
   const tone = session.startup_failed
     ? "neutral"
+    : session.history_unavailable
+    ? "error"
     : attention
     ? "warning"
     : session.status === "busy"

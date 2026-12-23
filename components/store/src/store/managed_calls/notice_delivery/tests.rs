@@ -105,7 +105,7 @@ async fn postgres_begin_dispatch_waits_for_concurrent_settlement_row_lock() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn make_notify_call(
+pub(super) fn make_notify_call(
     parent: &str,
     call_id: &str,
     request_id: &str,
@@ -162,7 +162,7 @@ fn make_notify_call(
     (record, request)
 }
 
-fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
+pub(super) fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
     let mut starting = base.clone();
     starting.state = State::Starting;
     starting.revision = base.revision + 1;
@@ -234,6 +234,54 @@ fn lifecycle_envelope(session_id: &str, seq: u64, status: Status) -> Envelope {
             status,
             detail: None,
         },
+    }
+}
+
+/// The transcript of a moved session is read again after the claim.
+#[tokio::test]
+async fn an_adoption_is_taken_back_by_the_second_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"));
+    let store = store.await.unwrap();
+    store.migrate().await.unwrap();
+    let meta = serde_json::from_value(json!({"id": "parent", "provider": "codex",
+        "machine_id": "hawk", "cwd": "/workspace", "title": "Parent", "origin": "api",
+        "status": "running"}));
+    store.insert_session(&meta.unwrap()).await.unwrap();
+    let (call, request) = make_notify_call("parent", "call", "request", true);
+    store.admit_managed_call(&call, &request).await.unwrap();
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        panic!("sqlite")
+    };
+    let id = "call-notice:call";
+    let state = async || {
+        let row = store
+            .call_notice_delivery("parent", "call")
+            .await
+            .unwrap()?;
+        Some((row.state, row.echo_seq, row.dispatch_started_at_ms))
+    };
+    let claimed = Some((NoticeDeliveryState::Enqueued, None, Some(400)));
+    let echoed = NoticeEchoEvidence::Echoed {
+        echo_seq: 7,
+        turn_completed: None,
+        superseded_by_user_turn: false,
+    };
+    let accepted = Some((NoticeDeliveryState::Accepted, Some(7), None));
+    for (evidence, after) in [(NoticeEchoEvidence::Absent, None), (echoed, accepted)] {
+        let adopted = store.adopt_legacy_call_notice_atomic("parent", "call", id, "command", 400);
+        assert_eq!(adopted.await.unwrap(), LegacyAdoptionOutcome::Claimed(400));
+        let settled = evidence.settles().unwrap();
+        // Another claim stays.
+        for other in [(id, 399, "command"), (id, 400, "other")] {
+            db.settle_or_drop_adopted(other, settled, 401)
+                .await
+                .unwrap();
+            assert_eq!(state().await, claimed);
+        }
+        let ours = (id, 400, "command");
+        db.settle_or_drop_adopted(ours, settled, 401).await.unwrap();
+        assert_eq!(state().await, after);
     }
 }
 

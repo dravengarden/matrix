@@ -477,6 +477,9 @@ impl Supervisor {
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
+        if let Some(reason) = self.hub.history_unavailable(session_id) {
+            return Err(reason.into());
+        }
         let runtime = self.runtime_for_session(session_id)?;
         self.check_p10_runtime_gate(
             &meta.provider,

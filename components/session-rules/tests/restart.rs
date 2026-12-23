@@ -93,23 +93,24 @@ fn a_worker_that_returns_voids_the_judgement_of_the_grace_period() {
 
 #[test]
 fn only_the_last_turns_own_end_finishes_it() {
+    use LastTurn::{Finished, Open, Stopped};
     use Trace::{Busy, Cleared, Ended, Other, Prompt};
     let ended = Ended { normally: true };
     let failed = Ended { normally: false };
     for (history, known) in [
-        (vec![], false),
-        (vec![Prompt], false),
-        (vec![ended], false),
-        (vec![Prompt, ended], true),
-        (vec![Prompt, Other, ended, Other], true),
-        (vec![Prompt, failed], false),
-        (vec![Prompt, ended, Busy], false),
-        (vec![Prompt, Busy, ended], true),
-        (vec![Prompt, ended, Cleared], false),
-        (vec![Prompt, ended, Prompt], false),
-        (vec![Prompt, ended, failed], false),
+        (vec![], Open),
+        (vec![Prompt], Open),
+        (vec![ended], Open),
+        (vec![Prompt, ended], Finished),
+        (vec![Prompt, Other, ended, Other], Finished),
+        (vec![Prompt, failed], Stopped),
+        (vec![Prompt, ended, Busy], Open),
+        (vec![Prompt, Busy, ended], Finished),
+        (vec![Prompt, ended, Cleared], Open),
+        (vec![Prompt, ended, Prompt], Open),
+        (vec![Prompt, ended, failed], Stopped),
     ] {
-        assert_eq!(finished(history.iter().copied()), known, "{history:?}");
+        assert_eq!(last_turn(history.iter().copied()), known, "{history:?}");
     }
 }
 

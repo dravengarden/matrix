@@ -195,20 +195,33 @@ pub enum Trace {
     Other,
 }
 
-/// Whether the turn of the last prompt is known to have ended normally. The
-/// newest word on it counts, and without its prompt nothing is known.
-pub fn finished(history: impl DoubleEndedIterator<Item = Trace>) -> bool {
-    let mut normally = None;
+/// What is known about the turn of the last prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastTurn {
+    /// The agent finished it.
+    Finished,
+    /// It ended otherwise: cancelled, refused, out of tokens or failed.
+    Stopped,
+    /// Nothing says that it ended.
+    Open,
+}
+
+/// The newest word on the last turn counts, and without its prompt nothing is
+/// known.
+pub fn last_turn(history: impl DoubleEndedIterator<Item = Trace>) -> LastTurn {
+    let mut newest = None;
     for trace in history.rev() {
         let word = match trace {
-            Trace::Prompt => return normally == Some(true),
-            Trace::Ended { normally } => normally,
-            Trace::Busy | Trace::Cleared => false,
+            Trace::Prompt => return newest.unwrap_or(LastTurn::Open),
+            Trace::Ended { normally: true } => LastTurn::Finished,
+            Trace::Ended { normally: false } => LastTurn::Stopped,
+            Trace::Busy | Trace::Cleared => LastTurn::Open,
             Trace::Other => continue,
         };
-        normally.get_or_insert(word);
+        newest.get_or_insert(word);
     }
-    false
+    LastTurn::Open
 }
 
 /// Whether a stop reason means that the agent finished on its own.

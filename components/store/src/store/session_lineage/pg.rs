@@ -1,6 +1,6 @@
 use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -14,6 +14,7 @@ use super::{
     next_segment_id, to_i64_seq,
 };
 use crate::store::PostgresStorage;
+use crate::store::eval_sources::pre_delete::Prepared;
 
 #[derive(sqlx::FromRow)]
 struct PgEdgeRow {
@@ -655,20 +656,25 @@ async fn lock_purge_candidates_pg<'a>(
     days: i32,
     guards: &str,
     now_ms: i64,
-) -> Result<(Transaction<'a, Postgres>, Vec<String>)> {
+) -> Result<(
+    Transaction<'a, Postgres>,
+    Vec<String>,
+    HashMap<String, Prepared>,
+)> {
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
          AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
          {} ORDER BY id COLLATE \"C\" FOR UPDATE",
         crate::store::session_work::NO_PENDING_PLUGIN_UNINSTALL
     );
-    let (mut tx, candidates) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(
-        store,
-        &storage.pool,
-        &select_sql,
-        days,
-    ))
-    .await?;
+    let (mut tx, candidates, prepared) =
+        Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(
+            store,
+            &storage.pool,
+            &select_sql,
+            days,
+        ))
+        .await?;
     crate::store::managed_calls::expire_approvals_for_locked_pg(&mut tx, &candidates, now_ms)
         .await?;
     let purging = if candidates.is_empty() {
@@ -682,7 +688,7 @@ async fn lock_purge_candidates_pg<'a>(
         .await
         .context("recheck purge candidates against session_work")?
     };
-    Ok((tx, purging))
+    Ok((tx, purging, prepared))
 }
 
 /// Purge expired soft-deleted sessions while archiving referenced lineage
@@ -696,7 +702,8 @@ pub(in crate::store) async fn purge_deleted_pg(
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
     let guards = crate::store::session_work::work_purge_guards();
-    let (mut tx, purging) = lock_purge_candidates_pg(store, storage, days, &guards, now_ms).await?;
+    let (mut tx, purging, prepared) =
+        lock_purge_candidates_pg(store, storage, days, &guards, now_ms).await?;
 
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
@@ -726,7 +733,9 @@ pub(in crate::store) async fn purge_deleted_pg(
         crate::store::turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
         let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_pg(
-                &mut tx, session_id,
+                &mut tx,
+                session_id,
+                prepared.get(session_id).and_then(Prepared::children),
             )
             .await?;
         native_scopes.insert(session_id.clone(), scopes);

@@ -24,6 +24,12 @@ fn the_latest_generation_wins_in_any_order() {
 }
 
 #[test]
+fn a_timer_is_missed_from_its_own_time_on() {
+    assert!(!missed(100, at(99)));
+    assert!(missed(100, at(100)));
+}
+
+#[test]
 fn unattended_wakeups_end_at_the_limit() {
     assert_eq!(unattended(0), Some(1));
     assert_eq!(unattended(MAX_UNATTENDED - 1), Some(MAX_UNATTENDED));

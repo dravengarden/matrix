@@ -25,6 +25,8 @@ mod defaults;
 mod migration;
 mod named_preset;
 mod replace;
+#[cfg(test)]
+pub(in crate::server) use replace::tests::adopt_approved;
 pub mod routes;
 mod stable;
 pub use migration::startup;
