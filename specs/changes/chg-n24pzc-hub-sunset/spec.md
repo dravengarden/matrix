@@ -2941,8 +2941,12 @@ the domain has dealt with, which the domain keeps in its own rows. It compares f
 equality, because a restore can also bring an older epoch back. What could not be
 observed counts as restored.
 
-Until the domains use it, it only records and is shown as `files` in the
-diagnostics of the Home. How the ledger recovers does not change: that is still
+Automations use it for the ledger: after a restore all are paused until the owner
+resumes them, waiting runs are settled as not run, and one notice says so. Two
+limits are accepted: a start that cannot observe the ledger file pauses them every
+time, and a push notice that was pending in the backup can go out again. For the
+other domains it only records so far and is shown as `files` in the diagnostics of
+the Home. How the ledger recovers does not change: that is still
 decided by `home-epoch.json`.
 
 The witness is a file of its own because the record in `home-epoch.json` refuses
@@ -3007,7 +3011,10 @@ Three domains wait, although their tables are empty or small:
 
 1. Live: stopping a run withdraws its launch and prompt if they were certainly not
    written to the Machine. What may have been written is settled as uncertain.
-2. Live: the first prompt of a run takes a turn in the start spacing of its account.
+2. Live: the first prompt of a run takes a turn. It starts at least one gap (15 s)
+   after the run before it and after the last spaced start of a session, and
+   waits while a session waits for its turn. A session never waits for a run.
+   By design, a session may therefore start right after a run.
 3. The coordinator of this change has looked at the declaration.
 
 Until then a run for Claude fails before it gets a session.

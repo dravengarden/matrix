@@ -10,7 +10,7 @@
 //! and the Store's Agents, one at a time. Take it before any Store
 //! transaction and never keep it while a prompt or a network call is sent.
 
-mod import;
+pub mod restored;
 mod runs;
 mod stage;
 #[cfg(all(test, target_os = "linux"))]
@@ -48,6 +48,24 @@ pub struct Ledger {
     store: Store,
     lock: Arc<Mutex<()>>,
 }
+
+/// Automations of an earlier release that have no actor. They would be missing
+/// without a word, so none is offered until somebody has looked.
+#[derive(Clone, Copy, Debug)]
+pub struct NotMoved(pub usize);
+
+impl std::fmt::Display for NotMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Automations of an earlier release are missing in this Home: {}. \
+             All automations stay off until this is repaired. Nothing was changed.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NotMoved {}
 
 impl std::ops::Deref for Ledger {
     type Target = Store;
@@ -152,15 +170,22 @@ fn body_actor(id: &str) -> String {
 }
 
 impl Ledger {
-    /// The automations of `home`, with those of earlier releases imported.
+    /// The automations of `home`. Refuses with [`NotMoved`], and changes
+    /// nothing, if one of an earlier release is missing there. After a restore
+    /// they are paused first.
     pub async fn open(home: &Arc<HomeAdmissionHttpService>, store: Store) -> Result<Self> {
         let ledger = Self {
             home: Arc::downgrade(home),
             store,
             lock: Arc::default(),
         };
-        ledger.import().await?;
+        let mut missing = 0;
+        for id in ledger.store.old_automations().await? {
+            missing += usize::from(ledger.state_value(&actor(&id)).await?.is_none());
+        }
+        ensure!(missing == 0, NotMoved(missing));
         let _held = ledger.lock().await;
+        ledger.pause_after_restore(super::now_ms()).await?;
         ledger.mark_orphans().await?;
         ledger.store.set_agent_use(ledger.agent_use_check());
         Ok(ledger)

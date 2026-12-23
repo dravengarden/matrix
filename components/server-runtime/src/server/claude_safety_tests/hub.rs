@@ -244,6 +244,20 @@ impl HubController {
         self.fixture.state.supervisor.send(session, prompt)
     }
 
+    /// As [`Self::start_run`], once the account lets a run start.
+    pub(super) async fn start_run_in_turn(&self, session: &str) {
+        let state = &self.fixture.state.accounts;
+        let account = login::profile(&self.store()).await.account_id;
+        let turn = loop {
+            match provider_accounts::controls::run_turn(state, "claude-code", &account) {
+                Ok(turn) => break turn.expect("a run of Claude takes a turn"),
+                Err(wait) => tokio::time::sleep(wait).await,
+            }
+        };
+        self.start_run(session).await.unwrap();
+        drop(turn);
+    }
+
     /// The session of a run and its prompt, which may be sent once.
     pub(super) async fn prepare_run(&self, session: &str) -> AgentCommand {
         let state = &self.fixture.state;

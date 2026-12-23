@@ -74,29 +74,62 @@ async fn a_run_held_at_the_transport_goes_out_once_unless_it_was_stopped() {
     }
 }
 
-/// The spacing after a release concerns sessions that existed before it. The
-/// session of a run is always new, so two runs start together, as two new
-/// sessions of a person do.
+/// Between two starts of an account, less what a busy host may lose.
+const APART: Duration = Duration::from_secs(14);
+
+/// The sessions that were asked to start since `from`, in order, and the time
+/// between each two.
+fn starts(machine: &Machine, from: usize) -> (Vec<String>, Vec<Duration>) {
+    let asked = machine.asked_to_start().split_off(from);
+    let apart = asked.windows(2).map(|two| two[1].1 - two[0].1).collect();
+    (asked.into_iter().map(|(id, _)| id).collect(), apart)
+}
+
+/// Two runs of an account start a gap apart, whatever happened before. What a
+/// person sends meanwhile does not wait for them.
 #[tokio::test]
-async fn runs_after_a_release_are_not_spaced() {
+async fn runs_are_spaced_and_a_person_does_not_wait_for_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = account_in_use(directory.path(), &machine).await;
+    let from = machine.asked_to_start().len();
+    controller.start_run_in_turn("asess_a").await;
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    let sent = tokio::time::Instant::now();
+    controller.add_session("typed").await;
+    controller.submit("typed", "now", "now").await;
+    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    assert!(sent.elapsed() < Duration::from_secs(5), "a person waited");
+    controller.start_run_in_turn("asess_b").await;
+    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+    let (order, apart) = starts(&machine, from);
+    assert_eq!(order, ["asess_a", "typed", "asess_b"]);
+    assert!(apart[0] + apart[1] >= APART, "{apart:?}");
+}
+
+/// Runs that had their turn and were then held at the transport go out in turn
+/// after the release, too: by then their sessions existed.
+#[tokio::test]
+async fn runs_held_at_the_transport_go_out_in_turn() {
     let [_, error, _] = refusals();
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = account_in_use(directory.path(), &machine).await;
-    machine.fail(BEFORE, &error);
-    machine.settled().await;
-    controller.release_account().await;
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    let login = controller.begin_sign_in().await;
     let from = machine.asked_to_start().len();
-    let runs = ["asess_a", "asess_b"];
-    for run in runs {
+    for run in ["asess_a", "asess_b"] {
         controller.start_run(run).await.unwrap();
     }
+    machine.settled().await;
+    machine.fail(BEFORE, &error);
+    machine.settled().await;
+    controller.finish_sign_in(login).await;
+    assert_eq!(sent(&machine).await, [BEFORE], "sent while held");
+    controller.release_account().await;
     assert!(machine.wait_for(3).await, "{}", controller.explain().await);
-    let asked = machine.asked_to_start().split_off(from);
-    assert_eq!(asked.len(), 2);
-    let apart = asked[1].1.duration_since(asked[0].1);
-    assert!(apart < Duration::from_secs(5), "{apart:?}");
+    let (order, apart) = starts(&machine, from);
+    assert_eq!(order.len(), 2, "{order:?}");
+    assert!(apart[0] >= APART, "{apart:?}");
 }
 
 /// A stop that comes after the run is bound and before its prompt is handed

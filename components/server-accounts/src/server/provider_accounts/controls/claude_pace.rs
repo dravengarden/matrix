@@ -14,6 +14,8 @@
 //! has recovered once nobody waited for a while, and from then on nothing is
 //! delayed. A new process does not know when the last one sent something, so
 //! it counts its own start as the last.
+//!
+//! The runs of automations are always spaced, not only then: see [`Runs`].
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -48,6 +50,8 @@ struct State {
 #[derive(Default)]
 struct Account {
     last: Option<Instant>,
+    /// When a session last had to wait for its turn.
+    refused: Option<Instant>,
     release: Option<(i64, Round)>,
     recovery: Option<Recovery>,
 }
@@ -105,6 +109,7 @@ impl State {
             .entry(account.to_owned())
             .or_insert_with(|| Account {
                 last: started.map(|(_, at)| at),
+                refused: None,
                 release: None,
                 recovery: started.map(|(at_ms, at)| Recovery::new(at_ms, at)),
             })
@@ -194,6 +199,7 @@ impl Pace {
         if let Some(rest) = since.and_then(|since| gap.checked_sub(since))
             && !rest.is_zero()
         {
+            account.refused = Some(Instant::now());
             if let Some(recovery) = &mut recovery {
                 recovery.wanted = Instant::now();
             }
@@ -210,7 +216,73 @@ impl Pace {
         }
         None
     }
+
+    /// How long a run of an automation still waits for the sessions of
+    /// `account`: a gap after the last start, and while one of them waits for
+    /// its turn. Those ask again within a gap, so one that did not has gone.
+    pub(super) fn before_run(&self, account: &str) -> Option<Duration> {
+        let mut state = self.0.lock();
+        let gap = state.gap();
+        let account = state.account(account);
+        rest(account.last, gap).max(rest(account.refused, gap * 2))
+    }
+
+    pub(super) fn gap(&self) -> Duration {
+        self.0.lock().gap()
+    }
 }
+
+/// What is left of `time` since `at`.
+fn rest(at: Option<Instant>, time: Duration) -> Option<Duration> {
+    let rest = time.checked_sub(at?.elapsed())?;
+    (!rest.is_zero()).then_some(rest)
+}
+
+/// The runs of automations, by account. Each waits for the sessions of its
+/// account and starts a gap after the run before it. No session waits for a
+/// run: only another run asks here.
+#[derive(Default)]
+pub(super) struct Runs(parking_lot::Mutex<HashMap<String, Run>>);
+
+#[derive(Default)]
+struct Run {
+    /// One has its turn and has not sent its prompt yet.
+    starting: bool,
+    last: Option<Instant>,
+}
+
+impl Runs {
+    /// Take the turn of a run, or say when to ask again. `sessions` is what
+    /// [`Pace::before_run`] says.
+    pub(super) fn take(
+        &self,
+        account: &str,
+        gap: Duration,
+        sessions: Option<Duration>,
+    ) -> Option<Duration> {
+        let mut runs = self.0.lock();
+        let run = runs.entry(account.to_owned()).or_default();
+        let wait = if run.starting {
+            Some(ASK_AGAIN)
+        } else {
+            rest(run.last, gap)
+        };
+        let wait = wait.max(sessions);
+        run.starting |= wait.is_none();
+        wait
+    }
+
+    /// The prompt was handed over, or will not be.
+    pub(super) fn end(&self, account: &str) {
+        let mut runs = self.0.lock();
+        let run = runs.entry(account.to_owned()).or_default();
+        run.starting = false;
+        run.last = Some(Instant::now());
+    }
+}
+
+/// While another run sends its prompt.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 mod tests {
@@ -328,6 +400,61 @@ mod tests {
         let other = session("c", "44444444-4444-4444-8444-444444444444");
         pace.cut_off(&other, 210);
         assert_eq!(pace.wait(&other, None, 220, true), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runs_start_one_per_gap_at_any_time() {
+        let (pace, runs) = (Pace::default(), Runs::default());
+        let take = || runs.take(ACCOUNT, GAP, pace.before_run(ACCOUNT));
+        // No release and no outage.
+        assert_eq!(take(), None);
+        // The next one waits until the prompt is sent, however long that takes.
+        tokio::time::advance(GAP * 3).await;
+        assert_eq!(take(), Some(ASK_AGAIN));
+        runs.end(ACCOUNT);
+        assert_eq!(take(), Some(GAP));
+        tokio::time::advance(GAP).await;
+        assert_eq!(take(), None);
+        let other = "44444444-4444-4444-8444-444444444444";
+        assert_eq!(runs.take(other, GAP, pace.before_run(other)), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_waits_for_the_sessions_and_never_the_other_way_round() {
+        let (a, b, c) = (
+            session("a", ACCOUNT),
+            session("b", ACCOUNT),
+            session("c", ACCOUNT),
+        );
+        let released = Some((3, 100));
+        let (pace, runs) = (Pace::default(), Runs::default());
+        let take = || runs.take(ACCOUNT, GAP, pace.before_run(ACCOUNT));
+        assert_eq!(take(), None);
+        runs.end(ACCOUNT);
+        // Right after a run.
+        assert_eq!(pace.wait(&a, released, 200, true), None);
+        assert_eq!(pace.wait(&b, released, 200, true), Some(GAP));
+        tokio::time::advance(GAP).await;
+        // Its time has come, but b was there first.
+        assert_eq!(take(), Some(GAP));
+        assert_eq!(pace.wait(&b, released, 200, true), None);
+        assert_eq!(pace.wait(&c, released, 200, false), Some(GAP));
+        assert_eq!(take(), Some(GAP * 2));
+        // c went away.
+        tokio::time::advance(GAP * 2).await;
+        assert_eq!(take(), None);
+        // The run that starts now does not delay it when it comes back.
+        assert_eq!(pace.wait(&c, released, 200, true), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_waits_after_the_controller_started() {
+        let (pace, runs) = (Pace::default(), Runs::default());
+        pace.begin(100);
+        let take = || runs.take(ACCOUNT, GAP, pace.before_run(ACCOUNT));
+        assert_eq!(take(), Some(GAP));
+        tokio::time::advance(GAP).await;
+        assert_eq!(take(), None);
     }
 
     #[tokio::test(start_paused = true)]

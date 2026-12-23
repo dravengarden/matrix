@@ -340,9 +340,11 @@
     "call:observe_product_permissions": 1
   },
   "components/server-runtime/src/server/automations/engine/launch.rs": {
-    "call:clear_automation_dispatch_token": 1,
     "call:project_persisted_session": 1,
     "ordering:sessions": 1
+  },
+  "components/server-runtime/src/server/automations/engine/start.rs": {
+    "call:clear_automation_dispatch_token": 1
   },
   "components/server-runtime/src/server/automations/ledger.rs": {
     "call:set_agent_use": 1

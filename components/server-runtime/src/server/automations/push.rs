@@ -4,12 +4,14 @@
 //! The keys are read by one query together with every condition: the owner's
 //! exact enrollment, its payload version and its preferences.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::ledger::restored::REASON;
 use super::now_ms;
 use crate::actor_runtime::EffectRequest;
 use crate::server::AppState;
@@ -132,10 +134,93 @@ pub(super) async fn send(
                 .await;
             Ok(Err("the browser unsubscribed"))
         }
-        Ok(status) if !status.is_server_error() && !matches!(status.as_u16(), 408 | 425 | 429) => {
-            Ok(Err("the push service refused"))
-        }
+        Ok(status) if !retryable(status) => Ok(Err("the push service refused")),
         _ if request.attempt_generation >= MAX_ATTEMPTS => Ok(Err("the push service failed")),
         _ => bail!("the push service failed"),
+    }
+}
+
+const RESTORE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const RESTORE_RETRY: Duration = Duration::from_secs(60);
+
+/// What an owner reads after a restore: one notice for all automations. It
+/// opens the app, not a run.
+fn restore_notice(paused: usize) -> Value {
+    json!({
+        "version": 1,
+        "test": true,
+        "category": "automation_attention",
+        "sessionId": "automations",
+        "title": "Automations are paused",
+        "body": format!("Matrix was {REASON}. Automations paused: {paused}. Resume those you still need."),
+        "tag": "matrix-automations-restored",
+    })
+}
+
+/// Tell each owner once that a restore paused automations. If the Controller
+/// stops meanwhile, the same notice comes again and replaces the first.
+pub(super) async fn tell_of_restore(state: Arc<AppState>) {
+    if let Err(error) = tell_owners(&state).await {
+        tracing::warn!(%error, "owners could not be told of the paused automations");
+    }
+}
+
+async fn tell_owners(state: &AppState) -> Result<()> {
+    let ledger = state.automations.ledger();
+    let ledger = ledger.context("automations_unavailable")?;
+    let owners = ledger.untold_of_restore().await?;
+    if owners.is_empty() {
+        return Ok(());
+    }
+    for (owner, paused) in owners {
+        let payload = restore_notice(paused).to_string();
+        let targets = ledger.automation_push_targets(&owner, "needs_attention");
+        for (endpoint, generation) in targets.await? {
+            for attempt in 1..=MAX_ATTEMPTS {
+                let target = ledger.fetch_eligible_automation_delivery_target(
+                    &owner,
+                    &endpoint,
+                    generation,
+                    "needs_attention",
+                );
+                let Some(target) = target.await? else { break };
+                let keys = SubscriptionKeys {
+                    p256dh: target.p256dh,
+                    auth: target.auth,
+                };
+                let push = PushRequest {
+                    payload: payload.as_bytes(),
+                    urgent: true,
+                    ttl: RESTORE_TTL,
+                    topic: &push_topic("matrix-automations-restored"),
+                };
+                match state.web_push.send(&target.endpoint, &keys, &push).await {
+                    Ok(answer) if !retryable(answer.status) => break,
+                    _ if attempt < MAX_ATTEMPTS => tokio::time::sleep(RESTORE_RETRY).await,
+                    _ => tracing::warn!("a browser was not told of the paused automations"),
+                }
+            }
+        }
+    }
+    ledger.told_of_restore().await
+}
+
+/// Whether the push service may take it later.
+fn retryable(status: reqwest::StatusCode) -> bool {
+    status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The service worker drops a message that breaks these limits.
+    #[test]
+    fn the_notice_of_a_restore_fits_the_service_worker() {
+        let notice = restore_notice(usize::MAX);
+        assert!(notice["title"].as_str().unwrap().chars().count() <= 120);
+        assert!(notice["body"].as_str().unwrap().chars().count() <= 240);
+        assert_eq!(notice["version"], 1);
+        assert_eq!(notice["test"], true, "opens the app and names no session");
     }
 }

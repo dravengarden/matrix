@@ -14,6 +14,7 @@ use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
 use super::observe::observe_bound_run;
 use super::quota::{QuotaGate, bounded_defer_backoff_ms, evaluate_quota_gate};
+use super::start::{Handover, LaunchIds, end_unreported_worker, hand_over, wait_for_turn};
 use super::{next_slot_after_completion, settle_failed};
 use crate::acp::AgentCommand;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile, WorkspaceMode};
@@ -28,6 +29,7 @@ use crate::machine_protocol::execution::{
     AutomationRunPrepareV1, Request as ExecRequest, Response as ExecResponse,
 };
 use crate::provider_account::ProviderAccountId;
+use crate::server::provider_accounts::controls::RunTurn;
 use crate::store::automations::{
     AutomationRecord, AutomationRevisionRecord, AutomationRunRecord, AutomationState,
     BindRunLaunchInput, RunState, SettleRunInput, StateDisposition, TriggerSource,
@@ -118,10 +120,7 @@ pub(super) async fn execute_claimed_run(
         return;
     };
 
-    let session_id = state.supervisor.reserve_automation_session_id();
-    let turn_id = cowboy::model::short_id::mint_m("aturn");
-    let worker_epoch = cowboy::model::short_id::mint_m("awkr");
-    let command_id = format!("auto:{}:{turn_id}", run.id);
+    let ids = LaunchIds::new(&state, &run);
 
     let prepared = match prepare_on_execution_machine(
         &state,
@@ -129,7 +128,7 @@ pub(super) async fn execute_claimed_run(
         &revision,
         &spec,
         &run,
-        &session_id,
+        &ids.session_id,
         runtime_profile,
         &generation.digest,
     )
@@ -173,6 +172,12 @@ pub(super) async fn execute_claimed_run(
         return;
     }
 
+    let Some(turn) = wait_for_turn(&state, &store, &run, &revision).await else {
+        // The scheduler stops what the Machine prepared.
+        state.automations.wake();
+        return;
+    };
+
     // The prompt is an effect: it waits its turn behind other prompts and is
     // sent at most once. What it needs stays in memory only, so a restart
     // never sends it later.
@@ -186,13 +191,9 @@ pub(super) async fn execute_claimed_run(
         generation,
         prepared,
         runtime_profile,
-        ids: LaunchIds {
-            session_id,
-            turn_id,
-            worker_epoch,
-            command_id,
-        },
+        ids,
         guard,
+        turn,
     };
     let sender = Arc::clone(&state);
     let start: Start = Box::new(move || Box::pin(launch.start(sender)));
@@ -224,6 +225,8 @@ struct Launch {
     runtime_profile: AutomationRuntimeProfile,
     ids: LaunchIds,
     guard: ObserverGuard,
+    /// Kept until the prompt is handed over.
+    turn: Option<RunTurn>,
 }
 
 /// The Machine need not keep what it prepared. It drops that by itself too.
@@ -362,13 +365,6 @@ async fn should_proceed_after_preflight(
             true
         }
     }
-}
-
-struct LaunchIds {
-    session_id: String,
-    turn_id: String,
-    worker_epoch: String,
-    command_id: String,
 }
 
 enum HandoffBlock {
@@ -1069,12 +1065,23 @@ impl Launch {
     }
 
     async fn fail(&self, state: &AppState, policy: ServicePolicy, code: &str, detail: &str) {
+        self.fail_as(&self.run, state, policy, code, detail).await;
+    }
+
+    async fn fail_as(
+        &self,
+        run: &AutomationRunRecord,
+        state: &AppState,
+        policy: ServicePolicy,
+        code: &str,
+        detail: &str,
+    ) {
         discard_and_fail(
             state,
             &self.store,
             &self.revision,
             &self.spec,
-            &self.run,
+            run,
             self.prepared.base_state_version,
             policy,
             code,
@@ -1087,7 +1094,6 @@ impl Launch {
     /// the turn, so that this ends once the prompt is accepted.
     async fn send(self, state: &Arc<AppState>, policy: ServicePolicy) -> Result<(), &'static str> {
         const REFUSED: &str = "the run's session could not be created";
-        const STOPPED: &str = "the run was stopped before its prompt was sent";
         let Self {
             store,
             automation,
@@ -1148,20 +1154,19 @@ impl Launch {
             },
         );
 
-        // A stop from now on takes the token away. One before it is seen here.
         let prompt = AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None);
-        let sent = if still_running(store, &run.id).await {
-            state.supervisor.send(&ids.session_id, prompt)
-        } else {
-            Err(STOPPED.to_owned())
-        };
-        if let Err(err) = sent {
-            state.hub.clear_automation_dispatch_token(&ids.session_id);
-            if !still_running(store, &run.id).await {
-                state.automations.wake();
-                return Err(STOPPED);
-            }
-            self.fail(state, policy, "prompt_dispatch_failed", &err)
+        let send = async { state.supervisor.send(&ids.session_id, prompt) };
+        let handed = hand_over(state, store, &run.id, &ids.session_id, send).await;
+        if handed == Handover::Stopped {
+            return Err("the run was stopped before its prompt was sent");
+        }
+        if let Handover::Refused(err) = handed {
+            // Its launch may have been written.
+            let bound = AutomationRunRecord {
+                session_id: Some(ids.session_id.clone()),
+                ..run.clone()
+            };
+            self.fail_as(&bound, state, policy, "prompt_dispatch_failed", &err)
                 .await;
             return Err("the prompt was refused");
         }
@@ -1171,8 +1176,10 @@ impl Launch {
             ids,
             prepared,
             guard,
+            turn,
             ..
         } = self;
+        drop(turn);
         run.session_id = Some(ids.session_id);
         run.active_turn_id = Some(ids.turn_id);
         run.command_id = Some(ids.command_id);
@@ -1186,13 +1193,6 @@ impl Launch {
         });
         Ok(())
     }
-}
-
-/// Whether the run is bound and nobody stopped it. The scheduler settles a run
-/// that is not; an unreadable one is not known to run, so it sends nothing.
-async fn still_running(store: &Ledger, run: &str) -> bool {
-    let run = store.get_automation_run(run).await;
-    matches!(run, Ok(Some(run)) if run.state == RunState::Running)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1314,8 +1314,10 @@ pub(super) async fn discard_and_fail(
     code: &str,
     detail: &str,
 ) {
-    if let Some(session_id) = run.session_id.as_deref() {
-        let _ = state.supervisor.stop_automation_worker(session_id);
+    if let Some(session_id) = run.session_id.as_deref()
+        && state.supervisor.stop_automation_worker(session_id) != Ok(true)
+    {
+        end_unreported_worker(state, store, run, code).await;
     }
     let (disp, committed_state) = match commit_machine_checkpoint(
         state,
