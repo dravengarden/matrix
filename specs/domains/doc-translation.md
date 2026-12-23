@@ -105,12 +105,16 @@ not share entries.
   reservation.
 - Cache writes preserve the first entry for a key. Hit timestamps are
   debounced for 24 hours; an LRU trim after every 32 writes targets 256 MiB
-  and 500,000 rows. Clear supports one route or all entries.
+  and 500,000 rows. A trim measures the cache without a write lock and evicts
+  in short transactions of at most 100 rows; Controller shutdown ends it
+  between two of them. Clear supports one route or all entries.
 
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::route_hash_isolates_same_model_across_endpoints`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::unverified_blocks_are_not_cached_and_single_flight_dedupes`
 
 - Verified-by: `test:components/store/src/store/doc_translation_cache.rs::sqlite_doc_translation_cache_contract`
+- Verified-by: `test:components/store/src/store/doc_translation_cache.rs::a_trim_within_the_caps_and_a_lookup_take_no_write_lock`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_trim_stops_on_shutdown_and_does_not_start_after_it`
 - Verified-by: `check:test-postgres`
 
 ### req-9d4t6e: Translation is opt-in and refresh-free

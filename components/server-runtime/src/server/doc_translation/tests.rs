@@ -673,3 +673,21 @@ fn disabled_preference_is_default_and_route_label_remains_stable() {
     let route = RouteIdentity::from_preferences(&prefs);
     assert_eq!(route.provider_model_label(), "codex/gpt-6-luna:low");
 }
+
+#[tokio::test]
+async fn a_trim_stops_on_shutdown_and_does_not_start_after_it() {
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let done = super::service::until_shutdown(shutdown.clone(), async { 7 }).await;
+    assert_eq!(done, Some(7));
+
+    let running = tokio::spawn(super::service::until_shutdown(
+        shutdown.clone(),
+        std::future::pending::<()>(),
+    ));
+    stop.send(true).unwrap();
+    assert_eq!(running.await.unwrap(), None);
+    let late = super::service::until_shutdown(shutdown, async {
+        panic!("a trim must not start during shutdown");
+    });
+    assert_eq!(late.await, None::<()>);
+}
