@@ -403,3 +403,48 @@ fn signal_triage_remote_fix_stays_pending_until_build_is_witnessed() {
     ));
     assert!(!ledger.builds.witnessed.contains_key("remote-fixed"));
 }
+
+/// Whether the digest arrived is not known while the session cannot be read.
+#[tokio::test]
+async fn signal_digest_waits_while_the_triage_session_cannot_be_read() {
+    use crate::server::peer_notices::tests::{attach_store_hub, fixture};
+    let mut fixture = fixture().await;
+    fixture.add("triage", "claude-code", false).await;
+    let (stop, writer) = attach_store_hub(&mut fixture);
+    let state = &fixture.state;
+    let hub = &state.hub;
+    hub.set_status("triage", crate::core::Status::Exited, None);
+    hub.set_paused("triage", true);
+    let config = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[diagnostics]\nsignal_digest_triage_session = [\"triage\"]\n",
+        None,
+    );
+    state.service_config.reload(&config).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("checkpoint.json");
+    let mut ledger = Ledger::default();
+    let today = chrono::Utc::now().timestamp_millis().div_euclid(DAY_MS);
+    triage::apply_day(&mut ledger, day(today - 1, Vec::new(), true));
+    save(&path, &ledger).unwrap();
+    let queued = || hub.queue_and_drafts("triage", |_| true).unwrap().0;
+    let store = state.store.as_ref().unwrap();
+
+    store.hide_transcript("triage", true).await.unwrap();
+    assert!(deliver_latest(state, &path).await.is_err());
+    assert!(queued().is_empty());
+    let ledger = load(&path).unwrap();
+    let Notice::Pending { cmid, .. } = &ledger.days[0].notice else {
+        panic!("the digest is still to be sent")
+    };
+    assert!(store.peer_notice("triage", cmid).await.unwrap().is_none());
+
+    store.hide_transcript("triage", false).await.unwrap();
+    for _ in 0..2 {
+        deliver_latest(state, &path).await.unwrap();
+        assert_eq!(queued().len(), 1);
+        assert_eq!(queued()[0].cmid.as_ref(), Some(cmid));
+    }
+    stop.send(true).unwrap();
+    writer.await.unwrap();
+}
