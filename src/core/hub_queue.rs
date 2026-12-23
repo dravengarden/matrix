@@ -1313,3 +1313,5 @@ impl Hub {
 mod characterization_tests;
 #[cfg(test)]
 mod drain_policy_tests;
+#[cfg(test)]
+mod session_actor_tests;

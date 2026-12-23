@@ -29,6 +29,7 @@ pub mod reload;
 pub mod request;
 pub mod restart;
 pub mod schedule;
+pub mod session;
 pub mod snapshot;
 pub mod startup;
 pub mod stop;
