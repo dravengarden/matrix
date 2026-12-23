@@ -272,6 +272,7 @@ fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
         Command::Returned {
             epoch: 1,
             keeps_request: true,
+            passes: true,
         },
     ];
     for (state, unsent) in [&steered, &on_its_way].into_iter().zip(unsent) {
@@ -542,6 +543,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         17 => Command::Returned {
             epoch,
             keeps_request: pick % 2 == 0,
+            passes: pick % 3 > 0,
         },
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace { epoch },
@@ -603,4 +605,33 @@ proptest! {
             prop_assert_eq!(&ids.into_iter().collect::<HashSet<_>>(), &texts);
         }
     }
+}
+
+/// The Hub tries a prompt again only while a wait explains why it came back.
+#[test]
+fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
+    let back = |keeps_request, passes| {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request,
+            passes,
+        };
+        after([submit("a"), returned])
+    };
+    assert_eq!(sends(&decide(&back(false, true), RETRY).unwrap()), 1);
+    for keeps_request in [false, true] {
+        let refused = back(keeps_request, false);
+        assert_eq!(refused.queue[0].request, None);
+        assert_eq!(sends(&decide(&refused, RETRY).unwrap()), 0);
+        let send = Command::SendNow {
+            id: "a".into(),
+            by: Origin::Owner,
+            command: None,
+        };
+        assert_eq!(sends(&decide(&refused, send).unwrap()), 1);
+    }
+    // Nobody said which kind it was.
+    let unknown = r#"{"type": "returned", "epoch": 1, "keeps_request": true}"#;
+    let refused = after([submit("a"), serde_json::from_str(unknown).unwrap()]);
+    assert_eq!(sends(&decide(&refused, RETRY).unwrap()), 0);
 }

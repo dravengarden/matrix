@@ -950,7 +950,16 @@ move:
   because nobody can tell which are its own.
 
 What a refusal means does not change: some are shown as a wait and tried again,
-others stay until a person acts (`retain_failed_dispatch`). The actor's handler
+others stay until a person acts (`retain_failed_dispatch`). The actor learns
+which it was from the same function, as `passes`, and stores that with the prompt
+that came back. Maintenance offers only one that `passes`, or that nothing
+refused: after a start above all. A lasting refusal, or one of an unknown kind,
+stays one after a restart. A person's send, the end of a turn or a change of the
+queue offers it again, as in the Hub. Until 2026-12-23 the drains did not match
+the Hub here: they offered every prompt that came back once in two seconds.
+Tests: `a_lasting_refusal_is_not_offered_again_by_itself`,
+`a_lasting_refusal_is_not_retried_but_a_person_can_send`, and both random
+comparisons. The actor's handler
 calls the same functions as `dispatch_one`, in the same order, so a new condition
 inside one of them holds for both. A new condition beside them does not, and
 that is what the fingerprints are for.

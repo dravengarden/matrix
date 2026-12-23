@@ -14,8 +14,13 @@ pub enum ActorPromptEnd {
     Delivered,
     /// It certainly did not reach the agent. `keeps_request` as in the Hub: a
     /// person's request survives a condition that clears by itself, and no
-    /// other refusal.
-    Returned { reason: String, keeps_request: bool },
+    /// other refusal. `passes` when the Hub would keep a wait for it, or puts it
+    /// back for a condition that clears by itself.
+    Returned {
+        reason: String,
+        keeps_request: bool,
+        passes: bool,
+    },
     /// It certainly did not reach the agent and never will: it has nothing to
     /// say, or its message ID was retired.
     Dropped,

@@ -75,11 +75,33 @@ impl Refusals {
     }
 }
 
-fn refused(reason: &str) -> EffectReply {
-    EffectReply {
-        outcome: EffectOutcome::NotApplied,
-        actual_minor: 0,
-        result: json!({"reason": reason}),
+/// Set in the result when the reason goes away by itself, or when nothing
+/// refused the prompt. Without it the refusal is lasting.
+pub const PASSES: &str = "passes";
+
+/// Why the lane does not even ask the handler.
+struct Stays {
+    reason: &'static str,
+    passes: bool,
+}
+
+impl Stays {
+    const fn lasting(reason: &'static str) -> Self {
+        let passes = false;
+        Self { reason, passes }
+    }
+
+    const fn unoffered(reason: &'static str) -> Self {
+        let passes = true;
+        Self { reason, passes }
+    }
+
+    fn reply(&self) -> EffectReply {
+        EffectReply {
+            outcome: EffectOutcome::NotApplied,
+            actual_minor: 0,
+            result: json!({"reason": self.reason, PASSES: self.passes}),
+        }
     }
 }
 
@@ -95,21 +117,25 @@ struct Offer {
 
 impl Offer {
     /// Why the handler is not even asked.
-    fn stays(&self, session: &str, line: Option<&Line>) -> Option<&'static str> {
+    fn stays(&self, session: &str, line: Option<&Line>) -> Option<Stays> {
         let Some(line) = line else {
-            return Some("the session is not known");
+            return Some(Stays::lasting("the session is not known"));
         };
         if EgressVendor::from_provider(&line.provider) == EgressVendor::Anthropic {
-            return Some("prompts to Anthropic do not leave through the session actor yet");
+            return Some(Stays::lasting(
+                "prompts to Anthropic do not leave through the session actor yet",
+            ));
         }
         if *self.shutdown.borrow() {
-            return Some("the Controller is stopping");
+            return Some(Stays::unoffered("the Controller is stopping"));
         }
         if self.stale {
-            return Some("the prompt was not sent when it was decided");
+            return Some(Stays::unoffered(
+                "the prompt was not sent when it was decided",
+            ));
         }
         (self.refusals.recent(session) || self.refusals.recent(&line.account_key()))
-            .then_some("refused a moment ago")
+            .then_some(Stays::unoffered("refused a moment ago"))
     }
 }
 
@@ -124,8 +150,8 @@ impl EffectHandler for Offer {
         Box::pin(async move {
             let session = request.actor.clone();
             let line = self.handler.line(&request);
-            if let Some(reason) = self.stays(&session, line.as_ref()) {
-                return Ok(refused(reason));
+            if let Some(stays) = self.stays(&session, line.as_ref()) {
+                return Ok(stays.reply());
             }
             let place = self.place.lock().take();
             let place = place.context("this prompt was offered before")?;

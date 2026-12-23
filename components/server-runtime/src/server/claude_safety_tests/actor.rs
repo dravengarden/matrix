@@ -39,6 +39,8 @@ use crate::{
         queue::Queues,
     },
     session_rows::SessionTables,
+    store::admission_ledger::P10FreezeRequest,
+    supervisor::p10::{P10_CAP_DELIVER, P10_SCOPE_GLOBAL},
 };
 
 const PROVIDER: &str = "matrix-pi-openai";
@@ -312,6 +314,57 @@ async fn unsent_prompts_of_an_earlier_process_leave_one_after_another() {
         actors.stage(session, Some(Stage::Delivered)).await;
     }
     assert_eq!(machine.settled().await.len(), 3);
+    actors.end(End::Release).await;
+}
+
+/// Refuse every prompt for a reason that no wait explains.
+async fn freeze(hub: &HubController) {
+    let freeze = P10FreezeRequest {
+        scope: P10_SCOPE_GLOBAL.into(),
+        capability: P10_CAP_DELIVER.into(),
+        reason: "test".into(),
+        in_flight_drained: true,
+        min_reader_schema: 1,
+        now_ms: 1,
+    };
+    hub.store().p10_freeze_admission(&freeze).await.unwrap();
+}
+
+/// The Hub leaves a prompt with a lasting refusal in the queue until a person
+/// acts, instead of failing every two seconds. No restart changes that.
+#[tokio::test]
+async fn a_lasting_refusal_is_not_offered_again_by_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    freeze(&actors.hub).await;
+    maintain(&actors);
+    actors.add_session("s").await;
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    actors.stage("s", None).await;
+    for how in [None, Some(End::Crash), Some(End::Release)] {
+        if let Some(how) = how {
+            actors.end(how).await;
+            actors = Actors::start(directory.path(), &machine).await;
+            maintain(&actors);
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let kept = state(&actors.host, "s");
+        let offers = kept.flight.epoch;
+        assert_eq!((kept.queue.len(), offers), (1, 1), "{how:?}: {kept:?}");
+        assert!(!kept.came_back.unwrap().passes, "{how:?}");
+    }
+    // A person's send is offered once more, and refused as before.
+    let send = Rule::SendNow {
+        id: "a".into(),
+        by: Origin::Owner,
+        command: None,
+    };
+    give(&actors.host, "s", "send", &decide(send, None)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let kept = state(&actors.host, "s");
+    assert_eq!((kept.queue.len(), kept.flight.epoch), (1, 2), "{kept:?}");
+    assert!(machine.settled().await.is_empty());
     actors.end(End::Release).await;
 }
 

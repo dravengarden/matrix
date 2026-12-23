@@ -22,8 +22,11 @@ pub struct ActorHead {
     pub cmid: Option<String>,
     /// A person asked for it, and it had to wait.
     pub requested: bool,
-    /// It left once and came back unsent.
+    /// It left once and came back unsent, for a reason that goes away by itself
+    /// or without a refusal.
     pub came_back: bool,
+    /// It came back with a lasting refusal, so maintenance leaves it alone.
+    pub refused: bool,
     /// The rules of the session let it leave when what it waits for is there.
     pub after_wait: bool,
     /// They let it leave without any wait on record.
@@ -48,7 +51,11 @@ pub trait ActorQueues: Send + Sync {
 
 impl ActorHead {
     pub(super) const fn goes(&self, waits: bool) -> bool {
-        if self.requested || waits {
+        if self.requested {
+            self.after_wait
+        } else if self.refused {
+            false
+        } else if waits {
             self.after_wait
         } else {
             self.by_itself

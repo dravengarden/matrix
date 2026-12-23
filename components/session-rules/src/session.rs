@@ -12,7 +12,7 @@ mod sending;
 use serde::{Deserialize, Serialize};
 
 use super::{Now, Outcome, Rules, Status, flight, queue, request, stop};
-pub use items::{Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
+pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,9 +82,8 @@ pub struct State {
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
-    /// The last prompt that left and came back unsent.
     #[serde(default)]
-    pub came_back: Option<String>,
+    pub came_back: Option<CameBack>,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -291,8 +290,11 @@ pub enum Command {
     /// The prompt certainly did not reach the agent.
     Returned {
         epoch: u64,
-        /// The reason goes away by itself, so a request to send it now holds.
+        /// A request to send it now holds, if the reason `passes`.
         keeps_request: bool,
+        /// See [`CameBack::passes`].
+        #[serde(default)]
+        passes: bool,
     },
     /// The prompt certainly did not reach the agent, and there is nothing to
     /// send again: it has no content, or its message ID was retired.
@@ -506,7 +508,8 @@ impl Turn<'_> {
             Command::Returned {
                 epoch,
                 keeps_request,
-            } => self.returned(epoch, keeps_request),
+                passes,
+            } => self.returned(epoch, keeps_request, passes),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch } => self.no_trace(epoch),

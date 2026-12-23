@@ -1,7 +1,7 @@
 //! How prompts leave and what becomes of them.
 
 use super::super::{Rules, Status, flight, queue, request, settled, stop};
-use super::items::{has_cmid, position};
+use super::items::{CameBack, has_cmid, position};
 use super::{Effect, Event, Item, Kind, New, Origin, Refusal, Sent, Stage, State, Turn};
 
 type Done = Result<(), Refusal>;
@@ -27,6 +27,13 @@ impl State {
     #[must_use]
     pub fn unconfirmed(&self) -> bool {
         (self.sent.as_ref()).is_some_and(|sent| sent.stage == Stage::Unconfirmed)
+    }
+
+    /// The head, if it left before and came back.
+    #[must_use]
+    pub fn returned_head(&self) -> Option<&CameBack> {
+        let head = self.queue.first()?;
+        self.came_back.as_ref().filter(|back| back.id == head.id)
     }
 
     #[must_use]
@@ -233,6 +240,11 @@ impl Turn<'_> {
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
             return;
         }
+        // Trying a lasting refusal again changes nothing.
+        let lasting = || self.s.returned_head().is_some_and(|back| !back.passes);
+        if by == queue::Drain::Retry && lasting() {
+            return;
+        }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.allows(head.cmid.as_deref());
         // An owner's withdrawal is one turn here, so only a steer holds a row.
@@ -335,7 +347,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn returned(&mut self, epoch: u64, keeps_request: bool) -> Done {
+    pub(super) fn returned(&mut self, epoch: u64, keeps_request: bool, passes: bool) -> Done {
         self.sent(epoch)?;
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
@@ -354,14 +366,17 @@ impl Turn<'_> {
         let request = self.request(request::Command::Returned {
             cmid: Some(sent.item.id.clone()),
             first: at == 0,
-            requested: sent.requested && keeps_request,
+            requested: sent.requested && keeps_request && passes,
             occupied: false,
         });
         let item = Item {
             request,
             ..sent.item
         };
-        self.s.came_back = Some(item.id.clone());
+        self.s.came_back = Some(CameBack {
+            id: item.id.clone(),
+            passes,
+        });
         self.s.queue.insert(at, item);
         Ok(())
     }

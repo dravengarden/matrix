@@ -317,6 +317,7 @@ fn head(row: &str) -> ActorHead {
         cmid: Some(row.into()),
         requested: false,
         came_back: false,
+        refused: false,
         after_wait: true,
         by_itself: true,
     }
@@ -408,6 +409,19 @@ async fn an_actor_is_asked_only_when_its_way_is_free() {
     };
     heads.insert("actor".into(), Some(back.clone()));
     assert_eq!(round(&heads), drain(Drain::Retry));
+    // A lasting refusal leaves it alone, with a wait on record or without.
+    let refused = ActorHead {
+        came_back: false,
+        refused: true,
+        by_itself: true,
+        ..back.clone()
+    };
+    heads.insert("actor".into(), Some(refused));
+    assert_eq!(round(&heads), []);
+    state.hub.clear_resource_wait("actor");
+    assert_eq!(round(&heads), []);
+    assert!(waiting(&state.hub, "actor").is_none());
+    heads.insert("actor".into(), Some(back.clone()));
     // Pause holds it, but not what a person asked for.
     state.hub.set_paused("actor", true);
     assert_eq!(round(&heads), []);

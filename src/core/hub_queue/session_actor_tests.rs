@@ -13,7 +13,7 @@ use actor::{Command, Effect, Origin, Text};
 use tokio::sync::mpsc;
 
 const S: &str = "s";
-const RUNS: u64 = 3_000;
+const RUNS: u64 = 5_000;
 const STEPS: usize = 60;
 const HOUR: i64 = 3_600_000;
 
@@ -319,7 +319,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(27);
+        let choice = dice.roll(29);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -413,6 +413,7 @@ impl Pair {
             22 => self.status(dice),
             23 | 24 => self.steer(dice, queued, draft),
             25 => self.cancel(dice),
+            26 | 27 => self.maintain(),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
@@ -566,22 +567,47 @@ impl Pair {
         if let Some(cmid) = returned.and_then(|sent| sent.item.cmid.as_ref()) {
             self.known.remove(cmid);
         }
-        // Some reasons end the request to send it now.
-        let keeps_request = dice.roll(2) == 0;
-        self.hub.requeue_dispatch(
-            S,
-            req.text.clone(),
-            vec![],
-            req.cmid.clone(),
-            req.origin.clone(),
-            req.initiator.clone(),
-            req.explicit && keeps_request,
-        );
+        // As `retain_failed_dispatch`: a reason that passes is kept as a wait,
+        // and a lasting refusal ends the wait and the request.
+        let passes = dice.roll(2) == 0;
+        let (text, cmid) = (req.text.clone(), req.cmid.clone());
+        let (origin, by) = (req.origin.clone(), req.initiator.clone());
+        if passes {
+            let named = cmid.as_deref().filter(|_| !req.explicit);
+            self.hub.wait_for_dispatch(S, "waiting for memory", named);
+            let explicit = req.explicit;
+            (self.hub).requeue_dispatch(S, text, vec![], cmid, origin, by, explicit);
+        } else {
+            self.hub.requeue_prompt(S, text, vec![], cmid, origin, by);
+            self.hub.clear_resource_wait_unless_held(S);
+        }
         let returned = Command::Returned {
             epoch,
-            keeps_request,
+            keeps_request: req.explicit && passes,
+            passes,
         };
         self.actor(returned, None)
+    }
+
+    /// Maintenance finds the way free for a prompt that came back. The Hub
+    /// needs a wait on record; the actor's own rules must know by themselves.
+    fn maintain(&mut self) -> Option<String> {
+        let back = self.state.returned_head()?.id.clone();
+        let requested = self.state.queue[0].request.is_some();
+        let ready = matches!(self.state.status, RuleStatus::Running | RuleStatus::Exited);
+        if requested || !ready {
+            return None;
+        }
+        let row = self.hub.returned_row_at_head(S);
+        if row.is_some() {
+            self.hub.retry_connected_head(S, row.as_deref());
+        }
+        let retry = Command::Drain {
+            by: queue::Drain::Retry,
+            row: Some(back),
+            revive: true,
+        };
+        self.actor(retry, None)
     }
 
     fn turn(&mut self, dice: &mut Dice) -> Option<String> {
@@ -716,17 +742,21 @@ impl Pair {
 }
 
 fn compare(provider: &str) {
+    // Every seed that differs, so that one run shows them all.
+    let mut differ = Vec::new();
     for seed in 1..=RUNS {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut pair = Pair::new(provider);
         for step in 0..STEPS {
             let done = std::panic::AssertUnwindSafe(|| pair.step(&mut dice));
-            if let Err(error) = std::panic::catch_unwind(done) {
+            if std::panic::catch_unwind(done).is_err() {
                 eprintln!("seed {seed}, step {step}");
-                std::panic::resume_unwind(error);
+                differ.push(seed);
+                break;
             }
         }
     }
+    assert!(differ.is_empty(), "these seeds differ: {differ:?}");
 }
 
 #[test]

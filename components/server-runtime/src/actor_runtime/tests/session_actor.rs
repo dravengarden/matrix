@@ -89,6 +89,7 @@ fn returned(epoch: u64) -> Rule {
     Rule::Returned {
         epoch,
         keeps_request: true,
+        passes: true,
     }
 }
 

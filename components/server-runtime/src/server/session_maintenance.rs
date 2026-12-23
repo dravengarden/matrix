@@ -509,7 +509,9 @@ fn retry_waiting_sessions(
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
             let stays = |head: &ActorHead| {
-                !head.goes(waits) || !state.hub.takes_actor_prompt(&meta.id, head.cmid.as_deref())
+                !head.goes(waits)
+                    || colocated_preparation::pending(&state.hub, &meta.id).is_some()
+                    || !state.hub.takes_actor_prompt(&meta.id, head.cmid.as_deref())
             };
             if retry_blocked(state, meta, explicit)
                 || head.is_some_and(stays)

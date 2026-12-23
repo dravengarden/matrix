@@ -1021,6 +1021,7 @@ pub fn retain_failed_dispatch(
         let end = ActorPromptEnd::Returned {
             reason: reason.unwrap_or(error).to_owned(),
             keeps_request: explicit && reason.is_some(),
+            passes: reason.is_some(),
         };
         hub.end_actor_prompt(&session_id, Of::Message(cmid, None), end)
     });

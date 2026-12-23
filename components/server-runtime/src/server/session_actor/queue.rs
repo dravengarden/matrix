@@ -69,7 +69,8 @@ fn head(state: &State) -> Option<ActorHead> {
         row: first.id.clone(),
         cmid: first.cmid.clone(),
         requested,
-        came_back: state.came_back.as_ref() == Some(&first.id),
+        came_back: state.returned_head().is_some_and(|back| back.passes),
+        refused: state.returned_head().is_some_and(|back| !back.passes),
         after_wait: leaves(state, after, &first.id),
         by_itself: leaves(state, Drain::Automatic, &first.id),
     })

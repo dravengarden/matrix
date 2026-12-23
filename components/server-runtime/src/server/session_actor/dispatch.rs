@@ -18,7 +18,7 @@ use tokio::{
 use super::{PREFIX, Text};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
-    actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line},
+    actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES},
     core::{ActorPrompt, ActorPromptEnd, ActorPromptWait, Of},
     matrix_session_rules::session::Origin,
     prompt_origin::DeliveryOrigin,
@@ -33,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(240);
 pub(crate) const KIND: &str = "session.prompt";
 /// In the result of a prompt that was not sent.
 pub(crate) const DROPPED: &str = "dropped";
-/// In the result as well; absent means yes.
+/// In the result as well; absent means yes, if the reason passes.
 pub(crate) const KEEPS_REQUEST: &str = "keeps_request";
 
 /// The payload of the effect [`KIND`].
@@ -77,6 +77,11 @@ fn not_applied(result: Value) -> EffectReply {
 
 fn refused(reason: &str) -> EffectReply {
     not_applied(json!({"reason": reason}))
+}
+
+/// The Hub's own gate is closed, so the prompt was not even offered.
+fn not_offered(reason: &str) -> EffectReply {
+    not_applied(json!({"reason": reason, PASSES: true}))
 }
 
 impl Prompts {
@@ -137,9 +142,11 @@ impl Prompts {
             ActorPromptEnd::Returned {
                 reason,
                 keeps_request,
+                passes,
             } => Ok(not_applied(json!({
                 "reason": reason,
                 KEEPS_REQUEST: keeps_request,
+                PASSES: passes,
                 ACCOUNT_REFUSED: self.account_refuses(session),
             }))),
             ActorPromptEnd::Dropped => Ok(not_applied(json!({DROPPED: true}))),
@@ -169,6 +176,7 @@ impl Prompts {
                 let end = ActorPromptEnd::Returned {
                     reason: "the prompt could not leave in time".to_owned(),
                     keeps_request: true,
+                    passes: true,
                 };
                 // The Hub forgets it as well, with the echo it would expect.
                 (self.state.hub).end_actor_prompt(session, Of::Command(command), end.clone());
@@ -215,7 +223,7 @@ impl Prompts {
         );
         let (request, mut wait) = match begun {
             Ok(begun) => begun,
-            Err(reason) => return Ok(refused(reason)),
+            Err(reason) => return Ok(not_offered(reason)),
         };
         let admitted = background_jobs::dispatch_one(Arc::clone(&self.state), request);
         let admitted = timeout_at(until, admitted).await;
@@ -232,6 +240,7 @@ impl Prompts {
                 let end = ActorPromptEnd::Returned {
                     reason: "the checks before the prompt took too long".to_owned(),
                     keeps_request: true,
+                    passes: true,
                 };
                 (self.state.hub).end_actor_prompt(&session, Of::Uncarried, end.clone());
                 self.reply(&session, end)

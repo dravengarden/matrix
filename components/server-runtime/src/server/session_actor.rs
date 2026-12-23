@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actor_ledger::{Connection, EffectClass, LocalCas};
-use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
+use crate::actor_runtime::{
+    ActorCall, ActorInput, Decision, Delivered, NewEffect, PASSES, RustActor,
+};
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
@@ -312,6 +314,7 @@ impl Ended {
             "not_applied" => Rule::Returned {
                 epoch,
                 keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
+                passes: says(PASSES) == Some(true),
             },
             _ => Rule::Unconfirmed { epoch },
         }

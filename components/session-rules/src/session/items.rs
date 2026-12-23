@@ -98,6 +98,17 @@ impl Item {
     }
 }
 
+/// A prompt that left and came back unsent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameBack {
+    pub id: String,
+    /// What sent it back goes away by itself, or nothing refused it at all.
+    /// Any other refusal is lasting: only a person, or a change of the queue or
+    /// the turn, offers the prompt again. Lasting as well if nobody knows.
+    #[serde(default)]
+    pub passes: bool,
+}
+
 /// An item and the operation that steers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Steered {
