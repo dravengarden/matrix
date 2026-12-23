@@ -15,6 +15,8 @@ export type BlockKind =
   | "definition";
 
 export interface TableCellSource {
+  /** UTF-16 offset of `enMarkdown` in the document. */
+  from: number;
   enMarkdown: string;
   align?: "left" | "center" | "right";
   translatable: boolean;
@@ -29,6 +31,8 @@ interface BlockSource {
   index: number;
   section: string;
   kind: BlockKind;
+  /** UTF-16 offset of `enMarkdown` in the document. */
+  from: number;
   enMarkdown: string;
   lineStart: number;
   lineEnd: number;
@@ -206,6 +210,7 @@ function tableRows(text: string, node: SyntaxNode): TableSource[] {
         const enMarkdown = cell ? text.slice(cell.from, cell.to) : "";
         const align = alignments[i];
         return {
+          from: cell?.from ?? row.to,
           enMarkdown,
           translatable: hasProse(enMarkdown),
           ...(align ? { align } : {}),
@@ -347,6 +352,7 @@ export function parseDocument(text: string, frontmatter = true): ParsedDocument 
         index,
         section: sections.filter(Boolean).join(" / ") || "Document",
         kind,
+        from: a,
         enMarkdown,
         lineStart: locate(a).line,
         lineEnd: locate(Math.max(a, b - 1)).line,

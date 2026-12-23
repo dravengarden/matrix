@@ -515,7 +515,7 @@ fn hibernation_due(
 async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::SessionMeta) {
     // Queued work (paused or held for editing) must stay runnable by
     // its auto-drain, which never revives a dormant session.
-    if meta.status != Status::Running
+    if !crate::core::status_allows_sleep(&meta)
         || !ordinary(state, &meta)
         || state.hub.session_has_in_flight_prompt(&meta.id)
         || state
@@ -1996,6 +1996,102 @@ mod tests {
                 runtime.hibernation_pending(&id),
                 "{provider}: idle, unwatched and small"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_kept_antigravity_worker_sleeps_after_a_failed_turn() {
+        use super::super::super::peer_notices::tests as fixtures;
+        use super::{DELEGATED_IDLE_HIBERNATE, evaluate_hibernate_candidate};
+        use crate::agent_model::Status;
+
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let limit = DELEGATED_IDLE_HIBERNATE;
+        let minute = Duration::from_mins(1);
+        for (id, provider, status, kept, idle, sleeps) in [
+            (
+                "agy-kept",
+                "antigravity",
+                Status::Crashed,
+                true,
+                limit + minute,
+                true,
+            ),
+            (
+                "agy-recent",
+                "antigravity",
+                Status::Crashed,
+                true,
+                limit - minute,
+                false,
+            ),
+            (
+                "agy-lost",
+                "antigravity",
+                Status::Crashed,
+                false,
+                limit + minute,
+                false,
+            ),
+            (
+                "agy-running",
+                "antigravity",
+                Status::Running,
+                false,
+                limit + minute,
+                true,
+            ),
+            (
+                "claude-kept",
+                "claude-code",
+                Status::Crashed,
+                true,
+                limit + minute,
+                false,
+            ),
+            (
+                "codex-kept",
+                "codex",
+                Status::Crashed,
+                true,
+                limit + minute,
+                false,
+            ),
+        ] {
+            fixture.add(id, provider, false).await;
+            let mut loaded = store
+                .load_all()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.meta.id == id)
+                .unwrap();
+            loaded.meta.status = Status::Running;
+            loaded.meta.agent_session_id = Some("native-session".into());
+            loaded.last_event_at_ms =
+                Some(chrono::Utc::now().timestamp_millis() - idle.as_millis() as i64);
+            fixtures::restore_loaded(&state.hub, loaded);
+            state
+                .hub
+                .set_status(id, status, Some("rate_limited".into()));
+            state.hub.observe_worker_background_level(id, 0, None);
+            state.hub.set_setting(
+                format!("{}{id}", crate::core::settings_keys::DELEGATION_TASK_PREFIX),
+                serde_json::json!({"task_id":"delegate"}),
+            );
+            let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+                state.hub.clone(),
+                vec![fixtures::worker(id, "running")],
+            );
+            state.runtime_router.install("hawk".into(), runtime.clone());
+            // A new connection reports its workers first, which clears the mark.
+            state.hub.set_recoverable_live_worker(id, kept);
+            let meta = state.hub.session_info(id).unwrap().meta;
+            assert_eq!((meta.status, meta.recoverable_live_worker), (status, kept));
+            evaluate_hibernate_candidate(state, meta).await;
+            assert_eq!(runtime.hibernation_pending(id), sleeps, "{id}");
         }
     }
 
