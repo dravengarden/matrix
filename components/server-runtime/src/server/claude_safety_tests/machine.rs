@@ -46,6 +46,11 @@ struct Worker {
     replaced: u32,
     crashed: bool,
     exit_detail: Option<String>,
+    /// Its agent has ended. The worker stays until its events are acknowledged.
+    ended: bool,
+    /// Its process is gone, and its events with it. The Machine keeps only the
+    /// session, under an epoch of its own from the next connection on.
+    lost: bool,
     /// Not ready yet.
     starting: bool,
     turn: Option<String>,
@@ -162,6 +167,7 @@ impl State {
             "state": match worker.turn {
                 Some(_) => "busy",
                 None if worker.crashed => "crashed",
+                None if worker.ended => "exited",
                 None if worker.starting => "starting",
                 None => "running",
             },
@@ -277,6 +283,32 @@ impl Machine {
         let cmid = None;
         let event = RuntimeEvent::Update { update, cmid };
         self.0.lock().event(session, event);
+    }
+
+    /// The agent of `session` ends as it should. Its worker stays for the
+    /// events that no Controller has acknowledged.
+    pub(super) fn end_agent(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().ended = true;
+        let exited = RuntimeEvent::Status {
+            state: WorkerState::Exited,
+            detail: None,
+        };
+        state.event(session, exited);
+        state.send(Frame::Snapshot {
+            worker: Box::new(state.snapshot(session)),
+        });
+    }
+
+    /// The process of the session's worker ends, and its events are lost.
+    pub(super) fn lose_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        (worker.crashed, worker.lost, worker.turn) = (true, true, None);
+        worker.unread.clear();
+        state.send(Frame::Snapshot {
+            worker: Box::new(state.snapshot(session)),
+        });
     }
 
     /// Lose the last event of `session`, as a worker's damaged buffer would.
@@ -488,7 +520,15 @@ impl Machine {
         }
         match frame {
             Frame::Hello { .. } => {
-                let workers = state.workers.keys().map(|id| state.snapshot(id)).collect();
+                let workers = state.workers.iter().map(|(id, worker)| {
+                    let mut snapshot = state.snapshot(id);
+                    if worker.lost {
+                        snapshot.worker_epoch = format!("broker-{id}");
+                        snapshot.last_runtime_seq = 0;
+                    }
+                    snapshot
+                });
+                let workers = workers.collect();
                 state.send(Frame::Welcome {
                     protocol: PROTOCOL_VERSION,
                     controller_epoch: 1,

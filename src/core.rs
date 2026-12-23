@@ -96,7 +96,7 @@ mod mobile_review;
 mod moved_output;
 mod output_pause;
 use mobile_review::*;
-pub use output_pause::{OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
+pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
 pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 mod session_attention;
 mod session_residency;

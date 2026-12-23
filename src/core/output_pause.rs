@@ -12,10 +12,12 @@
 //! queue.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use super::moved_output::Moved;
-use super::{Hub, StoreAckRx};
+use super::{Hub, Status, StoreAckRx};
 
 /// What one session, and all together, may have projected but not stored. The
 /// limits of the store queue's lane are higher, so it never drops a row for
@@ -27,14 +29,20 @@ const ALL_BYTES: usize = 16 * 1024 * 1024;
 const OUTAGE: Duration = Duration::from_secs(30);
 /// Between two requests, doubled each time up to 16 times this.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
-/// After so many requests, a worker that the Machine does not report is gone.
-const GONE_AFTER: u32 = 3;
+/// Nothing came after so many requests in a row: a worker that was replaced or
+/// ended for good is given up, and one that the Machine does not list.
+const GONE: u32 = 1;
+const UNLISTED: u32 = 3;
 
 pub const OUTPUT_NOT_STORED: &str = "New output of this session cannot be stored right now. \
      The Machine keeps it, and nothing is sent until it is stored.";
 pub const OUTPUT_NOT_REPEATED: &str = "The Machine has yet to send output again that could not be \
      stored before. It does so with its next connection at the latest. \
      Nothing is sent until then.";
+/// A line of the transcript.
+pub const OUTPUT_LOST: &str = "The worker ended before its last output could be stored, and that \
+     output is lost. Its last turn may have finished or not. \
+     No message is sent a second time by itself.";
 
 struct Projected {
     worker_epoch: String,
@@ -72,10 +80,17 @@ impl Backlog {
     }
 }
 
+/// What was left with the Machine of one worker.
+#[derive(Default)]
+struct Missed {
+    last: u64,
+    /// Requests in a row for which the Machine had no such worker.
+    in_vain: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Pause {
-    /// The last event of each worker that was left with the Machine.
-    missed: BTreeMap<String, u64>,
+    missed: BTreeMap<String, Missed>,
     /// Whether everything projected was stored since the pause began.
     stored: bool,
     /// Answers whether it is.
@@ -86,8 +101,9 @@ pub(super) struct Pause {
 
 impl Pause {
     fn miss(&mut self, worker_epoch: &str, runtime_seq: u64) {
-        let last = self.missed.entry(worker_epoch.to_owned()).or_default();
-        *last = (*last).max(runtime_seq);
+        let missed = self.missed.entry(worker_epoch.to_owned()).or_default();
+        missed.last = missed.last.max(runtime_seq);
+        missed.in_vain = 0;
     }
 
     fn is_due(&self, now: Instant) -> bool {
@@ -112,10 +128,13 @@ pub(crate) enum Offer {
 /// What the Machine says about a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Worker {
-    Here,
-    /// It ended, or another one took its place.
-    Ended,
-    Unknown,
+    /// It may still have its events, also when its agent has ended: a worker
+    /// stays until all of them were acknowledged.
+    Keeps,
+    /// Its process ended, or another one took its place.
+    Gone,
+    /// The Machine does not list the session.
+    Unlisted,
 }
 
 impl Hub {
@@ -193,7 +212,7 @@ impl Hub {
             if let Some(pause) = &mut one.pause {
                 pause
                     .missed
-                    .retain(|epoch, last| epoch != worker_epoch || *last > runtime_seq);
+                    .retain(|epoch, missed| epoch != worker_epoch || missed.last > runtime_seq);
                 if pause.stored && pause.missed.is_empty() {
                     one.pause = None;
                     tracing::info!(session = %session_id, "the missed output of a moved session is here");
@@ -236,36 +255,59 @@ impl Hub {
             return Vec::new();
         }
         let now = Instant::now();
+        let mut lost = false;
         let due = self.with_moved(session_id, |one| {
             let pause = one.pause.as_mut()?;
-            pause.missed.retain(|epoch, last| {
+            let due = pause.is_due(now);
+            pause.missed.retain(|epoch, missed| {
+                // An answer to the last request has had its time once the next
+                // one is due.
                 let gone = match worker(epoch) {
-                    Worker::Here => false,
-                    Worker::Ended => true,
-                    Worker::Unknown => pause.requests >= GONE_AFTER,
+                    Worker::Keeps => {
+                        missed.in_vain = 0;
+                        return true;
+                    }
+                    Worker::Gone => GONE,
+                    Worker::Unlisted => UNLISTED,
                 };
-                if gone {
-                    tracing::error!(session = %session_id, worker_epoch = %epoch, runtime_seq = *last, "a worker ended with output that was not stored");
+                if !due || missed.in_vain < gone {
+                    missed.in_vain += u32::from(due);
+                    return true;
                 }
-                !gone
+                tracing::error!(session = %session_id, worker_epoch = %epoch, runtime_seq = missed.last, "a worker ended with output that was not stored");
+                lost = true;
+                false
             });
             if pause.missed.is_empty() {
-                one.pause = None;
                 return None;
             }
-            if !pause.is_due(now) {
+            if !due {
                 return Some(Vec::new());
             }
             pause.asked = Some(now);
             pause.requests = pause.requests.saturating_add(1);
             Some(pause.missed.keys().cloned().collect())
         });
+        if lost {
+            // Before the pause ends, so that no prompt leaves in between. An
+            // interrupted session starts none by itself: how the last turn
+            // ended was among the lost events.
+            let lost = Some(OUTPUT_LOST.to_owned());
+            self.set_status(session_id, Status::Interrupted, lost);
+        }
         let Some(due) = due.flatten() else {
+            self.end_empty_pause(session_id);
             tracing::info!(session = %session_id, "a moved session takes output again");
             return Vec::new();
         };
         self.show_pause(session_id, OUTPUT_NOT_REPEATED);
         due
+    }
+
+    fn end_empty_pause(&self, session_id: &str) {
+        self.with_moved(session_id, |one| {
+            one.pause.take_if(|pause| pause.missed.is_empty());
+        });
     }
 
     /// Whether the queue wrote all that was projected, and applied it.

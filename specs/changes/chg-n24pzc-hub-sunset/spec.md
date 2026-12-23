@@ -580,8 +580,27 @@ A Machine from before that request ignores it and repeats the events with its ne
 connection. The Controller never forces one. During the pause no prompt leaves
 the queue, and the session shows the reason: output cannot be stored, or the
 Machine has yet to repeat it. A cancel still reaches the worker. The session can
-be deleted, but not trashed or copied. If the worker ends for good meanwhile, the
-events it had not delivered are lost, and the log says so.
+be deleted, but not trashed or copied.
+
+**A worker that ends during a pause.** When its agent ends, the worker stays until
+all its events are acknowledged, and it still answers the request, so nothing is
+lost. The events are gone only with its process: killed, out of memory, a reboot,
+a stop by the service manager after its deadline, or replaced. The Controller
+requests them at least once before it gives up:
+
+| The Machine reports | The Controller |
+| --- | --- |
+| The same worker, running, ended or crashed | Waits and asks again. A dead process looks like an ended agent until the next connection |
+| The session without a worker, still starting | Waits: after its own restart the Machine gives a worker 45 seconds to come back |
+| The session without a worker, ended or crashed; another worker; or hibernated | Gives up after one request that brought nothing, when the next one is due |
+| Not the session | Gives up after three such requests in a row |
+
+It then writes one line into the transcript, that output is lost and that the last
+turn may have finished or not, and sets the session to interrupted. So the queue
+waits for a person, also when another worker is there and idle. The prompt whose
+end was lost is never sent again. An event that comes after all is still taken.
+During a pause or a hold the Controller neither hibernates the worker nor replaces
+it for an update or a new login. A reset by a person still does.
 
 A burst may hold up the connection for about two seconds before its session is
 paused, so that a ledger that works never causes a pause in practice.
@@ -655,6 +674,10 @@ with its history.
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_gap_holds_the_session_and_skips_nothing`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::output_that_cannot_be_stored_stays_with_the_machine`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_full_store_queue_loses_no_row`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_worker_that_may_have_its_events_is_not_given_up`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::the_output_of_an_agent_that_ended_in_an_outage_is_requested`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_once_and_the_queue_waits`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_outage_longer_than_the_limits_ends_by_itself`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_older_machine_sends_the_missed_output_when_it_connects`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_prompt_returned_in_an_outage_is_sent_once_after_it`
@@ -2934,6 +2957,14 @@ queries that still go to `events` directly. A session that uses or used
 - Before any session moves: every Machine that runs moved sessions accepts
   `Frame::Replay` from the Controller (branch `matrix/machine-session-replay`).
   Without it a pause can last until the Machine connects again.
+- A worker whose process dies during a pause keeps its session paused until the
+  Machine connects again, because the Machine says nothing new about it. If it
+  answered a request for a worker that it does not have with the session's current
+  snapshot, the Controller would know at once. Not built.
+- When the Controller restarts during a pause and the worker is gone, nobody knows
+  that events are missing. A running turn is shown as cut off by the restart; the
+  loss itself is not told.
+- Clear, fork and paging over the lineage in the ledger.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.

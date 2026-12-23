@@ -6,10 +6,13 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::highwaters::send_stored_acks;
-use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerState, handle_frame};
+use super::paused_output::ask_again;
+use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerSnapshot, WorkerState, handle_frame};
 use crate::core::{
-    Hub, MovedMark, PersistenceHealth, SessionOrigin, StoreReceiver, StoreSink, StoreWrite,
+    DispatchReq, Event, Hub, MovedMark, OUTPUT_LOST, PersistenceHealth, SessionOrigin, Status,
+    StoreReceiver, StoreSink, StoreWrite,
 };
+use crate::prompt_origin::RequestCaller;
 use crate::transcript::position::SkipReason;
 
 struct World {
@@ -19,13 +22,17 @@ struct World {
     sent: Vec<u8>,
 }
 
-/// `moved` has the events of worker `w` up to 4 in the ledger.
 fn world() -> World {
+    world_of("codex")
+}
+
+/// `moved` has the events of worker `w` up to 4 in the ledger.
+fn world_of(provider: &str) -> World {
     let (sink, writes) = StoreSink::channel(256, Arc::new(PersistenceHealth::default()));
     let hub = Hub::with_store(Some(sink));
     for id in ["moved", "old"] {
         let text = |text: &str| text.to_owned();
-        let (provider, directory) = (text("codex"), text("/tmp"));
+        let (provider, directory) = (text(provider), text("/tmp"));
         hub.create_local_session(
             id.into(),
             provider,
@@ -277,4 +284,128 @@ async fn a_full_store_queue_loses_no_row() {
     let last = format!("end {}", 4 + rows);
     assert!(rows > 30, "{rows}");
     assert_eq!(written.last(), Some(&last));
+}
+
+/// What the Machine says about the session's worker.
+fn reported(epoch: &str, state: WorkerState, detail: Option<&str>) -> Option<WorkerSnapshot> {
+    let mut worker = super::tests::snapshot("moved");
+    epoch.clone_into(&mut worker.worker_epoch);
+    worker.state = state;
+    worker.current_turn_id = None;
+    worker.exit_detail = detail.map(str::to_owned);
+    Some(worker)
+}
+
+impl World {
+    /// A prompt is with the worker and another one waits. Then an outage begins,
+    /// and the worker's next event stays with the Machine.
+    fn in_an_outage(&self) -> tokio::sync::mpsc::Receiver<DispatchReq> {
+        let (sender, mut left) = tokio::sync::mpsc::channel(8);
+        self.hub.set_dispatch_tx(sender);
+        self.hub.set_status("moved", Status::Running, None);
+        for id in ["first", "second"] {
+            let (text, person) = (id.to_owned(), &RequestCaller::Person);
+            self.hub
+                .submit("moved", text, Vec::new(), Some(id.into()), person);
+        }
+        assert_eq!(left.try_recv().unwrap().cmid.as_deref(), Some("first"));
+        self.hub.pause_output("moved", "w", 5);
+        left
+    }
+
+    /// Heartbeats of the connection, with a store queue that works. The answer
+    /// is how often the Machine was asked for the events of `w`.
+    async fn heartbeats(&mut self, count: usize, worker: Option<WorkerSnapshot>) -> usize {
+        let shared = &self.runtime.shared;
+        match worker {
+            Some(worker) => shared.workers.lock().insert("moved".into(), worker),
+            None => shared.workers.lock().remove("moved"),
+        };
+        (shared.inventory_seen).store(true, std::sync::atomic::Ordering::Release);
+        let mut sent = Vec::new();
+        for _ in 0..count {
+            ask_again(shared, &mut sent).await.unwrap();
+            while let Ok(write) = self.writes.try_recv() {
+                if let StoreWrite::Barrier { ack_id, .. } = write {
+                    self.hub
+                        .store_ack_sink()
+                        .complete(ack_id.unwrap(), Ok(true));
+                }
+            }
+            tokio::time::advance(std::time::Duration::from_secs(10)).await;
+        }
+        let sent = String::from_utf8_lossy(&sent);
+        sent.matches("\"after_runtime_seq\"").count()
+    }
+
+    fn told(&self) -> usize {
+        let (log, _) = self.hub.snapshot("moved").unwrap();
+        let lost = |event: &Event| {
+            matches!(event, Event::Lifecycle { status: Status::Interrupted, detail }
+                if detail.as_deref() == Some(OUTPUT_LOST))
+        };
+        log.iter().filter(|row| lost(&row.event)).count()
+    }
+}
+
+/// How the turn ended was among the lost events. Also for Claude, whose
+/// sessions no import moves yet.
+#[tokio::test(start_paused = true)]
+async fn output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself() {
+    let ends = [
+        reported("w2", WorkerState::Running, None),
+        reported("broker-moved", WorkerState::Crashed, None),
+        reported("broker-moved", WorkerState::Exited, None),
+        reported("w", WorkerState::Exited, Some("hibernated")),
+        None,
+    ];
+    for provider in ["codex", "claude-code"] {
+        for end in &ends {
+            let mut world = world_of(provider);
+            let mut left = world.in_an_outage();
+            let what = end.as_ref().map(|end| (&end.worker_epoch, end.state));
+            // One to pass the barrier, one to ask.
+            assert_eq!(world.heartbeats(2, end.clone()).await, 1, "{what:?}");
+            assert_eq!(world.told(), 0, "asked first: {what:?}");
+            assert!(world.hub.output_is_paused("moved"), "{what:?}");
+            assert!(world.hub.release_history("moved").is_none());
+
+            world.heartbeats(20, end.clone()).await;
+            assert!(!world.hub.output_is_paused("moved"), "{what:?}");
+            assert_eq!(world.told(), 1, "{what:?}");
+            assert_eq!(world.hub.release_history("moved"), Some(true));
+            assert_eq!(world.hub.status("moved"), Some(Status::Interrupted));
+            // A worker in its place reports that it is idle.
+            let idle = Status::Running;
+            world.hub.project_runtime_status("moved", idle, None);
+            assert!(left.try_recv().is_err(), "nothing leaves: {what:?}");
+
+            world.hub.drain_now("moved", &RequestCaller::Person);
+            let next = left.try_recv().unwrap();
+            assert_eq!(next.cmid.as_deref(), Some("second"), "never the first");
+            assert!(left.try_recv().is_err());
+        }
+    }
+}
+
+/// Its agent may have ended, but it stays until its events were acknowledged.
+/// After a restart of the Machine it needs a moment to come back.
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_may_have_its_events_is_not_given_up() {
+    let waits = [
+        reported("w", WorkerState::Exited, None),
+        reported("w", WorkerState::Crashed, Some("the agent failed")),
+        reported("broker-moved", WorkerState::Starting, None),
+    ];
+    for provider in ["codex", "claude-code"] {
+        for worker in &waits {
+            let mut world = world_of(provider);
+            let mut left = world.in_an_outage();
+            assert!(world.heartbeats(200, worker.clone()).await >= 5);
+            assert!(world.hub.output_is_paused("moved"));
+            assert_eq!(world.told(), 0);
+            assert!(world.hub.release_history("moved").is_none());
+            assert!(left.try_recv().is_err(), "nothing leaves");
+        }
+    }
 }

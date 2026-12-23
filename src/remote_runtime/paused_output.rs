@@ -7,7 +7,9 @@ use std::time::Duration;
 use anyhow::Result;
 use tokio::io::AsyncWrite;
 
-use super::{Frame, RuntimeEvent, Shared, WorkerState, foreign_session, write_broker_frame};
+use super::{
+    Frame, RuntimeEvent, Shared, WorkerSnapshot, WorkerState, foreign_session, write_broker_frame,
+};
 use crate::core::{Offer, OutputWorker};
 use crate::model::estimated_json_bytes;
 
@@ -71,6 +73,31 @@ pub(super) async fn takes(
     }
 }
 
+/// What the Machine's last word about the session means for one of its workers.
+///
+/// A worker whose agent has ended reports that, and stays until its events were
+/// acknowledged. When its process ends too, the Machine reports the same once
+/// more, so only the next connection tells the two apart: there, a session
+/// without a worker has a placeholder. One that says "starting" can still wait
+/// for the worker to come back, after the Machine's own restart.
+fn classify(worker: Option<&WorkerSnapshot>, worker_epoch: &str) -> OutputWorker {
+    let Some(worker) = worker else {
+        return OutputWorker::Unlisted;
+    };
+    let ended = matches!(worker.state, WorkerState::Exited | WorkerState::Crashed);
+    let gone = if worker.worker_epoch == worker_epoch {
+        // The Machine says so only after the process was stopped.
+        ended && worker.exit_detail.as_deref() == Some("hibernated")
+    } else {
+        ended || worker.has_connected_owner()
+    };
+    if gone {
+        OutputWorker::Gone
+    } else {
+        OutputWorker::Keeps
+    }
+}
+
 /// Ask for the events that the paused sessions of this Machine left out, once
 /// the ledger works again. Only the session's own worker repeats them. An older
 /// Machine ignores the request.
@@ -86,17 +113,7 @@ pub(super) async fn ask_again<W: AsyncWrite + Unpin + Send>(
             continue;
         }
         let worker = shared.workers.lock().get(&session_id).cloned();
-        let state = |epoch: &str| match &worker {
-            None => OutputWorker::Unknown,
-            Some(worker)
-                if worker.worker_epoch == epoch
-                    && (worker.has_connected_owner()
-                        || !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)) =>
-            {
-                OutputWorker::Here
-            }
-            Some(_) => OutputWorker::Ended,
-        };
+        let state = |epoch: &str| classify(worker.as_ref(), epoch);
         for worker_epoch in shared.hub.missed_output(&session_id, state) {
             tracing::info!(session = %session_id, "asking the Machine for output again");
             let key = (session_id.clone(), worker_epoch);

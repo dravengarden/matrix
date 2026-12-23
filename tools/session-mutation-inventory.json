@@ -2518,6 +2518,7 @@
     "store_write:Moved": 1
   },
   "src/core/output_pause.rs": {
+    "call:set_status": 1,
     "ordering:sessions": 1
   },
   "src/core/owner_turn_loss.rs": {

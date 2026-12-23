@@ -9,8 +9,12 @@ use super::hub::{Gate, HubController, Transcripts};
 use super::machine::Machine;
 use super::{Controller as _, End};
 use crate::actor_ledger::Ledger;
-use crate::core::{Event, OUTPUT_NOT_REPEATED as NOT_REPEATED, OUTPUT_NOT_STORED as NOT_STORED};
+use crate::core::{
+    Event, OUTPUT_LOST, OUTPUT_NOT_REPEATED as NOT_REPEATED, OUTPUT_NOT_STORED as NOT_STORED,
+    Status,
+};
 use crate::product_auth::ProductPrincipal;
+use crate::prompt_origin::RequestCaller;
 use crate::server::background_jobs::moved_lane::{Answer, Record};
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::session_trash;
@@ -168,6 +172,17 @@ impl Scene {
         }
         texts.reverse();
         texts
+    }
+
+    /// How often the stored transcript says that output was lost.
+    async fn lost_lines(&self) -> usize {
+        let store = self.controller.store();
+        let tail = store.load_restore_tail(MOVED, 1_000).await.unwrap();
+        let told = |event: &Event| {
+            matches!(event, Event::Lifecycle { detail, .. }
+                if detail.as_deref() == Some(OUTPUT_LOST))
+        };
+        tail.events.iter().filter(|row| told(&row.event)).count()
     }
 
     /// Why the moved session does nothing.
@@ -451,6 +466,69 @@ async fn an_older_machine_sends_the_missed_output_when_it_connects() {
     assert_eq!(scene.messages().await, many(0..1_500));
     assert_eq!(machine.settled().await.len(), 4);
     assert_eq!(scene.reason(), None);
+}
+
+/// The turn and the agent end during the outage. The worker stays for its
+/// events, so nothing is lost.
+#[tokio::test]
+async fn the_output_of_an_agent_that_ended_in_an_outage_is_requested() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let connections = machine.connections();
+    an_outage(&scene).await;
+    machine.end_agent(MOVED);
+    until("the Controller hears of it", async || {
+        controller.hub().status(MOVED) == Some(Status::Exited)
+    })
+    .await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_STORED));
+    scene.mode(WORKS);
+    scene.taken(MOVED).await;
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    assert_eq!(scene.lost_lines().await, 0);
+    assert!(!machine.replays().is_empty());
+    assert_eq!(machine.connections(), connections, "nothing is forced");
+    // An agent that ended is started by a person only, as in every session.
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    assert_eq!(scene.queued(MOVED), 1);
+}
+
+/// The worker dies during the outage, with the end of its turn. Whether that
+/// prompt was carried out is not known any more.
+#[tokio::test]
+async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    machine.lose_worker(MOVED);
+    scene.mode(WORKS);
+    until("it is asked", async || !machine.replays().is_empty()).await;
+    // The Machine reports a worker that ended and one that also lost its
+    // process in the same way until the next connection.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_REPEATED));
+    assert_eq!(scene.lost_lines().await, 0);
+
+    scene.controller.reconnect(&machine).await;
+    until("the pause is over", async || scene.reason().is_none()).await;
+    let controller = &scene.controller;
+    until("it is told", async || scene.lost_lines().await == 1).await;
+    let stored = scene.messages().await;
+    assert_eq!(stored, many(0..stored.len()), "what was taken stays");
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(scene.queued(MOVED), 1);
+    let (_, _, said) = controller.seen(MOVED, "second");
+    assert_eq!(said, 1, "the owner sees what was sent");
+
+    let person = &RequestCaller::Person;
+    controller.hub().drain_now(MOVED, person);
+    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+    let delivered = machine.settled().await;
+    let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    assert_eq!(scene.lost_lines().await, 1);
 }
 
 /// The Machine leaves time between two replays of a session and drops a request
