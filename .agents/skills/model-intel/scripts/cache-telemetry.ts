@@ -754,11 +754,6 @@ export function readCacheTelemetryAudit(
       });
     }
 
-    // The turns of a session that moved to the home ledger are not in `events`.
-    if (movedSessions > 0) {
-      throw new Error("transcript_unavailable: sessions have moved to the home ledger");
-    }
-
     // Fallback reader matches queries.rs exactly:
     // - Find the nearest preceding canonical TurnEnd by `(session_id, seq)`
     //   across ALL history (not filtered by `since`) so the first in-window turn
