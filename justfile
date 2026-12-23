@@ -1093,6 +1093,7 @@ structure-check:
     bun x --no-install biome format tools/check-session-rules.ts tools/check-session-rules_test.ts
     bun test --timeout 60000 tools/check-session-rules_test.ts
     bun tools/check-session-rules.ts
+    just legacy-inventory-check
     just claude-boundary-check
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test --timeout 60000 ./tools/check-ui-boundaries_test.ts
@@ -1108,6 +1109,12 @@ claude-boundary-check:
     bun x --no-install biome format tools/check-claude-boundary.ts tools/check-claude-boundary_test.ts tools/claude-boundary-baseline.json
     bun test --timeout 60000 ./tools/check-claude-boundary_test.ts
     bun tools/check-claude-boundary.ts
+
+# Whatever still lives in the old server has a target and a stage.
+legacy-inventory-check:
+    bun x --no-install biome format tools/check-legacy-inventory.ts tools/check-legacy-inventory_test.ts
+    bun test --timeout 60000 ./tools/check-legacy-inventory_test.ts
+    bun tools/check-legacy-inventory.ts
 
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts

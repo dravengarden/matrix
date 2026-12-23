@@ -122,6 +122,9 @@ notification_deliveries(
 - Delivery rows and finished intents are deleted after 7 days.
 - Counters: intents by category; deliveries sent, retried, failed, deferred and
   expired. HTTP success is labelled push-service acceptance, never presentation.
+  Repeated counts pushes that were started again without a report of the first
+  try. Gauges: how long the oldest waiting work is overdue, and where deliveries
+  are kept.
 - The rollback setting `notifications.delivery` (default on) stops the task, not
   only producers.
 

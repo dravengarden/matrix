@@ -1,6 +1,7 @@
 //! What one delivery pass sends and records, against a push service that
 //! answers as told. The same expectations hold wherever deliveries are kept.
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::atomic::AtomicBool;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -36,6 +37,20 @@ struct PushService {
     address: std::net::SocketAddr,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     arrived: Arc<Mutex<Arrived>>,
+    /// Without told answers, each push has its own.
+    varied: Arc<AtomicBool>,
+}
+
+/// Some pushes are accepted at once, some later, some never. The answer does
+/// not depend on what else is sent.
+fn varied(push: &(String, String, String), earlier: usize) -> Answer {
+    let kind: usize = push.0.bytes().chain(push.1.bytes()).map(usize::from).sum();
+    match (kind % 11, earlier) {
+        (0, _) => Status(400),
+        (1, _) | (2 | 3, 0) => Status(503),
+        (4, 0 | 1) => Silence,
+        _ => Status(201),
+    }
 }
 
 impl PushService {
@@ -45,14 +60,26 @@ impl PushService {
             address: listener.local_addr().unwrap(),
             answers: Arc::default(),
             arrived: Arc::default(),
+            varied: Arc::default(),
         };
         let (answers, arrived) = (service.answers.clone(), service.arrived.clone());
+        let vary = service.varied.clone();
         tokio::spawn(async move {
             let mut hanging = Vec::new();
             while let Ok((mut stream, _)) = listener.accept().await {
                 let push = read_push(&mut stream).await;
+                let earlier = arrived
+                    .lock()
+                    .iter()
+                    .filter(|other| **other == push)
+                    .count();
+                let own = if vary.load(Ordering::Relaxed) {
+                    varied(&push, earlier)
+                } else {
+                    Status(201)
+                };
                 arrived.lock().push(push);
-                let answer = answers.lock().pop_front().unwrap_or(Status(201));
+                let answer = answers.lock().pop_front().unwrap_or(own);
                 let (status, more) = match answer {
                     Status(status) => (status, String::new()),
                     RetryAfter(seconds) => (429, format!("retry-after: {seconds}\r\n")),
@@ -151,6 +178,7 @@ impl Rig {
         let (home, stop) = self.home.take().unwrap();
         stop.send_replace(true);
         self.state().notifications.place.send_replace(None);
+        COUNTERS.place.store(0, Ordering::Relaxed);
         home.shutdown().await.unwrap();
         let runtime = Arc::downgrade(&home.runtime().unwrap());
         drop(home);
@@ -259,6 +287,33 @@ impl Rig {
             .collect();
         arrived.sort();
         arrived
+    }
+
+    /// Pass until nothing waits.
+    async fn drain(&self) {
+        for _ in 0..200 {
+            self.tick(10 * MINUTE).await;
+            if self.is_moved() {
+                self.settled().await;
+            }
+            let rows = self.deliveries().await;
+            if !rows.iter().any(|row| row.contains(" pending ")) {
+                return;
+            }
+        }
+        panic!("deliveries still wait");
+    }
+
+    async fn expire(&self, key: &str) {
+        let (db, table) = if self.is_moved() {
+            (self.ledger(), "core_notifications_intents")
+        } else {
+            let path = self.dir().join("capabilities.sqlite");
+            let db = crate::actor_ledger::Connection::open(path).unwrap();
+            (db, "notification_intents")
+        };
+        let query = format!("UPDATE {table} SET expires_at_ms=1 WHERE dedupe_key=?");
+        assert_eq!(db.execute(&query, [key]).unwrap(), 1);
     }
 
     /// The pushes these tests expect, by what the device shows them under.
@@ -666,4 +721,191 @@ async fn the_switch_off_holds_a_decided_push() {
     set(true);
     assert_eq!(rig.pass(&[], 0).await, ["phone ask-1 high"]);
     rig.stop().await;
+}
+
+/// Once the deliveries have moved, a start that cannot ask the ledger sends
+/// nothing. What stayed in the main Store was sent since.
+#[tokio::test]
+async fn without_its_ledger_a_moved_store_delivers_nothing() {
+    let mut rig = Rig::new(false).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.pass(&[Status(503)], 0).await;
+    rig.stop().await;
+
+    connect(rig.state(), None).await;
+    assert!(!rig.is_moved(), "nothing has moved yet");
+    rig.state().notifications.place.send_replace(None);
+
+    rig.start(true).await;
+    assert_eq!(rig.pass(&[], 10 * MINUTE).await, ["phone ask-1 high"]);
+    rig.stop().await;
+    connect(rig.state(), None).await;
+    assert!(rig.state().notifications.place.borrow().is_none());
+    let place = COUNTERS.prometheus();
+    assert!(place.contains("notification_place 0\n"), "{place}");
+
+    rig.start(false).await;
+    assert!(rig.is_moved());
+    assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
+    rig.stop().await;
+}
+
+/// A move that failed leaves the deliveries where they are.
+#[tokio::test]
+async fn a_refused_move_does_not_stop_delivery() {
+    let mut rig = Rig::new(false).await;
+    rig.store().note_notifications_moved(true).await.unwrap();
+    rig.stop().await;
+    rig.start(false).await;
+    assert!(!rig.is_moved());
+    assert!(!rig.store().notifications_may_have_moved().await.unwrap());
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn late_expired_and_repeated_pushes_are_counted() {
+    for moved in [false, true] {
+        let mut rig = Rig::new(moved).await;
+        rig.enroll("phone", false).await;
+        let late = async |rig: &Rig, on, ahead| {
+            let now = now_ms() + ahead;
+            let place = rig.place();
+            measure(rig.store(), &place, on, now).await.unwrap();
+            COUNTERS.overdue_seconds.load(Ordering::Relaxed)
+        };
+        assert_eq!(late(&rig, true, 0).await, 0);
+        // In the outbox, and then as a delivery that waits for its retry.
+        rig.occur("fail-1", Category::Failure, 20 * MINUTE).await;
+        assert!((1_200..1_260).contains(&late(&rig, true, 0).await));
+        rig.pass(&[Status(503)], 0).await;
+        assert_eq!(late(&rig, true, 0).await, 0);
+        assert!((500..=600).contains(&late(&rig, true, 10 * MINUTE).await));
+        assert_eq!(late(&rig, false, 10 * MINUTE).await, 0);
+
+        // Its time ends before the retry.
+        let expired = COUNTERS.expired.load(Ordering::Relaxed);
+        rig.expire("fail-1").await;
+        assert!(rig.pass(&[], 10 * MINUTE).await.is_empty());
+        assert_eq!(rig.deliveries().await, ["fail-1 phone dropped 1"]);
+        assert_eq!(COUNTERS.expired.load(Ordering::Relaxed), expired + 1);
+        assert_eq!(late(&rig, true, 30 * MINUTE).await, 0);
+        rig.stop().await;
+    }
+
+    assert_eq!(COUNTERS.repeated.load(Ordering::Relaxed), 0);
+    let mut rig = Rig::new(true).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.push.answers.lock().push_back(Hang);
+    rig.tick(0).await;
+    while rig.push.arrived.lock().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rig.stop().await;
+    rig.start(false).await;
+    rig.settled().await;
+    assert_eq!(COUNTERS.repeated.load(Ordering::Relaxed), 1);
+    rig.stop().await;
+}
+
+/// An occurrence of a run: key, session, category, destination, marker and
+/// when it was due.
+type Recorded = (String, String, String, String, String, i64);
+
+/// Occurrences like those of a day, or the ones recorded in a file.
+fn recorded() -> Vec<Recorded> {
+    let file = std::env::var("MATRIX_NOTIFICATION_REPLAY").unwrap_or_default();
+    if !file.is_empty() {
+        return serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    }
+    let one = |index: i64| {
+        let (kind, category) = [
+            ("exec", "completion"),
+            ("replay", "input"),
+            ("incident", "failure"),
+        ][usize::try_from(index % 3).unwrap()];
+        (
+            format!("{kind}:{index}"),
+            format!("s{}", index % 4),
+            category.to_owned(),
+            format!("call:{index}"),
+            "1".to_owned(),
+            index * 2 * MINUTE,
+        )
+    };
+    (0..45).map(one).collect()
+}
+
+/// Both places send the same pushes for the same occurrences and end with the
+/// same rows, also when the switch falls between two attempts.
+#[tokio::test]
+async fn a_replay_is_delivered_alike_in_both_places() {
+    let recorded = recorded();
+    let mut windows: Vec<Vec<&Recorded>> = Vec::new();
+    for row in &recorded {
+        match windows.last_mut() {
+            Some(window) if row.5 - window[0].5 < 10 * MINUTE => window.push(row),
+            _ => windows.push(vec![row]),
+        }
+    }
+    let mut results = Vec::new();
+    for (from_start, switch) in [
+        (false, None),
+        (true, None),
+        (false, Some(windows.len() / 2)),
+    ] {
+        let mut rig = Rig::new(from_start).await;
+        rig.push.varied.store(true, Ordering::Relaxed);
+        rig.enroll("phone", false).await;
+        rig.enroll("tablet", true).await;
+        let sessions: BTreeSet<&str> = recorded.iter().map(|row| row.1.as_str()).collect();
+        for session in sessions {
+            rig.fixture.add(session, "codex", false).await;
+        }
+        let mut left = Vec::new();
+        for (index, window) in windows.iter().enumerate() {
+            for (key, session, category, destination, marker, _) in window {
+                let occurrence = Occurrence {
+                    session_id: session.clone(),
+                    dedupe_key: key.clone(),
+                    category: Category::parse(category).unwrap(),
+                    destination: destination.clone(),
+                    marker: marker.clone(),
+                };
+                let at = now_ms() - occurrence.category.delay_ms();
+                let store = rig.store();
+                store.record_occurrence(&occurrence, at).await.unwrap();
+            }
+            if switch == Some(index) {
+                rig.tick(0).await;
+                let before = rig.deliveries().await;
+                left = before
+                    .into_iter()
+                    .filter(|row| !row.contains(" pending "))
+                    .collect();
+                rig.stop().await;
+                rig.start(true).await;
+                assert!(rig.is_moved());
+            }
+            rig.drain().await;
+        }
+        let mut rows = rig.deliveries().await;
+        rows.extend(left);
+        rows.sort();
+        let mut pushes = std::mem::take(&mut *rig.push.arrived.lock());
+        pushes.sort();
+        results.push((pushes, rows));
+        rig.stop().await;
+    }
+    let (pushes, rows) = &results[0];
+    println!(
+        "{} occurrences, {} deliveries, {} pushes",
+        recorded.len(),
+        rows.len(),
+        pushes.len()
+    );
+    assert!(pushes.len() >= recorded.len() / 2);
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0], results[2]);
 }
