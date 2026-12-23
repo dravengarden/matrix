@@ -73,6 +73,8 @@ fn head(state: &State) -> Option<ActorHead> {
         refused: state.returned_head().is_some_and(|back| !back.passes),
         after_wait: leaves(state, after, &first.id),
         by_itself: leaves(state, Drain::Automatic, &first.id),
+        awaits_target: state.requests.awaits_target,
+        reason: state.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
         stop_asked: state.stop_asked,
     })

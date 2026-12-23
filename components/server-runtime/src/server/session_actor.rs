@@ -315,6 +315,7 @@ impl Ended {
                 epoch,
                 keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
                 passes: says(PASSES) == Some(true),
+                reason: (self.result.get("reason").and_then(Value::as_str)).map(str::to_owned),
             },
             _ => Rule::Unconfirmed { epoch },
         }

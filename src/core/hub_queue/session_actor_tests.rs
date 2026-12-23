@@ -95,6 +95,8 @@ struct Seen {
     restart: Option<stop::Restart>,
     /// Only a restart ended the turn, and somebody asked to stop it.
     interrupted: (bool, bool),
+    /// Only the retry for the execution Machine sends the head.
+    awaits_target: bool,
 }
 
 struct Pair {
@@ -216,6 +218,10 @@ impl Pair {
             assert!(self.leaving.is_none(), "{step}: two prompts on their way");
             self.leaving = left;
         }
+        // Maintenance ends the wait of an empty queue.
+        if self.state.queue.is_empty() {
+            self.hub.clear_idle_resource_wait(S);
+        }
         let row = |row: &QueuedMessage| -> Row {
             let schedule = row.schedule.as_ref();
             (
@@ -257,6 +263,7 @@ impl Pair {
                 restart: (restart.and_then(|value| serde_json::from_value(value).ok()))
                     .map(same_timer),
                 interrupted: (self.hub.cut_off_by_restart(s), self.hub.is_stop_asked(S)),
+                awaits_target: s.explicit.awaits_target(),
             }
         };
         let hub = Seen {
@@ -298,6 +305,7 @@ impl Pair {
             editing_epoch: s.editing_epoch,
             restart: s.restart.clone().map(same_timer),
             interrupted: (s.cut_off(), s.stop_asked),
+            awaits_target: s.requests.awaits_target,
         };
         assert_eq!(hub, actor, "{step}: left is the Hub, right the actor");
     }
@@ -573,6 +581,8 @@ impl Pair {
         let open = self.state.editing.as_ref().map(|open| open.id.as_str());
         if (open.is_some() && open == sent) || dice.roll(3) > 0 {
             drop(req);
+            // As `finish_dispatch_outcome`.
+            self.hub.clear_resource_wait_unless_held(S);
             return self.actor(Command::Delivered { epoch }, None);
         }
         // By the actor's own ID: that of a fired draft differs from the Hub's.
@@ -583,11 +593,16 @@ impl Pair {
         // As `retain_failed_dispatch`: a reason that passes is kept as a wait,
         // and a lasting refusal ends the wait and the request.
         let passes = dice.roll(2) == 0;
+        let reason = if dice.roll(2) == 0 {
+            TARGET_WAIT_REASON
+        } else {
+            "waiting for memory"
+        };
         let (text, cmid) = (req.text.clone(), req.cmid.clone());
         let (origin, by) = (req.origin.clone(), req.initiator.clone());
         if passes {
             let named = cmid.as_deref().filter(|_| !req.explicit);
-            self.hub.wait_for_dispatch(S, "waiting for memory", named);
+            self.hub.wait_for_dispatch(S, reason, named);
             let explicit = req.explicit;
             (self.hub).requeue_dispatch(S, text, vec![], cmid, origin, by, explicit);
         } else {
@@ -598,6 +613,7 @@ impl Pair {
             epoch,
             keeps_request: req.explicit && passes,
             passes,
+            reason: Some(reason.to_owned()),
         };
         self.actor(returned, None)
     }
@@ -605,23 +621,26 @@ impl Pair {
     /// Maintenance finds the way free for a prompt that came back. The Hub
     /// needs a wait on record; the actor's own rules must know by themselves.
     fn maintain(&mut self) -> Option<String> {
-        let back = self.state.returned_head()?.id.clone();
-        let requested = self.state.queue[0].request.is_some();
+        let awaits_target = self.state.requests.awaits_target;
+        let back = self.state.queue.first()?.id.clone();
         let ready = matches!(
             self.state.status,
             RuleStatus::Running | RuleStatus::Exited | RuleStatus::Interrupted
         );
-        if requested || !ready {
+        if self.state.queue[0].request.is_some()
+            || !(awaits_target || ready && self.state.returned_head().is_some())
+        {
             return None;
         }
-        // An interrupted session goes on only after a restart.
-        let row = if self.state.status == RuleStatus::Interrupted {
-            self.hub.returned_dispatch_head(S)
-        } else {
-            self.hub.returned_row_at_head(S)
-        };
-        if row.is_some() {
-            self.hub.retry_connected_head(S, row.as_deref());
+        // An interrupted session goes on only after a restart, or when its
+        // execution Machine is back and nobody stopped it.
+        let named = self.hub.returned_row_at_head(S);
+        let stopped = self.state.status == RuleStatus::Interrupted
+            && named.is_some()
+            && self.hub.returned_dispatch_head(S).is_none()
+            && (!awaits_target || self.hub.is_stop_asked(S));
+        if !stopped && (awaits_target || named.is_some()) {
+            self.hub.retry_connected_head(S, named.as_deref());
         }
         let retry = Command::Drain {
             by: queue::Drain::Retry,

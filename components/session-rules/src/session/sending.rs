@@ -379,24 +379,58 @@ impl Turn<'_> {
         sent.stage = Stage::Delivered;
         sent.cancelled = false;
         self.fly(flight::Command::HandedOver { epoch });
+        if !self.s.queue_facts().head_requested {
+            self.awaits_target(false);
+        }
         Ok(())
     }
 
-    pub(super) fn returned(&mut self, epoch: u64, keeps_request: bool, passes: bool) -> Done {
+    /// The prompts wait for the execution Machine of the session, as the Hub's
+    /// stored wait says it: until one was delivered, until a lasting refusal,
+    /// or until nothing is left to send. Only a retry sends one meanwhile.
+    fn awaits_target(&mut self, awaits_target: bool) {
+        self.request(request::Command::WaitChanged { awaits_target });
+    }
+
+    /// Nothing waits when the queue is empty and nothing is on its way.
+    pub(super) fn settle_wait(&mut self) {
+        if self.s.queue.is_empty() && !self.s.flight.taken && self.s.requests.awaits_target {
+            self.awaits_target(false);
+        }
+    }
+
+    pub(super) fn returned(
+        &mut self,
+        epoch: u64,
+        keeps_request: bool,
+        passes: bool,
+        reason: Option<String>,
+    ) -> Done {
         self.sent(epoch)?;
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
         };
         let owner = flight::Owner::Epoch(epoch);
         self.fly(flight::Command::Return { owner });
+        let head_requested = self.s.queue_facts().head_requested;
+        if passes && reason.as_deref() == Some(request::TARGET_REASON) {
+            self.awaits_target(true);
+        }
+        let over = !passes && !head_requested;
         if sent.cancelled {
             let Item { id, cmid, .. } = sent.item;
             self.effects.push(Effect::Drop { id });
             self.cancelled(cmid);
             self.drain_automatic();
+            // As in the Hub, only after the queue had its chance.
+            if over {
+                self.awaits_target(false);
+            }
             return Ok(());
         }
-        let head_requested = self.s.queue_facts().head_requested;
+        if over {
+            self.awaits_target(false);
+        }
         let at = queue::return_position(head_requested).min(self.s.queue.len());
         let request = self.request(request::Command::Returned {
             cmid: Some(sent.item.id.clone()),
@@ -411,6 +445,7 @@ impl Turn<'_> {
         self.s.came_back = Some(CameBack {
             id: item.id.clone(),
             passes,
+            reason: reason.filter(|_| passes),
         });
         self.s.queue.insert(at, item);
         Ok(())

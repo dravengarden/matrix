@@ -63,7 +63,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H45", "src/core/runtime_reconciliation.rs", "cut_off_by_restart", "fb2746a5e08d"),
     ("H45", "components/session-rules/src/request/wait.rs", "returned_dispatch", "31acd88a0528"),
     ("H45", "components/session-rules/src/restart.rs", "cut_off", "2b1a2d39c6d7"),
-    ("H23 to H28, H45", "components/server-runtime/src/server/session_maintenance.rs", "retry_waiting_sessions", "6c4fc6e08dac"),
+    ("H23 to H28, H45", "components/server-runtime/src/server/session_maintenance.rs", "retry_waiting_sessions", "74470d9a709d"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls/dispatch.rs", "before_dispatch", "72fee96ea1f7"),
     ("H28", "components/server-accounts/src/server/provider_accounts/controls/claude.rs", "start_wait", "b623ee78c01c"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "gate", "362864d6c135"),

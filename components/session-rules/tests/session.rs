@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use matrix_session_rules::queue::{Drain, Gate};
+use matrix_session_rules::request::TARGET_REASON;
 use matrix_session_rules::session::{
     Command, Context, Delivery, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal,
     Session, Stage, State, Text,
@@ -274,6 +275,7 @@ fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
             epoch: 1,
             keeps_request: true,
             passes: true,
+            reason: None,
         },
     ];
     for (state, unsent) in [&steered, &on_its_way].into_iter().zip(unsent) {
@@ -546,6 +548,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             epoch,
             keeps_request: pick % 2 == 0,
             passes: pick % 3 > 0,
+            reason: (pick % 5 == 0).then(|| TARGET_REASON.to_owned()),
         },
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace { epoch },
@@ -625,6 +628,7 @@ fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
             epoch: 1,
             keeps_request,
             passes,
+            reason: None,
         };
         after([submit("a"), returned])
     };
@@ -664,6 +668,7 @@ fn came_back(by_restart: bool, more: impl IntoIterator<Item = Command>) -> State
         epoch: 1,
         keeps_request: false,
         passes: true,
+        reason: None,
     };
     let mut commands = vec![wakeup, status(Status::Busy)];
     commands.extend(more);
@@ -721,4 +726,58 @@ fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
     assert!(paused.state.stop_asked);
     // Nothing runs, so there is nothing to remember.
     assert!(!after([Command::AskStop]).stop_asked);
+}
+
+/// H11: until one prompt arrived, only a retry sends the head, whichever it is.
+#[test]
+fn the_wait_for_the_machine_lasts_until_an_arrival() {
+    let automatic = |id: &str| Command::Submit {
+        new: new(id),
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let returned = |epoch, passes, reason: &str| Command::Returned {
+        epoch,
+        keeps_request: false,
+        passes,
+        reason: Some(reason.into()),
+    };
+    let with = |state: &State, command| decide(state, command).unwrap();
+    let waits = after([automatic("a"), returned(1, true, TARGET_REASON)]);
+    assert!(waits.requests.awaits_target);
+    for quiet in [automatic("b"), Command::Pause { on: false }] {
+        assert_eq!(sends(&with(&waits, quiet)), 0);
+    }
+    // Another reason meanwhile does not end it.
+    let again = with(&waits, RETRY);
+    assert_eq!(sends(&again), 1);
+    let other = with(&again.state, returned(2, true, "waiting for memory")).state;
+    assert!(other.requests.awaits_target);
+    // The next prompt waits as well when the first is taken out.
+    let next = with(
+        &with(&other, automatic("b")).state,
+        Command::RemoveQueued { id: "a".into() },
+    );
+    assert_eq!(sends(&next), 0);
+    assert_eq!(sends(&with(&next.state, RETRY)), 1);
+    // It ends with an arrival, a lasting refusal or an empty queue.
+    let ends = [Command::Delivered { epoch: 3 }, returned(3, false, "no")];
+    let third = with(&other, RETRY).state;
+    for end in ends {
+        assert!(!with(&third, end).state.requests.awaits_target);
+    }
+    assert!(
+        !with(&other, Command::ClearQueue)
+            .state
+            .requests
+            .awaits_target
+    );
+    // A cancelled prompt that is refused for good leaves the next one there.
+    let two = with(&third, automatic("c")).state;
+    let cancelled = with(&two, Command::CancelQueued { cmid: "c-a".into() }).state;
+    let refused = with(&cancelled, returned(3, false, "no"));
+    assert_eq!((sends(&refused), refused.state.queue.len()), (0, 1));
+    assert!(!refused.state.requests.awaits_target);
 }

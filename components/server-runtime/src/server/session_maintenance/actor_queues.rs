@@ -31,6 +31,10 @@ pub struct ActorHead {
     pub after_wait: bool,
     /// They let it leave without any wait on record.
     pub by_itself: bool,
+    /// The queue waits for the execution Machine of its session.
+    pub awaits_target: bool,
+    /// What the prompt that came back waits for.
+    pub reason: Option<String>,
     /// Only a restart ended the session's turn.
     pub cut_off: bool,
     /// Somebody asked to stop that turn.
@@ -78,6 +82,17 @@ impl ActorHead {
         }
     }
 
+    /// The reason to show while no other is on record. One that is not known
+    /// here would look like a warning about the account.
+    fn shown(&self) -> &str {
+        let known = |reason: &&str| wait_reason::kind(reason).is_some();
+        match self.reason.as_deref().filter(known) {
+            _ if self.awaits_target => TARGET_WAIT_REASON,
+            Some(reason) => reason,
+            None => EXPLICIT_RETRY_WAIT,
+        }
+    }
+
     /// An automatic prompt that came back to an interrupted session.
     pub(super) fn interrupted(&self, meta: &SessionMeta) -> bool {
         meta.status == Status::Interrupted && self.came_back && !self.requested
@@ -108,9 +123,12 @@ pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) 
             continue;
         };
         let stopped = matches!(meta.status, Status::Crashed | Status::Interrupted);
-        let shown = head.requested || head.interrupted(meta) || head.came_back && !stopped;
+        let shown = head.requested
+            || head.awaits_target
+            || head.interrupted(meta)
+            || head.came_back && !stopped;
         if shown && waiting(hub, &meta.id).is_none() {
-            wait(hub, &meta.id, EXPLICIT_RETRY_WAIT);
+            wait(hub, &meta.id, head.shown());
         }
     }
 }

@@ -303,6 +303,9 @@ pub enum Command {
         /// See [`CameBack::passes`].
         #[serde(default)]
         passes: bool,
+        /// See [`CameBack::reason`].
+        #[serde(default)]
+        reason: Option<String>,
     },
     /// The prompt certainly did not reach the agent, and there is nothing to
     /// send again: it has no content, or its message ID was retired.
@@ -451,6 +454,7 @@ impl Rules for Session {
         };
         turn.run(command)?;
         turn.settle_requests();
+        turn.settle_wait();
         Ok(Outcome {
             state: turn.s,
             events: turn.events,
@@ -524,7 +528,8 @@ impl Turn<'_> {
                 epoch,
                 keeps_request,
                 passes,
-            } => self.returned(epoch, keeps_request, passes),
+                reason,
+            } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch } => self.no_trace(epoch),

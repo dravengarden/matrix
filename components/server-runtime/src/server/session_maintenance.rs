@@ -496,8 +496,11 @@ fn retry_waiting_sessions(
                 Some(_) => head.and_then(|head| head.returned(&state.hub, meta)),
             })
             .flatten();
-        let retry = returned.is_some()
-            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta, head));
+        let awaits_target = match actor {
+            None => awaits_target(&state.hub, &meta.id),
+            Some(_) => head.is_some_and(|head| head.awaits_target),
+        };
+        let retry = returned.is_some() || (awaits_target && !stop_holds(&state.hub, meta, head));
         let waits = reason.is_some();
         if waits {
             state.hub.set_resource_wait(&meta.id, reason);

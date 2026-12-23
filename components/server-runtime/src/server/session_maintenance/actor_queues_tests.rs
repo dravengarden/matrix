@@ -320,6 +320,8 @@ fn head(row: &str) -> ActorHead {
         refused: false,
         after_wait: true,
         by_itself: true,
+        awaits_target: false,
+        reason: None,
         cut_off: false,
         stop_asked: false,
     }
@@ -442,10 +444,12 @@ async fn an_interrupted_actor_goes_on_only_after_a_restart() {
     let state = world.state();
     let hub = &state.hub;
     hub.set_status("actor", Status::Interrupted, None);
-    let mut round = |cut_off, stop_asked| {
+    let mut target = false;
+    let mut round = |target, cut_off, stop_asked| {
         let back = ActorHead {
             came_back: true,
             by_itself: false,
+            awaits_target: target,
             cut_off,
             stop_asked,
             ..head("a")
@@ -456,15 +460,47 @@ async fn an_interrupted_actor_goes_on_only_after_a_restart() {
     };
     // Again and again, so the reason stays on show.
     for _ in 0..3 {
-        assert_eq!(round(false, true), (0, wait_reason::STOPPED.to_owned()));
+        assert_eq!(
+            round(target, false, true),
+            (0, wait_reason::STOPPED.to_owned())
+        );
     }
-    assert_eq!(round(false, false), (0, wait_reason::STOPPED.to_owned()));
-    assert_eq!(round(true, false).0, 1);
+    assert_eq!(
+        round(target, false, false),
+        (0, wait_reason::STOPPED.to_owned())
+    );
+    assert_eq!(round(target, true, false).0, 1);
     // The execution Machine is back: a stop outweighs that, nothing else does.
-    wait(hub, "actor", TARGET_WAIT_REASON);
-    assert_eq!(round(false, true).0, 0);
-    wait(hub, "actor", TARGET_WAIT_REASON);
-    assert_eq!(round(false, false).0, 1);
+    target = true;
+    assert_eq!(round(target, false, true).0, 0);
+    assert_eq!(round(target, false, false).0, 1);
+}
+
+/// H11: the actor itself knows that it waits for its execution Machine, and
+/// says so when the Hub has no wait on record.
+#[tokio::test]
+async fn an_actor_shows_what_it_waits_for() {
+    let (world, mut heads) = pair("shown").await;
+    let state = world.state();
+    let mut shown = |awaits_target, reason: Option<&str>| {
+        state.hub.clear_resource_wait("actor");
+        let back = ActorHead {
+            came_back: true,
+            by_itself: false,
+            awaits_target,
+            reason: reason.map(str::to_owned),
+            ..head("a")
+        };
+        heads.insert("actor".into(), Some(back));
+        let drains = retry_waiting_sessions(state, &state.hub.session_list(), &heads);
+        assert_eq!(drains.len(), 1);
+        waiting(&state.hub, "actor").unwrap().1
+    };
+    assert_eq!(shown(true, None), TARGET_WAIT_REASON);
+    assert_eq!(shown(false, Some(wait_reason::MEMORY)), wait_reason::MEMORY);
+    // One that nobody listed would be shown as a warning about the account.
+    assert_eq!(shown(false, Some("unheard of")), EXPLICIT_RETRY_WAIT);
+    assert_eq!(shown(false, None), EXPLICIT_RETRY_WAIT);
 }
 
 /// H23, H26 and H27: conditions that only maintenance looks at before a drain.

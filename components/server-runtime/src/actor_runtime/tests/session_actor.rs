@@ -90,6 +90,7 @@ fn returned(epoch: u64) -> Rule {
         epoch,
         keeps_request: true,
         passes: true,
+        reason: None,
     }
 }
 

@@ -107,6 +107,9 @@ pub struct CameBack {
     /// the turn, offers the prompt again. Lasting as well if nobody knows.
     #[serde(default)]
     pub passes: bool,
+    /// What it waits for, if that goes away by itself.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// An item and the operation that steers it.
