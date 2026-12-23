@@ -13,7 +13,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 
 > **Status**: Proposed design and phased implementation plan (**Revision 4**, incorporating all 22 Round 1 findings from `call-e63d8aa892ddfa97623d524e`, all 15 Round 2 findings + 5 disposition refinements from `call-490e9af4c91683ef070ba11a`, and all 16 Round 3 findings from `call-4262ce2c690ad0c8a7fdfc7a`).
 >
-> **Owner decision for Milestone 2.2A** (2026-12-03). The owner selected Option **2A** for interactive `direct-native` sessions on Hawk, Falcon, and MacBook Air. The admission gates still apply. The owner declined a separate account and requested static review in place of further live testing for now. See the [single-account amendment](#38-single-account-development-and-admission).
+> **Owner decision for Milestone 2.2A** (2026-12-03). The owner selected Option **2A** for interactive `direct-native` sessions on Workshop, Attic, and laptop. The admission gates still apply. The owner declined a separate account and requested static review in place of further live testing for now. See the [single-account amendment](#38-single-account-development-and-admission).
 
 ---
 
@@ -34,7 +34,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 ### 0.2 Hard Execution Rules for Implementers (GPT Sol)
 
 1. **Worktree Isolation**: Stay strictly inside `$FAST0_ROOT/agent/worktrees/cowboy/acp-upgrade-and-native-bg`. Never edit `$COLUMBUS_ROOT` or `$COLUMBUS_ROOT/projects/cowboy`.
-2. **Always Run `just check-compact` in Foreground**: Matrix `background: true` (`bg-*`) commands execute inside `__bg-init` (`components/machine/src/background_commands/init.rs:167`), which masks `/sys/fs/cgroup` with read-only `tmpfs`, causing `cowboy-machine::machine_plugins::account_sandbox::tests::same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containment_exited` to fail with `containment is not cgroup v2`. Always run `nix develop -c just check-compact` in a foreground command session with real `cgroup2fs` and PATH prefix `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/draven/bin:$PATH`.
+2. **Always Run `just check-compact` in Foreground**: Matrix `background: true` (`bg-*`) commands execute inside `__bg-init` (`components/machine/src/background_commands/init.rs:167`), which masks `/sys/fs/cgroup` with read-only `tmpfs`, causing `cowboy-machine::machine_plugins::account_sandbox::tests::same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containment_exited` to fail with `containment is not cgroup v2`. Always run `nix develop -c just check-compact` in a foreground command session with real `cgroup2fs` and PATH prefix `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/user/bin:$PATH`.
 3. **Never Bypass Host Guards**: Respect `columbus-scratch` (>= 214 GiB free on `$FAST0_ROOT`) and `MATRIX_GATE_SLOTS`. Never run destructive host cleanup without user approval.
 4. **Release, Migration, & Contract Discipline**:
    - **Compatible-Readers-Before-Writers**: Deploy compatible readers (forward SQL migrations for BOTH PostgreSQL and SQLite, optional wire fields, legacy-scalar fallback, retained-worker capability flags, layout-aware purge) BEFORE enabling new writers.
@@ -43,7 +43,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
    - Whenever a new HTTP router/route is added, register it in `contracts/agent-api-coverage.json` (`merged_routers` + MCP mapping or explicit owned exception) so `product_api_and_commands_must_be_covered_or_have_an_owned_exception` passes.
    - Whenever a new `docs/*.md` page is added, link it in `docs/INDEX.md` and pass `bash tools/check-docs-index.sh`.
    - Never hand-edit `third_party/*/patches/*.patch` (use `bun tools/third-party.ts export <name>`), never raise `tools/structure-baseline.json`, and never touch `const VERSION` in `web/public/sw.js`.
-   - Never push Matrix `origin/main`, mutate PRs, or deploy/activate on Hawk, OVH, Falcon, or MacBook Air without explicit user approval.
+   - Never push Matrix `origin/main`, mutate PRs, or deploy/activate on Workshop, Studio, Attic, or laptop without explicit user approval.
 
 ---
 
@@ -54,7 +54,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 | R3 # | Severity | Resolution in Revision 4 |
 |---|---|---|
 | R3 #1 | Critical | Single-UUID purge (`purge.rs:424`, `native_conversation_purges/tests.rs:784`): NEVER delete the session directory when purging a single UUID (e.g. context renewal replacing old root with new root)! Delete ONLY the claimed UUID's artifacts (`conversations/<uuid>.db{,-wal,-shm}`, `annotations/<uuid>.pbtxt`, `brain/<uuid>`) via `openat2(RESOLVE_BENEATH)`, and remove the session directory ONLY after every member in its ownership ledger has independently cleared reference checks. Fence Machine rollback below the layout-aware purge version so old Machines never return false `Purged` when the legacy path is absent (Section 3.2.3). |
-| R3 #2 | Critical | Writable native shell vs own-account OAuth token (`antigravity-real-accounts-design.md:72`): Explicitly gated on Owner Decision 2A vs 2B (Section 3.0). Under 2B (strict token isolation), workspace tools remain mediated via colocated relay so credential-bearing `agy` never runs model-directed shells; under 2A (owner-approved Codex-parity amendment to Goal 3 for interactive `direct-native` only), cross-account isolation, OVH `split-execution`, and ALL `managed-read-only` / read-only subagent roles still enforce strict token isolation verified by a hook-disabled disposable-credential canary on Linux and Darwin (Sections 3.0, 3.2, 4.5). |
+| R3 #2 | Critical | Writable native shell vs own-account OAuth token (`antigravity-real-accounts-design.md:72`): Explicitly gated on Owner Decision 2A vs 2B (Section 3.0). Under 2B (strict token isolation), workspace tools remain mediated via colocated relay so credential-bearing `agy` never runs model-directed shells; under 2A (owner-approved Codex-parity amendment to Goal 3 for interactive `direct-native` only), cross-account isolation, Studio `split-execution`, and ALL `managed-read-only` / read-only subagent roles still enforce strict token isolation verified by a hook-disabled disposable-credential canary on Linux and Darwin (Sections 3.0, 3.2, 4.5). |
 | R3 #3 | Critical | Linux OS confinement profile updated to Matrix's full `[R3-3]` amendment (`antigravity-real-accounts-design.md:443`): dedicated account UID (`User=cga-<key>`) so `ProtectProc=invisible` isolates processes; `exec-confined` wrapper applying Landlock ABI 6+ (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL`); `TemporaryFileSystem=` masking `/run` and `/var/run` (re-exposing only the unit's single bridge socket + `/run/systemd/resolve` ro); `IPAddressDeny=localhost link-local multicast` + host own addresses + RFC 1918/6598 (with `IPAddressAllow=127.0.0.53/32`); workspace mounted at an allowed neutral destination (`/workspace`, never nested under an `InaccessiblePaths=` parent like `/srv`); verified on each admitted host (Section 3.2.2). |
 | R3 #4 | Critical | Switching a writable Direct-Native parent into `plan` mode (`launch.mjs:304`): Do NOT leave the live writable mount open! Entering `plan` mode transitions the session into a separately confined read-only process (`BindReadOnlyPaths=<workspace>`) before acknowledging `plan` mode, OR refuses the live mode switch if unable (plus tests missing hook on first invocation after switch; Section 3.3). |
 | R3 #5 | Critical | Derive OS confinement uniformly from trusted `(enable_write_tools, enable_mcp_tools)` for **BOTH Tier A AND Tier B** (`subagents.rs:835` `SubagentLaunchPolicy`, `worker_execution.rs:124`)! Test all 4 `(write, mcp)` combinations. Fixed both Rev 3 contradictions: `(write=true, mcp=false)` gets a **writable** workspace with MCP disabled (not read-only), and Darwin Gate 5 tests workspace-write denial on read-only roles only (writable `direct-native` tests credential/sibling/host boundaries; Sections 3.5 & 4.5). |
@@ -243,23 +243,23 @@ All 22 Round 1 findings (`call-e63d8aa892ddfa97623d524e`) and 15 Round 2 finding
 
 ---
 
-## 3. Phase 2.2A — Antigravity Direct Native Mode on Linux (Hawk & Falcon First) + `agy 1.5.22`
+## 3. Phase 2.2A — Antigravity Direct Native Mode on Linux (Workshop & Attic First) + `agy 1.5.22`
 
 ### 3.0 Required Pre-Implementation Owner Trust-Boundary Decision (R3 #2)
 
 In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if an Antigravity hook fails, model-driven tools cannot read the account's own OAuth token. Because official `agy` is a closed-source binary that spawns native `run_command` shells inside its own process/credential boundary, enabling writable native `run_command` in the same credential-bearing `agy` process is physically incompatible with Goal 3 unless the vendor separates credentials from tool execution. The owner selected Option 2A on 2026-12-03. The decision is recorded in [Goal 3](antigravity-real-accounts-design.md#trust-model-owner-decision-2026-11-18). The decision considered the following options.
 
 - **Option 2A (Recommended for True Direct Native UX — Codex/Claude Parity on Dev Hosts)**:
-  - Explicitly amend `docs/antigravity-real-accounts-design.md` Goal 3 **strictly for interactive `direct-native` dev sessions** on trusted personal development hosts (`hawk`, `falcon`, `macbook-air`), aligning interactive Antigravity with the owner-accepted `[R3-1]` trust model already in force for native Codex and Claude Code on Hawk (where model-driven local shell commands run inside the dev workspace).
-  - Cross-account isolation remains required for every new role. New restricted roles require Goal 3 and `[R3-3]` evidence before admission. The deployed OVH split-execution boundary is described in §3.2 and its rollout policy in §3.8.
+  - Explicitly amend `docs/antigravity-real-accounts-design.md` Goal 3 **strictly for interactive `direct-native` dev sessions** on trusted personal development hosts (`workshop`, `attic`, `laptop`), aligning interactive Antigravity with the owner-accepted `[R3-1]` trust model already in force for native Codex and Claude Code on Workshop (where model-driven local shell commands run inside the dev workspace).
+  - Cross-account isolation remains required for every new role. New restricted roles require Goal 3 and `[R3-3]` evidence before admission. The deployed Studio split-execution boundary is described in §3.2 and its rollout policy in §3.8.
 - **Option 2B (Strict Own-Token Separation Even on Dev Hosts — Colocated Mediated Execution)**:
-  - Keep Goal 3 unchanged everywhere: run `agy` inside a `[R3-3]` credential-isolated unit with zero native filesystem/shell access, and execute workspace tools via a local Matrix execution relay on the same host (eliminates OVH WAN RTT while preserving strict OAuth token separation, at the cost of keeping Matrix MCP facade tools instead of native `agy` `run_command`/`edit_file`).
+  - Keep Goal 3 unchanged everywhere: run `agy` inside a `[R3-3]` credential-isolated unit with zero native filesystem/shell access, and execute workspace tools via a local Matrix execution relay on the same host (eliminates Studio WAN RTT while preserving strict OAuth token separation, at the cost of keeping Matrix MCP facade tools instead of native `agy` `run_command`/`edit_file`).
 - **Automated Gate Rule**: Unless the owner explicitly ratifies Option 2A in `docs/antigravity-real-accounts-design.md` (or Probe P4 proves `agy 1.5.22` itself isolates credentials from native tools in a hook-disabled disposable-credential canary), interactive colocated Antigravity may use Option 2B only after its isolation requirements are verified. Owner selection of Option 2A also requires the admission evidence in §3.8.
 
 ### 3.1 `google-antigravity-cli 1.5.22` Packaging & Two-Stage Probes vs Canary Acceptance
 
 1. Upgrade `components/provider-runtime/lock.json` `google-antigravity-cli` to `1.5.22` (`linux_x64`, `linux_arm64`, plus `mac_arm64` metadata for Phase 2.2B while keeping `provider.json` Linux-only until Phase 2.2B passes).
-2. **Stage 1 — Vendor Evidence (raw `agy 1.5.22`)**. See the [preflight evidence](experiments/antigravity-1.5.22-native-preflight.md).
+2. **Stage 1 — Vendor Evidence (raw `agy 1.5.22`)**.
    - **P1 (Hook Failure Modes)**: Test missing binary, unparseable `hooks.json`, timeout, non-zero exit, and disconnected socket on both Rust (`hook.rs`) and JS (`hook.mjs`) hooks. Record explicitly whether any failure mode fails open.
    - **P2 (`PreToolUse` vs Permission Ordering & Arg Mutation)**: Trace `edit_file` (multi-hunk), `write_file`, `run_command`, `manage_task`.
    - **P3 (`Stop.fullyIdle` Start Correlation & `update_steps` Wire Shapes — R3 #9)**: Trace exact hook fields available at execution start vs `Stop` callback across normal turns, live background commands/daemons, `1.5.19` quiet auto-resume (starting outside Matrix prompt dispatch!), same-process children, cancel, and disconnect. Establish whether `Stop` carries a reliable Cowboy-correlatable start/turn identifier; also trace `update_steps` live & replay with `skipped`/`failed`.
@@ -331,10 +331,10 @@ The static review `call-c16ead8f89fdc8c866459d6a` identified pre-CAS recovery an
 ### 3.7 Incremental Repeated-Flag Allowlist & Capability-Gated MCP Demotion (R1 #16,#19; R2 #15, disp #19)
 
 1. **Repeated `--provider-runtime-machine` Flags (`src/serve_args.rs:226`)**:
-   - Retain `ovh` and expand incrementally using **repeated flags** (NEVER comma-separated):
-     `--provider-runtime-machine antigravity=ovh --provider-runtime-machine antigravity=hawk`
-     (then add `--provider-runtime-machine antigravity=falcon` after Falcon passes canary acceptance).
-   - Validate generated Columbus NixOS systemd ExecStart args in test before activation; preserve existing OVH session bindings on rollout/rollback; gate new launch/task fields on worker-generation acceptance (`flake.nix:1029`).
+   - Retain `studio` and expand incrementally using **repeated flags** (NEVER comma-separated):
+     `--provider-runtime-machine antigravity=studio --provider-runtime-machine antigravity=workshop`
+     (then add `--provider-runtime-machine antigravity=attic` after Attic passes canary acceptance).
+   - Validate generated Columbus NixOS systemd ExecStart args in test before activation; preserve existing Studio session bindings on rollout/rollback; gate new launch/task fields on worker-generation acceptance (`flake.nix:1029`).
 2. **Capability-Gated MCP Demotion (`agent_api.rs:388`, `antigravity-acp/launch.mjs:494`)**:
    - Key cached help payloads in `agent_api.rs:388` AND actual provider prompt-guidance producers (`antigravity-acp/launch.mjs:494` and sibling guidance builders) on `session_capability_revision`.
    - Omit `commands.*` from default `help("index")` only when `native_bg_commands_ready && !has_active_durable_jobs`; omit `subagents.*` only when `native_subagents_ready && !has_active_durable_jobs` (Antigravity Hybrid Tier A/B keeps `subagents.*` visible); omit `swarm.*` when no swarm is active. Explicit `help("commands")` / `help("subagents")` stays callable for recovery.
@@ -342,9 +342,9 @@ The static review `call-c16ead8f89fdc8c866459d6a` identified pre-CAS recovery an
 
 ### 3.8 Single-account development and admission
 
-The static review `call-37c8e16c19f4d81bf4ff342f` returned `needs-attention`. OVH's successful usage observation was on Provider 0.2.63 / agy 1.5.20. P4 remains open for 1.5.22. The dedicated-account and soak requirements in [requirements.md](requirements.md) remain in force. Preserve OVH's existing Revision 6 placement and concurrency policy. Hold the 1.5.22 upgrade on OVH and keep new Linux and Darwin admission closed pending the applicable acceptance gates.
+The static review `call-37c8e16c19f4d81bf4ff342f` returned `needs-attention`. Studio's successful usage observation was on Provider 0.2.63 / agy 1.5.20. P4 remains open for 1.5.22. The dedicated-account and soak requirements in [requirements.md](requirements.md) remain in force. Preserve Studio's existing Revision 6 placement and concurrency policy. Hold the 1.5.22 upgrade on Studio and keep new Linux and Darwin admission closed pending the applicable acceptance gates.
 
-Local work may advance on mode validation, binding CAS, scoped shared-layout purge, effective-argument approval binding, refusal paths, worker pins, capability-gated MCP presentation and synthetic confinement fixtures. Production isolation changes require a reviewed supervisor design and runtime evidence. Keep per-account placement bound to its enrolled native login and required OVH egress. Refuse cross-Machine fallback and leave multi-Machine sign-in for the same Google identity outside this rollout. Add no runtime-machine flags before acceptance.
+Local work may advance on mode validation, binding CAS, scoped shared-layout purge, effective-argument approval binding, refusal paths, worker pins, capability-gated MCP presentation and synthetic confinement fixtures. Production isolation changes require a reviewed supervisor design and runtime evidence. Keep per-account placement bound to its enrolled native login and required Studio egress. Refuse cross-Machine fallback and leave multi-Machine sign-in for the same Google identity outside this rollout. Add no runtime-machine flags before acceptance.
 
 For the proposed serialized profile, the resident Machine broker owns admission per native account and provider across retained generations. The Controller must require a compatible broker and bind the profile to one Machine, including during reconnect and rollback. All credential-owning operations, including workers, usage, login and logout, share the same admission boundary. Reserve durably before spawn with an operation ID and monotonic fence. Acquire once and return typed busy status on contention. Take the account fence before auth state and journal locks. Release those locks before any stop or wait. Usage reports busy without preempting the holder. Logout and an explicit owner stop use stop-and-confirm. A replacement worker inherits the reservation only after the predecessor's entire tree is confirmed gone.
 
@@ -352,9 +352,9 @@ Reconcile intent, ownership and exit evidence on broker restart. Hold the reserv
 
 ---
 
-## 4. Phase 2.2B — MacBook Air / Darwin Support (Independent 5-Gate Track)
+## 4. Phase 2.2B — laptop / Darwin Support (Independent 5-Gate Track)
 
-**CRITICAL**: Do **not** add `--provider-runtime-machine antigravity=macbook-air` or enable macOS Antigravity auth until **all 5 gates** pass! Phase 2.2B is independent of Phase 2.3 (Codex D1 & Claude D2) and MUST NOT block Phase 2.3.
+**CRITICAL**: Do **not** add `--provider-runtime-machine antigravity=laptop` or enable macOS Antigravity auth until **all 5 gates** pass! Phase 2.2B is independent of Phase 2.3 (Codex D1 & Claude D2) and MUST NOT block Phase 2.3.
 
 ### 4.1 Gate 1: Isolated OS Credential Context & Disposable-User Personal Canary (R1 #3; R2 #5)
 
@@ -373,7 +373,7 @@ Reconcile intent, ownership and exit evidence on broker restart. Hold the reserv
 
 - Move BOTH `facade.sock` (`launch.mjs:583`) AND `owner.sock` + crash-cleanup discovery (`launch.mjs:390-425`) into a short private socket root (`/tmp/cb-agy-XXXXXX/`, `0700` owner check, mirroring `plugins/claude-code/runtime/launch.mjs:428`).
 - Enforce `Buffer.byteLength(socketPath) + 1 <= (process.platform === "darwin" ? 104 : 108)` with exact boundary unit tests (`103` path bytes passes, `104` path bytes fails on Darwin) and long `the Darwin per-user temporary directory` `TMPDIR` coverage.
-- The Gate 3 socket tests ran on MacBook Air (Darwin arm64) with a long `TMPDIR`. Both socket paths stayed within the private runtime root. The boundary tests passed, and crash cleanup removed only the private directory with a confirmed dead owner.
+- The Gate 3 socket tests ran on laptop (Darwin arm64) with a long `TMPDIR`. Both socket paths stayed within the private runtime root. The boundary tests passed, and crash cleanup removed only the private directory with a confirmed dead owner.
 
 ### 4.4 Gate 4: Darwin Machine MCP Transport Parity (R1 #11)
 
@@ -384,7 +384,7 @@ Reconcile intent, ownership and exit evidence on broker restart. Hold the reserv
 - For **each** role advertised on Darwin:
   - **Read-only roles** (`managed-read-only`, read-only Tier A/B children, `split-execution`): require a verified macOS OS confinement profile (e.g., Seatbelt / dedicated restricted user) with a passing hook-disabled test proving denied workspace writes, denied host/sibling reads, denied unauthorized IPC, AND denied disposable-credential reads!
   - **Writable `direct-native`** (Option 2A vs 2B): test sibling-account isolation, host boundary, and (under Option 2B or vendor-separated credentials) hook-disabled disposable-credential read denial (fixes Rev 3 contradiction — writable `direct-native` is NOT tested for denying workspace writes!).
-- **Admission Rule**: Disable EVERY role on Darwin at admission that lacks a passing Darwin confinement test (e.g., ship interactive `direct-native` only on MacBook Air while routing managed reviews/calls and split sessions to Linux Hawk/OVH).
+- **Admission Rule**: Disable EVERY role on Darwin at admission that lacks a passing Darwin confinement test (e.g., ship interactive `direct-native` only on laptop while routing managed reviews/calls and split sessions to Linux Workshop/Studio).
 
 ---
 
@@ -451,8 +451,8 @@ Execute milestones in dependency order with the local-work exception in §3.8 (*
 2. **Milestone 2.3 (Negotiated ACP v2: D1 Codex -> D2 Claude)** *(D1 can start immediately after Milestone 2.1)*
    - **D1 (Codex)**: `LowerVersion` & `-32022` fresh-v1 downgrade + canonical event normalization + outward v1 `acp_bridge.rs` + decoupled open run + orthogonal axes + `idempotencyKey` + `RequiresAction -> Idle` & disconnect-before-idle tests + managed v2 profile tests + foreground `nix develop -c just check-compact` exit `0`.
    - **D2 (Claude)**: Source-built `claude-agent-acp` v2 delta via `tools/third-party.ts` (`_session/steering` + extensions, `claude-deepseek` pinned) + keeper-backed 3-ID Bash Stop + 0-turn-cancel / 1-turn-natural / >6-bridge-error waiter tests + assembled-release traces + foreground `nix develop -c just check-compact` exit `0`.
-3. **Milestone 2.2A (Antigravity Direct Native on Linux: Hawk -> Falcon)** *(Option 2A selected in §3.0. Local work and production gates follow §3.8.)*
+3. **Milestone 2.2A (Antigravity Direct Native on Linux: Workshop -> Attic)** *(Option 2A selected in §3.0. Local work and production gates follow §3.8.)*
    - Stage 1: Retain P1–P3 evidence and the partial P4 record under `docs/experiments/`. Keep live P4 acceptance open.
-   - Stage 2 (Code + Post-impl Canary): Implement `[R3-3]` OS confinement, single-UUID purge in the shared native layout with capability fencing, bound approvals + plan-mode RO process switch, `ColocatedPendingV1 -> ColocatedBindingV1` CAS, uniform 4-combo Tier A/B confinement + child-launch deadlock guard, start-correlated worker pin, and capability-gated MCP demotion -> pass foreground `nix develop -c just check-compact` exit `0` + Canary Acceptance A1–A5 on isolated Hawk canary + verify generated Columbus repeated `--provider-runtime-machine` flags before expanding `ovh` -> `ovh + hawk` -> `ovh + hawk + falcon`.
-4. **Milestone 2.2B (MacBook Air / Darwin Support — Independent 5-Gate Track)**
-   - Exit Gate: All 5 Darwin Gates pass (Gate 1 disposable-user credential canary, Gate 2 per-`(os, operation)` 6-op policy + old-host compat test, Gate 3 104B short root for `facade.sock` + `owner.sock`, Gate 4 Darwin MCP transport or explicit capability flag, Gate 5 Darwin OS confinement per advertised role with unconfined roles disabled at admission) + foreground `nix develop -c just check-compact` exit `0` before adding `macbook-air`.
+   - Stage 2 (Code + Post-impl Canary): Implement `[R3-3]` OS confinement, single-UUID purge in the shared native layout with capability fencing, bound approvals + plan-mode RO process switch, `ColocatedPendingV1 -> ColocatedBindingV1` CAS, uniform 4-combo Tier A/B confinement + child-launch deadlock guard, start-correlated worker pin, and capability-gated MCP demotion -> pass foreground `nix develop -c just check-compact` exit `0` + Canary Acceptance A1–A5 on isolated Workshop canary + verify generated Columbus repeated `--provider-runtime-machine` flags before expanding `studio` -> `studio + workshop` -> `studio + workshop + attic`.
+4. **Milestone 2.2B (laptop / Darwin Support — Independent 5-Gate Track)**
+   - Exit Gate: All 5 Darwin Gates pass (Gate 1 disposable-user credential canary, Gate 2 per-`(os, operation)` 6-op policy + old-host compat test, Gate 3 104B short root for `facade.sock` + `owner.sock`, Gate 4 Darwin MCP transport or explicit capability flag, Gate 5 Darwin OS confinement per advertised role with unconfined roles disabled at admission) + foreground `nix develop -c just check-compact` exit `0` before adding `laptop`.

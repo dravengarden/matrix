@@ -68,7 +68,7 @@ analysis retain their existing snapshot and read-only contracts.
   (those run commands outside the sandbox).
 - **Split placement.** Execution never moves off the parent's execution
   Machine. When runtime placement selects another Machine (Claude may be
-  pinned to OVH), that Machine runs the child against the execution Machine's
+  pinned to Studio), that Machine runs the child against the execution Machine's
   snapshot. Both Machines must speak
   protocol 29 and the exact Provider generation must accept the target executor.
   The runtime Machine prepares a private entry (`PrepareRuntime`); the target
@@ -146,9 +146,9 @@ generation, the context-only output contract preference, and terminal account
 admission errors keep their existing precedence. Continued children retain
 their bindings.
 
-For a Claude session whose runtime is OVH and execution target is Hawk, a
-ready Codex child runs on OVH; for a local Hawk parent, a ready Codex child
-runs on Hawk. No prompt needs to know where its parent model process
+For a Claude session whose runtime is Studio and execution target is Workshop, a
+ready Codex child runs on Studio; for a local Workshop parent, a ready Codex child
+runs on Workshop. No prompt needs to know where its parent model process
 runs. A local authentication refusal is not bypassed by fallback, and execution
 never moves to another Machine.
 
@@ -755,7 +755,7 @@ It preserves results, child ownership, budget counts and admission receipts,
 so cleanup cannot cause a duplicate launch. It is also available to product
 CLI clients through `matrix api` and MCP `control.apply` with
 `sessions.calls_dismiss`; it does not cancel active work or delete code.
-Suger's Codex reviewer adapter applies its own rule to its review rounds (it
+Acme's Codex reviewer adapter applies its own rule to its review rounds (it
 skips without prompting when off).
 
 `matrix review` is shaped for the agent that runs it, since every byte it
@@ -1020,7 +1020,7 @@ observes the original call; reusing the key with different inputs returns
 `request_conflict`. Concurrent admissions use a durable uniqueness constraint.
 Labels are bounded display metadata, never authorization, project identity or
 workflow state. Purpose selects a supported launch profile, not a reviewer prompt.
-Suger supplies the exact prompt and output requirements unchanged.
+Acme supplies the exact prompt and output requirements unchanged.
 
 When a provider completes a turn with a short cybersecurity safety message,
 the call is recorded as failed with error `refusal` and detail `cyber_flag`
@@ -1063,7 +1063,7 @@ text and parse it afterwards as if native structured output were enforced.
   "state": "running",
   "resolved": {
     "provider": "codex",
-    "machine_id": "hawk",
+    "machine_id": "workshop",
     "workspace_id": "marketplace-service",
     "input_revision": "sha256:..."
   },
@@ -1172,11 +1172,11 @@ Returning control is also explicit. The first release can omit takeover rather
 than expose concurrent input. Recursive child delegation is disabled initially;
 later depth/concurrency budgets require explicit authority attenuation.
 
-## Suger integration boundary
+## Acme integration boundary
 
 The canonical `.claude/commands/speckit.*.md`, constitution, native skill wrappers,
 design inputs, finding ledger and task status semantics stay project-owned.
-The outer Suger workspace owns a shared integration instruction and thin adapter.
+The outer Acme workspace owns a shared integration instruction and thin adapter.
 It maps transport, not prompts or acceptance policy. Both agent runtimes discover
 the same instruction through their existing guidance surfaces.
 
@@ -1185,7 +1185,7 @@ their owning project. The transport must not preserve an obsolete minimum round
 count or reviewer pairing as a second policy. Matrix grouping labels show
 round/aspect; they do not determine how many rounds or which findings block.
 The handler remains responsible for fixes, verification and task/artifact updates.
-Matrix never marks a Suger task complete because a child command exited zero.
+Matrix never marks a Acme task complete because a child command exited zero.
 
 The canonical command currently invokes an explicit cached `codex-companion.mjs`
 path. Adding `matrix codex` to PATH cannot intercept that invocation. The outer
@@ -1296,10 +1296,10 @@ the first release needs no new notification authority.
 3. Recovery: disconnect before/after dispatch, Controller restart, lost reply,
    repeated request id, cancellation races and parent deletion. No duplicate
    prompt/process or false terminal state is acceptable.
-4. Two real end-to-end paths: OVH Claude to Hawk Codex and OVH Codex to Hawk Claude.
-   Prove runtime process placement and tool placement separately. Missing Hawk
-   Claude installation is a prerequisite failure, not grounds to run on OVH.
-5. Suger: preserve persistent Claude/fresh Codex semantics and exact round inputs;
+4. Two real end-to-end paths: Studio Claude to Workshop Codex and Studio Codex to Workshop Claude.
+   Prove runtime process placement and tool placement separately. Missing Workshop
+   Claude installation is a prerequisite failure, not grounds to run on Studio.
+5. Acme: preserve persistent Claude/fresh Codex semantics and exact round inputs;
    compare canonical workflow bytes and verify no edits to either protected repo.
 6. UI: actual event-backed cards, desktop keyboard/focus, mobile navigation and
    touch targets, long output, partial failure, light/dark and narrow/wide screens.

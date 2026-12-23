@@ -1315,7 +1315,7 @@ capability or enable active 2b. This preserves the existing completion ACK
 meaning rather than weakening it to free memory. Resolve and accept this
 worker-side contract before selecting the new retained worker generation.
 
-Release preflight also found a separate active-writer constraint. Hawk's
+Release preflight also found a separate active-writer constraint. Workshop's
 actual Machine receipt `1796901630716762702-33ac0f07d560` selects
 `33ac0f07d560fa8cb4fa01c46235bb8b86734263`, writer schema 1 for both deletion
 and incarnation, retained worker `worker-47219ad1e6b9cace9e1a` at `082f4dd0`.
@@ -1326,7 +1326,7 @@ is not retaining an accepted worker bundle. `nix eval --raw
 .#matrix-machine-writer-host-release.drvPath` already refuses current main
 with `retained-worker-interface-compatible` false: the Cargo dependencies,
 SDK and wire have changed independently of this task. The ordinary full
-Machine release is reader-only, so substituting it would retire Hawk's
+Machine release is reader-only, so substituting it would retire Workshop's
 existing writer. Do not bypass the assertion, change the root writer floor,
 or substitute a reader-only artifact. After the additional worker contract
 is accepted, build and verify that exact new worker bundle, advance the

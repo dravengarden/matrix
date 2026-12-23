@@ -8,8 +8,8 @@ a replacement for the mandatory 45-flow
 [protocol/fault receiver gate](telemetry-connected-conformance.md).
 
 The
-[2026-09-14 acceptance record](releases/telemetry-victoria-conformance-2026-09-14.md)
-binds all nine successful pairs to Hawk's actual executable versions and records
+2026-09-14 acceptance record
+binds all nine successful pairs to Workshop's actual executable versions and records
 the retained failed attempts and unchanged production boundary.
 
 ## Inputs and isolation

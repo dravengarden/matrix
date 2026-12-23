@@ -70,7 +70,7 @@ They are not open. None holds a slot or a fence, and none waits for anything.
   open-slot index excludes them.
 - **6 are `authentication_pending`**, which is final. The package is installed and
   only the later copy of the sign-in failed. For Codex this is the newest
-  operation on OVH (2026-12-22).
+  operation on Studio (2026-12-22).
 
 By plugin: Codex 6, Claude Code 6, Grok 3, machine-browser 2, Antigravity 2,
 deepseek-harness 2, Zed 1, matrix-pi-anthropic 1. They still have three effects:
@@ -89,7 +89,7 @@ resolution and times. It resolves nothing, and it does not mark anything as
 interrupted. The three effects stay.
 
 **One operation is really open**: the uninstall of deepseek-harness on
-macbook-air, `needs_attention` since 2026-11-23. It fences that slot and blocks a
+laptop, `needs_attention` since 2026-11-23. It fences that slot and blocks a
 new install there and the purge of one deleted session. It is copied as open.
 
 ### Why the move changes no Claude package
@@ -151,7 +151,7 @@ lifted. Neither sends a command.
 **The journal filled up.** Every install ever made counted against a limit of
 4,096, which would have been reached at about the end of March 2027. The refusal
 left a fence that held back all prompts of that Provider on that Machine, also for
-Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
+Claude on Studio. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
 only open operations count, and a refusal leaves no fence. No row is deleted. The
 slot keeps both rules. The journal of uninstalls counts the same way now.
 
@@ -195,9 +195,9 @@ reading a snapshot in memory that is replaced after the commit.
   a lost ledger would allow a Provider on a Machine that the rule excludes.
 - **The revision is evidence.** It seeds the egress evidence of each Machine
   connection. A new text with the same content would invalidate that evidence
-  for all Machines, OVH included. The record is copied as bytes.
+  for all Machines, Studio included. The record is copied as bytes.
 
-The pin of Claude to OVH (`--provider-runtime-machine`, runtime restrictions, the
+The pin of Claude to Studio (`--provider-runtime-machine`, runtime restrictions, the
 floor on the host) is separate. It does not move and stays in force if this fails.
 
 **Spanning**: only the check against enrolled Machines, which needs no common commit. **Crash points**: before the commit the file counts, after
@@ -527,6 +527,6 @@ launch. Each records the answers of the old code first.
 
 ## Open points for the owner
 
-1. The open uninstall on macbook-air needs the owner to resolve it.
+1. The open uninstall on laptop needs the owner to resolve it.
 2. Should a tool call be refused when the safety fence of an experiment cannot be
    read? Today it goes on.

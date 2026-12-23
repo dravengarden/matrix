@@ -74,7 +74,7 @@ Migrations: `migrations/0118_session_pinned_docs.sql` (PG) and `migrations/sqlit
 
 | State | Condition | Banner / Action | Annotations (`doc_id` keyed) | Approve (`a` / `A` / `Mod+Shift+Enter`) |
 |---|---|---|---|---|
-| **`live`** | Live read succeeded & target exists | Worktree provenance pill (`falcon · branch @ sha`). Mid-review disk update shows `Updated — [gR] Reload / [D] Diff` | Full (`c`, `n/N`, `r`, `x`) | Enabled iff fresh, untruncated, digest-valid (for Vasco), ZH-verified (if `zh`), and `writableSession(originating)` |
+| **`live`** | Live read succeeded & target exists | Worktree provenance pill (`attic · branch @ sha`). Mid-review disk update shows `Updated — [gR] Reload / [D] Diff` | Full (`c`, `n/N`, `r`, `x`) | Enabled iff fresh, untruncated, digest-valid (for Vasco), ZH-verified (if `zh`), and `writableSession(originating)` |
 | **`unavailable`** | Machine offline/reconnecting, protocol < 70, `Changed` race, or history lookup timeout | Last snapshot + `Worktree temporarily unavailable — [gR] Retry` (NO destructive Remove button) | Preserved read-only; copy works | Disabled |
 | **`closed_in_git`** | `closed_commit_sha` stored or `Vasco-Closed` found in Git history | `Closed · Archived @ <short sha>` + Living Spec target links | Preserved read-only | Disabled |
 | **`removed`** | Live read **succeeded** and confirmed path/worktree absent (and not `closed_in_git`) | Last snapshot + `Removed from worktree (last snapshot)` + `[Unpin / Remove]` | Preserved read-only; copy works | Disabled |

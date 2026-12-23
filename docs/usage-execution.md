@@ -277,7 +277,7 @@ matrix operator usage-executor
 Set one account, then request a fresh sample:
 
 ```sh
-matrix operator usage-executor --provider anthropic --machine ovh
+matrix operator usage-executor --provider anthropic --machine studio
 matrix operator usage --refresh anthropic
 ```
 
@@ -287,7 +287,7 @@ from the response's `providers` map; Machine IDs come from `machines`.
 currently eligible execution target, not proof that the Provider query succeeded.
 
 The Web API uses `GET /api/usage/executors` and operator-authorized
-`PUT /api/usage/{account}/executor` with `{"machine_id":"ovh"}` (or `null` for
+`PUT /api/usage/{account}/executor` with `{"machine_id":"studio"}` (or `null` for
 Automatic). Viewers can inspect settings but cannot change them. The dedicated
 `usage_execution_machines` table belongs to usage, independently of authentication
 settings. Writes serialize with active refreshes; a slow collector can delay a
@@ -400,10 +400,10 @@ card is operated).
 
 Claude and Antigravity vendor requests (usage reads and resets, Service card
 and named accounts) contact the vendor only from a Machine that host policy
-explicitly pins for that Provider (`--provider-runtime-machine claude-code=ovh`,
-`--provider-runtime-machine antigravity=ovh`). Unlike session placement, a
+explicitly pins for that Provider (`--provider-runtime-machine claude-code=studio`,
+`--provider-runtime-machine antigravity=studio`). Unlike session placement, a
 missing restriction fails closed: no Machine is eligible, so a lost or mistyped
-host argument can never move these requests to Hawk, Falcon or a laptop. The
+host argument can never move these requests to Workshop, Attic or a laptop. The
 check runs at selection and again inside the dispatch transaction.
 
 These controls bound Matrix's collection starts; they do

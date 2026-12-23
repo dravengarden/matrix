@@ -160,24 +160,24 @@ Non-Linux Unix targets retain pathname content access with identity checks and
 do not claim Linux descriptor anchoring. A refusal may follow removal of some
 original contents; prior effects are not rolled back.
 
-Hawk activation, native conformance and process-preservation receipts are in the
-[October 5 release](releases/plugin-session-cleanup-targets-2026-10-05.md).
-The subsequent [retained-directory release](releases/plugin-session-cleanup-retained-2026-10-05.md)
+Workshop activation, native conformance and process-preservation receipts are in the
+October 5 release.
+The subsequent retained-directory release
 records adoption of content-only cleanup and removal of the final name unlink.
-The [bounded-scan release](releases/plugin-session-cleanup-scan-2026-10-05.md)
+The bounded-scan release
 records root-relative Linux scan admission and actual bind-mount acceptance.
-The [descendant-handle release](releases/plugin-session-cleanup-descendants-2026-10-05.md)
+The descendant-handle release
 records recursive handle-based content removal, retained directory structure and
 mounts introduced before/after child opens.
-The [leaf-identity release](releases/plugin-session-cleanup-leaves-2026-10-05.md)
+The leaf-identity release
 records nondirectory handle retention, replacement refusal and actual file-mount
 acceptance before unlink.
-The [marker-finalization release](releases/plugin-session-cleanup-finalization-2026-10-05.md)
+The marker-finalization release
 records retention of eligibility across partial content I/O errors and successful
 retry before root marker removal.
-The [retry-observation release](releases/plugin-session-cleanup-retry-2026-10-05.md)
+The retry-observation release
 records process-local retention of original target handles and successful-target
-progress across retries, replacement refusal and exact Hawk preservation receipts.
-The [marker-progress release](releases/plugin-session-cleanup-marker-progress-2026-10-05.md)
+progress across retries, replacement refusal and exact Workshop preservation receipts.
+The marker-progress release
 records resumption of cleanup's own partial marker removal, original-marker
 identity checks, late-content preservation and actual marker file-mount refusal.

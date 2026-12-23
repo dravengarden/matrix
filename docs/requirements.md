@@ -16,7 +16,7 @@ The [Living Specs](../specs/README.md) are the normative contracts. This route p
 
 [req-ydt3st](../specs/domains/execution/session-residency.md#req-ydt3st-startup-metadata-shells-do-not-load-cold-history), [req-69cxxv](../specs/domains/execution/session-residency.md#req-69cxxv-full-state-ingress-hydrates-one-fenced-canonical-tail), [req-9z05jr](../specs/domains/execution/session-residency.md#req-9z05jr-residency-follows-work-not-retained-history-owner-target), [req-4rnzs5](../specs/domains/execution/session-residency.md#req-4rnzs5-residency-changes-require-equivalence-and-bounded-work-evidence), [req-6d3c5c](../specs/domains/client-state-sync.md#req-6d3c5c-a-lagging-socket-is-closed-not-patched-over), [req-6d2x7a](../specs/domains/session-deletion-lifecycle.md#req-6d2x7a-trash-is-reversible-and-accepts-no-work).
 
-## OVH Remote deployment invariants
+## Studio Remote deployment invariants
 
 [req-e10002](../specs/domains/execution/worker-and-machine-lifecycle.md#req-e10002-placement-determines-execution-ownership), [req-e10003](../specs/domains/execution/worker-and-machine-lifecycle.md#req-e10003-recover-only-proven-lost-lifetimes), [req-e1000a](../specs/domains/execution/turns-steering-and-recovery.md#req-e1000a-reconcile-uncertainty-rather-than-repeat-effects), [req-cw7b02](../specs/domains/code-workspace/workspaces-and-artifacts.md#req-cw7b02-runtime-placement-applies-both-ends-of-the-policy), [req-q4fgdy](../specs/domains/execution/worker-and-machine-lifecycle.md#req-q4fgdy-remote-runtime-and-target-maintain-truthful-independent-authority).
 

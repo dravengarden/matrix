@@ -3,11 +3,11 @@
 Zed Plugin/private adapter `1.19.0` selects private server `1.5.0`, retaining
 the exact upstream revision, third-party dependencies and public contracts.
 This extends the [acquisition lifetime budget](plugin-native-acquisition-budgets.md).
-The [acceptance and publication](releases/native-snapshot-lifetimes-2026-09-19.md)
+The acceptance and publication
 records 48 native tests, the final pair, temporary signed lifecycle, 19 connected
 v6 checks, 24 browser checks and the actual complete-Catalog reader floor.
 The signed release is available and the separately authorized
-[Hawk installation](releases/zed-snapshot-install-2026-09-19.md) is complete.
+Workshop installation is complete.
 Its resident Machine and original ACP workers remain unchanged; this does not
 migrate old native owners or complete the remaining resource/recovery budgets.
 

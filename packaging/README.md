@@ -2,7 +2,7 @@
 
 Canonical Matrix Machine service templates and transition notes for existing
 Cowboy Machine installations (canonical Controller origin:
-`https://matrix.stormbird.xyz`).
+`https://matrix.example.com`).
 
 ## Nix release names
 

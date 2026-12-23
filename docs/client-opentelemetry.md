@@ -141,7 +141,7 @@ closed-label aggregate report and observation receipts documented here.
 They contain time windows, build and other closed dimensions, bucket and
 sample counts, percentile bounds, coverage, limits, and aggregate store
 and Controller health. Keep raw log results, page identities, sequences,
-principal hashes and OTLP payloads on Hawk. Loopback
+principal hashes and OTLP payloads on Workshop. Loopback
 `/metrics` carries only three allow-listed unlabeled health counters for
 the pilot (accepted, refused, error).
 
@@ -233,7 +233,7 @@ Compare like-for-like stable operation, milestone, build, engine, platform,
 surface, outcome and source cohorts. Keep changes in workload, measurement
 semantics and sample coverage separate in the analysis.
 
-The Hawk daily timer writes closed days to
+The Workshop daily timer writes closed days to
 `/var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl`. The archive limits
 are 90 days and 32 MiB. The host's
 `/etc/cowboy/frontend-performance-clio.json` is the live command source.
@@ -251,7 +251,7 @@ daily reports. AI triage is launched manually.
 
 ### Same-build desktop acceptance
 
-Run the 250-session trusted-input fixture through Hawk Chrome in the
+Run the 250-session trusted-input fixture through Workshop Chrome in the
 anonymous disposable context:
 
 ```sh
@@ -284,7 +284,7 @@ Keep the same fixed limits in both comparisons.
 The receipt retains trial data, the observed noise and uncertainty. Keep
 the flag off if the baseline is too noisy or the added cost crosses a
 limit. The input metric measures dispatch delay, and frame timing in
-Hawk Chrome is browser lab evidence.
+Workshop Chrome is browser lab evidence.
 
 The Desktop pilot at `11fbd3845` passed in Chrome 151 with 22 of 24
 enabled arms uploading within the switch measurement. The upper bounds of
@@ -312,19 +312,19 @@ or physical Apple-device acceptance suite.
 
 **Lab overhead accepted; shipped; field verification pending.** The accepted
 same-build A/B revision was `74356dfb49706898fec89136886cfa982f34bc1f`.
-On Hawk, after six quiet minutes, both runs stayed inside load1 < 4 and
+On Workshop, after six quiet minutes, both runs stayed inside load1 < 4 and
 CPU some avg10 <= 5 throughout (16:50–17:02 UTC; two earlier noisy attempts
 were discarded). Chrome 151 passed all bounds: 24/24 overlapping switch
 uploads, +0.625 ms paired switch median (95% upper bound +2.7 ms against
 12 ms), zero added long tasks, zero median input-delay and p95 frame-gap
 delta. WebKitGTK 2.54.2 passed the isolated microbenchmark with zero paired
 median delta for timer p95, frame p95 and gaps >= 50 ms, and successful
-enabled-arm stall and trusted-input response uploads. Hawk receipts and
+enabled-arm stall and trusted-input response uploads. Workshop receipts and
 noise trace: `/tmp/webkit-reserved-window-20261210T115819Z/attempt-3/`
 and the parent `trace.jsonl`.
 
 The rebased release `07063ffabc28cf15562f1fb81e5aa162dccc3cc9` passed the
-full gate and was published to main. Hawk committed Controller activation
+full gate and was published to main. Workshop committed Controller activation
 `1796923166241655752-07063ffabc28` before Web activation
 `1796923212447061887-07063ffabc28`; health, version and Machine presence
 passed. The validated live pilot remains enabled with scope `all`.

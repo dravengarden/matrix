@@ -7,13 +7,13 @@ installation pointers.
 
 ## Why the previous upgrade stopped
 
-Claude Code 3.1.24 was signed, published and verified, while Hawk still had
+Claude Code 3.1.24 was signed, published and verified, while Workshop still had
 3.1.14 installed. The attempted management requests returned HTTP 401 because
 the agent had host access but no browser Operator credential. Those requests
 did not enter the installer. A successful Catalog publication is not an
 installation receipt.
 
-The [completed Hawk rollout](releases/agent-operator-upgrade-2026-09-16.md)
+The completed Workshop rollout
 subsequently installed 3.1.25 and verified real subscriber quota, including a
 collector correction discovered during the first live upgrade.
 
@@ -36,9 +36,9 @@ the Plugin's required SDK or an observable installation target. The Controller
 reports these separately as `plugin_sdk_unsupported` and "the Machine did not
 report an observable installation target."
 
-The [2026-09-30 rollout](releases/cowboy-upgrades-2026-09-30.md) installed seven
-upgrades on Hawk. Falcon and macbook-air both enabled admission, but their
-Machine builds could not install the new SDK-1.9 releases. Falcon also retained
+The 2026-09-30 rollout installed seven
+upgrades on Workshop. Attic and laptop both enabled admission, but their
+Machine builds could not install the new SDK-1.9 releases. Attic also retained
 a cold bootstrap predating installation-journal support. Upgrading a Machine
 requires accepting its actual recovery readers; merely replacing its active
 binary is insufficient. Enabling admission or changing the host recovery
@@ -51,7 +51,7 @@ them; do not retry under a new operation identity.
 ## Enable once, then operate
 
 Use a Controller binary that includes `matrix operator`. Run these commands on
-the Controller host **as its Service account** (on Hawk, `draven`). The default
+the Controller host **as its Service account** (for example `operator`). The default
 data directory is `/var/lib/cowboy`; use `--data-dir` for another instance.
 
 ```sh
@@ -59,8 +59,8 @@ matrix operator enable
 matrix operator status
 matrix operator refresh-catalog
 matrix operator catalog
-matrix operator inspect --machine hawk
-matrix operator operations --machine hawk --plugin claude-code
+matrix operator inspect --machine workshop
+matrix operator operations --machine workshop --plugin claude-code
 ```
 
 `enable` installs a new host delegation generation. It is an explicit local
@@ -72,11 +72,11 @@ Review the exact signed release and installed target before submitting:
 
 ```sh
 matrix operator install \
-  --machine hawk --plugin claude-code --version 3.1.25 \
+  --machine workshop --plugin claude-code --version 3.1.25 \
   --digest sha256:88e7b0d1a832102e09fc1d2cc3f968a831046c357a89d7d59b1977792204d1f9 \
-  --operation-id hawk-claude-code-3-1-25-reviewed-upgrade
-matrix operator operations --machine hawk --plugin claude-code
-matrix operator inspect --machine hawk
+  --operation-id workshop-claude-code-3-1-25-reviewed-upgrade
+matrix operator operations --machine workshop --plugin claude-code
+matrix operator inspect --machine workshop
 matrix operator usage --refresh anthropic
 ```
 
@@ -86,8 +86,8 @@ One Plugin at a time is the exact-release path above. To bring whole Machines
 up to the Catalog's newest ready releases without authoring a digest:
 
 ```sh
-matrix operator converge --machine hawk --machine falcon
-matrix operator converge --machine hawk --machine falcon --apply
+matrix operator converge --machine workshop --machine attic
+matrix operator converge --machine workshop --machine attic --apply
 ```
 
 The first form is a dry run and prints the plan. The `--machine` order is the

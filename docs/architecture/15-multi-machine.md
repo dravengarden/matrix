@@ -31,9 +31,9 @@ second session protocol or proxy ACP itself over the public network.
 ```mermaid
 flowchart LR
     UI["Matrix clients"] --> CP["Matrix control plane"]
-    CP -->|"UDS · local"| HM["cowboy-machine · Hawk"]
+    CP -->|"UDS · local"| HM["cowboy-machine · Workshop"]
     MM["cowboy-machine · Mac"] -->|"outbound WSS + machine auth"| CP
-    FM["cowboy-machine · Falcon"] -->|"outbound WSS + machine auth"| CP
+    FM["cowboy-machine · Attic"] -->|"outbound WSS + machine auth"| CP
     HM --> HA["ACP generation"]
     HM --> HZ["Zed generation(s)"]
     MM --> MA["ACP generation"]
@@ -509,7 +509,7 @@ selectable only after its one-time enrollment, signed desired manifest,
 Provider installation, current Service auth-replica acknowledgement when
 required, workspace declaration, and capacity report are healthy. An unreachable
 target remains offline; Matrix never falls back to a different machine or
-silently runs its session on Hawk.
+silently runs its session on Workshop.
 
 ## Upstream contracts
 

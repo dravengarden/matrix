@@ -1,4 +1,4 @@
-# Advancing the retained worker pin on Hawk — runbook
+# Advancing the retained worker pin on Workshop — runbook
 
 Written from what was run and read during the October 5–6 work, to make the next
 advance quick. It authorizes nothing: advancing the pin needs the user's explicit
@@ -9,7 +9,7 @@ reasoned, not observed.
 
 **Observed on 2026-11-07:** advancing to protocol-42 source `a9b8d77b0`
 through release `84b6e45bf` did trigger managed generation cutovers for two
-retained Hawk Sessions. Both returned to `running`, unpaused with empty queues,
+retained Workshop Sessions. Both returned to `running`, unpaused with empty queues,
 using the accepted new worker binary. Their old PIDs ended. The October 7
 observation below is historical, not a guarantee that a restart preserves worker
 PIDs. Verify the current broker behavior and Session outcomes for each advance.
@@ -29,14 +29,14 @@ The Controller takes a Machine's desired worker generation from its Active
 The Machine then marks every worker whose generation differs for `Drain`: idle
 workers are replaced at once and busy ones after their current turn, restored
 through native resume. So a pin advance is a **real native-generation replacement of
-every live Hawk worker**, including concurrent tasks, not a host-only fix. Record the
+every live Workshop worker**, including concurrent tasks, not a host-only fix. Record the
 live worker list before activation.
 
-**Keep the writer.** Hawk has an installed Session deletion writer. From
+**Keep the writer.** Workshop has an installed Session deletion writer. From
 2026-12-13 15:12 to at least 2026-12-20 it ran `matrix-machine-release`, which is
 reader-only, because no output combined new workers with the writer. Deletions in
 that window lived only in memory. Activate `matrix-machine-writer-release` when
-advancing Hawk's workers, and check the startup log for `writer_enabled=true`.
+advancing Workshop's workers, and check the startup log for `writer_enabled=true`.
 
 ## When it is needed
 

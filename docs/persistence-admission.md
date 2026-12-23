@@ -12,7 +12,6 @@ estimated at 437 and 132 bytes while approximately 15.6 MB was pending. Its old
 8 MiB rule allowed one oversized event only when empty, then charged all later
 events against that same exhausted budget. The queue drained and database batch
 failures stayed zero, but sticky degradation correctly kept health at HTTP 503.
-See the [bounded original observation](releases/zed-sync-owners-2026-09-16.md#later-persistence-degradation--unresolved).
 
 The former load/check/increment admission also raced concurrent producers.
 When the count limit was full, metadata writes spawned detached waiting tasks;

@@ -1,6 +1,6 @@
 # Native-First Capability Exposure, Code Intelligence, and Cross-Provider Delegation Plan
 
-> **Historical rollout record and remaining native-first acceptance tracker.** Current normative requirements: [req-g10007](../../specs/domains/agent-api/skills-and-bindings.md#req-g10007-native-first-capability-exposure), [req-md6j3y](../../specs/domains/agent-api/skills-and-bindings.md#req-md6j3y-native-first-defaults-are-not-new-capability-grants), [req-2e2834](../../specs/domains/execution/worker-and-machine-lifecycle.md#req-2e2834-native-background-activity-is-an-independent-retention-pin). The retained plan below records historical design/task evidence and outstanding acceptance work; historical defaults and task instructions are not a second normative contract. No new activation or acceptance is asserted. See [the bounded release record](../releases/native-first-capability-exposure-2026-12-05.md).
+> **Historical rollout record and remaining native-first acceptance tracker.** Current normative requirements: [req-g10007](../../specs/domains/agent-api/skills-and-bindings.md#req-g10007-native-first-capability-exposure), [req-md6j3y](../../specs/domains/agent-api/skills-and-bindings.md#req-md6j3y-native-first-defaults-are-not-new-capability-grants), [req-2e2834](../../specs/domains/execution/worker-and-machine-lifecycle.md#req-2e2834-native-background-activity-is-an-independent-retention-pin). The retained plan below records historical design/task evidence and outstanding acceptance work; historical defaults and task instructions are not a second normative contract. No new activation or acceptance is asserted.
 
 **Status:** Revision 2 (2026-12-05), decision-complete. Revision 1 (Gemini
 Neon Extra, commit `3af4ea72e`) was reviewed against the code, production data
@@ -48,7 +48,7 @@ default, the population most exposed to the flag.
 
 ## 1. Evidence
 
-- **E1 — Cyber safety flags.** `managed_agent_calls` (Hawk Controller,
+- **E1 — Cyber safety flags.** `managed_agent_calls` (Workshop Controller,
   read-only): 31 calls whose final text begins with the OpenAI cyber flag. 19
   failed as `structured_output_invalid` (≈88.7M total tokens, all Codex), 12
   completed (4 analysis, 8 review, all stop reason `EndTurn`).
@@ -58,20 +58,20 @@ default, the population most exposed to the flag.
   `review_complete=false` because earlier-round findings, call ids or external
   sources were referenced but absent.
 - **E3 — Codex native probes (2026-12-05, `codex/sol-6-2-medium`).**
-  - A (native, Hawk, `sess-1796432422945`): a background `exec_command` process
+  - A (native, Workshop, `sess-1796432422945`): a background `exec_command` process
     lived in the worker unit; `sessions.hibernate` killed it; after wake
     `write_stdin` → `Unknown process id 68330`.
-  - B (remote, OVH runtime → Hawk, `sess-1796432422946`): the native subagent
-    ran `hostname; pwd` on **hawk** in the session worktree. Native subagents
+  - B (remote, Studio runtime → Workshop, `sess-1796432422946`): the native subagent
+    ran `hostname; pwd` on **workshop** in the session worktree. Native subagents
     execute on the target.
-  - C (same remote session): the background process ran on Hawk in the
+  - C (same remote session): the background process ran on Workshop in the
     `cowboy-execution-*` unit, survived hibernation as an orphan, and after
     wake `write_stdin` → `Unknown process id 9512`.
   - Neither session reported `background_tasks > 0`, so nothing refused the
     hibernation.
-- **E4 — Populations.** All 72 Antigravity sessions are bound (runtime OVH,
-  target Hawk). All Claude Code sessions are bound (OVH → Hawk). Codex sessions
-  are mostly native on Hawk, some bound OVH → Hawk.
+- **E4 — Populations.** All 72 Antigravity sessions are bound (runtime Studio,
+  target Workshop). All Claude Code sessions are bound (Studio → Workshop). Codex sessions
+  are mostly native on Workshop, some bound Studio → Workshop.
 - **E5 — Live records.** No active swarm, workflow, subagent or background
   command exists.
 - **E6 — Worker interface.** `flake.nix` `retained-worker-interface-files`
@@ -300,7 +300,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
   policy; `provider_supports_commands`' `PermissionBehavior::PortableV1` check and
   `permission_mode_allowed` remain readiness.
 - **D8 — Antigravity remote freeze.** New `docs/antigravity-remote-freeze.md`
-  (indexed): remote mode (`antigravity:remote`, runtime OVH) keeps commands and
+  (indexed): remote mode (`antigravity:remote`, runtime Studio) keeps commands and
   subagents; bug and security fixes only; no new compensating capability;
   revisit only when Antigravity ships native remote execution comparable to
   Claude Mods or Codex exec-server; once Antigravity native mode ships, it is

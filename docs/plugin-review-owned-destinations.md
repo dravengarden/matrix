@@ -84,6 +84,6 @@ Machine/exact installed-generation acceptance, supported-device checks or
 independently authorized post-effect recovery. Those remain open in the
 [completion ledger](history/plugin-refactor-completion.md).
 
-The [2026-09-18 Web release](releases/review-destination-reader-2026-09-18.md)
+The 2026-09-18 Web release
 records exact artifacts, browser/native gates and bounded production observations.
 It does not enable production navigation acquisition.

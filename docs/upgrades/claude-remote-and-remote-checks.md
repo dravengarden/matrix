@@ -226,8 +226,7 @@ and the current named scenarios, not a hard-coded historical check count:
 When contract inspection finds an uncovered behavior change, add a focused
 scenario to this existing runner before accepting it. The source hook tests
 are fast fault isolation; only the real pinned CLI establishes that Claude
-still loads, intercepts and validates the Mod correctly. See the
-[Mods implementation record](../experiments/claude-mods-execution-2026-10-02.md).
+still loads, intercepts and validates the Mod correctly.
 
 ## Keep upgrades efficient
 

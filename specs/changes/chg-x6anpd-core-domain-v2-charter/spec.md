@@ -40,7 +40,7 @@ This proposal leaves all five packages and their approval records intact.
 Paths below use R = `components/server-runtime/src/server/`,
 A = `components/server-accounts/src/server/provider_accounts/`,
 M = `components/machine/src/`. This is static evidence and predicate testing.
-It establishes neither current host pins nor actual OVH routes or socket confinement.
+It establishes neither current host pins nor actual Studio routes or socket confinement.
 
 | Entry | Admission or effect and residual boundary |
 |---|---|
@@ -89,7 +89,7 @@ Class A allows old readers. Class B requires equivalent enforcement or refusal.
 | P0 | Charter, glossary target, static audit and regression matrix | Docs/tests A |
 | P1 | P0 → additive Identity, Entitlement and Quota Pool reads | Controller A |
 | P2 | P1 → trusted enrollment tags and dual admission | Columbus + Controller B |
-| P3 | P2 → local vendor denial, process confinement and hello evidence | Only Machine window, retained workers, Hawk/Falcon then OVH, B |
+| P3 | P2 → local vendor denial, process confinement and hello evidence | Only Machine window, retained workers, Workshop/Attic then Studio, B |
 | P4 | P1 → Cards for Agent, Account, Machine and Session first | Controller A |
 | P5 | P1 and reconciled #15 → names, aliases, Replace Agent and Routes | Controller/Web A for compatible alias reads, block downgrade allowing rebind |
 | P6 | P4–5 → person-only same-Vendor link/unlink, passive API usage, deduplicated quotas and session-first status | Controller/Web A |
@@ -187,7 +187,7 @@ restrictions on new effects. No later widening expands a snapshot.
 For every audited path intersect legacy exact pin, canonical Vendor trusted tags
 and verified capability, host-local denial and forced ipv4_only_v1 confinement.
 Additionally refuse Pi with any Anthropic OAuth schema. No Matrix-controlled
-Anthropic operation may become newly eligible outside the exact enrolled OVH
+Anthropic operation may become newly eligible outside the exact enrolled Studio
 Machine, unconfined or incompatible. This does not guarantee upstream decisions.
 
 - Verified-by: test:src/anthropic_never_leaves_floor.rs::current_pins_cover_runtime_requests_and_delivery

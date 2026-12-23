@@ -6,7 +6,7 @@ Phase E1 of the approved umbrella `chg-1sq9ck`
 (`specs/changes/chg-1sq9ck-matrix-evals/spec.md`, sections "Optionality and
 extension boundary", "L2 — Metric registry", "L3 — Analysis engine", "L7 —
 Surfaces", "Initial metric catalog", "Phases"). E0a (`chg-r170fm`) is live on
-Hawk in `monitor` mode: `evals.sqlite` holds about 420k facts since
+Workshop in `monitor` mode: `evals.sqlite` holds about 420k facts since
 2026-09-14, hourly and daily rollups are maintained every 5 minutes, and
 capture has dropped 0 facts. E0b (Machine telemetry frame) is not a
 prerequisite: E1 metrics use only families E0a already fills. Grok account
@@ -703,11 +703,11 @@ executor: claude/opus-high — UI composition and accessible SVG charts
 Waves: **W1** t1, t2, t3, t5 in parallel from `main` → planner integrates
 t1, t2, t3 → **W2** t4 from the integrated commit → planner merges t4 and t5,
 runs `nix develop -c just check`, verifies the Web workspace against a live
-dev Controller through `hawk route`.
+dev Controller through `workshop route`.
 
 **Deployment.** Controller release → confirm session-tier backfill
 progresses in `evals.health` → publish + sign the three packs (schema 9) →
-predecessor safety is proven by t2's envelope-filter test, and Hawk's
+predecessor safety is proven by t2's envelope-filter test, and Workshop's
 current Controller must stay healthy after publication → admin activation
 of the three packs → Web release.
 
@@ -785,4 +785,4 @@ observational outputs are labeled.
 
 ## Verification
 
-- Verified-by: manual:After Controller + Web deploy and pack activation on Hawk, evals.overview (7d) p95 latency over 20 calls is under 1.5 s with no budget exhaustion, the three packs appear in evals.registry with no rejections, session-tier coverage spans raw retention, and the workspace renders all three sections; recorded in the close commit.
+- Verified-by: manual:After Controller + Web deploy and pack activation on Workshop, evals.overview (7d) p95 latency over 20 calls is under 1.5 s with no budget exhaustion, the three packs appear in evals.registry with no rejections, session-tier coverage spans raw retention, and the workspace renders all three sections; recorded in the close commit.

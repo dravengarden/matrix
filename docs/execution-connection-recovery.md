@@ -3,8 +3,8 @@
 ## October 26 interrupted recovery after reboot
 
 The `argus` session (`sess-1791711326382`) retained its queued message and
-an uncommitted recovery while its Hawk execution keeper belonged to an earlier
-host boot. Its Claude runtime was on OVH. Repeating the saved recovery refused
+an uncommitted recovery while its Workshop execution keeper belonged to an earlier
+host boot. Its Claude runtime was on Studio. Repeating the saved recovery refused
 `EnvironmentLost` because the target had launch markers but no live keeper.
 
 A pending operation now records append-only successor attempts after a verified
@@ -38,7 +38,7 @@ failure documented below.
 
 `sess-1792637683704` recorded `context_cleared` at 01:46:16 UTC,
 then failed Claude execution initialization at 01:46:32. Its target contract
-still named revision one, its private host boot marker differed from Hawk's
+still named revision one, its private host boot marker differed from Workshop's
 current boot, and the exact execution unit was absent/inactive. The runtime
 Machine was connected. `sess-1792501067332` retained the same combination of
 stale target and startup failure earlier that day.
@@ -69,15 +69,15 @@ Controller/core library suites passed 2006 tests and Clippy passed. The full
 `check-compact` gate remains blocked by the pre-existing active component
 package registry identity mismatch, also reproduced on the deployed baseline.
 The broader durability proposals in
-[disaster recovery](remote-session-disaster-recovery.md) remain separate work.
+disaster recovery remain separate work.
 
 ## October 9 pending delivery follow-up
 
 Controller and Web activation, regression evidence, and the one targeted
 stranded-worker recovery are recorded in the
-[deployment receipt](releases/pending-delivery-2026-10-09.json).
+deployment receipt.
 
-The `fix falcon` session retained a Controller-owned unacknowledged prompt
+The `fix attic` session retained a Controller-owned unacknowledged prompt
 while a second submission of the same text remained queued. Explicit recovery
 preserved the former as a draft and paused the queue. This establishes the
 blocked handoff, not why the original acknowledgement was absent. The old
@@ -107,9 +107,9 @@ Provider release, execution protocol or native model contract changes here.
 
 ## October 8 tool latency follow-up
 
-The Controller still recorded OVH Machine and broker heartbeat timeouts after
+The Controller still recorded Studio Machine and broker heartbeat timeouts after
 the small-frame fairness change, including 16:11 and 16:21 UTC. Filtering only
-lines containing both `ovh` and a selected timeout phrase missed broker records;
+lines containing both `studio` and a selected timeout phrase missed broker records;
 that filter is not evidence of an outage-free observation window.
 
 At 16:14:10 UTC multiple independent executor sessions completed requests that
@@ -118,8 +118,8 @@ Machine link preserves application FIFO, so a large message delays unrelated
 tool requests and replies even when heartbeat scheduling is fair. Claude's
 target hook path then sent a full native transcript for each hook invocation.
 A live 1,942,094-byte transcript produced 2,589,478 bytes after base64 wrapping.
-An independent OVH-to-Hawk SSH transfer took 9.832 seconds for 1 MiB, compared
-with 2.535 and 2.721 seconds for empty SSH requests. Stormbird additionally
+An independent Studio-to-Workshop SSH transfer took 9.832 seconds for 1 MiB, compared
+with 2.535 and 2.721 seconds for empty SSH requests. The overlay network additionally
 reported proxy UDP response timeouts; these are separate underlay evidence,
 not proof that every slow tool call has the same physical cause.
 
@@ -141,7 +141,7 @@ end-to-end speedup. Regression tests reconstruct all application bytes, check
 the following tool reply's order and reduced wire budget, and exercise real
 WebSocket backpressure with compression both enabled and disabled.
 
-The [accepted observation](experiments/machine-tool-latency-compression-2026-10-08.json)
+The accepted observation
 links the protected host-maintenance receipt and records production negotiation
 at 17:10:21 UTC. All 26 workers survived the host-only switch. Over the following
 6.5 minutes, 2,663 execution RPCs begun after activation had a 170.6 ms median,
@@ -179,9 +179,9 @@ target hooks to read the original large prompt after subsequent history appends.
 This optimization reduces transcript transfer, not model requests or the
 underlying network's round-trip time.
 
-The [3.19.3 release receipt](experiments/claude-hook-transcript-release-2026-10-09.json)
+The 3.19.3 release receipt
 records all 92 packaged-native checks, 252 source tests, Catalog/worker
-compatibility, public artifact readback and completed OVH installation. The
+compatibility, public artifact readback and completed Studio installation. The
 synthetic 2,300,000-byte fixture uploads 23 bytes on its next append and zero
 body bytes when unchanged; these exclude control framing. Existing running
 sessions keep their generation until the normal idle upgrade, so installation
@@ -224,10 +224,10 @@ schema or native hook disposition changes; only the existing adapter's
 connection lifetime changes. Installed idle-session convergence and retained
 busy generations must be reported separately from package publication.
 
-The [release receipt](experiments/claude-execution-recovery-release-2026-10-08.json)
+The release receipt
 records the exact packaged 91-check acceptance, current/rollback Catalog
-readers, old/new worker coexistence, public artifact hashes and completed OVH
-installation. Version 3.19.2 is active on OVH. Existing sessions retain their
+readers, old/new worker coexistence, public artifact hashes and completed Studio
+installation. Version 3.19.2 is active on Studio. Existing sessions retain their
 generation until the configured one-hour idle upgrade gate permits replacement.
 The original session resumed with the same native ID and completed `echo ok`
 on retained 3.19.1; this production recovery is distinct from the packaged
@@ -240,7 +240,7 @@ a Codex Remote session retained a failed target environment.
 
 ## Evidence and limits
 
-At 20:32:25 and 20:34:59 Asia/Shanghai, the Controller recorded OVH's 45-second
+At 20:32:25 and 20:34:59 Asia/Shanghai, the Controller recorded Studio's 45-second
 Machine heartbeat deadline, followed by reconnection approximately two seconds
 later. Broker heartbeat failures also occurred. The first Claude 3.14.0 install
 retained an unknown staging receipt after its connection-bound authority ended.
@@ -254,7 +254,7 @@ endpoint connection arrived at 20:32:31. Native execution recorded a fixed
 `environment/add` success as readiness, although that API registers lazily.
 Subsequent turns therefore inherited the failed environment.
 
-A contemporaneous OVH TCP observation showed approximately 469 ms RTT,
+A contemporaneous Studio TCP observation showed approximately 469 ms RTT,
 449 KiB retransmitted out of 8.3 MB sent, and roughly 1 Mbps delivery. Existing
 Machine writers serialized whole WebSocket messages, including multi-MiB
 session traffic and heartbeats, with a 15-second whole-message deadline.
@@ -311,7 +311,7 @@ a production deployment receipt.
 
 ## October 8 small-frame replay follow-up
 
-OVH repeatedly reauthenticated while Controller logs reported both the
+Studio repeatedly reauthenticated while Controller logs reported both the
 35-second broker watchdog and the 45-second Machine watchdog. The host service
 had zero systemd restarts; worker recovery and execution-response timeouts
 followed the connection losses. An established Machine socket had sent about
@@ -350,7 +350,7 @@ launcher initialization. An established transport and a quick target refusal
 distinguish this failure from a network watchdog timeout. Updating the Provider
 alone does not update these already-running execution processes.
 
-The runtime worker is another independent release boundary. OVH's retained
+The runtime worker is another independent release boundary. Studio's retained
 `worker-748825b42b4302fe26ca` (source `660a714b`) predates `464818d9`, which
 normalizes native parameterless `params: null` requests to the execution wire's
 required object. That worker can connect successfully and then prevent Codex
@@ -391,13 +391,13 @@ observe the resumed Session and target connectivity before reporting success.
 
 ### October 9, 2026 production recovery
 
-Controller `d2e5e752` and the OVH Machine were activated with successful owner
-receipts. Hawk activated writer-host `f7236e0c`, retaining both schema-one writer
+Controller `d2e5e752` and the Studio Machine were activated with successful owner
+receipts. Workshop activated writer-host `f7236e0c`, retaining both schema-one writer
 capabilities, with a same-revision, same-generation reader recovery artifact.
 The selected worker generation is `worker-db4bc66cf4d579fbffa6`.
 
-All 26 OVH-to-Hawk bound Sessions reached `running`; all 26 target keepers and
-their 26 OVH workers were observed on the accepted binaries. The 23 vulnerable
+All 26 Studio-to-Workshop bound Sessions reached `running`; all 26 target keepers and
+their 26 Studio workers were observed on the accepted binaries. The 23 vulnerable
 keepers were replaced. The other three Sessions also needed worker recovery
 after their exited/crashed runtime was observed. Workspace paths and directory
 device/inode identities were unchanged. All 22 nonempty native conversations
@@ -412,12 +412,9 @@ contained no new capacity, watchdog, timeout or session error. This observation
 establishes startup/readiness recovery, not a guarantee against future network
 faults. Queues remain paused for inspection; uncertain prompts remain drafts.
 
-Sanitized artifact and activation evidence is recorded in
-[`experiments/remote-execution-recovery-2026-10-09.json`](experiments/remote-execution-recovery-2026-10-09.json).
-
 ### Large hook transcripts and restricted target PATH
 
-A later `OVH auto cleaner` tool attempt exposed a separate defect: its native
+A later `Studio auto cleaner` tool attempt exposed a separate defect: its native
 transcript was 7,339,309 bytes. The target's service PATH did not contain Python,
 so the optional incremental helper fell back to one full `fs/writeFile`.
 Base64 alone expanded that request to 9,785,748 bytes, above the worker's
@@ -430,7 +427,7 @@ assembling a private target file. Both first/cache-miss copies and the no-Python
 fallback use that path. Assembly has a unique temporary path, cancellation on
 unknown results and cleanup; it never retries a hook. Python discovery also
 checks the standard Linux and NixOS system locations when PATH omits them, so
-Hawk can use verified append-only synchronization without changing user PATH.
+Workshop can use verified append-only synchronization without changing user PATH.
 The wire limit and the project's hook decision remain unchanged.
 
 Regression coverage includes 8 MiB snapshots with and without Python and
@@ -443,8 +440,8 @@ Native Claude/ACP pins and public tool/Mods
 contracts are unchanged; only private transcript transport and helper discovery
 change.
 
-The [release and recovery receipt](experiments/claude-hook-frame-recovery-2026-10-09.json)
-separates package acceptance, OVH installation and the affected session's adoption.
+The release and recovery receipt
+separates package acceptance, Studio installation and the affected session's adoption.
 
 ### Matrix-owned target file utilities
 
@@ -474,9 +471,9 @@ it does not regain Python dependencies. Projects may still explicitly use
 Python in their own commands or hooks. Development and acceptance fixtures
 also use Python; neither is an implicit Matrix production runtime dependency.
 
-The [owned utility deployment receipt](experiments/cowboy-owned-file-helper-2026-10-09.json)
-records native acceptance without an interpreter on PATH, Hawk activation and
-OVH installation. The affected session's keeper has been recovered with its
+The owned utility deployment receipt
+records native acceptance without an interpreter on PATH, Workshop activation and
+Studio installation. The affected session's keeper has been recovered with its
 native identity and worktree preserved; adoption of the new Provider remains
 separate from installation and must be verified per session.
 
@@ -573,13 +570,13 @@ deliberately sets no Interrupted status: that would clear live background-task
 evidence, could release a newer prompt's in-flight guard and blocks managed
 child hibernation.
 
-A 2026-10-22 production drill on a temporary OVH-runtime/Hawk-execution Claude
+A 2026-10-22 production drill on a temporary Studio-runtime/Workshop-execution Claude
 session stopped the target keeper during `sleep 40` with the agent told to
 retry up to ten times. Before the change, every retry failed (a blocked
 `PreToolUse` hook after the first unknown result). After Controller `ad39be94`
 the interrupted call failed once, the turn ended `Cancelled` about a second
 later, and the next prompt ran on a fresh keeper in 21 seconds. The same drill
-confirmed idle keeper loss and SIGKILL of the whole OVH worker unit (idle or
+confirmed idle keeper loss and SIGKILL of the whole Studio worker unit (idle or
 mid-turn) recover on the next prompt with native history intact.
 
 A live agent may reuse a readiness result tied to the exact binding and the

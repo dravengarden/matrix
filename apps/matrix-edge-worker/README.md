@@ -6,10 +6,10 @@ browser proofs on every request and upgrade. Peers carry pinned Node mTLS
 inside WSS. The edge marker and client-supplied headers prove no identity.
 
 - `GET /edge/healthz` lists enabled Homes without probing them.
-- `/homes/hawk/` and `/homes/falcon/` strip the routing prefix and forward
+- `/homes/workshop/` and `/homes/attic/` strip the routing prefix and forward
   HTTPS and WebSocket requests to the matching dedicated tunnel. The optional
   `HOME_ORIGINS` JSON object can restrict the default pair to a nonempty
-  subset, e.g. `{"hawk":"https://hawk-edge.stormbird.xyz"}`. Any mismatched
+  subset, e.g. `{"workshop":"https://workshop-edge.example.com"}`. Any mismatched
   entry disables routing and returns 503.
 - Other public GET and HEAD paths use the optional `ASSETS` binding or a
   minimal offline page. Configure assets with Worker-first routing and SPA

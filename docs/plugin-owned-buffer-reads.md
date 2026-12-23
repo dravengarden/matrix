@@ -5,7 +5,7 @@ and document symbols** to an already-open
 [original buffer owner](plugin-controller-buffer-owners.md). The private Zed
 candidate is now `1.6.0`; its pinned upstream server remains `1.13.0`. This does not
 switch Review, install a Plugin, activate a Machine generation or complete the
-Plugin refactor. The [Controller release is active](releases/plugin-owned-buffer-reads-2026-09-16.md);
+Plugin refactor. The Controller release is active;
 that receipt separately records the uninstalled native candidate and remaining
 end-to-end acceptance.
 

@@ -4,7 +4,7 @@ description: Canonical atomic outbox and persistence lifetime pointers; historic
 
 # Atomic browser outbox deltas
 
-Current contracts: [client state synchronization](../specs/domains/client-state-sync.md) and [client resource lifetimes](../specs/domains/client-resource-lifetimes.md). The [published and activated release receipt](releases/atomic-idb-outboxes-2026-09-14.md) remains historical evidence, not a current browser acceptance result.
+Current contracts: [client state synchronization](../specs/domains/client-state-sync.md) and [client resource lifetimes](../specs/domains/client-resource-lifetimes.md). The published and activated release receipt remains historical evidence, not a current browser acceptance result.
 
 [Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/atomic-idb-outboxes.md).
 

@@ -16,7 +16,7 @@ Folder totals count both resource kinds; live activity counts only Sessions.
 
 Matrix's Sessions list is one flat, user-ordered list. A single developer
 running many agents accumulates dozens of sessions across projects (`cowboy`,
-`garden`, `stormbird`, …) and machines. Obsidian's file explorer is the
+`garden`, `gateway`, …) and machines. Obsidian's file explorer is the
 existence proof for a folder tree that works with a finger and with a
 keyboard, so its interaction grammar (collapse/expand, inline rename,
 context menu, "Move to…" picker, ancestor reveal, keyboard tree motions) is
@@ -25,7 +25,7 @@ drive every deviation below:
 
 1. **A session already knows its project.** `workspace_name`/`workspace_id`
    or the Columbus project path (`sessionProjectLabel`) is a stable identity,
-   the same repository on Hawk and on the Mac. Filing every new session by hand,
+   the same repository on Workshop and on the Mac. Filing every new session by hand,
    as Obsidian requires for notes, would be friction without benefit; a folder
    may therefore be *bound to a project* so new sessions land there
    automatically.
@@ -498,9 +498,9 @@ cowboy dir list
 cowboy dir new Anthropic --parent f-example
 cowboy dir new Review --parent f-example --defaults '{"provider":"codex","preset":null}'
 cowboy dir defaults f-example
-cowboy dir set f-example project suger
-cowboy dir set f-example machine hawk
-cowboy dir set f-example runtime_machine ovh
+cowboy dir set f-example project acme
+cowboy dir set f-example machine workshop
+cowboy dir set f-example runtime_machine studio
 cowboy dir set f-example provider claude-code
 cowboy dir set f-example preset claude-code/opus-default
 cowboy dir set f-child project --clear
@@ -514,10 +514,10 @@ are allowed, and `mcp_bindings` is a plain list rather than a quoted string.
 ```jsonc
 // research.jsonc
 {
-  "project": "suger",
+  "project": "acme",
   "preset": null, // stop inheriting, use the agent default
   "mcp_bindings": [
-    { "name": "suger", "plugin_id": "suger", "tools": ["suger_status", "suger_read"] },
+    { "name": "acme", "plugin_id": "acme", "tools": ["acme_status", "acme_read"] },
   ],
 }
 ```

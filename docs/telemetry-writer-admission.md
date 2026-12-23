@@ -5,7 +5,7 @@ one exact Service/Machine pair. The configuration is not enabled in production
 by this source change. P2 still requires an owned configuration cutover and
 cross-end production failure/restart acceptance.
 
-The [release receipt](releases/telemetry-writer-admission-2026-09-13.md) records
+The release receipt records
 the accepted source, separate component activations, reader gates and worker
 continuity. Production configuration remains unchanged.
 

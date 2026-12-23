@@ -1,8 +1,8 @@
 # Host-local OpenTelemetry evidence
 
 Matrix stores diagnostic evidence on the machine that observes it. A disconnected
-OVH worker or execution keeper must remain diagnosable without first delivering
-its logs to the Hawk Controller. Local retention and network export are separate
+Studio worker or execution keeper must remain diagnosable without first delivering
+its logs to the Workshop Controller. Local retention and network export are separate
 policies. This document describes the implementation, not a deployment receipt.
 
 ## Standards and component choice
@@ -42,7 +42,7 @@ instrumentation or claiming that an export acknowledgement proves local retentio
 | Conversation, authentication, incident lifecycle | Existing durable business stores; never subject to diagnostic rotation |
 | Existing authorized Telemetry Plugin | Existing bounded independent export queue and exact binding authority |
 
-New process logs do not produce a continuous OVH-to-Hawk feed. CLI `metrics`,
+New process logs do not produce a continuous Studio-to-Workshop feed. CLI `metrics`,
 `analyze`, and `watch` aggregate on each source and return summaries and a few
 evidence IDs. `query`, `tail`, and `export` transfer only explicitly requested,
 bounded records. Setting local-only diagnostics does not stop business events,
@@ -169,7 +169,7 @@ retain summaries under an independently configured retention policy.
 ## Remote and multiple sources
 
 ```sh
-matrix logs --ssh ovh --directory /absolute/service-state/logs \
+matrix logs --ssh studio --directory /absolute/service-state/logs \
   --remote-command /absolute/bin/cowboy metrics --from 1h
 matrix logs --sources /private/cowboy-log-sources.json analyze --from 30m
 ```
@@ -183,10 +183,10 @@ The SSH alias and host-key policy are inherited from the existing configuration;
   "schema": 1,
   "sources": [
     {
-      "name": "ovh",
+      "name": "studio",
       "directory": "/absolute/service-state/logs",
       "backend": "sqlite",
-      "ssh": "ovh",
+      "ssh": "studio",
       "command": "/absolute/bin/cowboy"
     },
     {
@@ -255,17 +255,17 @@ Rust-produced fixture and records `target/logs-conformance.json`; the complete
 also accepts an explicit `--ssh` alias for same-host SSH acceptance. Production
 and external Collector acceptance require their own exact release receipts.
 
-The [October 4 activation receipt](experiments/local-otel-activation-2026-10-04.json)
-records Matrix `660a714b` on Hawk, Falcon and OVH, including live local writers
-and four-source query/metrics/analysis acceptance. Hawk retained 12 original
-workers and handed one idle session to the exact new generation; OVH retained
+The October 4 activation receipt
+records Matrix `660a714b` on Workshop, Attic and Studio, including live local writers
+and four-source query/metrics/analysis acceptance. Workshop retained 12 original
+workers and handed one idle session to the exact new generation; Studio retained
 all seven. Every accepted live writer reported zero drops and storage failures.
 This is a point-in-time acceptance, not a promise of complete historical evidence.
 
-On Hawk, the private `$HAWK_HOME/.config/cowboy/log-sources.json` selects the
+On Workshop, the private `$WORKSHOP_HOME/.config/cowboy/log-sources.json` selects the
 Controller and all three Machine stores. It reuses existing SSH authorization;
-OVH selects the explicitly accepted immutable CLI. Update that command when
-the owning OVH release is advanced. For example:
+Studio selects the explicitly accepted immutable CLI. Update that command when
+the owning Studio release is advanced. For example:
 
 ```sh
 CW=/nix/var/nix/profiles/columbus-components/cowboy-controller/bin/cowboy

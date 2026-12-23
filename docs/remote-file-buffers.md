@@ -1,7 +1,7 @@
 # Remote file buffers
 
-A remote Claude session runs on one Device (for example OVH) while its files
-live on the target (for example Hawk). Before file buffers, every Edit or
+A remote Claude session runs on one Device (for example Studio) while its files
+live on the target (for example Workshop). Before file buffers, every Edit or
 Write made four executor round trips and moved the whole file both ways:
 `fs/getMetadata` and `fs/readFile` to recheck the read stamp, then
 `fs/createDirectory` and `fs/writeFile` with the whole result.
@@ -196,8 +196,7 @@ the list replaces the defaults, so keep any defaults you still want.
 
 `tools/claude-range-native-probe.mjs` runs the same Edit of a 40 KiB source
 file against the pinned executor (0.159.3), once with whole files and once
-from the buffer. The receipt is
-[`experiments/claude-file-buffers-native-2026-10-12.json`](experiments/claude-file-buffers-native-2026-10-12.json).
+from the buffer.
 
 | Path | Executor calls | JSON bytes on the wire |
 | --- | --- | --- |
@@ -209,7 +208,7 @@ result and the end line in a single write on stdout (the helper's stderr is
 not output). The read that returns the result therefore also completes the
 call, without another read to observe the exit. A second read happens only
 when the first read returns before bash has written anything.
-Over the OVH–Hawk link, at a 100–250 ms round
+Over the Studio–Workshop link, at a 100–250 ms round
 trip, each buffered edit saves two round trips plus the whole-file transfer in
 both directions. The probe also checks that mode bits survive, that a changed
 target is refused untouched, and that no temporary file is left behind.

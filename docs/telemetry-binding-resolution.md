@@ -104,7 +104,7 @@ declare a Machine's unresolved Prepared/Unknown record repaired. Generic DAG
 execution, durable compensation and strict external reversibility are not
 claimed by this slice.
 
-The [reader-only Controller release receipt](releases/telemetry-binding-resolution-2026-09-12.md)
+The reader-only Controller release receipt
 records the accepted artifact, gates, unchanged Machine/workers/Web and closed
 production admission.
 
@@ -119,7 +119,7 @@ reopened schema-two Prepared step, without changing its head or the Service
 operation. A separate Service confirmation remains necessary afterwards;
 Unknown/corrupt evidence and all production writer gates remain fenced.
 
-The later [populated reader-floor acceptance](releases/telemetry-reader-floors-2026-09-13.md)
-accepts the actual active/next-transaction rollback/cold artifacts for Hawk's
-Service and Hawk Machine Sites. It does not enable either writer, cover other
+The later populated reader-floor acceptance
+accepts the actual active/next-transaction rollback/cold artifacts for Workshop's
+Service and Workshop Machine Sites. It does not enable either writer, cover other
 Machines, or complete the finite confirmation and production effect gates above.

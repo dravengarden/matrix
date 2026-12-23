@@ -4,13 +4,13 @@
 
 Matrix Next-Gen v5.3, Phase 0.5. A single owner needs two independent
 Homes, a runtime with no inbound listener and mobile access during either
-a Cloudflare or a Stormbird outage. A change of route must preserve the
+a Cloudflare or an overlay-network outage. A change of route must preserve the
 peer, SessionHome, operation identity and authority.
 
 ## Options & Trade-offs
 
 - Overlay-only access strands an unenrolled phone and couples recovery to
-  Stormbird. Edge-only access loses local latency and depends on Cloudflare.
+  the overlay network. Edge-only access loses local latency and depends on Cloudflare.
   Keep direct and overlay paths usable independently of the edge.
 - A separate device PKI or certificate cache would create a second
   revocation decision. Cardea publishes one signed map. Local owner pins
@@ -24,14 +24,14 @@ peer, SessionHome, operation identity and authority.
 
 **Tailnet as Optional First-Class Citizen.** Each Home enforces
 `HomeAdmission v1` locally. Cardea on Cloudflare supplies identity and
-approval evidence. Stormbird supplies reachability. Neither owns Session
+approval evidence. The overlay network supplies reachability. Neither owns Session
 state. No Matrix D1, custom Durable Objects, new overlay stack, WebRTC or
 Pack transport hooks enter this design.
 
 ## Migration / Compatibility
 
 1. Phase 1a installs the root-owned floor and moves Cloudflare deploy tokens
-   out of `draven`'s home, including Wrangler state. Apply the two permission
+   out of `operator`'s home, including Wrangler state. Apply the two permission
    levels before allowing Worker updates. Keep Product sign-in, one-use
    installation approval and online consumption (req-kymd02 through
    req-kymd04). Receipt v5 needs explicit version support.
@@ -51,7 +51,7 @@ Pack transport hooks enter this design.
    The companion Actor ABI change (chg-zvd8v2) owns journal replay and
    writer versus reader admission.
 5. Align downstream overlay work (`chg-y2eyh0`) with the 24 h remote-auth
-   limit and domestic relay retention. In Stormbird's
+   limit and domestic relay retention. In the overlay network's
    `docs/transparent-overlay-transport.md` keep bidirectional JMS cross-border
    policy on Leg 2 and scope Leg 3 to Matrix emergency fallback. These are
    external coordination items. This draft changes no deployed policy.
@@ -134,8 +134,8 @@ same pinned P-256 Node Key mTLS on all three legs.
 | Priority | Route and selection |
 | --- | --- |
 | 1 | Direct LAN IP from signed hints. On Wi-Fi/Ethernet give LAN a 150–200 ms Happy Eyeballs head start. Reject a colliding address at peer authentication. On cellular 5G skip LAN and start Leg 2 at once. |
-| 2 | Healthy Tailnet/Stormbird IP via `sing-box` P2P NAT traversal and Multi-DERP. Include Cloudflare WS DERP and retain domestic non-Cloudflare `sparrow` DERP 999 until a domestic non-Cloudflare replacement exists. Exclude overseas `derp17`. |
-| 3 | Dial the target Home's dedicated public-DNS-only edge over WSS. Carry pinned Node mTLS **inside** WSS so Cloudflare sees only ciphertext for peer payloads. OVH opens outbound WSS and the Home reuses it for calls back. |
+| 2 | Healthy overlay IP via `sing-box` P2P NAT traversal and Multi-DERP. Include Cloudflare WS DERP and retain domestic non-Cloudflare `relay` DERP 999 until a domestic non-Cloudflare replacement exists. Exclude overseas `derp17`. |
+| 3 | Dial the target Home's dedicated public-DNS-only edge over WSS. Carry pinned Node mTLS **inside** WSS so Cloudflare sees only ciphertext for peer payloads. Studio opens outbound WSS and the Home reuses it for calls back. |
 
 Use a 10 s probe timeout and complete dead-socket detection and redial
 in under 30 s within executor retention when a path survives. Fail back
@@ -156,9 +156,9 @@ repeat an uncertain effect.
 
 ### ADDED req-ca5304: Edge fallback survives overlay and DNS failure
 
-Run `cloudflared` only on Hawk and Falcon. Use `hawk-edge.stormbird.xyz`
-and `falcon-edge.stormbird.xyz` respectively, outside Tailnet `dns_names`,
-with direct DNS and routing. Stormbird captures by cgroup. Run each
+Run `cloudflared` only on Workshop and Attic. Use `workshop-edge.example.com`
+and `attic-edge.example.com` respectively, outside Tailnet `dns_names`,
+with direct DNS and routing. The overlay network captures by cgroup. Run each
 connector outside both `system.slice` and `user.slice` with its own
 resolver. Bind Leg 1 and 3 sockets to the physical uplink without elevated
 privileges and cache the last good edge IP without relaxing hostname or
@@ -174,10 +174,10 @@ Reject caller URLs, redirects and recursive edge forwarding. Keep
 loopback-only internal routes outside this ingress.
 
 Web and Native Shell clients use one stable, valid HTTPS origin per Home.
-Split DNS selects the Tailnet IP with Stormbird on and Cloudflare Edge
+Split DNS selects the Tailnet IP with the overlay network on and Cloudflare Edge
 when off or absent. Preserve IndexedDB and proof scope across routes.
 On loader timeout with a wedged overlay the native shell prompts to turn
-Stormbird off and retry the same origin.
+the overlay network off and retry the same origin.
 
 - Verified-by: `test:components/machine/src/dialer/socket.rs::dns_failure_uses_each_homes_own_last_good_address`
 - Verified-by: `test:components/machine/src/dialer/tests.rs::only_exact_peer_edge_names_are_valid`
@@ -217,8 +217,8 @@ Source: `components/server-auth/src/server/secure_transport.rs`,
 ### MODIFIED req-a8k3sp @ sha256:5a2b30034e78: Machine enrollment and connect proof (CR-12)
 
 Home peers authenticate with pinned P-256 mTLS Node Keys under
-req-ca5301. Use TPM 2.0 on Hawk and Falcon, Secure Enclave on Mac and iOS,
-and root-only key storage on OVH. Keep legacy Machine enrollment confined
+req-ca5301. Use TPM 2.0 on Workshop and Attic, Secure Enclave on Mac and iOS,
+and root-only key storage on Studio. Keep legacy Machine enrollment confined
 to pre-cutover peers.
 
 - Legacy enrollment tokens are 32 random bytes stored as SHA-256, bound to one
@@ -259,8 +259,8 @@ Source: `components/server-auth/src/server/secure_transport.rs`.
 
 ### MODIFIED req-4p2k7a @ sha256:e3c407e089fe: One Service endpoint per Home, separate execution lifetimes
 
-Only `hawk` and `falcon` are Homes. Each runs independent `HomeAdmission v1`,
-a Controller, static SPA, local writer, CAS and verified map. `ovh` is
+Only `workshop` and `attic` are Homes. Each runs independent `HomeAdmission v1`,
+a Controller, static SPA, local writer, CAS and verified map. `studio` is
 runtime-only with zero ingress. Allow only brain stream/result/blob and
 hosted-session MCP forwarding after Home validates the caller, active
 hosted session and requested scope. Reject `home`, `exec`, `deploy` and
@@ -292,7 +292,7 @@ Source: `components/server/src/server.rs`,
 - Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::forwarding_requires_the_home_grant_for_this_caller_session_and_scope`
 - Verified-by: `test:components/machine/src/peer_router/tests.rs::runtime_isolation_is_directional_and_precedes_every_dial`
 - Verified-by: `test:components/machine/src/peer_runtime/tests.rs::hosted_session_forwarding_requires_a_home_destination`
-- Verified-by: manual:Stop Hawk. Verify Falcon-native sessions continue, Hawk-bound Claude reports `HomeUnavailable` and OVH rejects out-of-session forwarding and forbidden RPCs.
+- Verified-by: manual:Stop Workshop. Verify Attic-native sessions continue, Workshop-bound Claude reports `HomeUnavailable` and Studio rejects out-of-session forwarding and forbidden RPCs.
 
 ### MODIFIED req-kymd02 @ sha256:56df7458d55a: Cardea Principal and OIDC admission
 
@@ -399,13 +399,13 @@ Source: `components/store/src/provider_service.rs`,
 
 Phase 0.5 requires strict Vasco validation, a Cardea composite JWS,
 Receipt v4/v5 and consume interoperability probe, a read-only Cloudflare
-inventory audit and a Hawk China uplink stability probe for `cloudflared`.
+inventory audit and a Workshop China uplink stability probe for `cloudflared`.
 These are separate from subsequent rollout drills.
 
-- Phase 1b tests an iPhone on 5G without Stormbird via Edge, then with
-  Stormbird and Cloudflare blocked via `sparrow` 999. Kill Tailnet and
-  flush DNS. Hawk–Falcon stays on LAN and Hawk–OVH recovers via inner
+- Phase 1b tests an iPhone on 5G without the overlay network via Edge, then with
+  the overlay network and Cloudflare blocked via `relay` 999. Kill Tailnet and
+  flush DNS. Workshop–Attic stays on LAN and Workshop–Studio recovers via inner
   mTLS on Leg 3 in under 30 s.
-- Phase 1c repeats with a wedged TUN and flushed DNS. Reuse Stormbird
-  trial acceptance and watchdogs, remove Falcon-only `overlay_ssh` probe
-  dependence and verify Hawk trials and sessions with Falcon asleep 14 days.
+- Phase 1c repeats with a wedged TUN and flushed DNS. Reuse the overlay
+  trial acceptance and watchdogs, remove Attic-only `overlay_ssh` probe
+  dependence and verify Workshop trials and sessions with Attic asleep 14 days.

@@ -1,6 +1,6 @@
 # Antigravity Direct-Native Post-Edit Diagnostics and Fine-Grained Task Reporting Plan (2026-12-07)
 
-Decision-complete implementation plan for closing the two highest-ROI functional gaps in Antigravity colocated `direct-native` sessions (`hawk`, `falcon`). Base Cowboy commit: `eaeb38090` (`origin/main`, Antigravity `0.2.80`, `cowboy-antigravity-acp` `1.0.62`, component release `3.200.0`).
+Decision-complete implementation plan for closing the two highest-ROI functional gaps in Antigravity colocated `direct-native` sessions (`workshop`, `attic`). Base Cowboy commit: `eaeb38090` (`origin/main`, Antigravity `0.2.80`, `cowboy-antigravity-acp` `1.0.62`, component release `3.200.0`).
 
 ## Goal and Non-Goals
 
@@ -163,4 +163,4 @@ executor: codex/sol-6-2-max — cross-boundary JS/Rust state machine with backwa
 
 1. Verify `t1` and `t2` commits and test evidence, integrate both into `task/antigravity-direct-native-post-edit-tasks`, and run full foreground `nix develop -c just check-compact` (must exit `0`).
 2. Run a cross-vendor code review if warranted (`claude-code/opus-high` for Codex-written changes, respecting review policy).
-3. Request owner approval before cutting the combined Plugin/Component/Worker release (`cowboy-antigravity-acp` bump + `plugins/antigravity` bump + worker pin advance) and deploying Hawk Controller / Hawk & Falcon Machines.
+3. Request owner approval before cutting the combined Plugin/Component/Worker release (`cowboy-antigravity-acp` bump + `plugins/antigravity` bump + worker pin advance) and deploying Workshop Controller / Workshop & Attic Machines.

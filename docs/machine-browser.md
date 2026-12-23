@@ -33,7 +33,7 @@ identity; see [Legacy default cards](#legacy-default-cards).
 ## Problem
 
 A named Claude sign-in runs `claude auth login` on the account's Machine
-(today OVH), but the authorization page opens on the owner's own device. The
+(today Studio), but the authorization page opens on the owner's own device. The
 vendor therefore sees the sign-in from one network identity, timezone and
 browser, and every later API call from another. The owner's device browser
 shares one claude.ai cookie store across accounts, which the sign-in dialog
@@ -94,7 +94,7 @@ precedent: the engine is a Plugin, the product is core.
 | Viewer (canvas, decoder, input, clipboard action, mobile sheet) | Core web |
 | "Open sign-in in this account's Machine browser" entry (the only place a verification link is shown) | Core web (ordinary open and navigate routes only) |
 | Resource settings | Core Device/Service configuration |
-| Host sandbox policy (AppArmor bootstrap and sealed profiles) | Host configuration (Columbus `machines/ovh`), outside Matrix |
+| Host sandbox policy (AppArmor bootstrap and sealed profiles) | Host configuration (Columbus `machines/studio`), outside Matrix |
 
 Without the Plugin installed on a Machine, the core mechanism admits nothing:
 the Machine advertises no browser capability and `open` answers
@@ -147,7 +147,7 @@ graph; it has no UI, URLs, credentials or network targets.
   resolves through the host's merged-usr symlink into the artifact. Nothing
   from the host's userland is used; `LD_LIBRARY_PATH` is not needed; compiled-in
   paths such as `/usr/bin/xkbcomp`, `/usr/share/X11/xkb` and
-  `/usr/share/fonts` resolve inside the artifact. The spike on hawk
+  `/usr/share/fonts` resolve inside the artifact. The spike on workshop
   (2026-11-08) confirmed the opposite approach fails: Ubuntu's `Xtigervnc`
   finds `xkbcomp` only at its compiled path, and `LD_LIBRARY_PATH` cannot
   reach that.
@@ -1209,7 +1209,7 @@ reclaim only takes one kept detached for longer. A browser being opened (`starti
 stuck, as with no browser. Admission already granted its memory and its own
 `MemoryMax` caps it, while stopping it closes the owner's view mid-task and
 their reopen is admitted again: taking it first, and later taking it as a
-last resort, turned low-memory episodes into stop/reopen loops (OVH,
+last resort, turned low-memory episodes into stop/reopen loops (Studio,
 2026-11-17: once 3.5 s after the open, at 740 MiB). It stops by itself after
 the detached grace; until then the Machine refuses launches the headroom
 cannot cover, and `OOMScoreAdjust=1000` makes it the kernel's first victim
@@ -1269,7 +1269,7 @@ stopping and a resource report taken after that has arrived. Past
 likely first victim inside the shared slice; it is not relied on for
 ordering.
 
-Measured on hawk (nixpkgs Chromium 151, Xvnc 1.16, Claude sign-in page
+Measured on workshop (nixpkgs Chromium 151, Xvnc 1.16, Claude sign-in page
 loaded, profile on disk): 570–590 MiB in the cgroup, Xvnc 30 MiB of it, no
 TCP listeners, RFB handshake, resize and clipboard forwarding verified over
 the Unix socket. The tmpfs profile adds its pages to that figure; the
@@ -1749,7 +1749,7 @@ Ubuntu restricts unprivileged user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`), so neither the launcher's
 isolation nor Chromium's sandbox can start from the Machine's user service
 without AppArmor policy that grants `userns`. That policy is host
-configuration, kept and receipted in Columbus `machines/ovh`. It is two
+configuration, kept and receipted in Columbus `machines/studio`. It is two
 profiles, and it confines rather than exempts. The sysctl and the ordinary
 denial for every other process stay exactly as they are.
 
@@ -1801,7 +1801,7 @@ abstract Unix address (only send and receive between sealed peers on the
 five-hex-digit names the kernel autobinds to connected socketpairs; these
 refusals are implicit because, on Ubuntu 26.04's parser, the equivalent
 explicit `deny` rules refuse far more than written, see the Columbus
-`machines/ovh/docs/machine-browser-policy.md`), denies `/mnt/snapshot/**`, `/mnt/publish/**`,
+the host browser policy), denies `/mnt/snapshot/**`, `/mnt/publish/**`,
 the entire Linux user-home tree, the Machine state root and any write to the cgroup tree with
 audit logging, and denies `ptrace` and `signal` toward anything outside its
 own instance.
@@ -1832,7 +1832,7 @@ failed to start with `host_requirements` (`xauth could not start: AppArmor
 transition to cowboy-browser-sealed`).
 
 **Device policy and negotiation.** See
-[configuration and OVH rollout](configuration.md#machine-browser-network-policy).
+[configuration and Studio rollout](configuration.md#machine-browser-network-policy).
 The existing `browser.ipv4_only = true` takes precedence and retains the
 hello's `Capability.network = "ipv4_only_v1"` guarantee for all units.
 It refuses all browsing if the required profile is missing. Startup
@@ -1874,9 +1874,9 @@ are loaded in enforce mode, and refuses admission with
 `host_requirements` otherwise. It never weakens anything when the policy is
 absent: the launcher cannot create its namespaces and reports
 `sandbox_unavailable`. The policy is validated first on the disposable Ubuntu
-26.04 KVM guest already used for OVH SSH tests
-(`machines/ovh/tests/openssh_kvm.py` pattern), with synthetic account
-directories and canary files, before it is installed on OVH.
+26.04 KVM guest already used for Studio SSH tests
+(`machines/studio/tests/openssh_kvm.py` pattern), with synthetic account
+directories and canary files, before it is installed on Studio.
 
 ## Account isolation (core requirement)
 
@@ -2199,9 +2199,10 @@ shared: every card keeps its own browser exactly as above.
 ## Standalone browsers
 
 All Claude and Anthropic browsing, including sign-in, verification and
-ordinary use in standalone browsers, must run on OVH through its approved
-native public egress. Never open those pages on Hawk, Falcon or the viewer
-device. Use a separate standalone browser for each Claude account.
+ordinary use in standalone browsers, must run on the Machine the operator
+designates for those accounts, through that Machine's approved native public
+egress. Never open those pages on another Machine or the viewer device. Use a
+separate standalone browser for each Claude account.
 
 The host-only Service setting `browsers.default_machine` names the preferred
 Machine for a new standalone browser and the first candidate for an unplaced,
@@ -2248,7 +2249,7 @@ namespace, so a page can reach the Machine's loopback and private networks.
   socket through the host path of the sockets directory. The existing
   requirement already states that directory separation is not a security
   boundary against host filesystem access; agent tools execute on their bound
-  development host, not the OVH Machine. This is recorded, not claimed
+  development host, not the Studio Machine. This is recorded, not claimed
   solved.
 - No automation surface exists: no debugging port (and the policy forbids
   enabling one), no WebDriver, no injected code; input is delivered through
@@ -2306,7 +2307,7 @@ Each row cites the round-1 (R1-n), round-2 (R2-n), round-3 (R3-n), round-4
 | Plugin lifecycle: upgrade and uninstall with a running instance (drain, pinned bytes, retirement after lease release); rollback to an older build of the same major refuses and reset recovers; a crash between the writer record and readiness leaves a consistent record | R2-15, R2-16, R3-12 |
 
 Only after this matrix passes does the test account (`Claude · Test`) use its
-Machine browser on OVH (for example to complete a sign-in page opened through
+Machine browser on Studio (for example to complete a sign-in page opened through
 the verification-link entry).
 
 ## Rollout
@@ -2315,9 +2316,9 @@ the verification-link entry).
    viewer, settings; gate off. Controller and web release.
 2. Plugin: runtime tree built on the builder, conformance on the KVM guest
    with the AppArmor policy, signed and published to the Catalog.
-3. Host: AppArmor policy installed on OVH with a receipt.
-4. Machine: OVH Machine release through the normal maintenance transaction.
-5. Install the Plugin on OVH; enable `accounts.machine_browser`; enable the
+3. Host: AppArmor policy installed on Studio with a receipt.
+4. Machine: Studio Machine release through the normal maintenance transaction.
+5. Install the Plugin on Studio; enable `accounts.machine_browser`; enable the
    browser for `Claude · Test` only; run the acceptance matrix.
 6. Decide per existing account whether and when to enable the browser.
 
@@ -2468,16 +2469,16 @@ the text above:
 ## Alternatives considered
 
 - m1k1o/neko container: sound architecture (real X server, real browser,
-  XTEST input) but Docker and WebRTC/UDP are not admitted on OVH, and its
+  XTEST input) but Docker and WebRTC/UDP are not admitted on Studio, and its
   default Chromium ships `--no-sandbox` with the warning hidden by policy,
   WebGL disabled, guest mode, session-only cookies and two force-installed
   extensions, all visible browser modifications.
-- Exposing an OVH port to the phone: needs Stormbird ACL, DNS and TLS changes
+- Exposing a Studio port to the phone: needs overlay network ACL, DNS and TLS changes
   on a public host; the Machine connection already reaches the Controller.
 - DevTools screencast of a headless Chrome: automation signature.
-- Browser on hawk with a proxy to OVH egress: egress consistency is not
-  guaranteed and it adds a Stormbird dependency; retained as the fallback if
-  the OVH policy cannot be installed.
+- Browser on one Machine with a proxy through another: the account would not
+  keep one egress and it adds an overlay-network dependency; retained as the fallback if
+  the Studio policy cannot be installed.
 - Changing the CLI environment so it uses a localhost callback: modifies the
   signed authentication section and forces every named account to sign in
   again.

@@ -139,4 +139,4 @@ registration. With a Passkey registered, `/admin` locks the view after
 live under `/api/admin/passkeys*`.
 
 See [Product login](16-product-auth.md) for planes, the capability matrix,
-and the Hawk enablement checklist.
+and the Workshop enablement checklist.

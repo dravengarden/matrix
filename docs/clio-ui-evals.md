@@ -4,7 +4,7 @@ description: Run bounded Clio performance plans and deterministic Layer-1 checks
 
 # Clio UI performance and Layer-1 checks
 
-Use these [templates](../observability/clio/) as a host operator on Hawk.
+Use these [templates](../observability/clio/) as a host operator on Workshop.
 They read the shared UI stream across owners. Keep the stream, raw records
 and IDs local. Use [scoped diagnostics](client-opentelemetry.md#operator-clio-diagnostics)
 for product requests. These checks produce aggregate observations without
@@ -78,7 +78,7 @@ clio replay --config "$plans/replay.toml" --dir "$logs" --rule foreground-http \
   to `op_id` (outbox), which is the ID on persist and echo. Old builds
   cannot supply this link. Neither check proves server delivery.
 
-## Hawk pilot observations
+## Workshop pilot observations
 
 Through 2026-12-13 10:06 UTC, the retained scan reported **partial**
 coverage with one unreadable or damaged file. The directory also contained

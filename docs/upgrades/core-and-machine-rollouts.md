@@ -37,10 +37,10 @@ durable state and reporting the observed receipt.
   read-only artifacts are explicit recovery targets, not writer activation.
 - Mandatory new Machine arguments require advancing the cold recovery input
   using `.#matrix-machine-host-bootstrap-release` (read-only).
-- OVH host-only maintenance: follow `tools/ovh-machine-host-release.sh`
+- Studio host-only maintenance: follow `tools/ovh-machine-host-release.sh`
   and its documented acceptance options; preserve accepted worker generation,
   deployment receipt and remote execution readiness. See
-  [production rollout evidence](../releases/main-rollout-3-189-0-2026-12-05.md)
+  production rollout evidence
   for the sequence, not fixed version or target selection.
 - Worker pin advancement is separate maintenance. Update cowboy-workers only
   to an explicitly accepted worker/Code/Zed generation, rerun the complete

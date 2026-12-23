@@ -79,11 +79,11 @@ against two actual owners (refused), releases one, continues across uninstall,
 synchronizes exact text, reads through the native mirror floor and retires the
 original operation. These are disposable fixtures, not production authority.
 
-The [candidate acceptance](releases/machine-buffer-sync-candidate-2026-09-17.md)
+The candidate acceptance
 records the complete pinned gate, immutable Machine/portable-runtime builds,
 actual original-process synchronization and eight connected Code regressions.
 It is not signed Plugin publication, installation or Machine activation. The
-[subsequent Service rollout](releases/service-buffer-sync-2026-09-17.md) accepts
+subsequent Service rollout accepts
 the actual Controller/Machine HTTP chain and independent Product confirmation
 against these immutable candidates, without activating the resident Machine or
 installing the Plugin. Production Review still needs that separate rollout,

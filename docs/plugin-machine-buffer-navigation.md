@@ -87,7 +87,7 @@ Machine reference is not principal/Session authority.
 
 ## Verification and remaining boundary
 
-The [candidate acceptance](releases/machine-navigation-candidate-2026-09-17.md)
+The candidate acceptance
 records exact immutable inputs, complete source gates and all three process
 gates. It distinguishes the synthetic navigation authority from the older
 Controller's eleven connected buffer regressions and production acceptance.

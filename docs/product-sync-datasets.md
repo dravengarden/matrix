@@ -89,7 +89,7 @@ required per-queue hydration barrier before its first write. Production
 `delivery_persist_completed` and `delivery_confirmed` logs include durations and
 the same mutation ID for correlation; confirmation timing starts at wire send.
 
-The Web fix was published and activated on Hawk at 2026-09-15 13:35:45 UTC,
+The Web fix was published and activated on Workshop at 2026-09-15 13:35:45 UTC,
 source `fa94df376805b258e20628b0b762b09870afc005`, service worker `cowboy-v1693`.
 Transaction `1789479345213701115-fa94df376805` committed successfully with
 release `/nix/store/wmlvcp39jzhrvb56xp6gvadmy04ys7df-cowboy-web-release`.
@@ -175,7 +175,7 @@ Desktop keeps them visible by default. Journal absence does not indicate whether
 separately configured export is running. Collapsing diagnostics disposes the
 observer/preview, not a submitted operation. This fixture has no production
 account, private backend or physical iPhone download acceptance.
-The [About recovery release](releases/about-recovery-2026-09-15.md) records the
+The About recovery release records the
 Web-only activation and verification.
 
 ## Rollout and recovery
@@ -184,8 +184,8 @@ Controller/Web order and recovery compatibility are separate from a passing
 source gate. The historical Controller bridge supports both missing-dataset old
 Web and exact new Web, but always rejects an incorrect supplied dataset. Its
 `REQUIRE_BOUND_BROWSER=false` was explicitly **not** completed old-client fencing.
-Hawk's dataset-aware Web and compatible cold floor were activated on 2026-09-15.
-The [subsequent bound release](releases/dataset-bound-maintenance-2026-09-15.md)
+Workshop's dataset-aware Web and compatible cold floor were activated on 2026-09-15.
+The subsequent bound release
 removed that compatibility switch and is active: browser/native-shell clients
 without a dataset receive 426, while CLI clients retain their independent
 authentication/class boundary. The actual next-transaction recovery and cold

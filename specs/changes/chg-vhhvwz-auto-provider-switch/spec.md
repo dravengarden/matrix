@@ -28,8 +28,8 @@ throughout.
   Slice 2 activates single-slot switching for **owner-interactive sessions** on
   admitted non-Anthropic vendors (`codex`, admitted `named_only` `antigravity`,
   owner-listed `deepseek-harness` / `matrix-pi-{deepseek,openai,gemini}`);
-  Slice 3a adds same-Machine OVH `claude-code` (`C1`–`C10`); Slice 3b adds
-  Hawk/Falcon ↔ OVH moves. Multi-session group plans enter at **R3a**;
+  Slice 3a adds same-Machine Studio `claude-code` (`C1`–`C10`); Slice 3b adds
+  Workshop/Attic ↔ Studio moves. Multi-session group plans enter at **R3a**;
   delegated-child switching and L2 parent escalation defer to a separate
   delegation contract amendment (`chg-dn35k8`, `chg-y04py9` Invariant 3).
 - **Supervision tree & Top Supervisor:** Always-on Layer 1 **process
@@ -42,7 +42,7 @@ throughout.
   fallback. Separate Slice 5 `supervisor.behaviour_eval` stays off until its
   blind offline benchmark passes.
 
-Evidence, Hawk counts, threshold assumptions, citations and cost math live in
+Evidence, Workshop counts, threshold assumptions, citations and cost math live in
 [appendix.md](appendix.md).
 
 ## Core Invariants
@@ -121,14 +121,14 @@ L3 call).
 
 ### 2. Window Aggregation, Filtering & Exhaustive Decision Table
 
-Thresholds without direct Hawk measurement are marked **`[ASSUMPTION]`** and
+Thresholds without direct Workshop measurement are marked **`[ASSUMPTION]`** and
 validated across alternative cutoffs in R0 replay.
 
 1. **Per-candidate window aggregation (scarcest window wins; weekly vetoes
    short surplus):** Each applicable quota window of a candidate is classified:
    - `blocked`: snapshot stale (`> 10 m` Claude; `> 15 m` other `MAX_CACHED_USAGE_AGE_MS`),
      missing/unknown, expired across reset, or below admission headroom
-     (**Claude OVH:** `< 25%` 5h or `< 20%` 7d `[ASSUMPTION]`, max 1/observation
+     (**Claude Studio:** `< 25%` 5h or `< 20%` 7d `[ASSUMPTION]`, max 1/observation
      `C5`; **Codex/Antigravity:** `< 20%` `easy`/`routine` per `review-routing.md`,
      `< 30%` `hard` `[ASSUMPTION]`).
    - `scarce_weekly`: weekly window (`≥ 7 d`) with `reset_in > 48 h`
@@ -227,7 +227,7 @@ validated across alternative cutoffs in R0 replay.
   and records immutable receipts (owner Cancel, Switch Back & Pin, manual
   Resume).
 - **Staged rollout & calibration gates:**
-  - **R0 → R1 (Offline replay, facts-only, ≤ $0.02 DeepSeek cost):** All Hawk
+  - **R0 → R1 (Offline replay, facts-only, ≤ $0.02 DeepSeek cost):** All Workshop
     historical quota/hold windows + **≥ 50 pre-labelled scenarios** (expected
     answers written BEFORE running the policy, including boundary cases around
     every `[ASSUMPTION]`) comparing default vs alternative threshold profiles
@@ -245,21 +245,21 @@ validated across alternative cutoffs in R0 replay.
     median standstill **< 15 s**; 2-min Switch-Back Undo **< 5%**; L3 spend
     **≤ $0.02/day**.
   - **R3a (hard `T3` + multi-session group plans, non-Anthropic):** requires R2
-    green. **R3b (same-Machine OVH `claude-code`, Slice 3a):** requires R2 +
+    green. **R3b (same-Machine Studio `claude-code`, Slice 3a):** requires R2 +
     `matrix/claude-account-hold` + Hub Sunset Stages 4 & 8 + 100% pass on
     fake-only `claude_c1`..`claude_c10`.
 
 ## Claude Account Protection & Strict Admission (`C1`–`C10`)
 
-Preventing a Claude account ban ranks **strictly above availability, speed and
-convenience**, while allowing owner-listed OVH `claude-code` as an automatic
+Leaving Claude account use unchanged ranks **strictly above availability, speed
+and convenience**, while allowing owner-listed Studio `claude-code` as an automatic
 switch target once Hub Sunset Stage 4 passes (consuming prerequisite
 `matrix/claude-account-hold`). Numeric pacing/headroom bounds are explicit
-`[ASSUMPTION]`s; Matrix never uses stealth, spoofing or rotation tricks.
+`[ASSUMPTION]`s; Matrix never disguises requests or rotates accounts.
 
 | ID | Rust Enforcer | Hard Invariant | Fake-Only Test (Zero Live Anthropic Traffic) |
 | --- | --- | --- | --- |
-| **C1** | `PassthroughBaseline`, `native_admission.rs`, `AccountSwitchGate` | **Existing OVH `claude-code` path only; zero fallback route:** Target ONLY `claude-code` on OVH with byte-identical worker, launch, credentials, `NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`, `NativeOwned` and identity (`req-ev1a05`, `req-hs7a06`). OVH offline or `egress_facts > 90 s` → skip Claude, zero alternate route. | `claude_c1_ovh_path_and_baseline_only`: diff `EnsureSession` wire frame vs hand-started fake OVH session → byte-identical; fake OVH offline or non-OVH route → `refused(claude_ovh_required)`, 0 frames. |
+| **C1** | `PassthroughBaseline`, `native_admission.rs`, `AccountSwitchGate` | **Existing Studio `claude-code` path only; zero fallback route:** Target ONLY `claude-code` on Studio with byte-identical worker, launch, credentials, `NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`, `NativeOwned` and identity (`req-ev1a05`, `req-hs7a06`). Studio offline or `egress_facts > 90 s` → skip Claude, zero alternate route. | `claude_c1_ovh_path_and_baseline_only`: diff `EnsureSession` wire frame vs hand-started fake Studio session → byte-identical; fake Studio offline or non-Studio route → `refused(claude_ovh_required)`, 0 frames. |
 | **C2** | `session:<id>`, `native_admission.rs`, `scheduler.rs` | **Exact-once bound owner prompt & active source outage; zero probes/uncertain resends:** Bind switch to 1 immutable owner queue item (`queueItemId`, digest, `cmid`, `queueRev`, `Owner`, `not_dispatched`) AND live source `outageId`/`sourceCauseEpoch`. Recheck at reservation, commit, handoff; cancel if source hold ended pre-advance. Send ONLY that prompt + local digest once; zero probes, warm-ups or resends of `MayHaveSent`/`AbandonedUnknown`/`session_delivery_hold`/trailing `Busy -> Running`. | `claude_c2_exact_once_waiting_prompt_no_probes_or_uncertain_resend`: pre-dispatch failure delivers bound owner prompt once; queue edit/reorder, source-hold expiry during wait, post-`reserve_for_write` drop, trailing `Busy -> Running` and probe all refused/cancelled with 0 frames. |
 | **C3** | `AccountSwitchGate` | **One shared per-account gate, unchanged concurrency, 1-at-a-time FIFO (zero waves):** Unifies default and named bindings (`controls.rs:governed`). Concurrency never increases (never unbounded `Concurrent`). Multi-session failovers/resets/restarts/hold-releases wait in **1 fair FIFO queue**, admit **1 at a time**, spaced **≥ 60 s**, **≤ 6/60 m**, **≤ 20/24 h**, after a **≥ 60 s quiet window** (`[ASSUMPTION]`). | `claude_c3_shared_gate_fifo_pacing_and_no_waves`: 12 simultaneous failovers + reset/restart/hold-release → strict FIFO, concurrency ≤ baseline, 0 switches in 60 s quiet window, ≥ 60 s spacing, 7th/h waits. |
 | **C4** | `provider_account_controls`, `matrix/claude-account-hold`, `AccountSwitchGate` | **Clear rejection holds account; weak signals only auto-pause inbound:** Clear login/auth rejection, verification, suspension or policy notice locks whole account (`stops_units`, person-only release). Weak signals (unexplained 429, usage mismatch, 2 independent safety refusals) **only pause new auto-inbound switches** + tell owner (never `stops_units`, never block owner prompts; person clears). Ordinary `RateLimited(resetsAt)` skips Claude. | `claude_c4_clear_hold_vs_weak_auto_pause_and_ordinary_quota`: clear auth/verification holds whole account; unexplained 429 or 2 refusals pause auto-inbound only while running units & manual prompts continue; ordinary `RateLimited` skips. |
@@ -291,7 +291,7 @@ read-only UI card/chip + decision receipt), `EscalateOnce` (Slice 1+, dedicated
 prompt-free Rust producer keyed by `(owner, outageId)` with live
 `input_still_waits()` re-check, coalescing 12 sessions to 1 alert, 0 replay
 pushes), `RequestAdvance` (Slice 2+ all admitted non-Anthropic incl.
-Antigravity; Slice 3a+ same-Machine OVH Claude — bound to 1 owner prompt +
+Antigravity; Slice 3a+ same-Machine Studio Claude — bound to 1 owner prompt +
 active source outage, explicit `(agent_id, revision)`, `switch_agents` +
 `agent_initiated_use`, `rust_floor`, L0/policy revalidation, ≤ 10 KiB local
 digest excluding refused turns), `RequestFollowUp` (Slice 4+, non-Claude/
@@ -323,15 +323,15 @@ unknown `signalCode` defaults to `EscalateOnce` with zero mutation.
 | **P0: Provider safety refusal / bad input** | `StopReason::Refusal`, safety flag, `400 INVALID_ARGUMENT` (High) | Core → Person | Hold session, persist refused work ID, exclude from digest, 0 retries/moves | Hard stop (`C8`); 2 independent Claude refusals auto-pause inbound only (`C4`) |
 | **P0: Owner Stop / Pause / Pin / Budget / Deadline** | Owner command, Rust root-work budget or `deadline_at_ms` (High) | Core | Cancel `planned`; if `machine_advanced`, settle forward with target stopped & queue intact (`C10`) | Compliant (`C9`, `C10`) |
 | **P0: Permission / elicitation / `docs.present` pending** | Pending request ID / approval ledger (High) | Human (Sup reminds) | Wait; existing 2 m reminder (`MAX_REMINDERS=3`); 0 auto-approvals | Compliant (`C2`, `C9`) |
-| **P1: Quota exhausted (ordinary, known/unknown reset)** | Confirmed `QuotaHolds` & fresh cached usage (canonical `outageId`; missing stays `unknown`, zero prose parsing); Slice 2+ normalizes Codex (High) | L0 Rust gates → L1 exhaustive table → L3 Top Supervisor on `escalate_l3` | Slice 1: `Suggest` + `EscalateOnce`. Slice 2/3a: exhaustive table → `wait`, `RequestAdvance` (bound prompt + active outage, 3/30 m, 5/2 h), or `RequestPause` + `EscalateOnce` + bounded `Wake` | **All vendors incl. Antigravity** (Slice 2, amended `req-zvd62w`/`req-9d9b13`, 0-byte outbound, admitted `named_only` inbound, 0 intra-vendor rotation). **OVH `claude-code`** (Slice 3a, same-Machine): `C1`–`C10` |
+| **P1: Quota exhausted (ordinary, known/unknown reset)** | Confirmed `QuotaHolds` & fresh cached usage (canonical `outageId`; missing stays `unknown`, zero prose parsing); Slice 2+ normalizes Codex (High) | L0 Rust gates → L1 exhaustive table → L3 Top Supervisor on `escalate_l3` | Slice 1: `Suggest` + `EscalateOnce`. Slice 2/3a: exhaustive table → `wait`, `RequestAdvance` (bound prompt + active outage, 3/30 m, 5/2 h), or `RequestPause` + `EscalateOnce` + bounded `Wake` | **All vendors incl. Antigravity** (Slice 2, amended `req-zvd62w`/`req-9d9b13`, 0-byte outbound, admitted `named_only` inbound, 0 intra-vendor rotation). **Studio `claude-code`** (Slice 3a, same-Machine): `C1`–`C10` |
 | **P1: Delegated executor waiting on confirmed hold (≥ 10 m)** | Opted-in parent's authenticated `peer_watch` blocked ≥ 10 m (High) | L1 parent observes | Slice 1 (Case 2): parent work view + `EscalateOnce`; never wakes idle/Claude parent or switches child | Compliant (`C1`–`C10`) |
 | **P1: Rate limit (429), overload (529/503) & model retired** | Structured 429 / `provider-overloaded` / `model_retired` (Med–High) | Core + L1/L3 | Ordinary 429 → exhaustive table; 3 overload/10 m → 5–30 m circuit + dormant switch; retired → same-tier `RequestAdvance` or `EscalateOnce` | Unexplained Claude 429 auto-pauses inbound only (`C4`); zero same-vendor rotation (`C6`) |
-| **P1: No slot / crash loop / Machine offline / disk-mem / disconnect** | `capacity_waiters`, `crashed_drain`, `machine_control`, `HostResources` (High) | Always-on Core | Core owns drain, replay (≤ 180 s), slot wait & crash circuit; Sup only `EscalateOnce` on deadline breach (never restarts workers) | OVH offline → 0 fallback (`C1`); 60 s quiet window (`C3`); 0 restarts (`C9`) |
+| **P1: No slot / crash loop / Machine offline / disk-mem / disconnect** | `capacity_waiters`, `crashed_drain`, `machine_control`, `HostResources` (High) | Always-on Core | Core owns drain, replay (≤ 180 s), slot wait & crash circuit; Sup only `EscalateOnce` on deadline breach (never restarts workers) | Studio offline → 0 fallback (`C1`); 60 s quiet window (`C3`); 0 restarts (`C9`) |
 | **P2: Unhandled finished work / child gone / context limit** | S3 `peer_notices`, `WorkSummary`, `provider-context-limit`, `compaction_update.failed` (High) | Core + L1 | Slice 4: `Suggest` / `EscalateOnce`; `RequestRollover` (max 1/15 m, non-Claude) | `Suggest` only on Claude (`C9`) |
-| **P3: Missing completion evidence / normal `EndTurn` study** | Contract `STATUS: done` missing receipt (High) vs unstructured `EndTurn` (118 Hawk samples, Low) | L1 (Slice 4) / `behaviour_eval` study (Slice 5) | Slice 4: `Suggest`/`EscalateOnce` (later ≤ 1 non-Claude/non-Antigravity `RequestFollowUp`). Normal `EndTurn` stays offline study until ≥ 95% precision & 0 false decision-wait continues | Permanently off on Claude (`C9`) & Antigravity (`req-9d9b13`) |
+| **P3: Missing completion evidence / normal `EndTurn` study** | Contract `STATUS: done` missing receipt (High) vs unstructured `EndTurn` (118 Workshop samples, Low) | L1 (Slice 4) / `behaviour_eval` study (Slice 5) | Slice 4: `Suggest`/`EscalateOnce` (later ≤ 1 non-Claude/non-Antigravity `RequestFollowUp`). Normal `EndTurn` stays offline study until ≥ 95% precision & 0 false decision-wait continues | Permanently off on Claude (`C9`) & Antigravity (`req-9d9b13`) |
 
 **Out of scope:** Host OS/NixOS/disk repair, OAuth login/CAPTCHA, approving
-permissions/spend/pushes/deploys, editing files/git, mutating safety/OVH
+permissions/spend/pushes/deploys, editing files/git, mutating safety/Studio
 floors, rewriting prompts after refusals, cross-owner actions, and mid-stream
 RPC replay (**process supervisor** & runtime). **Existing mechanisms:** keep in
 Rust Core (**process supervisor**, `crashed_drain`, `QuotaHolds`,
@@ -356,16 +356,16 @@ reminder thresholds (post-Stage 9), Codex `delegation_goal` (Slice 4+), and
    policy + single-slot L3 `supervisor.strategy_eval`, and **R0** replay pass.
    *(Multi-session group plans defer to R3a; L2 parent escalation defers to the
    delegated-child amendment.)*
-3. **Minimum for Slice 3a (same-Machine OVH `claude-code`):** `matrix/claude-account-hold`
+3. **Minimum for Slice 3a (same-Machine Studio `claude-code`):** `matrix/claude-account-hold`
    + Hub Sunset Stages 4 & 8 + Rust `C1`–`C10` + R2 green. **Slice 3b:**
-   separate Hawk/Falcon ↔ OVH dual-journal cross-Machine protocol.
+   separate Workshop/Attic ↔ Studio dual-journal cross-Machine protocol.
 
 | Slice | Scope & Owned Paths | Entry Conditions | Success Measurement |
 | --- | --- | --- | --- |
-| **Slice 1 [SHIPPED]** | `session-supervisor` Pack, per-session opt-in (off by default) + global kill switch, one-way observer with fact-digest ledger dedupe & bounded failure backoff, Cases 1 & 2, prompt-free `EscalateOnce`, Desktop/Phone UI + Storybook. | None (`b6a9099b2`); 0 Hub writes; 0 worker/OVH edits | 0 Pack throws; 100 unchanged obs → 1 ledger turn; 12 sessions → 1 alert; 0 replay pushes |
+| **Slice 1 [SHIPPED]** | `session-supervisor` Pack, per-session opt-in (off by default) + global kill switch, one-way observer with fact-digest ledger dedupe & bounded failure backoff, Cases 1 & 2, prompt-free `EscalateOnce`, Desktop/Phone UI + Storybook. | None (`b6a9099b2`); 0 Hub writes; 0 worker/Studio edits | 0 Pack throws; 100 unchanged obs → 1 ledger turn; 12 sessions → 1 alert; 0 replay pushes |
 | **Slice 2 — Single-slot Non-Anthropic Auto-Switch (incl. Antigravity)** | Explicit non-Anthropic allowlist (`codex`, admitted `named_only` `antigravity`, owner-listed `deepseek-harness` / `matrix-pi-{deepseek,openai,gemini}`; excludes ALL Anthropic), folder defaults + Profiles (`sp-…`), Rust `AccountSwitchGate` + canonical `outageId` + FIFO + `visited_accounts_by_custody_family` + `refused_work_ids` + `rust_floor`, exhaustive pure Pack policy (`strategy.ts`), single-slot L3 `supervisor.strategy_eval` (DeepSeek API + optional secondary, ephemeral-ID per-slot admissible sets, $0.02/day cap, bounded re-eval `Wake`), R0 replay + threshold comparison, ledger-native S2 bound to 1 prompt + source outage, digest refusal exclusion, `machine_advanced` settlement, decision receipts + Cancel / Switch Back / Resume / Pin UI. *(No group plans or L2 yet.)* | Slice 1 + `MODIFIED req-zvd62w`/`req-9d9b13` + Hub Sunset Stages 1–7 + backup verification + ledger-native S2 + S3 interop + S1 Machine compat + **R0** pass | R0→R1→R2 pass: 0 gate/rotation/downgrade violations; 100% exhaustive table & strict parser; L1 ≥ 80% clear cases; R2 standstill **< 15 s**, 0 lost/duplicated prompts, 2-m Undo **< 5%**, L3 **≤ $0.02/day** |
-| **Slice 3a — Same-Machine OVH `claude-code` (`C1`–`C10`) & R3a Group Plans** | R3a adds multi-session 3 s coalesced batch L3 group plans (`slots[]` per-slot validation) & `hard (T3)` auto-switch on non-Anthropic. R3b enables `sessions.supervisor_claude_switch_enabled = true` strictly for same-Machine OVH `claude-code` under Rust `C1`–`C10`. | Slice 2 (**R2** green); R3b also needs `matrix/claude-account-hold` + Stages 4 & 8 + P2/P3 (`chg-qrmhf1`) | All 10 fake-only `claude_c1`..`claude_c10` & Stage 4 fake-OVH checks green (0 extra polls, byte-identical `PassthroughBaseline`, 0 waves, 0 rotation, 0 outbound bytes); 0 account warnings |
-| **Slice 3b — Cross-Machine Hawk/Falcon ↔ OVH protocol** | Dual-journal cross-Machine advance protocol (source retirement proof, destination admission, fault injection, independent OVH release if needed). | Slice 3a + cross-Machine spec & Machine acceptance | Fault-injected handoffs pass with 0 split-brain journals & byte-identical OVH baseline |
+| **Slice 3a — Same-Machine Studio `claude-code` (`C1`–`C10`) & R3a Group Plans** | R3a adds multi-session 3 s coalesced batch L3 group plans (`slots[]` per-slot validation) & `hard (T3)` auto-switch on non-Anthropic. R3b enables `sessions.supervisor_claude_switch_enabled = true` strictly for same-Machine Studio `claude-code` under Rust `C1`–`C10`. | Slice 2 (**R2** green); R3b also needs `matrix/claude-account-hold` + Stages 4 & 8 + P2/P3 (`chg-qrmhf1`) | All 10 fake-only `claude_c1`..`claude_c10` & Stage 4 fake-Studio checks green (0 extra polls, byte-identical `PassthroughBaseline`, 0 waves, 0 rotation, 0 outbound bytes); 0 account warnings |
+| **Slice 3b — Cross-Machine Workshop/Attic ↔ Studio protocol** | Dual-journal cross-Machine advance protocol (source retirement proof, destination admission, fault injection, independent Studio release if needed). | Slice 3a + cross-Machine spec & Machine acceptance | Fault-injected handoffs pass with 0 split-brain journals & byte-identical Studio baseline |
 | **Slice 4 — Missing completion evidence & unhandled work** | Core acceptance/result-consumption projection + `missing_evidence.ts` & `unhandled_work.ts` graduating `record_only` → `Suggest` → `EscalateOnce` (later ≤ 1 non-Claude/non-Antigravity `RequestFollowUp`). | Slice 1/2 + Core projection | ≥ 90% actionable Suggest precision; 0 false nudges on waiting/done turns |
 | **Slice 5 — Behaviour study (`behaviour_eval`), delegated-child L2 & `superagent` retirement** | 118+118 blind offline study on `deepseek-flash` before opt-in `supervisor.behaviour_eval` (non-Claude/non-Antigravity) + retire `server/superagent/`. Separate delegated-child contract amendment enables L2a/L2b & delegated switching. | Slice 4 + offline study pass + owner opt-in | Offline: ≥ 95% precision, 0 false decision-wait continues, ≥ +10 pp over baseline, ≥ 98% valid JSON; ≤ $0.02/day |
 
@@ -418,7 +418,7 @@ R3a adds multi-session group plans without waves or retry amplification (depth
 
 Consuming `matrix/claude-account-hold` and gated by Stage 4 and
 `sessions.supervisor_claude_switch_enabled`, Rust independently enforces
-`C1`–`C10`: same-Machine OVH `claude-code` byte-identical `PassthroughBaseline`
+`C1`–`C10`: same-Machine Studio `claude-code` byte-identical `PassthroughBaseline`
 only (`C1`; cross-Machine is Slice 3b); exact-once bound owner prompt while
 source outage stays active (`C2`); unified default+named FIFO gate, unchanged
 concurrency, 1-at-a-time ≥ 60 s, ≤ 6/h, 60 s quiet window (`C3`); clear
@@ -431,14 +431,14 @@ on Claude while facts-only `strategy_eval` sends 0 bytes to Anthropic (`C9`);
 migration gate, irreversible `machine_advanced` settlement and zero-impact Pack
 failure (`C10`).
 
-- Verified-by: manual:planned for Slice 3a — fake-only Rust `claude_c1`..`claude_c10` (zero live Anthropic traffic) and Stage 4 fake-OVH `PassthroughBaseline` check
+- Verified-by: manual:planned for Slice 3a — fake-only Rust `claude_c1`..`claude_c10` (zero live Anthropic traffic) and Stage 4 fake-Studio `PassthroughBaseline` check
 
 ### ADDED req-ap5w05: Automatic switching uses one exhaustive pure policy across all admitted vendors with zero intra-vendor rotation
 
 `RequestAdvance` runs as an owner-granted automatic operation (explicit
 `(agent_id, revision)`, `switch_agents` + `agent_initiated_use`, amending
 `chg-dn35k8` #16/#19) on dormant owner-interactive sessions across all admitted
-non-Anthropic vendors incl. Antigravity in Slice 2 (OVH Claude in Slice 3a;
+non-Anthropic vendors incl. Antigravity in Slice 2 (Studio Claude in Slice 3a;
 delegated children after separate contract amendment). Candidate scarcity
 aggregates over all windows with the **scarcest window winning** (weekly
 scarcity vetoes short-window surplus). After filtering, one pure exhaustive
@@ -479,7 +479,7 @@ non-`[a-z0-9_]{1,64}` `reason_code` or bad/empty JSON, treats omitted slots as
 immutable receipt, and on failure parks via `RequestPause(wait)` +
 `EscalateOnce` + one bounded durable `Wake` (`min(source_reset,
 next_utc_budget_day, 60 m)`, plus manual Resume).
-Rollout follows `R0` (Hawk history + ≥ 50 pre-labelled scenarios + threshold
+Rollout follows `R0` (Workshop history + ≥ 50 pre-labelled scenarios + threshold
 comparison, ≤ $0.02) → `R1` → `R2` → `R3`. Slice 5 `supervisor.behaviour_eval`
 stays off until its 118+118 offline study passes.
 
@@ -564,7 +564,7 @@ Source: `components/server-runtime/src/server/agent_tools.rs`,
    `rust_floor` preservation, facts-only anonymization, fake L3 responses
    (wrong slot, duplicate slot, unknown/out-of-set candidate, omitted slot,
    bad/empty JSON, 402/503/timeout), Pack N+1 → N rollback.
-2. **Offline replay (`bun tools/replay-supervisor-strategy.ts`):** Hawk Store
+2. **Offline replay (`bun tools/replay-supervisor-strategy.ts`):** Workshop Store
    read-only quota/hold windows + ≥ 50 pre-labelled scenarios (incl. boundary
    cases) comparing default vs alternative threshold profiles (zero paid calls).
 3. **Rust Core, AccountSwitchGate, Claude `C1`–`C10` & crash suites (Slices 2–3):**
@@ -578,7 +578,7 @@ Source: `components/server-runtime/src/server/agent_tools.rs`,
 ## Open Product Questions for the Owner
 
 *(Settled: name **Supervisor**, off by default, delegation on `session_id`,
-OVH `claude-code` allowed with strict protection, **every vendor incl.
+Studio `claude-code` allowed with strict protection, **every vendor incl.
 Antigravity** eligible for cross-vendor switching with zero intra-vendor
 rotation, exhaustive reset/headroom/scarcity/capability strategy, configurable
 Top Supervisor defaulting to DeepSeek API, and single-slot Slice 2.)*
@@ -591,7 +591,7 @@ Top Supervisor defaulting to DeepSeek API, and single-slot Slice 2.)*
 2. **Paid API work targets & `matrix-pi-anthropic`:** Keep paid API-key Agents
    strict owner-listed opt-in with a warning chip, and keep
    `matrix-pi-anthropic` outside Slice 3a? *Recommendation:* Yes; avoids
-   surprise API spend and isolates OVH native protection.
+   surprise API spend and isolates Studio native protection.
 3. **Secondary Top Supervisor API & Slice 5 study:** Start L3 with DeepSeek
    primary + deterministic bounded-wake fallback only (no second API key yet),
    and approve the separate Slice 5 118+118 behaviour study only after Slice 4?

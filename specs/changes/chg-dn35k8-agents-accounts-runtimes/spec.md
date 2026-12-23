@@ -21,7 +21,7 @@ and round 3 (Neon `call-c8qjepwv`) are folded in.
 | Native identity methods need a "portable twin"; a Provider whose only method had an identity broke the Providers page ("Authenticated Provider has no UI authentication method") | `components/wire/src/provider_account/portable_contract.rs`; `src/provider_catalog.rs:568-578` |
 | The account for managed calls, delegation and most automations is implicit (`resolve_for_create(provider, None)`); folder defaults have no account | `managed_calls/coordinator/readiness.rs:433-450`; `control/delegate.rs:368-410`; `session_folders/defaults.rs:8-21` |
 | Presets are `provider/preset` strings referenced by folders, delegation and Skill Config | `components/store/src/store/preferences/skills.rs`; `folder_defaults.rs:99` |
-| Placement and vendor-request pins are keyed by `provider_id` (`claude-code=ovh`), so they cannot express "the Anthropic subscription of Claude Code" separately from another vendor behind the same harness | `src/project_placement.rs:9-89`; `components/wire/src/provider_account.rs:382,431-442` |
+| Placement and vendor-request pins are keyed by `provider_id` (`claude-code=studio`), so they cannot express "the Anthropic subscription of Claude Code" separately from another vendor behind the same harness | `src/project_placement.rs:9-89`; `components/wire/src/provider_account.rs:382,431-442` |
 
 ## Options & Trade-offs
 
@@ -63,7 +63,7 @@ Identifiers, tables and files keep their names.
 ### Anthropic identity pin (cross-cutting, owner requirement)
 
 0. An Anthropic (Claude) subscription identity is used only from the
-   host-pinned Machine (today OVH): sign-in, refresh, runtime launch, every
+   host-pinned Machine (today Studio): sign-in, refresh, runtime launch, every
    model request, usage collection, quota reset and browser sessions holding
    its cookies, through every path this change touches — Agent saves and
    edits, Route resolution, account switches and "continue in a new session",
@@ -116,7 +116,7 @@ Identifiers, tables and files keep their names.
    instead of falling back to portable resolution.
 4. **Host placement stays host-owned and fails closed.** Concrete Machine ids
    live in the host's `RuntimeRestrictions`, now keyed by
-   `(runtime, backend[, credential kind])`; legacy `claude-code=ovh` maps to
+   `(runtime, backend[, credential kind])`; legacy `claude-code=studio` maps to
    `claude-code.anthropic`. Login, refresh, runtime launch, usage collection,
    vendor requests and resets for a method with
    `requires_host_placement_pin` are refused when no pin is configured. Signed
@@ -141,7 +141,7 @@ Identifiers, tables and files keep their names.
    `v2:<credential_schema>` on a verified re-authentication; re-auth keeps the
    Account id and refuses a verified identity change. `owner_declared_v1`
    methods cannot verify subject changes and say so in the UI.
-8. OVH native profiles keep working across the manifest change: native
+8. Studio native profiles keep working across the manifest change: native
    release compatibility compares an explicit native-layout carry-over digest
    instead of the whole `authentication` object, so restructuring the manifest
    does not invalidate existing native homes.

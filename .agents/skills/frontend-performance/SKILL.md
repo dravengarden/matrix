@@ -1,6 +1,6 @@
 ---
 name: frontend-performance
-description: Continuously audit, reproduce, optimize, and guard Matrix frontend performance using Hawk's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
+description: Continuously audit, reproduce, optimize, and guard Matrix frontend performance using the Controller host's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
 ---
 
 # Matrix continuous frontend performance optimization

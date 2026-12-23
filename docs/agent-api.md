@@ -630,7 +630,7 @@ reset ([named reset schedules](usage-execution.md#named-reset-schedules),
 `control.apply("usage.account_reset", {account:account_id,...})`. Admission is
 the quota read's (owner, binding, identity, enabled account), but only logins on
 a Machine that speaks protocol 51 (it enforces the reset's spacing) and that host policy pins for `claude-code`
-(`--provider-runtime-machine claude-code=ovh`) are considered; another owner's
+(`--provider-runtime-machine claude-code=studio`) are considered; another owner's
 account is `404 account_unavailable`. `resets_supported` in the usage read is
 derived from the same resolved login and the exact release installed on its
 Machine. The Machine holding the native login runs the signed collector's
@@ -881,7 +881,7 @@ interrupt the operation it is trying to observe.
 A parent's reach also depends on where it executes, read from its execution
 binding rather than its runtime Machine. A parent executing on a Machine named
 in `MATRIX_COLOCATED_MACHINES` is already inside the Controller host's trust
-boundary and is unaffected, including a Claude runtime on OVH executing on Hawk.
+boundary and is unaffected, including a Claude runtime on Studio executing on Workshop.
 Any other parent gets `machine_scope_denied` from `control.apply` when it
 targets a session executing elsewhere, creates or stages a session on another
 Machine (`machine_id` is required, and `runtime_machine_id` may only name the
@@ -1139,8 +1139,8 @@ retaining their selection order. Its required bundle key satisfies the existing
 SDK contract; the named Claude native-profile path never exports that bundle.
 
 The
-[2026-10-20 release receipt](releases/claude-native-account-foundation-2026-10-20.json)
-records Controller and Machine activation, the OVH Plugin installation, exact
+2026-10-20 release receipt
+records Controller and Machine activation, the Studio Plugin installation, exact
 artifact verification and the compatible Controller recovery floor. It does not
 record a real subscription login. At that acceptance point, the named account
 registry was empty and both native login and session rollout settings remained
@@ -1236,7 +1236,7 @@ account revocation continue to use their own existing lifecycles.
 Claude named accounts stay native per Machine (`NATIVE_ONLY_PROVIDERS`): their
 credentials never enter a vault or reach another Machine, and native login,
 session creation, registration and usage all require the host runtime policy
-(`--provider-runtime-machine claude-code=<machine>`, OVH on Hawk) to admit the
+(`--provider-runtime-machine claude-code=<machine>`, Studio on Workshop) to admit the
 Machine.
 
 Antigravity accounts carry account controls in `accounts.list().account_controls`
@@ -1659,9 +1659,9 @@ authorize events after account revocation. Rejected events are consumed and
 ACKed without projection; this ACK is neither authorization nor process-exit
 evidence. Public named-account creation is separately controlled by
 `accounts.native_claude_sessions`; completing a login does not enable it. The
-[OVH Otter acceptance record](releases/claude-otter-session-acceptance-2026-10-20.json)
+Studio acceptance record
 records native start, hibernation/resume and confirmed deletion while existing
-Lynx workers retained their identities. Revocation and crash recovery checks
+workers of another account retained their identities. Revocation and crash recovery checks
 used isolated synthetic profiles; neither real account was logged out or
 revoked. Other installations still require their own lifecycle and runtime
 acceptance.
