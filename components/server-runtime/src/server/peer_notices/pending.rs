@@ -517,9 +517,7 @@ impl GoalReplay {
                 if u64::try_from(seq)? >= through {
                     break 'pages;
                 }
-                let event: Event = serde_json::from_value(
-                    payload.ok_or_else(|| anyhow::anyhow!("invalid goal evidence"))?,
-                )?;
+                let event: Event = serde_json::from_value(payload)?;
                 self.advance(u64::try_from(seq)?, &event, checkpoint);
                 after = seq;
                 if self.sealed && self.prompt_end {

@@ -76,32 +76,6 @@ async fn revoke_active_client_session_sqlite(
     Ok(())
 }
 
-fn merge_jsonb_values(
-    existing: Option<serde_json::Value>,
-    update: serde_json::Value,
-) -> serde_json::Value {
-    match (existing, update) {
-        (None, update) => update,
-        (Some(serde_json::Value::Object(mut existing)), serde_json::Value::Object(update)) => {
-            existing.extend(update);
-            serde_json::Value::Object(existing)
-        }
-        (Some(serde_json::Value::Array(mut existing)), serde_json::Value::Array(update)) => {
-            existing.extend(update);
-            serde_json::Value::Array(existing)
-        }
-        (Some(serde_json::Value::Array(mut existing)), update) => {
-            existing.push(update);
-            serde_json::Value::Array(existing)
-        }
-        (Some(existing), serde_json::Value::Array(mut update)) => {
-            update.insert(0, existing);
-            serde_json::Value::Array(update)
-        }
-        (Some(existing), update) => serde_json::Value::Array(vec![existing, update]),
-    }
-}
-
 #[derive(sqlx::FromRow)]
 struct SqliteMachineRow {
     id: String,
@@ -2083,250 +2057,6 @@ impl SqliteStorage {
         Ok(max
             .and_then(|value| u64::try_from(value).ok())
             .map_or(1, |value| value.saturating_add(1)))
-    }
-
-    pub(super) async fn history_page(
-        &self,
-        session_id: &str,
-        before_seq: u64,
-        page_size: usize,
-    ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        let before = i64::try_from(before_seq).context("history cursor overflow")?;
-        let limit = i64::try_from(page_size).context("history page size overflow")?;
-        let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-        )
-        .bind(session_id)
-        .bind(before)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite history page for {session_id}"))?;
-        let events = bound_history_page(
-            rows.into_iter()
-                .rev()
-                .filter_map(|row| decode_event_row(row, session_id, "history page"))
-                .collect(),
-        );
-        let oldest = events.first().map(|event| event.seq);
-        let reached_start = match oldest {
-            Some(seq) => {
-                let exists: bool = sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM events \
-                     WHERE session_id = ?1 AND seq < ?2)",
-                )
-                .bind(session_id)
-                .bind(i64::try_from(seq).unwrap_or(i64::MAX))
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("SELECT SQLite history start for {session_id}"))?;
-                !exists
-            }
-            None => true,
-        };
-        let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(before_seq));
-        Ok((events, next_before_seq, reached_start))
-    }
-
-    pub(super) async fn question_page_before(
-        &self,
-        session_id: &str,
-        before_seq: u64,
-    ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        let before = i64::try_from(before_seq).context("question cursor overflow")?;
-        let root: Option<i64> = sql::query_scalar(
-            "WITH ordered AS ( \
-               SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
-                 OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = ?1 AND seq < ?2 \
-             ) SELECT MAX(seq) FROM ordered \
-             WHERE json_extract(payload, '$.kind') = 'update' \
-               AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk' \
-               AND COALESCE(json_extract(payload, '$.update.autoResumed'), 0) <> 1 \
-               AND COALESCE(json_extract(payload, '$.update.promptOrigin.actor'), 'human') = 'human' \
-               AND instr(lower(COALESCE(json_extract(payload, '$.update.content.text'), '')), '<system-reminder') = 0 \
-               AND trim(COALESCE(json_extract(payload, '$.update.content.text'), '')) \
-                   NOT IN ('/compact', '/compress') \
-               AND previous_update IS NOT 'user_message_chunk'",
-        )
-        .bind(session_id)
-        .bind(before)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite previous question root for {session_id}"))?;
-        let Some(root) = root else {
-            return Ok((Vec::new(), None, true));
-        };
-        let turn_end: Option<i64> = sql::query_scalar(
-            "SELECT MIN(seq) FROM events WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 \
-             AND json_extract(payload, '$.kind') = 'turn_end'",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(before)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite question turn end for {session_id}"))?;
-        let page_end = turn_end
-            .and_then(|seq| seq.checked_add(1))
-            .unwrap_or(before);
-        let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(page_end)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite complete question page for {session_id}"))?;
-        let events = rows
-            .into_iter()
-            .filter_map(|row| decode_event_row(row, session_id, "question page"))
-            .collect();
-        let has_earlier_root: bool = sql::query_scalar(
-            "WITH ordered AS ( \
-               SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
-                 OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = ?1 AND seq < ?2 \
-             ) SELECT EXISTS(SELECT 1 FROM ordered \
-               WHERE json_extract(payload, '$.kind') = 'update' \
-                 AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk' \
-                 AND COALESCE(json_extract(payload, '$.update.autoResumed'), 0) <> 1 \
-                 AND COALESCE(json_extract(payload, '$.update.promptOrigin.actor'), 'human') = 'human' \
-                 AND instr(lower(COALESCE(json_extract(payload, '$.update.content.text'), '')), '<system-reminder') = 0 \
-                 AND trim(COALESCE(json_extract(payload, '$.update.content.text'), '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS NOT 'user_message_chunk')",
-        )
-        .bind(session_id)
-        .bind(root)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite earlier question root for {session_id}"))?;
-        let root = u64::try_from(root).unwrap_or(0);
-        Ok((events, has_earlier_root.then_some(root), !has_earlier_root))
-    }
-
-    pub(super) async fn question_page_summaries(
-        &self,
-        session_id: &str,
-        before_seq: Option<u64>,
-        limit: usize,
-    ) -> Result<(Vec<QuestionPageSummary>, Option<u64>, u64)> {
-        let before = before_seq
-            .map(i64::try_from)
-            .transpose()
-            .context("question summary cursor overflow")?;
-        let rows = sql::query_as::<_, (i64, String, i64, i64)>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
-                 OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = ?1 \
-             ), roots AS ( \
-               SELECT seq, COALESCE(json_extract(payload, '$.update.content.text'), '') AS title \
-               FROM ordered WHERE json_extract(payload, '$.kind') = 'update' \
-                 AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk' \
-                 AND COALESCE(json_extract(payload, '$.update.autoResumed'), 0) <> 1 \
-                 AND COALESCE(json_extract(payload, '$.update.promptOrigin.actor'), 'human') = 'human' \
-                 AND instr(lower(COALESCE(json_extract(payload, '$.update.content.text'), '')), '<system-reminder') = 0 \
-                 AND trim(COALESCE(json_extract(payload, '$.update.content.text'), '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS NOT 'user_message_chunk' \
-             ), numbered AS ( \
-               SELECT seq, title, ROW_NUMBER() OVER (ORDER BY seq) AS ordinal, \
-                 COUNT(*) OVER () AS total FROM roots \
-             ) SELECT seq, title, ordinal, total FROM numbered \
-             WHERE (?2 IS NULL OR seq < ?2) ORDER BY seq DESC LIMIT ?3",
-        )
-        .bind(session_id)
-        .bind(before)
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite question summaries for {session_id}"))?;
-        let total = rows
-            .first()
-            .map_or(0, |row| u64::try_from(row.3).unwrap_or(0));
-        let next_before_seq = rows
-            .last()
-            .and_then(|row| (row.2 > 1).then(|| u64::try_from(row.0).unwrap_or(0)));
-        let mut pages = rows
-            .into_iter()
-            .map(|(seq, title, ordinal, _)| {
-                let ordinal = u64::try_from(ordinal).unwrap_or(u64::MAX);
-                QuestionPageSummary {
-                    id: u64::try_from(seq).unwrap_or(0),
-                    title: question_summary_title(&title, ordinal),
-                    ordinal,
-                }
-            })
-            .collect::<Vec<_>>();
-        pages.reverse();
-        Ok((pages, next_before_seq, total))
-    }
-
-    pub(super) async fn question_page_at(
-        &self,
-        session_id: &str,
-        root_seq: u64,
-    ) -> Result<Option<Vec<Envelope>>> {
-        let root = i64::try_from(root_seq).context("question root overflow")?;
-        let bounds = sql::query_as::<_, (i64, Option<i64>)>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
-                 OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = ?1 \
-             ), roots AS ( \
-               SELECT seq FROM ordered WHERE json_extract(payload, '$.kind') = 'update' \
-                 AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk' \
-                 AND COALESCE(json_extract(payload, '$.update.autoResumed'), 0) <> 1 \
-                 AND COALESCE(json_extract(payload, '$.update.promptOrigin.actor'), 'human') = 'human' \
-                 AND instr(lower(COALESCE(json_extract(payload, '$.update.content.text'), '')), '<system-reminder') = 0 \
-                 AND trim(COALESCE(json_extract(payload, '$.update.content.text'), '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS NOT 'user_message_chunk' \
-             ), bounded AS ( \
-               SELECT seq, LEAD(seq) OVER (ORDER BY seq) AS next_seq FROM roots \
-             ) SELECT seq, next_seq FROM bounded WHERE seq = ?2",
-        )
-        .bind(session_id)
-        .bind(root)
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| {
-            format!("SELECT SQLite question page bounds for {session_id}:{root_seq}")
-        })?;
-        let Some((start, end)) = bounds else {
-            return Ok(None);
-        };
-        let turn_end: Option<i64> = sql::query_scalar(
-            "SELECT MIN(seq) FROM events WHERE session_id = ?1 AND seq >= ?2 \
-             AND (?3 IS NULL OR seq < ?3) AND json_extract(payload, '$.kind') = 'turn_end'",
-        )
-        .bind(session_id)
-        .bind(start)
-        .bind(end)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite question turn end for {session_id}:{root_seq}"))?;
-        let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
-        let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = ?1 AND seq >= ?2 AND (?3 IS NULL OR seq < ?3) ORDER BY seq",
-        )
-        .bind(session_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT SQLite question page at {session_id}:{root_seq}"))?;
-        Ok(Some(
-            rows.into_iter()
-                .filter_map(|row| decode_event_row(row, session_id, "question page at"))
-                .collect(),
-        ))
     }
 
     pub(super) async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
@@ -4826,12 +4556,12 @@ impl SqliteStorage {
                 .await
                 .context("INSERT SQLite notification intent")?;
         }
-        super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms()).await?;
+        super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms(), None)
+            .await?;
         super::turn_cache_facts::project_events_sqlite(
             &mut transaction,
             events,
             &newly_inserted_turn_ends,
-            timestamp,
         )
         .await?;
         sql::commit(transaction)
@@ -5033,16 +4763,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished SQLite Plugin uninstalls")
-    }
-
     pub(super) async fn deleted_session_generations(
         &self,
     ) -> Result<Vec<(String, String, String)>> {
@@ -5069,22 +4789,6 @@ impl SqliteStorage {
         .fetch_all(&self.pool)
         .await
         .context("list SQLite native login generations")
-    }
-
-    pub(super) async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT json_extract(intent, '$.generation_digest') \
-             FROM plugin_install_operations AS operation \
-             WHERE json_extract(intent, '$.generation_digest') IS NOT NULL \
-             AND (operation.phase NOT IN ('completed', 'aborted') \
-                  OR operation.created_at_ms = ( \
-                      SELECT max(latest.created_at_ms) FROM plugin_install_operations AS latest \
-                      WHERE latest.machine_id = operation.machine_id \
-                      AND latest.plugin_id = operation.plugin_id))",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list targeted SQLite Plugin generations")
     }
 
     /// Return free pages to the filesystem in bounded steps. Each step is its
@@ -5132,99 +4836,6 @@ impl SqliteStorage {
             reclaimed_pages = reclaimed_pages.saturating_add(free - after);
         }
         Ok(u64::try_from(reclaimed_pages.saturating_mul(page_size)).unwrap_or(0))
-    }
-
-    pub(super) async fn upsert_runtime_incident(
-        &self,
-        incident: &RuntimeIncidentWrite,
-    ) -> Result<()> {
-        let mut detail = incident.detail.clone();
-        strip_nul(&mut detail);
-        let id = strip_nul_str(&incident.id);
-        let mut connection = sql::acquire(&self.pool)
-            .await
-            .context("acquire SQLite incident connection")?;
-        let mut transaction = sql::immediate_conn(&mut connection, "runtime_incidents::upsert")
-            .await
-            .context("begin SQLite incident transaction")?;
-        let existing = sql::query_scalar::<_, serde_json::Value>(
-            "SELECT detail FROM runtime_incidents WHERE id = ?1",
-        )
-        .bind(id.as_ref())
-        .fetch_optional(&mut *transaction)
-        .await
-        .context("load existing SQLite incident detail")?;
-        let detail = merge_jsonb_values(existing, detail);
-        let timestamp = now_ms();
-        sql::query(
-            "INSERT INTO runtime_incidents (id, occurred_at_ms, source, classification, severity, \
-             state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start_ms, evidence_end_ms, detail) VALUES ( \
-             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-             COALESCE(?11, (SELECT machine_id FROM sessions WHERE id = ?9)), \
-             ?12, ?13, ?14, ?15, ?16) \
-             ON CONFLICT (id) DO UPDATE SET updated_at_ms = ?17, \
-             evidence_end_ms = max(runtime_incidents.evidence_end_ms, excluded.evidence_end_ms), \
-             detail = excluded.detail",
-        )
-        .bind(id.as_ref())
-        .bind(incident.occurred_at_ms)
-        .bind(strip_nul_str(&incident.source).as_ref())
-        .bind(strip_nul_str(&incident.classification).as_ref())
-        .bind(strip_nul_str(&incident.severity).as_ref())
-        .bind(strip_nul_str(&incident.state).as_ref())
-        .bind(strip_nul_str(&incident.summary).as_ref())
-        .bind(strip_nul_str(&incident.fingerprint).as_ref())
-        .bind(incident.session_id.as_deref())
-        .bind(incident.client_id.as_deref())
-        .bind(incident.machine_id.as_deref())
-        .bind(incident.trace_id.as_deref())
-        .bind(incident.build.as_deref())
-        .bind(incident.evidence_start_ms)
-        .bind(incident.evidence_end_ms)
-        .bind(detail)
-        .bind(timestamp)
-        .execute(&mut *transaction)
-        .await
-        .context("UPSERT SQLite runtime incident")?;
-        sql::commit(transaction)
-            .await
-            .context("commit SQLite runtime incident")?;
-        Ok(())
-    }
-
-    pub(super) async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let result = sql::query(
-            "UPDATE runtime_incidents SET state = 'recovered', recovered_at_ms = ?2, \
-             recovery_outcome = ?3, updated_at_ms = ?4 WHERE session_id = ?1 \
-             AND source = 'controller' AND state = 'active'",
-        )
-        .bind(session_id)
-        .bind(recovered_at_ms)
-        .bind(outcome)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("recover SQLite runtime incident for {session_id}"))?;
-        Ok(result.rows_affected())
-    }
-
-    pub(super) async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, state, \
-             summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
-             FROM runtime_incidents ORDER BY occurred_at_ms DESC LIMIT ?1",
-        )
-        .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT SQLite runtime incidents")
     }
 
     pub(super) async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
@@ -5461,16 +5072,7 @@ impl SqliteStorage {
         id: &str,
     ) -> Result<Option<DiagnosticLogDetail>> {
         if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident: Option<RuntimeIncident> = sql::query_as(
-                "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, \
-                 state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-                 evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
-                 FROM runtime_incidents WHERE id = ?1",
-            )
-            .bind(incident_id)
-            .fetch_optional(&self.pool)
-            .await
-            .context("load SQLite runtime diagnostic detail")?;
+            let incident = self.runtime_incident(incident_id).await?;
             return Ok(incident.map(|incident| runtime_diagnostic_detail(id, incident)));
         }
         if let Some(action_id) = id.strip_prefix("automation:") {

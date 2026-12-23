@@ -97,6 +97,9 @@ pub(super) async fn load_restored_sessions(
         .into_iter()
         .map(|row| {
             let ls = row.index;
+            if let Some(error) = &ls.unavailable {
+                tracing::error!(session = %ls.meta.id, %error, "session history unavailable; the session is held");
+            }
             if row.tail.is_none() {
                 let checkpoint = hub
                     .setting(&format!(
@@ -111,6 +114,7 @@ pub(super) async fn load_restored_sessions(
                         context_has_user_message: ls.context_has_user_message(),
                         startup_history_only: ls.startup_history_only(checkpoint),
                         awaiting_provider_recovery: ls.awaiting_provider_recovery,
+                        history_unavailable: ls.unavailable.is_some(),
                     },
                 );
             }

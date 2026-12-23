@@ -44,6 +44,7 @@ export function paletteSessionState(session: SessionMeta): string {
   )
     return "Needs you";
   if (session.startup_failed) return "Failed to start";
+  if (session.history_unavailable) return "History unavailable";
   if (
     (session.status === "running" || session.status === "exited") &&
     (session.awaiting?.delegations ?? 0) > 0

@@ -184,7 +184,7 @@ const REFERENCED_SNAPSHOTS: &str = "EXISTS (
 // Only transaction acquisition, owner locking and the live-session check
 // differ. In particular we never depend on a session FK cascade here.
 macro_rules! implementation {
-    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $live_session:literal, $message_anchor:literal, $deleted_session:literal) => {
+    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $live_session:literal, $deleted_session:literal) => {
         impl $storage {
             #[allow(clippy::too_many_arguments)]
             pub(super) async fn create_or_update_pinned_doc(
@@ -273,21 +273,6 @@ macro_rules! implementation {
                     .fetch_one(&self.pool)
                     .await
                     .context("authorize retained pinned doc origin")
-            }
-
-            pub(super) async fn pinned_doc_message_anchor(
-                &self,
-                owner: &str,
-                session: &str,
-                message_id: &str,
-            ) -> Result<Option<i64>> {
-                sql::query_scalar($message_anchor)
-                    .bind(session)
-                    .bind(owner)
-                    .bind(message_id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .context("read pinned assistant message anchor")
             }
 
             pub(super) async fn get_pinned_doc(
@@ -638,13 +623,6 @@ implementation!(
     "BEGIN",
     lock_owner_pg,
     "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL FOR UPDATE",
-    "SELECT e.seq FROM events e JOIN sessions s ON s.id = e.session_id
-     WHERE s.id = $1 AND s.owner_user_id = $2 AND s.deleted_at IS NULL
-       AND e.payload->>'kind' = 'update'
-       AND e.payload->'update'->>'sessionUpdate' = 'agent_message_chunk'
-       AND e.payload->'update'->>'messageId' = $3
-       AND e.payload->'update'->'_cowboy'->'subagent' IS NULL
-     ORDER BY e.seq ASC LIMIT 1",
     "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NOT NULL)"
 );
 implementation!(
@@ -653,13 +631,6 @@ implementation!(
     "BEGIN IMMEDIATE",
     lock_owner_sqlite,
     "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NULL",
-    "SELECT e.seq FROM events e JOIN sessions s ON s.id = e.session_id
-     WHERE s.id = $1 AND s.owner_user_id = $2 AND s.deleted_at_ms IS NULL
-       AND json_extract(e.payload, '$.kind') = 'update'
-       AND json_extract(e.payload, '$.update.sessionUpdate') = 'agent_message_chunk'
-       AND json_extract(e.payload, '$.update.messageId') = $3
-       AND json_extract(e.payload, '$.update._cowboy.subagent') IS NULL
-     ORDER BY e.seq ASC LIMIT 1",
     "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NOT NULL)"
 );
 

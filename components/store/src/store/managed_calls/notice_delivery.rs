@@ -11,10 +11,14 @@ use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::Claim;
+use crate::store::transcripts::Within;
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod echo;
+mod moved;
 mod projection;
 mod tables;
 pub(in crate::store) use projection::{
@@ -22,8 +26,8 @@ pub(in crate::store) use projection::{
     project_events_sqlite,
 };
 use tables::{
-    EchoSql, SELECT_COLS, build_settle_notice_unknown_sql, notice_echo_like, notice_echo_table,
-    notice_key, notice_lookup, notice_select_cols, trusted_echo,
+    SELECT_COLS, build_settle_notice_unknown_sql, notice_key, notice_lookup, notice_select_cols,
+    reconcile_only_sql, trusted_dispatch_sql, unclaim_sql,
 };
 pub(in crate::store) use tables::{
     accept_echo_sql, echo_origin_compatible, kind_key, kind_table, notice_kind_or_call,
@@ -141,6 +145,8 @@ pub enum DispatchClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeEchoEvidence {
     Absent,
+    /// This release cannot decode a row that may be the echo.
+    Unclear,
     Echoed {
         echo_seq: u64,
         /// `Some(true)` for a completed `TurnEnd`, `Some(false)` for a cancelled
@@ -148,6 +154,33 @@ pub enum NoticeEchoEvidence {
         turn_completed: Option<bool>,
         superseded_by_user_turn: bool,
     },
+}
+
+/// The state of a notice, its echo and the reason.
+type Settled = (&'static str, Option<i64>, Option<&'static str>);
+
+impl NoticeEchoEvidence {
+    /// What this proves about the notice.
+    fn settles(self) -> Result<Option<Settled>> {
+        if self == Self::Unclear {
+            return Ok(Some(("unknown", None, Some("dispatch_unconfirmed"))));
+        }
+        let Self::Echoed {
+            echo_seq,
+            turn_completed,
+            superseded_by_user_turn,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let (state, reason) = match turn_completed {
+            Some(true) => ("consumed", Some("turn_completed")),
+            Some(false) => ("unknown", Some("turn_not_completed")),
+            None if superseded_by_user_turn => ("unknown", Some("superseded_by_user_turn")),
+            None => ("accepted", None),
+        };
+        Ok(Some((state, Some(i64::try_from(echo_seq)?), reason)))
+    }
 }
 
 #[must_use]
@@ -239,6 +272,10 @@ impl Store {
     /// on PostgreSQL and `BEGIN IMMEDIATE` on SQLite so concurrent transcript
     /// echo projection cannot interleave between reading `events` and
     /// inserting `managed_call_notices`).
+    ///
+    /// The echo of a moved session is not fenced by that transaction. Its
+    /// transcript is read before and again after the claim, and the claim holds
+    /// only when neither has it.
     pub async fn adopt_legacy_call_notice_atomic(
         &self,
         parent: &str,
@@ -251,10 +288,39 @@ impl Store {
             completion_id.starts_with(CALL_NOTICE_PREFIX),
             "invalid call notice completion_id"
         );
-        dispatch!(
+        let moved = if self.transcript_moved(parent).await? {
+            Some(self.legacy_echo_outcome(parent, completion_id).await?)
+        } else {
+            None
+        };
+        let outcome = dispatch!(
             self,
-            adopt_legacy_call_notice_atomic(parent, call_id, completion_id, command_id, now_ms)
-        )
+            adopt_legacy_call_notice_atomic(
+                parent,
+                call_id,
+                completion_id,
+                command_id,
+                moved,
+                now_ms
+            )
+        )?;
+        let LegacyAdoptionOutcome::Claimed(stamp) = outcome else {
+            return Ok(outcome);
+        };
+        if moved.is_none() {
+            return Ok(outcome);
+        }
+        let again = self.legacy_echo_outcome(parent, completion_id).await;
+        let settled = match &again {
+            Ok(evidence) => evidence.settles()?,
+            Err(_) => None,
+        };
+        if matches!(again, Ok(NoticeEchoEvidence::Absent)) {
+            return Ok(outcome);
+        }
+        let claim = (completion_id, stamp, command_id);
+        dispatch!(self, settle_or_drop_adopted(claim, settled, now_ms))?;
+        again.map(|_| LegacyAdoptionOutcome::SettledFromEvidence)
     }
 
     pub async fn call_notice_deliveries_for_parent(
@@ -461,7 +527,22 @@ impl Store {
         parent: &str,
         completion_id: &str,
     ) -> Result<NoticeEchoEvidence> {
-        dispatch!(self, call_notice_echo_outcome(parent, completion_id))
+        if !dispatch!(self, notice_dispatch_trusted(parent, completion_id))? {
+            return Ok(NoticeEchoEvidence::Absent);
+        }
+        let mut rows = self.transcript(parent).await?;
+        echo::outcome(&mut rows, completion_id, None).await
+    }
+
+    /// The same for a call from before the notices had rows: nothing says when
+    /// its notice may have gone out.
+    async fn legacy_echo_outcome(
+        &self,
+        parent: &str,
+        completion_id: &str,
+    ) -> Result<NoticeEchoEvidence> {
+        let mut rows = self.transcript(parent).await?;
+        echo::outcome(&mut rows, completion_id, Some(&Claim::unknown())).await
     }
 
     /// Persist a session's queue + drafts and atomically commit any notice
@@ -518,6 +599,7 @@ impl Store {
             };
         }
         let now = chrono::Utc::now().timestamp_millis();
+        let moved = self.moved_echoes(session_id, released_claims).await?;
         dispatch!(
             self,
             update_pending_with_notice_ops(
@@ -529,6 +611,7 @@ impl Store {
                 retired_dispatches,
                 consumed_wakeup,
                 false,
+                &moved,
                 now,
             )
         )
@@ -551,6 +634,7 @@ impl Store {
             return Ok(false);
         }
         let now = chrono::Utc::now().timestamp_millis();
+        let moved = self.moved_echoes(session_id, released_claims).await?;
         dispatch!(
             self,
             update_pending_with_notice_ops(
@@ -562,6 +646,7 @@ impl Store {
                 &[],
                 None,
                 true,
+                &moved,
                 now,
             )
         )
@@ -572,15 +657,6 @@ macro_rules! notice_impl {
     (
         $backend:ty,
         $db:ty,
-        $echo_cmid:literal,
-        $echo_kind:literal,
-        $echo_update:literal,
-        $echo_delivery:literal,
-        $p_cmid:literal,
-        $p_kind:literal,
-        $p_update:literal,
-        $p_delivery:literal,
-        $stop_reason:literal,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -696,6 +772,7 @@ macro_rules! notice_impl {
                 call_id: &str,
                 completion_id: &str,
                 command_id: &str,
+                moved: Option<NoticeEchoEvidence>,
                 now_ms: i64,
             ) -> Result<LegacyAdoptionOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::adopt_legacy_call_notice_atomic").await?;
@@ -705,55 +782,28 @@ macro_rules! notice_impl {
                         .execute(&mut *tx)
                         .await?;
                 }
-                let evidence =
-                    Self::call_notice_echo_outcome_in_tx(&mut tx, parent, completion_id).await?;
+                let evidence = if Self::notice_dispatch_trusted_in(&mut *tx, parent, completion_id).await? {
+                    match (Store::transcript_in(&mut *tx, parent).await?, moved) {
+                        (Within::Here(mut rows), _) => echo::outcome(&mut rows, completion_id, None).await?,
+                        (Within::Moved, Some(moved)) => moved,
+                        (Within::Moved, None) => {
+                            anyhow::bail!("transcript_unavailable: {parent} moved just now")
+                        }
+                    }
+                } else {
+                    NoticeEchoEvidence::Absent
+                };
                 let (state, dispatch_stamp, dispatch_cmd, echo_seq, reason, outcome) =
-                    match evidence {
-                        NoticeEchoEvidence::Echoed {
+                    match evidence.settles()? {
+                        Some((state, echo_seq, reason)) => (
+                            state,
+                            None,
+                            None,
                             echo_seq,
-                            turn_completed: Some(true),
-                            ..
-                        } => (
-                            "consumed",
-                            None,
-                            None,
-                            Some(i64::try_from(echo_seq)?),
-                            Some("turn_completed"),
+                            reason,
                             LegacyAdoptionOutcome::SettledFromEvidence,
                         ),
-                        NoticeEchoEvidence::Echoed {
-                            echo_seq,
-                            turn_completed: Some(false),
-                            ..
-                        } => (
-                            "unknown",
-                            None,
-                            None,
-                            Some(i64::try_from(echo_seq)?),
-                            Some("turn_not_completed"),
-                            LegacyAdoptionOutcome::SettledFromEvidence,
-                        ),
-                        NoticeEchoEvidence::Echoed {
-                            echo_seq,
-                            turn_completed: None,
-                            superseded_by_user_turn: true,
-                        } => (
-                            "unknown",
-                            None,
-                            None,
-                            Some(i64::try_from(echo_seq)?),
-                            Some("superseded_by_user_turn"),
-                            LegacyAdoptionOutcome::SettledFromEvidence,
-                        ),
-                        NoticeEchoEvidence::Echoed { echo_seq, .. } => (
-                            "accepted",
-                            None,
-                            None,
-                            Some(i64::try_from(echo_seq)?),
-                            None,
-                            LegacyAdoptionOutcome::SettledFromEvidence,
-                        ),
-                        NoticeEchoEvidence::Absent => (
+                        None => (
                             "enqueued",
                             Some(now_ms),
                             Some(command_id),
@@ -1106,97 +1156,62 @@ macro_rules! notice_impl {
                 Ok(res.rows_affected() == 1)
             }
 
-            async fn call_notice_echo_outcome(
-                &self,
-                parent: &str,
-                completion_id: &str,
-            ) -> Result<NoticeEchoEvidence> {
-                let mut tx = sql::begin(&self.pool).await?;
-                let outcome =
-                    Self::call_notice_echo_outcome_in_tx(&mut tx, parent, completion_id).await?;
-                sql::commit(tx).await?;
-                Ok(outcome)
+            async fn notice_dispatch_trusted(&self, parent: &str, cmid: &str) -> Result<bool> {
+                Self::notice_dispatch_trusted_in(&self.pool, parent, cmid).await
             }
 
-            async fn call_notice_echo_outcome_in_tx(
-                tx: &mut sqlx::Transaction<'_, $db>,
+            async fn notice_dispatch_trusted_in<'e>(
+                executor: impl sqlx::Executor<'e, Database = $db>,
                 parent: &str,
-                completion_id: &str,
-            ) -> Result<NoticeEchoEvidence> {
-                let echo_table = notice_echo_table(completion_id, $is_pg);
-                let like = notice_echo_like(completion_id);
-                let trusted = trusted_echo(completion_id, $is_pg);
-                let echo_sql = format!(
-                    "SELECT MIN(e.seq) FROM {echo_table} \
-                     WHERE e.session_id = $1 AND {} LIKE '{like}' AND {} = $2{trusted} \
-                       AND {} = 'update' AND {} = 'user_message_chunk' \
-                       AND COALESCE({}, '') != 'current_turn'",
-                    $echo_cmid, $echo_cmid, $echo_kind, $echo_update, $echo_delivery
-                );
-                let echo_seq: Option<i64> = sql::query_scalar(&echo_sql)
-                    .bind(parent)
-                    .bind(completion_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-                let Some(echo_seq) = echo_seq else {
-                    return Ok(NoticeEchoEvidence::Absent);
+                cmid: &str,
+            ) -> Result<bool> {
+                let Some(query) = trusted_dispatch_sql(cmid) else {
+                    return Ok(true);
                 };
-                // Unified turn-boundary predicate shared with project_events:
-                // exempt current_turn steering, repeated same-notice echoes,
-                // and contiguous untagged continuation chunks.
-                let next_sql = concat!(
-                    "SELECT ",
-                    $echo_kind,
-                    ", ",
-                    $stop_reason,
-                    " FROM events AS e WHERE e.session_id = $1 AND e.seq > $2 AND (",
-                    $echo_kind,
-                    " = 'turn_end' OR (",
-                    $echo_kind,
-                    " = 'update' AND ",
-                    $echo_update,
-                    " = 'user_message_chunk' AND COALESCE(",
-                    $echo_delivery,
-                    ", '') != 'current_turn' AND COALESCE(",
-                    $echo_cmid,
-                    ", '') != $3 AND (",
-                    $echo_cmid,
-                    " IS NOT NULL OR EXISTS ( \
-                        SELECT 1 FROM events AS p WHERE p.session_id = e.session_id \
-                        AND p.seq > $2 AND p.seq < e.seq AND NOT ( \
-                            ", $p_kind, " = 'update' AND ", $p_update, " = 'user_message_chunk' \
-                            AND (", $p_cmid, " IS NULL OR ", $p_cmid, " = $3) \
-                            AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
-                        ))))) ORDER BY e.seq ASC LIMIT 1"
-                );
-                let next: Option<(String, Option<String>)> = sql::query_as(next_sql)
+                let row: Option<i32> = sql::query_scalar(&query)
                     .bind(parent)
-                    .bind(echo_seq)
-                    .bind(completion_id)
-                    .fetch_optional(&mut **tx)
+                    .bind(cmid)
+                    .fetch_optional(executor)
                     .await?;
-                let echo_seq = u64::try_from(echo_seq)?;
-                Ok(match next {
-                    Some((kind, stop_reason)) if kind == "turn_end" => NoticeEchoEvidence::Echoed {
-                        echo_seq,
-                        turn_completed: Some(
-                            stop_reason
-                                .as_deref()
-                                .is_some_and(is_completed_turn_stop_reason),
-                        ),
-                        superseded_by_user_turn: false,
-                    },
-                    Some(_) => NoticeEchoEvidence::Echoed {
-                        echo_seq,
-                        turn_completed: None,
-                        superseded_by_user_turn: true,
-                    },
-                    None => NoticeEchoEvidence::Echoed {
-                        echo_seq,
-                        turn_completed: None,
-                        superseded_by_user_turn: false,
-                    },
-                })
+                Ok(row.is_some())
+            }
+
+            /// Take back the claim `(completion_id, stamp, command_id)` of an
+            /// adoption: to the state its echo proves, or without a trace.
+            async fn settle_or_drop_adopted(
+                &self,
+                (completion_id, stamp, command_id): (&str, i64, &str),
+                settled: Option<(&str, Option<i64>, Option<&str>)>,
+                now_ms: i64,
+            ) -> Result<()> {
+                let ours = "completion_id = $1 AND state = 'enqueued' \
+                     AND dispatch_started_at_ms = $2 AND dispatch_command_id = $3";
+                let Some((state, echo_seq, reason)) = settled else {
+                    sql::query(&format!("DELETE FROM managed_call_notices WHERE {ours}"))
+                        .bind(completion_id)
+                        .bind(stamp)
+                        .bind(command_id)
+                        .execute(&self.pool)
+                        .await?;
+                    return Ok(());
+                };
+                sql::query(&format!(
+                    "UPDATE managed_call_notices \
+                     SET state = $4, echo_seq = $5, reason = $6, dispatch_started_at_ms = NULL, \
+                         dispatch_command_id = NULL, updated_at_ms = {}(updated_at_ms + 1, $7) \
+                     WHERE {ours}",
+                    $max_fn
+                ))
+                .bind(completion_id)
+                .bind(stamp)
+                .bind(command_id)
+                .bind(state)
+                .bind(echo_seq)
+                .bind(reason)
+                .bind(now_ms)
+                .execute(&self.pool)
+                .await?;
+                Ok(())
             }
 
             #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1211,6 +1226,7 @@ macro_rules! notice_impl {
                 retired_dispatches: &[String],
                 consumed_wakeup: Option<i64>,
                 require_claim_release: bool,
+                moved: &echo::MovedEchoes,
                 now_ms: i64,
             ) -> Result<bool> {
                 let mut queue_json = serde_json::to_value(queue).context("serialize queue")?;
@@ -1220,16 +1236,16 @@ macro_rules! notice_impl {
                 let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::update_pending_with_notice_ops").await?;
                 let mut released_any = false;
                 for release in released_claims {
-                    let echo = EchoSql::new(
-                        &release.completion_id,
-                        $is_pg,
-                        $echo_kind,
-                        $echo_update,
-                        $echo_cmid,
-                    );
+                    let cmid = &release.completion_id;
+                    if Self::notice_dispatch_trusted_in(&mut *tx, session_id, cmid).await? {
+                        let rows = Store::transcript_in(&mut *tx, session_id).await?;
+                        if echo::echoed_within(rows, moved, cmid).await? {
+                            continue;
+                        }
+                    }
                     if release.reconcile_only {
                         let still_reconcilable: Option<(i32,)> =
-                            sql::query_as(&echo.reconcile_only($for_update))
+                            sql::query_as(&reconcile_only_sql(cmid, $for_update))
                                 .bind(session_id)
                                 .bind(&release.completion_id)
                                 .bind(&release.receipt_key)
@@ -1240,7 +1256,7 @@ macro_rules! notice_impl {
                         }
                     } else {
                         let require_epoch: i64 = i64::from(release.require_worker_epoch_match);
-                        let res = sql::query(&echo.unclaim_sql($max_fn))
+                        let res = sql::query(&unclaim_sql(cmid, $max_fn))
                             .bind(session_id)
                             .bind(&release.completion_id)
                             .bind(release.expected_stamp)
@@ -1325,15 +1341,6 @@ macro_rules! notice_impl {
 notice_impl!(
     PostgresStorage,
     sqlx::Postgres,
-    "(e.payload ->> 'cmid')",
-    "(e.payload ->> 'kind')",
-    "(e.payload #>> '{update,sessionUpdate}')",
-    "(e.payload #>> '{update,_meta,cowboyDelivery}')",
-    "(p.payload ->> 'cmid')",
-    "(p.payload ->> 'kind')",
-    "(p.payload #>> '{update,sessionUpdate}')",
-    "(p.payload #>> '{update,_meta,cowboyDelivery}')",
-    "(e.payload ->> 'stop_reason')",
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1346,15 +1353,6 @@ notice_impl!(
 notice_impl!(
     SqliteStorage,
     sqlx::Sqlite,
-    "json_extract(e.payload, '$.cmid')",
-    "json_extract(e.payload, '$.kind')",
-    "json_extract(e.payload, '$.update.sessionUpdate')",
-    "json_extract(e.payload, '$.update._meta.cowboyDelivery')",
-    "json_extract(p.payload, '$.cmid')",
-    "json_extract(p.payload, '$.kind')",
-    "json_extract(p.payload, '$.update.sessionUpdate')",
-    "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
-    "json_extract(e.payload, '$.stop_reason')",
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
@@ -1366,3 +1364,6 @@ notice_impl!(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod repeat_tests;

@@ -9,6 +9,7 @@
 mod cases;
 mod hub;
 mod launch;
+mod library;
 mod login;
 mod machine;
 

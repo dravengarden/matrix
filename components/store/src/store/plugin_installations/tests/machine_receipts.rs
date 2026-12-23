@@ -8,7 +8,7 @@ use crate::plugin_operation::installation::{
 };
 use crate::store::observed_sql as sql;
 
-fn staging_resolution_permit(
+pub(super) fn staging_resolution_permit(
     before: &InstallOperation,
     target: InstallTarget,
 ) -> InstallStagingResolutionPermit {
@@ -37,7 +37,7 @@ fn staging_resolution_permit(
     )
 }
 
-fn receipt(intent: &InstallIntent, outcome: InstallOutcome) -> InstallReceipt {
+pub(super) fn receipt(intent: &InstallIntent, outcome: InstallOutcome) -> InstallReceipt {
     let step = intent.machine_step().unwrap();
     InstallReceipt {
         request_digest: step.request_digest().unwrap(),
@@ -54,7 +54,7 @@ fn applied() -> InstallOutcome {
     }
 }
 
-async fn installing(store: &Store, intent: &InstallIntent) {
+pub(super) async fn installing(store: &Store, intent: &InstallIntent) {
     store.begin_plugin_install(intent).await.unwrap();
     store
         .advance_plugin_install(
@@ -215,6 +215,20 @@ async fn postgres_machine_receipt_atomic_contract() {
     contract(&store).await;
 }
 
+async fn unresolved(store: &Store) -> (Vec<InstallOperation>, usize) {
+    let service = "service-test";
+    (
+        store
+            .unresolved_plugin_install_operations(service, 5)
+            .await
+            .unwrap(),
+        store
+            .unresolved_plugin_install_count(service)
+            .await
+            .unwrap(),
+    )
+}
+
 async fn staging_resolution_contract(store: &Store) {
     store.migrate().await.unwrap();
     let intent = machine_fixture("staging-resolution");
@@ -248,6 +262,7 @@ async fn staging_resolution_contract(store: &Store) {
         "a current target observation cannot replace the original CAS"
     );
 
+    assert_eq!(unresolved(store).await, (vec![before.clone()], 1));
     let permit = staging_resolution_permit(&before, target);
     let expected = permit.intent().clone();
     let resolution = store
@@ -270,6 +285,9 @@ async fn staging_resolution_contract(store: &Store) {
         Some(before.clone()),
         "resolution must not rewrite the uncertain historical receipt"
     );
+    assert_eq!(unresolved(store).await, (vec![], 0));
+    let recent = store.recent_plugin_install_operations("service-test", 5);
+    assert_eq!(recent.await.unwrap(), std::slice::from_ref(&before));
     assert!(
         store
             .resolve_plugin_install_staging(&permit, &before)

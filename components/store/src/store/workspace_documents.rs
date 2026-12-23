@@ -56,38 +56,6 @@ impl Store {
         }
         Ok(())
     }
-
-    pub async fn load_workspace_orders(&self) -> Result<Vec<(String, Vec<String>)>> {
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, (String, String)>(
-                    "SELECT owner_user_id,value FROM workspace_item_order",
-                )
-                .fetch_all(&$db.pool)
-                .await?
-            };
-        }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
-        rows.into_iter()
-            .map(|(owner, value)| Ok((owner, serde_json::from_str(&value)?)))
-            .collect()
-    }
-    pub async fn update_workspace_order(&self, owner: &str, order: &[String]) -> Result<()> {
-        let value = serde_json::to_string(order)?;
-        macro_rules! write { ($db:expr) => { sql::query("INSERT INTO workspace_item_order (owner_user_id,value) VALUES ($1,$2) ON CONFLICT(owner_user_id) DO UPDATE SET value=excluded.value").bind(owner).bind(&value).execute(&$db.pool).await? }; }
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                write!(db);
-            }
-            StorageBackend::Sqlite(db) => {
-                write!(db);
-            }
-        }
-        Ok(())
-    }
 }
 
 // Called within the same transaction that removes shared folders. Acquire the

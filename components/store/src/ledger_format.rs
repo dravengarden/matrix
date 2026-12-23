@@ -28,6 +28,9 @@ pub const PREFERENCES: u32 = 2;
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.
 pub const TRANSCRIPTS: u32 = 3;
+/// The orders of the sidebar are in the ledger, no longer in the main Store.
+/// 4 belongs to the notification deliveries.
+pub const LIBRARY_ORDERS: u32 = 5;
 
 /// The deliveries of notifications are in the ledger. 3 is for the
 /// transcripts, whose reader ships first; `READER` rises to 4 after that.

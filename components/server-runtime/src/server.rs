@@ -25,6 +25,7 @@ pub mod doc_translation;
 pub mod evals;
 pub mod experiments_api;
 pub mod home_admission_http;
+pub mod library;
 pub mod model_catalog;
 pub mod pinned_docs;
 pub mod principal;

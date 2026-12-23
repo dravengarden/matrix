@@ -7,6 +7,8 @@ use crate::account_controls::{AccountState, FenceState};
 use crate::provider_account::AccountFenceAction;
 use crate::store::Store;
 use crate::store::account_controls::{Raise, StateChange};
+use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
+use std::fmt::Write as _;
 
 const ACCOUNT: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -202,6 +204,111 @@ async fn raise_contract(store: &Store) {
     assert_eq!(
         (control.state, control.until_ms),
         (AccountState::RateLimited, Some(99))
+    );
+}
+
+/// Reasons that reach the store: Claude holds, quota limits of each scope, an
+/// owner's action, and text that has to be cut.
+const REASONS: [&str; 14] = [
+    "login_rejected:3:hawk",
+    "login_rejected:4:hawk",
+    "login_rejected:4:falcon",
+    "unknown_login_rejected",
+    "verification_required",
+    "account_on_hold",
+    "rate_limited",
+    "rate_limited:gemini",
+    "rate_limited:claude_gpt",
+    "rate_limited:argon",
+    "signed_in_again",
+    "owner_clear",
+    "",
+    "bell\u{7} and newline\n",
+];
+
+/// Random changes and raises, with every answer and every stored row.
+async fn random_transitions(store: &Store, seed: u64) -> String {
+    let mut random = StdRng::seed_from_u64(seed);
+    let accounts = [ACCOUNT, "22222222-2222-4222-8222-222222222222"];
+    let oversized = "\u{e9}\t".repeat(300);
+    let machines = ["falcon", "hawk", "ovh"].map(str::to_owned);
+    let mut log = String::new();
+    for step in 0..600_i64 {
+        let now_ms = 1_000 + step * 10;
+        let account_id = *accounts.choose(&mut random).unwrap();
+        let state = *AccountState::ALL.choose(&mut random).unwrap();
+        let reason = if random.gen_bool(0.05) {
+            oversized.as_str()
+        } else {
+            REASONS.choose(&mut random).unwrap()
+        };
+        // Around now, so that a running limit and an ended one both occur.
+        let until_ms = random
+            .gen_bool(0.6)
+            .then(|| now_ms + random.gen_range(-50..200));
+        let machines = &machines[..random.gen_range(0..=machines.len())];
+        if random.gen_bool(0.3) {
+            let current = store.account_control(account_id).await.unwrap();
+            let current = current.map_or(0, |control| control.revision);
+            let expected_revision =
+                [None, Some(current), Some(current - 1)][random.gen_range(0..3)];
+            let fence = [
+                None,
+                Some((AccountFenceAction::Stop, machines)),
+                Some((AccountFenceAction::Admit, machines)),
+            ][random.gen_range(0..3)];
+            let written = store
+                .set_account_state(&StateChange {
+                    account_id,
+                    owner_user_id: "owner",
+                    provider_id: "claude-code",
+                    state,
+                    reason,
+                    until_ms,
+                    expected_revision,
+                    fence,
+                    now_ms,
+                })
+                .await
+                .unwrap();
+            writeln!(log, "{step} set {written:?}").unwrap();
+        } else {
+            let written = store
+                .raise_account_state(&Raise {
+                    account_id,
+                    owner_user_id: "owner",
+                    provider_id: "claude-code",
+                    state: (state, reason, until_ms),
+                    stop_units: random.gen_bool(0.2),
+                    machines,
+                    now_ms,
+                })
+                .await
+                .unwrap();
+            writeln!(log, "{step} raise {written}").unwrap();
+        }
+        let controls = store.account_controls().await.unwrap();
+        let fences = store.account_fences().await.unwrap();
+        writeln!(log, "{controls:?} {fences:?}").unwrap();
+    }
+    log
+}
+
+/// Written down before the decision left the SQL code. A different digest
+/// means that an account is held, released or fenced differently than before.
+#[tokio::test]
+async fn random_transitions_store_what_they_always_stored() {
+    let mut log = String::new();
+    for seed in 0..4 {
+        let fixture = test_support::sqlite().await;
+        log += &random_transitions(&fixture.store, seed).await;
+    }
+    for answer in ["raise true", "raise false", "set None", "set Some"] {
+        assert!(log.matches(answer).count() > 100, "{answer}");
+    }
+    assert_eq!(
+        crate::digest::hex_sha256(log.as_bytes()),
+        "ec1ba2cadf7ad260d2158e5b45cf3519657996084e87937933f75a03c623a173"
     );
 }
 

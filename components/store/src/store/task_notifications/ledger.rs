@@ -326,12 +326,67 @@ pub fn prune(tx: &CoreTx<'_, NotificationTables>, before_ms: i64) -> Result<()> 
     Ok(())
 }
 
+/// When the oldest pending delivery was due, also one that a push has claimed.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn oldest_due(db: &Connection) -> Result<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT min(next_attempt_at_ms) FROM core_notifications_deliveries WHERE state='pending'",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 type Pending = (
     (String, String, String, String, String, String, i64, i64),
     (String, i64, i64),
 );
 
+/// A private key of the main Store beside the Hub's settings, as in
+/// `creation_receipts`: the ledger may have the deliveries. Without the ledger
+/// the rows left behind must not be sent.
+const IN_USE: &str = "notification_ledger:in_use";
+
 impl Store {
+    /// Whether a ledger may have the deliveries. Ask it, if it is here.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub async fn notifications_may_have_moved(&self) -> Result<bool> {
+        const QUERY: &str = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1)";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+            StorageBackend::Sqlite(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+        })
+    }
+
+    /// Note what the ledger says, or before the move that it may soon have them.
+    ///
+    /// # Errors
+    /// When the main Store cannot be written.
+    pub async fn note_notifications_moved(&self, moved: bool) -> Result<()> {
+        const FORGET: &str = "DELETE FROM settings WHERE key=$1";
+        const NOTE: &str =
+            "INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO NOTHING";
+        let query = if moved { NOTE } else { FORGET };
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Move the pending deliveries into the ledger, once this release puts
     /// that format in use and the host refuses older readers. Nobody may
     /// deliver meanwhile. The ledger commit decides; repeating the move changes
@@ -393,6 +448,7 @@ impl Store {
             .into_iter()
             .map(|(a, b, c, d, e, f, g, h, i, j, k)| ((a, b, c, d, e, f, g, h), (i, j, k)))
             .collect();
+        self.note_notifications_moved(true).await?;
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
             .core::<NotificationTables, _>(WriteClass::Control, move |tx| {
@@ -419,9 +475,39 @@ fn import(tx: &CoreTx<'_, NotificationTables>, rows: &[Pending], now_ms: i64) ->
             params![intent.0, intent.1, endpoint, attempts, next],
         )?;
     }
+    let (mut read, mut stored) = (rows.to_vec(), imported(tx)?);
+    read.sort_unstable();
+    stored.sort_unstable();
+    ensure!(
+        read == stored,
+        "the ledger has other deliveries than were read"
+    );
     tx.execute(
         "INSERT INTO core_notifications_moved VALUES(1,?,?)",
         params![i64::try_from(rows.len())?, now_ms],
     )?;
     Ok(())
+}
+
+fn imported(tx: &CoreTx<'_, NotificationTables>) -> Result<Vec<Pending>> {
+    let mut query = tx.prepare(
+        "SELECT owner,dedupe_key,session,category,destination,marker,expires_at_ms,taken_at_ms,
+            endpoint,attempts,next_attempt_at_ms
+         FROM core_notifications_deliveries JOIN core_notifications_intents USING(owner,dedupe_key)
+         WHERE state='pending' AND push IS NULL",
+    )?;
+    let rows = query.query_map([], |row| {
+        let intent = (
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+        );
+        Ok((intent, (row.get(8)?, row.get(9)?, row.get(10)?)))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

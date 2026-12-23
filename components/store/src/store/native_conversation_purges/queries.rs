@@ -5,13 +5,15 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 
+use super::children::{Moved, Target, names_child};
 use super::{
     DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationReferenceState,
     PurgeTuple, fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
     tuple_to_record, uuid_advisory_lock_key,
 };
+use crate::store::transcripts::Within;
 use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
-use crate::transcript_anchors::{BACKFILL_SENTINEL, SUBAGENT_PREFIX, SUBAGENT_UPDATE};
+use crate::transcript_anchors::{BACKFILL_SENTINEL, SUBAGENT_PREFIX};
 
 fn deferred_detail(state: NativeConversationReferenceState) -> &'static str {
     match state {
@@ -132,6 +134,64 @@ async fn fork_scope_retains_sqlite(
             .any(|(m, p, a)| m == machine_id && p == provider_id && a == account_id))
 }
 
+/// The sessions of a scope that name the conversation, and those whose rows
+/// have to tell. A moved session keeps its old anchors here, so the caller
+/// skips them.
+const NAMING: &str = "SELECT id, known, anchored FROM ( \
+       SELECT DISTINCT s.id AS id, \
+         COALESCE(a.agent_session_id = $4, FALSE) \
+           OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = $4) AS known, \
+         EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = $5) AS anchored, \
+         EXISTS (SELECT 1 FROM transcript_anchors td WHERE td.session_id = s.id AND td.anchor_key = $6) AS scanned \
+       FROM sessions s JOIN session_agents a ON a.session_id = s.id \
+       WHERE s.machine_id = $1 AND a.provider = $2 AND a.provider_account_id = $3 \
+     ) AS scope WHERE known OR anchored OR NOT scanned";
+
+macro_rules! session_names {
+    ($name:ident, $db:ty) => {
+        async fn $name(
+            tx: &mut Transaction<'_, $db>,
+            target: &Target,
+            moved: &Moved,
+        ) -> Result<bool> {
+            if moved.named {
+                return Ok(true);
+            }
+            let child = &target.conversation;
+            let mut sessions: Vec<(String, bool, bool)> = sql::query_as(NAMING)
+                .bind(&target.machine)
+                .bind(&target.provider)
+                .bind(&target.account)
+                .bind(child)
+                .bind(format!("{SUBAGENT_PREFIX}{child}"))
+                .bind(BACKFILL_SENTINEL)
+                .fetch_all(&mut **tx)
+                .await
+                .context("check surviving native conversation references")?;
+            if sessions.iter().any(|(_, known, _)| *known) {
+                return Ok(true);
+            }
+            sessions.retain(|(id, _, _)| !moved.sessions.contains(id));
+            if sessions.iter().any(|(_, _, anchored)| *anchored) {
+                return Ok(true);
+            }
+            for (id, _, _) in &sessions {
+                let named = match Store::transcript_in(&mut **tx, id).await? {
+                    Within::Here(mut rows) => names_child(&mut rows, child).await?,
+                    // It moved just now, so nobody has asked it.
+                    Within::Moved => true,
+                };
+                if named {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    };
+}
+session_names!(session_names_pg, Postgres);
+session_names!(session_names_sqlite, Sqlite);
+
 pub(in crate::store) async fn check_references_pg_tx(
     tx: &mut Transaction<'_, Postgres>,
     machine_id: &str,
@@ -140,40 +200,13 @@ pub(in crate::store) async fn check_references_pg_tx(
     source_session_id: &str,
     native_conversation_id: &str,
 ) -> Result<NativeConversationReferenceState> {
-    let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
-    let session_ref: bool = sql::query_scalar(
-        "SELECT EXISTS ( \
-           SELECT 1 FROM sessions s JOIN session_agents a ON a.session_id=s.id \
-           WHERE s.machine_id = $1 \
-             AND a.provider = $2 \
-             AND a.provider_account_id = $3 \
-             AND ( \
-               a.agent_session_id = $4 \
-               OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = $4) \
-               OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = $5) \
-               OR ( \
-                 NOT EXISTS (SELECT 1 FROM transcript_anchors td WHERE td.session_id = s.id AND td.anchor_key = $6) \
-                 AND EXISTS ( \
-                   SELECT 1 FROM events e \
-                   WHERE e.session_id = s.id \
-                     AND e.payload->'update'->>'sessionUpdate' = $7 \
-                     AND e.payload->'update'->>'sessionId' = $4 \
-                 ) \
-               ) \
-             ) \
-         )",
-    )
-    .bind(machine_id)
-    .bind(provider_id)
-    .bind(account_id)
-    .bind(native_conversation_id)
-    .bind(&anchor_key)
-    .bind(BACKFILL_SENTINEL)
-    .bind(SUBAGENT_UPDATE)
-    .fetch_one(&mut **tx)
-    .await
-    .context("check PG surviving native conversation references")?;
-    if session_ref {
+    let target = Target {
+        machine: machine_id.to_owned(),
+        provider: provider_id.to_owned(),
+        account: account_id.to_owned(),
+        conversation: native_conversation_id.to_owned(),
+    };
+    if session_names_pg(tx, &target, &Moved::default()).await? {
         return Ok(NativeConversationReferenceState::RetainedByLiveSession);
     }
 
@@ -223,50 +256,19 @@ pub(in crate::store) async fn check_references_pg_tx(
     Ok(NativeConversationReferenceState::Unreferenced)
 }
 
-pub(in crate::store) async fn check_references_sqlite_tx(
+pub(super) async fn check_references_sqlite_tx(
     tx: &mut Transaction<'_, Sqlite>,
-    machine_id: &str,
-    provider_id: &str,
-    account_id: &str,
+    target: &Target,
     source_session_id: &str,
-    native_conversation_id: &str,
+    moved: &Moved,
 ) -> Result<NativeConversationReferenceState> {
-    let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
-    let session_ref: i64 = sql::query_scalar(
-        "SELECT EXISTS ( \
-           SELECT 1 FROM sessions s JOIN session_agents a ON a.session_id=s.id \
-           WHERE s.machine_id = ?1 \
-             AND a.provider = ?2 \
-             AND a.provider_account_id = ?3 \
-             AND ( \
-               a.agent_session_id = ?4 \
-               OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = ?4) \
-               OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = ?5) \
-               OR ( \
-                 NOT EXISTS (SELECT 1 FROM transcript_anchors td WHERE td.session_id = s.id AND td.anchor_key = ?6) \
-                 AND EXISTS ( \
-                   SELECT 1 FROM events e \
-                   WHERE e.session_id = s.id \
-                     AND json_type(e.payload, '$.update.sessionUpdate') = 'text' \
-                     AND json_extract(e.payload, '$.update.sessionUpdate') = ?7 \
-                     AND json_type(e.payload, '$.update.sessionId') = 'text' \
-                     AND json_extract(e.payload, '$.update.sessionId') = ?4 \
-                 ) \
-               ) \
-             ) \
-         )",
-    )
-    .bind(machine_id)
-    .bind(provider_id)
-    .bind(account_id)
-    .bind(native_conversation_id)
-    .bind(&anchor_key)
-    .bind(BACKFILL_SENTINEL)
-    .bind(SUBAGENT_UPDATE)
-    .fetch_one(&mut **tx)
-    .await
-    .context("check SQLite surviving native conversation references")?;
-    if session_ref != 0 {
+    let Target {
+        machine: machine_id,
+        provider: provider_id,
+        account: account_id,
+        conversation: native_conversation_id,
+    } = target;
+    if session_names_sqlite(tx, target, moved).await? {
         return Ok(NativeConversationReferenceState::RetainedByLiveSession);
     }
 
@@ -449,12 +451,75 @@ pub(super) async fn claim_pg(
     })
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) async fn claim_sqlite(
+const UNREADABLE: &str = "a transcript that may reference it cannot be read";
+
+/// [`claim_sqlite`], with the sessions that its transaction cannot read. They are
+/// asked before it, and again when the claim keeps new references out: only then
+/// is it handed over.
+pub(super) async fn claim_with_ledger(
+    store: &Store,
     db: &SqliteStorage,
     operation_id: &str,
     now_ms: i64,
     lease_ms: i64,
+) -> Result<NativeConversationPurgeClaim> {
+    let target: Option<Target> = sql::query_as(
+        "SELECT machine_id AS machine, provider_id AS provider, account_id AS account, \
+                native_conversation_id AS conversation \
+         FROM native_conversation_purges WHERE operation_id = $1",
+    )
+    .bind(operation_id)
+    .fetch_optional(&db.pool)
+    .await
+    .with_context(|| format!("read native purge target {operation_id}"))?;
+    let Some(target) = target else {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    };
+    let ask = async || match store.moved_references(&target).await {
+        Ok(moved) => Some(moved),
+        Err(error) => {
+            tracing::warn!(
+                operation = operation_id,
+                error = %format_args!("{error:#}"),
+                "a native conversation is kept: a transcript cannot be read"
+            );
+            None
+        }
+    };
+    let before = ask().await;
+    let claim = claim_sqlite(db, operation_id, now_ms, lease_ms, &target, before.as_ref()).await?;
+    let NativeConversationPurgeClaim::Claimed { record, recovered } = &claim else {
+        return Ok(claim);
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    crate::store::fixtures::SqliteWriteLatch::pause("native_conversation_purges::committed").await;
+    let state = NativeConversationReferenceState::RetainedByLiveSession;
+    let detail = match ask().await {
+        Some(moved) if !moved.named => return Ok(claim),
+        Some(_) => deferred_detail(state),
+        None => UNREADABLE,
+    };
+    // An earlier attempt may have reached the Machine, so its claim stays and is
+    // tried again after the lease.
+    if !recovered {
+        let next = now_ms.saturating_add(DEFERRED_RECHECK_MS);
+        let attempts = Some(record.attempts);
+        defer_entry(store, operation_id, attempts, next, Some(detail), now_ms).await?;
+    }
+    Ok(NativeConversationPurgeClaim::Deferred {
+        state,
+        detail: detail.to_owned(),
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+async fn claim_sqlite(
+    db: &SqliteStorage,
+    operation_id: &str,
+    now_ms: i64,
+    lease_ms: i64,
+    target: &Target,
+    moved: Option<&Moved>,
 ) -> Result<NativeConversationPurgeClaim> {
     let mut tx = sql::immediate(&db.pool, "native_conversation_purges::claim_sqlite").await?;
     let row: Option<PurgeTuple> = sql::query_as(
@@ -522,17 +587,15 @@ pub(super) async fn claim_sqlite(
         return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
     }
 
-    let ref_state = check_references_sqlite_tx(
-        &mut tx,
-        &record.machine_id,
-        &record.provider_id,
-        &record.account_id,
-        &record.source_session_id,
-        &record.native_conversation_id,
-    )
-    .await?;
+    let (ref_state, detail) = if let Some(moved) = moved {
+        let source = &record.source_session_id;
+        let state = check_references_sqlite_tx(&mut tx, target, source, moved).await?;
+        (state, deferred_detail(state))
+    } else {
+        let state = NativeConversationReferenceState::RetainedByLiveSession;
+        (state, UNREADABLE)
+    };
     if ref_state != NativeConversationReferenceState::Unreferenced {
-        let detail = deferred_detail(ref_state);
         let next = now_ms.saturating_add(DEFERRED_RECHECK_MS);
         sql::query(
             "UPDATE native_conversation_purges \

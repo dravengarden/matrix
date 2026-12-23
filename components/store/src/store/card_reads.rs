@@ -1,4 +1,5 @@
 //! Projection-only access. Event bodies never enter the Card reader.
+use super::transcripts::{Find, Order};
 use super::{StorageBackend, Store, observed_sql as sql};
 use anyhow::Result;
 macro_rules! both {
@@ -96,9 +97,19 @@ impl Store {
         })
     }
     pub async fn card_event_bounds(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT (SELECT MIN(seq) FROM events WHERE session_id=$1),(SELECT MAX(seq) FROM events WHERE session_id=$1)").bind(id).fetch_one(&db.pool).await?
-        }))
+        let mut rows = self.transcript(id).await?;
+        let mut ends = [None, None];
+        for (end, order) in ends.iter_mut().zip([Order::Oldest, Order::Newest]) {
+            // Not `bounds`: it would count every row.
+            let one = Find {
+                order,
+                limit: 1,
+                ..Find::default()
+            };
+            let row = rows.outline(&one).await?.pop();
+            *end = row.map(|row| i64::try_from(row.seq)).transpose()?;
+        }
+        Ok(ends.into())
     }
     pub async fn card_positions(
         &self,
@@ -108,9 +119,15 @@ impl Store {
         take: i64,
     ) -> Result<Vec<i64>> {
         anyhow::ensure!((1..=32).contains(&take), "invalid take");
-        Ok(both!(self, db, {
-            sql::query_scalar("SELECT seq FROM events WHERE session_id=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT $4").bind(id).bind(after).bind(high).bind(take).fetch_all(&db.pool).await?
-        }))
+        let next = |seq: i64| u64::try_from(seq.saturating_add(1)).unwrap_or(0);
+        let page = Find {
+            range: next(after)..next(high),
+            limit: usize::try_from(take)?,
+            ..Find::default()
+        };
+        let rows = self.transcript(id).await?.outline(&page).await?;
+        let seqs = rows.into_iter().map(|row| i64::try_from(row.seq));
+        Ok(seqs.collect::<Result<_, _>>()?)
     }
     pub async fn card_agent_index(&self, owner: &str) -> Result<Vec<(String, String, bool)>> {
         self.catalog().index(owner).await

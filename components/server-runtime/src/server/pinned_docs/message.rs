@@ -143,9 +143,6 @@ async fn read_from(store: &Store, session: &str, anchor: i64) -> Result<Option<(
             if !message.started && seq != anchor {
                 return Ok(None);
             }
-            let Some(payload) = payload else {
-                return Err(Failure::unavailable("Durable message is incomplete"));
-            };
             match message.push(&payload) {
                 Step::Continue => after = seq,
                 Step::End => return Ok(message.finish()),

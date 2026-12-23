@@ -1220,9 +1220,7 @@ async fn find_prompt_echo_in_range(
                 return None;
             }
             cursor = seq;
-            if let Some(payload) = payload
-                && is_prompt_echo_payload(&payload)
-            {
+            if is_prompt_echo_payload(&payload) {
                 return Some(seq);
             }
         }
@@ -1259,9 +1257,6 @@ async fn extract_durable_turn_assistant_text(
                 break;
             }
             cursor = seq;
-            let Some(payload) = payload else {
-                continue;
-            };
             if payload.get("kind").and_then(Value::as_str) == Some("update")
                 && payload
                     .pointer("/update/sessionUpdate")
@@ -1347,9 +1342,6 @@ pub async fn recover_committed_turn_end_for_agent(
         let count = i64::try_from(rows.len()).unwrap_or(0);
         for (seq, payload) in rows {
             cursor = seq;
-            let Some(payload) = payload else {
-                continue;
-            };
             if echo_seq.is_none() && is_prompt_echo_payload(&payload) {
                 let _ = store
                     .stamp_workflow_agent_prompt_echo(&agent.session_id, seq, now_ms())

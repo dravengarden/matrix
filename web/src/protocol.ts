@@ -241,6 +241,9 @@ export interface SessionMeta extends AgentBinding {
   delegation_task_id?: string;
   /** A delegated/spawned child crashed before its first turn. */
   startup_failed?: boolean;
+  /** Why the session does nothing: its stored history cannot be read now. The
+   *  queue and drafts are kept. Absent otherwise. */
+  history_unavailable?: string;
   sidebar_detached?: boolean;
   awaiting?: SessionAwaiting;
   /** Live human requests, independent of read state and transcript hydration. */

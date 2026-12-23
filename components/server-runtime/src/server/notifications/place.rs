@@ -1,13 +1,13 @@
 //! Where deliveries are kept: in the main Store, or in the Home ledger, where
 //! the user's actor decides and each push is one of its effects.
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Weak, atomic::Ordering};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use futures::future::BoxFuture;
 use serde_json::json;
 use tokio::task::spawn_blocking;
 
-use super::{RETENTION_MS, now_ms, send_group};
+use super::{COUNTERS, RETENTION_MS, now_ms, send_group};
 use crate::actor_ledger::{EffectOutcome, Ledger, WriteClass};
 use crate::actor_runtime::{EffectHandler, EffectHandlers, EffectReply, EffectRequest};
 use crate::config::schema::NOTIFICATIONS_DELIVERY;
@@ -25,6 +25,20 @@ pub(super) const MAX_OPEN: usize = 6;
 pub enum Place {
     Main,
     Home(Home),
+}
+
+impl Place {
+    /// When the oldest work that still waits was due. A push that never
+    /// reports keeps its deliveries here.
+    pub(super) async fn oldest_due(&self, store: &Store) -> Result<Option<i64>> {
+        let Self::Home(home) = self else {
+            return store.oldest_due_notification(true).await;
+        };
+        let ledger = home.ledger.clone();
+        let here = spawn_blocking(move || ledger.read(ledger::oldest_due)).await??;
+        let outbox = store.oldest_due_notification(false).await?;
+        Ok(here.into_iter().chain(outbox).min())
+    }
 }
 
 pub struct Home {
@@ -76,6 +90,11 @@ impl Home {
 pub async fn connect(state: &AppState, home: Option<&Arc<HomeAdmissionHttpService>>) {
     match find(state.store.as_ref(), home).await {
         Ok(place) => {
+            let code = match place {
+                Place::Main => 1,
+                Place::Home(_) => 2,
+            };
+            COUNTERS.place.store(code, Ordering::Relaxed);
             state
                 .notifications
                 .place
@@ -92,10 +111,19 @@ async fn find(
     store: Option<&Store>,
     home: Option<&Arc<HomeAdmissionHttpService>>,
 ) -> Result<Place> {
-    let (Some(store), Some(service)) = (store, home) else {
+    let Some(store) = store else {
         return Ok(Place::Main);
     };
-    let Some(ledger) = service.ledger().await else {
+    let opened = match home {
+        Some(service) => service.ledger().await.map(|ledger| (service, ledger)),
+        None => None,
+    };
+    let Some((service, ledger)) = opened else {
+        // The rows left behind by the move were sent long ago.
+        ensure!(
+            !store.notifications_may_have_moved().await?,
+            "the deliveries are in the Home, which is not here"
+        );
         return Ok(Place::Main);
     };
     let tables = ledger.clone();
@@ -107,16 +135,16 @@ async fn find(
         );
     }
     let read = ledger.clone();
-    Ok(
-        if spawn_blocking(move || read.read(ledger::moved)).await?? {
-            Place::Home(Home {
-                ledger,
-                service: Arc::downgrade(service),
-            })
-        } else {
-            Place::Main
-        },
-    )
+    let moved = spawn_blocking(move || read.read(ledger::moved)).await??;
+    store.note_notifications_moved(moved).await?;
+    Ok(if moved {
+        Place::Home(Home {
+            ledger,
+            service: Arc::downgrade(service),
+        })
+    } else {
+        Place::Main
+    })
 }
 
 /// Sends one push. It is repeatable: the push service sees the same topic and
@@ -141,6 +169,9 @@ impl EffectHandler for Push {
             let Some(Place::Home(home)) = place.as_deref() else {
                 anyhow::bail!("deliveries are not in the Home");
             };
+            if request.attempt_generation > 1 {
+                COUNTERS.repeated.fetch_add(1, Ordering::Relaxed);
+            }
             let group = home.claimed(request.effect_id).await?;
             let outcomes = match group.first().map(|first| first.endpoint_sha256.clone()) {
                 None => Vec::new(),

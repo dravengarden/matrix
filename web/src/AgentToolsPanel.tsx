@@ -279,8 +279,18 @@ export function SessionToolsSection({
     sessionId,
     (receive) => subscribeSessionTools(sessionId, receive),
   );
+  // Held, not `disabled`: that would drop focus from the switch just pressed.
+  const held = saving || sharedSaving || disabled;
   return (
-    <Box data-session-tools sx={{ py: heading ? 1.5 : 0 }}>
+    <Box
+      data-session-tools
+      aria-disabled={held || undefined}
+      sx={{
+        py: heading ? 1.5 : 0,
+        ...(held && { pointerEvents: "none" }),
+        ...(disabled && { opacity: 0.55 }),
+      }}
+    >
       <Stack direction="row" alignItems="center" justifyContent="space-between">
         <Typography variant="overline" color="text.secondary" sx={{ letterSpacing: 0.8 }}>
           {heading ? "Tools" : ""}
@@ -289,8 +299,9 @@ export function SessionToolsSection({
           (overridden(value.override) ? (
             <Button
               size="small"
-              disabled={saving || sharedSaving || disabled}
-              onClick={(): void => save(() => saveSessionTools(sessionId, { schema: 1 }))}
+              onClick={(): void => {
+                if (!held) save(() => saveSessionTools(sessionId, { schema: 1 }));
+              }}
             >
               Use {agentLabel(value.agent)} defaults
             </Button>
@@ -310,8 +321,9 @@ export function SessionToolsSection({
           caller={value.agent}
           value={value.effective}
           catalog={value.catalog}
-          disabled={saving || sharedSaving || disabled}
+          disabled={false}
           onChange={(next): void => {
+            if (held) return;
             const override = overrideFor(value.defaults, next);
             save(() => saveSessionTools(sessionId, override), {
               ...value,

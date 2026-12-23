@@ -24,6 +24,10 @@ export interface DeliveryOptions {
   policy: DeliveryPolicy;
 }
 
+export function sameDeliveryTarget(a: DeliveryTarget, b: DeliveryTarget): boolean {
+  return a.worker_epoch === b.worker_epoch && a.turn_id === b.turn_id;
+}
+
 async function fetchDeliveryOptions(
   session: string,
   signal?: AbortSignal,

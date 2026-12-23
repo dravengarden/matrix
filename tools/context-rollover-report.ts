@@ -234,7 +234,22 @@ export function aggregateRolloverReport(rows: readonly RawTurnRow[]): RolloverRe
     });
 }
 
+/** The turns of a session that moved to the home ledger are not in `events`. */
+function refuseMovedTranscripts(db: Database): void {
+  const moved = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+    .get()
+    ? (db
+        .query("SELECT count(*) AS n FROM settings WHERE key GLOB 'transcript_ledger:session:*'")
+        .get() as { n: number })
+    : { n: 0 };
+  if (moved.n > 0) {
+    throw new Error(`transcript_unavailable: ${moved.n} sessions have moved to the home ledger`);
+  }
+}
+
 export function readRolloverTurns(db: Database, since: number): RawTurnRow[] {
+  refuseMovedTranscripts(db);
   // One row per completed turn whose FIRST non-steering prompt opener is a
   // human prompt (never matching a later human steer on an automated turn).
   return db

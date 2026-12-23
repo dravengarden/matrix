@@ -15,8 +15,9 @@ struct HomeConfig {
     state_dir: std::path::PathBuf,
 }
 
-/// Tell the Store where its preferences are. Before anything reads them.
-pub async fn locate_preferences(args: &ServeArgs, store: Option<&Store>) -> anyhow::Result<()> {
+/// Tell the Store where its preferences and the sidebar orders are. Before
+/// anything reads them.
+pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::Result<()> {
     let Some(store) = store else {
         return Ok(());
     };
@@ -24,10 +25,32 @@ pub async fn locate_preferences(args: &ServeArgs, store: Option<&Store>) -> anyh
         store.use_project_environment_floor(floor.clone());
     }
     let home = args.home_admission_config.as_deref().map(state_dir);
+    let (home, floor) = (home.transpose()?, args.ledger_reader_floor.clone());
     store
-        .locate_preferences(home.transpose()?, args.ledger_reader_floor.clone())
+        .locate_preferences(home.clone(), floor.clone())
         .await
-        .context("locating the preferences")
+        .context("locating the preferences")?;
+    store
+        .locate_library(home, floor)
+        .await
+        .context("locating the sidebar orders")
+}
+
+/// Tell the Store where moved transcripts are, and settle which ones moved.
+/// Before the Hub restores the sessions. A ledger that cannot be read now makes
+/// its sessions unavailable, not the start.
+pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let Some(config) = args.home_admission_config.as_deref() else {
+        return Ok(());
+    };
+    store
+        .locate_transcripts(state_dir(config)?)
+        .await
+        .context("locating the transcripts")?;
+    if let Err(error) = store.settle_transcript_marks().await {
+        tracing::error!(error = %format!("{error:#}"), "the marks of moved transcripts are not settled");
+    }
+    Ok(())
 }
 
 pub(super) struct LedgerCheck {

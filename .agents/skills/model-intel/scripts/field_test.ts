@@ -415,6 +415,14 @@ test("readCacheTelemetryAudit fallback uses predecessor outside window, honors c
     assertEquals(audit.shadow_ttl_curves.length, 1);
     assertEquals(audit.shadow_ttl_curves[0]?.model, "unknown");
     assertEquals(audit.shadow_ttl_curves[0]?.renewed, false);
+
+    const moved = new Database(dbPath);
+    moved.exec("CREATE TABLE settings (key TEXT, value TEXT)");
+    moved.exec("INSERT INTO settings VALUES ('transcript_ledger:session:s1', '\"moved\"')");
+    moved.close();
+    // Its new turns are not in `events`: the report says that it is incomplete.
+    const partial = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals([partial.projection, partial.moved_sessions], ["incomplete", 1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -492,11 +500,31 @@ test("readCacheTelemetryAudit detects unprojected rollback turns despite stale c
     ins.run("s1", 3, inWindow - 300_000, JSON.stringify({ kind: "update", update: { sessionUpdate: "context_cleared" } }));
     ins.run("s1", 4, inWindow - 100_000, JSON.stringify({ kind: "update", update: { sessionUpdate: "user_message_chunk", promptOrigin: { actor: "human" }, content: { text: "after clear" } } }));
     ins.run("s1", 5, inWindow, JSON.stringify({ kind: "turn_end", stop_reason: "EndTurn", usage: { input_tokens: 2000, cached_input_tokens: 1800, uncached_input_tokens: 200 } }));
-    db.close();
+    db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
 
     const audit = readCacheTelemetryAudit(dbPath, 14, now);
     assertEquals(audit.source, "events_fallback");
+    assertEquals(audit.projection, "incomplete");
     assertEquals(audit.projection_complete, false);
+
+    // With both facts it is complete, until a session moves: its new turns are
+    // not in `events`, so nobody can say here whether their facts are missing.
+    db.query("INSERT INTO turn_cache_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      "s1", 1000, 5, inWindow, "codex", "3.6.32", "gpt-6.2-sol", "end_turn", "human", null, 0, 1, 2000, 1800, null,
+    );
+    const mark = db.query("INSERT INTO settings VALUES (?, ?)");
+    mark.run("transcript_ledger:in_use", "true");
+    const whole = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals([whole.projection, whole.projection_complete, whole.moved_sessions], ["complete", true, 0]);
+    mark.run("transcript_ledger:session:s1", '"moved"');
+    const moved = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals(moved.source, "turn_cache_facts");
+    assertEquals([moved.projection, moved.projection_complete, moved.moved_sessions], ["unknown", false, 1]);
+    assertEquals(moved.providers[0]?.turns, 2);
+    db.query("DELETE FROM turn_cache_facts WHERE turn_end_seq = 5").run();
+    const missing = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals([missing.projection, missing.moved_sessions], ["incomplete", 1]);
+    db.close();
     assertEquals(audit.providers[0]?.turns, 2);
     assertEquals(audit.providers[0]?.renewed_turns, 0);
     assertEquals(audit.shadow_ttl_curves.length, 0);

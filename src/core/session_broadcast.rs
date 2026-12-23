@@ -32,6 +32,7 @@ fn derive_session_meta(
     let mut meta = session.meta.clone();
     meta.worker_pinned = session.worker_background.pinned();
     meta.startup_failed = session.startup_failed();
+    meta.history_unavailable = session.history_reason();
     // Surface the soonest scheduled-draft fire so the session-row
     // clock badge can show it, without shipping the drafts here.
     meta.next_schedule_ms = session

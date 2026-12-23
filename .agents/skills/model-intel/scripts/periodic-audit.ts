@@ -520,10 +520,18 @@ export function renderMarkdown(report: PeriodicAuditReport): string {
       );
     }
     const ct = ft.cache_telemetry;
+    const state = [
+      ct.projection === "incomplete" ? "backfill incomplete" : "",
+      ct.moved_sessions > 0
+        ? `completeness unknown for ${ct.moved_sessions} moved sessions`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
     if (ct.providers.length > 0) {
       const fmtPct = (v: number | null) => (v !== null ? `${(v * 100).toFixed(1)}%` : "-");
       lines.push(
-        `### Prompt-cache telemetry (turn-level · source: ${ct.source}${ct.projection_complete ? "" : ", backfill incomplete"})`,
+        `### Prompt-cache telemetry (turn-level · source: ${ct.source}${state ? `, ${state}` : ""})`,
         "| Provider | Eligible turns | Usage cov | Cache cov | Cached input share | Uncached tokens | Renewed |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         ...ct.providers.map(
@@ -535,7 +543,7 @@ export function renderMarkdown(report: PeriodicAuditReport): string {
     }
     if (ct.coverage_regressions.length > 0) {
       lines.push(
-        ct.projection_complete ? "### Telemetry coverage regressions" : "### Telemetry coverage regressions (provisional — backfill incomplete)",
+        state ? `### Telemetry coverage regressions (provisional — ${state})` : "### Telemetry coverage regressions",
         ...ct.coverage_regressions.map(
           (r) =>
             `- ${r.provider} ${r.metric} [${r.comparison_kind}]: ${(r.previous_coverage * 100).toFixed(1)}% (${r.previous_version}, n=${r.previous_turns}) -> ${(r.current_coverage * 100).toFixed(1)}% (${r.current_version}, n=${r.current_turns})`,
@@ -613,6 +621,8 @@ export function formatLogfmt(report: PeriodicAuditReport): string {
         "cache_projection_complete",
         report.field_telemetry.cache_telemetry.projection_complete,
       ],
+      ["cache_projection", report.field_telemetry.cache_telemetry.projection],
+      ["cache_moved_sessions", report.field_telemetry.cache_telemetry.moved_sessions],
       [
         "telemetry_coverage_drops",
         report.field_telemetry.cache_telemetry.coverage_regressions.length,

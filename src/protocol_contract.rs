@@ -138,6 +138,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
         "parent_relation",
         "delegation_task_id",
         "startup_failed",
+        "history_unavailable",
         "sidebar_detached",
     ] {
         assert!(legacy.get(field).is_none(), "{field}");
@@ -292,6 +293,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         parent_relation: None,
         delegation_task_id: None,
         startup_failed: false,
+        history_unavailable: None,
         sidebar_detached: false,
         trigger: None,
         id: "sess-1".to_owned(),

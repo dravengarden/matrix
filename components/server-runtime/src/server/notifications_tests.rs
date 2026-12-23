@@ -158,6 +158,10 @@ async fn store_for(url: &str, root: &FsPath, owner: Option<&str>) -> Store {
 async fn storage_contract(url: &str, root: &FsPath) {
     let store = store_for(url, root, Some(OWNER)).await;
     let failure = Occurrence::call(SESSION, "c1", Category::Failure, 500);
+    for moved in [true, true, false] {
+        store.note_notifications_moved(moved).await.unwrap();
+        assert_eq!(store.notifications_may_have_moved().await.unwrap(), moved);
+    }
 
     // One occurrence, however often it is recorded.
     store.record_occurrence(&failure, 1_000).await.unwrap();
@@ -166,6 +170,8 @@ async fn storage_contract(url: &str, root: &FsPath) {
         store.due_intents(3_999, 10).await.unwrap().is_empty(),
         "the burst window"
     );
+    let oldest = store.oldest_due_notification(false).await.unwrap();
+    assert_eq!(oldest, Some(4_000));
     let due = store.due_intents(4_000, 10).await.unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].owner_user_id, OWNER);
@@ -193,6 +199,10 @@ async fn storage_contract(url: &str, root: &FsPath) {
         .unwrap();
     let pending = store.due_deliveries(60_000, 10).await.unwrap();
     assert_eq!(pending.len(), 2);
+    for (deliveries, oldest) in [(true, Some(60_000)), (false, None)] {
+        let found = store.oldest_due_notification(deliveries).await.unwrap();
+        assert_eq!(found, oldest);
+    }
     store
         .finish_delivery(&input.dedupe_key, "device-a", "sent")
         .await
