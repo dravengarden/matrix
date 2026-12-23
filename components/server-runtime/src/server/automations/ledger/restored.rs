@@ -1,9 +1,9 @@
 //! After a restore of the ledger no automation runs until its owner resumes
 //! it. A backup does not know what ran since, so its schedules and its waiting
 //! runs may repeat work that was done. Automations made later run normally.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -25,6 +25,17 @@ struct Record {
     dealt_with: Option<i64>,
     /// The owners to tell, each with the number of automations.
     untold: BTreeMap<String, usize>,
+}
+
+/// A run that has not started and would start by itself.
+const fn waits(state: RunState) -> bool {
+    matches!(
+        state,
+        RunState::Admitted
+            | RunState::DeferredQuota
+            | RunState::DeferredCapacity
+            | RunState::QueuedFollowup
+    )
 }
 
 impl ActorState {
@@ -82,22 +93,21 @@ impl Ledger {
 
     /// Settle the runs that wait as not run, and stop those that may live.
     async fn end_runs(&self, automation: &str, now_ms: i64) -> Result<()> {
-        // The end of one run can admit the next one.
+        // The end of one run can admit the next one, so look again each time.
+        // Each run is settled once: a second time would never end.
+        let mut settled = HashSet::new();
         while let Some(run) = self
             .require(automation)
             .await?
             .runs
             .into_iter()
-            .find(|run| {
-                matches!(
-                    run.state,
-                    RunState::Admitted
-                        | RunState::DeferredQuota
-                        | RunState::DeferredCapacity
-                        | RunState::QueuedFollowup
-                )
-            })
+            .find(|run| waits(run.state))
         {
+            ensure!(
+                settled.insert(run.id.clone()),
+                "a settled run still waits: {}",
+                run.id
+            );
             let not_run = SettleRunInput {
                 run_id: run.id,
                 terminal_state: RunState::Skipped,

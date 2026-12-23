@@ -2788,7 +2788,9 @@ equality, because a restore can also bring an older epoch back. What could not b
 observed counts as restored.
 
 Automations use it for the ledger: after a restore all are paused until the owner
-resumes them, waiting runs are settled as not run, and one notice says so. For the
+resumes them, waiting runs are settled as not run, and one notice says so. Two
+limits are accepted: a start that cannot observe the ledger file pauses them every
+time, and a push notice that was pending in the backup can go out again. For the
 other domains it only records so far and is shown as `files` in the diagnostics of
 the Home. How the ledger recovers does not change: that is still
 decided by `home-epoch.json`.
