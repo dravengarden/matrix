@@ -159,6 +159,10 @@ The Controller acknowledges the worker event that carries a refusal only once
 the hold is stored. If it cannot be stored in time, or the Controller stops
 first, the Machine reports the event again.
 
+A Machine that reads one of these signals from a failed worker start does not
+start another worker generation: that would ask the refused account again.
+Every other failed start falls back as before.
+
 After release the sessions that existed then each start once, one per account
 every 15 seconds, whatever reason their queue shows. This is decided for the
 queue and again at the Machine write.
@@ -182,6 +186,8 @@ runs on the single Machine that host policy pins.
 
 - Verified-by: `test:components/store/src/account_controls/claude_hold.rs::only_closed_codes_hold_the_account`
 - Verified-by: `test:components/store/src/account_controls/claude_hold.rs::text_quota_and_unknown_failures_hold_nothing`
+- Verified-by: `test:components/machine/src/machine_broker/tests/account_refusal.rs::a_refused_account_is_not_asked_again_by_another_generation`
+- Verified-by: `test:components/machine/src/machine_broker/tests/account_refusal.rs::any_other_failed_start_still_falls_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_rejected_sign_in_holds_the_account_until_the_next_one`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_requested_verification_holds_until_a_person_releases_it`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::steering_waits_for_the_hold_in_the_queue`
