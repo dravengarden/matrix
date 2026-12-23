@@ -976,12 +976,12 @@ ends with its last writer:
 
 | Writer today | Occurrence | Writer after the move |
 | --- | --- | --- |
-| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | Permission request; end of a native subagent | `session`. A moved transcript has no such batch, so from **Stage 6** on the Hub writes them after the ledger commit, like the states of notices. The inbox has an entry for a permission request, but none for the end of a subagent, which is an update: that one has to come from the rows. The sequence in the `dedupe_key` makes a second reading harmless |
+| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | Permission request; end of a native subagent | `session`. From **Stage 6** on the transcript track writes them for a moved session, in the commit of the main Store that advances `next_seq`. It takes them from the rows, because the inbox has no entry for the end of a subagent. `project_moved_notices` settles notices only |
 | End of a call (`managed_calls.rs:536`), in its transaction | `call`: completion or failure | `call`, in the commit that ends it |
 | Approval of a call (`coordinator.rs:1136`, `approval/recovery.rs:124`, `astra_gate.rs:248`), queued through the Hub | `approval` | `call`, in the commit that asks |
 | Advice about a watched session (`peer_notices/advisories.rs:107`), on its own | Peer needs input or is idle | `session` that owns the watch |
-| Incidents (`background_jobs.rs:235`, `323`, `790`), after the incident | `incident` | The owner of incidents, not decided here |
-| Session supervisor (`session_supervisor/notify.rs:74`), on its own; it needs to know whether the row is new | A session waits for its owner; sessions with one cause share a row | The owner of the supervisor, not decided here. The answer to its message says whether the operation was new |
+| Incidents (`background_jobs.rs:235`, `323`, `790`), after the incident | `incident` | `signal`, with the incidents themselves (their own track) |
+| Session supervisor (`session_supervisor/notify.rs:74`), on its own; it needs to know whether the row is new | A session waits for its owner; sessions with one cause share a row | The Supervisor slice. The answer to its message says whether the operation was new |
 
 Each sends one message to `principal:<user>` with today's `dedupe_key` as
 operation ID, so a repeated one changes nothing. The sender decides what its row
@@ -1001,8 +1001,15 @@ in `escalated_from` (`review_routing.rs:1461`).
   Those belong to the `session` that was created, not to a call.
 - The reader asks the owner of the ID and checks the parent, as the query does
   today. A missing receipt stays "unavailable", which refuses the escalation.
-- Old rows stay in the main Store with the old calls. 54 rows name a call that is
-  gone. Nothing deletes receipts today; in an actor they end with it.
+- **Import.** A receipt is copied with its owner: that of an ended call into the
+  call's index row (step 4 of "Move and return"), that of a delegation with its
+  session. Until then the reader asks the main Store.
+- **Receipts that nobody can read are not copied.** The query wants the parent
+  that asks, so a receipt whose parent is gone has no reader. On 2026-12-23 these
+  were all 54 of calls that are gone, and 33 of delegations. The import counts
+  them, reports the number and leaves them where they are. They end with the old
+  Store; nobody deletes them before. If the parent exists and the owner of the
+  receipt does not, the import stops: today there is no such row.
 
 **The daily model audit** opens the database file itself
 (`.agents/skills/model-intel/scripts/`), so every move takes rows away from it
@@ -1010,8 +1017,8 @@ without an error:
 
 | Reads | Breaks in | Needs |
 | --- | --- | --- |
-| `events`, to see whether `turn_cache_facts` is complete, and as a fallback (`cache-telemetry.ts:640-805`) | **Stage 6**: new turns of a moved session are not in `events`, so the check no longer notices a missing fact | The Store's own answer whether the projection is complete. No fallback to rows |
-| `turn_cache_facts` with `sessions` | Stage 7 | The same API |
+| `events`, to see whether `turn_cache_facts` is complete, and as a fallback (`cache-telemetry.ts:640-805`) | **Stage 6**: new turns of a moved session are not in `events`, so the check no longer notices a missing fact | The Store's own answer whether the projection is complete. No fallback to rows. Done by the track of `signal`, not here |
+| `turn_cache_facts` with `sessions` | Stage 7 | The same API, same track |
 | `managed_agent_calls` (`field.ts:225-285`) | Stage 9: only old calls | A page of completed calls |
 | `provider_usage_events` | When usage moves | With usage, not here |
 
@@ -1142,6 +1149,10 @@ pure function that the old code calls, and compares both on random input.
   that was still active as interrupted. A row also refuses later reports of its
   worker (`worker_tasks.rs`, `observe_worker_tasks`).
 
+- The transcript track writes the occurrences of moved sessions. Incidents and
+  the cache part of the model audit, which breaks in Stage 6, belong to the track
+  of `signal`. The session supervisor belongs to its own slice.
+
 #### Open points
 
 1. **Capacity rows and the index of calls** are new Core tables; track 1 owns the
@@ -1156,13 +1167,7 @@ pure function that the old code calls, and compares both on random input.
 4. **A stuck call** after a crash between dispatch and send, see above. It must
    end visibly and never send the prompt again. To be fixed after the bridge for
    Stage 6.
-5. **The audit breaks in Stage 6**, before calls move: it reads `events`. Its part
-   for `turn_cache_facts` has to be ready before that switch.
-6. **Notifications in Stage 6.** Somebody has to write the occurrences of the event
-   batch for a moved session. The rows are read for the notices already.
-7. **Incidents and the session supervisor** write notifications, but have no actor
-   yet.
-8. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+5. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
    with it in Stage 11.
 
 ### What the live switch still needs
