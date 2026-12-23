@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn a_rejected_sign_in_never_replaces_a_persons_hold_or_repeats_itself() {
         let held = AccountState::VerificationRequired;
-        let (old, new) = (login_reason("hawk", 4), login_reason("hawk", 5));
+        let (old, new) = (login_reason("mach-a", 4), login_reason("mach-a", 5));
         let keeps = |current: &str, next: &str| keeps((held, current), (held, next));
         assert!(keeps("verification_required", &old) && keeps(UNKNOWN_LOGIN, &old));
         assert!(!keeps(&old, UNKNOWN_LOGIN) && parse(UNKNOWN_LOGIN).is_none());
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_restore_replaces_only_what_a_sign_in_would_end() {
         let held = AccountState::VerificationRequired;
-        let login = login_reason("hawk", 4);
+        let login = login_reason("mach-a", 4);
         let keeps = |current: &str, next: &str| keeps((held, current), (held, next));
         assert!(!keeps(&login, RESTORED) && keeps(RESTORED, &login));
         for person in ["verification_required", "account_on_hold", UNKNOWN_LOGIN] {

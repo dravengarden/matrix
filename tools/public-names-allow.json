@@ -302,7 +302,6 @@
   "components/server/src/plugin_catalog_tests.rs": 2,
   "components/server/src/preference_http_tests.rs": 3,
   "components/server/src/session_task_stop_tests.rs": 7,
-  "components/store/src/account_controls/claude_hold.rs": 2,
   "components/store/src/account_controls/transition.rs": 4,
   "components/store/src/account_controls_tests.rs": 7,
   "components/store/src/client_auth.rs": 2,

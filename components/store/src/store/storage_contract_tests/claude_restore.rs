@@ -66,7 +66,7 @@ async fn a_restore_holds_every_claude_account_once(store: &Store) {
     let [fresh, limited, login, person, blocked] = &claude[..] else {
         unreachable!()
     };
-    let rejected = claude_hold::login_reason("hawk", 4);
+    let rejected = claude_hold::login_reason("mach-a", 4);
     set(store, limited, RateLimited, "rate_limited").await;
     set(store, login, HELD, &rejected).await;
     set(store, person, HELD, "account_on_hold").await;
