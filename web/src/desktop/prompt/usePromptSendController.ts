@@ -8,7 +8,11 @@ import { imageTokensInText, type Attachment } from "../../attachments";
 import { prepareUserPrompt } from "../../composer/slashCommandIntent";
 import type { SessionMeta } from "../../protocol";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
-import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../deliveryPolicy";
+import {
+  cachedDeliveryOptions,
+  readDeliveryOptionsRetrying,
+  sameDeliveryTarget,
+} from "../../deliveryPolicy";
 import {
   addDraft,
   currentTurnPrompt,
@@ -18,6 +22,7 @@ import {
   submitPrompt,
   wrapUpPrompt,
 } from "../../store";
+import { readSteerOptions, runAuthoredNext } from "../../store/currentTurnSend";
 import { rt } from "../../store/state";
 import { newPromptSubmissionCmid, recordLastSubmittedPending } from "../promptBuffer";
 import type { EditorBinding, PromptSendCapture } from "../stage/promptTargetStore";
@@ -92,17 +97,17 @@ async function deliverCaptured(
     case "wrap_up": {
       // Read the live admission policy for the captured session. Never replace
       // a target known at activation with a newer worker/turn after an await.
-      const options = await readDeliveryOptionsRetrying(sessionId);
-      const target = request.target ?? lastTarget ?? options.target;
-      if (
-        !target ||
-        target.turn_id !== options.target?.turn_id ||
-        target.worker_epoch !== options.target.worker_epoch
-      ) {
+      const options =
+        request.mode === "wrap_up"
+          ? await readDeliveryOptionsRetrying(sessionId)
+          : // A failed read proves nothing about the turn, and nothing was sent.
+            await readSteerOptions(sessionId);
+      const target = request.target ?? lastTarget ?? options?.target;
+      if (!target || !options?.target || !sameDeliveryTarget(target, options.target)) {
         if (request.mode === "wrap_up")
           throw new Error("The active turn changed. Send to the queue instead.");
         // The chosen turn ended first. Never steer a newer one: run it next.
-        return deliverCaptured(capture, text, { mode: "front" }, undefined);
+        return runAuthoredNext(sessionId, text, atts, cmid);
       }
       if (request.mode === "wrap_up") {
         if (!options.wrap_up_steering || options.paused || options.editing) {
@@ -114,7 +119,7 @@ async function deliverCaptured(
           !options.steer ||
           (request.mode === "tool_boundary" && !options.controls.next_checkpoint)
         ) {
-          throw new Error("The active turn cannot accept this delivery.");
+          return runAuthoredNext(sessionId, text, atts, cmid);
         }
         await currentTurnPrompt(
           sessionId,
