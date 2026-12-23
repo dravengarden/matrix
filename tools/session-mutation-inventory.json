@@ -1519,7 +1519,7 @@
   "components/store/src/store/policy_profiles/mod.rs": {
     "call:rollback_parity": 1
   },
-  "components/store/src/store/policy_profiles/registry.rs": {
+  "components/store/src/store/policy_profiles/rules.rs": {
     "call:rollback_parity": 1
   },
   "components/store/src/store/portolan.rs": {

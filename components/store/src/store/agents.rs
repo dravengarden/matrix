@@ -64,14 +64,10 @@ macro_rules! private_rows {
             ) -> Result<()> {
                 let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
                     .bind(owner).fetch_all(&mut **tx).await?;
-                for raw in folders {
-                    ensure!(serde_json::from_str::<serde_json::Value>(&raw)?["default_agent_id"]!=id,"agent_in_use");
-                }
+                rules::no_folder_uses(id, folders.iter())?;
                 let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
                     .bind(owner).fetch_all(&mut **tx).await?;
-                for raw in routes {
-                    ensure!(!serde_json::from_str::<Vec<String>>(&raw)?.iter().any(|s|s==id),"agent_in_use");
-                }
+                rules::no_route_uses(id, routes.iter())?;
                 Ok(())
             }
         }
@@ -81,9 +77,11 @@ private_rows!(super::PostgresStorage, sqlx::Postgres);
 private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
 pub mod replacement;
+pub(super) mod rules;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used)]
 pub mod sequence;
+pub(super) mod source;
 pub mod stable;
 pub struct AgentChange<'a> {
     pub id: &'a str,
@@ -113,26 +111,6 @@ impl Account {
             "unset"
         }
     }
-}
-
-fn validate_name(owner: &str, name: &str) -> Result<()> {
-    ensure!(
-        !owner.is_empty()
-            && super::provider_accounts::label_valid(name)
-            && name.trim() == name
-            && !name.contains('@'),
-        "invalid_agent_name"
-    );
-    Ok(())
-}
-
-fn next_revision(edit: Option<(i64, bool)>) -> Result<i64> {
-    let revision = edit
-        .map_or(0, |e| e.0)
-        .checked_add(1)
-        .context("revision exhausted")?;
-    ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
-    Ok(revision)
 }
 
 struct Prepared<'a> {
@@ -227,20 +205,7 @@ impl Store {
             }
             combined.restrict(&policy);
         }
-        let concurrency = combined.concurrency.context("rollback_mismatch")?;
-        ensure!(
-            concurrency > 0 && concurrency <= definition.concurrency,
-            "profile_widening"
-        );
-        definition.concurrency = concurrency;
-        if definition.tools.is_empty()
-            && combined
-                .tools
-                .as_ref()
-                .is_some_and(std::collections::BTreeSet::is_empty)
-        {
-            definition.explicit_empty_tools = true;
-        }
+        rules::adopted(&mut definition, &combined)?;
         self.project_additions(owner, &mut definition, &previous, set)
             .await?;
         let write = Write::Adopt(expected, set);
@@ -271,10 +236,7 @@ impl Store {
 
     /// The number for the next private revision of an Agent.
     pub async fn next_private_revision(&self, owner: &str, id: &str) -> Result<i64> {
-        let lowest: Option<i64> = both!(self, db, {
-            sql::query_scalar("SELECT MIN(revision) FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision>=$3")
-                .bind(owner).bind(id).bind(PRIVATE_REVISIONS).fetch_one(&db.pool).await?
-        });
+        let lowest = self.catalog().lowest(owner, id, PRIVATE_REVISIONS).await?;
         Ok(lowest.map_or(9_007_199_254_740_991, |number| number - 1))
     }
 
@@ -362,12 +324,7 @@ impl Store {
     }
 
     pub async fn agents(&self, owner: &str) -> Result<Vec<(String, Agent)>> {
-        let ids: Vec<String> = both!(self, db, {
-            sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 ORDER BY name,id")
-                .bind(owner)
-                .fetch_all(&db.pool)
-                .await?
-        });
+        let ids = self.catalog().ids(owner).await?;
         let mut agents = Vec::with_capacity(ids.len());
         for id in ids {
             let agent = self.agent(owner, &id).await?.context("missing Agent")?;
@@ -377,24 +334,11 @@ impl Store {
     }
 
     pub async fn generated_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
-        Ok(both!(self, db, {
-            sql::query_scalar(
-                "SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key IS NOT NULL AND alias_of IS NULL",
-            )
-            .bind(owner)
-            .fetch_all(&db.pool)
-            .await?
-        }))
+        self.catalog().generated(owner).await
     }
 
     pub async fn generated_agent_id(&self, owner: &str, key: &str) -> Result<Option<String>> {
-        Ok(both!(self, db, {
-            sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key=$2")
-                .bind(owner)
-                .bind(key)
-                .fetch_optional(&db.pool)
-                .await?
-        }))
+        self.catalog().generated_by(owner, key).await
     }
 
     pub async fn create_agent(
@@ -450,48 +394,12 @@ impl Store {
         self.write_agent(owner, id, name, definition, write).await
     }
 
-    /// A Blueprint can remove existing tool/skill selections or rename
-    /// the head. No mutable credential, placement or role binding is copied.
     pub async fn revise_agent_blueprint(&self, owner: &str, change: AgentChange<'_>) -> Result<()> {
         let current = self
             .agent(owner, change.id)
             .await?
             .context("unknown agent")?;
-        ensure!(
-            !current.archived && current.current_revision == change.expected,
-            "agent_conflict"
-        );
-        let mut next = current.definition;
-        if next.model != change.defaults.model || next.effort != change.defaults.effort {
-            ensure!(
-                change.session.is_none()
-                    && change.commit.confirmation.is_some()
-                    && stable::configuration(&next) == stable::configuration(change.defaults),
-                "fresh_cardea_step_up_required"
-            );
-            next = change.defaults.clone();
-        }
-        let mut name = current.name;
-        let fields = change.fields.as_object().context("invalid agent fields")?;
-        for (key, value) in fields {
-            match key.as_str() {
-                "delete" if value == true && fields.len() == 1 && change.session.is_none() => {}
-                "name" => name = value.as_str().context("invalid name")?.into(),
-                "model" if value == &next.model => {}
-                "effort" if value == &next.effort => {}
-                "tools" | "skills" => {
-                    let list = if key == "tools" {
-                        &mut next.tools
-                    } else {
-                        &mut next.skills
-                    };
-                    let after: Vec<String> = serde_json::from_value(value.clone())?;
-                    ensure!(after.iter().all(|v| list.contains(v)), "agent widening");
-                    *list = after;
-                }
-                _ => anyhow::bail!("unresolved agent effect"),
-            }
-        }
+        let (name, next) = rules::planned(current, &change)?;
         self.write_agent(owner, change.id, &name, &next, Write::Blueprint(change))
             .await?;
         Ok(())
@@ -508,11 +416,7 @@ impl Store {
                 .agent_revision(owner, id, expected)
                 .await?
                 .context("agent_conflict")?;
-            ensure!(
-                prior.runtime == definition.runtime && prior.account_id == definition.account_id,
-                "agent_identity_fixed"
-            );
-            return Ok(prior.required_policy_schema.is_some());
+            return rules::keeps_identity(&prior, definition);
         }
         Ok(false)
     }
@@ -552,11 +456,11 @@ impl Store {
             selections,
             blueprint,
         } = write.prepare();
-        validate_name(owner, name)?;
+        rules::validate_name(owner, name)?;
         definition.validate()?;
         let guarded = self.check_edit(owner, id, definition, edit).await?;
-        let payload = revision_payload(definition, guarded, selections)?;
-        let revision = next_revision(edit)?;
+        let payload = rules::revision_payload(definition, guarded, selections)?;
+        let revision = rules::next_revision(edit)?;
         let approval = patch_authorization();
         let operation = format!("agent-{id}-{revision}");
         let barrier = self.portolan.admit().await?;
@@ -819,16 +723,4 @@ fn patch_authorization() -> Option<std::sync::Arc<super::portolan::authorization
             super::portolan::authorization::Purpose::AgentPatch { .. }
         )
     })
-}
-
-fn revision_payload(
-    definition: &AgentRevision,
-    guarded: bool,
-    selections: Option<&[super::policy_profiles::registry::Selection]>,
-) -> Result<String> {
-    let mut persisted = definition.clone();
-    if guarded || selections.is_some_and(|pins| pins.iter().any(|p| !p.id.starts_with("pol-"))) {
-        persisted.required_policy_schema = Some(1);
-    }
-    Ok(serde_json::to_string(&persisted)?)
 }

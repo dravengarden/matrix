@@ -1333,22 +1333,21 @@ mod tests {
                 "store/agents.rs",
                 "store/agents/replacement.rs",
                 "store/agents/sequence.rs",
+                // The reads outside a change, but for those named here.
+                "store/agents/source.rs",
                 "store/agents/stable.rs",
-                "store/card_reads.rs",
                 "store/copy.rs",
                 // The target of a binding.
                 "store/p10_management/profiles.rs",
                 "store/p10_management/tests.rs",
                 "store/policy_profiles/catalog.rs",
                 "store/policy_profiles/defaults.rs",
-                "store/policy_profiles/editor.rs",
                 "store/policy_profiles/fence.rs",
                 "store/policy_profiles/pins.rs",
                 "store/policy_profiles/registry.rs",
                 "store/portolan.rs",
                 "store/portolan/baseline.rs",
                 "store/portolan/routes.rs",
-                "store/reader_floor.rs",
                 // The revision that a new session is bound to.
                 "store/session_agents.rs",
                 // The agent that a shortlist or a custom endpoint is for.

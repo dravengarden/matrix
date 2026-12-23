@@ -1,6 +1,8 @@
 //! Revisioned maintenance of existing Route candidates. Membership can
 //! narrow in original order. P5 remains responsible for new routing choices.
 use super::{BlueprintCommit, Edit, StorageBackend, Store, sql};
+use crate::store::agents::rules;
+pub use crate::store::agents::rules::narrowing;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -38,20 +40,9 @@ pub(in crate::store) fn document(
             .to_string(),
     )
 }
-pub fn narrowing(before: &[String], after: &[String]) -> bool {
-    let mut iter = before.iter();
-    !after.is_empty() && after.iter().all(|item| iter.any(|prior| prior == item))
-}
-
 impl Store {
     pub async fn route_revision(&self, owner: &str, id: &str) -> Result<i64> {
-        Ok(both!(self, db, {
-            sql::query_scalar("SELECT revision FROM routes WHERE owner_user_id=$1 AND id=$2")
-                .bind(owner)
-                .bind(id)
-                .fetch_one(&db.pool)
-                .await?
-        }))
+        self.catalog().route_revision(owner, id).await
     }
     pub async fn revise_route(&self, owner: &str, change: Change<'_>) -> Result<()> {
         let guard = self.portolan.admit().await?;
@@ -110,18 +101,7 @@ impl Store {
                 .bind(change.id)
                 .fetch_one(&mut *tx)
                 .await?;
-                if let Some(raw) = prior {
-                    let old: crate::store::reader_floor::RouteOverlay = serde_json::from_str(&raw)?;
-                    old.validate()?;
-                    ensure!(
-                        change.privileged
-                            || overlay
-                                .allowed_models
-                                .iter()
-                                .all(|m| old.allowed_models.contains(m)),
-                        "route widening"
-                    );
-                }
+                rules::narrows_overlay(prior.as_deref(), overlay, change.privileged)?;
                 sql::query("UPDATE routes SET overlay=$3,schema_version=2 WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(change.id).bind(serde_json::to_string(overlay)?).execute(&mut *tx).await?;
             }
             let stored: Option<String> =
@@ -161,18 +141,7 @@ impl Store {
     ) -> Result<i64> {
         let guard = self.portolan.admit().await?;
         let ids = &route.agent_ids;
-        ensure!(
-            matches!(route.class.as_str(), "routine" | "elevated" | "critical")
-                && (1..=16).contains(&ids.len())
-                && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len(),
-            "invalid_route"
-        );
-        if let Some(o) = &route.overlay {
-            o.validate()?;
-        }
-        if let Some(p) = &route.pins {
-            ensure!(p.len() == ids.len(), "invalid_route");
-        }
+        rules::valid_route(route)?;
         let schema = if route.overlay.is_some() { 2_i64 } else { 1 };
         let next = route.revision.checked_add(1).context("agent_conflict")?;
         both!(self, db, {

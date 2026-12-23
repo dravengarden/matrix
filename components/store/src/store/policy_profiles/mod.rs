@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::store) mod fence;
 pub use fence::Reservation;
 pub mod registry;
+mod rules;
 pub mod snapshot;
 #[cfg(test)]
 mod tests;
