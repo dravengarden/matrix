@@ -17,6 +17,9 @@ const fn occupies(state: RunState) -> bool {
         && !matches!(state, RunState::DeferredQuota | RunState::DeferredCapacity)
 }
 
+/// The kind of a run's lease on its session.
+const RUN: &str = "automation_run";
+
 fn at_most(limit: i64) -> usize {
     usize::try_from(limit.clamp(1, 200)).unwrap_or(200)
 }
@@ -514,7 +517,41 @@ impl Ledger {
         self.change_run(run, turn).await
     }
 
+    /// The unfinished runs, and only they, hold their session.
+    pub(super) async fn reset_leases(&self) -> Result<()> {
+        let states = self.all().await?.into_iter();
+        let runs = states.flat_map(|state| state.runs);
+        let held: Vec<_> = runs
+            .filter(|run| run.state.has_started_execution())
+            .filter_map(|run| Some((run.session_id?, run.id)))
+            .collect();
+        self.store.reset_work_leases(RUN, &held).await
+    }
+
+    /// Let go of a session unless its run is still unfinished. If this fails,
+    /// the session stays held until the next start.
+    async fn end_lease(&self, session: &str, id: &str) {
+        let ended = async {
+            let run = self.find_run(id).await?.map(|(_, run)| run);
+            let held = run.is_some_and(|run| {
+                run.state.has_started_execution() && run.session_id.as_deref() == Some(session)
+            });
+            if !held {
+                self.store.end_work_lease(session, RUN, id).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = ended.await {
+            tracing::warn!(run = %id, %session, %error, "the session of an ended run stays held");
+        }
+    }
+
+    /// The run gets its session, which it holds from before until it has ended.
     pub async fn bind_automation_run_launch(&self, input: &BindRunLaunchInput<'_>) -> Result<bool> {
+        let (session, run) = (input.session_id, input.run_id);
+        if !self.store.take_work_lease(session, RUN, run).await? {
+            return Ok(false);
+        }
         let turn = json!({
             "type": "bind", "run_id": input.run_id,
             "expected_pause_epoch": input.expected_pause_epoch,
@@ -528,7 +565,11 @@ impl Ledger {
             "base_state_version": input.base_state_version,
             "now_ms": input.now_ms,
         });
-        self.change_run(input.run_id, turn).await
+        let bound = self.change_run(run, turn).await?;
+        if !bound {
+            self.end_lease(session, run).await;
+        }
+        Ok(bound)
     }
 
     pub async fn record_automation_run_report(
@@ -621,6 +662,9 @@ impl Ledger {
             .await?
             .context("run_not_found")?;
         if run.state.is_terminal() {
+            if let Some(session) = &run.session_id {
+                self.end_lease(session, id).await;
+            }
             return Ok(SettleRunResult {
                 settled: false,
                 run,
@@ -660,6 +704,9 @@ impl Ledger {
         if value["settled"] == true {
             body.run = Some(run.clone());
             self.put_body(id, &body).await?;
+        }
+        if let Some(session) = &run.session_id {
+            self.end_lease(session, id).await;
         }
         Ok(SettleRunResult {
             settled: value["settled"] == true,

@@ -347,6 +347,10 @@
   "components/server-runtime/src/server/automations/ledger.rs": {
     "call:set_agent_use": 1
   },
+  "components/server-runtime/src/server/automations/ledger/runs.rs": {
+    "call:reset_work_leases": 1,
+    "call:take_work_lease": 1
+  },
   "components/server-runtime/src/server/automations/ledger/stage.rs": {
     "call:add_private_revision": 1
   },
@@ -1954,6 +1958,10 @@
     "call:admit_widget_write": 1,
     "ordering:order_session_clear": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/store/src/store/session_work/leases.rs": {
+    "sql:delete_from:session_work_leases": 2,
+    "sql:insert_into:session_work_leases": 1
   },
   "components/store/src/store/sqlite.rs": {
     "call:insert_session_idempotent": 1,

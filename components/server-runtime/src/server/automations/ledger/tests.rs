@@ -19,13 +19,13 @@ const LIMITS: AdmissionLimits = AdmissionLimits {
     manual_run_min_interval_ms: 60_000,
 };
 
-async fn rig() -> (Fixture, Automations) {
+pub(super) async fn rig() -> (Fixture, Automations) {
     let fixture = fixture().await;
     let home = Automations::install(&fixture.state).await;
     (fixture, home)
 }
 
-fn ledger(state: &AppState) -> &Ledger {
+pub(super) fn ledger(state: &AppState) -> &Ledger {
     state.automations.ledger().unwrap()
 }
 
@@ -167,7 +167,7 @@ pub(in crate::server) fn admitted(outcome: AdmitRunOutcome) -> AutomationRunReco
 }
 
 /// An approved automation with a run that is ready to send its prompt.
-async fn prepared(ledger: &Ledger, slug: &str) -> String {
+pub(super) async fn prepared(ledger: &Ledger, slug: &str) -> String {
     let input = stage_input(OWNER_ID, slug, slug, &manual());
     let staged = ledger.stage_automation_revision(&input).await.unwrap();
     approve(ledger, &staged, None).await.unwrap();
@@ -293,6 +293,7 @@ async fn a_revision_is_staged_approved_and_runs_on_its_schedule() {
             .await
             .unwrap()
     );
+    fixture.add("session", "codex", false).await;
     let bind = BindRunLaunchInput {
         run_id: &run.id,
         expected_pause_epoch: active.pause_epoch,

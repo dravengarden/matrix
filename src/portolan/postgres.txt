@@ -164,6 +164,7 @@ session_widget_html_stages
 session_widget_html_versions
 session_widget_interactions
 session_widgets
+session_work_leases
 session_worker_task_observations
 sessions
 settings

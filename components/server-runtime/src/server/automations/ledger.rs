@@ -11,6 +11,8 @@
 //! transaction and never keep it while a prompt or a network call is sent.
 
 mod import;
+#[cfg(all(test, target_os = "linux"))]
+mod lease_tests;
 mod runs;
 mod stage;
 #[cfg(all(test, target_os = "linux"))]
@@ -162,6 +164,7 @@ impl Ledger {
         ledger.import().await?;
         let _held = ledger.lock().await;
         ledger.mark_orphans().await?;
+        ledger.reset_leases().await?;
         ledger.store.set_agent_use(ledger.agent_use_check());
         Ok(ledger)
     }
