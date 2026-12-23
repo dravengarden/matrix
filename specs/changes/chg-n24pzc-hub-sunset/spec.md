@@ -1395,6 +1395,54 @@ stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
 only the call's side.
 
+#### Messages to a session that has moved
+
+Proposal of the calls track, to be agreed with the session track. Calls,
+commands, watches and notices are still rows of the main Store. The Controller
+sends these commands to `session:<id>`; nobody else may.
+
+`work` is a kind (`call`, `command`, `workflow`, `watch`) and an ID. A watch is
+named by the digest of its key.
+
+| Command | Operation ID | Session answers |
+| --- | --- | --- |
+| `Lease { work, role, deadline }`, role `owner` or `participant` | `lease/<work>` | `Granted { born_at, clear_generation }`, or `Refused`: `trashed`, `reserved`, `deleted` |
+| `Keep { work }` | `keep/<work>` | `Kept`, or `Ended` when the lease is gone |
+| `End { work }` | `end/<work>` | `Ended`, also when there was none |
+| `Tell { notice, text, source, clear_generation, ends }` | `tell/<notice>` | `Queued`, or `Dropped`: `cleared`, `deleted`. `ends` names a lease that ends in the same turn |
+| `Untell { notice }` | `untell/<notice>` | `Withdrawn`, or `Late` when it is being sent or was sent |
+| `Round { call, text }` | `round/<call>` | `Taken`, or `Refused`: `trashed`, `reserved`, `deleted`, `closing`. Needs the lease of the call in this session |
+| `Drop { call }` | `drop/<call>` | `NeverStarted`, or `Late` |
+
+The answer comes only from the first commit, so there is one read, `look`. It
+gives the state of the named leases, notices and rounds:
+
+| Item | States |
+| --- | --- |
+| Lease | `granted`, `kept`, `ended`, `unknown` |
+| Notice | `waiting`, `sending`, `sent`, `unconfirmed`, `dropped`, `withdrawn`, `unknown` |
+| Round | `waiting`, `sending`, `started { after_seq }`, `unconfirmed`, `never_started`, `unknown` |
+
+Rules:
+
+- **Admission** is lease, insert, keep, start. A lease that was not kept ends at
+  its deadline. The work starts only after `Kept`. If `Keep` answers `Ended`, the
+  work ends without having started, so a slow Controller cannot leave work that
+  the session does not know. After a crash the row exists and `Keep` is repeated;
+  without a row the deadline ends the lease.
+- **A lease blocks** Trash, reservation and deletion until it ends, for the child
+  of a call and the target of a watch as well. A watch does not hold a crashed
+  target, as today.
+- **`unknown` means that the session never took the command.** The same command
+  with the same ID may then be sent again. The session keeps the state of an item
+  while its lease is open, and of a notice until its row is settled.
+- **`unconfirmed` is final for sending.** Neither side sends that prompt or notice
+  again. Later rows of the transcript may still settle it.
+- **Echo, answer, usage and end of the turn** are not in these messages. They are
+  read from the transcript after `after_seq`, and notices settle through
+  `project_moved_notices`.
+- **An error or no answer** changes nothing. The Controller looks and tries again.
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
