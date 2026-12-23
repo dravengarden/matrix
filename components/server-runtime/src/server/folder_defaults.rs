@@ -424,12 +424,7 @@ mod tests {
             fingerprint: None,
         };
         let mut machines = vec![machine("remote", "remote"), machine("local-host", "local")];
-        let policy = crate::project_placement::Configuration {
-            schema: 1,
-            revision: "test".into(),
-            default_runtime_machine_id: None,
-            machines: Default::default(),
-        };
+        let policy = crate::project_placement::Configuration::bootstrap(None);
         assert_eq!(
             select_workspace(&machines, &policy, |_| true, None, Some("suger")).unwrap(),
             ("local-host".into(), "project-id".into())

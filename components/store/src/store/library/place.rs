@@ -104,13 +104,13 @@ impl Home {
     }
 
     /// The next list to store. None ends the sender.
-    fn next(&self) -> Option<Command> {
+    fn next(&self) -> Option<(Key, Vec<String>)> {
         let mut state = self.state.lock();
         let key = state.unsent.first().cloned();
         state.sending = key.is_some();
         let key = key?;
         let keys = state.lists.get(&key).cloned().unwrap_or_default();
-        Some(Command::SetOrder { key, keys })
+        Some((key, keys))
     }
 
     /// Store the unsent lists, one at a time, until none is left. A newer
@@ -128,14 +128,17 @@ impl Home {
         }
         let home = Arc::clone(self);
         tokio::spawn(async move {
-            while let Some(command) = home.next() {
-                let Command::SetOrder { key, keys } = &command;
-                let stored = commands.command(command.clone()).await;
+            while let Some((key, keys)) = home.next() {
+                let command = Command::SetOrder {
+                    key: key.clone(),
+                    keys: keys.clone(),
+                };
+                let stored = commands.command(command).await;
                 {
                     let mut state = home.state.lock();
                     state.stalled = stored.is_err();
-                    if stored.is_ok() && state.lists.get(key) == Some(keys) {
-                        state.unsent.remove(key);
+                    if stored.is_ok() && state.lists.get(&key) == Some(&keys) {
+                        state.unsent.remove(&key);
                     }
                     state.sending = stored.is_ok() || !commands.closed();
                 }

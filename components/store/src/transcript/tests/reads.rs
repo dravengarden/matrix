@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::import::{Old, gate, small};
 use super::{directory, open_home};
 use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
 use crate::store::Store;
+use crate::store::fixtures::session;
 use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
 use crate::transcript::import::{Handover, copy, finish, is_moved};
 
@@ -32,6 +33,7 @@ fn expected(whole: &[Row], find: &Find<'_>) -> Vec<Row> {
         let is = |kind: &Kind| match kind {
             Kind::Event(name) => label.event.as_deref() == Some(name),
             Kind::Update(name) => label.update.as_deref() == Some(name),
+            Kind::Unknown => unreachable!("not asked here"),
         };
         find.range.contains(&row.seq)
             && (find.kinds.is_empty() || find.kinds.iter().any(is))
@@ -110,7 +112,33 @@ pub(super) async fn answers(store: &Store, id: &str, forks: &[String]) -> Vec<St
         let mut rows = store.forked_transcript(id, fork).await.unwrap();
         all.push(ask(&mut rows).await);
     }
+    all.push(restored(store, id).await);
     all
+}
+
+/// What a start of the Controller learns about the session.
+async fn restored(store: &Store, id: &str) -> String {
+    let index = store.load_restore_index().await.unwrap();
+    let row = index.into_iter().find(|row| row.meta.id == id).unwrap();
+    assert_eq!(row.unavailable, None);
+    let tail = store.load_restore_tail(id, row.event_count).await.unwrap();
+    if let Some(history) = &tail.history {
+        assert_eq!(history.event_count, row.event_count);
+        assert_eq!(history.next_seq, row.next_seq);
+    }
+    let unused = [None, Some(2), Some(row.next_seq)].map(|to| row.startup_history_only(to));
+    format!(
+        "{:?} {:?} {:?} {} {:?} {:?} {:?} {:?} {}",
+        (row.event_count, row.next_seq),
+        (row.first_event_seq, row.last_event_seq),
+        row.context_marker,
+        row.awaiting_provider_recovery,
+        row.last_event_at_ms,
+        row.context_has_user_message(),
+        unused,
+        tail.events,
+        tail.reached_start,
+    )
 }
 
 /// The rows of a [`small`] session.
@@ -239,6 +267,163 @@ async fn the_marks_follow_the_ledger_at_start() {
     }
     assert_eq!(count(&old.store, "never").await.unwrap(), ROWS);
     assert!(count(&old.store, "elsewhere").await.is_err());
+}
+
+#[tokio::test]
+async fn a_start_learns_the_same_about_a_moved_session() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    let update = |kind: &str| json!({"kind":"update","update":{"sessionUpdate":kind}});
+    let status = |status: &str| json!({"kind":"lifecycle","status":status});
+    let switched = |resumed: bool| json!({"kind":"update","update":{"sessionUpdate":"agent_switched","resumesNative":resumed}});
+    let refused = "Provider authentication required - sign in";
+    let crashed = |detail: &str| json!({"kind":"lifecycle","status":"crashed","detail":detail});
+    let end = |detail: Option<&str>| json!({"kind":"turn_end","stop_reason":"x","detail":detail});
+    let (prompt, usage) = (update("user_message_chunk"), update("usage_update"));
+    let sessions = [
+        vec![],
+        vec![status("starting"), status("running"), usage.clone()],
+        vec![status("starting"), status("busy")],
+        vec![status("starting"), json!({"kind":"update","update":{}})],
+        vec![prompt.clone(), usage.clone(), status("exited")],
+        vec![prompt.clone(), update("context_cleared"), usage],
+        vec![prompt.clone(), switched(false)],
+        vec![prompt, switched(true)],
+        vec![crashed(refused)],
+        vec![crashed(refused), status("crashed")],
+        vec![crashed(refused), end(None)],
+        vec![end(Some(refused)), status("running")],
+        // More rows than one step reads.
+        std::iter::once(update("agent_message_chunk"))
+            .chain(std::iter::repeat_n(status("running"), 600))
+            .collect(),
+    ];
+    let located = old.store.locate_transcripts(home.path().to_owned());
+    located.await.unwrap();
+    let mut before = Vec::new();
+    for (index, rows) in sessions.iter().enumerate() {
+        let id = format!("s{index}");
+        old.store.insert_session(&session(&id)).await.unwrap();
+        for (seq, row) in rows.iter().enumerate() {
+            let insert = "INSERT INTO events(session_id,seq,ts_ms,payload) VALUES(?,?,?,?)";
+            let seq = i64::try_from(seq).unwrap();
+            let values = rusqlite::params![id, seq, 1_000 + seq, row.to_string()];
+            old.db.execute(insert, values).unwrap();
+        }
+        let next = i64::try_from(rows.len()).unwrap();
+        let set = "UPDATE sessions SET next_seq=? WHERE id=?";
+        old.db.execute(set, rusqlite::params![next, id]).unwrap();
+        before.push(restored(&old.store, &id).await);
+    }
+    // Only what never did anything counts as unused.
+    for (index, before) in before.iter().enumerate() {
+        let unused = before.contains("[true, true, true]");
+        assert_eq!(unused, [0, 1, 8, 9].contains(&index), "{index}: {before}");
+    }
+    for (index, before) in before.iter().enumerate() {
+        let id = format!("s{index}");
+        let moved = finish(&old.gate, &old.store, &ledger, &id, Handover::default(), 5).await;
+        assert!(moved.unwrap().is_some());
+        old.db
+            .execute("DELETE FROM events WHERE session_id=?", [&id])
+            .unwrap();
+        assert_eq!(&restored(&old.store, &id).await, before, "{id}");
+    }
+}
+
+/// Neither a damaged row nor a lost ledger stops the start, or shows a moved
+/// session with the old rows.
+#[tokio::test]
+async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    for id in ["damaged", "tail", "good", "stays"] {
+        small(&old, id).await;
+    }
+    for id in ["damaged", "tail", "good"] {
+        let moved = finish(&old.gate, &old.store, &ledger, id, Handover::default(), 5).await;
+        assert!(moved.unwrap().is_some());
+    }
+    let start = async |store: &Store| -> Vec<(String, bool, bool)> {
+        let all = std::collections::HashSet::from(
+            ["damaged", "tail", "good", "stays"].map(str::to_owned),
+        );
+        let sessions = store.load_startup_sessions(&all).await.unwrap();
+        let mut found: Vec<_> = sessions
+            .into_iter()
+            .map(|row| {
+                (
+                    row.index.meta.id,
+                    row.index.unavailable.is_some(),
+                    row.tail.is_some(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let expect = |unavailable: &[&str]| -> Vec<(String, bool, bool)> {
+        let all = ["damaged", "good", "stays", "tail"];
+        let named = |id: &str| unavailable.contains(&id);
+        all.map(|id| (id.to_owned(), named(id), !named(id)))
+            .to_vec()
+    };
+    // Without the ledger.
+    assert_eq!(
+        start(&old.store).await,
+        expect(&["damaged", "good", "tail"])
+    );
+    let store = located(&old, home.path()).await;
+    assert_eq!(start(&store).await, expect(&[]));
+
+    let db = rusqlite::Connection::open(home.path().join("home.sqlite3")).unwrap();
+    let spoil = |id: &str, kind: &str| {
+        let spoil = "UPDATE core_transcript_rows SET payload='{'||payload
+            WHERE session_id=? AND event_kind=?";
+        assert!(db.execute(spoil, [id, kind]).unwrap() > 0);
+    };
+    spoil("damaged", "turn_end");
+    spoil("tail", "update");
+    assert_eq!(start(&store).await, expect(&["damaged", "tail"]));
+    let error = store.load_restore_tail("tail", ROWS).await.err().unwrap();
+    assert!(error.is::<crate::store::TranscriptUnavailable>());
+    // It comes back without a new start.
+    let repair =
+        "UPDATE core_transcript_rows SET payload=substr(payload,2) WHERE payload LIKE '{{%'";
+    assert!(db.execute(repair, []).unwrap() > 1);
+    assert_eq!(start(&store).await, expect(&[]));
+}
+
+/// A ledger that could not be read at the start decides later what moved.
+#[tokio::test]
+async fn the_marks_are_settled_once_the_ledger_can_be_read() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    drop(ledger);
+    old.store.unmark_transcript("s").await.unwrap();
+    let file = home.path().join("home.sqlite3");
+    let away = home.path().join("away");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.pragma_update(None, "wal_checkpoint", "TRUNCATE").ok();
+    drop(db);
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::write(&file, b"damaged".repeat(1000)).unwrap();
+    let store = &old.store;
+    store
+        .locate_transcripts(home.path().to_owned())
+        .await
+        .unwrap();
+    assert!(store.settle_transcript_marks().await.is_err());
+    std::fs::rename(&away, &file).unwrap();
+    store.settle_transcript_marks().await.unwrap();
+    old.db.execute("DELETE FROM events", []).unwrap();
+    assert_eq!(count(store, "s").await.unwrap(), ROWS);
 }
 
 /// A move that fails before its commit leaves no mark behind.

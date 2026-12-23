@@ -300,6 +300,10 @@ pub struct SessionMeta {
     /// Controller-derived from lifetime history, not the current queue length.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub startup_failed: bool,
+    /// Why nothing happens in this session: its stored history cannot be read
+    /// now. Derived by the Controller, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_unavailable: Option<String>,
     /// Owner's sidebar preference, persisted as `session_sidebar_detached:`.
     /// Detaching never changes the underlying lineage or delegation contract.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -1719,6 +1719,11 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn peer_notice_waits_while_the_session_cannot_be_read() {
+        super::cutover_tests::an_unreadable_session_gets_no_notice().await;
+    }
+
+    #[tokio::test]
     async fn peer_watch_live_long_turn_waits_for_durable_reply_and_tools() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::connect("sqlite::memory:", directory.path().to_owned())

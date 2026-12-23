@@ -36,6 +36,23 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
         .context("locating the sidebar orders")
 }
 
+/// Tell the Store where moved transcripts are, and settle which ones moved.
+/// Before the Hub restores the sessions. A ledger that cannot be read now makes
+/// its sessions unavailable, not the start.
+pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let Some(config) = args.home_admission_config.as_deref() else {
+        return Ok(());
+    };
+    store
+        .locate_transcripts(state_dir(config)?)
+        .await
+        .context("locating the transcripts")?;
+    if let Err(error) = store.settle_transcript_marks().await {
+        tracing::error!(error = %format!("{error:#}"), "the marks of moved transcripts are not settled");
+    }
+    Ok(())
+}
+
 pub(super) struct LedgerCheck {
     pub report: serde_json::Value,
     /// Why this release must not start with the ledger.
