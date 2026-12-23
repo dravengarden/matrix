@@ -170,7 +170,8 @@ async fn floors_of(store: &Store) -> String {
             ..Default::default()
         };
         let floor = store.global_floor(owner, "codex", legacy).await;
-        line += &format!(" {}", said(floor));
+        line += " ";
+        line += &said(floor);
     }
     line
 }
@@ -445,21 +446,25 @@ async fn supply(store: &Store) -> Vec<String> {
             Selector::Legacy("model"),
         ] {
             let chosen = store.select_offering(owner, &agent, selector).await;
-            line += &format!(" {}", said(chosen));
+            line += " ";
+            line += &said(chosen);
         }
         let wanted = grant(&agent, &embed);
         let made = store.issue_tool_grant(owner, &wanted).await;
         if let Ok(grant) = &made {
             let request = hold(&grant.grant_id, &format!("hold-{id}-{revision}"), &wanted);
             let taken = store.hold_tool_grant_cost(owner, &request).await;
-            line += &format!(" {}", said(taken));
+            line += " ";
+            line += &said(taken);
             held.push((grant.grant_id.clone(), wanted.clone()));
         }
-        line += &format!(" {}", said(made));
+        line += " ";
+        line += &said(made);
         let operation = format!("grant-{id}-{revision}");
         for _ in 0..2 {
             let made = store.issue_tool_grant_idempotent(owner, Some(&operation), &wanted);
-            line += &format!(" {}", said(made.await));
+            line += " ";
+            line += &said(made.await);
         }
         lines.push(line);
     }

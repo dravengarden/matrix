@@ -119,14 +119,14 @@ const ASKED: usize = 7;
 #[tokio::test]
 async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
     let dir = tempfile::tempdir().unwrap();
-    asks_for_each(&store(dir.path(), true).await).await;
+    Box::pin(asks_for_each(&store(dir.path(), true).await)).await;
 }
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL via just test-postgres"]
 async fn postgres_each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
     let dir = tempfile::tempdir().unwrap();
-    asks_for_each(&postgres(dir.path(), true).await).await;
+    Box::pin(asks_for_each(&postgres(dir.path(), true).await)).await;
 }
 
 async fn asks_for_each(store: &Store) {
