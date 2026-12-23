@@ -870,6 +870,10 @@ choice. B waits for the same reason. C has to wait for the last session, because
 session in the main Store. `users` have the same limit through `sessions` and
 `experiments`.
 
+Plugin installs and uninstalls follow C in a move of their own. Resolving one only
+reads the connection of the Machine (`plugin_operations.rs:372`), but completing an
+uninstall also deletes its sessions, so they need Stage 8 as well.
+
 The end of a revocation reads commands, subagents, swarms and workflows. Either
 they moved in Stage 9, or the check reads them in the main Store under the barrier.
 
