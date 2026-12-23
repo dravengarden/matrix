@@ -376,6 +376,24 @@ Rules that keep this true: the schema only grows; a new field or command is read
 by one release before another writes it; the startup check also opens the ledger;
 the NixOS bootstrap release is moved past the floor first.
 
+Each format number says what the ledger holds. A release reads a number before
+another release writes it.
+
+| Format | Means | Stage |
+| --- | --- | --- |
+| 2 | Preferences are in the ledger | 10 |
+| 3 | Transcripts | 6 |
+| 4 | Notification deliveries | 10 |
+| 5 | Library: order of sessions | 7 |
+| 6 | Library: folders, places, draft documents, Trash | 7 |
+| 7 | Catalog | 10 |
+| 8 | Task acknowledgements | 9 |
+| 9 | Incidents | 10 |
+| 10 | Sessions are actors | 7 |
+| 11 | Project placement | 10 |
+| 12 | Receipts of the Agent API | 10 |
+| 13 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+
 | Situation | Way back |
 | --- | --- |
 | A candidate does not start or is not healthy | The activator returns to the previous release, which knows the ledger. No person needed; exists today |

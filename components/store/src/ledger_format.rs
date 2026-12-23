@@ -36,6 +36,15 @@ pub const LIBRARY_ORDERS: u32 = 5;
 /// transcripts, whose reader ships first; `READER` rises to 4 after that.
 pub const NOTIFICATIONS: u32 = 4;
 
+/// The project placement is in the ledger, no longer in its file. 6 to 10
+/// belong to other parts of the Hub.
+pub const PLACEMENT: u32 = 11;
+/// The receipts of the Agent API are in the ledger, no longer in the main Store.
+pub const RECEIPTS: u32 = 12;
+/// The definitions of the experiments are in the ledger, no longer in the main
+/// Store. The assignments stay with their sessions.
+pub const EXPERIMENTS: u32 = 13;
+
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
 /// The formats this release puts in use. A newer one does not imply an older.
