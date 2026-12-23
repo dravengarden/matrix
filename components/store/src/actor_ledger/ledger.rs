@@ -7,6 +7,9 @@ use rusqlite::{
 };
 use semver::Version;
 
+pub use crate::file_origin::SNAPSHOT_ID;
+use crate::file_origin::{DataFile, Origins, has_table};
+
 use super::{
     Checkpoint, CheckpointController, EffectIntent, LocalCas, ObjectRef, TurnMeta, core_rows,
     delivery, history,
@@ -45,9 +48,6 @@ pub enum Startup {
 /// Background work waits for a backup once the WAL holds 256 MiB. That is
 /// about a minute of peak load, and a backup's copy takes seconds.
 pub const DEFAULT_WAL_CAP_FRAMES: u64 = 65_536;
-
-/// Backups set this SQLite `application_id` in their copy of the ledger.
-pub const SNAPSHOT_ID: i64 = 0x4d48_534e;
 
 /// Where a ledger file came from. Read it before opening the writer.
 #[derive(Debug, PartialEq, Eq)]
@@ -275,6 +275,19 @@ impl HomeWriter {
         startup: Startup,
         evidence: RecoveryEvidence<'_>,
     ) -> Result<Self> {
+        Self::open_observed(home, daily_limit, wal_cap_frames, startup, evidence, None)
+    }
+
+    /// [`Self::open`], and record in the same transaction whether the ledger
+    /// was restored.
+    pub fn open_observed(
+        home: &Path,
+        daily_limit: i64,
+        wal_cap_frames: u64,
+        startup: Startup,
+        evidence: RecoveryEvidence<'_>,
+        origins: Option<&Origins>,
+    ) -> Result<Self> {
         ensure!(
             wal_cap_frames > 0 && daily_limit >= 0,
             "invalid Home limits"
@@ -294,6 +307,8 @@ impl HomeWriter {
         let checkpoints = CheckpointController::new(path, wal_cap_frames, cas.clone());
         checkpoints.observe_commits(&mut db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let marked = application_id(&tx)? == SNAPSHOT_ID;
+        let empty = !has_table(&tx, "home")?;
         if restore {
             let ok: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
             ensure!(ok == "ok", "invalid snapshot");
@@ -335,7 +350,11 @@ impl HomeWriter {
             "UPDATE bindings SET expires_at_ms=?1 WHERE expires_at_ms>?1",
             [now_ms()],
         )?;
+        let observed = origins.and_then(|it| Some((it, it.observe_ledger(&tx, marked, empty)?)));
         tx.commit()?;
+        if let Some((origins, observed)) = observed {
+            origins.committed(DataFile::Ledger, observed);
+        }
         lease.0.sync_all()?;
         let epoch = db.query_row("SELECT epoch FROM home", [], |row| row.get(0))?;
         Ok(Self {
