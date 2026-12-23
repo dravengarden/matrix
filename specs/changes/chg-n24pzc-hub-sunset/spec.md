@@ -613,7 +613,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: switch A is built and does not run yet. B is a design.
+Status: switch A is built and does not run yet. Of B, the reservation of
+sessions, the folders with their places, and moving both into the Trash and back
+are built, and nothing uses them.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -656,11 +658,13 @@ alone, and nothing decides on them.
 | Native purges, worktree deletions | 453 (451 open, all Antigravity), 574 | 143 KB |
 
 **Shape.** The mixed order alone is above the 64 KiB limit of a state, and 512
-folders with defaults can be too. So the state holds only a write counter and
-the open operation. Everything else is Core rows, written by the actor's own
-turn: `core_library_orders` (one row per list), `_folders`, `_places` (one per
-session, with its Trash time), `_documents` with history and Trash data, `_operations`, `_members`
-and `_receipts`. The folder rules are already one type without I/O
+folders with defaults can be too. So the state holds only a write counter.
+Everything else is Core rows, written by the actor's own turn:
+`core_library_orders` (one row per list), `_folders`, `_places` (one per session
+that a user has put somewhere), `_operations` with the sessions of each, and
+later the documents with their history, Trash data and receipts. One index allows
+only one open operation. A move into the Trash raises the revision of the moved
+folders only, a restore that of all folders of the owner, both as today. The folder rules are already one type without I/O
 (`SessionFolders` in `components/store/src/session_folders.rs`). The Hub and
 the actor call the same functions, so there is no second set of rules.
 
@@ -677,15 +681,25 @@ the actor call the same functions, so there is no second set of rules.
 | Draft document change, transfer, restore | The client's `operation_id` with its request hash. All 172 receipts move |
 | Agent archive or replacement | The operation ID of the replacement |
 
-Today the seen mutation IDs of folders are in memory only. In the ledger a
-repeat after a restart gets the first answer.
+Today the seen mutation IDs of folders are in memory only. The ledger recognizes
+a repeat after a restart too, and the Hub confirms it to the client. A refused
+change does not use up its ID, as today.
+
+**Folders of several owners.** Today, removing a folder that holds a folder of
+another owner moves that one up in memory, but only the rows of the first owner
+are written. After a restart it names a parent that is gone. The ledger writes
+the folders of every owner who has a changed one, in the same commit. The import
+puts a folder whose parent does not exist at the top level, where the sidebar
+already shows it, and keeps its position. It counts and logs them and drops none.
+A Home with one owner is not affected.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
 
 1. *Record.* The Hub works out the member list with today's rules (owner,
    cascade, project binding, exclusions) and passes it in. `library` checks the
-   folder part and stores the operation with its deadline.
+   folder part and stores the operation. It needs a deadline only once members
+   are actors: until then one task runs all steps, and a start ends the rest.
 2. *Reserve.* Under its lock the Hub sets `trash_pending`. Then the write queue
    is flushed, and one SQL transaction runs exactly the checks of
    `trash_idle_sessions`. It writes the Trash marks and cascade at once,
@@ -771,9 +785,13 @@ not stop. The question for the receipt also takes the row lock that the agent
 transaction takes first, and so waits for one that still runs, also after a lost
 connection or a restart. Until the answer is there the operation stays open.
 
-A replacement does not raise `folder_revision`, and this stays so. A repeated
-step 3 therefore recognizes its own work by `default_agent_id` and
-`_agent_epoch`, not by the revision.
+A trigger raises `folder_revision` on every update of a folder row, also for a
+replacement. The rows of one owner are always written together, so each folder
+change raises the revision of all folders of that owner. `library` does the same,
+and a preview is refused after the same changes as today. Step 3 raises the
+revision too, so a repeat cannot compare it with the recorded one. It is safe
+because the folders and the end of the operation are one commit: an operation
+that has ended is not applied again.
 
 *Archiving* has the same hold, also when a Blueprint deletes the agent. It has no
 folder part, but its check covers folders in Trash too. It gets that second list
@@ -876,6 +894,15 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::an_unreadable_order_is_neither_guessed_nor_replaced`
 - Verified-by: `test:components/server-runtime/src/server/library/tests.rs::a_library_that_hangs_or_fails_holds_up_no_other_write`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/library.rs::moving_and_reordering_the_sidebar_sends_a_machine_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_and_places_change_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_are_imported_once_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::removing_a_folder_stores_the_folders_of_another_owner_in_it`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::trash_and_restore_store_the_same_as_today_wherever_the_process_ends`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::a_decision_is_final_and_its_id_is_not_used_twice`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::a_hold_and_its_marks_survive_a_restart`
 
 ### Moving notification deliveries
 

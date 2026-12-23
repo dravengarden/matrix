@@ -32,8 +32,6 @@ tools outside the Store.
 
 | File, function | Purpose | Method |
 | --- | --- | --- |
-| `../store.rs`, `sqlite.rs`: `history_page` | One page back | `find` newest, `bounds` |
-| the same: `question_page_before`, `question_page_at`, `question_page_summaries` | Pages by question | `outline` for the roots, `find` for their text and the page |
 | `restore.rs`, `sqlite/startup.rs`: `load_restore_index` | Per session at start: count, first, last, context marker, turn evidence, sign-in needed, last activity | `bounds`, `outline`, `find` newest by kind |
 | the same: `load_restore_tail` | Newest rows up to a byte limit | `find` newest with `bytes` |
 | `session_lineage/explore.rs`: summaries, bounds, `lineage_question_page_at` | Questions over a chain of forks | `forked_transcript`, then as above |

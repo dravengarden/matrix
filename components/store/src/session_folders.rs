@@ -331,6 +331,22 @@ impl SessionFolders {
             .collect()
     }
 
+    /// After a restore: a session whose folder is gone or still in the Trash
+    /// goes to the nearest live one above. Returns the rows to persist.
+    pub fn pin_restored(&mut self, sessions: &[String]) -> Vec<(String, Option<String>)> {
+        let mut pins = Vec::new();
+        for session in sessions {
+            let Some(folder) = self.placement_of(session).filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let target = self.nearest_live(Some(folder));
+            if target.as_deref() != Some(folder) {
+                pins.push((session.clone(), target));
+            }
+        }
+        self.pin(&pins)
+    }
+
     /// `id` and every folder below it, all of which the actor may change:
     /// recursive Trash operations never reach another owner's folder.
     fn owned_subtree(&self, actor: &FolderActor, id: &str) -> Result<Vec<String>, String> {
@@ -843,7 +859,7 @@ impl SessionFolders {
         self.folders.iter().any(|folder| folder.id == id)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
     pub fn folders(&self) -> &[SessionFolder] {
         &self.folders
     }

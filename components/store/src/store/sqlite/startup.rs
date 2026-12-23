@@ -60,6 +60,7 @@ impl SqliteSessionRow {
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
+            history_unavailable: None,
             sidebar_detached: false,
             trigger: None,
             id: self.id,
@@ -243,6 +244,7 @@ impl SqliteStorage {
             mobile_review_state,
             folder_id,
             last_event_at_ms,
+            unavailable: None,
         })
     }
 
@@ -290,6 +292,7 @@ impl SqliteStorage {
         Ok(RestoreTail {
             events,
             reached_start,
+            history: None,
         })
     }
 }

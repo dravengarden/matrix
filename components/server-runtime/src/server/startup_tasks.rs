@@ -212,6 +212,8 @@ pub fn spawn_runtime_reconciliation(
     router: &Arc<crate::runtime_router::RuntimeRouter>,
     shutdown: &watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    // A turn whose history cannot be read is judged after that is back.
+    super::startup_restore::spawn_history_recovery(hub, shutdown);
     let store = store.cloned();
     let (hub, machine_control, router, mut shutdown) = (
         hub.clone(),
