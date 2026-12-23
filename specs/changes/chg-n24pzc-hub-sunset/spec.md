@@ -429,6 +429,12 @@ same rules. The Hub stores its reservation before it answers.
 one ledger commit. "Empty" is checked behind the fence. If rows exist, the
 import runs. Every domain has a tested import, also those that are empty now.
 
+Calls are the one exception. The owner of a call is decided when it is created
+and never changes: old calls end in the main Store, new ones are actors. A
+running call has a prompt whose outcome may be open, and an import could not
+settle it. The reason and the return are in
+"Moving calls, notices, watches, tasks and workflows".
+
 ### Moving a transcript
 
 In Stage 6 the transcript of a session moves to the ledger while the Hub still
@@ -776,7 +782,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 | `peer_watches` | 0 | State of the `session:<id>` that waits |
 | `background_commands` | 38, all ended | `task:<id>` |
 | `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
-| `session_worker_task_observations` | 1944 | `task:<session>:native`. Whether the reports of workers that exited are copied is open |
+| `session_worker_task_observations` | 1944 | `task:<session>:native`. Reports of the session's current clear generation, also those of exited workers: the task list shows them. Of all other rows only the worker's ID, which refuses a late report |
 | `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
 
 #### Who owns what
@@ -966,12 +972,14 @@ work before the first session that uses calls moves:
 
 | Stage | Breaks | Bridge |
 | --- | --- | --- |
-| 6 | `project_events_*` runs in the commit of the event batch. A moved transcript has no such commit | The Hub applies the same decisions when it reads the inbox. They may be read twice, so each must change nothing the second time. One of them also looks for rows between echo and end of the turn (`projection.rs:264-285`) and must read the ledger |
-| 6 | `call_notice_echo_outcome`, `has_peer_notice_echo` and the prompt evidence read `events`. Without rows they say "no echo", and recovery turns a delivered notice into `dispatch_unconfirmed` or `transcript_cleared` | Read through `Store::transcript`. A session that is not readable is an error and never "no echo" |
+| 6 | `project_events_*` runs in the commit of the event batch. A moved transcript has no such commit | The Hub applies the same decisions when it reads the inbox. They may be read twice, so each must change nothing the second time. One of them also looks for rows between echo and end of the turn (`projection.rs:264-285`) and must read the ledger, with the rule of `echo.rs::outcome` |
+| 6 | `call_notice_echo_outcome`, `has_peer_notice_echo` and the prompt evidence read `events`. Without rows they say "no echo", and recovery turns a delivered notice into `dispatch_unconfirmed` or `transcript_cleared` | They read through `Store::transcript` (`matrix/transcript-reader-b`). A session that is not readable is an error and never "no echo". Still missing: tests that recovery of call, command and peer notices, the dispatch gate and the digest write and send nothing meanwhile, and go on afterwards |
 | 7 | The fence refuses every write to `sessions.queue`: `notice_delivery.rs:1220`, `peer_approval_notices.rs:616`, `684` | The notice row stays in the main Store as an outbox. It becomes a command to the session with the completion ID as operation ID. The session's answer settles the row |
 | 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
 | 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
 
+The calls track builds the bridge. The rows of Stage 6 must work before that
+stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
 only the call's side.
 
@@ -1049,25 +1057,33 @@ pure function that the old code calls, and compares both on random input.
 | 7 | End of a workflow and which notice it gives | `store/workflows/queries.rs:669-1000` |
 | 8 | Approvals: decide, expire, launch | `approvals.rs`, `approval/launch.rs` |
 
+#### Decided
+
+- The delivery half of a notice belongs to `session`. The queue row there gets a
+  delivery state.
+- The owner of a call is fixed when it is created, see "Domains" above.
+- The bridge is part of this plan and a need of Stages 6 and 7.
+- Reports of native tasks: those of exited workers are read.
+  `worker_task_observations` returns every report of the current clear
+  generation, and `session_tasks/projection.rs` lists their tasks, with a task
+  that was still active as interrupted. A row also refuses later reports of its
+  worker (`worker_tasks.rs`, `observe_worker_tasks`).
+
 #### Open points
 
-1. **Delivery half in `session`.** The inventory says `call`. Track 2 has to
-   accept it, because the queue row gets a delivery state.
-2. **Owner fixed at creation** differs from "a domain moves as a whole".
-3. **Capacity rows and the index of calls** are new Core tables; track 1 owns the
+1. **Capacity rows and the index of calls** are new Core tables; track 1 owns the
    ledger schema.
-4. **The bridge** belongs to Stages 6 and 7 and is on no list there.
-5. **Repeated events.** The guards in the SQL are made so that an event read twice
-   changes nothing, but no test shows it. Slice 2 adds one that repeats every
-   event. Stage 6 must not rely on it before.
-6. **Recovery of command notices is weaker than that of call notices.**
+2. **Repeated events.** The guards in the SQL are made so that an event read twice
+   changes nothing, but no test shows it. Stage 6 must not rely on it before.
+3. **Recovery of command notices is weaker than that of call notices.**
    `reconcile_one_bg_notice` (`background_commands/reconcile.rs:411`) writes
    without checking the state it has read, and does not look for a claim of this
    Controller. At worst a delivered notice shows "unconfirmed". It sends nothing.
-7. **A stuck call** after a crash between dispatch and send, see above.
-8. **Reports of native tasks.** Someone has to check whether a reader needs those
-   of exited workers.
-9. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+   To be fixed after the bridge for Stage 6.
+4. **A stuck call** after a crash between dispatch and send, see above. It must
+   end visibly and never send the prompt again. To be fixed after the bridge for
+   Stage 6.
+5. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
    with it in Stage 11.
 
 ### What the live switch still needs
@@ -1180,8 +1196,8 @@ before its needs are met; only its switch waits.
 | **3. Transcript reducer** (`matrix/transcript-reducer`) | Reducer with open parts and reload, no I/O | Move `EventReducer` to its own crate; save and load its state; test that a reload at any event gives the same rows | M | — |
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
-| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6 |
+| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls |
 | **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
 | **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
