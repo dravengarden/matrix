@@ -113,6 +113,20 @@ Source: `src/acp_subagent_routing.rs`,
 - Verified-by: `test:components/server-runtime/src/server/subagents.rs::validate_requested_model_checks_advertised_flat_and_grouped_options`
 - Verified-by: `test:components/server-runtime/src/server/subagents.rs::child_model_preference_persists_on_hub_for_worker_launch`
 
+### req-rf7c1d: A child whose call ended before its prompt does not stay starting
+
+When a call ends before its prompt was sent (for example
+`configuration_unconfirmed`), the worker of its fresh child is deleted and the
+Machine reports nothing more about it. The Controller therefore settles a child
+that is still `starting` as `exited`, so that it is not shown as starting for
+good and the cleanup of finished children reaches it. A child that crashed keeps
+its status and reason; a continued conversation keeps its status.
+
+Source: `components/server-runtime/src/server/managed_calls/runner/refused_child.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::a_child_whose_call_ended_does_not_stay_starting`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/refused_child/tests.rs::a_child_that_crashed_keeps_its_reason`
+
 ### req-e1000h: Swarm status respects participant visibility
 
 The swarm's actor holds membership and the board. The Controller redacts what

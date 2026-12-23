@@ -735,7 +735,7 @@
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
-    "call:delete_session": 3,
+    "call:delete_session": 2,
     "call:finish_turn": 1,
     "call:reserve_review_input": 1,
     "call:submit_managed_prompt": 2
@@ -747,6 +747,10 @@
     "call:remove_queued_by_cmid": 1,
     "call:submit_call_notice": 1,
     "ordering:pending_commit_lock": 2
+  },
+  "components/server-runtime/src/server/managed_calls/runner/refused_child.rs": {
+    "call:delete_session": 1,
+    "call:set_status_if_revision": 1
   },
   "components/server-runtime/src/server/managed_calls/selection/resolve.rs": {
     "call:write_route_receipt": 1
