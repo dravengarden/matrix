@@ -67,7 +67,7 @@ const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> =
     p: "Performance SLOs latency p50 p95 p99 frontend performance pilot delivery coverage main-thread stall trends",
     b: "Bugs UI anomalies runtime incidents trace ID code domain severity retention",
     o: "Diagnostic logs usage logs history historical records",
-    s: "Storage health Clio capacity rotation retention runtime metrics database daemon cgroup client storage",
+    s: "Storage health capacity rotation retention runtime metrics database daemon cgroup client storage",
   },
   [SETTINGS_V4_INDEX.upgrades]: {
     f: "Fleet Service release Catalog coverage connectivity freeze drift Machine SDK",

@@ -185,7 +185,7 @@ Fields of `AppState` in `rt/state.rs`:
 | `runtime_router`, `machine_control`, `machine_snapshots`, `supervisor`, `colocated_machines`, `runtime_health`, `capacity_runtime` | Stay in Core: Machine links and live capacity | — |
 | `notifications`, `web_push` | Core delivery of `principal` effects | 10 |
 | `product_authentication`, `oidc_transactions`, `oidc_native_handoffs`, `device_authorizations`, `device_access` | Stay in Core auth | — |
-| `agent_api`, `zed_adapter_socket`, `web_root`, `web_roots`, `code`, `code_buffers`, `code_navigation_admission`, `observability`, `observability_cache`, `performance_reader`, `frontend_performance_store`, `logs_dir`, `ui_logs`, `upgrade_overview_cache` | Stay at the edge; no product state | — |
+| `agent_api`, `zed_adapter_socket`, `web_root`, `web_roots`, `code`, `code_buffers`, `code_navigation_admission`, `observability`, `observability_cache`, `performance_reader`, `frontend_performance_store`, `logs_dir`, `ui_logs`, `evals`, `upgrade_overview_cache` | Stay at the edge; no product state | — |
 | `service_id`, `service_config`, `service_config_path`, `shutdown`, `public_origins`, `product_auth_enabled`, `allow_colocated_trusted_unattended`, `query_fixture` | Configuration; stays | — |
 
 Statics that hold changing state. Compiled patterns, parsed tables, name
@@ -281,7 +281,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Agent API jobs `api/agent_api/` (`code_reads`, `code_reads/codex_push`, `code_reads/post_edit_inspect`, `control/apply`, `query/checker`, `sandbox`), `src/agent_mcp.rs`, `src/agent_mcp/binding.rs`, `rt/capability_exposure.rs` | Stays at the edge; a durable result is an effect | 10 |
 | Client sockets `rt/client_ws.rs`, `rt/client_ws/fanout.rs`, `rt/client_commands/open.rs` | Stays at the edge; reads committed state | 7 |
 | Code tools `components/server-code/`, `components/server-code-buffers/`, `src/code_adapter.rs`, `src/code_review/git.rs`, `rt/spec_review/vasco.rs`, `src/workspace_extensions/runtime.rs` | Stays in Core; no durable state | — |
-| Telemetry and logs `components/server-telemetry/`, `components/sqlite-observe/`, `src/logs/` (`capture`, `source`), `src/observability.rs`, `src/observability_overview.rs`, `src/performance_query.rs`, `src/ui_logs.rs`, `src/ui_logs/writer.rs`, `rt/signal_digest` | Stays in Core; not session state | — |
+| Telemetry and logs `components/server-telemetry/`, `components/sqlite-observe/`, `src/logs/` (`capture`, `source`), `src/observability.rs`, `src/observability_overview.rs`, `src/performance_query.rs`, `src/ui_logs.rs`, `src/vela.rs`, `rt/signal_digest` | Stays in Core; not session state | — |
 | Configuration `src/config/file_buffers.rs`, `src/config/handle.rs` | Stays in Core | — |
 | Process start `components/server/src/server.rs`, `components/server-runtime/src/server.rs` | Stays; starts only what is left in this table | 11 |
 | Home `components/server-runtime/src/actor_runtime/` (`mod`, `maintenance`), home admission | Stays; it is the new system | — |
