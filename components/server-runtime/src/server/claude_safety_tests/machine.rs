@@ -226,6 +226,36 @@ impl Machine {
             .count()
     }
 
+    /// The events of `session` that are not acknowledged.
+    pub(super) fn unread(&self, session: &str) -> usize {
+        self.0.lock().workers[session].unread.len()
+    }
+
+    pub(super) fn last_seq(&self, session: &str) -> u64 {
+        self.0.lock().workers[session].last_seq
+    }
+
+    pub(super) fn connections(&self) -> usize {
+        self.0.lock().connections
+    }
+
+    /// The worker of `session` writes a message.
+    pub(super) fn say(&self, session: &str, id: &str, text: &str) {
+        let update = json!({
+            "sessionUpdate": "agent_message_chunk", "messageId": id,
+            "content": {"type": "text", "text": text},
+        });
+        let cmid = None;
+        let event = RuntimeEvent::Update { update, cmid };
+        self.0.lock().event(session, event);
+    }
+
+    /// Lose the last event of `session`, as a worker's damaged buffer would.
+    pub(super) fn lose_last_event(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unread.pop();
+    }
+
     /// Every event of `session` counts as acknowledged.
     pub(super) fn forget_events(&self, session: &str) {
         let mut state = self.0.lock();

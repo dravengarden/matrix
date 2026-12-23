@@ -1,0 +1,286 @@
+//! Sessions whose transcript is in the ledger, with a whole Controller around
+//! them. `codex` has moved and `other` has not: Claude sessions cannot move.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+use super::hub::{Gate, HubController, Transcripts};
+use super::machine::Machine;
+use super::{Controller as _, End};
+use crate::actor_ledger::Ledger;
+use crate::core::Event;
+use crate::server::background_jobs::moved_lane::{Answer, Record};
+use crate::store::fixtures::TranscriptHome;
+use crate::transcript::record::{Commit, StoredSession};
+
+const WORKS: u8 = 0;
+const FAILS: u8 = 1;
+/// Rows are stored, but no position of a worker.
+const FAILS_POSITIONS: u8 = 2;
+
+const MOVED: &str = "codex";
+const OTHER: &str = "other";
+
+struct Failing(Ledger, Arc<AtomicU8>);
+
+impl Record for Failing {
+    fn load(&self, session_id: String) -> Answer<Option<StoredSession>> {
+        self.0.load(session_id)
+    }
+
+    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+        let positions = commit.sessions.iter().any(|one| !one.positions.is_empty());
+        match self.1.load(Ordering::SeqCst) {
+            FAILS => Box::pin(async { anyhow::bail!("the disk is full") }),
+            FAILS_POSITIONS if positions => Box::pin(async { anyhow::bail!("not this one") }),
+            _ => self.0.commit(commit),
+        }
+    }
+}
+
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..1_500 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never: {what}");
+}
+
+struct Scene {
+    directory: tempfile::TempDir,
+    machine: Machine,
+    gate: Gate,
+    mode: Arc<AtomicU8>,
+    _home: TranscriptHome,
+    controller: HubController,
+}
+
+impl Scene {
+    /// Both sessions had one turn, and then one of them moved while no
+    /// Controller ran.
+    async fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let controller = HubController::start(directory.path(), &machine).await;
+        for (n, session) in [MOVED, OTHER].into_iter().enumerate() {
+            controller.add_session_of("codex", session).await;
+            controller.submit(session, session, "first").await;
+            assert!(
+                machine.wait_for(n + 1).await,
+                "{}",
+                controller.explain().await
+            );
+            machine.finish(session);
+            until("its events are taken", async || {
+                machine.unread(session) == 0
+            })
+            .await;
+        }
+        let taken = machine.last_seq(MOVED);
+        controller.end(End::Release).await;
+
+        let url = format!(
+            "sqlite://{}",
+            directory.path().join("matrix.sqlite").display()
+        );
+        let store = crate::store::Store::connect(&url, directory.path().join("artifacts"));
+        let store = store.await.unwrap();
+        let home = TranscriptHome::new(&store).await;
+        home.take(&store, MOVED, &[("worker-0", taken)]).await;
+        drop(store);
+        let mode = Arc::new(AtomicU8::new(WORKS));
+        let mut gate = Gate::default();
+        gate.transcripts = Some(Transcripts {
+            home: home.path(),
+            record: Arc::new(Failing(home.ledger.clone(), mode.clone())),
+        });
+        let controller = HubController::start_held(directory.path(), &machine, None, &gate).await;
+        assert!(controller.hub().output_is_in_ledger(MOVED));
+        assert!(!controller.hub().output_is_in_ledger(OTHER));
+        Self {
+            directory,
+            machine,
+            gate,
+            mode,
+            _home: home,
+            controller,
+        }
+    }
+
+    fn mode(&self, mode: u8) {
+        self.mode.store(mode, Ordering::SeqCst);
+    }
+
+    async fn crash(self) -> Self {
+        self.controller.end(End::Crash).await;
+        let path = self.directory.path();
+        let controller = HubController::start_held(path, &self.machine, None, &self.gate).await;
+        Self { controller, ..self }
+    }
+
+    async fn taken(&self, session: &str) {
+        let taken = async || self.machine.unread(session) == 0;
+        until("every event is acknowledged", taken).await;
+    }
+
+    /// How often `text` is in the stored transcript.
+    async fn stored(&self, session: &str, text: &str) -> usize {
+        let store = self.controller.store();
+        let tail = store.load_restore_tail(session, 1_000).await.unwrap();
+        let has = |event: &Event| matches!(event, Event::Update { update } if update["content"]["text"] == text);
+        tail.events.iter().filter(|row| has(&row.event)).count()
+    }
+
+    fn queued(&self, session: &str) -> usize {
+        let rows = self.controller.hub().queue_and_drafts(session, |_| true);
+        rows.unwrap().0.len()
+    }
+}
+
+#[tokio::test]
+async fn a_failing_ledger_stops_the_moved_session_and_no_other() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    controller.submit(MOVED, "second", "second").await;
+    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    scene.taken(MOVED).await;
+
+    let connections = machine.connections();
+    scene.mode(FAILS);
+    machine.say(MOVED, "a", "from the moved one");
+    machine.say(OTHER, "b", "from the other one");
+    scene.taken(OTHER).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(machine.unread(MOVED), 1, "not stored, so not acknowledged");
+    assert_eq!(scene.stored(MOVED, "from the moved one").await, 0);
+    assert_eq!(scene.stored(OTHER, "from the other one").await, 1);
+    controller.submit(OTHER, "third", "third").await;
+    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+
+    scene.mode(WORKS);
+    scene.taken(MOVED).await;
+    assert_eq!(scene.stored(MOVED, "from the moved one").await, 1);
+    assert_eq!(machine.connections(), connections, "no session reconnects");
+    assert_eq!(machine.settled().await.len(), 4);
+    assert_eq!(machine.launches(), 2, "no worker starts anew");
+}
+
+#[tokio::test]
+async fn what_a_crash_lost_comes_again_once() {
+    let mut scene = Scene::new().await;
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.taken(MOVED).await;
+    scene.machine.say(MOVED, "a", "stored");
+    scene.taken(MOVED).await;
+    scene.mode(FAILS);
+    scene.machine.say(MOVED, "b", "lost");
+    let hub = scene.controller.hub();
+    until("the Hub shows it", async || {
+        let (log, _) = hub.snapshot(MOVED).unwrap();
+        log.iter().any(|row| {
+            matches!(&row.event, Event::Update { update } if update["content"]["text"] == "lost")
+        })
+    })
+    .await;
+
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    scene.taken(MOVED).await;
+    for text in ["stored", "lost"] {
+        assert_eq!(scene.stored(MOVED, text).await, 1, "{text}");
+    }
+    assert_eq!(scene.machine.settled().await.len(), 3);
+    assert_eq!(scene.machine.launches(), 2);
+    assert!(!scene.controller.hub().output_is_held(MOVED));
+}
+
+/// The queue row of a returned prompt is saved, and the Controller stops
+/// before the ledger has the event. The queue sends the prompt again, and then
+/// the event comes once more.
+#[tokio::test]
+async fn a_return_that_comes_again_does_not_touch_the_second_dispatch() {
+    let mut scene = Scene::new().await;
+    scene.machine.lose_prompts(true);
+    scene
+        .controller
+        .submit(MOVED, "owner", "from the owner")
+        .await;
+    until("the prompt is on its way", async || {
+        scene.machine.lost_prompt().is_some()
+    })
+    .await;
+    scene.machine.lose_prompts(false);
+    scene.gate.open(false);
+    scene.mode(FAILS_POSITIONS);
+    let command = scene.machine.lost_prompt().unwrap();
+    scene
+        .machine
+        .return_prompt(MOVED, &command, "owner", "from the owner");
+    until(
+        "the prompt is saved and leaves the queue again",
+        async || scene.gate.left("owner") == 2,
+    )
+    .await;
+    assert_eq!(scene.machine.unread(MOVED), 1);
+
+    // The event is not there yet when the queue goes on.
+    scene.machine.hold_events(true);
+    scene = scene.crash().await;
+    until("the queue goes on", async || scene.gate.left("owner") == 3).await;
+    scene.gate.open(true);
+    assert!(
+        scene.machine.wait_for(3).await,
+        "{}",
+        scene.controller.explain().await
+    );
+    scene.machine.hold_events(false);
+    scene.mode(WORKS);
+    scene.controller.reconnect(&scene.machine).await;
+    scene.taken(MOVED).await;
+    assert_eq!(scene.queued(MOVED), 0, "not pulled back");
+    assert_eq!(scene.controller.drafts(MOVED), 0);
+    let delivered = scene.machine.settled().await;
+    assert_eq!(delivered.len(), 3, "no second dispatch: {delivered:?}");
+    assert!(!scene.controller.hub().output_is_held(MOVED));
+}
+
+/// A held session does nothing by itself, whatever it is asked.
+#[tokio::test]
+async fn a_held_session_sends_nothing_and_starts_nothing() {
+    let mut scene = Scene::new().await;
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.taken(MOVED).await;
+    // One event is lost for good, so the next one does not follow.
+    scene.machine.hold_events(true);
+    scene.machine.say(MOVED, "a", "lost");
+    scene.machine.lose_last_event(MOVED);
+    scene.machine.hold_events(false);
+    scene.machine.say(MOVED, "b", "later");
+    let hub = scene.controller.hub();
+    until("the gap is seen", async || hub.output_is_held(MOVED)).await;
+
+    let commands = scene.machine.commands().len();
+    scene.controller.submit(MOVED, "third", "third").await;
+    scene.machine.finish(MOVED);
+    assert_eq!(scene.machine.settled().await.len(), 3);
+    assert_eq!(scene.queued(MOVED), 1, "the prompt is kept");
+    assert_eq!(scene.machine.commands().len(), commands);
+    scene.controller.reconnect(&scene.machine).await;
+    scene.controller.submit(OTHER, "fourth", "fourth").await;
+    assert!(scene.machine.wait_for(4).await, "the other one goes on");
+    assert_eq!(scene.machine.settled().await.len(), 4);
+    assert_eq!(scene.machine.launches(), 2);
+
+    // A restart reads the ledger, finds the same gap and holds it again.
+    scene = scene.crash().await;
+    let hub = scene.controller.hub();
+    until("the gap is seen again", async || hub.output_is_held(MOVED)).await;
+    assert_eq!(scene.machine.settled().await.len(), 4);
+    assert_eq!(scene.machine.launches(), 2);
+    assert_eq!(scene.stored(MOVED, "later").await, 0);
+}

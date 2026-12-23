@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 mod claim;
 mod domain;
-mod moved_output;
+pub(in crate::server) mod moved_output;
 mod writer;
 
 pub(super) use claim::{ClaimExecutionLoss, PurgeClaims};

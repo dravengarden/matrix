@@ -2457,6 +2457,12 @@
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
   },
+  "src/core/moved_output.rs": {
+    "call:begin_output": 1,
+    "call:mark_output": 3,
+    "ordering:sessions": 1,
+    "store_write:Moved": 1
+  },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
     "ordering:sessions": 2,
@@ -2705,6 +2711,8 @@
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 2
   },
   "src/remote_runtime/highwaters.rs": {
+    "call:begin_output": 1,
+    "call:finish_output": 1,
     "ordering:runtime_projection_guard": 1
   },
   "src/remote_runtime/inventory.rs": {

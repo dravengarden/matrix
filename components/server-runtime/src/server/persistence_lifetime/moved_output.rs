@@ -75,7 +75,7 @@ impl MovedOutput {
 }
 
 /// Ends with the store writer.
-async fn tell_hub(
+pub(in crate::server) async fn tell_hub(
     mut reports: mpsc::UnboundedReceiver<Report>,
     hub: Hub,
     machines: Arc<RuntimeRouter>,

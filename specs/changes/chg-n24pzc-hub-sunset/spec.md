@@ -526,6 +526,51 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### Worker output of a moved session
+
+Until Stage 7 the Hub still projects and numbers the events of a moved session.
+Its rows go through the store queue as before, but into the ledger.
+
+1. The Hub brackets the rows of one worker event with a begin and an end mark.
+   The end mark names the event, or says that it was skipped and why.
+2. The lane of the store writer (`store_writer/moved_lane.rs`) checks that the
+   rows continue the stored position and commits them with the position. The same
+   row again changes nothing. A gap or another row at a stored sequence is
+   refused.
+3. Their effects follow in one commit of the main Store, which also moves
+   `sessions.next_seq` (`moved_rows`).
+4. The Machine gets the acknowledgement after step 2. Nothing else acknowledges
+   an event of a moved session, also not a repeated one.
+
+**An event with a save of its own**, such as a returned prompt, a returned notice
+or a login that ran out, ends in two steps. Its rows are stored first, then the
+save is committed to the main Store, and only then does the ledger get the
+position. After a crash in between the Machine sends the event again. Rows of
+such an event can then be stored a second time under new sequences: a status, and
+the note about the return, as after a crash today. The save itself recognises the
+event by its worker epoch and sequence, so the prompt is neither queued twice nor
+pulled back after it was sent again.
+
+**A hold.** A session is held when an event is missing, a row does not fit, a
+projection stops in the middle, the queue loses a write, or too much waits for
+the ledger. It then takes no output, starts no worker and sends nothing; its
+queue and drafts stay. The Hub may show rows that are stored nowhere. So nothing
+ends the hold but a start of the Controller, which reads the session from the
+ledger again. If the event is still missing, the session is held again. A slow or
+failing ledger alone holds nobody: the rows wait in memory up to a limit, and the
+session goes on when the ledger works again. Sessions in the main Store, and the
+Machine's connection, are not affected in any of these cases.
+
+**At start** the store writer runs before the Home opens the ledger. Rows wait
+in memory until then. A cold session learns the positions of its workers together
+with its history.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_failing_ledger_stops_the_moved_session_and_no_other`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::what_a_crash_lost_comes_again_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_return_that_comes_again_does_not_touch_the_second_dispatch`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_held_session_sends_nothing_and_starts_nothing`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_gap_holds_the_session_and_skips_nothing`
+
 ### The Session actor
 
 Design of Stage 7; only the rules in `components/session-rules` exist. Numbers

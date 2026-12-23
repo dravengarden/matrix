@@ -20,7 +20,9 @@ use crate::core::{
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
+use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
     background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
     send_delivery, session_maintenance, startup_tasks,
@@ -28,8 +30,16 @@ use crate::server::{
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
 
+/// A ledger that has transcripts, and the store writer's way to it.
+pub(super) struct Transcripts {
+    pub(super) home: std::path::PathBuf,
+    pub(super) record: Arc<dyn moved_lane::Record>,
+}
+
 /// Stops prompts that left the queue, before their dispatch begins.
 pub(super) struct Gate {
+    /// For Controllers with moved sessions.
+    pub(super) transcripts: Option<Transcripts>,
     open: watch::Sender<bool>,
     left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
 }
@@ -37,6 +47,7 @@ pub(super) struct Gate {
 impl Default for Gate {
     fn default() -> Self {
         Self {
+            transcripts: None,
             open: watch::channel(true).0,
             left: Arc::default(),
         }
@@ -124,12 +135,26 @@ impl HubController {
         .await;
         let state = &fixture.state;
         let store = state.store.clone().unwrap();
-        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        let mut lane = None;
+        if let Some(Transcripts { home, record }) = &gate.transcripts {
+            store.locate_transcripts(home.clone()).await.unwrap();
+            store.settle_transcript_marks().await.unwrap();
+            let (reports, told) = mpsc::unbounded_channel();
+            lane = Some(moved_lane::LaneConfig {
+                record: Arc::clone(record),
+                reports,
+                limits: moved_lane::Limits::default(),
+            });
+            let machines = Arc::clone(&state.runtime_router);
+            tokio::spawn(moved_output::tell_hub(told, hub.clone(), machines));
+        }
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_lane(
             store.clone(),
             writes,
             health,
             writer_shutdown,
             Some(hub.store_ack_sink()),
+            lane,
         ));
         if !restarted {
             login::sign_in(&store, directory).await;
