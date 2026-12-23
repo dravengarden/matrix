@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::highwaters::send_stored_acks;
-use super::paused_output::ask_again;
+use super::paused_output::{ask_again, connected_anew};
 use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerSnapshot, WorkerState, handle_frame};
 use crate::core::{
     DispatchReq, Event, Hub, MovedMark, OUTPUT_LOST, PersistenceHealth, SessionOrigin, Status,
@@ -425,6 +425,31 @@ async fn a_pause_that_comes_back_is_told_once_and_needs_a_missing_event() {
     world.hub.restore_pause("moved");
     world.heartbeats(20, None).await;
     assert_eq!(world.told(), 3);
+}
+
+/// The waits of the old connection do not delay the new one, and no prompt
+/// leaves for it.
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_asks_at_once_and_soon_tells_a_loss() {
+    for provider in ["codex", "claude-code"] {
+        let mut world = world_of(provider);
+        let mut left = world.in_an_outage();
+        let ended = Some(reported("w", WorkerState::Exited, None));
+        // Long enough for the longest wait between two requests.
+        world.heartbeats(100, ended.clone()).await;
+        assert!(world.heartbeats(12, ended).await <= 1);
+
+        let gone = Some(reported("broker-moved", WorkerState::Exited, None));
+        connected_anew(&world.runtime.shared);
+        assert_eq!(world.heartbeats(1, gone.clone()).await, 1, "at once");
+        assert_eq!(world.heartbeats(1, gone.clone()).await, 0, "and not again");
+        assert_eq!(world.told(), 0, "asked first over this connection");
+        assert!(left.try_recv().is_err());
+        world.heartbeats(1, gone).await;
+        assert_eq!(world.told(), 1);
+        assert!(!world.hub.output_is_paused("moved"));
+        assert!(left.try_recv().is_err(), "nothing leaves by itself");
+    }
 }
 
 /// Its agent may have ended, but it stays until its events were acknowledged.

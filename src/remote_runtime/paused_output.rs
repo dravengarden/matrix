@@ -101,6 +101,15 @@ fn classify(worker: Option<&WorkerSnapshot>, worker_epoch: &str) -> OutputWorker
     }
 }
 
+/// A new connection: the waits between requests belong to the old one.
+pub(super) fn connected_anew(shared: &Shared) {
+    for session_id in shared.hub.sessions_behind() {
+        if !foreign_session(shared, &session_id) {
+            shared.hub.request_output_anew(&session_id);
+        }
+    }
+}
+
 /// Ask for the events that the paused sessions of this Machine left out, once
 /// the ledger works again. Only the session's own worker repeats them. An older
 /// Machine ignores the request.

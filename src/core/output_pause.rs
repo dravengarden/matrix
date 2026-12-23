@@ -32,7 +32,8 @@ const BYTES: usize = 4 * 1024 * 1024;
 const ALL_BYTES: usize = 16 * 1024 * 1024;
 /// An event that is not stored for so long means an outage.
 const OUTAGE: Duration = Duration::from_secs(30);
-/// Between two requests, doubled each time up to 16 times this.
+/// Between two requests over one connection, doubled each time up to 16 times
+/// this.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
 /// For the rows that ended a pause to be stored, before the next attempt.
 const SETTLE: Duration = Duration::from_secs(10);
@@ -347,6 +348,19 @@ impl Hub {
         };
         self.show_pause(session_id, OUTPUT_NOT_REPEATED);
         due
+    }
+
+    /// The Machine has connected again. What it did not answer before says nothing
+    /// now, so the next request goes out at once, and the waits begin anew.
+    pub(crate) fn request_output_anew(&self, session_id: &str) {
+        self.with_moved(session_id, |one| {
+            if let Some(pause) = &mut one.pause {
+                (pause.asked, pause.requests) = (None, 0);
+                for missed in pause.missed.values_mut() {
+                    missed.in_vain = 0;
+                }
+            }
+        });
     }
 
     /// Whether the line is there, and no turn began since. A restart can come
