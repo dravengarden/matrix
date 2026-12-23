@@ -15,6 +15,8 @@ use anyhow::Context as _;
 use clap::{Args, Parser, Subcommand};
 #[cfg(feature = "full")]
 pub mod cardea;
+#[cfg(feature = "full")]
+pub mod model_audit;
 
 #[derive(Parser)]
 #[command(
@@ -118,6 +120,15 @@ pub enum Command {
     /// after every table and integrity check succeeds.
     #[cfg(feature = "full")]
     StoreCopy(StoreCopyArgs),
+    /// Print, as JSON, what the daily model audit asks of the stores.
+    ///
+    /// Reads the database and the Home ledger beside a serving Controller. It
+    /// takes no write lock, creates and migrates nothing.
+    #[cfg(feature = "full")]
+    ModelAudit {
+        #[command(subcommand)]
+        command: model_audit::Command,
+    },
     /// Register this computer with a Matrix instance.
     ///
     /// Create a one-time code in the web UI first, then run:
@@ -415,6 +426,8 @@ impl Cli {
             }
             #[cfg(feature = "full")]
             Command::StoreCopy(args) => run_store_copy(args).await,
+            #[cfg(feature = "full")]
+            Command::ModelAudit { command } => model_audit::run(command).await,
             Command::Register(args) => register_computer(args).await,
             Command::Composition {
                 command: CompositionCommand::Check { file },

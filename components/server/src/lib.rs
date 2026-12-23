@@ -42,6 +42,8 @@ mod controller_policy_tests;
 #[cfg(test)]
 mod doc_translation_preference_tests;
 #[cfg(test)]
+mod model_audit_tests;
+#[cfg(test)]
 mod plugin_catalog_tests;
 #[cfg(test)]
 mod preference_http_tests;
