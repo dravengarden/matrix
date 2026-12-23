@@ -530,6 +530,16 @@ Expected: `outcome` is `succeeded` and `revision` that of the reader release,
 less than 3, stop: the activator refuses too, with `first activate a release that only
 reads the format`.
 
+The Controller bootstrap release of the host must read 3 as well, and be installed
+before this step. NixOS selects it only when the component profile is lost. If it is
+older, the host then refuses to start it and Matrix stays down until a person activates
+a newer release:
+
+    B=$(grep -o '/nix/store/[a-z0-9]*-[a-z]*-controller-release' /run/current-system/activate | sort -u)
+    jq '{revision,actorLedger}' $B/etc/*-release/source.json
+
+Expected: one release, with `readerSchema` 3 or higher. `null` means that it reads none.
+
 Then, in a clean checkout of the revision to release:
 
     nix build .#matrix-controller-release --out-link result-controller

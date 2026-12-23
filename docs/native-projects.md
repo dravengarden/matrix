@@ -81,7 +81,8 @@ have sessions or are the current project.
 
 Matrix Service persists `<data-dir>/project-placement.json`. An operator can move
 this record into the Home ledger; `matrix operator home-domains` shows where it is,
-and the file left behind is then no longer read. Each enrolled Machine can offer projects, run AI locally, remotely, in either mode, or disable
+and the file left behind is then no longer read. Each enrolled
+Machine can offer projects, run AI locally, remotely, in either mode, or disable
 new AI placement. Remote policy may restrict target Machines. One Machine can
 be preferred for AI; this is a preference among compatible installations, never
 a fallback around a denied policy. An explicitly selected installation in the
