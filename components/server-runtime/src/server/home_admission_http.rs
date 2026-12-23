@@ -99,12 +99,15 @@ struct Home {
 
 pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
+    /// Runs the effects of actors, once they are started.
+    effects: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl HomeAdmissionHttpService {
     pub async fn shutdown(
         &self,
     ) -> anyhow::Result<Option<matrix_codeact_runtime::bluegreen_pool::DrainOutcome>> {
+        self.finish_effects().await;
         let backend = self.home.lock().await.service.clone();
         backend.shutdown().await
     }
@@ -184,6 +187,7 @@ impl HomeAdmissionHttpService {
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
                 host,
             })),
+            effects: parking_lot::Mutex::default(),
         }
     }
 }

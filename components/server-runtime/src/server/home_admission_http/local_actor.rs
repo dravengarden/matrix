@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     actor_ledger::{Ledger, Receipt},
-    actor_runtime::{CoreRows, EffectHandlers, TurnOutcome},
+    actor_runtime::{CoreRows, EffectHandlers, STOP_WAIT, TurnOutcome},
 };
 
 impl HomeAdmissionHttpService {
@@ -121,7 +121,26 @@ impl HomeAdmissionHttpService {
     ) {
         let (service, _) = self.local().await;
         tokio::spawn(service.run_driver(shutdown.clone()));
-        tokio::spawn(service.run_effects(handlers, shutdown));
+        let effects = tokio::spawn(service.run_effects(handlers, shutdown));
+        *self.effects.lock() = Some(effects);
+    }
+
+    /// Wait until the prompts that began to leave ended, so that the ledger
+    /// still takes their outcome. They have a bound of their own; the second
+    /// more is for the task itself.
+    pub(super) async fn finish_effects(&self) {
+        let Some(mut effects) = self.effects.lock().take() else {
+            return;
+        };
+        let bound = STOP_WAIT + std::time::Duration::from_secs(1);
+        match tokio::time::timeout(bound, &mut effects).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "Actor effects failed at the stop"),
+            Err(_) => {
+                tracing::warn!("Actor effects did not end before the stop");
+                effects.abort();
+            }
+        }
     }
 
     async fn local(&self) -> (Arc<dyn backend::HomeAdmissionBackend>, String) {

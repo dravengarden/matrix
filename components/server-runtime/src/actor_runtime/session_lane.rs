@@ -45,6 +45,10 @@ const BATCH: usize = 64;
 /// maintenance retries, so no wake of the queue can be faster.
 pub(super) const AGAIN: Duration = Duration::from_secs(2);
 
+/// Longest wait at a stop for prompts that began to leave. The Hub's dispatcher
+/// has the same time before the stop reports it as late.
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(5);
+
 /// Set in the result of a refusal that comes from the account.
 pub const ACCOUNT_REFUSED: &str = "account_refused";
 
@@ -85,6 +89,7 @@ struct Offer {
     refusals: Arc<Refusals>,
     /// Not offered by this decision of the session.
     stale: bool,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl Offer {
@@ -95,6 +100,9 @@ impl Offer {
         };
         if EgressVendor::from_provider(&line.provider) == EgressVendor::Anthropic {
             return Some("prompts to Anthropic do not leave through the session actor yet");
+        }
+        if *self.shutdown.borrow() {
+            return Some("the Controller is stopping");
         }
         if self.stale {
             return Some("the prompt was not sent when it was decided");
@@ -140,13 +148,30 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         offer: Offer,
         places: Arc<Semaphore>,
     ) -> Option<Duration> {
-        // Never closed. Without a place nothing is claimed, so the prompt is
-        // still certainly unsent when the process stops here.
-        let _place = places.acquire_owned().await.ok()?;
+        let mut shutdown = offer.shutdown.clone();
+        // Without a place nothing is claimed, so the prompt is still certainly
+        // unsent when the process stops here.
+        let _place = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => return None,
+            // Never closed.
+            place = places.acquire_owned() => place.ok()?,
+        };
         self.try_effect(effect, Arc::new(offer)).await
     }
 
-    /// Run until `shutdown`, like [`Self::run_effects`].
+    /// Let prompts that began to leave end with their real outcome. What takes
+    /// longer than [`STOP_WAIT`] is cut and stays uncertain, as after a crash.
+    async fn finish_prompts(mut running: JoinSet<Option<Duration>>) {
+        let ended = async { while running.join_next().await.is_some() {} };
+        if tokio::time::timeout(STOP_WAIT, ended).await.is_err() {
+            let cut = running.len();
+            tracing::warn!(cut, "session prompts did not end before the stop");
+            running.shutdown().await;
+        }
+    }
+
+    /// Offer prompts until `shutdown`, then finish those that began.
     pub(super) async fn run_sessions(
         self: Arc<Self>,
         handlers: EffectHandlers,
@@ -181,6 +206,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                             handler,
                             refusals: Arc::clone(&refusals),
                             stale: earlier || effect.attempts > 0,
+                            shutdown: shutdown.clone(),
                         };
                         let who = (effect.actor.clone(), effect.attempt.effect_id.clone());
                         let task = self.clone().offer(effect, offer, Arc::clone(&places));
@@ -195,7 +221,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let mut failed = None;
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stop| *stop) => return,
+                _ = shutdown.wait_for(|stop| *stop) => break,
                 Some(done) = running.join_next_with_id() => match done {
                     Ok((task, _)) => drop(active.remove(&task)),
                     Err(error) => {
@@ -209,5 +235,6 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                 self.panicked(effect, &error).await;
             }
         }
+        Self::finish_prompts(running).await;
     }
 }

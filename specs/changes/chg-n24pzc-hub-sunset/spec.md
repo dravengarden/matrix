@@ -613,6 +613,12 @@ handler:
   after a refusal waits for the next tick.
 - It refuses every provider of the vendor Anthropic, and a session that the
   handler does not know.
+- At a stop it offers nothing more. A prompt that waits for a place is not
+  claimed and stays unsent. One that is claimed but not yet with the handler is
+  "not applied". What the handler already has gets five seconds to end with its
+  real outcome, the time after which the Hub's stop reports its dispatcher as
+  late. The rest is cut and stays uncertain. The Home's stop waits for this
+  before its ledger closes, while the Machines are still connected.
 
 **An unconfirmed prompt** holds the queue. Three things end that: its echo or
 turn in the transcript (it was sent), the worker's `PromptUndelivered` (it was

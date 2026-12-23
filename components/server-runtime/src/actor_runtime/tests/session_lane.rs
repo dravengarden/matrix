@@ -4,7 +4,7 @@ use super::{
     driver::{Actors, actors, mailbox, state},
     *,
 };
-use crate::actor_runtime::session_lane::AGAIN;
+use crate::actor_runtime::{STOP_WAIT, session_lane::AGAIN};
 use futures::future::BoxFuture;
 use tokio::{
     sync::{Semaphore, watch},
@@ -41,7 +41,12 @@ impl EffectHandler for Fake {
             let started = Instant::now();
             let now = self.0.now.fetch_add(1, Ordering::SeqCst) + 1;
             self.0.most.fetch_max(now, Ordering::SeqCst);
-            sleep(Duration::from_millis(50)).await;
+            let takes = match request.payload["answer"].as_str() {
+                Some("slow") => Duration::from_secs(1),
+                Some("hangs") => Duration::from_secs(600),
+                _ => Duration::from_millis(50),
+            };
+            sleep(takes).await;
             self.0.now.fetch_sub(1, Ordering::SeqCst);
             let done = (request.effect_id, started, Instant::now());
             self.0.asked.lock().push(done);
@@ -67,7 +72,7 @@ struct Lane {
     notes: Arc<Notes>,
     places: Arc<Semaphore>,
     stop: watch::Sender<bool>,
-    tasks: [JoinHandle<()>; 2],
+    tasks: Vec<JoinHandle<()>>,
     _dir: tempfile::TempDir,
 }
 
@@ -106,7 +111,7 @@ impl Lane {
             notes,
             places,
             stop,
-            tasks: [effects, driver],
+            tasks: vec![effects, driver],
             _dir: dir,
         };
         assert_eq!(lane.outcome("old", "old").await, "not_applied");
@@ -136,11 +141,25 @@ impl Lane {
         asked.iter().map(|(id, _, _)| id.clone()).collect()
     }
 
-    async fn end(self) -> Result<()> {
+    /// Wait until the handler has `count` prompts.
+    async fn sending(&self, count: usize) {
+        while self.notes.now.load(Ordering::SeqCst) < count {
+            sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Stop the lane as the Controller does. Returns how long it took.
+    async fn stop(&mut self) -> Result<Duration> {
+        let began = Instant::now();
         self.stop.send_replace(true);
-        for task in self.tasks {
+        for task in self.tasks.drain(..) {
             task.await?;
         }
+        Ok(began.elapsed())
+    }
+
+    async fn end(mut self) -> Result<()> {
+        self.stop().await?;
         self.host.shutdown().await?;
         Ok(())
     }
@@ -261,12 +280,61 @@ async fn a_panic_a_lost_answer_and_a_stop_give_their_places_back() -> Result<()>
     assert_eq!(lane.asked().len(), 2, "neither is offered again");
     assert_eq!(lane.places.available_permits(), 3);
     commit(&lane.host, "s", &[("s", prompt("codex", "a", ""))]).await?;
-    while lane.notes.now.load(Ordering::SeqCst) == 0 {
-        sleep(Duration::from_millis(1)).await;
-    }
+    lane.sending(1).await;
     let places = Arc::clone(&lane.places);
     assert_eq!(places.available_permits(), 2);
     lane.end().await?;
     assert_eq!(places.available_permits(), 3);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_lets_a_begun_prompt_end_and_sends_no_other() -> Result<()> {
+    let mut lane = Lane::start(1).await?;
+    commit(&lane.host, "s", &[("s", prompt("codex", "a", "slow"))]).await?;
+    lane.sending(1).await;
+    // One waits for the only place, one behind the prompt of its session.
+    commit(&lane.host, "waits", &[("waits", prompt("codex", "b", ""))]).await?;
+    commit(&lane.host, "s", &[("next", prompt("codex", "a", ""))]).await?;
+    sleep(Duration::from_millis(200)).await;
+    let took = lane.stop().await?;
+    assert!(took < STOP_WAIT, "{took:?}");
+    assert_eq!(lane.asked(), ["s"]);
+    let sent = lane.host.effect(AUTH, "s")?;
+    assert_eq!(sent.outcome, EffectOutcome::Applied);
+    for id in ["waits", "next"] {
+        let effect = lane.host.effect(AUTH, id)?;
+        assert_eq!(effect.attempt.attempt_generation, 0, "{id} was claimed");
+    }
+    assert_eq!(lane.places.available_permits(), 1);
+    // The session hears of it from the next process.
+    lane.host.deliver_due().await?;
+    assert_eq!(lane.outcome("s", "s").await, "applied");
+    lane.end().await
+}
+
+#[tokio::test]
+async fn a_prompt_that_hangs_does_not_hold_the_stop() -> Result<()> {
+    let mut lane = Lane::start(2).await?;
+    for (id, answer) in [("hangs", "hangs"), ("slow", "slow")] {
+        commit(&lane.host, id, &[(id, prompt("codex", "a", answer))]).await?;
+    }
+    lane.sending(2).await;
+    let took = lane.stop().await?;
+    assert!(took >= STOP_WAIT, "{took:?}");
+    assert!(took < STOP_WAIT + Duration::from_secs(2), "{took:?}");
+    let slow = lane.host.effect(AUTH, "slow")?;
+    assert_eq!(slow.outcome, EffectOutcome::Applied);
+    // The cut one is uncertain. Its mark is written beside the stop.
+    let marked = async {
+        while lane.host.effect(AUTH, "hangs")?.execution != ExecutionState::Abandoned {
+            sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    };
+    timeout(Duration::from_secs(10), marked).await??;
+    let hangs = lane.host.effect(AUTH, "hangs")?;
+    assert_eq!(hangs.outcome, EffectOutcome::Unknown);
+    assert_eq!(hangs.attempt.attempt_generation, 1);
+    lane.end().await
 }

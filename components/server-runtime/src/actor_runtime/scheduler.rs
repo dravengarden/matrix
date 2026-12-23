@@ -406,7 +406,8 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     }
 
     /// Run until `shutdown`. Dropping a running handler records its effect as
-    /// an uncertain send, as a crash would.
+    /// an uncertain send, as a crash would. Prompts of sessions that began get
+    /// a bounded time to end first.
     pub(crate) async fn run_effects(
         self: Arc<Self>,
         handlers: EffectHandlers,
