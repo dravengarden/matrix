@@ -482,11 +482,15 @@ impl Controller for HubController {
                 // The dead process must not reach the next one's Machine.
                 router.disconnect_all();
             }
-            End::Release => {
+            End::Release | End::Cut => {
                 self.stop.send_replace(true);
                 router.disconnect_all();
                 self.scheduler.abort();
-                self.dispatcher.await.unwrap();
+                if matches!(how, End::Cut) {
+                    self.dispatcher.abort();
+                } else {
+                    self.dispatcher.await.unwrap();
+                }
                 self.stop_writer.send_replace(true);
                 self.writer.await.unwrap();
                 self.machine.drop_connection();

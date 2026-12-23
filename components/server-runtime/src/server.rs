@@ -1475,5 +1475,6 @@ pub mod persistence_lifetime;
 pub mod startup_phases;
 pub mod startup_restore;
 pub mod startup_tasks;
+pub mod stop_deadline;
 pub use startup_restore::*;
 pub use startup_tasks::*;
