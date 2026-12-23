@@ -361,7 +361,7 @@ impl Step {
                 let paused = store.pause_experiment(
                     self.owner,
                     id,
-                    (self.number % 2 == 0).then_some(revision),
+                    self.number.is_multiple_of(2).then_some(revision),
                     HUMAN,
                     None,
                     PRINCIPAL,

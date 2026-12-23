@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchJson } from "./httpClient";
+import { expectRecoveryHttpOk } from "../networkRecovery";
 
 export interface TranslationBlock {
   id: string;
@@ -51,7 +52,7 @@ export async function lookupDocTranslations(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ target_lang, blocks }),
   });
-  if (!response.ok) throw new Error(`Cached translations unavailable (HTTP ${response.status})`);
+  await expectRecoveryHttpOk(response, "Read cached translations");
   return apiFetchJson(response) as Promise<TranslationResponse>;
 }
 

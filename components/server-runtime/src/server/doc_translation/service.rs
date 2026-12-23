@@ -525,7 +525,8 @@ impl TranslationCoordinator {
             {
                 let _ = db.put_doc_translations(&verified_entries).await;
                 // The reader never waits for eviction.
-                if coord.cache_writes.fetch_add(1, Ordering::Relaxed) % TRIM_EVERY_WRITES == 0 {
+                let writes = coord.cache_writes.fetch_add(1, Ordering::Relaxed);
+                if writes.is_multiple_of(TRIM_EVERY_WRITES) {
                     let db = db.clone();
                     tokio::spawn(async move {
                         let _ = db
