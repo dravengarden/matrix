@@ -2,6 +2,8 @@
 //! and live `decision_rule_insitu_v1` evaluation for Cowboy session-level A/B
 //! experimentation.
 
+#[cfg(test)]
+mod assignment_tests;
 pub mod queries;
 mod queries_metrics;
 mod queries_proposals;

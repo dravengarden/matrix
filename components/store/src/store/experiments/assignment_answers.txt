@@ -1,0 +1,400 @@
+0: exp-0-2 r2 prompt arm=a p=8000 randomized/assigned_pending - 257e7ab3
+1: exp-1-1 r3 matrix_mcp arm=a p=5000 randomized/assigned_pending - 475bb3c1; exp-1-2 r2 prompt arm=a p=6000 randomized/assigned_pending - 257e7ab3
+2: none
+3: exp-3-0 r2 cowboy_mcp arm=a p=6000 randomized/assigned_pending - 36c2892a; exp-3-1 r2 matrix_mcp arm=b p=6000 randomized/assigned_pending - 925b6339
+4: exp-4-1 r3 matrix_mcp arm=a p=2000 randomized/assigned_pending - 475bb3c1; exp-4-2 r4 prompt arm=b p=4000 randomized/assigned_pending - 3d8bbf15
+5: none
+6: exp-6-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-6-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+7: none
+8: none
+9: none
+10: exp-10-1 r1 matrix_mcp arm=b p=-1 debug_pin/assigned_pending - 925b6339
+11: exp-11-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+12: refused arm_not_found
+13: none
+14: none
+15: none
+16: exp-16-0 r1 cowboy_mcp arm=a p=1000 randomized/assigned_pending - 36c2892a
+17: exp-17-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3; exp-17-2 r3 prompt arm=a p=9000 randomized/assigned_pending - 257e7ab3
+18: exp-18-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+19: exp-19-1 r4 matrix_mcp arm=b p=9000 randomized/assigned_pending - 925b6339
+20: none
+21: none
+22: none
+23: exp-23-1 r4 matrix_mcp arm=b p=7000 randomized/assigned_pending - 925b6339
+24: none
+25: none
+26: exp-26-2 r1 prompt arm=b p=6000 randomized/assigned_pending - 3d8bbf15
+27: none
+28: none
+29: exp-29-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+30: exp-30-1 r1 matrix_mcp arm=a p=3000 randomized/assigned_pending - 475bb3c1; exp-30-2 r2 prompt arm=a p=3000 randomized/assigned_pending - 257e7ab3
+31: exp-31-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+32: exp-32-1 r2 matrix_mcp arm=b p=8000 randomized/assigned_pending - 2258e4c3
+33: none
+34: exp-34-1 r4 matrix_mcp arm=b p=10000 randomized/assigned_pending - 925b6339; exp-34-2 r3 prompt arm=b p=4000 randomized/assigned_pending - 3d8bbf15
+35: exp-35-0 r4 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+36: none
+37: refused arm_not_found
+38: none
+39: refused debug_pin_endpoint_not_ready: machine_protocol_upgrade_required
+40: none
+41: exp-41-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+42: none
+43: exp-43-1 r3 matrix_mcp arm=b p=2000 randomized/assigned_pending - 5cccccb0
+44: exp-44-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3; exp-44-2 r1 prompt arm=a p=7000 randomized/assigned_pending - 257e7ab3
+45: exp-45-1 r4 matrix_mcp arm=b p=-1 debug_pin/assigned_pending - 925b6339
+46: none
+47: exp-47-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+48: exp-48-0 r2 cowboy_mcp arm=b p=7000 randomized/assigned_pending - b2fa9dfa
+49: none
+50: exp-50-2 r3 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+51: none
+52: none
+53: refused debug_pin_endpoint_not_ready: cowboy_mcp_shim_capability_unverified
+54: exp-54-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+55: refused arm_not_found
+56: exp-56-2 r1 prompt arm=b p=7000 randomized/assigned_pending - 1a92b52b
+57: exp-57-2 r2 prompt arm=a p=6000 randomized/assigned_pending - 257e7ab3
+58: none
+59: refused arm_not_found
+60: exp-60-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+61: exp-61-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-61-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+62: exp-62-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+63: none
+64: exp-64-0 r1 cowboy_mcp arm=b p=10000 randomized/assigned_pending - 2cc0ea8d
+65: none
+66: none
+67: exp-67-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+68: none
+69: refused experiment_not_found
+70: exp-70-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+71: none
+72: none
+73: exp-73-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3; exp-73-1 r2 matrix_mcp arm=b p=8000 randomized/assigned_pending - 2258e4c3
+74: none
+75: none
+76: none
+77: exp-77-0 r4 cowboy_mcp arm=b p=-1 debug_pin/assigned_pending - 2cc0ea8d
+78: none
+79: none
+80: exp-80-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-80-2 r4 prompt arm=a p=4000 randomized/assigned_pending - 257e7ab3
+81: exp-81-0 r4 cowboy_mcp arm=b p=9000 randomized/assigned_pending - b2fa9dfa; exp-81-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+82: exp-82-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+83: none
+84: none
+85: none
+86: exp-86-1 r3 matrix_mcp arm=b p=-1 fork_inherited/assigned_pending - 2258e4c3
+87: refused arm_not_found
+88: exp-88-1 r1 matrix_mcp arm=a p=4000 randomized/assigned_pending - 475bb3c1
+89: none
+90: exp-90-0 r1 cowboy_mcp arm=a p=8000 randomized/assigned_pending - 36c2892a; exp-90-1 r3 matrix_mcp arm=b p=6000 randomized/assigned_pending - 925b6339
+91: none
+92: refused experiment_not_found
+93: exp-93-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-93-2 r4 prompt arm=b p=10000 randomized/assigned_pending - 3d8bbf15
+94: exp-94-1 r1 matrix_mcp arm=b p=9000 randomized/assigned_pending - 925b6339; exp-94-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+95: refused experiment_not_found
+96: none
+97: none
+98: exp-98-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+99: none
+100: exp-100-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-100-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+101: exp-101-0 r2 cowboy_mcp arm=a p=7000 randomized/assigned_pending - 36c2892a; exp-101-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-101-2 r3 prompt arm=a p=7000 randomized/assigned_pending - 257e7ab3
+102: exp-102-1 r1 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1
+103: exp-103-0 r4 cowboy_mcp arm=b p=5000 randomized/assigned_pending - 2cc0ea8d; exp-103-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+104: exp-104-0 r1 cowboy_mcp arm=a p=6000 randomized/assigned_pending - 36c2892a
+105: exp-105-2 r4 prompt arm=a p=-1 fork_inherited/assigned_pending - 257e7ab3
+106: none
+107: none
+108: none
+109: none
+110: exp-110-0 r2 cowboy_mcp arm=b p=6000 randomized/assigned_pending - 2cc0ea8d; exp-110-2 r3 prompt arm=a p=8000 randomized/assigned_pending - 257e7ab3
+111: none
+112: exp-112-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3
+113: exp-113-1 r3 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1
+114: none
+115: none
+116: exp-116-1 r3 matrix_mcp arm=b p=7000 randomized/assigned_pending - 925b6339; exp-116-2 r2 prompt arm=a p=8000 randomized/assigned_pending - 257e7ab3
+117: none
+118: none
+119: exp-119-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+120: exp-120-1 r4 matrix_mcp arm=b p=-1 debug_pin/assigned_pending - 925b6339
+121: none
+122: none
+123: exp-123-0 r1 cowboy_mcp arm=a p=3000 randomized/assigned_pending - 36c2892a; exp-123-1 r3 matrix_mcp arm=a p=8000 randomized/assigned_pending - 475bb3c1; exp-123-2 r1 prompt arm=b p=7000 randomized/assigned_pending - 3d8bbf15
+124: none
+125: none
+126: none
+127: exp-127-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-127-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-127-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+128: exp-128-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed cowboy_mcp_shim_capability_unverified 44136fa3; exp-128-2 r2 prompt arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+129: exp-129-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-129-2 r2 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+130: none
+131: exp-131-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-131-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+132: exp-132-0 r4 cowboy_mcp arm=b p=9000 randomized/assigned_pending - 2cc0ea8d; exp-132-1 r2 matrix_mcp arm=a p=5000 randomized/assigned_pending - 475bb3c1; exp-132-2 r1 prompt arm=b p=8000 randomized/assigned_pending - 3d8bbf15
+133: none
+134: refused debug_pin_endpoint_not_ready: shim_version_unverified
+135: refused experiment_not_found
+136: none
+137: exp-137-2 r2 prompt arm=b p=8000 randomized/assigned_pending - 1a92b52b
+138: none
+139: exp-139-1 r1 matrix_mcp arm=b p=-1 debug_pin/assigned_pending - 925b6339
+140: exp-140-0 r4 cowboy_mcp arm=a p=9000 randomized/assigned_pending - 36c2892a; exp-140-1 r3 matrix_mcp arm=b p=10000 randomized/assigned_pending - 925b6339
+141: exp-141-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3; exp-141-2 r1 prompt arm=b p=10000 randomized/assigned_pending - 1a92b52b
+142: none
+143: exp-143-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-143-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+144: none
+145: exp-145-1 r2 matrix_mcp arm=a p=-1 fork_inherited/assigned_pending - 475bb3c1; exp-145-2 r4 prompt arm=a p=-1 fork_inherited/assigned_pending - 257e7ab3
+146: refused debug_pin_endpoint_not_ready: machine_protocol_upgrade_required
+147: none
+148: none
+149: exp-149-1 r2 matrix_mcp arm=b p=5000 randomized/assigned_pending - 2258e4c3; exp-149-2 r4 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+150: exp-150-0 r1 cowboy_mcp arm=a p=10000 randomized/assigned_pending - 36c2892a; exp-150-1 r3 matrix_mcp arm=b p=5000 randomized/assigned_pending - 5cccccb0
+151: exp-151-2 r1 prompt arm=b p=7000 randomized/assigned_pending - 1a92b52b
+152: none
+153: none
+154: refused experiment_safety_fenced
+155: none
+156: none
+157: exp-157-2 r3 prompt arm=b p=-1 fork_inherited/assigned_pending - 3d8bbf15
+158: none
+159: exp-159-2 r1 prompt arm=a p=-1 fork_inherited/assigned_pending - 257e7ab3
+160: exp-160-1 r4 matrix_mcp arm=b p=10000 randomized/assigned_pending - 2258e4c3
+161: none
+162: none
+163: none
+164: exp-164-1 r3 matrix_mcp arm=b p=4000 randomized/assigned_pending - 2258e4c3
+165: none
+166: none
+167: refused debug_pin_endpoint_not_ready: cowboy_mcp_shim_capability_unverified
+168: exp-168-0 r1 cowboy_mcp arm=a p=7000 randomized/assigned_pending - 36c2892a; exp-168-1 r2 matrix_mcp arm=a p=8000 randomized/assigned_pending - 475bb3c1; exp-168-2 r1 prompt arm=a p=9000 randomized/assigned_pending - 257e7ab3
+169: none
+170: exp-170-1 r1 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1; exp-170-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+171: exp-171-2 r4 prompt arm=b p=6000 randomized/assigned_pending - 1a92b52b
+172: exp-172-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3
+173: exp-173-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+174: none
+175: exp-175-1 r3 matrix_mcp arm=b p=10000 randomized/assigned_pending - 2258e4c3
+176: none
+177: none
+178: none
+179: none
+180: exp-180-2 r2 prompt arm=b p=2000 randomized/assigned_pending - 3d8bbf15
+181: none
+182: none
+183: none
+184: exp-184-1 r4 matrix_mcp arm=a p=-1 fork_inherited/assigned_pending - 475bb3c1
+185: none
+186: none
+187: none
+188: none
+189: none
+190: exp-190-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+191: refused debug_pin_endpoint_not_ready: machine_protocol_upgrade_required
+192: none
+193: exp-193-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3
+194: none
+195: none
+196: none
+197: none
+198: none
+199: exp-199-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+200: exp-200-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+201: none
+202: refused experiment_safety_fenced
+203: none
+204: none
+205: exp-205-1 r4 matrix_mcp arm=b p=8000 randomized/assigned_pending - 925b6339; exp-205-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+206: exp-206-2 r3 prompt arm=b p=6000 randomized/assigned_pending - 1a92b52b
+207: none
+208: none
+209: exp-209-0 r2 cowboy_mcp arm=a p=8000 randomized/assigned_pending - 36c2892a
+210: exp-210-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-210-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+211: exp-211-2 r1 prompt arm=a p=4000 randomized/assigned_pending - 257e7ab3
+212: none
+213: none
+214: none
+215: exp-215-2 r1 prompt arm=a p=5000 randomized/assigned_pending - 257e7ab3
+216: exp-216-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3
+217: none
+218: exp-218-1 r2 matrix_mcp arm=b p=6000 randomized/assigned_pending - 925b6339
+219: exp-219-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+220: exp-220-0 r2 cowboy_mcp arm=b p=10000 randomized/assigned_pending - 2cc0ea8d
+221: none
+222: exp-222-0 r3 cowboy_mcp arm=b p=6000 randomized/assigned_pending - 2cc0ea8d
+223: none
+224: exp-224-1 r1 matrix_mcp arm=b p=10000 randomized/assigned_pending - 925b6339
+225: exp-225-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3
+226: exp-226-0 r1 cowboy_mcp arm=b p=5000 randomized/assigned_pending - 2cc0ea8d; exp-226-1 r4 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1; exp-226-2 r4 prompt arm=a p=7000 randomized/assigned_pending - 257e7ab3
+227: exp-227-0 r1 cowboy_mcp arm=a p=6000 randomized/assigned_pending - 36c2892a; exp-227-2 r2 prompt arm=a p=9000 randomized/assigned_pending - 257e7ab3
+228: exp-228-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-228-1 r3 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+229: none
+230: exp-230-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-230-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+231: none
+232: none
+233: none
+234: exp-234-0 r1 cowboy_mcp arm=a p=8000 randomized/assigned_pending - 36c2892a; exp-234-1 r1 matrix_mcp arm=b p=4000 randomized/assigned_pending - 925b6339
+235: none
+236: none
+237: none
+238: exp-238-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3; exp-238-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-238-2 r2 prompt arm=b p=4000 randomized/assigned_pending - 1a92b52b
+239: none
+240: exp-240-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3
+241: none
+242: none
+243: exp-243-2 r4 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+244: none
+245: exp-245-0 r4 cowboy_mcp arm=b p=7000 randomized/assigned_pending - 2cc0ea8d; exp-245-2 r3 prompt arm=b p=4000 randomized/assigned_pending - 3d8bbf15
+246: exp-246-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed cowboy_mcp_shim_capability_unverified 44136fa3; exp-246-2 r3 prompt arm=b p=10000 randomized/assigned_pending - 3d8bbf15
+247: exp-247-0 r1 cowboy_mcp arm=b p=5000 randomized/assigned_pending - b2fa9dfa; exp-247-2 r2 prompt arm=b p=6000 randomized/assigned_pending - 1a92b52b
+248: exp-248-1 r1 matrix_mcp arm=b p=-1 debug_pin/assigned_pending - 2258e4c3
+249: exp-249-1 r1 matrix_mcp arm=a p=3000 randomized/assigned_pending - 475bb3c1
+250: exp-250-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+251: exp-251-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+252: none
+253: exp-253-2 r2 prompt arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+254: none
+255: exp-255-0 r3 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+256: exp-256-0 r4 cowboy_mcp arm=a p=8000 randomized/assigned_pending - 36c2892a; exp-256-2 r2 prompt arm=a p=5000 randomized/assigned_pending - 257e7ab3
+257: exp-257-1 r1 matrix_mcp arm=b p=9000 randomized/assigned_pending - 2258e4c3
+258: none
+259: none
+260: none
+261: exp-261-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-261-2 r2 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+262: exp-262-2 r1 prompt arm=b p=1000 randomized/assigned_pending - 3d8bbf15
+263: none
+264: exp-264-0 r1 cowboy_mcp arm=a p=-1 fork_inherited/assigned_pending - 36c2892a
+265: exp-265-0 r3 cowboy_mcp arm=b p=4000 randomized/assigned_pending - 2cc0ea8d
+266: none
+267: exp-267-0 r3 cowboy_mcp arm=b p=8000 randomized/assigned_pending - 2cc0ea8d; exp-267-2 r4 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+268: exp-268-1 r3 matrix_mcp arm=b p=8000 randomized/assigned_pending - 2258e4c3
+269: none
+270: exp-270-1 r1 matrix_mcp arm=a p=8000 randomized/assigned_pending - 475bb3c1; exp-270-2 r4 prompt arm=a p=9000 randomized/assigned_pending - 257e7ab3
+271: none
+272: none
+273: exp-273-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-273-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+274: none
+275: none
+276: none
+277: none
+278: exp-278-0 r1 cowboy_mcp arm=a p=8000 randomized/assigned_pending - 36c2892a
+279: none
+280: none
+281: refused arm_not_found
+282: none
+283: none
+284: exp-284-0 r4 cowboy_mcp arm=b p=5000 randomized/assigned_pending - 2cc0ea8d
+285: none
+286: exp-286-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-286-1 r3 matrix_mcp arm=a p=1000 randomized/assigned_pending - 475bb3c1; exp-286-2 r4 prompt arm=a p=6000 randomized/assigned_pending - 257e7ab3
+287: refused experiment_safety_fenced
+288: none
+289: exp-289-0 r4 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+290: exp-290-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed cowboy_mcp_shim_capability_unverified 44136fa3; exp-290-2 r2 prompt arm=a p=8000 randomized/assigned_pending - 257e7ab3
+291: exp-291-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+292: none
+293: exp-293-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3; exp-293-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+294: none
+295: exp-295-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+296: none
+297: none
+298: exp-298-2 r3 prompt arm=b p=6000 randomized/assigned_pending - 1a92b52b
+299: exp-299-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3; exp-299-1 r3 matrix_mcp arm=a p=6000 randomized/assigned_pending - 475bb3c1
+300: exp-300-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-300-2 r4 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+301: exp-301-1 r2 matrix_mcp arm=a p=-1 fork_inherited/assigned_pending - 475bb3c1
+302: none
+303: none
+304: exp-304-0 r4 cowboy_mcp arm=b p=9000 randomized/assigned_pending - 2cc0ea8d
+305: exp-305-0 r2 cowboy_mcp arm=a p=-1 fork_inherited/assigned_pending - 36c2892a
+306: exp-306-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+307: exp-307-1 r2 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1
+308: exp-308-0 r4 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+309: none
+310: none
+311: none
+312: exp-312-0 r3 cowboy_mcp arm=b p=-1 debug_pin/assigned_pending - b2fa9dfa
+313: exp-313-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3
+314: none
+315: none
+316: exp-316-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-316-2 r4 prompt arm=a p=7000 randomized/assigned_pending - 257e7ab3
+317: none
+318: exp-318-1 r4 matrix_mcp arm=a p=6000 randomized/assigned_pending - 475bb3c1
+319: exp-319-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3; exp-319-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+320: none
+321: refused arm_not_found
+322: exp-322-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-322-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+323: none
+324: refused debug_pin_endpoint_not_ready: shim_version_unverified
+325: none
+326: none
+327: refused debug_pin_endpoint_not_ready: stale_or_missing_readiness
+328: none
+329: none
+330: exp-330-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-330-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-330-2 r4 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+331: exp-331-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-331-2 r4 prompt arm=b p=8000 randomized/assigned_pending - 1a92b52b
+332: exp-332-2 r1 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+333: exp-333-1 r3 matrix_mcp arm=b p=-1 fork_inherited/assigned_pending - 2258e4c3
+334: exp-334-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-334-1 r1 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1; exp-334-2 r1 prompt arm=a p=9000 randomized/assigned_pending - 257e7ab3
+335: refused arm_not_found
+336: exp-336-2 r3 prompt arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+337: exp-337-0 r1 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-337-1 r4 matrix_mcp arm=b p=8000 randomized/assigned_pending - 925b6339
+338: exp-338-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_unverified 44136fa3; exp-338-2 r1 prompt arm=a p=8000 randomized/assigned_pending - 257e7ab3
+339: refused experiment_not_found
+340: none
+341: exp-341-2 r1 prompt arm=b p=9000 randomized/assigned_pending - 3d8bbf15
+342: exp-342-0 r4 cowboy_mcp arm=b p=9000 randomized/assigned_pending - 2cc0ea8d
+343: none
+344: refused debug_pin_endpoint_not_ready: shim_version_unverified
+345: exp-345-0 r1 cowboy_mcp arm=b p=-1 debug_pin/assigned_pending - 2cc0ea8d
+346: none
+347: none
+348: exp-348-0 r2 cowboy_mcp arm=a p=6000 randomized/assigned_pending - 36c2892a; exp-348-2 r3 prompt arm=b p=8000 randomized/assigned_pending - 3d8bbf15
+349: exp-349-0 r1 cowboy_mcp arm=a p=9000 randomized/assigned_pending - 36c2892a; exp-349-1 r1 matrix_mcp arm=b p=9000 randomized/assigned_pending - 2258e4c3; exp-349-2 r1 prompt arm=a p=3000 randomized/assigned_pending - 257e7ab3
+350: exp-350-0 r4 cowboy_mcp arm=a p=3000 randomized/assigned_pending - 36c2892a; exp-350-1 r3 matrix_mcp arm=b p=10000 randomized/assigned_pending - 2258e4c3
+351: none
+352: none
+353: exp-353-0 r3 cowboy_mcp arm=a p=10000 randomized/assigned_pending - 36c2892a; exp-353-2 r4 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+354: exp-354-0 r3 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+355: refused debug_pin_endpoint_not_ready: stale_or_missing_readiness
+356: none
+357: refused debug_pin_endpoint_not_ready: shim_version_upgrade_required
+358: none
+359: none
+360: none
+361: exp-361-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed shim_version_upgrade_required 44136fa3; exp-361-1 r4 matrix_mcp arm=a p=9000 randomized/assigned_pending - 475bb3c1; exp-361-2 r2 prompt arm=a p=4000 randomized/assigned_pending - 257e7ab3
+362: exp-362-1 r3 matrix_mcp arm=b p=8000 randomized/assigned_pending - 2258e4c3
+363: exp-363-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed readiness_not_evaluated 44136fa3
+364: refused arm_not_found
+365: none
+366: none
+367: exp-367-1 r4 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+368: none
+369: none
+370: none
+371: exp-371-1 r4 matrix_mcp arm=a p=7000 randomized/assigned_pending - 475bb3c1
+372: none
+373: refused arm_not_found
+374: none
+375: exp-375-0 r3 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3; exp-375-1 r3 matrix_mcp arm=a p=10000 randomized/assigned_pending - 475bb3c1; exp-375-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+376: none
+377: refused experiment_not_found
+378: exp-378-0 r4 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed stale_or_missing_readiness 44136fa3; exp-378-1 r2 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed asleep 44136fa3
+379: exp-379-2 r1 prompt arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+380: none
+381: exp-381-1 r4 matrix_mcp arm=a p=9000 randomized/assigned_pending - 475bb3c1
+382: none
+383: none
+384: none
+385: refused experiment_not_found
+386: none
+387: exp-387-0 r3 cowboy_mcp arm=a p=-1 debug_pin/assigned_pending - 36c2892a
+388: none
+389: exp-389-0 r2 cowboy_mcp arm=b p=2000 randomized/assigned_pending - 2cc0ea8d; exp-389-1 r4 matrix_mcp arm=a p=7000 randomized/assigned_pending - 475bb3c1; exp-389-2 r1 prompt arm=a p=7000 randomized/assigned_pending - 257e7ab3
+390: refused debug_pin_endpoint_not_ready: machine_protocol_upgrade_required
+391: refused experiment_not_found
+392: none
+393: exp-393-0 r2 cowboy_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3; exp-393-1 r1 matrix_mcp arm=- p=-1 ineligible/assigned_unexposed machine_protocol_upgrade_required 44136fa3
+394: exp-394-0 r3 cowboy_mcp arm=b p=-1 debug_pin/assigned_pending - b2fa9dfa
+395: none
+396: exp-396-2 r2 prompt arm=a p=10000 randomized/assigned_pending - 257e7ab3
+397: none
+398: none
+399: none
