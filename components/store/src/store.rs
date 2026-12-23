@@ -94,12 +94,12 @@ pub use managed_calls::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
     ApprovalNoticeOutcome, ApprovalNoticeRecord, ApprovalScopeKind, ApprovalState,
     CallNoticeDelivery, DecideApprovalOutcome, DeferredDispatchState, DeferredSettlement,
-    DispatchClaim, IrrecoverableReason, LegacyAdoptionOutcome, ManagedCallApproval, NewApproval,
-    NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState, NoticeDispatchProvenance,
-    NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation, PeerNoticeCommit, PeerNoticeKind,
-    PeerNoticeRecord, PeerWatchKey, PendingSnapshot, PolicyApplyState, RecordApprovalOutcome,
-    UnconfirmedNotice, approval_notice_completion_id, completion_id_for_call,
-    is_completed_turn_stop_reason, rebind_prefix,
+    DispatchClaim, ECHO_UNREADABLE, IrrecoverableReason, LegacyAdoptionOutcome,
+    ManagedCallApproval, NewApproval, NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState,
+    NoticeDispatchProvenance, NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation,
+    PeerNoticeCommit, PeerNoticeKind, PeerNoticeRecord, PeerWatchKey, PendingSnapshot,
+    PolicyApplyState, RecordApprovalOutcome, UnconfirmedNotice, approval_notice_completion_id,
+    completion_id_for_call, is_completed_turn_stop_reason, rebind_prefix,
 };
 mod card_reads;
 mod creation_receipts;
