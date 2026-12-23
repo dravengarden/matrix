@@ -4,7 +4,7 @@ use std::sync::Weak;
 
 use super::*;
 
-fn is_recovery_draft(row: &QueuedMessage) -> bool {
+pub(super) fn is_recovery_draft(row: &QueuedMessage) -> bool {
     row.id.starts_with("recovery-")
         || row
             .cmid
@@ -394,6 +394,9 @@ impl Hub {
         {
             return;
         }
+        if self.missed_in_trash(session_id) {
+            return;
+        }
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
         {
@@ -401,9 +404,8 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            // A trashed session keeps its scheduled Drafts unsent; they stay
-            // visible (overdue) if the session is restored. Checked under the
-            // lock that removes the Draft, so a concurrent Trash cannot slip in.
+            // Checked again under the lock that removes the Draft, so a
+            // concurrent Trash cannot slip in; its restore settles the timer.
             if s.trash_pending || s.meta.trashed_at_ms.is_some() || s.cold_tail.is_some() {
                 return;
             }

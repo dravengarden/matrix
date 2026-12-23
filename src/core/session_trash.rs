@@ -43,6 +43,7 @@ impl Drop for PendingTrash {
     fn drop(&mut self) {
         if let Some(inner) = self.fence.hub.upgrade() {
             let mut due = Vec::new();
+            let mut wakeups = Vec::new();
             {
                 let mut sessions = inner.sessions.lock();
                 for id in &self.result.sessions {
@@ -55,6 +56,9 @@ impl Drop for PendingTrash {
                                 (schedule.fire_at_ms <= now)
                                     .then(|| (id.clone(), draft.id.clone(), schedule.fire_at_ms))
                             }));
+                            let wakeup = session.committed_wakeup.clone();
+                            let wakeup = wakeup.filter(|(_, at, _)| *at <= now);
+                            wakeups.extend(wakeup.map(|wakeup| (id.clone(), wakeup)));
                         }
                     }
                 }
@@ -62,6 +66,9 @@ impl Drop for PendingTrash {
             let hub = Hub { inner };
             for (id, draft, fire_at) in due {
                 hub.arm_draft_timer(&id, &draft, fire_at);
+            }
+            for (id, (generation, fire_at, prompt)) in wakeups {
+                hub.arm_wakeup_timer(&id, generation, fire_at, prompt);
             }
         }
     }
@@ -525,7 +532,7 @@ impl Hub {
         admit: impl Fn(&SessionMeta) -> Result<(), String>,
     ) -> Result<Restored, String> {
         let _guard = self.inner.sync_apply_gate.lock();
-        let (restored, pins, folders_by_owner) = {
+        let (restored, pins, folders_by_owner, timers) = {
             let mut sessions = self.inner.sessions.lock();
             let mut folders = self.inner.folders.lock();
             let mut candidate = folders.clone();
@@ -602,10 +609,11 @@ impl Hub {
                     session.meta.trashed_with = None;
                 }
             }
+            let mut timers = Vec::with_capacity(targets.len());
             for id in &targets {
-                self.suppress_restored_startup_cleanup(
-                    sessions.get_mut(id).expect("locked session"),
-                );
+                let session = sessions.get_mut(id).expect("locked session");
+                self.suppress_restored_startup_cleanup(session);
+                timers.push((id.clone(), self.keep_missed_timers(session)));
             }
             *folders = candidate;
             self.reproject_sidebar_parents(&mut sessions, before, None);
@@ -621,12 +629,16 @@ impl Hub {
                 },
                 pins,
                 folders_by_owner,
+                timers,
             )
         };
         // Sessions leave Trash in storage before their folders do: a crash in
         // between must never leave a restored folder holding sessions that
         // retention would still delete.
         self.persist_trash(&restored.sessions, None, pins, folders_by_owner, Vec::new());
+        for (id, timers) in timers {
+            self.settle_timers(&id, timers);
+        }
         Ok(restored)
     }
 
