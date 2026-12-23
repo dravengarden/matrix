@@ -873,6 +873,27 @@ fn ack_when_stored(shared: &Shared, key: (String, String), runtime_seq: u64) {
         .or_insert(before);
 }
 
+/// At once, or for a session in the ledger when its rows are stored there.
+async fn acknowledge<W: AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    key: (String, String),
+    runtime_seq: u64,
+    moved: bool,
+) -> Result<()> {
+    if moved {
+        ack_when_stored(shared, key, runtime_seq);
+        return send_stored_acks(shared, writer).await;
+    }
+    let (session_id, worker_epoch) = key;
+    let ack = Frame::Ack {
+        session_id,
+        worker_epoch,
+        runtime_seq,
+    };
+    write_broker_frame(writer, &ack).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -983,19 +1004,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         return Ok(());
     }
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
-    if moved {
-        ack_when_stored(shared, key, runtime_seq);
-        return send_stored_acks(shared, writer).await;
-    }
-    write_broker_frame(
-        writer,
-        &Frame::Ack {
-            session_id,
-            worker_epoch,
-            runtime_seq,
-        },
-    )
-    .await
+    acknowledge(shared, writer, key, runtime_seq, moved).await
 }
 
 #[cfg(test)]

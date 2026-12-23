@@ -287,13 +287,13 @@ async fn a_full_store_queue_loses_no_row() {
 }
 
 /// What the Machine says about the session's worker.
-fn reported(epoch: &str, state: WorkerState, detail: Option<&str>) -> Option<WorkerSnapshot> {
+fn reported(epoch: &str, state: WorkerState, detail: Option<&str>) -> WorkerSnapshot {
     let mut worker = super::tests::snapshot("moved");
     epoch.clone_into(&mut worker.worker_epoch);
     worker.state = state;
     worker.current_turn_id = None;
     worker.exit_detail = detail.map(str::to_owned);
-    Some(worker)
+    worker
 }
 
 impl World {
@@ -353,10 +353,10 @@ impl World {
 #[tokio::test(start_paused = true)]
 async fn output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself() {
     let ends = [
-        reported("w2", WorkerState::Running, None),
-        reported("broker-moved", WorkerState::Crashed, None),
-        reported("broker-moved", WorkerState::Exited, None),
-        reported("w", WorkerState::Exited, Some("hibernated")),
+        Some(reported("w2", WorkerState::Running, None)),
+        Some(reported("broker-moved", WorkerState::Crashed, None)),
+        Some(reported("broker-moved", WorkerState::Exited, None)),
+        Some(reported("w", WorkerState::Exited, Some("hibernated"))),
         None,
     ];
     for provider in ["codex", "claude-code"] {
@@ -393,9 +393,13 @@ async fn output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself() {
 #[tokio::test(start_paused = true)]
 async fn a_worker_that_may_have_its_events_is_not_given_up() {
     let waits = [
-        reported("w", WorkerState::Exited, None),
-        reported("w", WorkerState::Crashed, Some("the agent failed")),
-        reported("broker-moved", WorkerState::Starting, None),
+        Some(reported("w", WorkerState::Exited, None)),
+        Some(reported(
+            "w",
+            WorkerState::Crashed,
+            Some("the agent failed"),
+        )),
+        Some(reported("broker-moved", WorkerState::Starting, None)),
     ];
     for provider in ["codex", "claude-code"] {
         for worker in &waits {
