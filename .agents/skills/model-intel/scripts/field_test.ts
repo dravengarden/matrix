@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { assertEquals } from "../../../../tools/test-assert.ts";
 import { type CacheFactInputRow } from "./cache-telemetry.ts";
 import { aggregate, type Call } from "./field.ts";
@@ -420,7 +420,9 @@ test("readCacheTelemetryAudit fallback uses predecessor outside window, honors c
     moved.exec("CREATE TABLE settings (key TEXT, value TEXT)");
     moved.exec("INSERT INTO settings VALUES ('transcript_ledger:session:s1', '\"moved\"')");
     moved.close();
-    expect(() => readCacheTelemetryAudit(dbPath, 14, now)).toThrow("transcript_unavailable");
+    // Its new turns are not in `events`: the report says that it is incomplete.
+    const partial = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals([partial.projection, partial.moved_sessions], ["incomplete", 1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
