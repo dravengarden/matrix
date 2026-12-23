@@ -288,6 +288,7 @@ or a caller from outside. Scope codes are those of the S1 table.
 
 | Source | Counted edge | Scope | What it gathers | Retirement at shared executor |
 | --- | --- | --- | --- | --- |
+| `components/store/src/store/eval_sources/pre_delete.rs` | `call:settle_deleted_status` (0 → 1), `sql:update:sessions` (0 → 1) | S | the purge sweep ends the status of deleted rows that still say they work | goes with the deletion journal: a deleted session has no status |
 | `src/core/startup_failure.rs` | `call:settle_startup` (0 → 3) | S | startup checkpoint, cleanup intent and restored mark | startup rule transition |
 | `src/core/context_rollover.rs` | `call:settle_context_usage` (0 → 2) | L | usage report and compaction; `store_write:UpdateSessionUsage` falls from 2 to 1 | context rule transition |
 | `src/core/session_fork.rs` | `call:settle_fork` (0 → 4) | S | replaces `call:set_fork_state` (4 → 0) | fork rule transition |

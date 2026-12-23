@@ -1,7 +1,8 @@
 //! The Codex route: one batch runs on a Machine in the owner's named Codex
 //! account's vault replica scope (`provider_accounts::translation`), with at
-//! most one automatic failover. The reply is untrusted input: the caller's
-//! validator checks every block.
+//! most one automatic failover, only when the first Machine certainly did not
+//! start the turn. The reply is untrusted input: the caller's validator checks
+//! every block.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use super::service::{
     BlockInput, CodexDispatch, TranslateError, UpstreamBatchResult, UpstreamBoxFuture,
 };
 use crate::machine_protocol::portable_usage::PortableTranslationBlock;
+use crate::usage::portable::TranslationFailure;
 use matrix_server_accounts::server::AccountsState;
 
 pub struct MachineDispatch {
@@ -66,7 +68,9 @@ pub fn batch_result(reply: &Value, machine: &str) -> Result<UpstreamBatchResult,
 }
 
 /// Run `attempt` on each placed Machine: a pinned Machine once, automatic
-/// placement at most twice, moving on only after a local retryable refusal.
+/// placement at most twice, moving on only after a local retryable refusal
+/// of a turn that did not start. Every other failure is final here: the
+/// reader retries it explicitly.
 pub async fn with_failover<T, F, Fut>(
     machines: &[String],
     pinned: bool,
@@ -74,15 +78,15 @@ pub async fn with_failover<T, F, Fut>(
 ) -> Result<(String, T), &'static str>
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<T, &'static str>>,
+    Fut: std::future::Future<Output = Result<T, TranslationFailure>>,
 {
     let mut last = "portable_usage_machine_unavailable";
     for machine in machines.iter().take(if pinned { 1 } else { 2 }) {
         match attempt(machine.clone()).await {
             Ok(value) => return Ok((machine.clone(), value)),
-            Err(code) => {
-                last = code;
-                if pinned || !fails_over(code) {
+            Err(failure) => {
+                last = failure.code;
+                if pinned || !fails_over(failure) {
                     break;
                 }
             }
@@ -128,7 +132,9 @@ impl CodexDispatch for MachineDispatch {
                     .map(|(_, plugin)| plugin.clone());
                 let (state, owner, account, batch) = (&state, &owner, &account, &batch);
                 async move {
-                    let plugin = plugin.ok_or("portable_usage_machine_unavailable")?;
+                    let plugin = plugin.ok_or(TranslationFailure::unsent(
+                        "portable_usage_machine_unavailable",
+                    ))?;
                     translation::translate_on(state, owner, account, (&machine, &plugin), batch)
                         .await
                 }

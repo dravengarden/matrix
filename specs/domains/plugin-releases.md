@@ -183,7 +183,10 @@ Source: `src/cowboy_skills_catalog.rs`,
 CLI convergence, MCP `diagnostics.upgrade_overview` and Web must agree on
 Machine membership and exact-release drift. A single planner selects the
 newest ready platform-compatible release, never downgrades, handles
-declared-only vs keep/uninstall membership and preserves leases. Overview
+declared-only vs keep/uninstall membership and skips a Plugin with reported
+session leases. Machines report zero leases, so this skip protects no running
+session; retained generations do
+([req-5r8c2e](#req-5r8c2e-machine-scoped-stage-probe-and-retain-cr-7)). Overview
 adds live admission/SDK/fence evidence and exhaustively projects the
 planner's install/upgrade/remove/skip decisions into typed status;
 a same-version different digest is an integrity warning, never an upgrade

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
     time::Instant,
@@ -23,6 +24,7 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod drafts;
 mod folders;
 mod trash;
 

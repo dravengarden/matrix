@@ -1,8 +1,10 @@
 //! Workspace navigation metadata. Document bodies remain in their owned replicas.
 use super::draft_documents::{DraftDocument, DraftKind};
 use super::{StorageBackend, Store};
+use crate::session_folders::SessionFolder;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use std::collections::{HashMap, HashSet};
 
 impl Store {
     /// Import legacy Draft directories once, before the Hub's startup restore.
@@ -58,6 +60,69 @@ impl Store {
     }
 }
 
+/// Folders that a change removes, with their parent and Trash time.
+///
+/// A trashed folder leaves the set only when its Trash retention ends; the
+/// Drafts it still holds go to Draft Trash instead of resurfacing.
+pub(in crate::store) struct Removed<'a> {
+    gone: HashMap<String, (Option<String>, Option<i64>)>,
+    left: &'a [SessionFolder],
+}
+
+impl<'a> Removed<'a> {
+    pub(in crate::store) fn new(
+        before: impl IntoIterator<Item = (String, Option<String>, Option<i64>)>,
+        left: &'a [SessionFolder],
+    ) -> Self {
+        let gone = before
+            .into_iter()
+            .filter(|(id, ..)| !left.iter().any(|folder| folder.id == *id))
+            .map(|(id, parent, trashed_at)| (id, (parent, trashed_at)))
+            .collect();
+        Self { gone, left }
+    }
+
+    pub(in crate::store) fn is_empty(&self) -> bool {
+        self.gone.is_empty()
+    }
+
+    /// Where a Draft goes, and since when it is in the Trash if the folder was.
+    /// None if it stays.
+    pub(in crate::store) fn leave(
+        &self,
+        folder: Option<&str>,
+    ) -> Option<(Option<String>, Option<i64>)> {
+        let mut parent = folder.map(str::to_owned);
+        let mut seen = HashSet::new();
+        let mut trashed_at = None;
+        while let Some(id) = parent.clone() {
+            let Some((above, trashed)) = self.gone.get(&id) else {
+                break;
+            };
+            if !seen.insert(id) {
+                parent = None;
+                break;
+            }
+            trashed_at = trashed_at.or(*trashed);
+            parent.clone_from(above);
+        }
+        // A Draft of a purged folder lands at the nearest live ancestor,
+        // walking on through ancestors still in Trash.
+        while trashed_at.is_some() {
+            let Some(id) = parent.clone() else { break };
+            let Some(folder) = self.left.iter().find(|folder| folder.id == id) else {
+                parent = None;
+                break;
+            };
+            if folder.trashed_at_ms.is_none() || !seen.insert(id) {
+                break;
+            }
+            parent.clone_from(&folder.parent);
+        }
+        (parent.as_deref() != folder).then_some((parent, trashed_at))
+    }
+}
+
 // Called within the same transaction that removes shared folders. Acquire the
 // same per-owner writer lock as content mutations before loading document values.
 macro_rules! reparent_workspace_documents {
@@ -65,18 +130,7 @@ macro_rules! reparent_workspace_documents {
         let old: Vec<(String, Option<String>, Option<i64>)> = sql::query_as(
             "SELECT id,parent_id,trashed_at_ms FROM session_folders WHERE owner_user_id IS NOT DISTINCT FROM $1"
         ).bind($owner).fetch_all(&mut *$tx).await?;
-        // A trashed folder leaves the set only when its Trash retention ends;
-        // the Drafts it still holds go to Draft Trash instead of resurfacing.
-        let purged: std::collections::HashMap<String, i64> = old.iter()
-            .filter_map(|(id, _, trashed)| {
-                trashed
-                    .filter(|_| !$folders.iter().any(|folder| &folder.id == id))
-                    .map(|at| (id.clone(), at))
-            })
-            .collect();
-        let removed: std::collections::HashMap<String, Option<String>> = old.into_iter()
-            .filter(|(id, _, _)| !$folders.iter().any(|folder| &folder.id == id))
-            .map(|(id, parent, _)| (id, parent)).collect();
+        let removed = $crate::store::workspace_documents::Removed::new(old, $folders);
         if !removed.is_empty() {
             let owners: Vec<String> = sql::query_scalar("SELECT owner_user_id FROM draft_document_owners ORDER BY owner_user_id")
                 .fetch_all(&mut *$tx).await?;
@@ -89,32 +143,13 @@ macro_rules! reparent_workspace_documents {
                 for value in metadata {
                     let metadata: $crate::store::draft_documents::DraftDocument = serde_json::from_str(&value)?;
                     if metadata.kind != $crate::store::draft_documents::DraftKind::Document { continue; }
-                    let mut parent = metadata.parent_id.clone();
-                    let mut seen = std::collections::HashSet::new();
-                    let mut trashed_at: Option<i64> = None;
-                    while let Some(id) = parent.as_ref().filter(|id| removed.contains_key(*id)) {
-                        if !seen.insert(id.clone()) { parent = None; break; }
-                        if let Some(&at) = purged.get(id) {
-                            trashed_at.get_or_insert(at);
-                        }
-                        parent = removed.get(id).cloned().flatten();
-                    }
-                    let trash = trashed_at.is_some();
-                    // A Draft of a purged folder lands at the nearest live
-                    // ancestor, walking on through ancestors still in Trash.
-                    while trash {
-                        let Some(id) = parent.clone() else { break; };
-                        let Some(folder) = $folders.iter().find(|folder| folder.id == id) else { parent = None; break; };
-                        if folder.trashed_at_ms.is_none() || !seen.insert(id) { break; }
-                        parent = folder.parent.clone();
-                    }
-                    if parent == metadata.parent_id { continue; }
+                    let Some((parent, trashed_at)) = removed.leave(metadata.parent_id.as_deref()) else { continue; };
                     let value: String = sql::query_scalar("SELECT value FROM draft_documents WHERE owner_user_id=$1 AND id=$2")
                         .bind(&owner).bind(&metadata.id).fetch_one(&mut *$tx).await?;
                     let mut document: $crate::store::draft_documents::DraftDocument = serde_json::from_str(&value)?;
                     let prev_revision = document.revision;
                     document.parent_id = parent;
-                    document.deleted |= trash;
+                    document.deleted |= trashed_at.is_some();
                     document.trashed_at_ms = None;
                     document.source_session_id = None;
                     document.revision += 1;

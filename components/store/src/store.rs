@@ -76,6 +76,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub use ledger_place::LedgerUnavailable;
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
@@ -95,12 +96,12 @@ pub use managed_calls::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
     ApprovalNoticeOutcome, ApprovalNoticeRecord, ApprovalScopeKind, ApprovalState,
     CallNoticeDelivery, DecideApprovalOutcome, DeferredDispatchState, DeferredSettlement,
-    DispatchClaim, IrrecoverableReason, LegacyAdoptionOutcome, ManagedCallApproval, NewApproval,
-    NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState, NoticeDispatchProvenance,
-    NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation, PeerNoticeCommit, PeerNoticeKind,
-    PeerNoticeRecord, PeerWatchKey, PendingSnapshot, PolicyApplyState, RecordApprovalOutcome,
-    UnconfirmedNotice, approval_notice_completion_id, completion_id_for_call,
-    is_completed_turn_stop_reason, rebind_prefix,
+    DispatchClaim, ECHO_UNREADABLE, IrrecoverableReason, LegacyAdoptionOutcome,
+    ManagedCallApproval, NewApproval, NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState,
+    NoticeDispatchProvenance, NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation,
+    PeerNoticeCommit, PeerNoticeKind, PeerNoticeRecord, PeerWatchKey, PendingSnapshot,
+    PolicyApplyState, RecordApprovalOutcome, UnconfirmedNotice, approval_notice_completion_id,
+    completion_id_for_call, is_completed_turn_stop_reason, rebind_prefix,
 };
 mod card_reads;
 mod creation_receipts;
@@ -2046,11 +2047,7 @@ impl Store {
         dispatch_storage!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
-    /// Delete a product user. Login sessions and API tokens cascade.
-    ///
-    /// # Errors
-    /// Returns when the delete fails.
-    pub async fn delete_user(&self, id: &str) -> Result<()> {
+    async fn delete_main_user(&self, id: &str) -> Result<()> {
         dispatch_storage!(self, delete_user(id))
     }
 
@@ -5856,11 +5853,17 @@ impl PostgresStorage {
         let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
         preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
-        sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("soft-delete session {session_id}"))?;
+        // The Hub forgets the session, so a later exit of its worker is not
+        // written any more: the deletion records the end itself.
+        sql::query(
+            "UPDATE sessions SET deleted_at = now(), \
+             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("soft-delete session {session_id}"))?;
         sql::commit(tx).await?;
         Ok(())
     }

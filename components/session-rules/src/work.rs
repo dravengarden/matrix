@@ -102,7 +102,8 @@ pub enum Command {
         /// This lease ends in the same turn.
         ends: Option<Work>,
     },
-    /// Take a notice back that was not sent yet.
+    /// Take a notice back that was not sent yet. One that the session never
+    /// took is remembered as withdrawn, so a later `Tell` queues nothing.
     Untell {
         notice: String,
     },
@@ -111,7 +112,8 @@ pub enum Command {
         call: String,
         text: String,
     },
-    /// Take that prompt back if it was not sent yet.
+    /// Take that prompt back if it was not sent yet. One that the session never
+    /// took is remembered as never started, so a later `Round` queues nothing.
     Drop {
         call: String,
     },
@@ -190,7 +192,12 @@ pub enum LeaseState {
 pub enum NoticeState {
     Waiting,
     Sending,
-    Sent,
+    Sent {
+        /// The turn that its prompt ran in has ended, and the transcript has
+        /// that end, or its worker is gone for good. Never set by an idle
+        /// moment or a timeout.
+        turn_over: bool,
+    },
     /// Final for sending: nobody sends it again. The transcript may still show
     /// that it arrived.
     Unconfirmed,
