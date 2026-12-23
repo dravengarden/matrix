@@ -177,6 +177,8 @@ fn failure(message: &str) -> Event {
 }
 
 const UNSUPPORTED: &str = "Side questions do not work in this session.";
+const CANNOT_STOP: &str = "This provider cannot stop a side question.";
+const STOP_UNCONFIRMED: &str = "The provider did not confirm the stop.";
 
 /// A plain reason where the provider's error names one.
 fn reason(code: ErrorCode, detail: &str) -> &'static str {
@@ -420,11 +422,7 @@ pub(super) fn dispatch(
                 return Ok(());
             };
             if !backend.is_some_and(|b| b.caps().cancel) {
-                emit(
-                    &state,
-                    &key,
-                    failure("This provider cannot stop a side question."),
-                );
+                emit(&state, &key, failure(CANNOT_STOP));
                 return Ok(());
             }
             cx.spawn(async move {
@@ -448,11 +446,7 @@ pub(super) fn dispatch(
                         live.active.remove(&key);
                         emit(&state, &key, Event::Cancelled);
                     } else {
-                        emit(
-                            &state,
-                            &key,
-                            failure("The provider did not confirm the stop."),
-                        );
+                        emit(&state, &key, failure(STOP_UNCONFIRMED));
                     }
                 }
                 Ok(())

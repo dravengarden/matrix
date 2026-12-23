@@ -207,8 +207,8 @@ mod tests {
     use super::*;
     use crate::core::{Hub, Outbound, SessionOrigin};
 
-    #[test]
-    fn btw_is_not_offered_where_the_claude_launcher_refuses_it() {
+    #[tokio::test]
+    async fn btw_is_not_offered_where_the_claude_launcher_refuses_it() {
         let hub = Hub::new();
         let mut worker = super::super::tests::snapshot("s");
         worker.btw = Some(BtwCapabilities {
