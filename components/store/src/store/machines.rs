@@ -192,14 +192,27 @@ mod tests {
         "components/store/src/store/usage/sqlite.rs",
     ];
 
-    /// Text without test modules, line breaks and continuations.
+    /// Text without test modules, line breaks and continuations. A module ends
+    /// at the brace below its first letter; what follows it counts again.
     fn production(text: &str) -> String {
-        text.lines()
-            .take_while(|line| !(line.contains("mod ") && line.ends_with("tests {")))
-            .flat_map(|line| line.split(|c: char| c.is_whitespace() || c == '\\'))
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut words = Vec::new();
+        let mut module_end = None;
+        for line in text.lines() {
+            if let Some(end) = &module_end {
+                if line == end {
+                    module_end = None;
+                }
+            } else if line.contains("mod ") && line.ends_with("tests {") {
+                let indent = line.len() - line.trim_start().len();
+                module_end = Some(format!("{}}}", &line[..indent]));
+            } else {
+                words.extend(
+                    line.split(|c: char| c.is_whitespace() || c == '\\')
+                        .filter(|word| !word.is_empty()),
+                );
+            }
+        }
+        words.join(" ")
     }
 
     fn names_the_tables(text: &str) -> bool {
@@ -223,7 +236,10 @@ mod tests {
         assert!(!names_the_tables("FROM usage_execution_machines"));
         assert!(!names_the_tables("FROM machines_old"));
         assert!(!names_the_tables(
-            "fn a() {}\n#[cfg(test)]\nmod tests {\n UPDATE machines SET"
+            "fn a() {}\n#[cfg(test)]\nmod tests {\n    UPDATE machines SET\n}\n"
+        ));
+        assert!(names_the_tables(
+            "mod a_tests {\n    fn b() {\n    }\n}\nUPDATE machines SET"
         ));
     }
 
