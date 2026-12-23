@@ -30,6 +30,8 @@ pub struct Output {
 pub struct Decided {
     /// In the order of their sequences. Also those that get no row.
     pub events: Vec<Envelope>,
+    /// Sequences whose event must not be kept, although it counts.
+    pub without_row: BTreeSet<u64>,
     pub output: Option<Output>,
 }
 
@@ -93,13 +95,17 @@ impl SessionWriter {
         }
     }
 
-    fn append(&mut self, envelope: Envelope, admitted: Option<&Admitted>, now_ms: i64) {
-        let seq = envelope.seq;
+    fn note(&mut self, envelope: &Envelope) {
         if self.decided.len() >= REMEMBERED {
             self.decided.pop_front();
         }
-        self.decided.push_back((seq, digest(&envelope)));
-        self.next_seq = seq + 1;
+        self.decided.push_back((envelope.seq, digest(envelope)));
+        self.next_seq = envelope.seq + 1;
+    }
+
+    fn append(&mut self, envelope: Envelope, admitted: Option<&Admitted>, now_ms: i64) {
+        let seq = envelope.seq;
+        self.note(&envelope);
         let anchor = match &envelope.event {
             Event::Update { update } => anchor_key(update).map(|key| (key, update)),
             _ => None,
@@ -187,7 +193,11 @@ impl TranscriptWriter {
             return Ok(false);
         }
         for envelope in step.events {
-            session.append(envelope, admitted.as_ref(), now_ms);
+            if step.without_row.contains(&envelope.seq) {
+                session.note(&envelope);
+            } else {
+                session.append(envelope, admitted.as_ref(), now_ms);
+            }
         }
         match (admitted, step.output.and_then(|output| output.skipped)) {
             (Some(admitted), Some(reason)) => session.positions.discard(admitted, reason),

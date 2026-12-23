@@ -192,6 +192,38 @@ impl Store {
         Ok(())
     }
 
+    /// Which of these native conversations are being deleted at their provider
+    /// for the active agent of the session. No row may name them any more.
+    pub async fn purging_children(
+        &self,
+        session_id: &str,
+        children: &[String],
+    ) -> Result<Vec<String>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a session in SQLite can move");
+        };
+        let mut purging = Vec::new();
+        for child in children {
+            let found: bool = sql::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM native_conversation_purges p \
+                 JOIN session_agents a ON a.provider = p.provider_id \
+                 AND a.provider_account_id = p.account_id \
+                 JOIN sessions s ON s.id = a.session_id AND s.machine_id = p.machine_id \
+                 WHERE s.id = $1 AND a.state = 'active' AND p.state = 'purging' \
+                 AND p.native_conversation_id = $2)",
+            )
+            .bind(session_id)
+            .bind(child)
+            .fetch_one(&db.pool)
+            .await
+            .context("read the conversations being deleted")?;
+            if found {
+                purging.push(child.clone());
+            }
+        }
+        Ok(purging)
+    }
+
     /// The sessions of this Store that have moved, for the catch-up at start.
     pub async fn moved_sessions(&self) -> Result<Vec<String>> {
         let marks = self.transcript_marks().await?;

@@ -437,7 +437,7 @@ impl TranscriptHome {
         writer.open(id, stored.unwrap()).unwrap();
         let step = Decided {
             events,
-            output: None,
+            ..Decided::default()
         };
         assert!(writer.decided(id, step, now_ms(), |_| None).unwrap());
         writer.flush();
