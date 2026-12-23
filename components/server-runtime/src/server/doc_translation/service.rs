@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{Semaphore, watch};
 
@@ -257,6 +258,10 @@ struct AccountLimitState {
     semaphore: Arc<Semaphore>,
 }
 
+/// Ranking the whole cache is the costly part of a trim, and a batch adds at
+/// most 64 rows, so only every this many cache writes trims it.
+const TRIM_EVERY_WRITES: u64 = 32;
+
 type InflightOutcome = Result<BlockResult, TranslateError>;
 
 pub struct TranslationCoordinator {
@@ -266,6 +271,7 @@ pub struct TranslationCoordinator {
     usage: Mutex<HashMap<String, DailyUsage>>,
     /// The Machine of each bucket's last batch.
     last_machine: Mutex<HashMap<String, String>>,
+    cache_writes: AtomicU64,
 }
 
 impl Default for TranslationCoordinator {
@@ -282,6 +288,7 @@ impl TranslationCoordinator {
             limiters: Mutex::new(HashMap::new()),
             usage: Mutex::new(HashMap::new()),
             last_machine: Mutex::new(HashMap::new()),
+            cache_writes: AtomicU64::new(0),
         }
     }
 
@@ -423,15 +430,7 @@ impl TranslationCoordinator {
 
         for (idx, (block, key)) in blocks.iter().zip(keys.iter()).enumerate() {
             if let Some(md) = cached_by_key.get(key) {
-                final_results[idx] = Some(BlockResult {
-                    id: block.id.clone(),
-                    block_hash: block.block_hash.clone(),
-                    status: BlockStatus::Verified,
-                    translated_md: Some(md.clone()),
-                    unverified_reason: None,
-                    failure_code: None,
-                    cached: true,
-                });
+                final_results[idx] = Some(cached_block(block, md));
                 continue;
             }
             // An unresolved account fails uncached work; nothing is shared.
@@ -525,9 +524,15 @@ impl TranslationCoordinator {
                 && !verified_entries.is_empty()
             {
                 let _ = db.put_doc_translations(&verified_entries).await;
-                let _ = db
-                    .trim_doc_translation_cache_lru(DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS)
-                    .await;
+                // The reader never waits for eviction.
+                if coord.cache_writes.fetch_add(1, Ordering::Relaxed) % TRIM_EVERY_WRITES == 0 {
+                    let db = db.clone();
+                    tokio::spawn(async move {
+                        let _ = db
+                            .trim_doc_translation_cache_lru(DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS)
+                            .await;
+                    });
+                }
             }
             let mut inflight = coord.inflight.lock();
             for ((key, tx), (_, outcome)) in senders.into_iter().zip(outcomes.iter()) {
@@ -562,6 +567,37 @@ type DispatchItem = (
     BlockInput,
     watch::Sender<Option<InflightOutcome>>,
 );
+
+fn cached_block(block: &BlockInput, translated_md: &str) -> BlockResult {
+    BlockResult {
+        id: block.id.clone(),
+        block_hash: block.block_hash.clone(),
+        status: BlockStatus::Verified,
+        translated_md: Some(translated_md.to_owned()),
+        unverified_reason: None,
+        failure_code: None,
+        cached: true,
+    }
+}
+
+/// The verified cache hits among `blocks`, in request order.
+pub async fn cached_results(
+    store: Option<&Store>,
+    route: &RouteIdentity,
+    target_lang: &str,
+    blocks: &[BlockInput],
+) -> Vec<BlockResult> {
+    let keys: Vec<String> = blocks
+        .iter()
+        .map(|block| route.cache_key(&block.en_markdown, target_lang))
+        .collect();
+    let hits = load_cached_blocks(store, &keys).await;
+    blocks
+        .iter()
+        .zip(&keys)
+        .filter_map(|(block, key)| hits.get(key).map(|md| cached_block(block, md)))
+        .collect()
+}
 
 fn failed_block(id: String, block_hash: String, err: &TranslateError) -> BlockResult {
     BlockResult {

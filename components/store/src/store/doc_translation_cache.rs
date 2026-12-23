@@ -8,7 +8,7 @@ use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
 pub const DEFAULT_TOUCH_MIN_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const DEFAULT_MAX_BYTES: i64 = 256 * 1024 * 1024;
-pub const DEFAULT_MAX_ROWS: i64 = 50_000;
+pub const DEFAULT_MAX_ROWS: i64 = 500_000;
 
 /// One already-verified block. The caller derives the cache key from the
 /// source block, target language, prompt version and translation route.

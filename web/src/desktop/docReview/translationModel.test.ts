@@ -2,6 +2,9 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { TranslationBlock, TranslationResponse } from "../../api/docTranslationApi";
 import {
+  admitResults,
+  blockTranslatedQuote,
+  lookupPages,
   TranslationQueue,
   translationUnits,
   allVerified,
@@ -86,6 +89,143 @@ test("viewport changes cancel only queued batches, enabled EN never calls, dispa
     queue.dispose();
   }
 });
+const unit = (index: number, en_markdown = "Text"): TranslationUnit => ({
+  id: String(index),
+  block_hash: String(index),
+  en_markdown,
+  rowIndex: index,
+});
+
+test("cached text of the whole document comes first and is never sent to the provider", async () => {
+  const units = [0, 1, 2, 3].map((i) => unit(i));
+  const lookups: string[][] = [];
+  const calls: string[][] = [];
+  const views: TranslationView[] = [];
+  let answer: (() => void) | undefined;
+  const queue = new TranslationQueue(
+    units,
+    async (batch) => {
+      calls.push(batch.map((b) => b.id));
+      return reply(batch);
+    },
+    (next) => views.push(next),
+    (blocks) => {
+      lookups.push(blocks.map((b) => b.id));
+      assert.deepEqual(Object.keys(blocks[0]!).sort(), ["block_hash", "en_markdown", "id"]);
+      return new Promise((resolve) => {
+        answer = () => {
+          const hits = reply(blocks.filter((b) => b.id !== "1"));
+          hits.results[0]!.block_hash = "another source";
+          resolve(hits);
+        };
+      });
+    },
+  );
+  try {
+    queue.update([2], false);
+    await tick();
+    assert.deepEqual(lookups, [], "English only asks for nothing");
+    queue.update([2], true);
+    await tick();
+    assert.deepEqual(lookups, [["2", "0", "1", "3"]], "the viewport is looked up first");
+    assert.deepEqual(calls, [], "the provider waits for the cache");
+    answer!();
+    await tick();
+    // "2" came back for another source, so it is translated; "0" and "3" were
+    // shown at once, and only then does unattended work take "1".
+    assert.deepEqual([...views[0]!.results.keys()].sort(), ["0", "3"]);
+    await tick();
+    assert.deepEqual(calls, [["2"], ["1"]]);
+    assert.equal(allVerified(units, views.at(-1)!.results), true);
+  } finally {
+    queue.dispose();
+  }
+});
+
+test("a failed lookup translates as usual, in viewport priority order with a small first batch", async () => {
+  const units = [0, 1, 2, 3].map((i) => unit(i, "word ".repeat(150)));
+  const calls: string[][] = [];
+  const queue = new TranslationQueue(
+    units,
+    async (batch) => {
+      calls.push(batch.map((b) => b.id));
+      return reply(batch);
+    },
+    () => {},
+    () => Promise.reject(new Error("HTTP 404")),
+  );
+  try {
+    // Scrolling up: the row being read, then the nearest rows above it.
+    queue.update([3, 2, 1], true);
+    await tick();
+    await tick();
+    await tick();
+    assert.deepEqual(calls, [["3"], ["2", "1", "0"].slice(0, 2), ["0"]]);
+  } finally {
+    queue.dispose();
+  }
+});
+
+test("unattended work skips long documents and stops after a batch that failed as a whole", async () => {
+  const run = async (units: TranslationUnit[], fail: boolean) => {
+    const calls: string[][] = [];
+    const queue = new TranslationQueue(
+      units,
+      async (batch) => {
+        calls.push(batch.map((b) => b.id));
+        if (fail) throw new Error("offline");
+        return reply(batch);
+      },
+      () => {},
+    );
+    queue.update([0], true);
+    await tick();
+    await tick();
+    await tick();
+    queue.dispose();
+    return calls;
+  };
+  assert.deepEqual(await run([unit(0), unit(1)], false), [["0"], ["1"]]);
+  assert.deepEqual(await run([unit(0), unit(1)], true), [["0"]]);
+  assert.deepEqual(await run([unit(0), unit(1, "word ".repeat(20_000))], false), [["0"]]);
+});
+
+test("lookup pages respect the Controller's unit and byte limits", () => {
+  const many = lookupPages(Array.from({ length: 1100 }, (_, i) => unit(i)));
+  assert.deepEqual(
+    many.map((page) => page.length),
+    [512, 512, 76],
+  );
+  const large = lookupPages([0, 1, 2].map((i) => unit(i, "字".repeat(30_000))));
+  assert.deepEqual(
+    large.map((page) => page.length),
+    [2, 1],
+  );
+});
+
+test("a row that may not change keeps its text until the reader settles", () => {
+  const units = [unit(0), unit(1)];
+  const next = new Map(reply(units).results.map((r) => [r.id, r]));
+  const first = admitResults(units, new Map(), next, (row) => row !== 0);
+  assert.deepEqual([...first.results.keys()], ["1"]);
+  assert.deepEqual([first.changed, first.held], [true, true]);
+  const waiting = admitResults(units, first.results, next, (row) => row !== 0);
+  assert.equal(waiting.results, first.results, "waiting renders nothing again");
+  assert.deepEqual([waiting.changed, waiting.held], [false, true]);
+  const settled = admitResults(units, first.results, next, () => true);
+  assert.equal(allVerified(units, settled.results), true);
+  assert.equal(settled.held, false);
+});
+
+test("a note quotes only verified translations", async () => {
+  const { blocks } = await segmentDocument("Some text.");
+  const units = translationUnits(blocks);
+  const results = (status: "verified" | "unverified") =>
+    new Map(reply(units, status).results.map((r) => [r.id, r]));
+  assert.equal(blockTranslatedQuote(blocks[0]!, results("verified")), "中文");
+  assert.equal(blockTranslatedQuote(blocks[0]!, results("unverified")), undefined);
+});
+
 test("mismatched and unverified results stay non-verified; degraded retries are explicit", async () => {
   const units: TranslationUnit[] = [
     { id: "0", block_hash: "hash", en_markdown: "Text", rowIndex: 0 },

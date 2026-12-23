@@ -329,10 +329,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     // reader. The API fallback demanded an admin cookie, so every product user
     // got 401 on every translated block. Translation spends only the owner's
     // own account; clearing the shared cache still requires an Operator.
-    if matches!(
-        path,
-        "/api/doc-translation/blocks" | "/api/doc-translation/stats" | "/api/review-recognizers"
-    ) {
+    if is_translation_reader_route(path) || path == "/api/review-recognizers" {
         return RouteAuth::Product;
     }
     if path == "/api/doc-translation/cache" {
@@ -435,6 +432,15 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         return RouteAuth::AdminOperator;
     }
     RouteAuth::Public
+}
+
+fn is_translation_reader_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/doc-translation/blocks"
+            | "/api/doc-translation/cached"
+            | "/api/doc-translation/stats"
+    )
 }
 
 fn is_experiment_route(path: &str) -> bool {

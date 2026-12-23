@@ -40,6 +40,21 @@ export async function translateDocBlocks(
   return apiFetchJson(response) as Promise<TranslationResponse>;
 }
 
+/** The verified cache hits among the blocks. The Controller calls no provider
+ * for it, so a reader may ask for a whole document. */
+export async function lookupDocTranslations(
+  blocks: readonly TranslationBlock[],
+  target_lang = "zh-CN",
+): Promise<TranslationResponse> {
+  const response = await apiFetch("/api/doc-translation/cached", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_lang, blocks }),
+  });
+  if (!response.ok) throw new Error(`Cached translations unavailable (HTTP ${response.status})`);
+  return apiFetchJson(response) as Promise<TranslationResponse>;
+}
+
 export interface TranslationCacheClearResult {
   deleted_rows: number;
   stats: { total_rows: number; total_bytes: number } | null;
