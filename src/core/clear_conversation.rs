@@ -48,7 +48,7 @@ impl Hub {
                 .get_mut(session_id)
                 .ok_or("session no longer exists")?;
             let standing = clear::Standing {
-                unavailable: self.agent_advance_reserved(session_id)
+                unavailable: self.execution_changing(session_id)
                     || session.trash_pending
                     || session.meta.trashed_at_ms.is_some()
                     || session.cold_tail.is_some(),

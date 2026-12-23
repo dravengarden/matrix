@@ -324,7 +324,7 @@ impl Hub {
         let meta = &session.meta;
         trash::Standing {
             status: rule_status(meta.status),
-            changing: self.agent_advance_reserved(&meta.id)
+            changing: self.execution_changing(&meta.id)
                 || session.clear_pending
                 || (self.inner.notice_claims.lock())
                     .in_flight_pending_commits
@@ -1300,6 +1300,21 @@ mod tests {
                 .get("trashed_at_ms")
                 .is_none()
         );
+    }
+
+    /// A recovery or deletion of the execution would finish on a session that
+    /// was cleared or put away meanwhile.
+    #[test]
+    fn execution_maintenance_holds_a_clear_and_the_trash() {
+        let hub = hub(&["s"]);
+        let actor = FolderActor::local();
+        let maintenance = hub.reserve_execution_maintenance("s").unwrap();
+        let error = hub.trash_items(&actor, &[], &ids(&["s"]), 1).unwrap_err();
+        assert!(error.contains("in progress"), "{error}");
+        assert!(hub.begin_clear_conversation("s").is_err());
+        assert!(!hub.session_is_trashed("s"));
+        drop(maintenance);
+        hub.trash_items(&actor, &[], &ids(&["s"]), 1).unwrap();
     }
 
     #[test]
