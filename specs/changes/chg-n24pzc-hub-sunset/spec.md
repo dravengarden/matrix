@@ -2476,8 +2476,8 @@ pure function that the old code calls, and compares both on random input.
 
 ### Moving accounts, auth and Machines
 
-Design only. Nothing here is built, and nothing moves before Stage 8. Every
-statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
+Nothing moves before Stage 8. The first steps of the order below are built,
+without a change of behavior. Every statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
 writers and readers". Rows are counts from the live database of 2026-12-23.
 
 These domains are **Core records**, not Packs: a Pack must not decide who may use
@@ -2531,7 +2531,7 @@ step of this plan reads them.
 | **Commands, subagents, workflows.** Lock the registry and refuse if the account is not available | `child_capacity.rs:140-230`, `background_commands/queries.rs:276-305` | `Accounts::admit(tx, account)`: the same pure decision on Core rows, called in the commit of the caller's actor |
 | **Account hold.** Control, revision and stop fences | `account_controls.rs:241,291` | One Core commit with the same rows |
 | **Quota outage.** The limit is a control; parked sessions wait on the cache, not in SQL | `SA/controls/quota.rs`, `SA/controls/dispatch.rs`, `RT/quota_actor.rs` | The control stays Core. `quota` gets a copy by message in the same commit and may only add a refusal |
-| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `usage_ingest.rs:76`, `sqlite.rs:5609` | One `Stream` commit with the same check. Acknowledged only after it |
+| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `store/usage/ingest.rs`, `store/usage/sqlite.rs` | One `Stream` commit with the same check. Acknowledged only after it |
 | **Enrolment.** Consumes the token and writes the Machine | `sqlite/machine_status.rs`, `RT/machine_api.rs`, `RT/machine_handshake.rs:321` | One Core commit |
 | **Machine revocation.** Machine and its tokens | `sqlite/machine_status.rs` | One Core commit under the gates of its accounts. The link is closed after it, as now |
 | **Account revocation.** Registry, receipt, logins, grants, shares; reads sessions, agents and placements | `provider_accounts.rs:506-640` | Gate alone, generation raised in one commit, gate released. Stops are effects |
@@ -2663,13 +2663,28 @@ today as well. Therefore all Claude accounts start held after a restore, see
 1. Write down today's answers as tests, and take the decisions out of the SQL as
    pure functions (hold, outage, placement). No move, no change.
 2. One source for each domain: main tables, ledger, or **lost**. A test names the
-   files that may contain the SQL. The other domains call its functions.
+   files that may contain the SQL. The other domains call its functions. The
+   slices, in this order, each on the main tables only:
+
+   | Slice | Source | State |
+   | --- | --- | --- |
+   | Usage: events, producers, execution Machines | `store/usage/` | Built |
+   | Machines: reads and status writes. Enrolment and revocation stay as they are | — | Next |
+   | Admission policy and tool grants | — | |
+   | Auth and push subscriptions | — | Needs `auth.sqlite3` |
+   | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+
+   The collector of Claude usage has to give the same results before and after each
+   slice (decided by the owner). What it sends and shows is recorded in
+   `usage/native_target_tests/collected.json`. The diagnostic views of PostgreSQL
+   still join usage with other tables in `store.rs`; they end with PostgreSQL in
+   Stage 11.
 3. Core tables, import and comparison, not connected. Generation and gate, first
    used by moved sessions of other providers next to the old protected write.
 4. A release that reads the new format. Then the host records the floor.
 5. After Stage 8, each at a person's request, each its own commit with its own
    record of the move, and with some days in between:
-   1. **C**, usage and Machines. No rule about accounts changes. It uses the barrier
+   1. **C**, usage and Machines, after the last session. No rule about accounts changes. It uses the barrier
       first, where a mistake cannot open an account.
    2. **A**, the registry.
    3. **B**, hold and fences. One row, compared by eye as well.
