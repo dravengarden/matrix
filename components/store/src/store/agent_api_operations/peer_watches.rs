@@ -423,8 +423,8 @@ impl Store {
             let mut rows = self.transcript(sender).await?;
             let mut echoed = rows.unclear_echo(cmid, None).await?.is_some();
             if !echoed {
-                let echoes = rows.find(&echoes(cmid)).await?;
-                echoed = echoes.iter().any(|row| notice_origin(row, true));
+                let found = rows.find(&echoes(cmid)).await?;
+                echoed = found.iter().any(|row| notice_origin(row, true));
             }
             echoed
         };

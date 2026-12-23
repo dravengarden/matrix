@@ -2,7 +2,7 @@
 //! trace in the child since. It may have stopped before it sent the prompt or
 //! after, so the prompt never goes out again. Once nobody can still have it, its
 //! call ends.
-use super::{CallError, Record, Step, advance, fail};
+use super::{Record, Step, advance, fail};
 use crate::server::AppState;
 use crate::server::startup_tasks::{
     RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT, runtime_machine_settled,

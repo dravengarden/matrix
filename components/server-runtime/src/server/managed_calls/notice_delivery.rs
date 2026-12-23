@@ -10,8 +10,7 @@ use super::super::AppState;
 use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, Status, is_runtime_ledger_notice_cmid};
 use crate::core::Hub;
 use crate::store::{
-    CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState,
-    NoticeEchoEvidence, Store,
+    CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState, Store,
 };
 
 mod decision;

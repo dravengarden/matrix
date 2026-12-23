@@ -41,8 +41,8 @@ async fn a_delivered_notice_waits_until_its_echo_can_be_read() {
     let cmid = format!("{CALL_NOTICE_PREFIX}call");
     // The rows come first, so that no live projection settles the notice.
     let rows = echoed_and_done(&cmid);
-    let stored = store.upsert_event_batch(&rows, &HashMap::new());
-    stored.await.unwrap();
+    let next = HashMap::from([(PARENT.to_owned(), 2)]);
+    store.upsert_event_batch(&rows, &next).await.unwrap();
     admit_and_complete_call(&store, PARENT, "call", 1_000).await;
     let claim = store.begin_call_notice_dispatch(PARENT, &cmid, "earlier", 5_000);
     assert!(matches!(claim.await.unwrap(), DispatchClaim::Claimed(_)));

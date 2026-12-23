@@ -156,9 +156,12 @@ pub enum NoticeEchoEvidence {
     },
 }
 
+/// The state of a notice, its echo and the reason.
+type Settled = (&'static str, Option<i64>, Option<&'static str>);
+
 impl NoticeEchoEvidence {
-    /// The state of the notice that this proves, its echo and the reason.
-    fn settles(self) -> Result<Option<(&'static str, Option<i64>, Option<&'static str>)>> {
+    /// What this proves about the notice.
+    fn settles(self) -> Result<Option<Settled>> {
         if self == Self::Unclear {
             return Ok(Some(("unknown", None, Some("dispatch_unconfirmed"))));
         }

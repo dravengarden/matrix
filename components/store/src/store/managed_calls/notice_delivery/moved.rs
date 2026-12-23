@@ -77,7 +77,7 @@ impl Answers {
 }
 
 enum Step {
-    Event(Envelope),
+    Event(Box<Envelope>),
     /// This release cannot decode the row.
     Undecodable {
         seq: u64,
@@ -86,21 +86,21 @@ enum Step {
 }
 
 impl Step {
-    fn of(session: &str, read: Read) -> Self {
-        let (seq, at_ms) = match &read {
+    fn of(session: &str, read: &Read) -> Self {
+        let (seq, at_ms) = match read {
             Read::Row(Row { seq, at_ms, .. }) | Read::Undecodable { seq, at_ms, .. } => {
                 (*seq, *at_ms)
             }
         };
-        if let Read::Row(row) = &read
+        if let Read::Row(row) = read
             && let Some(event) = event(row)
         {
-            return Self::Event(Envelope {
+            return Self::Event(Box::new(Envelope {
                 session_id: session.to_owned(),
                 seq,
                 event,
                 cmid: row.text("/cmid").map(str::to_owned),
-            });
+            }));
         }
         Self::Undecodable { seq, at_ms }
     }
@@ -193,7 +193,7 @@ impl Store {
             step.range.start = last.saturating_add(1);
             let mut steps = Vec::new();
             for read in found {
-                let read = Step::of(session, read);
+                let read = Step::of(session, &read);
                 let mut label = None;
                 if let Step::Undecodable { seq, .. } = read {
                     undecodable.push(seq);
@@ -213,7 +213,7 @@ impl Store {
                 for (step, label) in &steps {
                     match step {
                         Step::Event(event) => {
-                            let event = std::slice::from_ref(event);
+                            let event = std::slice::from_ref(&**event);
                             project_events_sqlite(&mut tx, event, now_ms, Some(&mut answers))
                                 .await?;
                         }

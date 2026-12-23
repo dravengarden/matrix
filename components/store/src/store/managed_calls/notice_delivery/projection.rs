@@ -125,6 +125,7 @@ macro_rules! project_events_fn {
         $max_fn:literal,
         $is_pg:expr
     ) => {
+        #[allow(clippy::too_many_lines)]
         async fn $user_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             envelope: &Envelope,
