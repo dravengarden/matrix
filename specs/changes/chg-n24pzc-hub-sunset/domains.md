@@ -351,8 +351,8 @@ the watcher, Evals.
 **The assignment** is made in the transaction that creates the session. Four
 places call it: `store/session_metadata.rs:857`, `store/sqlite/session_metadata.rs:268`,
 `provider_accounts/portable.rs:398`, and for native Claude sign-ins
-`provider_accounts/logins/native_admission.rs:298`. The decision is nearly pure
-already (`queries.rs:88,132`): it needs the session, what its Machine can do, the
+`provider_accounts/logins/native_admission.rs:298`. The decision has no
+SQL (`store/experiments/assignment.rs`): it needs the session, what its Machine can do, the
 running experiments and the parent's assignment. After the move:
 
 1. The create command carries what the Machine can do and a debug pin.
@@ -398,7 +398,7 @@ launch. Each records the answers of the old code first.
 1. **Receipts**: every statement on `agent_api_operations` in one module, with the
    same recorded answers on both backends. Done.
 2. **Experiments**: the decision of an assignment without SQL, compared with the
-   transaction.
+   transaction on both backends over 400 random sessions. Done.
 3. **Projects**: one source for the placement that can say "lost"; no caller sees
    the difference yet.
 4. **Plugins**: every statement on the four journal tables in the two journal
