@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import preview from "../../../.storybook/preview";
 import { DesktopBtwPanel } from "@cowboy/web/btw/DesktopBtwPanel";
-import { MobileBtwSheet } from "@cowboy/web/btw/MobileBtwSheet";
+import { MobileBtwButton, MobileBtwSheet } from "@cowboy/web/btw/MobileBtwSheet";
 import { type BtwState, forgetBtw, patchBtw, showBtw } from "@cowboy/web/btw/btwStore";
 import type { SessionMeta } from "@cowboy/web/protocol";
 import { rt, setState } from "@cowboy/web/store/state";
@@ -54,6 +54,18 @@ interface StageProps {
   readonly unsupported?: boolean;
 }
 
+/** The sheet with the button that opens it again after a close. */
+function MobilePanel() {
+  return (
+    <>
+      <Box sx={{ position: "absolute", right: 16, bottom: 40, bgcolor: "background.paper" }}>
+        <MobileBtwButton id={ID} beforeOpen={() => {}} />
+      </Box>
+      <MobileBtwSheet id={ID} />
+    </>
+  );
+}
+
 /** The panel over a conversation, with its store set by hand. Nothing is sent. */
 function Stage({ state, desktop = false, keyboard = false, unsupported = false }: StageProps) {
   const [ready, setReady] = useState(false);
@@ -79,7 +91,7 @@ function Stage({ state, desktop = false, keyboard = false, unsupported = false }
             {line}
           </Typography>
         ))}
-        {ready && (desktop ? <DesktopBtwPanel id={ID} /> : <MobileBtwSheet id={ID} />)}
+        {ready && (desktop ? <DesktopBtwPanel id={ID} /> : <MobilePanel />)}
       </Box>
       {keyboard && (
         <Box
