@@ -38,8 +38,6 @@ pub(super) enum Reported {
 struct Worker {
     /// What it was started with, which it reports with every snapshot.
     launch: Option<StartSession>,
-    /// What replaces it when the Controller resets it, as after a new sign-in.
-    staged: Option<StartSession>,
     /// How many workers the session had before this one.
     replaced: u32,
     crashed: bool,
@@ -55,6 +53,9 @@ struct Worker {
 #[derive(Default)]
 struct State {
     workers: BTreeMap<String, Worker>,
+    /// What a session's worker is started from when the Controller resets it,
+    /// as after a new sign-in or a crash. Kept without a worker too.
+    staged: BTreeMap<String, StartSession>,
     delivered: Vec<Delivered>,
     /// Accept a prompt without telling the Controller.
     silent: bool,
@@ -525,8 +526,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
                         return fail_start(state, id, how, detail);
                     }
                 }
-            } else if let Some(worker) = state.workers.get_mut(&id) {
-                worker.staged = Some(session);
+            } else {
+                state.staged.insert(id.clone(), session);
             }
             // The broker reports the worker it has before it accepts.
             if state.workers.contains_key(&id) {
@@ -540,8 +541,12 @@ fn command_received(state: &mut State, command: CoreCommand) {
             session_id,
             command_id,
         } if command_id.starts_with("reset-") => {
-            let staged = state.workers.get_mut(&session_id).unwrap().staged.take();
-            state.start(&session_id, staged.unwrap());
+            let staged = state.staged.remove(&session_id).unwrap();
+            if !state.workers.contains_key(&session_id) {
+                let asked = (session_id.clone(), Instant::now());
+                state.asked_to_start.push(asked);
+            }
+            state.start(&session_id, staged);
             acknowledge(state, session_id.clone(), command_id);
             state.send(Frame::Snapshot {
                 worker: Box::new(state.snapshot(&session_id)),

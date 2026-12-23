@@ -195,6 +195,17 @@ pub struct ProviderUpdateAvailable {
     pub on_open: bool,
 }
 
+/// A wait of a session's queue that ends without anybody doing anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceWaitKind {
+    /// Another session of the account started just now; this one is next in
+    /// turn. The account is fine.
+    StartTurn,
+    /// A Machine, memory, a workspace or a record being written.
+    Transient,
+}
+
 /// Controller-held offer behind [`SessionMeta::provider_update_available`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUpdateOffer {
@@ -484,6 +495,10 @@ pub struct SessionMeta {
     /// Why an explicitly sent message remains in the durable queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_wait: Option<String>,
+    /// What that wait is for, when it ends by itself. `None` with a reason: it
+    /// may need a person. Derived from the reason; transient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_wait_kind: Option<ResourceWaitKind>,
     /// Soonest fire time (epoch ms) across this session's SCHEDULED DRAFTS, or
     /// `None` if none are scheduled. Derived from the drafts in `session_list`
     /// (not stored on the struct proper) so the session-row clock badge can show

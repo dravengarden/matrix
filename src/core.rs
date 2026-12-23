@@ -34,6 +34,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
+pub mod wait_reason;
 pub use review_defaults::LanguageServerTrust;
 use rule_inputs::{rule_now, rule_status};
 mod btw;
@@ -3030,6 +3031,7 @@ impl Hub {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3400,6 +3402,7 @@ impl Hub {
             if let Some(s) = sessions.get_mut(session_id)
                 && s.meta.resource_wait != reason
             {
+                s.meta.resource_wait_kind = reason.as_deref().and_then(wait_reason::kind);
                 s.meta.resource_wait = reason;
                 true
             } else {

@@ -169,6 +169,10 @@ test("the wait names the disconnected Machine before resources or lifecycle", ()
     label: "Waiting for resources",
     tone: "waiting",
   });
+  assertEquals(
+    outgoingWait({ ...idle, resource_wait: "x", resource_wait_kind: "start_turn" }, online),
+    { label: "Waiting for another session to start", tone: "turn" },
+  );
   assertEquals(outgoingWait({ ...idle, status: "starting" }, online).label, "Starting the agent…");
   assertEquals(outgoingWait(idle, online), { label: "Sending…", tone: "progress" });
 });
