@@ -100,12 +100,17 @@ struct Home {
 
 pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
+    /// The running effects, and the signal that ends them.
+    effects: parking_lot::Mutex<Option<local_actor::Effects>>,
+    /// The texts of draft changes on their way to the library of this Home.
+    pub(in crate::server) drafts: crate::store::library::documents::Beside,
 }
 
 impl HomeAdmissionHttpService {
     pub async fn shutdown(
         &self,
     ) -> anyhow::Result<Option<matrix_codeact_runtime::bluegreen_pool::DrainOutcome>> {
+        self.effects_ended().await;
         let backend = self.home.lock().await.service.clone();
         backend.shutdown().await
     }
@@ -177,6 +182,7 @@ impl HomeAdmissionHttpService {
         host: Arc<dyn HomeAdmissionHost>,
     ) -> Self {
         Self {
+            effects: parking_lot::Mutex::default(),
             home: Arc::new(tokio::sync::Mutex::new(Home {
                 service: Arc::new(service),
                 deployers: Vec::new(),
@@ -186,6 +192,7 @@ impl HomeAdmissionHttpService {
                 host,
                 origins: None,
             })),
+            drafts: Default::default(),
         }
     }
 

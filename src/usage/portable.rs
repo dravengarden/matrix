@@ -346,8 +346,34 @@ pub fn begin_renewal<'a>(
 /// Machine's admission wait plus its 90 s translation command timeout.
 pub const TRANSLATION_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// A translation that did not return a bounded reply: its closed code.
-pub type TranslationFailure = &'static str;
+/// A translation that did not return a bounded reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranslationFailure {
+    /// Whether the turn may have run. False only when nothing was sent or the
+    /// Machine itself answered `started: false`: a lost, late or unreadable
+    /// reply may follow a started turn.
+    pub started: bool,
+    /// The closed code.
+    pub code: &'static str,
+}
+
+impl TranslationFailure {
+    /// A refusal before the command left the Controller.
+    #[must_use]
+    pub const fn unsent(code: &'static str) -> Self {
+        Self {
+            started: false,
+            code,
+        }
+    }
+
+    const fn may_have_run(code: &'static str) -> Self {
+        Self {
+            started: true,
+            code,
+        }
+    }
+}
 
 /// Enqueue one document translation batch (synchronously, like
 /// [`begin_collect`], so a caller can hold the account lock across exactly the
@@ -388,13 +414,27 @@ pub fn begin_translate<'a>(
                 accepted: true,
                 payload: Some(value),
                 ..
-            })) => project_translation_reply(&bounds, &value).ok_or("portable_translation_failed"),
+            })) => project_translation_reply(&bounds, &value).ok_or(
+                TranslationFailure::may_have_run("portable_translation_failed"),
+            ),
             Ok(Ok(Reply::PluginHost {
-                detail: Some(code), ..
-            })) => Err(portable_usage_error_code(&code)),
-            Ok(Err(_)) => Err("portable_usage_machine_unavailable"),
-            Err(_) => Err("portable_usage_temporarily_unavailable"),
-            Ok(Ok(_)) => Err("portable_translation_failed"),
+                accepted: false,
+                started,
+                detail: Some(code),
+                ..
+            })) => Err(TranslationFailure {
+                started,
+                code: portable_usage_error_code(&code),
+            }),
+            Ok(Err(_)) => Err(TranslationFailure::may_have_run(
+                "portable_usage_machine_unavailable",
+            )),
+            Err(_) => Err(TranslationFailure::may_have_run(
+                "portable_usage_temporarily_unavailable",
+            )),
+            Ok(Ok(_)) => Err(TranslationFailure::may_have_run(
+                "portable_translation_failed",
+            )),
         }
     })
 }
@@ -553,6 +593,107 @@ mod tests {
         assert_eq!(
             command.minimum_protocol(),
             crate::machine_protocol::PORTABLE_USAGE_PROTOCOL_VERSION
+        );
+    }
+
+    fn translation() -> PortableTranslationRequest {
+        serde_json::from_value(serde_json::json!({
+            "account_id": "11111111-1111-4111-8111-111111111111", "plugin_id": "codex",
+            "plugin_version": "1.0.0", "generation_digest": "sha256:x", "auth_generation": 3,
+            "model": "gpt-6-luna", "effort": "low", "target_lang": "zh-CN",
+            "prompt_version": "v1", "blocks": [{"id": "b0", "en_markdown": "Hello."}],
+            "expires_at_ms": 4_102_444_800_000_i64,
+        }))
+        .unwrap()
+    }
+
+    /// Send one translation to a fake Machine and answer it with the event
+    /// `reply` builds; `None` drops the connection instead.
+    async fn translated(
+        reply: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, TranslationFailure> {
+        let control = MachineControl::default();
+        let (connection, mut commands) = connect(
+            &control,
+            crate::machine_protocol::portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION,
+        );
+        let pending = begin_translate(&control, "ovh", &plugin(), translation()).unwrap();
+        let Some(MachineCommand::TranslatePortableBlocks { request_id, .. }) =
+            commands.recv().await
+        else {
+            panic!("translation command expected");
+        };
+        if let Some(mut event) = reply {
+            event["event"] = "plugin_host_response".into();
+            event["request_id"] = request_id.into();
+            control.record_remote(&connection, serde_json::from_value(event).unwrap());
+        } else {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            // A new connection retires the old one with its pending request.
+            control.install("ovh".into(), "next".into(), false, 75, tx);
+        }
+        pending.await
+    }
+
+    #[tokio::test]
+    async fn a_translation_failure_keeps_whether_the_turn_may_have_run() {
+        for code in ["account_busy", "portable_usage_replica_pending"] {
+            for started in [false, true] {
+                let failure = translated(Some(serde_json::json!({
+                    "accepted": false, "started": started, "detail": code,
+                })))
+                .await;
+                assert_eq!(failure, Err(TranslationFailure { started, code }));
+            }
+        }
+        // No `started`, no code, no readable reply or no reply at all: the
+        // turn may have run.
+        for (reply, code) in [
+            (
+                Some(serde_json::json!({"accepted": false, "detail": "account_busy"})),
+                "account_busy",
+            ),
+            (
+                Some(serde_json::json!({"accepted": false, "started": false})),
+                "portable_translation_failed",
+            ),
+            (
+                Some(serde_json::json!({"accepted": true, "started": true, "payload": {}})),
+                "portable_translation_failed",
+            ),
+            (None, "portable_usage_machine_unavailable"),
+        ] {
+            assert_eq!(
+                translated(reply).await,
+                Err(TranslationFailure {
+                    started: true,
+                    code
+                })
+            );
+        }
+        let reply = translated(Some(serde_json::json!({
+            "accepted": true, "started": true,
+            "payload": {"translations": {"b0": "你好。"}, "tokens_used": 7},
+        })))
+        .await
+        .unwrap();
+        assert_eq!(reply["translations"]["b0"], "你好。");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_translation_that_is_not_answered_in_time_may_have_run() {
+        let control = MachineControl::default();
+        let (_connection, _commands) = connect(
+            &control,
+            crate::machine_protocol::portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION,
+        );
+        let pending = begin_translate(&control, "ovh", &plugin(), translation()).unwrap();
+        assert_eq!(
+            pending.await,
+            Err(TranslationFailure {
+                started: true,
+                code: "portable_usage_temporarily_unavailable"
+            })
         );
     }
 }

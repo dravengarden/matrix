@@ -46,7 +46,7 @@ const toolsDefaults: AgentTools = {
     self_images: false,
   },
 };
-/** A Codex kind's built-in defaults: it calls Claude, never itself. */
+/** Settings of a Codex kind that names only Claude. */
 const codexDefaults: AgentTools = {
   ...toolsDefaults,
   calls: { ...toolsDefaults.calls, targets: [{ agent: "claude-code" }] },
@@ -750,16 +750,21 @@ export async function runManagedCallsBrowserConformance(
       },
       "targets must be editable once calls are on",
     );
-    // A Claude session calls other families only: one card, no chooser.
+    // The session's own family is a target too, marked and listed last.
+    const cards = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-call-target]")];
     check(
-      document.querySelectorAll("[data-call-target]").length === 1 &&
-        document.querySelector("[data-call-target='codex']"),
-      "a Claude session must offer exactly the Codex card",
+      cards().map((card) => card.dataset.callTarget).join() === "codex,claude-code",
+      "a Claude session must offer Codex, then itself",
     );
     check(
-      !document.querySelector("[aria-label='Default called agent']") &&
-        !text().includes("Default agent"),
-      "one callable agent needs no default chooser",
+      cards().map((card) => card.textContent?.includes("this agent")).join() === "false,true",
+      "only the session's own card is marked as this agent",
+    );
+    check(
+      document.querySelector("[aria-label='Default called agent']") &&
+        text().includes("Auto tries this agent itself last"),
+      "two callable agents need a default chooser",
     );
     check(
       text().includes("ask Codex for a read-only review"),
@@ -911,9 +916,9 @@ export async function runManagedCallsBrowserConformance(
       "agent defaults did not load",
     );
     check(
-      document.querySelector("[data-call-target='claude-code']") &&
-        !document.querySelector("[data-call-target='codex']"),
-      "Codex defaults must offer Claude and never Codex",
+      cards().map((card) => card.dataset.callTarget).join() === "claude-code,codex" &&
+        cards()[1]!.textContent?.includes("this agent"),
+      "Codex defaults must offer Claude, then Codex itself",
     );
     defaultsSwitch.click();
     await until(

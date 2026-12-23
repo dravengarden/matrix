@@ -8,6 +8,7 @@ pub(in crate::core) use automatic_restart::HELD_DETAIL;
 use automatic_restart::Start;
 mod draft_transfers;
 mod drain_metrics;
+pub(in crate::core) use draft_transfers::LockedDrafts;
 pub use draft_transfers::{DraftTransferReservation, PendingDraftTransferCommit};
 mod drafts;
 pub use drafts::{
@@ -1314,3 +1315,5 @@ impl Hub {
 mod characterization_tests;
 #[cfg(test)]
 mod drain_policy_tests;
+#[cfg(test)]
+mod session_actor_tests;

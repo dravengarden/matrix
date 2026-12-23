@@ -184,6 +184,15 @@ impl Store {
         }
     }
 
+    /// The first column of a query of a SQLite Store, as text.
+    pub async fn texts(&self, query: &str) -> Vec<String> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            panic!("a SQLite Store");
+        };
+        let query = super::observed_sql::query_scalar::<sqlx::Sqlite, _>(query);
+        query.fetch_all(&db.pool).await.unwrap()
+    }
+
     /// Take the transcript of `id` away to a ledger this process does not
     /// have, or bring it back.
     pub async fn hide_transcript(&self, id: &str, hidden: bool) -> anyhow::Result<()> {
@@ -346,6 +355,105 @@ impl SqliteMainContention {
             writer.unwrap();
         }
     }
+}
+
+/// A Home ledger that keeps transcripts, as a later release will use it.
+pub struct TranscriptHome {
+    pub ledger: crate::actor_ledger::Ledger,
+    dir: tempfile::TempDir,
+}
+
+impl TranscriptHome {
+    /// Open the ledger and tell `store` where it is.
+    pub async fn new(store: &Store) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Self {
+            ledger: Self::open(dir.path()),
+            dir,
+        };
+        store.locate_transcripts(home.path()).await.unwrap();
+        home
+    }
+
+    fn open(home: &std::path::Path) -> crate::actor_ledger::Ledger {
+        use crate::actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup};
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let mut writer = HomeWriter::open(home, 10, 1_000, Startup::Live, evidence).unwrap();
+        writer
+            .install_core::<crate::transcript::sqlite::TranscriptTables>()
+            .unwrap();
+        Ledger::start(writer)
+    }
+
+    #[must_use]
+    pub fn path(&self) -> std::path::PathBuf {
+        self.dir.path().to_owned()
+    }
+
+    /// Move the transcript of `id`, with the last worker events that the main
+    /// Store has taken.
+    pub async fn take(&self, store: &Store, id: &str, positions: &[(&str, u64)]) {
+        use crate::transcript::import::{Gate, Handover, finish};
+        use crate::transcript::position::Position;
+        let floor = self.dir.path().join("floor.json");
+        let reader = crate::ledger_format::TRANSCRIPTS;
+        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+        std::fs::write(&floor, text).unwrap();
+        let positions = positions.iter().map(|(epoch, durable)| Position {
+            worker_epoch: (*epoch).to_owned(),
+            durable: *durable,
+        });
+        let handover = Handover {
+            positions: positions.collect(),
+            open_rows: Vec::new(),
+        };
+        let gate = Gate::switched(floor);
+        finish(&gate, store, &self.ledger, id, handover, 1)
+            .await
+            .unwrap();
+    }
+
+    /// Make every stored row older.
+    pub fn age(&self, by_ms: i64) {
+        let db = rusqlite::Connection::open(self.dir.path().join("home.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE core_transcript_rows SET created_at_ms=created_at_ms-?1,
+                 updated_at_ms=updated_at_ms-?1",
+            [by_ms],
+        )
+        .unwrap();
+    }
+
+    /// Commit events to the ledger as the Hub's writer does, without their
+    /// effects in the main Store.
+    pub async fn append(&self, id: &str, events: Vec<crate::model::Envelope>) {
+        use crate::transcript::sqlite;
+        use crate::transcript::writer::{Decided, TranscriptWriter, WriterPolicy};
+        let (ledger, session) = (self.ledger.clone(), id.to_owned());
+        let load = move || ledger.read(|db| sqlite::load(db, ledger.cas(), &session));
+        let stored = tokio::task::spawn_blocking(load).await.unwrap().unwrap();
+        let mut writer = TranscriptWriter::new(WriterPolicy::default());
+        writer.open(id, stored.unwrap()).unwrap();
+        let step = Decided {
+            events,
+            output: None,
+        };
+        assert!(writer.decided(id, step, now_ms(), |_| None).unwrap());
+        writer.flush();
+        while let Some(commit) = writer.prepare(now_ms()) {
+            sqlite::store(&self.ledger, std::sync::Arc::new(commit))
+                .await
+                .unwrap();
+            writer.settled();
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 #[cfg(test)]

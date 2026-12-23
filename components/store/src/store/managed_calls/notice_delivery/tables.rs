@@ -6,6 +6,8 @@
 use crate::agent_model::NoticeKind;
 use crate::prompt_origin::DeliveryOrigin;
 
+use super::ECHO_UNREADABLE;
+
 pub(super) const SELECT_COLS: &str = "completion_id, call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
@@ -212,16 +214,29 @@ pub(super) fn build_settle_notice_unknown_sql(completion_id: &str, max_fn: &str)
 /// cancelled, superseded, withdrawn, or cleared notices. S3 ledgers settle
 /// only an echo backed by an authoritative Cowboy dispatch record, never a
 /// prefix-matched client echo.
-pub(in crate::store) fn accept_echo_sql(cmid: &str, max_fn: &str) -> String {
+///
+/// `proven` is set for a session whose actor sends its notices: the origin on the
+/// echo is the proof, and an echo that could not be read may turn up later.
+pub(in crate::store) fn accept_echo_sql(cmid: &str, max_fn: &str, proven: bool) -> String {
     let kind = notice_kind_or_call(cmid);
     let table = kind_table(kind);
     let key = kind_key(kind, None);
-    let trusted = kind_trusted_dispatch(kind, "$1", "$2");
+    let (trusted, reasons) = if proven {
+        (
+            String::new(),
+            format!("'dispatch_unconfirmed', '{ECHO_UNREADABLE}'"),
+        )
+    } else {
+        (
+            kind_trusted_dispatch(kind, "$1", "$2"),
+            "'dispatch_unconfirmed'".to_owned(),
+        )
+    };
     format!(
         "UPDATE {table} \
          SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
              reason = NULL, updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
          WHERE parent_session_id = $1 AND {key} = $2 \
-           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')){trusted}"
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason IN ({reasons}))){trusted}"
     )
 }

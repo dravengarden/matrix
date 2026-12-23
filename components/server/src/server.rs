@@ -47,6 +47,7 @@ fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
 fn service_configuration(
     data_dir: &std::path::Path,
 ) -> anyhow::Result<(PathBuf, crate::config::Handle, tokio::task::JoinHandle<()>)> {
+    startup_phases::done("controller_hosts");
     // An invalid Service configuration refuses startup before any state is
     // touched, so a rolling update keeps the previous instance serving.
     let scope = crate::config::Scope::Service;
@@ -60,6 +61,7 @@ fn start_controller_logging(
     args: &ServeArgs,
     log_guard: &mut Option<crate::logs::Guard>,
 ) -> anyhow::Result<PathBuf> {
+    startup_phases::done("catalog_and_identity");
     init_tracing();
     let log_directory = crate::logs::directory(&args.data_dir);
     *log_guard = Some(
@@ -78,6 +80,7 @@ fn start_controller_logging(
         );
     }
     log_runtime_configuration();
+    startup_phases::done("logging");
     Ok(log_directory)
 }
 
@@ -349,7 +352,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             product_authentication,
             agent_api: Arc::new(agent_api::Bridge),
         });
-        capture_task = evals::install(&state, lifetime.store_shutdown())?;
+        capture_task = evals::install(&state, lifetime.store_shutdown(), &args.evals_vela_url)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
         let automations_task = automations::engine::spawn(&state);
@@ -940,9 +943,12 @@ async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
 ) {
+    startup_phases::done("home");
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
         principal::start(state.store.as_ref(), &home.service).await;
+        matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
+            .await;
         library::start(state.store.as_ref(), &home.service).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
@@ -950,7 +956,10 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
-    notifications::connect(state, home.map(|opened| &opened.service)).await;
+    let service = home.map(|opened| &opened.service);
+    principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    connect_incidents(state.store.as_ref(), service).await;
+    notifications::connect(state, service).await;
     let Some(home) = home else {
         return;
     };
@@ -963,6 +972,22 @@ async fn start_home_actors(
         .await;
 }
 
+/// Give the incidents the open Home, if it has them.
+async fn connect_incidents(
+    store: Option<&crate::store::Store>,
+    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
+) {
+    let (Some(store), Some(home)) = (store, home) else {
+        return;
+    };
+    let Some(ledger) = home.ledger().await else {
+        return;
+    };
+    if let Err(error) = store.connect_incidents(&ledger).await {
+        tracing::error!(error = format!("{error:#}"), "incidents are unavailable");
+    }
+}
+
 async fn serve_axum(
     (bind, home_config): (SocketAddr, Option<PathBuf>),
     data_dir: PathBuf,
@@ -972,6 +997,7 @@ async fn serve_axum(
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
+    startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
     start_home_actors(home.as_deref(), &state).await;
     agents::policy::install(&state);
@@ -1054,6 +1080,7 @@ async fn serve_axum(
         .with_context(|| format!("binding {bind}"))?;
     lifetime.check_writer_ready()?;
     tracing::info!(addr = %bind, "WS/HTTP listening");
+    startup_phases::finish("routes");
 
     #[cfg(unix)]
     let local_operator = local_operator::start(&data_dir, Arc::clone(&state))?;

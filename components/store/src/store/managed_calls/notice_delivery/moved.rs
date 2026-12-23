@@ -43,6 +43,19 @@ struct Question {
 pub(in crate::store) struct Answers {
     known: HashMap<Question, bool>,
     open: Vec<Question>,
+    /// Who queues the notices of this session.
+    pub(super) queue: Queue,
+}
+
+/// Where the proof of a dispatch is.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Queue {
+    /// In `prompt_dispatches`.
+    #[default]
+    Hub,
+    /// In the origin that the Controller stamps on the echo. Only the session's
+    /// actor arms an echo with the ID of a notice.
+    Actor,
 }
 
 impl Answers {
@@ -165,6 +178,18 @@ impl Store {
     /// # Errors
     /// When the transcript cannot be read. Then the notices stay as they are.
     pub async fn project_moved_notices(&self, session: &str, from: u64) -> Result<u64> {
+        self.follow_notices(session, from, Queue::Hub).await
+    }
+
+    /// [`Self::project_moved_notices`] for a session whose queue has moved too.
+    ///
+    /// # Errors
+    /// When the transcript cannot be read. Then the notices stay as they are.
+    pub async fn project_actor_notices(&self, session: &str, from: u64) -> Result<u64> {
+        self.follow_notices(session, from, Queue::Actor).await
+    }
+
+    async fn follow_notices(&self, session: &str, from: u64, queue: Queue) -> Result<u64> {
         ensure!(
             self.transcript_moved(session).await?,
             "the rows of {session} settle its notices in their own commit"
@@ -205,7 +230,10 @@ impl Store {
                 }
                 steps.push((read, label));
             }
-            let mut answers = Answers::default();
+            let mut answers = Answers {
+                queue,
+                ..Answers::default()
+            };
             loop {
                 let label = "notice_delivery::project_moved_notices";
                 let mut tx = sql::labeled_begin(&db.pool, "BEGIN IMMEDIATE", label).await?;

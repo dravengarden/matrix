@@ -20,7 +20,7 @@ test("sections separate, headings hold their text and a list reads as one", () =
 });
 
 test("comparison columns follow the longest source cell within bounds", () => {
-  const cell = (enMarkdown: string) => ({ enMarkdown, translatable: true, blockHash: "" });
+  const cell = (enMarkdown: string) => ({ from: 0, enMarkdown, translatable: true, blockHash: "" });
   const shares = columnShares([
     { header: true, cells: [cell("Key"), cell("Meaning")] },
     { header: false, cells: [cell("a"), cell("word ".repeat(100))] },

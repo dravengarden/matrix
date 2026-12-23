@@ -1,0 +1,197 @@
+use super::super::tests::{complete_steps, make_notify_call};
+use super::*;
+use crate::store::agent_api_operations::peer_watches::PeerWatch;
+use crate::store::background_commands::{AdmitBackgroundCommand, AdmitBackgroundCommandOutcome};
+use crate::store::fixtures::session;
+use crate::store::{NewPeerNotice, PeerNoticeCommit, PeerNoticeKind, PeerWatchKey};
+
+/// The old row of a session that has moved: nobody keeps it up to date, so here
+/// it says "in the Trash" of a session that is not.
+async fn moved(store: &Store, id: &str) {
+    store.insert_session(&session(id)).await.unwrap();
+    on_pool!(store, db => {
+        sql::query("UPDATE sessions SET trashed_at_ms = 1 WHERE id = $1")
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .map(|_| ())
+            .unwrap();
+    });
+}
+
+fn command(session: &str, clear_generation: i64) -> AdmitBackgroundCommand {
+    AdmitBackgroundCommand {
+        command_id: format!("bg-{session}"),
+        session_id: session.into(),
+        owner_user_id: format!("owner-{session}"),
+        provider_account_id: String::new(),
+        target_machine_id: "hawk".into(),
+        operation_id: "op".into(),
+        args_hash: "hash".into(),
+        expected_clear_generation: Some(clear_generation),
+        command_preview: "true".into(),
+        cwd: "/tmp".into(),
+        deadline_ms: 2_000,
+        now_ms: 1_000,
+    }
+}
+
+fn notice(session: &str) -> NewPeerNotice {
+    NewPeerNotice {
+        completion_id: format!("session-notice:{session}-t:p"),
+        parent_session_id: session.into(),
+        notice_kind: PeerNoticeKind::Single,
+        membership_available: true,
+        member_keys: vec![format!("{session}-t:p")],
+        startup_failure_json: None,
+        clear_generation: 7,
+        notice_text: "done".into(),
+        now_ms: 3_000,
+    }
+}
+
+fn watch() -> PeerWatch {
+    PeerWatch {
+        sender: "s".into(),
+        target: "s-t".into(),
+        prompt: "p".into(),
+        owner: None,
+        kind: "submit".into(),
+        started_at_ms: 1,
+        generation: "g".into(),
+        sender_created_at_ms: None,
+        target_created_at_ms: None,
+        terminal: None,
+        reminders: "[]".into(),
+    }
+}
+
+async fn rows_of_a_moved_session(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    moved(&store, "s").await;
+    moved(&store, "s-t").await;
+
+    // Admission counts on the lease, not on the old row.
+    let (record, request) = make_notify_call("s", "c", "r", true);
+    assert!(store.admit_managed_call(&record, &request).await.is_err());
+    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
+    assert!(admitted.await.unwrap() == record);
+    let mut started = record.clone();
+    started.state = State::Running;
+    let refused = store.admit_leased_managed_call(&started, &request, None);
+    assert!(refused.await.is_err());
+
+    let refused = store.admit_background_command(command("s", 7)).await;
+    assert!(matches!(
+        refused.unwrap(),
+        AdmitBackgroundCommandOutcome::Refused { .. }
+    ));
+    let AdmitBackgroundCommandOutcome::Refused { code, .. } = store
+        .admit_leased_background_command(command("s", 6), 7)
+        .await
+        .unwrap()
+    else {
+        panic!("the conversation was cleared")
+    };
+    assert_eq!(code, "session_cleared");
+    let AdmitBackgroundCommandOutcome::Admitted(running) = store
+        .admit_leased_background_command(command("s", 7), 7)
+        .await
+        .unwrap()
+    else {
+        panic!("admitted")
+    };
+    assert_eq!(running.clear_generation, 7);
+
+    let watch = watch();
+    for _ in 0..2 {
+        store.admit_leased_peer_watch(&watch, 11, 12).await.unwrap();
+    }
+    let watches = store.peer_watches_before_generation("later").await.unwrap();
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].sender_created_at_ms, Some(11));
+    assert_eq!(watches[0].target_created_at_ms, Some(12));
+
+    // A notice waits in its row.
+    let key = PeerWatchKey {
+        sender: "s".into(),
+        target: "s-t".into(),
+        prompt: "p".into(),
+        generation: "g".into(),
+    };
+    let recorded = |watches| store.record_told_peer_notice_owned(notice("s"), watches);
+    assert_eq!(
+        recorded(vec![key.clone()]).await.unwrap(),
+        PeerNoticeCommit::Inserted
+    );
+    assert!(
+        store
+            .peer_watches_before_generation("later")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        recorded(vec![key]).await.unwrap(),
+        PeerNoticeCommit::AlreadyExists
+    );
+    let steps = complete_steps(&record, 4_000);
+    assert!(
+        store
+            .advance_managed_call_through(&record, &steps)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.waiting_notices("s").await.unwrap(),
+        ["session-notice:s-t:p", "call-notice:c"]
+    );
+    assert!(store.waiting_notices("s-t").await.unwrap().is_empty());
+
+    // Its session's answer ends it once, and only while it waits.
+    let unconfirmed = (NoticeDeliveryState::Unknown, "dispatch_unconfirmed");
+    let settle = |id, end| store.settle_told_notice("s", id, end, 5_000);
+    assert!(settle("call-notice:c", unconfirmed).await.unwrap());
+    assert!(!settle("call-notice:c", unconfirmed).await.unwrap());
+    let read = (NoticeDeliveryState::Consumed, "result_read");
+    assert!(!settle("call-notice:c", read).await.unwrap());
+    let unreadable = async |session, id| store.notice_echo_unreadable(session, id).await.unwrap();
+    assert!(!unreadable("s", "call-notice:c").await, "another reason");
+    let peer = "session-notice:s-t:p";
+    assert!(!unreadable("s", peer).await, "it still waits");
+    let lost = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+    assert!(settle(peer, lost).await.unwrap());
+    assert!(unreadable("s", peer).await);
+    assert!(!unreadable("s-t", peer).await, "another session");
+    assert!(!settle(peer, read).await.unwrap());
+    for state in [NoticeDeliveryState::Enqueued, NoticeDeliveryState::Accepted] {
+        assert!(settle("call-notice:c", (state, "x")).await.is_err());
+    }
+    assert!(store.waiting_notices("s").await.unwrap().is_empty());
+}
+
+impl Store {
+    async fn record_told_peer_notice_owned(
+        &self,
+        notice: NewPeerNotice,
+        watches: Vec<PeerWatchKey>,
+    ) -> Result<PeerNoticeCommit> {
+        self.record_told_peer_notice(&notice, &watches).await
+    }
+}
+
+#[tokio::test]
+async fn a_moved_session_answers_for_its_rows() {
+    rows_of_a_moved_session("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_a_moved_session_answers_for_its_rows() {
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
+    rows_of_a_moved_session(&url).await;
+}

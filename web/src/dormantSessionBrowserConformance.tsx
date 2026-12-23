@@ -610,9 +610,8 @@ export async function runDormantSessionBrowserConformance(
     openSessionSettings("agent", session.id);
     await until(
       () =>
-        document.body.textContent?.includes(
-          "Changes are saved for your next message",
-        ) === true,
+        document.querySelector("[role='dialog'] [data-run-config-header]")
+          ?.textContent?.includes("session stays asleep") === true,
       "Desktop dormant configuration did not open",
     );
     check(

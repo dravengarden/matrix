@@ -17,10 +17,14 @@ use crate::core::Hub;
 use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
-    LibraryCommands, folders,
+    LibraryCommands,
+    documents::{self, Began, Beside, Draft, Transfer},
+    folders,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
+
+pub mod transfers;
 
 const LIBRARY: &str = "library";
 
@@ -43,6 +47,26 @@ pub enum Facts {
         /// The one that holds the folders.
         open: Option<Box<Operation>>,
     },
+    Draft {
+        draft: Arc<Draft>,
+        facts: Box<documents::Facts>,
+        open: Option<Box<Operation>>,
+    },
+    /// The answer, and what to store for it.
+    Archive {
+        draft: Arc<Draft>,
+        began: Began,
+        new: Option<Box<(documents::Changed, Transfer)>>,
+    },
+    Restore {
+        began: Began,
+        new: Option<Box<Transfer>>,
+    },
+    Transfer {
+        open: Option<Box<Transfer>>,
+        /// Whether the operation has moved its draft.
+        moved: bool,
+    },
 }
 
 /// Only this actor writes the rows, and a turn commits only on the state it
@@ -51,7 +75,9 @@ fn write(rows: impl FnOnce(&CoreTx<'_, LibraryTables>) -> Result<()> + Send + 's
     Box::new(move |home, _| home.core::<LibraryTables, _>(rows))
 }
 
-pub struct LibraryActor;
+/// With the texts of the drafts that commands change.
+#[derive(Default)]
+pub struct LibraryActor(pub Beside);
 
 impl RustActor for LibraryActor {
     const COMPONENT: &'static str = LIBRARY;
@@ -64,12 +90,56 @@ impl RustActor for LibraryActor {
     fn facts(
         &self,
         db: &Connection,
-        _: ActorCall<'_>,
+        call: ActorCall<'_>,
         input: &ActorInput<Command>,
     ) -> Result<Facts> {
         Ok(match input {
             ActorInput::Command(Command::SetOrder { key, .. }) => {
                 Facts::Order(rows::order(db, key)?)
+            }
+            ActorInput::Command(Command::Draft(named)) => {
+                let draft = self.0.get(named)?;
+                Facts::Draft {
+                    facts: Box::new(documents::Facts::read(db, &draft)?),
+                    draft,
+                    open: trash::open_operation(db)?.map(Box::new),
+                }
+            }
+            ActorInput::Command(Command::ArchiveDraft {
+                transfer,
+                draft,
+                session,
+                row_key,
+            }) => {
+                let draft = self.0.get(draft)?;
+                let facts = documents::Facts::read(db, &draft)?;
+                let now = call.now_ms;
+                let (began, new) =
+                    documents::begin_archive(db, facts, &draft, transfer, session, row_key, now)?;
+                Facts::Archive {
+                    draft,
+                    began,
+                    new: new.map(Box::new),
+                }
+            }
+            ActorInput::Command(Command::RestoreDraft { transfer, restore }) => {
+                let (began, new) = documents::begin_restore(db, transfer, restore)?;
+                Facts::Restore {
+                    began,
+                    new: new.map(Box::new),
+                }
+            }
+            ActorInput::Command(Command::EndTransfer {
+                transfer,
+                owner,
+                operation,
+                ..
+            }) => {
+                let open = documents::open_transfer(db, owner, operation)?;
+                Facts::Transfer {
+                    moved: open.is_none() && documents::transferred(db, owner, operation)?,
+                    open: open.filter(|open| open.id == *transfer).map(Box::new),
+                }
             }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
@@ -101,7 +171,7 @@ impl RustActor for LibraryActor {
             writes: state.unwrap_or_default().writes + 1,
         };
         let mut decision = Decision::change(library, Reply::Stored);
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = call.now_ms;
         decision.rows = Some(match (command, facts) {
             (Command::SetOrder { key, keys }, Facts::Order(stored)) => {
                 let value = serde_json::to_string(&keys)?;
@@ -147,6 +217,47 @@ impl RustActor for LibraryActor {
                     }
                     trash::end(tx, &operation, phase, now)
                 })
+            }
+            (Command::Draft(_), Facts::Draft { draft, facts, open }) => {
+                let (result, changed) = documents::decide(*facts, &draft, now)?;
+                let folder = changed.as_ref().and_then(documents::Changed::new_folder);
+                if folder.is_some() {
+                    trash::refuse_while_open(open.as_deref())?;
+                }
+                decision.reply = Reply::Draft {
+                    result: Box::new(result),
+                    folder: folder.cloned().map(Box::new),
+                };
+                let Some(changed) = changed else {
+                    return Ok(Decision::keep(decision.reply));
+                };
+                write(move |tx| documents::write(tx, &draft, &changed, now))
+            }
+            (Command::ArchiveDraft { .. }, Facts::Archive { draft, began, new }) => {
+                let Some(new) = new else {
+                    return Ok(Decision::keep(Reply::Transfer(began)));
+                };
+                decision.reply = Reply::Transfer(began);
+                write(move |tx| {
+                    let (changed, transfer) = *new;
+                    documents::write(tx, &draft, &changed, now)?;
+                    documents::begin(tx, &transfer, now)
+                })
+            }
+            (Command::RestoreDraft { .. }, Facts::Restore { began, new }) => {
+                let Some(new) = new else {
+                    return Ok(Decision::keep(Reply::Transfer(began)));
+                };
+                decision.reply = Reply::Transfer(began);
+                write(move |tx| documents::begin(tx, &new, now))
+            }
+            (Command::EndTransfer { commit, .. }, Facts::Transfer { open, moved }) => {
+                let ended = |moved| if moved { Reply::Final } else { Reply::Aborted };
+                let Some(open) = open else {
+                    return Ok(Decision::keep(ended(moved)));
+                };
+                decision.reply = ended(commit);
+                write(move |tx| documents::end(tx, &open, commit, now))
             }
             _ => bail!("the library read something else"),
         });

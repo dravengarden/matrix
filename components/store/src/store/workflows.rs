@@ -156,6 +156,21 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// Whether this session is an agent of a workflow.
+    pub async fn session_is_workflow_agent(&self, session_id: &str) -> Result<bool> {
+        Ok(super::eval_sources::read_source!(
+            self,
+            |pool, _postgres| {
+                sql::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)",
+                )
+                .bind(session_id)
+                .fetch_one(pool)
+                .await
+            }
+        )?)
+    }
+
     pub async fn admit_workflow(&self, req: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {
         dispatch!(self, admit_workflow(req))
     }

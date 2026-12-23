@@ -1,20 +1,20 @@
 # Moving plugins, projects, subagents, Agent API receipts and experiments
 
-Design only; no actor is written yet. Part of
-[the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
+Projects, receipts and experiments are [built and not in use](#built-and-not-in-use).
+The rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
 Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 `components/server-runtime/src/server/`, `sp/` means
 `components/server-plugins/src/server/`. Other short paths are unique file names.
 
 | Domain | Goes to | When | Ledger format |
 | --- | --- | --- | --- |
-| Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8, with the Machine registry | Own number |
-| Projects | One Core record beside the Machine registry. No `project` actor | Stage 10, with the Machine registry | That of the Machine registry |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 3 knows it before anyone writes it |
+| Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
+| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
-| Agent API receipts | Rows of the parent `session` | With each session: Stage 7, Claude in Stage 8 | That of sessions |
+| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
 | Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
-| Experiments | Assignment in `session`; definition in Rust slot `experiment:<id>` | Assignment with each session; definitions after the last Claude session | That of sessions; definitions their own |
+| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
@@ -127,8 +127,8 @@ These tests do not exist yet. They are written against the old code first:
 | Begin install checks the open uninstall, begin uninstall checks the open install; both lock both tables (`plugin_installations.rs:457`, `plugin_operations.rs:438`) | One slot has one state, so this is a rule |
 | Begin uninstall reads `sessions` and `session_agent_advances` | The slot first commits "uninstalling". Session creation and Agent advance read it in their own commit and refuse. Then the slot reads the sessions once |
 | Commit uninstall completes the row, deletes the sessions, seals lineage, removes the supervisor opt-in, marks `session_agents` | [Work across sessions](spec.md#work-across-sessions): the slot's commit decides; each session gets `delete` under `plugin/<operation>/<session>`; the operation is completed when all have answered |
-| Resolve uninstall compares `machines.connection_epoch` | The epoch is a fact from the Machine registry, checked again in the commit. Therefore both move together |
-| The purge guard reads the open uninstall | The purge of a session asks the slot row in the same commit. Until sessions are actors it is a join, so plugins do not move before Stage 8 |
+| Resolve uninstall compares `machines.connection_epoch` | Only a read. It goes behind one function, "is this connection current and the Machine not revoked". The Machine registry moves first and answers it from the ledger; while only one of the two has moved, a barrier in the process replaces the lock |
+| The purge guard reads the open uninstall | The purge of a session asks the slot row in the same commit. Until sessions are actors it is a join |
 
 **Crash points.** Before the deciding commit: the old tables are opened again
 at the next start and nothing is changed. After it: the rows of the ledger count.
@@ -153,7 +153,13 @@ lifted. Neither sends a command.
 left a fence that held back all prompts of that Provider on that Machine, also for
 Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
 only open operations count, and a refusal leaves no fence. No row is deleted. The
-slot keeps both rules.
+slot keeps both rules. The journal of uninstalls counts the same way now.
+
+**A refused install leaves no fence** if it failed before the COMMIT of the journal:
+the approval expired while it waited, the lock was not taken, or a statement
+failed. No row exists then and nothing was sent. A failed COMMIT is uncertain and
+keeps the fence, and so does another operation in the slot
+(`sp/plugin_install/tests/journal_refusals.rs`).
 
 ## Projects
 
@@ -194,11 +200,10 @@ reading a snapshot in memory that is replaced after the commit.
 The pin of Claude to OVH (`--provider-runtime-machine`, runtime restrictions, the
 floor on the host) is separate. It does not move and stays in force if this fails.
 
-**Spanning**: only the check against enrolled Machines, which is one commit once
-both are Core records. **Crash points**: before the commit the file counts, after
+**Spanning**: only the check against enrolled Machines, which needs no common commit. **Crash points**: before the commit the file counts, after
 it the record. A crash between commit and snapshot is healed at start.
 **Order**: one source with the answers file, record and lost; record the decisions
-of all readers over random placements; move together with the Machine registry.
+of all readers over random placements; move the record on its own.
 **Return**: write the file from the record, byte for byte, then lift the mark.
 
 Tests to write: `project_placement/move.rs::a_lost_placement_allows_nothing` and
@@ -291,8 +296,8 @@ request gets the old answer, and one without an answer is "unknown" and is never
 done again. 4,935 rows, 2.6 MB, 913 in the last week. 5 have no answer, all from widgets.
 
 A session has up to 197 rows and 136 KB, so they cannot be actor state. They
-become **rows of the parent `session`** with the key owner, session, operation,
-and move with it. No receipt is split among the actors that did the work.
+become **Core rows** with the key owner, session, operation, and move all at once,
+apart from the sessions. No receipt is split among the actors that did the work.
 
 **Statements**: all in `store/agent_api_operations.rs`: admit, look up, finish,
 receipt, reopen a supervision that was never sent, and the list of supervisions
@@ -314,10 +319,8 @@ second look can ask that domain. Until then nothing changes. In particular a
 `send:` without an answer stays unknown and is not sent again.
 
 **Crash points**: after admission and before the effect, or after the effect and
-before the answer. Both read as unknown before and after the move. **While some
-sessions have moved**, the ownership record of the session says which place
-counts; the list of supervisions merges both. **Return**: with the session, rows
-copied back and compared.
+before the answer. Both read as unknown before and after the move. **Return**:
+all rows are copied back and compared.
 
 2,674 rows belong to 171 sessions that no longer exist. Nobody can ask for them,
 because the caller is gone. The import counts and reports them, and they stay in the
@@ -372,13 +375,12 @@ running experiments and the parent's assignment. After the move:
 | Exposure mark | Idempotent command to the session; a late one changes nothing |
 | Metrics join assignments, sessions and facts | Read of rows; Evals gets assignments as facts |
 
-**Definitions move last**, after the last Claude session. Until then the creation
-of a Claude session reads them in its SQL transaction, and that is not changed.
-Moved sessions read them from the main Store as facts; point 3 above is what
+**Definitions move on their own.** The transaction that creates a session reads a
+copy of them in the main Store, and nothing about it changes. Point 3 above is what
 makes that safe without a shared transaction.
 
 **Crash points**: before the create commit neither session nor assignment exists,
-after it both. A stop is one commit. **Return**: with the session; the
+after it both. A stop is one commit. **Return**: the
 definitions are copied back while the mark is set.
 
 **Proof for Claude**: the same input gives the same assignment. The planner is
@@ -391,6 +393,93 @@ only while none is running.
 goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
 until the owner decides. The move keeps this one read as it is: an error does not
 refuse the call.
+
+## Built and not in use
+
+No start calls this code, and no release reads or writes formats 3 to 5. (The
+acknowledgements and the incidents, formats 6 and 9, use the same common code.
+Their `locate` and `connect` are called already and find them in the main Store.)
+A switch needs, in this order: the reader in a release, the floor of the host, the
+format in `WRITES` of a later release, the calls at the start (`locate` before
+anything reads, `connect` once the Home is open), and a person who starts the move.
+
+**Common** (`store/ledger_place.rs`, for the placement
+`src/project_placement/home.rs`): a mark, then one ledger commit that stores and
+compares all rows, then the final mark. The way back is the same in the other
+direction and takes along what was written meanwhile; a domain has it only if it
+implements `Return`. The marks are rows of the
+reserved owner `matrix.moved` in `agent_api_operations`; for the placement a file
+beside it. Tests: the same random requests in both places, exact equality of all
+reads before and after each move, a failure at every step, a restart after it,
+and a ledger that is missing, damaged or not configured.
+
+**Lost and unreadable are two things.** Lost: the domain has moved, and no
+configured ledger file has it. That stays until a person has found the ledger
+and restarts. Unreadable: there is a ledger, and it cannot be read. Then each
+request gets "unavailable, try again" (`LedgerUnavailable`, HTTP 503), nothing is
+taken for new, and at most once a second one request looks again. The process
+goes on by itself once the ledger can be read. This also holds without a mark,
+because the main Store can be an older copy. A start does not need the ledger: the
+experiment assignments that it loads then come from the main Store, whose copy has
+every fence up to the last change, and each later use asks the ledger.
+
+**Projects** (format 3). The record is the text of the file, byte for byte, with
+its revision. Lost allows nothing. An edit compares the revision in the ledger
+commit. Admission reads a snapshot and never waits for an edit. The old file stays,
+because a release that reads only the file takes a missing one for "allow
+everything". If the ledger cannot be read right after the move, the snapshot
+stays in use, since both places have the same text, and an edit first looks where
+the placement is. While the ledger cannot be read at a start, nothing is allowed.
+A reader never waits: it starts a thread that looks again. The egress evidence is
+not asked for anew after that, since the placement itself has not changed. The
+handler of an edit runs on a blocking thread, with the notice to the egress
+tracker, so a client that goes away does not cut an edit in two. Nothing else of this domain moves here: the
+folder defaults belong to `library`, and `workspace_preparations` is only in
+memory and becomes an effect of the session.
+
+**Receipts** (format 4). All receipts of sessions that still have a row move,
+also those in the Trash. The others are counted, reported and stay in the main
+Store. Their sessions are listed in the ledger, and an operation of theirs is
+refused, so it never looks new. The list of supervisions still shows theirs. Until the Home is open, receipts can be read and
+nothing is admitted.
+
+**Experiments** (format 5). The definitions, revisions, proposals, audit log and
+snapshots move. The assignments stay in the main Store, because the transaction
+that creates a session writes them, also in the native sign-in of Claude
+(`provider_accounts/logins/native_admission.rs`). That transaction reads the
+running experiments and needs their rows for a foreign key. So the main Store
+keeps a copy of the definitions, which follows each ledger commit and is repaired
+at a start. **`native_admission.rs` needs no change** until the session itself is
+created in the ledger; then its assignment is written in the same commit, from the
+definitions as rows.
+
+- A session that is created before the copy is current equals one that was created
+  just before the change. A stop still reaches it: every use asks the ledger.
+- The fence of an assignment is no longer a mark on it. The definition says below
+  which revision all assignments are fenced. This also covers a session that
+  missed the stop, and it stays after the experiment is cleared.
+- **For the Session actor**: `Store::list_session_experiment_assignments(session)`
+  gives the assignments from committed state, or an empty list, or an error when
+  it is not known. An error is never none.
+- Creating a session does not need the ledger. If the ledger is lost, a new session
+  can still join an experiment, and its use then fails or, where the fence is not
+  read today either, goes on as today.
+- **Deleting a user** takes three commits: the ledger notes the deletion, the main
+  Store deletes the user, the ledger removes his definitions, revisions, proposals
+  and audit log. After a crash the note tells the next start what to do: a user who
+  is still there keeps everything, and otherwise the removal is finished. If the
+  ledger cannot be written, the deletion is refused before anything is gone. The
+  decision snapshots name no user and stay, as in the main Store. The ID of an
+  audit entry is never used again, because the Evals read the log by ID.
+
+**The end of the orphan receipts.** They stay in the main Store as long as it
+exists. The last step before it goes is a second import: the rows of the listed
+sessions go into the same ledger table, unchanged, and the list is emptied in the
+same commit. Then an old operation gets its old answer again, and no special rule
+is left. They are about 1 MB. Nothing is deleted; an age limit for receipts would be
+a decision of its own, for all receipts and not only for these. This step is not
+built. It belongs to the release that removes the main Store, and that release must
+refuse to start while the list is not empty.
 
 ## Slices
 
@@ -424,8 +513,8 @@ launch. Each records the answers of the old code first.
 | Transcript | `subagent_events` share the worker's stream. The writer must take or discard them on purpose before it acknowledges. Needed: a second timeline per child with an index row |
 | Library, Trash | The purge guards name `plugin_uninstall_operations` and `subagent_events` directly. They should ask one function of the owner |
 | Catalog, Agents | `session_agents/advance.rs:55,209` reads the open uninstalls and locks the journal tables. It should ask a function of `plugin_operations.rs` |
-| Session rules | Create command with fields for the debug pin and the Machine's experiment readiness; ownership record readable by the receipts |
-| Accounts, Machines | The placement and the plugin slots move with the Machine registry. The connection epoch must be readable as a fact. The native sign-in keeps the assignment in its create commit |
+| Session rules | Create command with fields for the debug pin and the Machine's experiment readiness. Read assignments only through `list_session_experiment_assignments` |
+| Accounts, Machines | The Machine registry moves before the plugin slots. One function says whether a connection is current and its Machine not revoked. The native sign-in keeps the assignment in its create commit |
 | Calls | Managed subagents take the lease, capacity and notice of calls |
 | Catalog | Retention asks the plugin journal for the releases to keep, and must keep skipping its run on an error |
 

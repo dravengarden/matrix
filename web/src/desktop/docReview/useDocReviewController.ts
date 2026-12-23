@@ -77,16 +77,29 @@ function compiledNotes(props: DocReviewProps, revision: string, notes: readonly 
     .join("\n\n");
 }
 
+function nextHeading(blocks: readonly DocumentBlock[], current: number, direction: number) {
+  const headings = blocks.filter((b) => b.kind === "heading");
+  return direction > 0
+    ? headings.find((b) => b.index > current)
+    : headings.findLast((b) => b.index < current);
+}
+
+const hasFrontmatter = (kind: DocReviewProps["kind"]) =>
+  ["workspace_file", "vasco_spec", "cowboy_draft", "draft_ref"].includes(kind);
+
+/** Versions of one document share its name, so an edit reuses its translation. */
+const translatedDocument = (props: DocReviewProps, text: string) => ({
+  library: props.docId ? `doc:${props.docId}` : `session:${props.sessionId ?? "none"}`,
+  path: props.docPath,
+  text,
+  frontmatter: hasFrontmatter(props.kind),
+});
+
 export function useDocReviewController(props: DocReviewProps) {
   const snapshot = useReviewedDocument(props);
   const reviewed = snapshot.reviewed;
-  const parsed = useSegmentedDocument(
-    reviewed.text,
-    props.kind === "workspace_file" ||
-      props.kind === "vasco_spec" ||
-      props.kind === "cowboy_draft" ||
-      props.kind === "draft_ref",
-  );
+  const frontmatter = hasFrontmatter(props.kind);
+  const parsed = useSegmentedDocument(reviewed.text, frontmatter);
   const blocks = parsed?.document?.blocks ?? EMPTY_BLOCKS;
   const model = useAnnotations(props.sessionId ?? "unbound", props.docPath, blocks, props.docId);
   const target = useReviewTarget(props.sessionId, {
@@ -106,7 +119,8 @@ export function useDocReviewController(props: DocReviewProps) {
     props.focused !== false && (!workspace || workspace.focusedRegion === "cockpit.doc");
   const reading = useReadingMode(props.initialReadingMode, props.readingRequest);
   const viewport = useDocViewport(blocks);
-  const translation = useDocTranslation(blocks, reading.mode, viewport);
+  const source = translatedDocument(props, reviewed.text);
+  const translation = useDocTranslation(blocks, reading.mode, viewport, source);
   const [cursor, setCurrent] = useState(0);
   const [note, setNote] = useState(0);
   const [comment, setComment] = useState<CommentDraft | null>(null);
@@ -124,18 +138,16 @@ export function useDocReviewController(props: DocReviewProps) {
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
     commenting: comment !== null,
   });
-  const canStageNotes = Boolean(compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval);
+  const canStageNotes = Boolean(
+    compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval,
+  );
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);
     if (scroll) viewport.rowRefs.current[next]?.scrollIntoView({ block: "nearest" });
   };
   const heading = (direction: number) => {
-    const headings = blocks.filter((b) => b.kind === "heading");
-    const next =
-      direction > 0
-        ? headings.find((b) => b.index > current)
-        : headings.findLast((b) => b.index < current);
+    const next = nextHeading(blocks, current, direction);
     if (next) move(next.index);
   };
   const selectNote = (index: number) => {
@@ -147,7 +159,7 @@ export function useDocReviewController(props: DocReviewProps) {
   const startComment = () => {
     const block = blocks[current];
     if (!canAnnotate || !block || desktopCompositionActive()) return;
-    const mode = translation.degradedReason ? "en" : reading.mode;
+    const mode = translation.englishOnly ? "en" : reading.mode;
     const translatedQuote =
       mode !== "en" ? blockTranslatedQuote(block, translation.results) : undefined;
     setComment({

@@ -11,7 +11,7 @@ use super::{
 use crate::model::QueuedMessage;
 use crate::session_folders::{FolderOwner, SessionFolder};
 use crate::store::observed_sql as sql;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -125,6 +125,9 @@ macro_rules! update_session_pending_tx {
         anyhow::ensure!(changed == 1, "session unavailable for atomic draft transfer");
     }};
 }
+
+mod answers;
+pub use answers::{Answered, Known, OpenTransfer};
 
 macro_rules! upsert_folders_by_owner_tx {
     ($tx:expr, $folders_by_owner:expr, $now:expr, postgres) => {{

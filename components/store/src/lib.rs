@@ -61,6 +61,8 @@ pub mod operation_budget;
 pub mod passkey;
 #[cfg(feature = "full")]
 pub mod persistence;
+#[cfg(feature = "full")]
+pub mod placement_record;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod plugin_auth_probe;
 #[cfg(feature = "full")]
@@ -89,6 +91,8 @@ pub mod review_directory;
 pub mod session_agent_key;
 #[cfg(feature = "full")]
 pub mod session_folders;
+#[cfg(feature = "full")]
+pub mod session_rows;
 #[cfg(feature = "machine-host")]
 pub mod session_workspace;
 #[cfg(feature = "full")]
