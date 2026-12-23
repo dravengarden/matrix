@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
   "id": "matrix-pi-anthropic",
-  "version": "0.1.24",
-  "component_release": "3.273.0",
+  "version": "0.1.23",
+  "component_release": "3.271.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
   "components": [
     {
       "id": "cowboy.plugin-contract",
-      "version": "1.18.0"
+      "version": "1.17.0"
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.31.0"
+      "version": "1.30.0"
     },
     {
       "id": "cowboy.plugin-api",
@@ -25,7 +25,7 @@
     },
     {
       "id": "cowboy.provider-ui",
-      "version": "3.15.0"
+      "version": "3.14.0"
     },
     {
       "id": "cowboy.provider-runtime",

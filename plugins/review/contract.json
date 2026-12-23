@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "review",
-  "version": "1.0.34",
+  "version": "1.0.33",
   "display_name": "Review",
   "description": "Read-only code reviews, design reviews and analyses by another agent family through Matrix managed calls.",
   "supported_platforms": [

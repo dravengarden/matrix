@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "id": "zed",
-  "version": "1.39.27",
+  "version": "1.39.26",
   "transport": "unix_socket_json_v1",
   "operations": [
     "worktree_ensure",
@@ -32,7 +32,7 @@
         "kind": "code_intelligence_adapter",
         "slot": "adapter",
         "dependency": "cowboy-zed-adapter",
-        "version": "1.39.27",
+        "version": "1.39.26",
         "command": "cowboy-zed-adapter"
       },
       {

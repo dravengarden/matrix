@@ -62,7 +62,7 @@ semver = "1"
 mime_guess = "2"
 rand = "0.8"
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
-cowboy-plugin-sdk = { version = "=1.31.0", path = "../plugin-sdk" }
+cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
 fs2 = "0.4"
 tempfile = { version = "3", optional = true }
 # `@`-picker file search: gitignore-aware walk + fuzzy ranking (the matcher

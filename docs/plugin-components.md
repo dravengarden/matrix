@@ -1859,10 +1859,3 @@ Release 3.267.0 records `cowboy.provider-runtime` 1.3.123 and `matrix-pi` 0.6.7
 guardrails, and adding process-local Google Interactions (`previous_interaction_id`)
 session continuation with bounded telemetry and forced full-history recovery. All eleven Agent Provider Plugins advance by one patch and pin the
 new runtime component.
-
-Release 3.273.0 adds the Controller-only `document_translator` Plugin kind
-(release schema 10) in `cowboy.plugin-contract` 1.18.0, `cowboy.plugin-sdk`
-1.31.0 and `cowboy.provider-ui` 3.15.0, and the first-party `targum` Plugin
-1.0.0. Every other Plugin advances by one patch for the new pins only. The
-Plugin SDK is part of the retained worker interface, so this release lands with
-a `cowboy-workers` pin advance.

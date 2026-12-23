@@ -19,7 +19,7 @@ machine-host = ["cowboy/machine-host", "matrix-server/machine-host", "matrix-mac
 [dev-dependencies]
 cowboy = { version = "0.1.0", path = "../..", features = ["full", "machine-host", "test-support"] }
 matrix-machine = { version = "0.1.0", path = "../machine", features = ["full", "machine-host", "test-support"] }
-cowboy-plugin-sdk = { version = "=1.31.0", path = "../plugin-sdk" }
+cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
 matrix-server = { version = "0.1.0", path = "../server", features = ["full", "machine-host", "test-support"] }
 matrix-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }

@@ -1,6 +1,6 @@
 {
   "name": "@cowboy/plugin-contract",
-  "version": "1.18.0",
+  "version": "1.17.0",
   "type": "module",
   "exports": {
     "./schema.json": "./schema.json",
