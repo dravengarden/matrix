@@ -2853,7 +2853,9 @@ Three domains wait, although their tables are empty or small:
 
 1. Live: stopping a run withdraws its launch and prompt if they were certainly not
    written to the Machine. What may have been written is settled as uncertain.
-2. Live: the first prompt of a run takes a turn in the start spacing of its account.
+2. Live: the first prompt of a run takes a turn. It starts at least one gap (15 s)
+   after the run before it and after the last spaced start of a session, and
+   waits while a session waits for its turn. A session never waits for a run.
 3. The coordinator of this change has looked at the declaration.
 
 Until then a run for Claude fails before it gets a session.

@@ -14,6 +14,7 @@ use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
 use super::observe::observe_bound_run;
 use super::quota::{QuotaGate, bounded_defer_backoff_ms, evaluate_quota_gate};
+use super::start::{LaunchIds, wait_for_turn};
 use super::{next_slot_after_completion, settle_failed};
 use crate::acp::AgentCommand;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile, WorkspaceMode};
@@ -28,6 +29,7 @@ use crate::machine_protocol::execution::{
     AutomationRunPrepareV1, Request as ExecRequest, Response as ExecResponse,
 };
 use crate::provider_account::ProviderAccountId;
+use crate::server::provider_accounts::controls::RunTurn;
 use crate::store::automations::{
     AutomationRecord, AutomationRevisionRecord, AutomationRunRecord, AutomationState,
     BindRunLaunchInput, RunState, SettleRunInput, StateDisposition, TriggerSource,
@@ -118,10 +120,7 @@ pub(super) async fn execute_claimed_run(
         return;
     };
 
-    let session_id = state.supervisor.reserve_automation_session_id();
-    let turn_id = cowboy::model::short_id::mint_m("aturn");
-    let worker_epoch = cowboy::model::short_id::mint_m("awkr");
-    let command_id = format!("auto:{}:{turn_id}", run.id);
+    let ids = LaunchIds::new(&state, &run);
 
     let prepared = match prepare_on_execution_machine(
         &state,
@@ -129,7 +128,7 @@ pub(super) async fn execute_claimed_run(
         &revision,
         &spec,
         &run,
-        &session_id,
+        &ids.session_id,
         runtime_profile,
         &generation.digest,
     )
@@ -173,6 +172,12 @@ pub(super) async fn execute_claimed_run(
         return;
     }
 
+    let Some(turn) = wait_for_turn(&state, &store, &run, &revision).await else {
+        // The scheduler stops what the Machine prepared.
+        state.automations.wake();
+        return;
+    };
+
     // The prompt is an effect: it waits its turn behind other prompts and is
     // sent at most once. What it needs stays in memory only, so a restart
     // never sends it later.
@@ -186,13 +191,9 @@ pub(super) async fn execute_claimed_run(
         generation,
         prepared,
         runtime_profile,
-        ids: LaunchIds {
-            session_id,
-            turn_id,
-            worker_epoch,
-            command_id,
-        },
+        ids,
         guard,
+        turn,
     };
     let sender = Arc::clone(&state);
     let start: Start = Box::new(move || Box::pin(launch.start(sender)));
@@ -224,6 +225,8 @@ struct Launch {
     runtime_profile: AutomationRuntimeProfile,
     ids: LaunchIds,
     guard: ObserverGuard,
+    /// Kept until the prompt is handed over.
+    turn: Option<RunTurn>,
 }
 
 /// The Machine need not keep what it prepared. It drops that by itself too.
@@ -362,13 +365,6 @@ async fn should_proceed_after_preflight(
             true
         }
     }
-}
-
-struct LaunchIds {
-    session_id: String,
-    turn_id: String,
-    worker_epoch: String,
-    command_id: String,
 }
 
 enum HandoffBlock {
@@ -1171,8 +1167,10 @@ impl Launch {
             ids,
             prepared,
             guard,
+            turn,
             ..
         } = self;
+        drop(turn);
         run.session_id = Some(ids.session_id);
         run.active_turn_id = Some(ids.turn_id);
         run.command_id = Some(ids.command_id);
