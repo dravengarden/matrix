@@ -571,3 +571,44 @@ async fn sessions_of_actors_are_left_alone_while_their_queues_cannot_be_read() {
     let left_out = |id: &str| read.sessions.iter().all(|meta| meta.id != id);
     assert!(left_out("actor") && !left_out("hub"));
 }
+
+/// One queue that a test can change.
+struct Fixed(parking_lot::Mutex<Option<ActorHead>>);
+
+impl ActorQueues for Fixed {
+    fn heads(&self) -> futures::future::BoxFuture<'_, anyhow::Result<Heads>> {
+        let head = self.0.lock().clone();
+        Box::pin(async { Ok(Heads::from([("actor".to_owned(), head)])) })
+    }
+
+    fn go_on(&self, _: ActorDrain) -> futures::future::BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A sleeping session gives up its worker slot for an actor's prompt as well,
+/// and the Machine page counts it.
+#[tokio::test]
+async fn a_waiting_actor_counts_for_its_machine() {
+    let (world, _) = pair("counted").await;
+    let state = world.state();
+    let queue = Arc::new(Fixed(parking_lot::Mutex::new(None)));
+    assert!(state.session_maintenance.actors.install(queue.clone()));
+    let waits = async |head: Option<ActorHead>| {
+        *queue.0.lock() = head;
+        let source = &state.session_maintenance.actors;
+        source.heads(&state.hub.session_list()).await.unwrap();
+        // Another part of the Controller noted why it waits.
+        wait(&state.hub, "actor", wait_reason::WORKER_SLOTS);
+        has_waiters(state, "counted")
+    };
+    assert!(!waits(None).await);
+    assert!(waits(Some(head("a"))).await);
+    state.hub.set_paused("actor", true);
+    assert!(!waits(Some(head("a"))).await);
+    let requested = ActorHead {
+        requested: true,
+        ..head("a")
+    };
+    assert!(waits(Some(requested)).await);
+}

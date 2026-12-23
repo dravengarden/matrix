@@ -390,8 +390,9 @@ pub fn has_waiters(state: &AppState, machine: &str) -> bool {
             // Waiting for an execution Machine needs no runtime worker slot.
             && waiting(&state.hub, &s.id).is_some_and(|(_, reason)| reason != TARGET_WAIT_REASON)
             && state.hub.session_info(&s.id).is_some_and(|i| {
-                i.queue_count > 0
-                    && (!i.meta.paused || state.hub.explicit_wait(&s.id))
+                let (queued, explicit) = state.session_maintenance.actors.queued(&state.hub, &i);
+                queued
+                    && (!i.meta.paused || explicit)
                     // Parked for good: no worker slot can ever serve it.
                     && !provider_accounts::retirement::session_retired(&state.accounts, &i.meta)
             })
@@ -692,7 +693,8 @@ pub async fn inventory(
         let waiting: Vec<_> = rows.iter().filter_map(|s| {
             let (_, reason) = waiting(&state.hub, &s.id)?;
             let info = state.hub.session_info(&s.id)?;
-            (info.queue_count > 0).then(|| serde_json::json!({"id": s.id, "title": s.title, "reason": reason, "paused": s.paused}))
+            let (queued, _) = state.session_maintenance.actors.queued(&state.hub, &info);
+            queued.then(|| serde_json::json!({"id": s.id, "title": s.title, "reason": reason, "paused": s.paused}))
         }).collect();
         serde_json::json!({
             "can_configure": authenticated.principal.role.at_least(crate::admin::AdminRole::Operator),

@@ -79,7 +79,10 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
             by_restart: false,
         },
         Command::WorkerIdle { epoch: 1 },
-        Command::TurnEnded { turn: None },
+        Command::TurnEnded {
+            turn: None,
+            normal: false,
+        },
         Command::Pause { on: false },
     ];
     let mut state = state;
@@ -173,6 +176,9 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     assert_eq!(sends(&sent), 1);
 }
 
+const STOP: Command = Command::AskStop {
+    by: Origin::Automation,
+};
 const RETRY: Command = Command::Drain {
     by: Drain::Retry,
     row: None,
@@ -502,7 +508,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 26 {
+    match what % 27 {
         0..=4 => submit(&id),
         5 => Command::EditQueued {
             id: any(&queue),
@@ -553,7 +559,10 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace { epoch },
         21 if pick == 7 => Command::Dropped { epoch },
-        21 => Command::TurnEnded { turn: None },
+        21 => Command::TurnEnded {
+            turn: None,
+            normal: false,
+        },
         22 => Command::StatusChanged {
             to: [
                 Status::Busy,
@@ -564,8 +573,9 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             reason: stop::Reason::Other,
             by_restart: pick >= 4,
         },
-        24 => Command::AskStop,
+        24 => Command::AskStop { by },
         25 => Command::StopOver,
+        26 => Command::LiftHold,
         _ => Command::Drain {
             by: Drain::Requested,
             row: None,
@@ -685,7 +695,7 @@ fn a_session_that_was_stopped_waits_for_a_person() {
     assert!(restarted.cut_off());
     assert_eq!(retries(&restarted), 1);
     // It was stopped, or nobody knows why it ended.
-    let stopped = came_back(true, [Command::AskStop]);
+    let stopped = came_back(true, [STOP]);
     for state in [&stopped, &came_back(false, [])] {
         assert!(state.waits_for_a_person());
         assert_eq!(retries(state), 0);
@@ -699,7 +709,7 @@ fn a_session_that_was_stopped_waits_for_a_person() {
         assert!(!sent.state.stop_asked);
     }
     // A stop after the restart counts as well, until a person lets it go on.
-    let later = with(&restarted, Command::AskStop);
+    let later = with(&restarted, STOP);
     assert_eq!(retries(&later), 0);
     assert_eq!(retries(&with(&later, Command::StopOver)), 1);
     assert_eq!(retries(&with(&stopped, Command::StopOver)), 1);
@@ -712,11 +722,14 @@ fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
         reason: stop::Reason::Other,
         by_restart: false,
     };
-    let busy = [submit("a"), status(Status::Busy), Command::AskStop];
+    let busy = [submit("a"), status(Status::Busy), STOP];
     let asked = after(busy.clone());
     assert!(asked.stop_asked);
     for over in [
-        Command::TurnEnded { turn: None },
+        Command::TurnEnded {
+            turn: None,
+            normal: false,
+        },
         status(Status::Starting),
         submit("b"),
     ] {
@@ -725,7 +738,7 @@ fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
     let paused = decide(&asked, Command::Pause { on: true }).unwrap();
     assert!(paused.state.stop_asked);
     // Nothing runs, so there is nothing to remember.
-    assert!(!after([Command::AskStop]).stop_asked);
+    assert!(!after([STOP]).stop_asked);
 }
 
 /// H11: until one prompt arrived, only a retry sends the head, whichever it is.
@@ -780,4 +793,69 @@ fn the_wait_for_the_machine_lasts_until_an_arrival() {
     let refused = with(&cancelled, returned(3, false, "no"));
     assert_eq!((sends(&refused), refused.state.queue.len()), (0, 1));
     assert!(!refused.state.requests.awaits_target);
+}
+
+/// A wakeup started the failed session once and it failed again, so a due
+/// draft waits.
+#[test]
+fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    let held = [
+        Command::Submit {
+            new: New {
+                kind: Kind::Timer,
+                ..new("w")
+            },
+            origin: Some(Origin::Automation),
+            by: Origin::controller("wakeup"),
+            front: false,
+            managed: false,
+        },
+        status(Status::Starting),
+        status(Status::Crashed),
+        Command::ScheduleDraft {
+            id: None,
+            new: new("d"),
+            at_ms: 5,
+            delivery: Delivery::Queue,
+            by: Origin::Owner,
+        },
+        Command::DraftDue {
+            id: "d".into(),
+            at_ms: Some(5),
+        },
+    ];
+    for command in held {
+        state = decide(&state, command).unwrap().state;
+    }
+    assert!(state.restart.as_ref().unwrap().held);
+    let again = Effect::Wake {
+        id: "d".into(),
+        at_ms: 5,
+    };
+    let ended = |normal| Command::TurnEnded {
+        turn: Some("another".into()),
+        normal,
+    };
+    let person = Command::AskStop { by: Origin::Owner };
+    for lifts in [ended(true), person, Command::LiftHold] {
+        let out = decide(&state, lifts.clone()).unwrap();
+        assert_eq!(out.state.restart, None, "{lifts:?}");
+        assert!(out.effects.contains(&again), "{lifts:?}");
+        assert_eq!(sends(&out), 0, "{lifts:?}");
+    }
+    for keeps in [ended(false), STOP, Command::StopOver] {
+        let after = decide(&state, keeps.clone()).map_or(state.clone(), |out| out.state);
+        assert!(after.restart.is_some(), "{keeps:?}");
+    }
 }

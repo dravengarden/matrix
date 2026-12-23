@@ -426,8 +426,12 @@ impl Pair {
             23 | 24 => self.steer(dice, queued, draft),
             25 => self.cancel(dice),
             26 => {
+                // As `cancel_session_command`, and then the supervisor.
+                if caller == RequestCaller::Person {
+                    self.hub.lift_automatic_hold(S);
+                }
                 self.hub.note_stop_asked(S);
-                self.actor(Command::AskStop, None)
+                self.actor(Command::AskStop { by }, None)
             }
             // A person resumes a queue that may not even be paused.
             27 => {
@@ -656,8 +660,13 @@ impl Pair {
             self.hub.note_turn_started(S, &turn);
             return self.actor(Command::TurnStarted { turn }, None);
         }
+        let normal = dice.roll(2) == 0;
         self.hub.complete_turn_for(S, Some(&turn));
-        self.actor(Command::TurnEnded { turn: Some(turn) }, None)
+        if normal {
+            self.hub.lift_automatic_hold(S);
+        }
+        let turn = Some(turn);
+        self.actor(Command::TurnEnded { turn, normal }, None)
     }
 
     fn status(&mut self, dice: &mut Dice) -> Option<String> {

@@ -326,6 +326,9 @@ pub enum Command {
     },
     TurnEnded {
         turn: Option<String>,
+        /// The agent finished it. It did not fail, and nobody cut it off.
+        #[serde(default)]
+        normal: bool,
     },
     StatusChanged {
         to: Status,
@@ -335,8 +338,12 @@ pub enum Command {
         by_restart: bool,
     },
     /// Somebody asks to stop the work. Given before the worker is told.
-    AskStop,
-    /// A person resumes the queue or retries, so an earlier stop is over.
+    AskStop {
+        by: Origin,
+    },
+    /// A person retries: the count of automatic starts begins again.
+    LiftHold,
+    /// A person resumes the queue, so an earlier stop is over.
     StopOver,
     WorkerIdle {
         epoch: u64,
@@ -534,7 +541,7 @@ impl Turn<'_> {
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch } => self.no_trace(epoch),
             Command::TurnStarted { turn } => self.turn_started(turn),
-            Command::TurnEnded { turn } => self.turn_ended(turn),
+            Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
             Command::StatusChanged {
                 to,
                 reason,
@@ -543,8 +550,12 @@ impl Turn<'_> {
                 self.status_changed(to, reason, by_restart);
                 Ok(())
             }
-            Command::AskStop => {
-                self.ask_stop();
+            Command::AskStop { by } => {
+                self.ask_stop(&by);
+                Ok(())
+            }
+            Command::LiftHold => {
+                self.lift_hold();
                 Ok(())
             }
             Command::StopOver => {

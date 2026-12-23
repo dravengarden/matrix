@@ -174,7 +174,13 @@ async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
         None
     );
     give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
-    let ended = command(Rule::TurnEnded { turn: None }, None);
+    let ended = command(
+        Rule::TurnEnded {
+            turn: None,
+            normal: false,
+        },
+        None,
+    );
     let next = sent(give(&host, "worker/2", &ended).await?);
     assert!(next.is_some());
     assert_eq!(stored(&host, "a"), None);
@@ -320,7 +326,13 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
     give(
         &host,
         "worker/4",
-        &command(Rule::TurnEnded { turn: None }, None),
+        &command(
+            Rule::TurnEnded {
+                turn: None,
+                normal: false,
+            },
+            None,
+        ),
     )
     .await?;
     let next = sent(give(&host, "request/3", &retry("c")).await?);
@@ -560,7 +572,13 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         }
         9 => (Rule::SendAllDrafts { by }, false),
         10 => (Rule::Delivered { epoch }, false),
-        11 => (Rule::TurnEnded { turn: None }, false),
+        11 => (
+            Rule::TurnEnded {
+                turn: None,
+                normal: false,
+            },
+            false,
+        ),
         12 => (returned(epoch), false),
         13 => (Rule::Unconfirmed { epoch }, false),
         14 => (Rule::NoTrace { epoch }, false),

@@ -509,7 +509,18 @@ async fn an_interrupted_session_retries_as_in_the_hub() {
         )
         .await;
         if stopped {
-            give(&actors.host, session, "stop", &decide(Rule::AskStop, None)).await;
+            give(
+                &actors.host,
+                session,
+                "stop",
+                &decide(
+                    Rule::AskStop {
+                        by: Origin::Automation,
+                    },
+                    None,
+                ),
+            )
+            .await;
         }
     }
     draining(&actors, false);

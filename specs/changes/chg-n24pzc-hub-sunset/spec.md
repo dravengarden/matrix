@@ -1028,16 +1028,22 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
 
-- A normal end of a turn, and a person's stop or retry, lift the hold on
-  automatic starts in the Hub (`lift_automatic_hold`). The actor has the rule
-  for a person's prompt only.
-- `has_waiters` and the Machine page count the Hub's queue, so a waiting actor
-  does not make a sleeping session give up its worker slot.
+- Other code still takes the Hub's queue for the queue of the session, which is
+  empty for an actor: a fork, a context rollover, a wrap-up, a trigger, the
+  superagent, the external intake, the re-pin of a missing Provider and the
+  Agent API. Some of them start work when a session looks idle. Slice 3 gives
+  each of them the actor's queue, with a list that a test keeps complete.
 - A prompt that gets a new message ID on its way keeps the old one in the actor.
   After a crash it is not tried again by itself; the owner sends it.
 - While the ledger cannot be read, sessions of actors are left alone. If it could
   never be read since the start, the Hub's own waiting sessions stay as well,
   because nobody can tell which are its own.
+
+`has_waiters` and the Machine page count an actor's prompt as it was last read, at
+most one round ago. Test: `a_waiting_actor_counts_for_its_machine`. The normal
+end of a turn, and a person's stop or retry, lift the hold on automatic starts
+(H16) as `lift_automatic_hold` does, and wake the drafts that waited. Test:
+`a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
 others stay until a person acts (`retain_failed_dispatch`). The actor learns

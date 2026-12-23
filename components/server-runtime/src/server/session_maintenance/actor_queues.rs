@@ -1,11 +1,7 @@
 //! The queues that session actors keep, as maintenance sees them (Stage 7 of
 //! `chg-n24pzc-hub-sunset`). The actor decides what leaves; maintenance only
 //! tells it when the way is free.
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    sync::OnceLock,
-};
+use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 use futures::future::BoxFuture;
 
@@ -137,8 +133,9 @@ pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) 
 #[derive(Default)]
 pub struct Source {
     queues: OnceLock<Arc<dyn ActorQueues>>,
-    /// The sessions that belonged to an actor when they were last read.
-    known: parking_lot::Mutex<Option<HashSet<String>>>,
+    /// The sessions that belonged to an actor when they were last read, and
+    /// whether their first prompt, if they have one, was asked for by a person.
+    known: parking_lot::Mutex<Option<HashMap<String, Option<bool>>>>,
 }
 
 /// What one round decides about.
@@ -163,18 +160,33 @@ impl Source {
         };
         let heads = match queues.heads().await {
             Ok(heads) => {
-                *self.known.lock() = Some(heads.keys().cloned().collect());
+                let asked = |head: &Option<ActorHead>| head.as_ref().map(|head| head.requested);
+                let known = heads.iter().map(|(id, head)| (id.clone(), asked(head)));
+                *self.known.lock() = Some(known.collect());
                 heads
             }
             Err(error) => {
                 tracing::error!(%error, "the queues of session actors cannot be read");
                 let known = self.known.lock();
                 let known = known.as_ref()?;
-                sessions.to_mut().retain(|meta| !known.contains(&meta.id));
+                sessions
+                    .to_mut()
+                    .retain(|meta| !known.contains_key(&meta.id));
                 Heads::new()
             }
         };
         Some(Read { sessions, heads })
+    }
+
+    /// Whether something is queued in a session, and whether a person asked for
+    /// what is first: from its actor when it was last read, or from the Hub.
+    pub(super) fn queued(&self, hub: &Hub, info: &crate::core::SessionInfo) -> (bool, bool) {
+        let id = &info.meta.id;
+        let known = self.known.lock();
+        match known.as_ref().and_then(|known| known.get(id)) {
+            Some(asked) => (asked.is_some(), *asked == Some(true)),
+            None => (info.queue_count > 0, hub.explicit_wait(id)),
+        }
     }
 
     pub(super) async fn go_on(&self, drains: Vec<ActorDrain>) {

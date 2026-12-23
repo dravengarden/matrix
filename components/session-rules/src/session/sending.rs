@@ -136,18 +136,30 @@ impl Turn<'_> {
 
     /// An owner acted: automatic prompts may start a worker again.
     pub(super) fn owner_turn(&mut self) {
-        self.person_acted();
+        self.lift_hold();
         self.events.push(Event::OwnerTurn);
     }
 
-    /// The count of starts begins again, and an earlier stop is over.
-    fn person_acted(&mut self) {
-        self.s.restart = None;
+    /// The count of starts begins again, an earlier stop is over, and the
+    /// timers that waited are due.
+    pub(super) fn lift_hold(&mut self) {
         self.s.stop_asked = false;
+        if self.s.restart.take().is_some_and(|restart| restart.held) {
+            let now = self.now.unix_ms();
+            let due = self.s.drafts.iter().filter_map(|draft| {
+                let at_ms = draft.schedule.as_ref()?.at_ms;
+                let id = draft.id.clone();
+                (at_ms <= now).then_some(Effect::Wake { id, at_ms })
+            });
+            self.effects.extend(due);
+        }
     }
 
     /// Only a stop of something that runs, or was cut off, means anything.
-    pub(super) fn ask_stop(&mut self) {
+    pub(super) fn ask_stop(&mut self, by: &Origin) {
+        if by.is_owner() {
+            self.lift_hold();
+        }
         let works = [Status::Busy, Status::Starting, Status::Interrupted];
         self.s.stop_asked |= works.contains(&self.s.status);
     }
@@ -309,7 +321,7 @@ impl Turn<'_> {
         if owner {
             self.owner_turn();
         } else if person {
-            self.person_acted();
+            self.lift_hold();
         }
     }
 
@@ -509,13 +521,21 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn turn_ended(&mut self, turn: Option<String>) -> Done {
-        let ended = flight::Command::TurnEnded { turn };
-        let freed = self.fly(ended).ok_or(Refusal::NotCurrent)?;
-        self.s.stop_asked = false;
-        if freed {
-            self.forget_sent();
-            self.drain_automatic();
+    pub(super) fn turn_ended(&mut self, turn: Option<String>, normal: bool) -> Done {
+        let freed = self.fly(flight::Command::TurnEnded { turn });
+        // As in the Hub, the normal end of any turn lifts the hold.
+        if freed.is_none() && !normal {
+            return Err(Refusal::NotCurrent);
+        }
+        if let Some(freed) = freed {
+            self.s.stop_asked = false;
+            if freed {
+                self.forget_sent();
+                self.drain_automatic();
+            }
+        }
+        if normal {
+            self.lift_hold();
         }
         Ok(())
     }
