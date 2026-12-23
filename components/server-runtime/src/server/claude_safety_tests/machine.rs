@@ -51,6 +51,8 @@ struct Worker {
     /// Its process is gone, and its events with it. The Machine keeps only the
     /// session, under an epoch of its own from the next connection on.
     lost: bool,
+    /// The Machine has nothing of it but the session.
+    forgotten: bool,
     /// Not ready yet.
     starting: bool,
     turn: Option<String>,
@@ -187,19 +189,19 @@ impl State {
         snapshot.exit_detail.clone_from(&worker.exit_detail);
         snapshot.last_runtime_seq = worker.last_seq;
         snapshot.launch.clone_from(&worker.launch);
-        snapshot
-    }
-}
-
-impl State {
-    /// As the Machine reports the session to a new connection.
-    fn current(&self, session: &str) -> WorkerSnapshot {
-        let mut snapshot = self.snapshot(session);
-        if self.workers[session].lost {
+        if worker.forgotten {
             snapshot.worker_epoch = format!("broker-{session}");
             snapshot.last_runtime_seq = 0;
         }
         snapshot
+    }
+
+    /// From now on the Machine reports the sessions of lost workers under an
+    /// epoch of its own, in every answer.
+    fn forget_lost_workers(&mut self) {
+        for worker in self.workers.values_mut() {
+            worker.forgotten = worker.lost;
+        }
     }
 }
 
@@ -293,6 +295,16 @@ impl Machine {
             "content": {"type": "text", "text": text},
         });
         let cmid = None;
+        let event = RuntimeEvent::Update { update, cmid };
+        self.0.lock().event(session, event);
+    }
+
+    /// The worker of `session` repeats the prompt that it runs.
+    pub(super) fn echo(&self, session: &str, id: &str, text: &str) {
+        let update = json!({
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text},
+        });
+        let cmid = Some(id.to_owned());
         let event = RuntimeEvent::Update { update, cmid };
         self.0.lock().event(session, event);
     }
@@ -532,7 +544,8 @@ impl Machine {
         }
         match frame {
             Frame::Hello { .. } => {
-                let workers = state.workers.keys().map(|id| state.current(id)).collect();
+                state.forget_lost_workers();
+                let workers = state.workers.keys().map(|id| state.snapshot(id)).collect();
                 state.send(Frame::Welcome {
                     protocol: PROTOCOL_VERSION,
                     controller_epoch: 1,
@@ -571,11 +584,12 @@ impl Machine {
                     state.drops_replays -= 1;
                     return;
                 }
-                let worker = state.workers.get(&session_id);
-                if worker.is_some_and(|worker| worker.lost) {
-                    let worker = Box::new(state.current(&session_id));
+                if state.workers.get(&session_id).is_some_and(|one| one.lost) {
+                    state.forget_lost_workers();
+                    let worker = Box::new(state.snapshot(&session_id));
                     return state.send(Frame::Snapshot { worker });
                 }
+                let worker = state.workers.get(&session_id);
                 let worker = worker.filter(|worker| epoch(worker) == worker_epoch);
                 for (seq, event) in worker.iter().flat_map(|worker| &worker.unread) {
                     let worker = worker.unwrap();
