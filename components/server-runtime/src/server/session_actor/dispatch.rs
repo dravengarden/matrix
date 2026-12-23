@@ -19,7 +19,7 @@ use super::{PREFIX, Text};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
     actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES},
-    core::{ActorPrompt, ActorPromptEnd, ActorPromptWait, Of},
+    core::{ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid},
     matrix_session_rules::session::Origin,
     prompt_origin::DeliveryOrigin,
     server::{AppState, background_jobs, provider_accounts},
@@ -115,6 +115,17 @@ impl Prompts {
         )?)
     }
 
+    /// Whether this very attempt was made before, under its own message ID.
+    async fn attempted(&self, session: &str, attempt: &str) -> Result<bool> {
+        if (self.state.hub.prompt_dispatch_record(session, attempt)).is_some() {
+            return Ok(true);
+        }
+        match &self.state.store {
+            Some(store) => Ok(store.prompt_dispatch(session, attempt).await?.is_some()),
+            None => Ok(false),
+        }
+    }
+
     /// Whether the account itself refuses, and not only the turn of a session.
     fn account_refuses(&self, session: &str) -> bool {
         let info = self.state.hub.session_info(session);
@@ -134,6 +145,10 @@ impl Prompts {
 
     fn reply(&self, session: &str, end: ActorPromptEnd) -> Result<EffectReply> {
         match end {
+            // It may be on its way since then.
+            ActorPromptEnd::Returned { reason, .. } if reason.contains(ATTEMPT_TAKEN) => {
+                bail!(reason)
+            }
             ActorPromptEnd::Delivered => Ok(EffectReply {
                 outcome: EffectOutcome::Applied,
                 actual_minor: 0,
@@ -210,12 +225,19 @@ impl Prompts {
             Ok(text) => text,
             Err(error) => return Ok(refused(&error.to_string())),
         };
+        let attempt = attempt_cmid(&session, prompt.generation, prompt.epoch);
+        match timeout_at(until, self.attempted(&session, &attempt)).await {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => bail!(ATTEMPT_TAKEN),
+            Ok(Err(_)) | Err(_) => return Ok(not_offered("earlier attempts cannot be read")),
+        }
         let begun = self.state.hub.begin_actor_prompt(
             &session,
             ActorPrompt {
                 text: text.text,
                 content: text.content,
                 cmid: prompt.cmid,
+                attempt,
                 requested: prompt.requested,
                 origin: prompt.origin.map(origin),
                 trigger: origin(prompt.by),

@@ -12,7 +12,7 @@ use crate::{
         },
         snapshot,
     },
-    server::session_actor::{Command, Refused, Reply, SessionActor, Text},
+    server::session_actor::{Command, Refused, Reply, SessionActor, Text, sought},
     session_rows::{self as rows, SessionTables},
 };
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
@@ -92,6 +92,12 @@ fn returned(epoch: u64) -> Rule {
         passes: true,
         reason: None,
     }
+}
+
+/// The message IDs that a search for the prompt on its way needs.
+fn absent(state: &State) -> Vec<String> {
+    let sent = state.sent.as_ref();
+    sent.map(|sent| sought(S, 1, sent)).unwrap_or_default()
 }
 
 fn state(host: &Host) -> State {
@@ -265,7 +271,10 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
         &command(Rule::Unconfirmed { epoch }, None),
     )
     .await?;
-    give(&host, "worker/3", &command(Rule::NoTrace { epoch }, None)).await?;
+    let absent = absent(&state(&host));
+    assert_eq!(absent.len(), 2, "its own, and that of the attempt");
+    let no_trace = Rule::NoTrace { epoch, absent };
+    give(&host, "worker/3", &command(no_trace, None)).await?;
     for cmid in [None, Some("a".to_owned())] {
         let error = give(&host, "client/s2", &send(cmid)).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&Refused(Refusal::IdInUse)));
@@ -581,7 +590,13 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         ),
         12 => (returned(epoch), false),
         13 => (Rule::Unconfirmed { epoch }, false),
-        14 => (Rule::NoTrace { epoch }, false),
+        14 => (
+            Rule::NoTrace {
+                epoch,
+                absent: absent(state),
+            },
+            false,
+        ),
         _ => (Rule::ClearQueue, false),
     }
 }

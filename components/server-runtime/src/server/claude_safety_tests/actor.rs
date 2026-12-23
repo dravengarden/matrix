@@ -2,6 +2,7 @@
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod refusals;
+mod renamed;
 
 use std::{
     collections::VecDeque,
@@ -89,6 +90,10 @@ fn handler(hub: &HubController, host: &Host) -> Prompts {
 }
 
 async fn give(host: &Host, session: &str, op: &str, command: &Command) {
+    try_give(host, session, op, command).await.unwrap();
+}
+
+async fn try_give(host: &Host, session: &str, op: &str, command: &Command) -> anyhow::Result<()> {
     let (actor, op) = (
         format!("session:{session}"),
         format!("session/{session}/{op}"),
@@ -98,7 +103,7 @@ async fn give(host: &Host, session: &str, op: &str, command: &Command) {
         input: serde_json::to_value(command).unwrap(),
         ..request(host.ledger().epoch(), &actor, &op, 0)
     };
-    host.turn_reply(&turn, None).await.unwrap();
+    host.turn_reply(&turn, None).await.map(drop)
 }
 
 async fn begin(host: &Host, session: &str) {
@@ -560,9 +565,13 @@ enum At {
     Accepted,
 }
 
-async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End) -> Actors {
+/// `taken`: the message ID of the prompt belongs to something else.
+async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: bool) -> Actors {
     let mut actors = Actors::start(directory, machine).await;
     actors.add_session("s").await;
+    if taken {
+        renamed::take(&actors.hub, "s", "a").await;
+    }
     if matches!(at, At::Stored) {
         actors.stop.send_replace(true);
         for task in std::mem::take(&mut actors.tasks) {
@@ -613,7 +622,7 @@ async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
-        let actors = ended_at(directory.path(), &machine, at, how).await;
+        let actors = ended_at(directory.path(), &machine, at, how, false).await;
         actors.stage("s", stage).await;
         let sent = machine.settled().await.len();
         assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");

@@ -10,11 +10,12 @@ use crate::actor_ledger::{Connection, EffectClass, LocalCas};
 use crate::actor_runtime::{
     ActorCall, ActorInput, Decision, Delivered, NewEffect, PASSES, RustActor,
 };
+use crate::core::{attempt_cmid, is_attempt_cmid};
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Refusal, Session, Stage,
-        State,
+        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Refusal, Sent, Session,
+        Stage, State,
     },
     snapshot,
 };
@@ -201,6 +202,7 @@ impl RustActor for SessionActor {
                     now_ms: call.now_ms,
                     before: load(state)?,
                 };
+                turn.may_be(&rule)?;
                 let message = match &rule {
                     Rule::Submit { new, .. } if !again => new.cmid.clone(),
                     Rule::SendDraft { cmid, .. } => cmid.clone(),
@@ -283,6 +285,14 @@ impl RustActor for SessionActor {
             ActorInput::Delivered(_) => bail!("a session takes no messages yet"),
         }
     }
+}
+
+/// The message IDs under which a prompt may have left: its own, and that of the
+/// attempt. A search for it must look for each of them.
+#[must_use]
+pub fn sought(session: &str, generation: u64, sent: &Sent) -> Vec<String> {
+    let attempt = attempt_cmid(session, generation, sent.epoch);
+    sent.item.cmid.iter().cloned().chain([attempt]).collect()
 }
 
 fn prompt_effect(session: &str, generation: u64, epoch: u64) -> String {
@@ -391,6 +401,29 @@ struct Turn<'a> {
 }
 
 impl Turn<'_> {
+    /// What the rules cannot know: the message IDs of the attempts.
+    fn may_be(&self, rule: &Rule) -> Result<()> {
+        let given = match rule {
+            Rule::Submit { new, .. }
+            | Rule::AddDraft { new, .. }
+            | Rule::ScheduleDraft { new, .. } => new.cmid.as_deref(),
+            Rule::SendDraft { cmid, .. } => cmid.as_deref(),
+            Rule::NoTrace { absent, .. } => {
+                let Some(sent) = &self.before.sent else {
+                    return Ok(());
+                };
+                let sought = sought(self.id, self.generation, sent);
+                let all = sought.iter().all(|cmid| absent.contains(cmid));
+                ensure!(all, Refused(Refusal::NotSought));
+                return Ok(());
+            }
+            _ => None,
+        };
+        let free = !given.is_some_and(is_attempt_cmid);
+        ensure!(free, Refused(Refusal::IdInUse));
+        Ok(())
+    }
+
     fn decide(
         self,
         cas: &LocalCas,

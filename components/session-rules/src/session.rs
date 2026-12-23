@@ -320,6 +320,8 @@ pub enum Command {
     /// prompt.
     NoTrace {
         epoch: u64,
+        /// The message IDs under which nothing was found.
+        absent: Vec<String>,
     },
     TurnStarted {
         turn: String,
@@ -424,6 +426,8 @@ pub enum Refusal {
     NotCurrent,
     /// The prompt was not proven unconfirmed.
     NotUnconfirmed,
+    /// The prompt may have left under a message ID that nobody looked for.
+    NotSought,
 }
 
 /// A command while it is decided.
@@ -539,7 +543,7 @@ impl Turn<'_> {
             } => self.returned(epoch, keeps_request, passes, reason),
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace { epoch } => self.no_trace(epoch),
+            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
             Command::TurnStarted { turn } => self.turn_started(turn),
             Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
             Command::StatusChanged {

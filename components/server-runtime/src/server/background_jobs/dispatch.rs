@@ -646,6 +646,10 @@ pub(crate) async fn record_dispatch_provenance_in(
     };
     let fresh_cmid = || format!("cowboy-dispatch:{}", uuid::Uuid::new_v4().simple());
     let mut dispatch_cmid = preferred_cmid.unwrap_or_else(fresh_cmid);
+    let renamed = |old: String| {
+        let new = hub.rename_dispatch(session_id, &old, fresh_cmid());
+        new.map_err(|reason| (old, reason))
+    };
     if hub
         .prompt_dispatch_record(session_id, &dispatch_cmid)
         .is_some_and(|existing| existing.origin != dispatch_origin)
@@ -656,7 +660,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                 "conflicting provenance for reserved message id",
             ));
         }
-        dispatch_cmid = hub.rename_dispatch(session_id, &dispatch_cmid, fresh_cmid());
+        dispatch_cmid = renamed(dispatch_cmid)?;
     }
     let dispatched_at_ms = chrono::Utc::now().timestamp_millis();
     if let Some(store) = store {
@@ -694,7 +698,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                         "conflicting provenance for reserved message id",
                     ));
                 }
-                dispatch_cmid = hub.rename_dispatch(session_id, &dispatch_cmid, fresh_cmid());
+                dispatch_cmid = renamed(dispatch_cmid)?;
                 record.cmid = dispatch_cmid.clone();
                 if let Err(error) = store.record_prompt_dispatch(&record).await {
                     tracing::error!(%error, session = %session_id, "prompt_dispatches write failed");

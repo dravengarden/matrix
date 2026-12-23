@@ -50,7 +50,9 @@ mod hub_actor_prompt;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
-pub use hub_actor_prompt::{ActorPrompt, ActorPromptEnd, ActorPromptWait, Of};
+pub use hub_actor_prompt::{
+    ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;

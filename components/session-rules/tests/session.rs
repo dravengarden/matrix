@@ -97,7 +97,14 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
     let again = decide(&state, submit("a")).unwrap();
     assert_eq!(again.events, [Event::Duplicate { cmid: "c-a".into() }]);
 
-    let parked = decide(&state, Command::NoTrace { epoch: 1 }).unwrap();
+    let parked = decide(
+        &state,
+        Command::NoTrace {
+            epoch: 1,
+            absent: vec!["c-a".into()],
+        },
+    )
+    .unwrap();
     assert_eq!(sends(&parked), 0);
     let draft = &parked.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("a", Kind::Recovery));
@@ -150,7 +157,10 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     let state = after([
         submit("a"),
         Command::Unconfirmed { epoch: 1 },
-        Command::NoTrace { epoch: 1 },
+        Command::NoTrace {
+            epoch: 1,
+            absent: vec!["c-a".into()],
+        },
     ]);
     let send = |cmid: Option<&str>| Command::SendDraft {
         id: "a".into(),
@@ -557,7 +567,12 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             reason: (pick % 5 == 0).then(|| TARGET_REASON.to_owned()),
         },
         18 | 19 => Command::Unconfirmed { epoch },
-        20 => Command::NoTrace { epoch },
+        20 => Command::NoTrace {
+            epoch,
+            absent: (state.sent.iter())
+                .filter_map(|sent| sent.item.cmid.clone())
+                .collect(),
+        },
         21 if pick == 7 => Command::Dropped { epoch },
         21 => Command::TurnEnded {
             turn: None,

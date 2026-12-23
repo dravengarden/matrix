@@ -488,9 +488,13 @@ impl Turn<'_> {
 
     /// The only way out of "unconfirmed" without evidence of the prompt. It
     /// sends nothing: the text becomes a draft that only a person can send.
-    pub(super) fn no_trace(&mut self, epoch: u64) -> Done {
-        if self.sent(epoch)?.stage != Stage::Unconfirmed {
+    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
+        let sent = self.sent(epoch)?;
+        if sent.stage != Stage::Unconfirmed {
             return Err(Refusal::NotUnconfirmed);
+        }
+        if (sent.item.cmid.as_ref()).is_some_and(|cmid| !absent.contains(cmid)) {
+            return Err(Refusal::NotSought);
         }
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);

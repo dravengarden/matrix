@@ -7,6 +7,31 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::{matrix_session_rules::queue, prompt_origin::DeliveryOrigin};
 
+/// Follows [`hub_dispatch_origin::DISPATCH_CMID_PREFIX`] in the message ID of
+/// one attempt.
+const ATTEMPT: &str = "actor/";
+
+/// The reason when the message ID of an attempt is taken. What it belongs to may
+/// have reached the agent, so the prompt neither leaves nor gets another ID.
+pub const ATTEMPT_TAKEN: &str = "this attempt to send the prompt was made before";
+
+/// The message ID of one attempt to send a prompt of an actor, when it has none
+/// or its own belongs to something else. It is not random, so that a search
+/// after a crash finds the prompt under it without a stored note.
+#[must_use]
+pub fn attempt_cmid(session: &str, generation: u64, epoch: u64) -> String {
+    let prefix = hub_dispatch_origin::DISPATCH_CMID_PREFIX;
+    format!("{prefix}{ATTEMPT}{session}/{generation}/{epoch}")
+}
+
+/// Whether a message ID has the form of [`attempt_cmid`], which no client may
+/// give to a message.
+#[must_use]
+pub fn is_attempt_cmid(cmid: &str) -> bool {
+    let rest = cmid.strip_prefix(hub_dispatch_origin::DISPATCH_CMID_PREFIX);
+    rest.is_some_and(|rest| rest.starts_with(ATTEMPT))
+}
+
 /// What became of a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActorPromptEnd {
@@ -32,6 +57,8 @@ pub struct ActorPrompt {
     pub text: String,
     pub content: Vec<serde_json::Value>,
     pub cmid: Option<String>,
+    /// See [`attempt_cmid`].
+    pub attempt: String,
     /// A person asked for this send.
     pub requested: bool,
     pub origin: Option<DeliveryOrigin>,
@@ -44,6 +71,7 @@ pub(super) struct Travelling {
     /// Every return names it, so that another prompt of the session is never
     /// taken for this one.
     cmid: String,
+    attempt: String,
     /// The command that carries it, once the Machine's connection has it.
     command: Option<String>,
     end: oneshot::Sender<ActorPromptEnd>,
@@ -132,11 +160,13 @@ impl Hub {
             text,
             content,
             cmid,
+            attempt,
             requested,
             origin,
             trigger,
         } = prompt;
-        let cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
+        let cmid = cmid.filter(|cmid| !cmid.is_empty());
+        let cmid = cmid.unwrap_or_else(|| attempt.clone());
         let dispatch_origin =
             crate::prompt_origin::compute_dispatch_origin(origin.as_ref(), Some(&trigger));
         let mut sessions = self.inner.sessions.lock();
@@ -151,6 +181,7 @@ impl Hub {
         let travelling = Travelling {
             epoch,
             cmid: cmid.clone(),
+            attempt,
             command: None,
             end: sender,
         };
@@ -194,16 +225,27 @@ impl Hub {
         }
     }
 
-    /// The dispatcher gives the prompt `old` a new message ID. Returns it.
-    #[must_use]
-    pub fn rename_dispatch(&self, session_id: &str, old: &str, new: String) -> String {
+    /// The message ID that the prompt `old` gets because its own is taken: `new`,
+    /// or that of the attempt for a prompt of an actor.
+    ///
+    /// # Errors
+    /// [`ATTEMPT_TAKEN`] when the ID of the attempt is the one that is taken.
+    pub fn rename_dispatch(
+        &self,
+        session_id: &str,
+        old: &str,
+        new: String,
+    ) -> Result<String, &'static str> {
         let mut travelling = self.inner.actor_prompts.lock();
-        if let Some(prompt) = travelling.get_mut(session_id)
-            && prompt.cmid == old
-        {
-            prompt.cmid.clone_from(&new);
+        let prompt = travelling.get_mut(session_id);
+        let Some(prompt) = prompt.filter(|prompt| prompt.cmid == old) else {
+            return Ok(new);
+        };
+        if prompt.attempt == old {
+            return Err(ATTEMPT_TAKEN);
         }
-        new
+        prompt.cmid.clone_from(&prompt.attempt);
+        Ok(prompt.cmid.clone())
     }
 
     /// Tell the actor what became of its prompt. False when it is not one that

@@ -1031,10 +1031,9 @@ move:
 - Other code still takes the Hub's queue for the queue of the session, which is
   empty for an actor: a fork, a context rollover, a wrap-up, a trigger, the
   superagent, the external intake, the re-pin of a missing Provider and the
-  Agent API. Some of them start work when a session looks idle. Slice 3 gives
+  Agent API. Some of them start work when a session looks idle. **No session moves before
+  this is closed.** Slice 3 gives
   each of them the actor's queue, with a list that a test keeps complete.
-- A prompt that gets a new message ID on its way keeps the old one in the actor.
-  After a crash it is not tried again by itself; the owner sends it.
 - While the ledger cannot be read, sessions of actors are left alone. If it could
   never be read since the start, the Hub's own waiting sessions stay as well,
   because nobody can tell which are its own.
@@ -1044,6 +1043,19 @@ most one round ago. Test: `a_waiting_actor_counts_for_its_machine`. The normal
 end of a turn, and a person's stop or retry, lift the hold on automatic starts
 (H16) as `lift_automatic_hold` does, and wake the drafts that waited. Test:
 `a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold`.
+
+**A message ID that is taken.** The dispatcher sends a prompt under a new message
+ID when its own belongs to a prompt of another origin. For a prompt of an actor
+that ID is not random but `attempt_cmid(session, generation, epoch)`, so a search
+after a crash can compute it. The epoch is new for each send. No client can give
+a message an ID of this form. If the ID of the attempt is on record already, that
+attempt was made before: the prompt does not leave and gets no third ID, it is
+uncertain and waits for a person. "No trace" is accepted only from somebody who
+looked for every ID in `sought`. The Hub's own prompts keep random IDs. Tests:
+`a_taken_message_id_gives_way_to_that_of_the_attempt`,
+`a_renamed_claude_prompt_is_not_sent_again_after_a_crash`,
+`a_search_for_a_renamed_prompt_needs_both_message_ids`,
+`a_client_cannot_give_the_id_of_an_attempt`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
 others stay until a person acts (`retain_failed_dispatch`). The actor learns
