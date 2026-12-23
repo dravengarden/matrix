@@ -198,6 +198,7 @@ async fn a_restore_withdraws_every_scheduled_reset_once() {
 #[tokio::test]
 async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
     use crate::file_origin::DataFile::Main;
+    const DAY: i64 = 24 * 60 * 60 * 1000;
     let test = test_support::sqlite_file().await;
     let store = &test.store;
     schedule_both(store).await;
@@ -240,7 +241,6 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
         let notice = store.reset_notice("acct", scheduled, at).await.unwrap();
         notice.map(|notice| serde_json::json!(notice)["kind"].clone())
     };
-    const DAY: i64 = 24 * 60 * 60 * 1000;
     assert_eq!(notice(false, 43).await, Some("withdrawn".into()));
     assert_eq!(notice(false, 42 + 7 * DAY).await, None);
     assert_eq!(notice(true, 43).await, None);
