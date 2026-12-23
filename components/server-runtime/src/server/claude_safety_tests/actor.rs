@@ -3,8 +3,18 @@
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod refusals;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
+use futures::future::BoxFuture;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
@@ -21,7 +31,7 @@ use crate::{
     actor_ledger::EffectOutcome,
     actor_runtime::{
         ACCOUNT_REFUSED, EffectHandler as _, EffectHandlers, EffectReply, EffectRequest, Turn,
-        tests::{Host, open, request},
+        tests::{Backend, Executor, Host, open, request},
     },
     machine_protocol::MachineCapacity,
     matrix_session_rules::{
@@ -38,6 +48,7 @@ use crate::{
         dispatch::{KEEPS_REQUEST, KIND, Prompts},
         queue::Queues,
     },
+    server::session_maintenance::actor_queues::{ActorDrain, ActorQueues, Heads},
     session_rows::SessionTables,
     store::admission_ledger::P10FreezeRequest,
     supervisor::p10::{P10_CAP_DELIVER, P10_SCOPE_GLOBAL},
@@ -159,6 +170,14 @@ impl Actors {
         // Prompts of the process before go back first.
         tokio::time::sleep(Duration::from_millis(300)).await;
         actors
+    }
+
+    /// Whatever begins to leave from now on is for the next process.
+    async fn stop_effects(&mut self) {
+        self.stop.send_replace(true);
+        for task in std::mem::take(&mut self.tasks) {
+            task.await.unwrap();
+        }
     }
 
     fn run(&mut self) {
@@ -289,10 +308,7 @@ async fn unsent_prompts_of_an_earlier_process_leave_one_after_another() {
     let machine = Machine::default();
     let mut actors = Actors::start(directory.path(), &machine).await;
     let sessions = ["s0", "s1", "s2"];
-    actors.stop.send_replace(true);
-    for task in std::mem::take(&mut actors.tasks) {
-        task.await.unwrap();
-    }
+    actors.stop_effects().await;
     for session in sessions {
         actors.add_session(session).await;
         give(&actors.host, session, "client/a", &submit("a")).await;
@@ -365,6 +381,85 @@ async fn a_lasting_refusal_is_not_offered_again_by_itself() {
     let kept = state(&actors.host, "s");
     assert_eq!((kept.queue.len(), kept.flight.epoch), (1, 2), "{kept:?}");
     assert!(machine.settled().await.is_empty());
+    actors.end(End::Release).await;
+}
+
+/// What the ledger does with one drain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fails {
+    /// Nothing is stored.
+    Before,
+    /// The turn is stored, but its answer is lost.
+    After,
+}
+
+/// The queues of the actors, over a ledger that fails for the first drains.
+struct Failing {
+    queues: Queues<Backend, Executor>,
+    fails: Mutex<VecDeque<Fails>>,
+    round: AtomicUsize,
+    asked: Mutex<Vec<(usize, String)>>,
+}
+
+impl ActorQueues for Failing {
+    fn heads(&self) -> BoxFuture<'_, anyhow::Result<Heads>> {
+        self.round.fetch_add(1, Ordering::SeqCst);
+        self.queues.heads()
+    }
+
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let round = self.round.load(Ordering::SeqCst);
+            self.asked.lock().push((round, drain.session.clone()));
+            let fails = self.fails.lock().pop_front();
+            if fails != Some(Fails::Before) {
+                self.queues.go_on(drain).await?;
+            }
+            anyhow::ensure!(fails.is_none(), "the ledger failed: {fails:?}");
+            Ok(())
+        })
+    }
+}
+
+/// Two sleeping sessions of one Machine, which starts one worker for each round.
+#[tokio::test]
+async fn a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    actors.stop_effects().await;
+    for session in ["s0", "s1"] {
+        actors.add_session(session).await;
+        give(&actors.host, session, "client/a", &submit("a")).await;
+    }
+    actors.end(End::Crash).await;
+    let actors = Actors::start(directory.path(), &machine).await;
+    let queues = Arc::new(Failing {
+        queues: Queues::new(Arc::clone(&actors.host), "owner/session".into()),
+        fails: Mutex::new([Fails::Before, Fails::Before, Fails::After].into()),
+        round: AtomicUsize::new(0),
+        asked: Mutex::default(),
+    });
+    let source = &actors.hub.state().session_maintenance.actors;
+    assert!(source.install(queues.clone()));
+    assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+    for session in ["s0", "s1"] {
+        actors.stage(session, Some(Stage::Delivered)).await;
+    }
+    // Some more rounds, in which nothing is left to send.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = machine.settled().await;
+    let mut to: Vec<_> = sent.iter().map(|sent| sent.session.as_str()).collect();
+    to.sort_unstable();
+    assert_eq!(to, ["s0", "s1"]);
+    let asked = queues.asked.lock().clone();
+    let first = &asked[0].1;
+    let firsts: Vec<_> = asked.iter().take(3).map(|(_, session)| session).collect();
+    assert_eq!(firsts, [first, first, first], "{asked:?}");
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    let mut rounds: Vec<_> = asked.iter().map(|(round, _)| *round).collect();
+    rounds.dedup();
+    assert_eq!(rounds.len(), 4, "two of one round: {asked:?}");
     actors.end(End::Release).await;
 }
 

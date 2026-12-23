@@ -949,6 +949,10 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    2026-12-23 that was 14 of 1,318. Test, with 1,500 owned sessions:
    `the_heads_of_many_sessions_are_read_quickly`.
 
+10. A drain that the ledger fails waits for the next round. It sends nothing
+    twice, and no other session of the Machine starts in its place in that round.
+    Test: `a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away`.
+
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
 
