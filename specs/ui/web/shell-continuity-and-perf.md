@@ -180,6 +180,9 @@ fleet-wide delivery-options refresh. No speculative cold prefetch evicts
 the opened transcript; coalesce delivery reads and replica writes.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
+- Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
+- Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] measuring the dock's density never forces a layout`
+- Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] publishing a reader cover never forces a layout`
 - Verified-by: `test:web/src/MermaidDiagram.test.ts::[PERF-CI-13] a streaming Mermaid fence is not laid out until it closes`
 - Verified-by: `test:web/src/transcriptSessionCache.test.ts::[PERF-CI-13] prefetch rounds never evict the opened transcript`
 - Verified-by: `test:web/src/replica.test.ts::[PERF-CI-13] replica coalesces bursts into one write and lands immediate checkpoints`

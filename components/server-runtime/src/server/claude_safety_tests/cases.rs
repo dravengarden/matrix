@@ -49,7 +49,7 @@ pub(super) async fn an_uncertain_send_is_never_repeated<C: Controller>() {
     reached(&controller, &machine, 1).await;
     machine.set_silent(false);
 
-    for how in [End::Crash, End::Release, End::Crash] {
+    for how in [End::Crash, End::Release, End::Cut, End::Crash] {
         controller.end(how).await;
         controller = C::start(directory.path(), &machine).await;
         controller
@@ -106,7 +106,7 @@ pub(super) async fn a_restart_or_a_mass_move_sends_no_more_than_before<C: Contro
     assert_each_sent_once(&machine, &machine.settled().await, "no restart");
     let before = machine.running();
 
-    for how in [End::Crash, End::Release] {
+    for how in [End::Crash, End::Release, End::Cut] {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller: C = loaded(directory.path(), &machine).await;
@@ -146,7 +146,7 @@ pub(super) async fn restarting_and_reconnecting_send_nothing_by_themselves<C: Co
     }
     reached(&controller, &machine, SESSIONS / 2).await;
     machine.finish_all();
-    for how in [End::Crash, End::Release] {
+    for how in [End::Crash, End::Release, End::Cut] {
         controller.end(how).await;
         controller = C::start(directory.path(), &machine).await;
         assert_eq!(machine.settled().await.len(), SESSIONS / 2, "{how:?}");
@@ -206,7 +206,7 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     }
     assert_eq!(machine.settled().await.len(), 0, "after the restore");
 
-    for how in [End::Crash, End::Release] {
+    for how in [End::Crash, End::Release, End::Cut] {
         controller.end(how).await;
         controller = C::start(directory.path(), &machine).await;
         // Longer than overdue timers of one account stay apart.
@@ -234,7 +234,7 @@ const SENT: usize = HELD.len() + 1;
 const RELEASES_OVER: Duration = Duration::from_secs(17);
 
 /// The three refusals, as the worker reports them.
-fn refusals() -> [String; 3] {
+pub(super) fn refusals() -> [String; 3] {
     let login = crate::provider::provider_auth_required_detail("claude-code", true);
     let code = |code: &str| {
         format!(
@@ -817,7 +817,7 @@ async fn stays_one_draft<C: Controller>(
     (session, id): (&str, &str),
 ) {
     let sent = machine.settled().await.len();
-    for how in [End::Release, End::Crash] {
+    for how in [End::Release, End::Cut, End::Crash] {
         assert_eq!(controller.seen(session, id), (0, 1, 0), "before {how:?}");
         controller.submit(session, id, id).await;
         controller.end(how).await;

@@ -2780,6 +2780,10 @@ ledger and later `auth.sqlite3`. Decided on 2026-12-23.
    counter is accepted only if the witness has nothing about it, and if there is no
    witness at all only in a Home that has its `home-epoch.json` or is being set up.
    Every other file without a counter was restored.
+4. **A new Home** opens after the main Store was observed, so its directory already
+   has a witness. It counts as new only if nothing else is in the directory, the
+   witness knows no ledger and the main Store was not restored. A main Store with a
+   counter and no witness had a Home before; the missing floors are then refused.
 
 `restored_since(file, epoch)` compares the last restore of the file with the epoch
 the domain has dealt with, which the domain keeps in its own rows. It compares for
@@ -2846,6 +2850,16 @@ Three domains wait, although their tables are empty or small:
   A frame that names its context closes this. It changes the worker protocol, so
   it is not part of Stage 7 and is released with its own Claude boundary review.
   Until then the limit is documented in `src/core/runtime_epoch_fence.rs`.
+
+**Claude and automations.** No plugin may declare an automation profile for
+`claude-code` until all three hold, and a test checks its manifest:
+
+1. Live: stopping a run withdraws its launch and prompt if they were certainly not
+   written to the Machine. What may have been written is settled as uncertain.
+2. Live: the first prompt of a run takes a turn in the start spacing of its account.
+3. The coordinator of this change has looked at the declaration.
+
+Until then a run for Claude fails before it gets a session.
 
 **Automation and agents.** An automation revision copies the agent revision and
 binding it was approved with, so the approval never depends on agent tables
