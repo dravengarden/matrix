@@ -1116,6 +1116,7 @@
     "call:drain_teardown_requeues": 1,
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
+    "call:reset_timers_may_run": 1,
     "call:set_scheduler_tx": 1,
     "call:withdraw_resets_after_restore": 1
   },
@@ -1832,6 +1833,7 @@
     "call:upsert_event_batch": 1
   },
   "components/store/src/store/restored_resets.rs": {
+    "call:withdraw_restored_resets": 1,
     "sql:delete_from:provider_account_reset_schedules": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1

@@ -2723,10 +2723,17 @@ Provider refuses it is not known and must not be tried out.
    a timer and a table of their own with the same fault. Each gets a line in the
    log of resets. The owner sets it again if it is still wanted.
 2. The withdrawal, its log and the restore dealt with (settings key
-   `reset_schedules:restore`) are one transaction. If it fails, the start fails.
-3. A file that could not be observed counts as restored. A Service without a Home
-   or with PostgreSQL therefore keeps no schedule over a restart.
-4. The timers are not changed. The step can only make fewer resets happen.
+   `reset_schedules:restore`) are one transaction.
+3. Only a proven restore withdraws. If the check fails, or the file of an SQLite
+   main Store was not observed, the Controller starts, the schedules stay, and
+   neither timer runs in that process. An error is logged, and each schedule gets a
+   `failed` line in the log of resets that says why. The next start checks again.
+   A Service with an SQLite file but without a Home is never observed, so it sends
+   no scheduled resets.
+4. Nobody can observe a PostgreSQL main Store. There the schedules stay and the
+   timers run, so a restored one can still repeat a reset.
+5. The timers are not changed, only whether they are started. This can only make
+   fewer resets happen.
 
 Whether a hold should also stop a due reset and the usage reading is a question of
 its own. It changes the timer and the poller, also without a restore.

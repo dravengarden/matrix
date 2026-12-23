@@ -270,6 +270,7 @@ impl Store {
             passkey_storage: Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),
+            reset_timers: std::sync::Arc::default(),
             origins: std::sync::Arc::default(),
             ledger_images: std::sync::Arc::default(),
             library: std::sync::Arc::default(),

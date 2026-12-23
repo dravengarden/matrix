@@ -537,6 +537,8 @@ pub struct Store {
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
     origins: std::sync::Arc<crate::file_origin::Origins>,
+    /// Whether the start made the check of `restored_resets`.
+    reset_timers: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
     translations: std::sync::Arc<doc_translation_cache::Place>,

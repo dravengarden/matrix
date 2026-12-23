@@ -168,7 +168,7 @@ async fn a_restore_withdraws_every_scheduled_reset_once() {
     use crate::file_origin::DataFile::Main;
     let test = test_support::sqlite().await;
     let store = &test.store;
-    let start = async || store.withdraw_resets_after_restore(42).await.unwrap();
+    let start = async || store.withdraw_resets_after_restore(42).await;
     schedule_both(store).await;
     store.origins().suppose(Main, None);
     assert!(start().await.is_empty());
@@ -194,20 +194,51 @@ async fn a_restore_withdraws_every_scheduled_reset_once() {
     assert!(suffixes.contains(&"12345678") && suffixes.contains(&"87654321"));
 }
 
-async fn assert_unobserved_store_keeps_no_schedule(store: &Store) {
-    schedule_both(store).await;
-    let withdrawn = store.withdraw_resets_after_restore(42).await.unwrap();
-    assert_eq!(withdrawn, ["account-acct", "codex"]);
-    assert_eq!(schedules(store).await, (0, false));
-}
-
+/// Without the check, schedules stay, no timer may run and the owner reads why.
 #[tokio::test]
-async fn sqlite_unobserved_store_keeps_no_schedule() {
-    assert_unobserved_store_keeps_no_schedule(&test_support::sqlite().await.store).await;
+async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
+    use crate::file_origin::DataFile::Main;
+    let test = test_support::sqlite().await;
+    let store = &test.store;
+    schedule_both(store).await;
+    assert!(!store.reset_timers_may_run());
+    let stopped = async |why: &str| {
+        assert!(store.withdraw_resets_after_restore(42).await.is_empty());
+        assert!(!store.reset_timers_may_run());
+        assert_eq!(schedules(store).await, (1, true));
+        let logs = store.provider_action_logs(2).await.unwrap();
+        let lanes: Vec<_> = logs.iter().map(|log| log.provider.as_str()).collect();
+        assert!(lanes.contains(&"account-acct") && lanes.contains(&"codex"));
+        for log in logs {
+            assert_eq!(log.status, "failed");
+            assert!(log.message.contains(why), "{}", log.message);
+        }
+    };
+    stopped("could not tell").await;
+
+    // A restore is known, but the check fails.
+    store.origins().suppose(Main, Some(7));
+    let note = async |value| {
+        let noted = store.put_setting("reset_schedules:restore", &value).await;
+        noted.unwrap();
+    };
+    note(serde_json::json!("damaged")).await;
+    stopped("check for a restored database failed").await;
+
+    // The next start checks again.
+    note(serde_json::json!(3)).await;
+    let withdrawn = store.withdraw_resets_after_restore(42).await;
+    assert_eq!(withdrawn, ["account-acct", "codex"]);
+    assert!(store.reset_timers_may_run());
 }
 
+/// Nobody can observe it, so its schedules stay and the timers run.
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_unobserved_store_keeps_no_schedule() {
-    assert_unobserved_store_keeps_no_schedule(&test_support::postgres().await.store).await;
+async fn postgres_keeps_its_schedules_over_a_start() {
+    let test = test_support::postgres().await;
+    schedule_both(&test.store).await;
+    let withdrawn = test.store.withdraw_resets_after_restore(42).await;
+    assert!(withdrawn.is_empty() && test.store.reset_timers_may_run());
+    assert_eq!(schedules(&test.store).await, (1, true));
 }

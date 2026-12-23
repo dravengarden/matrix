@@ -361,7 +361,7 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     let main = crate::file_origin::DataFile::Main;
     store.origins().suppose(main, Some(1));
     let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
-    assert_eq!(withdrawn.unwrap(), [format!("account-{account}")]);
+    assert_eq!(withdrawn, [format!("account-{account}")]);
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().resets, 2);
 }
