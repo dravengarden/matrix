@@ -27,6 +27,9 @@ pub enum Seen {
 /// the position is the old one; try again.
 pub async fn apply(store: &Store, session_id: &str, seen: Seen) -> anyhow::Result<()> {
     let Some(new) = store.new_rows(session_id).await? else {
+        if seen == Seen::AtStart && store.restored_behind_ledger(session_id).await? {
+            store.settle_restore(session_id).await?;
+        }
         return Ok(());
     };
     for step in STEPS {
@@ -95,11 +98,16 @@ async fn run(
         }
         Step::Settle => {
             let mut occurrences = Vec::new();
-            for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended) {
+            // The main Store forgot in a restore whom it told, so nobody is
+            // told of these rows again. The rows themselves stay readable.
+            let at_start = seen == Seen::AtStart;
+            let silent = at_start && store.restored_behind_ledger(session_id).await?;
+            for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended).filter(|_| !silent)
+            {
                 occurrences.extend(occurrence(envelope).map(|one| (one, *at_ms)));
             }
             store
-                .settle_new_rows(session_id, new, &occurrences, super::now_ms())
+                .settle_new_rows(session_id, new, &occurrences, super::now_ms(), at_start)
                 .await
         }
     }
