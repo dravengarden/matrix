@@ -1,0 +1,35 @@
+# Offline recompute only. Keep out of the collector configuration.
+machine = "matrix-offline"
+[storage]
+data_dir = "."
+
+[[compute.rules]]
+version = 1
+id = "foreground-http"
+input = "log"
+service = "matrix-web-ui"
+select = """(event == 'network.http_completed' || event == 'network.http_failed')
+&& !crumb && !context && start == 'visible' && !hidden"""
+group_by = "surface"
+max_groups = 4
+step_ms = 60000
+lateness_ms = 10000
+windows = { minute = { width_ms = 60000 } }
+reduce = { failures = { op = "count_if", expr = "event == 'network.http_failed' && severity != 'info'" } }
+when = "minute_failures >= 2"
+clear_when = "minute_failures == 0"
+for = 0
+clear_for = 0
+cooldown = 0
+episode_key = "foreground-http"
+severity = "error"
+actions = []
+
+[compute.rules.fields]
+event = { attr = "event_name", type = "string" }
+surface = { attr = "attributes.surface", type = "string" }
+start = { attr = "attributes.visibility_start", type = "string", missing = "default", default = "unknown" }
+hidden = { attr = "attributes.hidden_during_request", type = "bool" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+severity = { attr = "level", type = "string" }

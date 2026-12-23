@@ -1,7 +1,7 @@
 # Moving plugins, projects, subagents, Agent API receipts and experiments
 
-Projects, receipts and experiments are [built and not in use](#built-and-not-in-use).
-The rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
+Projects, receipts and experiments are [built](#built-and-what-a-release-does). The
+rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
 Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 `components/server-runtime/src/server/`, `sp/` means
 `components/server-plugins/src/server/`. Other short paths are unique file names.
@@ -394,14 +394,39 @@ goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
 until the owner decides. The move keeps this one read as it is: an error does not
 refuse the call.
 
-## Built and not in use
+## Built, and what a release does
 
-No start calls this code, and no release reads or writes formats 3 to 5. (The
-acknowledgements and the incidents, formats 6 and 9, use the same common code.
-Their `locate` and `connect` are called already and find them in the main Store.)
-A switch needs, in this order: the reader in a release, the floor of the host, the
-format in `WRITES` of a later release, the calls at the start (`locate` before
-anything reads, `connect` once the Home is open), and a person who starts the move.
+A release that reads formats 3 to 5 serves each of the three domains from where it
+is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+`connect` once the Home is open. It never moves one. A person does that through the
+local operator endpoint of the running Controller, or takes one back:
+
+    matrix operator home-domains
+    matrix operator home-domains --domain placement --to home
+    matrix operator home-domains --domain placement --to main
+
+The first line only shows where each domain is and whether it may move. A move there
+is refused with `rollback_release_unverified` until the release has the format in
+`WRITES` and the host's floor covers it. The way back needs neither, so it needs no
+release. A move runs in a task of its own: a caller who goes away does not cut it in
+two, a second move is refused meanwhile, and a repeat after a lost answer does nothing
+if the domain is there. The way back does not lower the mark of the ledger: releases
+that cannot read the format stay refused.
+
+If the process ends during a move, the next start settles it: the ledger commit
+decides, and the domain is served from the place that commit left it in. A regular
+stop refuses new requests of the operator and waits for a move that runs, up to the
+seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
+
+The acknowledgements and the incidents, formats 6 and 9, use the same common code.
+They are not among the three: their own `locate` and `connect` find them in the main
+Store.
+
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::a_domain_is_shown_and_moved_only_with_a_grant`
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
@@ -480,6 +505,122 @@ is left. They are about 1 MB. Nothing is deleted; an age limit for receipts woul
 a decision of its own, for all receipts and not only for these. This step is not
 built. It belongs to the release that removes the main Store, and that release must
 refuse to start while the list is not empty.
+
+## Switching the placement
+
+First of the three. Receipts and experiments follow later, each in a release of its
+own that adds one format to `WRITES`, with the same steps. The order is: the reader
+release is accepted, a release with the format in `WRITES` raises the floor of the
+host, then a person starts the move.
+
+### Raising the floor
+
+Only the activator raises it, never a person: it does so while it activates a release
+whose `writer` is above the floor. So this step is the activation of the release with
+`WRITES` 2 and 3 (`writer` 3). As user `draven` on Hawk, first read:
+
+    D=$(dirname "$(systemctl show matrix -p Environment --value | tr ' ' '\n' |
+      sed -n 's/^MATRIX_LEDGER_READER_FLOOR=//p')")
+    jq '{revision,activeRelease,outcome}' $D/current.json
+    jq .actorLedger "$(jq -r .activeRelease $D/current.json)"/etc/*-release/source.json
+    jq .readerSchema $D/actor-ledger-reader-floor.json
+
+Expected: `outcome` is `succeeded` and `revision` that of the reader release,
+`readerSchema` 5 with `writerSchema` 2, and floor 2. If the release that serves reads
+less than 3, stop: the activator refuses too, with `first activate a release that only
+reads the format`.
+
+Then, in a clean checkout of the revision to release:
+
+    nix build .#matrix-controller-release --out-link result-controller
+    jq .actorLedger result-controller/etc/*-release/source.json
+    nix develop ~/columbus/infra/machines -c \
+      just --justfile ~/columbus/infra/machines/justfile \
+      matrix-controller-activate "$(readlink -f result-controller)"
+
+The new release must show `readerSchema` 5 and `writerSchema` 3 before the last
+command. Give no recovery release: the activator would then compare with that one too.
+Afterwards repeat the first reads. Expected: the new revision, `succeeded`,
+`writerSchema` 3 and floor 3, with the reader release as `anchorRelease` in the floor
+file. Nothing has moved yet.
+
+**What can no longer be undone.** The activator writes the floor after its checks and
+before it starts the new release. From that moment, also if the new release then fails
+and the host returns to the reader release, and also if nothing ever moves:
+
+- No Controller release that reads less than 3 can be activated or started on this
+  host again. That includes every release before the reader release, their retained
+  recovery releases, and the bootstrap release of NixOS as long as its pin is older.
+- The floor is never lowered. Never write or delete its file by hand.
+- The way back is the reader release or a later one. A fault that needs an older
+  state needs a new release with `reader` 3 or higher.
+
+What stays possible: to go back to the reader release at any time, and to move the
+placement back. Before the activation everything can be undone.
+
+### The move
+
+**Preconditions**
+
+1. The floor is 3, as above, and the release with `WRITES` 2 and 3 serves.
+2. The newest backup set is complete and younger than a day
+   (`sudo ls -l /var/backup/matrix`: `complete-*.json` and its `home-*.tar.zst`). It does not hold
+   `project-placement.json`, so keep a private copy of that file.
+3. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
+
+`matrix` is the binary of the running release, as user `draven` on Hawk:
+`M="$(readlink -f /proc/$(systemctl show matrix -p MainPID --value)/exe) operator --data-dir /var/lib/matrix"`.
+
+**Before**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 3, `writes` `[2, 3]`, placement `main` with `may_move` true, the other two `main` and false |
+| `$M project-policies`, keep the output | The policies and `revision` |
+| `sha256sum /var/lib/matrix/project-placement.json` | Keep it |
+| `/var/lib/matrix/project-placement.place` | Does not exist |
+
+**Command**
+
+    $M home-domains --domain placement --to home
+
+It took at most 91 ms on a copy of the live data. Admission goes on with the snapshot
+and does not wait. The answer is the new status. No restart is needed.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | placement `home`, the others unchanged |
+| `$M project-policies` | Equal to the output before, with the same `revision` |
+| `SELECT revision, text FROM core_placement_record` in the ledger, read-only | The same `revision`; the SHA-256 of `text` is that of the file |
+| `SELECT reader FROM ledger_use` | 3 |
+| `project-placement.place` | `"moved"`. The file `project-placement.json` stays, unchanged |
+| Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the project placement is lost` or `cannot be read` |
+
+Then look once more after the next ordinary restart. No restart only for this.
+
+**The way back**, at any time, with this release or the reader:
+
+    $M home-domains --domain placement --to main
+
+It took 5 ms. It writes the current text, with every edit since, into the file and
+removes the mark. Read the same things; `ledger_use` and the floor stay at 3. The
+reader release serves the placement in both places, so it needs no way back first. A
+release below reader 3 stays refused.
+
+**If it stops halfway.** Never edit or delete the file, the mark or a row by hand, and
+do not restart in order to repair.
+
+| Seen | Meaning | Do |
+| --- | --- | --- |
+| HTTP 409 `rollback_release_unverified` | The release or the floor does not allow it. Nothing changed | Check the preconditions |
+| HTTP 409 `another move is running` | The first one goes on | Read the status, which waits for it |
+| Another HTTP 409, placement still `main` | The move failed and took itself back. Admission is unchanged | Read the reason in the journal. Repeat once at most |
+| No answer, or the connection ended | The move goes on without its caller | Read the status, then repeat the same command: it does nothing if the placement is there |
+| The Controller ended meanwhile | The start settles it: with the ledger commit it is `home`, without it `main` | Read the status. Repeat only if it is `main` |
+| `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
+| `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
 
 ## Slices
 

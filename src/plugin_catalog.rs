@@ -36,7 +36,7 @@ mod watch;
 use lease::ReleaseObservation;
 pub use lease::VerifiedPluginRelease;
 pub use retention::CatalogKeepSet;
-pub use watch::spawn as spawn_catalog_watcher;
+pub use watch::{CatalogWatcher, spawn as spawn_catalog_watcher};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginCatalogEntry {

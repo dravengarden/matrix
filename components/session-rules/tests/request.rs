@@ -204,10 +204,45 @@ fn an_abandoned_wait_retires_and_a_live_one_does_not() {
     assert!(!ended(running, head(Some("x"), false)));
     assert!(ended(crashed, head(Some("x"), false)));
     assert!(!ended(crashed, head(Some("p"), false)), "it came back");
-    assert!(ended(Status::Interrupted, head(Some("p"), false)));
+    let interrupted = Status::Interrupted;
+    assert!(!ended(interrupted, head(Some("p"), false)), "it is shown");
+    assert!(ended(interrupted, head(Some("x"), false)));
     assert!(!ended(crashed, head(Some("x"), true)));
     assert!(!retires(None, crashed, true, false, None), "a turn runs");
     assert!(!retires(None, crashed, false, true, head(None, false)));
+}
+
+#[test]
+fn only_a_returned_head_goes_again_after_a_crash_or_a_restart() {
+    let unnamed = json!({});
+    let named = json!({"retry_dispatch": "p"});
+    let head = |cmid| Head {
+        cmid,
+        requested: false,
+    };
+    let goes = |wait, status, cut_off, cmid| returned_dispatch(wait, status, cut_off, head(cmid));
+    let (crashed, interrupted) = (Status::Crashed, Status::Interrupted);
+    assert!(goes(Some(&named), crashed, false, Some("p")));
+    assert!(goes(Some(&named), interrupted, true, Some("p")));
+    assert!(
+        !goes(Some(&named), interrupted, false, Some("p")),
+        "stopped"
+    );
+    for status in [crashed, interrupted] {
+        assert!(!goes(Some(&named), status, true, Some("x")), "another head");
+        assert!(!goes(Some(&named), status, true, None));
+        assert!(!goes(Some(&unnamed), status, true, Some("p")), "not named");
+        assert!(!goes(Some(&unnamed), status, true, None));
+        assert!(!goes(None, status, true, Some("p")));
+    }
+    for status in [
+        Status::Running,
+        Status::Busy,
+        Status::Exited,
+        Status::Starting,
+    ] {
+        assert!(!goes(Some(&named), status, true, Some("p")));
+    }
 }
 
 #[derive(Debug, Clone)]

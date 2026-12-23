@@ -246,10 +246,10 @@ pub(crate) async fn references(
     if let Some(prefs) = db.preferences(owner, SKILLS_SCOPE).await? {
         skill_refs(state, &prefs.values, &mut refs);
     }
-    for e in state.provider_catalog.entries() {
-        let (tools, stored) = agent_tools::agent_defaults(state, &e.provider_id);
+    for provider in state.provider_catalog.provider_ids() {
+        let (tools, stored) = agent_tools::agent_defaults(state, &provider);
         if stored {
-            targets(&mut refs, &e.provider_id, tools.calls.targets);
+            targets(&mut refs, &provider, tools.calls.targets);
         }
     }
     refs.sort();

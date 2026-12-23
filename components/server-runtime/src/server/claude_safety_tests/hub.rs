@@ -6,17 +6,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_client_protocol::v1::schema::ContentBlock;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
-use crate::account_controls::AccountState;
+use crate::account_controls::{AccountState, Transition};
+use crate::acp::AgentCommand;
 use crate::agent_model::Status;
 use crate::core::{
-    DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
+    AutomationDispatchToken, DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin,
+    SessionRegistration, StoreSink,
 };
+use crate::execution_environment::ExecutionBinding;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
@@ -207,6 +211,95 @@ impl HubController {
         controller
     }
 
+    /// As every live session: on a named account, since Claude's default
+    /// account is retired, and on the Machine Claude is pinned to.
+    async fn registration(&self, session: &str) -> SessionRegistration {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let profile = login::profile(store).await;
+        SessionRegistration {
+            id: session.into(),
+            provider: "claude-code".into(),
+            provider_version: profile.provider_version,
+            provider_generation_digest: profile.generation_digest,
+            provider_account_id: profile.account_id,
+            provider_auth_generation: Some(profile.generation),
+            provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
+            machine_id: MACHINE.into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tasks/matrix".into(),
+            title: session.into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some(OWNER_ID.into()),
+            owner_username: None,
+        }
+    }
+
+    /// Create the session of an automation's run and send its prompt, as
+    /// `Launch::send` does once the run is bound.
+    pub(super) async fn start_run(&self, session: &str) -> Result<(), String> {
+        let prompt = self.prepare_run(session).await;
+        self.fixture.state.supervisor.send(session, prompt)
+    }
+
+    /// As [`Self::start_run`], once the account lets a run start.
+    pub(super) async fn start_run_in_turn(&self, session: &str) {
+        let state = &self.fixture.state.accounts;
+        let account = login::profile(&self.store()).await.account_id;
+        let turn = loop {
+            match provider_accounts::controls::run_turn(state, "claude-code", &account) {
+                Ok(turn) => break turn.expect("a run of Claude takes a turn"),
+                Err(wait) => tokio::time::sleep(wait).await,
+            }
+        };
+        self.start_run(session).await.unwrap();
+        drop(turn);
+    }
+
+    /// The session of a run and its prompt, which may be sent once.
+    pub(super) async fn prepare_run(&self, session: &str) -> AgentCommand {
+        let state = &self.fixture.state;
+        let mut registration = self.registration(session).await;
+        let digest = registration.provider_generation_digest.clone();
+        let binding = serde_json::json!({
+            "schema": 1,
+            "phase": "automation_run",
+            "automation_id": "auto_1",
+            "run_id": format!("arun_{session}"),
+            "revision_id": "arev_1",
+            "session_id": session,
+            "execution_machine_id": MACHINE,
+            "runtime_machine_id": MACHINE,
+            "workspace_id": null,
+            "workspace_incarnation_id": "winc_1",
+            "cwd": registration.cwd,
+            "profile": "read_only_v1",
+            "provider_generation_digest": digest,
+            "target_executor_digest": digest,
+        });
+        registration.execution_binding = Some(ExecutionBinding::from_record(binding));
+        let meta = Hub::prepare_session(registration);
+        self.store().insert_session(&meta).await.unwrap();
+        assert!(state.hub.project_persisted_session(meta));
+        assert!(state.hub.is_automation_run(session));
+        let blocks = vec![ContentBlock::from("scheduled work".to_owned())];
+        let content = serde_json::to_vec(&blocks).unwrap();
+        let command_id = format!("auto:{session}");
+        state.hub.register_automation_dispatch_token(
+            session,
+            AutomationDispatchToken {
+                run_id: format!("arun_{session}"),
+                turn_id: "aturn_1".into(),
+                command_id: command_id.clone(),
+                content_digest: crate::automations::sha256_prefixed(&content),
+            },
+        );
+        AgentCommand::Prompt(blocks, Some(command_id), None)
+    }
+
     async fn attach(&self) {
         let stream = self.machine.connect();
         let bootstrap = RemoteBootstrap::from_stream("/nonexistent/broker.sock".into(), stream)
@@ -253,6 +346,27 @@ impl HubController {
     }
 }
 
+impl HubController {
+    /// A signal of the account's backend puts it in `state`.
+    pub(super) async fn signal_account(&self, state: AccountState, until_ms: Option<i64>) {
+        let controls = &self.fixture.state;
+        let store = controls.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let signal = Transition {
+            state,
+            reason: state.as_str().into(),
+            stop_units: false,
+            until_ms,
+        };
+        let written = provider_accounts::controls::of(&controls.accounts)
+            .unwrap()
+            .raise(account.as_str(), OWNER_ID, "claude-code", &signal)
+            .await
+            .unwrap();
+        assert!(written, "{state:?}");
+    }
+}
+
 impl Controller for HubController {
     async fn start(directory: &Path, machine: &Machine) -> Self {
         Self::start_with(directory, machine, None).await
@@ -260,29 +374,7 @@ impl Controller for HubController {
 
     async fn add_session(&self, session: &str) {
         let state = &self.fixture.state;
-        // As every live session: on a named account, since Claude's default
-        // account is retired, and on the Machine Claude is pinned to.
-        let profile = login::profile(state.store.as_ref().unwrap()).await;
-        state.hub.create_session(SessionRegistration {
-            id: session.into(),
-            provider: "claude-code".into(),
-            provider_version: profile.provider_version,
-            provider_generation_digest: profile.generation_digest,
-            provider_account_id: profile.account_id,
-            provider_auth_generation: Some(profile.generation),
-            provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
-            machine_id: MACHINE.into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/matrix".into(),
-            title: session.into(),
-            origin: SessionOrigin::Api,
-            system: false,
-            owner_user_id: Some(OWNER_ID.into()),
-            owner_username: None,
-        });
+        state.hub.create_session(self.registration(session).await);
         let meta = state.hub.session_info(session).unwrap().meta;
         state
             .store
@@ -579,11 +671,15 @@ impl Controller for HubController {
                 // The dead process must not reach the next one's Machine.
                 router.disconnect_all();
             }
-            End::Release => {
+            End::Release | End::Cut => {
                 self.stop.send_replace(true);
                 router.disconnect_all();
                 self.scheduler.abort();
-                self.dispatcher.await.unwrap();
+                if matches!(how, End::Cut) {
+                    self.dispatcher.abort();
+                } else {
+                    self.dispatcher.await.unwrap();
+                }
                 self.stop_writer.send_replace(true);
                 self.writer.await.unwrap();
                 self.machine.drop_connection();

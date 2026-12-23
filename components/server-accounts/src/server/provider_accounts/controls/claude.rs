@@ -8,7 +8,7 @@
 //! newer completed one, and every other hold is released by the owner's
 //! `clear`. The sessions of a released account start in turn, and so do those of
 //! an account whose Controller or Machine was away (`claude_pace`).
-use super::claude_pace::Pace;
+use super::claude_pace::{Pace, Runs};
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
@@ -18,7 +18,7 @@ use crate::remote_runtime::account_gate::{Admission, Gate as SendGate, Recorder}
 /// hold to be stored. After that the connection starts over and repeats it.
 const STORED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-const NEXT_START: &str = "other sessions of this account start first";
+const NEXT_START: &str = wait_reason::START_TURN;
 
 /// Where one start may be taken: when the queue is dispatched, and when the
 /// command goes to the Machine. Work can stay between the two for long.
@@ -26,6 +26,7 @@ const NEXT_START: &str = "other sessions of this account start first";
 pub(super) struct Paces {
     dispatch: Pace,
     transport: Pace,
+    runs: Runs,
 }
 
 impl Paces {
@@ -109,6 +110,46 @@ pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Opti
         .map(|_| NEXT_START)
 }
 
+/// The turn of an automation's run to send its first prompt. The next run of
+/// the account waits until it is dropped, and a gap from then on.
+pub struct RunTurn {
+    cache: Arc<Cache>,
+    account: ProviderAccountId,
+}
+
+impl Drop for RunTurn {
+    fn drop(&mut self) {
+        self.cache.claude_paces.runs.end(self.account.as_str());
+    }
+}
+
+/// Take the turn of a run for `account`, or say when to ask again. Unlike the
+/// starts of sessions, runs are always spaced, and they wait for sessions that
+/// wait themselves. `None`: runs of this Provider need no turn.
+pub fn run_turn(
+    state: &AppState,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<Option<RunTurn>, std::time::Duration> {
+    if provider != "claude-code" {
+        return Ok(None);
+    }
+    let cache = &state.account_controls;
+    let paces = &cache.claude_paces;
+    let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
+    let sessions = sessions.into_iter().max().flatten();
+    match paces
+        .runs
+        .take(account.as_str(), paces.transport.gap(), sessions)
+    {
+        Some(wait) => Err(wait),
+        None => Ok(Some(RunTurn {
+            cache: Arc::clone(cache),
+            account: account.clone(),
+        })),
+    }
+}
+
 /// The queue of `meta` waits because its Machine cannot be reached.
 pub fn cut_off(state: &Arc<AppState>, meta: &SessionMeta) {
     if holds(meta)
@@ -158,7 +199,7 @@ impl Controls {
     /// gates before this one own it.
     fn refusal(&self, meta: &SessionMeta) -> Option<String> {
         if !self.cache.loaded.load(Ordering::Acquire) {
-            return Some("account controls are loading".into());
+            return Some(wait_reason::CONTROLS_LOADING.into());
         }
         if self.signal_pending(&meta.provider_account_id) {
             return Some(SIGNAL_PENDING.into());

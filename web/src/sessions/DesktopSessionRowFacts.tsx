@@ -29,6 +29,7 @@ import type { SessionMeta } from "../protocol";
 import { STARTUP_FAILURE_LABEL } from "../SessionStatusDot";
 import { ProviderIcon } from "../ProviderIcon";
 import { sessionProviderUpdate } from "../providerUpdateOffer";
+import { resourceWaitLabel } from "../resourceWait";
 import {
   EntityTooltipWidget,
   LoadingMark,
@@ -47,13 +48,13 @@ type DesktopFactBadge = MicroBadgeSpec & { accountId?: string | undefined };
 
 function updateFact(session: SessionMeta): MicroBadgeSpec | undefined {
   const offer = sessionProviderUpdate(session);
-  const waiting = session.resource_wait;
+  const waiting = resourceWaitLabel(session);
   if (!offer && !waiting) return undefined;
   const queued = Boolean(waiting) || offer?.when_idle === true;
   return {
     id: "update",
     label: waiting
-      ? `Waiting for resources: ${waiting}`
+      ? waiting
       : queued
         ? `Updates to ${offer?.version ?? ""} after the current turn`
         : `Provider update available: ${session.provider_version ?? ""} → ${offer?.version ?? ""}`,

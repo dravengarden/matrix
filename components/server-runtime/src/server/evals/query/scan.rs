@@ -1,41 +1,27 @@
+//! The rows that Vela aggregated for one request.
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
-use tokio::time::{Instant, timeout_at};
+use futures::{StreamExt as _, stream::FuturesUnordered};
+use matrix_evals_stats::ClusterKey;
+use serde_json::{Value, json};
+use tokio::time::Instant;
 
-use crate::server::Store;
-use crate::store::eval_facts::{
-    EVAL_ROLLUP_PAGE_SIZE, EvalRollupGrain, EvalRollupPage, EvalRollupRow,
-    EvalSessionRollupCoverage, EvalSessionRollupDay, Family,
-};
+use super::sql::{Branch, FIXED, MARKERS, kind};
+use super::{Anchor, Bounds, Failure, POINT_LIMIT, Scan};
+use crate::server::evals::vela::{Answer, ask};
+use crate::store::eval_facts::Family;
+use crate::vela::sql::Reader;
 
-use super::{Bounds, Failure, POINT_LIMIT, ReadSnapshot};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::server::evals) enum Tier {
-    SessionDaily,
-    Hourly,
-    Daily,
-}
-
-impl Tier {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::SessionDaily => "session_daily",
-            Self::Hourly => "hourly",
-            Self::Daily => "daily",
-        }
-    }
-
-    pub fn ci_unavailable(self) -> Option<&'static str> {
-        match self {
-            Self::SessionDaily => None,
-            Self::Hourly => Some("hourly_tier"),
-            Self::Daily => Some("session_tier_not_covered"),
-        }
-    }
-}
+/// Of one statement. Vela allows 64 KiB.
+const MAX_STATEMENT: usize = 48 * 1024;
+/// Of one request, when Vela cannot answer for the whole window at once.
+const MAX_STATEMENTS: usize = 64;
+const MAX_ROWS: usize = 2_000_000;
+/// The least time that is split again when an answer has too many rows.
+const MIN_RANGE_MS: i64 = 60_000;
+/// A failed statement costs as much as a good one, so not in halves.
+const PARTS: i64 = 4;
 
 pub(in crate::server::evals) struct Budget {
     deadline: Instant,
@@ -52,337 +38,253 @@ impl Budget {
         }
     }
 
-    pub fn deadline(&self) -> Instant {
-        self.deadline
-    }
-
     pub fn timed_out(&self) -> bool {
         Instant::now() >= self.deadline
     }
 
-    pub fn remaining(&self) -> usize {
-        if self.timed_out() {
-            0
-        } else {
-            POINT_LIMIT.saturating_sub(self.points)
-        }
-    }
-
     pub fn charge(&mut self, points: usize) -> bool {
-        if points > self.remaining() || self.timed_out() {
+        if points > POINT_LIMIT.saturating_sub(self.points) || self.timed_out() {
             return false;
         }
         self.points += points;
         true
     }
 
-    pub fn account_rows(&mut self, rows: usize) {
-        // Decoding may finish just after the deadline. The work still counts.
-        self.points += rows;
-    }
-
     pub fn exhaust(&mut self, metric: &str) {
         self.exhausted.insert(metric.to_owned());
     }
 
-    pub fn body(&self) -> serde_json::Value {
-        serde_json::json!({"points": self.points, "exhausted": self.exhausted})
+    pub fn body(&self) -> Value {
+        json!({"points": self.points, "exhausted": self.exhausted})
     }
 }
 
-#[derive(Default)]
-pub(in crate::server::evals) struct Coverage {
-    ranges: Vec<EvalSessionRollupCoverage>,
-    days: Vec<EvalSessionRollupDay>,
-    projector_updates: BTreeMap<String, i64>,
-    pub expired: bool,
+#[derive(Debug, PartialEq)]
+pub(super) enum Values {
+    /// The count and the sum of each measure of the family.
+    Sums(Vec<(u64, i64)>),
+    /// The facts whose value of one measure has this number of bits.
+    Histogram { measure: usize, bits: u32 },
 }
 
-impl Coverage {
-    pub async fn read(
-        store: &Store,
-        snapshot: &mut ReadSnapshot,
-        families: &[Family],
-        days: Bounds,
-    ) -> Result<Self, Failure> {
-        let result = timeout_at(snapshot.deadline, async {
-            let ledger = &mut snapshot.ledger;
-            let ranges = store.eval_session_rollup_coverage(ledger, families).await?;
-            let days = store
-                .eval_session_rollup_days(ledger, families, days.from_ms, days.to_ms)
-                .await?;
-            let projector_updates = store.eval_projector_updates(ledger).await?;
-            anyhow::Ok(Self {
-                ranges,
-                days,
-                projector_updates,
-                expired: false,
-            })
-        })
-        .await;
-        match result {
-            Ok(result) => result.map_err(Failure::storage),
-            Err(_) => Ok(Self {
-                expired: true,
-                ..Self::default()
-            }),
-        }
-    }
-
-    pub fn covers(&self, families: &[Family], bounds: Bounds) -> bool {
-        !self.expired
-            && (1..=365).contains(&bounds.days())
-            && families.iter().all(|family| {
-                self.ranges.iter().any(|range| {
-                    range.family == *family
-                        && range.from_day_ms <= bounds.from_ms
-                        && range.to_day_ms >= bounds.to_ms
-                })
-            })
-    }
-
-    pub fn tier(&self, families: &[Family], bounds: Bounds) -> Tier {
-        if self.covers(families, bounds) {
-            Tier::SessionDaily
-        } else {
-            Tier::Daily
-        }
-    }
-
-    pub fn excluded(&self, families: &[Family], bounds: Bounds) -> u64 {
-        self.days
-            .iter()
-            .filter(|day| {
-                families.contains(&day.family)
-                    && (bounds.from_ms..bounds.to_ms).contains(&day.day_start_ms)
-            })
-            .fold(0_u64, |total, day| {
-                total.saturating_add(day.excluded_facts.max(0) as u64)
-            })
-    }
-
-    pub fn covered(&self, families: &[Family]) -> Vec<&EvalSessionRollupCoverage> {
-        self.ranges
-            .iter()
-            .filter(|range| families.contains(&range.family))
-            .collect()
-    }
-
-    pub fn projector_lag_ms(&self, families: &[Family], now: i64) -> Option<i64> {
-        families
-            .iter()
-            .filter_map(|family| self.projector_updates.get(family.as_str()))
-            .map(|at| now.saturating_sub(*at).max(0))
-            .max()
-    }
+#[derive(Debug, PartialEq)]
+pub(super) struct Row {
+    pub chunk: i64,
+    pub bucket: i64,
+    pub cluster: ClusterKey,
+    pub mask: i64,
+    pub stratum: Option<String>,
+    pub facts: u64,
+    pub values: Values,
 }
 
-/// Plans each family/tier interval once. Separate comparison windows do not
-/// make the reader walk the gap between them.
-#[derive(Default)]
-pub(in crate::server::evals) struct ScanPlan(BTreeMap<(Tier, Family), Vec<Bounds>>);
-
-impl ScanPlan {
-    pub fn require(&mut self, tier: Tier, families: &[Family], bounds: Bounds) {
-        if bounds.from_ms < bounds.to_ms {
-            for family in families {
-                self.0.entry((tier, *family)).or_default().push(bounds);
-            }
-        }
-    }
-
-    pub async fn read(
-        self,
-        store: &Store,
-        snapshot: &mut ReadSnapshot,
-        budget: &mut Budget,
-    ) -> Result<Data, Failure> {
-        let mut data = Data::default();
-        for (key, bounds) in self.0 {
-            let mut partitions = Vec::new();
-            for bounds in merge_bounds(bounds) {
-                partitions.push(load(store, snapshot, budget, key, bounds).await?);
-            }
-            data.0.insert(key, partitions);
-        }
-        Ok(data)
-    }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Marker {
+    at_ms: i64,
+    component: String,
+    change: String,
 }
 
-fn merge_bounds(mut ranges: Vec<Bounds>) -> Vec<Bounds> {
-    ranges.sort_unstable();
-    let mut merged: Vec<Bounds> = Vec::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut()
-            && range.from_ms <= last.to_ms
-        {
-            last.to_ms = last.to_ms.max(range.to_ms);
-        } else {
-            merged.push(range);
-        }
-    }
-    merged
+pub(in crate::server::evals) struct Data {
+    pub(super) scan: Scan,
+    rows: BTreeMap<Family, Vec<Row>>,
+    excluded: Vec<(Family, i64, u64)>,
+    capture: (i64, i64),
+    markers: Vec<Marker>,
 }
-
-pub(in crate::server::evals) struct Row {
-    pub rollup: EvalRollupRow,
-    pub cluster: Option<matrix_evals_stats::ClusterKey>,
-}
-
-struct Partition {
-    bounds: Bounds,
-    complete_through: i64,
-    rows: Vec<Row>,
-}
-
-#[derive(Default)]
-pub(in crate::server::evals) struct Data(BTreeMap<(Tier, Family), Vec<Partition>>);
 
 impl Data {
-    pub fn covers(&self, tier: Tier, families: &[Family], bounds: Bounds) -> bool {
-        bounds.from_ms >= bounds.to_ms
-            || families.iter().all(|family| {
-                self.0.get(&(tier, *family)).is_some_and(|partitions| {
-                    partitions.iter().any(|p| {
-                        p.bounds.from_ms <= bounds.from_ms && p.complete_through >= bounds.to_ms
-                    })
-                })
-            })
-    }
-
-    pub fn rows(
-        &self,
-        tier: Tier,
-        families: &[Family],
-        bounds: Bounds,
-    ) -> impl Iterator<Item = &Row> {
-        families
-            .iter()
-            .filter_map(move |family| self.0.get(&(tier, *family)))
-            .flatten()
-            .flat_map(move |part| {
-                let from = part
-                    .rows
-                    .partition_point(|row| row.rollup.bucket_start_ms < bounds.from_ms);
-                let to = part
-                    .rows
-                    .partition_point(|row| row.rollup.bucket_start_ms < bounds.to_ms);
-                &part.rows[from..to]
-            })
-    }
-
-    pub fn capture_drop_rate(&self, bounds: Bounds) -> Option<f64> {
-        let families = [Family::LaneHealth];
-        if !self.covers(Tier::Daily, &families, bounds) {
-            return None;
+    /// Runs the statements of `scan`. When an answer would have too many rows,
+    /// its time is split: all values are counts and sums, so parts add up.
+    pub async fn read(
+        scan: Scan,
+        vela: &Reader,
+        anchor: Option<&Anchor>,
+        deadline: Instant,
+    ) -> Result<Self, Failure> {
+        let mut data = Self {
+            rows: BTreeMap::new(),
+            excluded: Vec::new(),
+            capture: (0, 0),
+            markers: Vec::new(),
+            scan,
+        };
+        let Some(bounds) = data.scan.bounds() else {
+            return Ok(data);
+        };
+        let mut branches = data.scan.branches(bounds)?;
+        if let Some(anchor) = anchor {
+            branches.insert(0, data.scan.anchor(anchor)?);
         }
-        let (emitted, dropped) = self
-            .rows(Tier::Daily, &families, bounds)
-            .filter(|row| row.rollup.dims["lane"] == "capture")
-            .fold((0_f64, 0_f64), |(emitted, dropped), row| {
-                (
-                    emitted + row.rollup.stats.get("emitted").map_or(0., |m| m.sum as f64),
-                    dropped + row.rollup.stats.get("dropped").map_or(0., |m| m.sum as f64),
-                )
-            });
+        let mut running = FuturesUnordered::new();
+        let run = |branches: Vec<Branch>, range: Bounds| async move {
+            let names: BTreeSet<_> = branches.iter().map(|(name, _)| *name).collect();
+            let text: Vec<_> = branches.into_iter().map(|(_, sql)| sql).collect();
+            let answer = ask(vela, &text.join("\nUNION ALL\n"), deadline).await;
+            (answer, names, range)
+        };
+        let (mut statements, mut rows, mut anchored) = (0, 0, anchor.is_none());
+        for statement in pack(branches) {
+            statements += 1;
+            running.push(run(statement, bounds));
+        }
+        while let Some((answer, names, range)) = running.next().await {
+            match answer? {
+                Answer::Complete(all) => {
+                    rows += all.len();
+                    if rows > MAX_ROWS {
+                        return Err(Failure::VELA_TOO_MUCH);
+                    }
+                    for row in &all {
+                        anchored |= data.push(row).ok_or(Failure::VELA_UNAVAILABLE)?;
+                    }
+                }
+                Answer::Truncated => {
+                    let step = (range.to_ms - range.from_ms) / PARTS + 1;
+                    if step < MIN_RANGE_MS {
+                        return Err(Failure::VELA_TOO_MUCH);
+                    }
+                    for part in (0..PARTS).map(|at| {
+                        let from = range.from_ms + at * step;
+                        Bounds::new(from, (from + step).min(range.to_ms))
+                    }) {
+                        let mut branches = data.scan.branches(part)?;
+                        branches.retain(|(name, _)| names.contains(name));
+                        if let Some(anchor) = anchor
+                            && part.from_ms == range.from_ms
+                            && names.contains(&[kind::ANCHOR, 0, 0, 0])
+                        {
+                            branches.push(data.scan.anchor(anchor)?);
+                        }
+                        for statement in pack(branches) {
+                            statements += 1;
+                            running.push(run(statement, part));
+                        }
+                    }
+                    if statements > MAX_STATEMENTS {
+                        return Err(Failure::VELA_TOO_MUCH);
+                    }
+                }
+            }
+        }
+        drop(running);
+        if !anchored {
+            tracing::warn!("Vela does not have an eval fact that was sent to it");
+            return Err(Failure::VELA_INCOMPLETE);
+        }
+        for rows in data.rows.values_mut() {
+            rows.sort_by_key(|row| row.bucket);
+        }
+        data.markers.sort_by(|a, b| b.cmp(a));
+        data.markers.truncate(MARKERS);
+        Ok(data)
+    }
+
+    /// Whether the row says that the anchor is there. `None` is a row that no
+    /// statement here asks for.
+    fn push(&mut self, row: &[Value]) -> Option<bool> {
+        let int = |at: usize| row.get(at)?.as_i64();
+        let text = |at: usize| row.get(at)?.as_str().map(str::to_owned);
+        let (bucket, facts) = (int(3)?, u64::try_from(int(8)?).ok()?);
+        match int(0)? {
+            kind::ANCHOR => return Some(facts > 0),
+            kind::EXCLUDED => self
+                .excluded
+                .push((Family::parse(&text(7)?)?, bucket, facts)),
+            kind::CAPTURE => {
+                self.capture.0 += int(FIXED).unwrap_or(0);
+                self.capture.1 += int(FIXED + 1).unwrap_or(0);
+            }
+            kind::MARKER => {
+                if let (Some(component), Some(change)) = (text(4), text(7)) {
+                    self.markers.push(Marker {
+                        at_ms: bucket,
+                        component,
+                        change,
+                    });
+                }
+            }
+            kind @ (kind::SUMS | kind::HISTOGRAM) => {
+                let family = *Family::ALL.get(usize::try_from(int(1)?).ok()?)?;
+                let values = if kind == kind::SUMS {
+                    let mut all = Vec::new();
+                    for [count, sum] in row.get(FIXED..)?.as_chunks().0 {
+                        // Shorter families have no value in the last columns.
+                        all.push((count.as_u64().unwrap_or(0), sum.as_i64().unwrap_or(0)));
+                    }
+                    Values::Sums(all)
+                } else {
+                    Values::Histogram {
+                        bits: u32::try_from(int(FIXED)?).ok()?,
+                        measure: usize::try_from(int(FIXED + 1)?).ok()?,
+                    }
+                };
+                self.rows.entry(family).or_default().push(Row {
+                    chunk: int(2)?,
+                    bucket,
+                    cluster: ClusterKey {
+                        session_id: text(4)?,
+                        session_created_at_ms: int(5)?,
+                    },
+                    mask: int(6)?,
+                    stratum: text(7),
+                    facts,
+                    values,
+                });
+            }
+            _ => return None,
+        }
+        Some(false)
+    }
+
+    pub(super) fn rows(&self, family: Family, bounds: Bounds) -> &[Row] {
+        let Some(rows) = self.rows.get(&family) else {
+            return &[];
+        };
+        let at = |ms| rows.partition_point(|row| row.bucket < ms);
+        &rows[at(bounds.from_ms)..at(bounds.to_ms)]
+    }
+
+    /// Facts of these families that name no session.
+    pub fn excluded(&self, families: &[Family], bounds: Bounds) -> u64 {
+        self.excluded
+            .iter()
+            .filter(|(family, at, _)| {
+                families.contains(family) && (bounds.from_ms..bounds.to_ms).contains(at)
+            })
+            .map(|(_, _, facts)| facts)
+            .sum()
+    }
+
+    pub fn capture_drop_rate(&self) -> Option<f64> {
+        let (emitted, dropped) = (self.capture.0 as f64, self.capture.1 as f64);
         (emitted + dropped > 0.0).then_some(dropped / (emitted + dropped))
+    }
+
+    /// The newest releases, the last one first.
+    pub fn markers(&self) -> Vec<Value> {
+        let all = self.markers.iter().map(
+            |one| json!({"at_ms": one.at_ms, "component": one.component, "change": one.change}),
+        );
+        all.collect()
     }
 }
 
-async fn load(
-    store: &Store,
-    snapshot: &mut ReadSnapshot,
-    budget: &mut Budget,
-    (tier, family): (Tier, Family),
-    bounds: Bounds,
-) -> Result<Partition, Failure> {
-    let mut partition = Partition {
-        bounds,
-        complete_through: bounds.from_ms,
-        rows: Vec::new(),
-    };
-    let mut state = None;
-    let families = [family];
-    loop {
-        let limit = budget.remaining().min(EVAL_ROLLUP_PAGE_SIZE);
-        if limit == 0 {
-            return Ok(partition);
-        }
-        let query = |after| EvalRollupPage {
-            families: &families,
-            from_ms: bounds.from_ms,
-            to_ms: bounds.to_ms,
-            after,
-            limit,
-        };
-        let (rows, more) = if tier == Tier::SessionDaily {
-            let Ok(result) = timeout_at(
-                budget.deadline(),
-                store.eval_session_rollup_page(&mut snapshot.ledger, query(state.as_ref())),
-            )
-            .await
-            else {
-                return Ok(partition);
-            };
-            let (rows, more) = result.map_err(Failure::storage)?;
-            state = rows.last().filter(|_| more).cloned();
-            (
-                rows.into_iter()
-                    .map(|row| Row {
-                        rollup: row.rollup,
-                        cluster: Some(matrix_evals_stats::ClusterKey {
-                            session_id: row.session_id,
-                            session_created_at_ms: row.session_created_at_ms,
-                        }),
-                    })
-                    .collect(),
-                more,
-            )
-        } else {
-            let grain = if tier == Tier::Daily {
-                EvalRollupGrain::Daily
-            } else {
-                EvalRollupGrain::Hourly
-            };
-            let Ok(result) = timeout_at(
-                budget.deadline(),
-                store.eval_rollup_page(
-                    &mut snapshot.ledger,
-                    grain,
-                    EvalRollupPage {
-                        families: &families,
-                        from_ms: bounds.from_ms,
-                        to_ms: bounds.to_ms,
-                        after: partition.rows.last().map(|row| &row.rollup),
-                        limit,
-                    },
-                ),
-            )
-            .await
-            else {
-                return Ok(partition);
-            };
-            let (rows, more) = result.map_err(Failure::storage)?;
-            (
-                rows.into_iter()
-                    .map(|rollup| Row {
-                        rollup,
-                        cluster: None,
-                    })
-                    .collect::<Vec<_>>(),
-                more,
-            )
-        };
-        budget.account_rows(rows.len());
-        if let Some(last) = rows.last() {
-            partition.complete_through = last.rollup.bucket_start_ms;
-        }
-        partition.rows.extend(rows);
-        if !more {
-            partition.complete_through = bounds.to_ms;
-            return Ok(partition);
+/// As few statements as the limit on their length allows.
+fn pack(branches: Vec<Branch>) -> Vec<Vec<Branch>> {
+    let mut all: Vec<Vec<Branch>> = Vec::new();
+    let mut length = 0;
+    for branch in branches {
+        length += branch.1.len();
+        match all.last_mut() {
+            Some(last) if length <= MAX_STATEMENT => last.push(branch),
+            _ => {
+                length = branch.1.len();
+                all.push(vec![branch]);
+            }
         }
     }
+    all
 }
 
 pub(in crate::server::evals) fn partial(at: i64, step: i64, watermark: i64, now: i64) -> bool {

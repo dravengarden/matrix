@@ -17,40 +17,60 @@ process. The 24-hour capture counts come from persisted capture intervals.
 Each projector reports elapsed milliseconds since its state was recorded,
 the number of projected rows and its last error code, if any. `facts_24h`
 counts by family using fact observation time. Only families with rows appear.
-The rollup watermark and pending-work counts report processing progress.
-Session-daily coverage lists materialized or sealed UTC ranges and reports
-late facts and facts without a session incarnation. The registry and schema
-fields describe active packs and supported fact families. Lane totals use
-the preceding 24 closed UTC hours and estimate p95 lag from log2 histograms.
+`vela` says whether the reads work: `configured`, `readable`, an `error` code,
+the facts that were not sent yet and the age of the oldest one. All other
+fields come from the ledger, so the page also works when Vela does not. Lane
+totals are for the last 24 hours and estimate p95 lag from log2 histograms.
+The registry and schema fields describe active packs and supported fact
+families.
 
 `evals.mode` is an operator-host setting that takes effect on restart.
 In `off` mode the read reports process counters and empty ledger diagnostics.
-In `monitor` and `full`, the Controller folds dirty closed hours every five
-minutes and merges their daily totals from hourly data. Retention removes
-expired raw facts, account-window observations and hourly rollups. Daily
-rollups are kept. Account windows without a numeric `usedPercent` are skipped.
+Account windows without a numeric `usedPercent` are skipped.
 
-If hourly retention removes an hour from a day that still accepts raw facts,
-its contribution stays available to that day's totals until the day closes
-to late facts.
+## Facts in Vela
 
-## Copy in Vela
+The Controller writes facts to its ledger (`evals.sqlite`, or PostgreSQL), sends
+them to a Vela collector on the same host, and computes every number of the
+reads below from the facts in Vela. There are no local rollups.
 
-`--evals-vela-url` (`MATRIX_EVALS_VELA_URL`) names a Vela collector on the
-same host, for example `http://127.0.0.1:4318`. Only `http` on a loopback
-address is accepted. In `monitor` and `full` mode the Controller then sends
-every fact to it as an OTLP log record: service `matrix-evals`, event
-`matrix.eval.fact`, the envelope as plain attributes, dimensions as
-`dim.<name>` and measures as `measure.<name>`. The first run sends all
-retained facts. A fact is sent about one minute after the ledger takes it.
+| Setting | Meaning |
+| --- | --- |
+| `--evals-vela-url`, `MATRIX_EVALS_VELA_URL` | Collector that gets the facts, for example `http://127.0.0.1:4318`. Only `http` on a loopback address. |
+| `--vela-data-dir`, `MATRIX_VELA_DATA_DIR` | Data directory of that collector, the same setting as for the [UI logs](telemetry-plugins.md). The Controller needs to read it. |
+| `--vela-bin`, `MATRIX_VELA_BIN` | Program that reads it, default `vela`. |
+| `evals.raw_retention_days` | Days that a fact stays in the ledger after it was written, default 14. Applies only to facts that were sent. |
 
-The ledger is the record. Matrix never reads the copy, and digests and
-account-window reset times are not in it. `evals.health` lists the copy as
-projector `copy.vela`; error `delivery` means that the collector refused a
-batch or did not answer, and the Controller tries that batch again.
+In `monitor` and `full` mode the Controller sends every fact as an OTLP log
+record: service `matrix-evals`, event `matrix.eval.fact`, the envelope as plain
+attributes, dimensions as `dim.<name>` and measures as `measure.<name>`. With
+SQLite a fact is sent a few seconds after the ledger takes it. PostgreSQL has
+concurrent writers, so facts wait one minute there.
+
+A fact that was not sent is never deleted. Without a collector the ledger grows
+without limit. `evals.health` lists the sender as projector `copy.vela`; error
+`delivery` means that the collector refused a batch or did not answer, and the
+Controller tries that batch again. Release markers always stay in the ledger,
+and so do the ids of sessions and the keyed hashes of user texts, because
+later facts depend on them.
 
 Give the stream `sync_interval = "0s"` in Vela, so an accepted batch is on
-disk before the position advances, and a `max_age` of 365 days.
+disk before the position advances, and a `max_age` of 365 days. The reads
+start `vela sql`, at most three at a time together with the reads of the UI
+logs, each with four threads, 512 MiB of
+memory and what is left of the 15 seconds that a read may take. An answer is
+used only if Vela calls it complete. Too many rows for one answer make the
+Controller split the time. Everything else is an error with HTTP 503:
+
+| Code | Meaning |
+| --- | --- |
+| `evals_vela_not_configured` | No data directory is set. |
+| `evals_vela_unavailable` | The program did not start, or could not read the store. |
+| `evals_vela_timeout` | The read ran out of time. |
+| `evals_vela_incomplete` | Vela skipped data, or does not have a fact that was sent to it, for example because the directory is wrong. Also when a window starts before the oldest day that Vela keeps after it deleted older ones. |
+| `evals_vela_too_much` | The answer has too many rows also after splitting. |
+
+Capture, projection and turns do not depend on Vela.
 
 ## Metric registry
 
@@ -81,12 +101,12 @@ descriptive in v1.
 identifiers and observation counts for the requested metric term. By default
 it uses the numerator and the last seven days. Pass `side=denominator`
 for a metric with a denominator, or narrow to a declared `dim` and `value`.
-The server samples up to 20,000 of the newest matching visible facts and
-orders session incarnations deterministically by hash. Product Operators
+All matching facts of the window, at most 90 days, count. Session incarnations
+are ordered deterministically by hash. Product Operators
 only receive sessions they can access. The result contains no session content.
 
 Use the same filters with `next_cursor` to continue. The cursor pins the
-time bounds and expires when the registry digest or rollup watermark changes.
+time bounds and expires when the registry digest or the watermark changes.
 
 ## Metric reads
 
@@ -104,12 +124,12 @@ The aggregate reads require an Operator or Owner and report installation-wide
 aggregates. Modes `monitor` and `full` serve reads. In mode `off` these reads
 return HTTP 409 with `evals_off`.
 
-Resolved windows echo their UTC alignment and processing watermark. A
-session-daily interval requires complete tier coverage for every family and
-day of the window. When coverage is missing the daily tier supplies point
-estimates for the whole window, subject to the statistic's requirements.
-Hourly results supply point estimates. A per-session mean requires session
-incarnations, so identity-free tiers report `session_identity_unavailable`.
+Resolved windows echo their UTC alignment and processing watermark. A window
+has at most 365 days, and an exemplar window at most 90 days. Daily and hourly
+series both have confidence intervals where a bucket has enough sessions.
+Control limits need the 28 days before the window, so a window that reaches
+back almost a year has none (`short_baseline`). A response may be up to 15
+seconds old.
 
 Filters accept up to 16 CSV values each. A session-origin filter can narrow
 the metric population. Compact responses are capped at 10 KiB and full

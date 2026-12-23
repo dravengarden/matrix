@@ -1,0 +1,449 @@
+//! One data directory over several starts, with each domain in either place.
+use std::path::Path;
+
+use super::*;
+use crate::{
+    project_placement::Policy,
+    server::{
+        home_admission_http::startup::OpenedHomeAdmission,
+        principal::tests::{open, state, store},
+    },
+    store::{agent_api_operations::Admission, fixtures::session},
+};
+
+const REFUSED: &str = "rollback_release_unverified";
+
+struct Server {
+    store: Store,
+    placement: project_placement::Store,
+    domains: Arc<HomeDomains>,
+    home: OpenedHomeAdmission,
+}
+
+fn args(dir: &Path) -> ServeArgs {
+    let mut args = ServeArgs::test_plugin_check(dir);
+    let config = dir.join("home.json");
+    std::fs::write(&config, json!({"state_dir": state(dir)}).to_string()).unwrap();
+    args.home_admission_config = Some(config);
+    args.ledger_reader_floor = Some(dir.join("floor"));
+    args
+}
+
+/// The database with its log.
+fn move_ledger(from: &Path, to: &Path) {
+    for name in ["home.sqlite3-shm", "home.sqlite3-wal", "home.sqlite3"] {
+        match std::fs::rename(from.join(name), to.join(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            moved => moved.unwrap(),
+        }
+    }
+}
+
+fn set_floor(dir: &Path, reader: u32) {
+    let text = json!({"schema": 1, "readerSchema": reader}).to_string();
+    std::fs::write(dir.join("floor"), text).unwrap();
+}
+
+impl Server {
+    /// In the order of a real start. The answers before the Home is open are
+    /// those of the last server.
+    async fn start(dir: &Path) -> Self {
+        let args = args(dir);
+        let store = store(dir).await;
+        super::super::startup_restore::locate_moved(&args, &store)
+            .await
+            .unwrap();
+        let (placement, files) = open_placement(&args).unwrap();
+        let before = answers(&store, &placement).await;
+        let home = open(dir).await;
+        let domains = connect(Some(&store), &placement, files, &home.service).await;
+        assert_eq!(answers(&store, &placement).await, before);
+        Self {
+            store,
+            placement,
+            domains: domains.unwrap(),
+            home,
+        }
+    }
+
+    /// Everything a request could ask.
+    async fn answers(&self) -> Value {
+        answers(&self.store, &self.placement).await
+    }
+
+    async fn stop(self) {
+        let runtime = Arc::downgrade(&self.home.runtime().unwrap());
+        drop(self);
+        for _ in 0..4_000 {
+            if runtime.strong_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("something still uses the Home");
+    }
+
+    /// What a later release does, which writes all formats.
+    async fn move_there(&self, domain: Domain) {
+        let parts = &self.domains.parts;
+        let home = parts.files.places.home.clone().unwrap();
+        let floor = parts.files.floor.clone().unwrap();
+        let (store, ledger) = (&parts.store, &parts.ledger);
+        match domain {
+            Domain::Placement => parts
+                .placement(move |own| {
+                    let places = &own.files.places;
+                    own.placement
+                        .move_to_home_for_test(places, &own.ledger, &floor)
+                })
+                .await
+                .unwrap(),
+            Domain::Receipts => {
+                let moved = store.move_receipts_for_test(&home, ledger, &floor).await;
+                assert!(moved.unwrap().receipts > 0);
+            }
+            Domain::Experiments => store
+                .move_experiments_for_test(&home, ledger, &floor)
+                .await
+                .unwrap(),
+        }
+    }
+
+    async fn places(&self) -> [DomainPlace; 3] {
+        let mut places = [DomainPlace::Lost; 3];
+        for (at, domain) in Domain::ALL.into_iter().enumerate() {
+            places[at] = self.domains.parts.place(domain).await.unwrap();
+        }
+        places
+    }
+
+    /// One more of each kind.
+    async fn change(&self, number: usize) {
+        let operation = format!("operation-{number}");
+        let admitted = self
+            .store
+            .admit_agent_operation("owner", "one", &operation, "hash")
+            .await
+            .unwrap();
+        assert!(matches!(admitted, Admission::New));
+        self.store
+            .finish_agent_operation("owner", "one", &operation, &json!({"answer": number}))
+            .await
+            .unwrap();
+        let placement = self.placement.clone();
+        spawn_blocking(move || {
+            let revision = placement.snapshot().revision;
+            placement.update(&revision, format!("m{number}"), Policy::default(), true)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+}
+
+async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
+    let mut receipts = Vec::new();
+    for number in 0..8 {
+        let operation = format!("operation-{number}");
+        let receipt = store
+            .agent_operation_receipt("owner", "one", &operation)
+            .await
+            .unwrap();
+        receipts.push(json!([receipt.is_some(), receipt.flatten()]));
+    }
+    let experiments = store.list_experiments("owner", None, None, 10, 0).await;
+    json!({
+        "receipts": receipts,
+        "experiments": experiments.unwrap(),
+        "placement": placement.snapshot(),
+    })
+}
+
+async fn seeded(dir: &Path) -> Server {
+    set_floor(dir, ledger_format::EXPERIMENTS);
+    let first = store(dir).await;
+    first.insert_session(&session("one")).await.unwrap();
+    drop(first);
+    let server = Server::start(dir).await;
+    server.change(0).await;
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_mix_of_places_is_served_over_restarts() {
+    use DomainPlace::{Home, Main};
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut server = seeded(dir).await;
+    let mut places = [Main; 3];
+    for (at, domain) in Domain::ALL.into_iter().enumerate() {
+        server.move_there(domain).await;
+        places[at] = Home;
+        server.change(at + 1).await;
+        let answers = server.answers().await;
+        server.stop().await;
+        server = Server::start(dir).await;
+        assert_eq!(server.places().await, places);
+        assert_eq!(server.answers().await, answers);
+    }
+    server.change(4).await;
+    for (at, domain) in Domain::ALL.into_iter().enumerate() {
+        let answers = server.answers().await;
+        // The way back needs neither a format in `WRITES` nor a floor.
+        set_floor(dir, 0);
+        for _ in 0..2 {
+            let back = server.domains.move_to(domain, Target::Main).await;
+            back.unwrap().unwrap();
+        }
+        places[at] = Main;
+        assert_eq!(server.answers().await, answers);
+        server.stop().await;
+        server = Server::start(dir).await;
+        assert_eq!(server.places().await, places);
+        assert_eq!(server.answers().await, answers);
+        server.change(at + 5).await;
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_this_release_writes_can_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = seeded(dir.path()).await;
+    let answers = server.answers().await;
+    let status = server.domains.status().await.unwrap();
+    assert_eq!(status["floor"], ledger_format::EXPERIMENTS);
+    for (domain, name) in Domain::ALL
+        .into_iter()
+        .zip(["placement", "receipts", "experiments"])
+    {
+        let may_move = ledger_format::WRITES.contains(&domain.format());
+        assert_eq!(
+            status["domains"][name],
+            json!({"place": "main", "format": domain.format(), "may_move": may_move})
+        );
+        let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
+        if let Err(error) = &moved {
+            assert_eq!(error.to_string(), REFUSED);
+        }
+        assert_eq!(moved.is_ok(), may_move, "{name}");
+    }
+    assert_eq!(server.answers().await, answers);
+    // Without the floor nothing moves, whatever this release writes.
+    set_floor(dir.path(), ledger_format::PREFERENCES);
+    for domain in Domain::ALL {
+        server
+            .domains
+            .move_to(domain, Target::Main)
+            .await
+            .unwrap()
+            .unwrap();
+        let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
+        assert_eq!(moved.unwrap_err().to_string(), REFUSED);
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_who_goes_away_does_not_cut_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = seeded(dir.path()).await;
+    for domain in Domain::ALL {
+        server.move_there(domain).await;
+        let answers = server.answers().await;
+        {
+            // Asked once, so that the move has begun, and then dropped.
+            let mut call = Box::pin(server.domains.move_to(domain, Target::Main));
+            assert!(futures::poll!(&mut call).is_pending());
+            let second = server.domains.move_to(domain, Target::Main).await;
+            assert_eq!(second.unwrap_err(), Busy);
+        }
+        drop(server.domains.moving.lock().await);
+        let place = server.domains.parts.place(domain).await.unwrap();
+        assert_eq!(place, DomainPlace::Main);
+        assert_eq!(server.answers().await, answers);
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let server = seeded(dir).await;
+    for domain in Domain::ALL {
+        server.move_there(domain).await;
+    }
+    let answers = server.answers().await;
+    server.stop().await;
+
+    let args = args(dir);
+    // The log can stay behind with committed rows: a connection that only reads
+    // does not fold it into the file when it closes last.
+    let ledger = state(dir).join("home.sqlite3");
+    let aside = dir.join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    move_ledger(&state(dir), &aside);
+    std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
+    let store = store(dir).await;
+    super::super::startup_restore::locate_moved(&args, &store)
+        .await
+        .unwrap();
+    let (placement, files) = open_placement(&args).unwrap();
+    // Nothing is taken for new, and no Machine may do anything.
+    assert!(placement.snapshot().unavailable);
+    let receipt = store.agent_operation_receipt("owner", "one", "operation-0");
+    assert!(
+        receipt
+            .await
+            .unwrap_err()
+            .is::<crate::store::LedgerUnavailable>()
+    );
+    std::fs::remove_file(&ledger).unwrap();
+    move_ledger(&aside, &state(dir));
+
+    let home = open(dir).await;
+    let domains = connect(Some(&store), &placement, files, &home.service)
+        .await
+        .unwrap();
+    for domain in Domain::ALL {
+        // Asked for the place it already has, a move only looks again.
+        for wait in [0, 1_100] {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let _ = domains.move_to(domain, Target::Home).await.unwrap();
+        }
+        let place = domains.parts.place(domain).await.unwrap();
+        assert_eq!(place, DomainPlace::Home, "{domain:?}");
+    }
+    let server = Server {
+        store,
+        placement,
+        domains,
+        home,
+    };
+    assert_eq!(server.answers().await, answers);
+    server.stop().await;
+}
+
+/// A runtime of its own, so that it can end like the process does.
+fn runtime() -> tokio::runtime::Runtime {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(2).enable_all().build().unwrap()
+}
+
+/// Wait until nothing of an ended server holds the ledger.
+async fn released(dir: &Path) {
+    let lease = std::fs::File::open(state(dir)).unwrap();
+    for _ in 0..4_000 {
+        if lease.try_lock().is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("something still holds the ledger");
+}
+
+/// Begin to move `domain`, and stop before the ledger has committed that. The
+/// stop is cut at its deadline if `cut`, and the commit follows only then.
+/// Returns the answers from before.
+fn stop_during_a_move(dir: &Path, domain: Domain, target: Target, cut: bool) -> Value {
+    use crate::{actor_ledger::WriteClass, server::stop_deadline};
+    use std::{sync::mpsc, time::Duration};
+
+    let runtime = runtime();
+    let (go, held) = mpsc::channel::<()>();
+    let (entered, holding) = mpsc::channel();
+    let answers = runtime.block_on(async {
+        let server = Arc::new(seeded(dir).await);
+        if target == Target::Main {
+            server.move_there(domain).await;
+        }
+        let answers = server.answers().await;
+        let ledger = server.domains.parts.ledger.clone();
+        tokio::spawn(async move {
+            let hold = move |_: &mut crate::actor_ledger::HomeWriter| {
+                entered.send(())?;
+                Ok(held.recv()?)
+            };
+            ledger.write_async(WriteClass::Control, hold).await
+        });
+        spawn_blocking(move || holding.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let own = Arc::clone(&server);
+        let moving = tokio::spawn(async move {
+            match target {
+                Target::Main => own.domains.move_to(domain, target).await.unwrap().unwrap(),
+                Target::Home => own.move_there(domain).await,
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!moving.is_finished());
+
+        let (signal, _shutdown, stop) = stop_deadline::channel();
+        signal.send(true).unwrap();
+        if !cut {
+            go.send(()).unwrap();
+        }
+        // The Home first, then the operator endpoint, which waits for its request.
+        let serving = async {
+            server.home.shutdown().await.unwrap();
+            moving.await.unwrap();
+        };
+        let share = Duration::from_millis(if cut { 100 } else { 7_000 });
+        let served = stop.within(share, "serving", serving).await;
+        assert_eq!(served.is_none(), cut);
+        answers
+    });
+    runtime.shutdown_background();
+    // The ledger still does what it has accepted. Without the sender the write
+    // that held it fails, and the move behind it goes on.
+    drop(go);
+    answers
+}
+
+#[test]
+fn a_stop_during_a_move_is_settled_by_the_next_start() {
+    for domain in Domain::ALL {
+        for target in [Target::Main, Target::Home] {
+            for cut in [false, true] {
+                let case = format!("{domain:?} to {target:?}, cut {cut}");
+                let dir = tempfile::tempdir().unwrap();
+                let dir = dir.path();
+                let before = stop_during_a_move(dir, domain, target, cut);
+                runtime().block_on(async {
+                    released(dir).await;
+                    let server = Server::start(dir).await;
+                    let place = server.domains.parts.place(domain).await.unwrap();
+                    let settled = [DomainPlace::Main, DomainPlace::Home].contains(&place);
+                    assert!(settled, "{case}: {place:?}");
+                    if !cut {
+                        assert_eq!(place, target.place(), "{case}");
+                    }
+                    assert_eq!(server.answers().await, before, "{case}");
+                    server.change(1).await;
+                    // It can be repeated, and the place does not change again.
+                    match target {
+                        Target::Main => {
+                            let back = server.domains.move_to(domain, target).await;
+                            back.unwrap().unwrap();
+                        }
+                        Target::Home if place == DomainPlace::Main => {
+                            server.move_there(domain).await;
+                        }
+                        Target::Home => {}
+                    }
+                    let answers = server.answers().await;
+                    server.stop().await;
+                    released(dir).await;
+                    let server = Server::start(dir).await;
+                    let place = server.domains.parts.place(domain).await.unwrap();
+                    assert_eq!(place, target.place(), "{case}");
+                    assert_eq!(server.answers().await, answers, "{case}");
+                    server.stop().await;
+                });
+            }
+        }
+    }
+}

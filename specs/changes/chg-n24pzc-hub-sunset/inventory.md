@@ -99,7 +99,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_timer_restart`, `session_cancelled_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
@@ -186,7 +186,7 @@ Fields of `AppState` in `rt/state.rs`:
 | `runtime_router`, `machine_control`, `machine_snapshots`, `supervisor`, `colocated_machines`, `runtime_health`, `capacity_runtime` | Stay in Core: Machine links and live capacity | — |
 | `notifications`, `web_push` | Core delivery of `principal` effects | 10 |
 | `product_authentication`, `oidc_transactions`, `oidc_native_handoffs`, `device_authorizations`, `device_access` | Stay in Core auth | — |
-| `agent_api`, `zed_adapter_socket`, `web_root`, `web_roots`, `code`, `code_buffers`, `code_navigation_admission`, `observability`, `observability_cache`, `performance_reader`, `frontend_performance_store`, `logs_dir`, `ui_logs`, `upgrade_overview_cache` | Stay at the edge; no product state | — |
+| `agent_api`, `zed_adapter_socket`, `web_root`, `web_roots`, `code`, `code_buffers`, `code_navigation_admission`, `observability`, `observability_cache`, `performance_reader`, `frontend_performance_store`, `logs_dir`, `ui_logs`, `evals`, `upgrade_overview_cache` | Stay at the edge; no product state | — |
 | `service_id`, `service_config`, `service_config_path`, `shutdown`, `public_origins`, `product_auth_enabled`, `allow_colocated_trusted_unattended`, `query_fixture` | Configuration; stays | — |
 
 Statics that hold changing state. Compiled patterns, parsed tables, name
@@ -283,7 +283,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Agent API jobs `api/agent_api/` (`code_reads`, `code_reads/codex_push`, `code_reads/post_edit_inspect`, `control/apply`, `query/checker`, `sandbox`), `src/agent_mcp.rs`, `src/agent_mcp/binding.rs`, `rt/capability_exposure.rs` | Stays at the edge; a durable result is an effect | 10 |
 | Client sockets `rt/client_ws.rs`, `rt/client_ws/fanout.rs`, `rt/client_commands/open.rs` | Stays at the edge; reads committed state | 7 |
 | Code tools `components/server-code/`, `components/server-code-buffers/`, `src/code_adapter.rs`, `src/code_review/git.rs`, `rt/spec_review/vasco.rs`, `src/workspace_extensions/runtime.rs` | Stays in Core; no durable state | — |
-| Telemetry and logs `components/server-telemetry/`, `components/sqlite-observe/`, `src/logs/` (`capture`, `source`), `src/observability.rs`, `src/observability_overview.rs`, `src/performance_query.rs`, `src/ui_logs.rs`, `src/ui_logs/writer.rs`, `rt/signal_digest` | Stays in Core; not session state | — |
+| Telemetry and logs `components/server-telemetry/`, `components/sqlite-observe/`, `src/logs/` (`capture`, `source`), `src/observability.rs`, `src/observability_overview.rs`, `src/performance_query.rs`, `src/ui_logs.rs`, `src/vela.rs`, `rt/signal_digest` | Stays in Core; not session state | — |
 | Configuration `src/config/file_buffers.rs`, `src/config/handle.rs` | Stays in Core | — |
 | Process start `components/server/src/server.rs`, `components/server-runtime/src/server.rs` | Stays; starts only what is left in this table | 11 |
 | Home `components/server-runtime/src/actor_runtime/` (`mod`, `maintenance`), home admission | Stays; it is the new system | — |

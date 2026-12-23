@@ -237,7 +237,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | 工作区扩展     | GitHub —— 通过 Machine 现有的 GitHub CLI 会话处理 PR、Issue 与 Actions                          |
 | Machine 浏览器 | Machine browser —— 由所有者操作的 Chromium，用于账号登录，按账号隔离                             |
 | 身份认证       | [Better Auth](examples/authentication/better-auth/README.md)、Passkeys、Password、Google、Apple —— 已签名纯数据本地与 OIDC 登录（[总览](examples/authentication/README.md)） |
-| 遥测           | 默认采用本地 Clio 观测；可选已签名 OTLP 导出插件（[契约](docs/telemetry-plugins.md)）              |
+| 遥测           | 默认采用本地观测；可选已签名 OTLP 导出插件（[契约](docs/telemetry-plugins.md)）              |
 
 在[官网](https://dravengarden.github.io/matrix/#ecosystem)浏览所有插件及其实时版本。
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-pub(super) fn canonical(value: &impl Serialize) -> Result<String> {
+pub(in crate::store) fn canonical(value: &impl Serialize) -> Result<String> {
     fn encode(out: &mut String, v: &Value) -> Result<()> {
         match v {
             Value::Object(map) => {

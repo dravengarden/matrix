@@ -281,6 +281,41 @@ async fn conformance_checks_live_sessions_and_retired_folder_refusals() -> Resul
 }
 
 #[tokio::test]
+async fn stored_targets_are_read_once_for_each_provider() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    super::tests::seed(state, "codex").await?;
+    let (_, _, mut package) = state.provider_catalog.latest_package("codex").unwrap();
+    for version in ["97.0.0", "98.0.0"] {
+        package.manifest.version = version.into();
+        state
+            .provider_catalog
+            .install_fixture_package(package.clone());
+    }
+    let entries = state.provider_catalog.entries();
+    let mut ids: Vec<_> = entries.into_iter().map(|e| e.provider_id).collect();
+    assert!(ids.iter().filter(|id| *id == "codex").count() >= 3);
+    ids.dedup();
+    assert!(state.provider_catalog.provider_ids().into_iter().eq(ids));
+
+    let tools = agent_tools::AgentTools::builtin("codex");
+    state.hub.with_settings_mut(|settings| {
+        settings.insert("agent_tools:codex".into(), json!(tools));
+    });
+    let registry = store(state)?.provider_accounts(OWNER_ID).await?;
+    let before = state.hub.full_snapshot_read_counts().0;
+    let refs = migration::references(state, OWNER_ID, &registry).await?;
+    assert_eq!(state.hub.full_snapshot_read_counts().0, before);
+    let tools: Vec<_> = refs
+        .iter()
+        .filter(|r| r.kind == "tools")
+        .map(|r| (r.id.as_str(), r.provider.as_str()))
+        .collect();
+    assert_eq!(tools, [("codex", "claude-code"), ("codex", "codex")]);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires a private SQLite snapshot and matching Controller catalog"]
 async fn copied_store_agents_conformance() -> Result<()> {
     let inputs = std::path::PathBuf::from(

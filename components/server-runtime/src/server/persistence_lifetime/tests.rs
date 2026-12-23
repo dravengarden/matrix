@@ -1,5 +1,7 @@
 use super::wal_tests::{WATCHDOG, lifetime, pending_purge, wal_store};
 use super::*;
+use crate::core::settings_keys::PROVIDER_UPDATE_FAILURE_PREFIX;
+use crate::server::stop_deadline::{SERVING, StopDeadline, TASKS};
 use crate::store::TestPool;
 use crate::store::fixtures::{ErrorCounters, PoolLane, SqliteWriteLatch, session};
 use crate::store::native_conversation_purges::PURGE_CLAIM_LEASE_MS;
@@ -15,8 +17,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(dir: &tempfile::TempDir) -> Self {
+        Self::with_queue(dir, 8)
+    }
+
+    fn with_queue(dir: &tempfile::TempDir, places: usize) -> Self {
         let health = Arc::new(PersistenceHealth::default());
-        let (sink, receiver) = StoreSink::channel(8, health.clone());
+        let (sink, receiver) = StoreSink::channel(places, health.clone());
         let runtime = Arc::new(RuntimeHealth::default());
         runtime.set_dispatcher(true);
         runtime.set_scheduler(true);
@@ -332,4 +338,117 @@ async fn sqlite_persistence_memory_store_keeps_primary_placement() {
     let ack = f.hub.store_barrier().unwrap();
     f.owner.finish(Ok(())).await.unwrap();
     assert!(ack.await.unwrap().unwrap());
+}
+
+/// A dispatcher that never ends takes only its share of the stop. Every write
+/// that was queued, up to the last place of a full queue, is stored.
+#[tokio::test]
+async fn sqlite_persistence_a_hanging_dispatcher_leaves_the_writer_its_time() {
+    const PLACES: usize = 64;
+    let dir = tempfile::tempdir().unwrap();
+    let store = wal_store(&dir).await;
+    let id = "sess-drain-fixture";
+    store.insert_session(&session(id)).await.unwrap();
+    let mut f = Fixture::with_queue(&dir, PLACES);
+    // Nothing takes the writes until the queue is full.
+    let key = |seq| format!("{PROVIDER_UPDATE_FAILURE_PREFIX}stop-{seq}");
+    let write = |seq| {
+        f.sink.send(StoreWrite::PutSetting {
+            key: key(seq),
+            value: serde_json::json!(seq),
+        })
+    };
+    let writes = (0..).take_while(|seq| write(*seq)).count();
+    assert!(writes >= PLACES, "{writes}");
+    f.start(&store).await;
+
+    let state = crate::server::peer_notices::tests::fixture().await;
+    let (signal, shutdown) = watch::channel(false);
+    let stop = StopDeadline::new(shutdown);
+    let running = Arc::new(());
+    let dispatch = Arc::clone(&running);
+    let dispatcher = tokio::spawn(async move {
+        let _dispatch = dispatch;
+        std::future::pending::<()>().await;
+    });
+    let tasks = controller_tasks(&state.state, dispatcher);
+    let began = std::time::Instant::now();
+    signal.send_replace(true);
+    // Requests that never end, as in `serve`.
+    let serving = stop.within(SERVING, "serving", std::future::pending::<()>());
+    assert_eq!(serving.await, None);
+    tasks.shutdown(&stop).await;
+    let before_writer = began.elapsed();
+    f.owner.finish(Ok(())).await.unwrap();
+
+    assert!(before_writer >= SERVING, "{before_writer:?}");
+    assert!(
+        before_writer < TASKS + Duration::from_secs(1),
+        "{before_writer:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(Arc::strong_count(&running), 1, "the dispatcher still runs");
+    for seq in 0..writes {
+        let stored = store.get_setting(&key(seq)).await.unwrap();
+        assert_eq!(stored, Some(serde_json::json!(seq)), "{seq} of {writes}");
+    }
+}
+
+/// Nothing waits for the deadline when nothing hangs.
+#[tokio::test]
+async fn a_stop_without_open_work_takes_no_time() {
+    let state = crate::server::peer_notices::tests::fixture().await;
+    let (signal, shutdown) = watch::channel(false);
+    let stop = StopDeadline::new(shutdown);
+    let tasks = controller_tasks(&state.state, tokio::spawn(async {}));
+    signal.send_replace(true);
+    let began = std::time::Instant::now();
+    assert_eq!(stop.within(SERVING, "serving", async { 1 }).await, Some(1));
+    tasks.shutdown(&stop).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+/// Before the signal a step may take as long as it wants, and its share counts
+/// from the signal.
+#[tokio::test(start_paused = true)]
+async fn the_deadline_counts_from_the_signal() {
+    let (signal, shutdown) = watch::channel(false);
+    let stop = StopDeadline::new(shutdown);
+    let step = stop.within(SERVING, "serving", std::future::pending::<()>());
+    tokio::pin!(step);
+    let hour = Duration::from_secs(3_600);
+    assert!(tokio::time::timeout(hour, &mut step).await.is_err());
+    let began = tokio::time::Instant::now();
+    signal.send_replace(true);
+    assert_eq!(step.await, None);
+    assert_eq!(began.elapsed().as_secs(), SERVING.as_secs());
+    let late = stop.within(TASKS, "tasks", std::future::pending::<()>());
+    assert_eq!(late.await, None);
+    assert_eq!(began.elapsed().as_secs(), TASKS.as_secs());
+}
+
+fn controller_tasks(
+    state: &Arc<AppState>,
+    dispatcher_task: JoinHandle<()>,
+) -> crate::server::startup_tasks::ControllerTasks {
+    let idle = || tokio::spawn(std::future::pending::<()>());
+    crate::server::startup_tasks::ControllerTasks {
+        hub: state.hub.clone(),
+        scheduler_task: idle(),
+        automations_task: idle(),
+        reset_task: idle(),
+        runtime_reconciliation_task: idle(),
+        web_push_task: idle(),
+        dispatcher_task,
+        machine_presence_task: Some(idle()),
+        telemetry_shutdown: state.observability.clone(),
+    }
 }

@@ -1,5 +1,4 @@
 //! Where a part of the main Store is: still there, or in the Home ledger.
-//! No release writes these formats, so nothing has moved.
 //!
 //! The ledger decides. A mark in the main Store keeps the rows left behind
 //! from answering again. A person starts a move, and nothing else does.
@@ -74,6 +73,19 @@ impl std::fmt::Display for LedgerUnavailable {
 }
 
 impl std::error::Error for LedgerUnavailable {}
+
+/// Where a domain is, as a person sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainPlace {
+    /// Where it always was: the main Store, or a file of the Controller.
+    Main,
+    Home,
+    /// It left the first place, and its ledger is not here.
+    Lost,
+    /// There is a ledger, and it cannot be read now.
+    Unreadable,
+}
 
 /// Name the failures of SQLite itself as such. All others keep their text.
 fn unavailable<D: Domain>(error: anyhow::Error) -> anyhow::Error {
@@ -358,6 +370,16 @@ impl Store {
             },
             _ => Source::Lost("no configured Home ledger has them".into()),
         })
+    }
+
+    /// Where the domain is, without looking again. Waits for a move.
+    pub(in crate::store) async fn place_of<D: Domain>(&self) -> DomainPlace {
+        match &*D::place(self).source.read().await {
+            Source::Main => DomainPlace::Main,
+            Source::Home(_) => DomainPlace::Home,
+            Source::Lost(_) => DomainPlace::Lost,
+            Source::Unreadable { .. } => DomainPlace::Unreadable,
+        }
     }
 
     /// Where the domain is. Hold it while reading or writing, so that a move

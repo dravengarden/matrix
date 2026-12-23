@@ -324,6 +324,8 @@ pub use matrix_store::task_notifications;
 #[cfg(feature = "full")]
 pub mod ui_logs;
 #[cfg(feature = "full")]
+pub mod vela;
+#[cfg(feature = "full")]
 pub mod web_push;
 
 #[cfg(any(feature = "full", feature = "machine-host"))]
