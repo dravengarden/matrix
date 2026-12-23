@@ -22,8 +22,8 @@ impl Restore {
     }
 }
 
-/// The Home is open. Before this an unobserved ledger says nothing; after it,
-/// it counts as restored.
+/// The Home is open, or there is none. Before this an unobserved ledger says
+/// nothing; after it, it counts as restored if there is a Home.
 pub fn files_observed(state: &AppState) {
     state.account_controls.restore.home_opened();
 }

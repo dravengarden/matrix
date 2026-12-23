@@ -12,6 +12,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0158_provider_account_unobserved_files.sql",
+        "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
+    ),
+    (
         "0157_provider_account_restores.sql",
         "e8ec6e0f8ea3616af0e28ef3083655b6838cc86a290bed025586a7e1422546ad",
     ),
@@ -509,6 +513,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0130_provider_account_unobserved_files.sql",
+        "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
+    ),
     (
         "0129_provider_account_restores.sql",
         "d601c1a04076868eebcc2170f381db3453690523a7c5775e3be953d8c2a078bd",
@@ -1050,6 +1058,10 @@ fn doc_translation_cache_and_session_active_spec_migrations_have_backend_parity(
         (
             include_str!("../migrations/0157_provider_account_restores.sql"),
             include_str!("../migrations/sqlite/0129_provider_account_restores.sql"),
+        ),
+        (
+            include_str!("../migrations/0158_provider_account_unobserved_files.sql"),
+            include_str!("../migrations/sqlite/0130_provider_account_unobserved_files.sql"),
         ),
     ] {
         // SQLite's INTEGER (including timestamps) is 64-bit.

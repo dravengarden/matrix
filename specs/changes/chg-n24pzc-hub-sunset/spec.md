@@ -2499,7 +2499,7 @@ policy, with two corrections to the inventory:
 | --- | --- | --- | --- |
 | Registry | `provider_account_registries` (one JSON document per owner, also with the Claude accounts), `account_metadata`, `provider_accounts`, `identities`, `entitlements`, `quota_pools`, links | 1, 11, 8, 8, 8, 8, 0 | `core_accounts_*` |
 | Logins and grants | `provider_login_operations`, `provider_native_generations`, renewals, grants, routes | 22, 3, 0, 0, 0 | `core_accounts_*` |
-| Hold and fences | `provider_account_controls`, `provider_account_restores`, `provider_account_fences` | 1, 0, 0 | `core_holds_*` |
+| Hold and fences | `provider_account_controls`, `provider_account_restores`, `provider_account_unobserved_files`, `provider_account_fences` | 1, 0, 0, 0 | `core_holds_*` |
 | Revocation | `provider_account_operations`, `provider_account_stops`, agent stops | 46, 40, 1 | `core_accounts_*` |
 | Browsers | shares, members, bindings, placements, navigations | 1, 3, 4, 4, 0 | `core_accounts_*` |
 | Quota actions | reset schedules, scheduled actions, action logs | 0, 0, 28 | `quota` wakes and effects |
@@ -2733,8 +2733,17 @@ What follows for the design, still to be worked out and reviewed before a merge:
     every release. No session gets a notice; its queue shows the reason.
   - The controls start before the Home opens the ledger. Until both files were
     looked at and the holds are stored, every Claude account is closed.
-  - A file that could not be observed counts as restored at every start. A Service
-    without a Home or with PostgreSQL would therefore hold at each start.
+  - A file that a start could not observe holds once
+    (`provider_account_unobserved_files`). The next start in the same state does
+    not undo the owner's release. A restore meanwhile is not seen until the file
+    is observed again; then its epoch differs and holds. The last restore dealt
+    with is kept for that.
+  - Without a Home there is no ledger, so it does not count. The main Store is
+    then never observed, nor is PostgreSQL: it holds once, and a later restore
+    holds nothing. For such a Service the switch is no protection.
+  - Switching it on counts a restore from before as not dealt with, however long
+    ago: all accounts are held at once. Only the owner's release says that it is
+    dealt with; nothing marks it so silently. The text of the setting says this.
   - The default account of the Service has no control record, so nothing holds it.
     On 2026-12-23 no Claude session used it.
   - Not covered: the usage reading every five minutes and scheduled resets ask no

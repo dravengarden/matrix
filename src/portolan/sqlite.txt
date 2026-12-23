@@ -108,6 +108,7 @@ provider_account_registries
 provider_account_restores
 provider_account_reset_schedules
 provider_account_stops
+provider_account_unobserved_files
 provider_accounts
 provider_action_logs
 provider_browser_share_bindings

@@ -214,6 +214,13 @@ impl Origins {
         Some(last.map(|restore| restore.epoch))
     }
 
+    /// Whether a start of this Service should have observed `file`. Without a
+    /// Home there is no ledger.
+    #[must_use]
+    pub fn expects(&self, file: DataFile) -> bool {
+        file == DataFile::Main || self.dir.get().is_some()
+    }
+
     /// Say that `file` was observed and when it was last restored.
     #[cfg(any(test, feature = "test-support"))]
     pub fn suppose(&self, file: DataFile, last_restore: Option<i64>) {
@@ -230,6 +237,12 @@ impl Origins {
             last_restore,
         };
         self.files.lock().insert(file, observed);
+    }
+
+    /// Say that nobody observed `file`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget(&self, file: DataFile) {
+        self.files.lock().remove(&file);
     }
 
     #[must_use]

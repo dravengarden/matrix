@@ -134,8 +134,10 @@ impl Store {
     }
 
     /// Hold every named Claude account if the main Store or the ledger was
-    /// restored since this last did so. All accounts and what was dealt with are
-    /// one transaction. `used` are the accounts of the sessions with their
+    /// restored since this last did so. A file that this start could not observe
+    /// counts as restored until that was dealt with once; what happened to it
+    /// meanwhile shows when it is observed again. All accounts and what was
+    /// dealt with are one transaction. `used` are the accounts of the sessions with their
     /// owners: a restored registry may not know them. Returns the owners of the
     /// accounts that changed.
     pub async fn hold_claude_after_restore(
@@ -397,9 +399,20 @@ macro_rules! implementation {
                         .context("SELECT the restores dealt with")?
                         .into_iter()
                         .collect();
+                let unobserved: Vec<String> =
+                    sql::query_scalar("SELECT file FROM provider_account_unobserved_files")
+                        .fetch_all(&mut *tx)
+                        .await
+                        .context("SELECT the unobserved files dealt with")?;
                 let files = [DataFile::Main, DataFile::Ledger];
-                if !files.iter().any(|file| {
-                    origins.restored_since(*file, dealt_with.get(file.as_str()).copied())
+                let noted = |file: DataFile| unobserved.iter().any(|name| name == file.as_str());
+                let hold = files.iter().any(|file| match origins.last_restore(*file) {
+                    Some(last) => last != dealt_with.get(file.as_str()).copied(),
+                    None => origins.expects(*file) && !noted(*file),
+                });
+                // A noted file that was observed again loses its note.
+                if !hold && !files.iter().any(|file| {
+                    noted(*file) && origins.last_restore(*file).is_some()
                 }) {
                     return Ok(Vec::new());
                 }
@@ -410,8 +423,13 @@ macro_rules! implementation {
                 .await
                 .context("SELECT account registries")?;
                 let mut changed = Vec::new();
-                for (account, owner) in restored_accounts(used, registries)? {
-                    let hold = Raise {
+                let accounts = if hold {
+                    restored_accounts(used, registries)?
+                } else {
+                    BTreeMap::new()
+                };
+                for (account, owner) in accounts {
+                    let raise = Raise {
                         account_id: &account,
                         owner_user_id: &owner,
                         provider_id: "claude-code",
@@ -420,12 +438,30 @@ macro_rules! implementation {
                         machines: &[],
                         now_ms,
                     };
-                    if raise_in(&mut tx, &hold).await? {
+                    if raise_in(&mut tx, &raise).await? {
                         changed.push(owner);
                     }
                 }
                 for file in files {
-                    if let Some(Some(epoch)) = origins.last_restore(file) {
+                    let Some(last) = origins.last_restore(file) else {
+                        if origins.expects(file) {
+                            sql::query(
+                                "INSERT INTO provider_account_unobserved_files(file) VALUES ($1) \
+                                 ON CONFLICT(file) DO NOTHING",
+                            )
+                            .bind(file.as_str())
+                            .execute(&mut *tx)
+                            .await
+                            .context("INSERT the unobserved file dealt with")?;
+                        }
+                        continue;
+                    };
+                    sql::query("DELETE FROM provider_account_unobserved_files WHERE file = $1")
+                        .bind(file.as_str())
+                        .execute(&mut *tx)
+                        .await
+                        .context("DELETE the unobserved file dealt with")?;
+                    if let Some(epoch) = last {
                         sql::query(
                             "INSERT INTO provider_account_restores(file, epoch) VALUES ($1, $2) \
                              ON CONFLICT(file) DO UPDATE SET epoch = EXCLUDED.epoch",
@@ -435,8 +471,8 @@ macro_rules! implementation {
                         .execute(&mut *tx)
                         .await
                         .context("UPSERT the restore dealt with")?;
-                    } else if !origins.restored_since(file, None) {
-                        // Observed, and this copy knows of no restore.
+                    } else {
+                        // This copy knows of no restore.
                         sql::query("DELETE FROM provider_account_restores WHERE file = $1")
                             .bind(file.as_str())
                             .execute(&mut *tx)

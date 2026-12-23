@@ -132,17 +132,63 @@ async fn postgres_a_restore_holds_every_claude_account_once() {
     a_restore_holds_every_claude_account_once(&test_support::postgres().await.store).await;
 }
 
+/// A start after which the owner releases `account`; whether it was held.
+async fn start_and_release(store: &Store, account: &str) -> bool {
+    start(store).await;
+    let held = state(store, account).await.is_some_and(|it| it.0 == HELD);
+    set(store, account, Open, "owner_clear").await;
+    held
+}
+
+async fn an_unobserved_file_holds_once(store: &Store) {
+    let account = account(store, "claude-code", 0).await;
+    let origins = store.origins();
+    let home = tempfile::tempdir().unwrap();
+    origins.locate(home.path().to_owned());
+    // With a Home the ledger should have been observed.
+    origins.suppose(Main, Some(5));
+    assert!(start_and_release(store, &account).await);
+    assert!(!start_and_release(store, &account).await);
+    // Observed again: the restore meanwhile was not seen before.
+    origins.suppose(Ledger, Some(7));
+    assert!(start_and_release(store, &account).await);
+    assert!(!start_and_release(store, &account).await);
+    // Not observed is a reason again, once, and does not forget the 7.
+    origins.forget(Ledger);
+    assert!(start_and_release(store, &account).await);
+    assert!(!start_and_release(store, &account).await);
+    // The other file still counts.
+    origins.suppose(Main, Some(6));
+    assert!(start_and_release(store, &account).await);
+    origins.suppose(Ledger, Some(7));
+    assert!(!start_and_release(store, &account).await);
+    // That it was observed ended the note.
+    origins.forget(Ledger);
+    assert!(start_and_release(store, &account).await);
+}
+
 #[tokio::test]
-async fn files_nobody_looked_at_hold_at_every_start() {
+async fn sqlite_an_unobserved_file_holds_once() {
+    an_unobserved_file_holds_once(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_an_unobserved_file_holds_once() {
+    an_unobserved_file_holds_once(&test_support::postgres().await.store).await;
+}
+
+#[tokio::test]
+async fn without_a_home_the_ledger_does_not_count() {
     let fixture = test_support::sqlite().await;
     let store = &fixture.store;
     let account = account(store, "claude-code", 0).await;
-    for _ in 0..2 {
-        // The account and the one only a session knows, the first time.
-        assert!(start(store).await >= 1);
-        assert_eq!(state(store, &account).await.unwrap().0, HELD);
-        set(store, &account, Open, "owner_clear").await;
-    }
+    store.origins().suppose(Main, None);
+    assert_eq!(start(store).await, 0);
+    // Nobody observes the main Store either then, which holds once.
+    store.origins().forget(Main);
+    assert!(start_and_release(store, &account).await);
+    assert!(!start_and_release(store, &account).await);
 }
 
 #[tokio::test]
