@@ -8,11 +8,13 @@ use super::super::launch::discard_and_fail;
 use super::super::tick;
 use super::*;
 use crate::automations::spec::AutomationSpecV1;
-use crate::core::AutomationDispatchToken;
+use crate::core::{AutomationDispatchToken, Hub};
 use crate::machine_protocol::execution::{Action, Response};
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
 use crate::server::automations::ServicePolicy;
-use crate::server::peer_notices::tests::fixture;
+use crate::server::capability_exposure::test_support::Fixture;
+use crate::server::home_admission_http::Automations;
+use crate::server::peer_notices::tests::UnusedAgentApi;
 use crate::server::provider_accounts::controls::set_start_gap;
 use crate::store::automations::BindRunLaunchInput;
 
@@ -118,6 +120,13 @@ async fn fail(state: &AppState, ledger: &Ledger, run: &AutomationRunRecord) {
     assert_eq!(run.error_code.as_deref(), Some("refused"));
 }
 
+/// A Controller whose Machines accept its requests: they are only for the
+/// service that a Machine belongs to.
+async fn controller() -> Fixture {
+    let service = "svc-a0705ca1ab1e000000000000000000a1";
+    Fixture::with_hub(Arc::new(UnusedAgentApi), Hub::new(), service).await
+}
+
 async fn add_machine(state: &AppState, id: &str) {
     let store = state.store.as_ref().unwrap();
     let key = base64::engine::general_purpose::STANDARD.encode([9; 32]);
@@ -195,7 +204,8 @@ async fn pending(ledger: &Ledger) -> Vec<String> {
 /// written: the Machine is asked to end it, and again until it did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_run_leaves_no_worker_that_starts_later() {
-    let (fixture, _home) = rig().await;
+    let fixture = controller().await;
+    let _home = Automations::install(&fixture.state).await;
     let (state, ledger) = (&fixture.state, ledger(&fixture.state));
 
     // The Machine cannot be reached.
@@ -222,7 +232,7 @@ async fn a_crash_before_a_failed_run_is_settled_ends_its_worker() {
     let run = bound_run(ledger(&first.state), "crashed").await;
     end_unreported_worker(&first.state, ledger(&first.state), &run, "refused").await;
 
-    let second = fixture().await;
+    let second = controller().await;
     let state = &second.state;
     let (home, stop) = home.restart(state).await;
     let ledger = ledger(state);
