@@ -1344,13 +1344,21 @@ the row. The triage is in the digest's own file.
   `matrix_incident_writes_lost_total`. The event writer goes on. A lost recovery
   leaves the incident active until the session recovers again. While the main
   Store has the incidents, a failed write is repeated with the batch, as before.
-- **Not before the Home is open.** Each start applies the last rows of moved
-  sessions before that (`moved_rows::catch_up`), and passes over an incident that
-  it cannot store. So once format 9 is in use, those incidents would always be
-  lost. **Condition for this move:** the incident of a moved session is stored in
-  the ledger commit of its row, or the catch-up waits for the Home. While the main
-  Store has the incidents, a failed write keeps the position, and the rows are
-  applied again.
+- **Moved sessions: a condition for this move.** Each start applies the last rows
+  of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
+  pass over their incidents for good. So with formats 3 and 9 both in use, the
+  ledger commit of a row also stores its incident. Not built. Whichever of the two
+  formats is switched on second needs a release that does this:
+  - Recoveries go into the same commit, in the order of the rows.
+  - The write is known by session and event sequence and has the time of the event,
+    so the same row can come again.
+  - An incident that fails for a reason of its own is rolled back alone, counted
+    and logged, and the row is stored. If the whole commit fails, both come again.
+  - `Step::Incidents` then does nothing for a moved session. Until then an error in
+    the main Store keeps the position, and the rows are applied again.
+  - The incidents move only when every moved session is caught up, that is, its
+    `next_seq` is the position of the ledger. Before that the incident of a row can
+    be in neither place, and the import would miss it.
 - **One writer needs the row.** A broken usage event of a Machine is stored whole as
   an incident, and only then acknowledged, after which the Machine deletes it. The
   incident is the only copy. So this write still fails with the ledger, and the
