@@ -96,6 +96,12 @@ from it that has an effect. So far these are the incidents and the translation
 cache. Once such a decision appears, for example a retry or a hold because of an
 incident, the table needs an actor.
 
+A write of such a table beside other work may be given up after a bounded retry,
+if the loss is counted. The exception is a row that is the only copy of something.
+There the source is acknowledged only after the row is stored, and waits until
+then. Today that is the incident of a broken usage event
+(`usage_batch.rs::settle`).
+
 ### Actors
 
 | Actor | Owns | Runs as |
@@ -788,6 +794,7 @@ the row. The triage is in the digest's own file.
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
+- Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::broken_usage_waits_on_the_machine_until_its_incident_is_stored`
 
 ### Moving widgets and pinned documents
 

@@ -134,6 +134,31 @@ async fn broken_usage_is_kept_once_as_an_incident_and_leaves_the_queue() {
     }
 }
 
+/// The incident is the only copy once the Machine has its acknowledgement. So
+/// this write must fail with the ledger, never be given up.
+#[tokio::test]
+async fn broken_usage_waits_on_the_machine_until_its_incident_is_stored() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let ledger =
+        crate::server::persistence_tests::move_incidents(store, fixture._root.path()).await;
+    let batch = sorted(vec![broken(1), event(2, "claude")], &["claude"]);
+
+    store.connect_incidents(None).await.unwrap();
+    let refused = settle(store, "hawk", EPOCH, PRODUCER, &batch).await;
+    assert!(refused.is_err(), "acknowledged without a copy");
+    assert_eq!(store.incident_writes_lost(), 0);
+
+    store.connect_incidents(Some(&ledger)).await.unwrap();
+    assert_eq!(fixture.settle(&batch).await, Settled::Stored(Some(2)));
+    assert_eq!(fixture.counted("claude").await, 1);
+    let kept = store.runtime_incidents(9).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    let event: ProviderUsageEvent =
+        serde_json::from_value(kept[0].detail["event"].clone()).unwrap();
+    assert!(event == broken(1));
+}
+
 #[test]
 fn a_newer_format_waits_for_a_newer_controller() {
     let mut newer = broken(1);

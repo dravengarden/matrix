@@ -56,11 +56,32 @@ fn fixture_event(seq: u64, event: Event) -> StoreWrite {
     })
 }
 
+/// Move the incidents of `store` into a new ledger below `root`.
+pub(in crate::server) async fn move_incidents(
+    store: &Store,
+    root: &FsPath,
+) -> crate::actor_ledger::Ledger {
+    use crate::actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup};
+    let evidence = RecoveryEvidence {
+        deleted: &[],
+        revoked: &[],
+    };
+    let home = root.join("home");
+    let ledger =
+        Ledger::start(HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap());
+    let floor = root.join("floor.json");
+    std::fs::write(&floor, r#"{"schema":1,"readerSchema":9}"#).unwrap();
+    store
+        .connect_incidents_for_test(&ledger, &floor)
+        .await
+        .unwrap();
+    ledger
+}
+
 /// Incidents that have moved, at a start without their Home, are lost and
 /// counted. What the event writer stores is not.
 #[tokio::test]
 async fn transcripts_are_stored_while_the_home_of_incidents_is_missing() {
-    use crate::actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup};
     let root = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", root.path().join("main.sqlite3").display());
     let store = Store::connect(&url, root.path().join("artifacts"))
@@ -68,19 +89,7 @@ async fn transcripts_are_stored_while_the_home_of_incidents_is_missing() {
         .unwrap();
     store.migrate().await.unwrap();
     store.insert_session(&session("fixture")).await.unwrap();
-    let evidence = RecoveryEvidence {
-        deleted: &[],
-        revoked: &[],
-    };
-    let home = root.path().join("home");
-    let ledger =
-        Ledger::start(HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap());
-    let floor = root.path().join("floor.json");
-    std::fs::write(&floor, r#"{"schema":1,"readerSchema":9}"#).unwrap();
-    store
-        .connect_incidents_for_test(&ledger, &floor)
-        .await
-        .unwrap();
+    move_incidents(&store, root.path()).await;
     store.connect_incidents(None).await.unwrap();
 
     let health = Arc::new(PersistenceHealth::default());
