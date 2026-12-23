@@ -189,7 +189,7 @@ impl Store {
         let StorageBackend::Sqlite(db) = &self.backend else {
             panic!("a SQLite Store");
         };
-        let query = sqlx::query_scalar(sqlx::AssertSqlSafe(query.to_owned()));
+        let query = super::observed_sql::query_scalar::<sqlx::Sqlite, _>(query);
         query.fetch_all(&db.pool).await.unwrap()
     }
 
