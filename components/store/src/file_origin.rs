@@ -205,6 +205,15 @@ impl Origins {
         })
     }
 
+    /// What a domain stores once it has dealt with the last restore of `file`.
+    /// `None` when nobody observed the file: then there is nothing to store.
+    #[must_use]
+    pub fn last_restore(&self, file: DataFile) -> Option<Option<i64>> {
+        let files = self.files.lock();
+        let last = files.get(&file)?.last_restore.as_ref();
+        Some(last.map(|restore| restore.epoch))
+    }
+
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let files = self.files.lock();

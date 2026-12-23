@@ -8,7 +8,7 @@
 //! newer completed one, and every other hold is released by the owner's
 //! `clear`. The sessions of a released account start in turn, and so do those of
 //! an account whose Controller or Machine was away (`claude_pace`).
-use super::claude_pace::Pace;
+use super::claude_pace::{Pace, Runs};
 use super::reconcile::TICK;
 use super::*;
 use crate::account_controls::claude_hold::{self, ClaudeRefusal};
@@ -26,6 +26,7 @@ const NEXT_START: &str = wait_reason::START_TURN;
 pub(super) struct Paces {
     dispatch: Pace,
     transport: Pace,
+    runs: Runs,
 }
 
 impl Paces {
@@ -107,6 +108,46 @@ pub fn start_wait(state: &Arc<AppState>, meta: &SessionMeta, take: bool) -> Opti
         .next_start(&paces.transport, meta, false)
         .or_else(|| controls.next_start(&paces.dispatch, meta, take))
         .map(|_| NEXT_START)
+}
+
+/// The turn of an automation's run to send its first prompt. The next run of
+/// the account waits until it is dropped, and a gap from then on.
+pub struct RunTurn {
+    cache: Arc<Cache>,
+    account: ProviderAccountId,
+}
+
+impl Drop for RunTurn {
+    fn drop(&mut self) {
+        self.cache.claude_paces.runs.end(self.account.as_str());
+    }
+}
+
+/// Take the turn of a run for `account`, or say when to ask again. Unlike the
+/// starts of sessions, runs are always spaced, and they wait for sessions that
+/// wait themselves. `None`: runs of this Provider need no turn.
+pub fn run_turn(
+    state: &AppState,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<Option<RunTurn>, std::time::Duration> {
+    if provider != "claude-code" {
+        return Ok(None);
+    }
+    let cache = &state.account_controls;
+    let paces = &cache.claude_paces;
+    let sessions = paces.both().map(|pace| pace.before_run(account.as_str()));
+    let sessions = sessions.into_iter().max().flatten();
+    match paces
+        .runs
+        .take(account.as_str(), paces.transport.gap(), sessions)
+    {
+        Some(wait) => Err(wait),
+        None => Ok(Some(RunTurn {
+            cache: Arc::clone(cache),
+            account: account.clone(),
+        })),
+    }
 }
 
 /// The queue of `meta` waits because its Machine cannot be reached.

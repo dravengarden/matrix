@@ -33,7 +33,6 @@ function days(window: string | null, fallback: number): number {
 
 export function fixtureResolvedQuery(
   window: string,
-  tier: string,
   extra: Record<string, unknown> = {},
 ): EvalsResolvedQuery {
   const n = days(window, 7);
@@ -50,7 +49,6 @@ export function fixtureResolvedQuery(
       aligned: true,
       partial: true,
     },
-    tier,
     filters: {},
     detail: "full",
     registry_digest: `sha256:${"d4".repeat(32)}`,
@@ -198,7 +196,6 @@ function overviewMetric(
     unit: decl.unit,
     direction: decl.direction,
     lifecycle: decl.lifecycle,
-    tier: "session_daily",
     estimate,
     ci: [estimate - half, estimate + half],
     ci_method: "delta_logit",
@@ -228,7 +225,7 @@ export function overviewFixture(
 ): EvalsOverview {
   const overview: EvalsOverview = {
     schema: "matrix.evals.overview/v1",
-    resolved_query: fixtureResolvedQuery(window, "session_daily"),
+    resolved_query: fixtureResolvedQuery(window),
     domains: [
       {
         domain: "cache",
@@ -236,12 +233,11 @@ export function overviewFixture(
           overviewMetric("evals-cache/cache_hit_ratio", 0.91, 0.01),
           overviewMetric("evals-cache/cold_wake_rate", 0.072, 0.006),
           overviewMetric("evals-cache/cache_write_per_turn", 2140, 160, {
-            tier: "daily",
             ci: null,
             ci_method: null,
-            ci_unavailable: "session_tier_not_covered",
+            ci_unavailable: "budget_exhausted",
             delta: null,
-            delta_unavailable: "session_tier_not_covered",
+            delta_unavailable: "budget_exhausted",
           }),
         ],
       },
@@ -265,13 +261,8 @@ export function overviewFixture(
       },
     ],
     release_markers: [
-      {
-        at_ms: TODAY - 2 * DAY + 9 * HOUR,
-        component: "controller",
-        change: "version",
-        resolution: "exact",
-      },
-      { at_ms: TODAY - 6 * DAY, component: "web", change: "version", resolution: "day", count: 2 },
+      { at_ms: TODAY - 2 * DAY + 9 * HOUR, component: "controller", change: "version" },
+      { at_ms: TODAY - 6 * DAY, component: "web", change: "version" },
     ],
     omitted: {},
     budget: { points: 18_244, exhausted: [] },
@@ -301,6 +292,7 @@ function seriesPoints(
       ci: noCi
         ? null
         : [estimate - half * (partial ? 2.4 : 1), estimate + half * (partial ? 2.4 : 1)],
+      ci_unavailable: noCi ? "insufficient_units" : null,
       n_units: noCi ? 14 : partial ? 41 : 120 + ((index * 37) % 60),
       partial,
     };
@@ -329,23 +321,21 @@ export function metricFixture(params: URLSearchParams): EvalsMetricResponse {
   const daily = series[0]!.points;
   return {
     schema: "matrix.evals.metric/v1",
-    resolved_query: fixtureResolvedQuery(window, hourly ? "hourly" : "session_daily", {
+    resolved_query: fixtureResolvedQuery(window, {
       granularity: hourly ? "hour" : "day",
       ...(by ? { by } : {}),
     }),
     metric: decl,
     summary: {
       estimate: base,
-      ci: hourly ? null : [base - half, base + half],
-      ci_method: hourly ? null : "delta_logit",
-      ci_unavailable: hourly ? "hourly_tier" : null,
+      ci: [base - half, base + half],
+      ci_method: "delta_logit",
+      ci_unavailable: null,
       n_units: 812,
       n_events: 9120,
       excluded: { no_session_identity: 2, measure_absent: 0 },
     },
-    series: hourly
-      ? series.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p, ci: null })) }))
-      : series,
+    series,
     distribution: quantile
       ? {
           measure: "duration_ms",
@@ -386,14 +376,10 @@ export function compareFixture(params: URLSearchParams): EvalsCompare {
   const strata = params.has("dim");
   return {
     schema: "matrix.evals.compare/v1",
-    resolved_query: fixtureResolvedQuery(
-      params.get("window") ?? params.get("a_window") ?? "7d",
-      "session_daily",
-      {
-        a: strata ? params.get("a") : params.get("a_window"),
-        b: strata ? params.get("b") : params.get("b_window"),
-      },
-    ),
+    resolved_query: fixtureResolvedQuery(params.get("window") ?? params.get("a_window") ?? "7d", {
+      a: strata ? params.get("a") : params.get("a_window"),
+      b: strata ? params.get("b") : params.get("b_window"),
+    }),
     a: { estimate: 0.912, ci: [0.902, 0.921], n_units: 420, n_events: 4800 },
     b: { estimate: 0.887, ci: [0.871, 0.902], n_units: 391, n_events: 4320 },
     difference: { estimate: 0.025, ci: [0.007, 0.043] },
@@ -411,7 +397,7 @@ export function drilldownFixture(params: URLSearchParams): EvalsDrilldown {
       : ["claude-code", "codex", "deepseek", "grok"];
   return {
     schema: "matrix.evals.drilldown/v1",
-    resolved_query: fixtureResolvedQuery(params.get("window") ?? "28d", "session_daily", { dim }),
+    resolved_query: fixtureResolvedQuery(params.get("window") ?? "28d", { dim }),
     rows: values.map((value, index) => ({
       value,
       estimate: 0.12 - index * 0.025,
@@ -429,7 +415,7 @@ export function drilldownFixture(params: URLSearchParams): EvalsDrilldown {
 export function exemplarsFixture(params: URLSearchParams): EvalsExemplars {
   return {
     schema: "matrix.evals.exemplars/v1",
-    resolved_query: fixtureResolvedQuery(params.get("window") ?? "28d", "raw"),
+    resolved_query: fixtureResolvedQuery(params.get("window") ?? "28d"),
     sessions: ["sess-k9m2p4vt", "sess-7h3q8w2n", "sess-b4x6c1rz"].map((session_id, index) => ({
       session_id,
       session_created_at_ms: TODAY - (index + 2) * DAY,
@@ -437,7 +423,7 @@ export function exemplarsFixture(params: URLSearchParams): EvalsExemplars {
       first_at_ms: TODAY - (index + 2) * DAY + HOUR,
       last_at_ms: TODAY - (index + 1) * DAY,
     })),
-    sampling: { population: "newest_facts", limit: 20_000, scanned: 6_210, truncated: false },
+    sampling: { population: "matching_facts", scanned: 6_210 },
     next_cursor: null,
   };
 }
@@ -465,19 +451,13 @@ export function healthFixture(mode: "monitor" | "off" = "monitor"): EvalsHealth 
       { family: "mcp_call", rows: 2_108 },
       { family: "cache_event", rows: 500 },
     ],
-    rollups: {
+    vela: {
+      configured: true,
+      readable: true,
+      error: null,
       complete_through_ms: COMPLETE_THROUGH,
-      dirty_hours: 2,
-      session_daily: {
-        covered: [
-          { family: "turn", from_day_ms: TODAY - 89 * DAY, to_day_ms: TODAY - DAY },
-          { family: "tool_call", from_day_ms: TODAY - 89 * DAY, to_day_ms: TODAY - DAY },
-          { family: "mcp_call", from_day_ms: TODAY - 30 * DAY, to_day_ms: TODAY - DAY },
-        ],
-        pending_days: 59,
-        late_facts: 12,
-        excluded_facts: 3,
-      },
+      unsent_facts: 12,
+      oldest_unsent_age_ms: 1_800,
     },
     registry: {
       digest: `sha256:${"d4".repeat(32)}`,
@@ -501,7 +481,7 @@ export function healthFixture(mode: "monitor" | "off" = "monitor"): EvalsHealth 
 export function registryFixture() {
   return {
     schema: "matrix.evals.registry/v1",
-    resolved_query: fixtureResolvedQuery("7d", "session_daily"),
+    resolved_query: fixtureResolvedQuery("7d"),
     packs: PACKS,
     metrics: Object.values(FIXTURE_DECLS),
     rejected: [],

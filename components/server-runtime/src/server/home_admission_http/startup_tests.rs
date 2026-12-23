@@ -1056,7 +1056,6 @@ async fn a_late_lane_and_a_late_dispatcher_leave_half_the_time_to_stop() -> Resu
         dispatcher_task: tokio::spawn(tokio::time::sleep(Duration::from_millis(5_500))),
         machine_presence_task: Some(idle()),
         telemetry_shutdown: state.observability.clone(),
-        ui_logs_shutdown: state.ui_logs.clone(),
     };
     tasks.shutdown(&stop).await;
     let took = began.elapsed();

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Run from the repository root. Only synthetic records enter the scratch stream.
+# Run from the repository root. Only synthetic records enter the private store.
 set -euo pipefail
-plans=observability/clio
-scratch=$(bash tools/gate-tmpdir.sh)
-stream=$(mktemp -d -p "$scratch")
-trap 'unlink "$stream/active.jsonl"; rmdir "$stream"' EXIT
-jq -nc '
+plans=observability/vela
+source observability/vela/collector.sh
+collect < <(jq -nc '
   def row($s; $code; $fields):
-    {ts_ms: (1797156000000 + $s*1000), service:"cowboy-web-ui", level:"info",
+    {ts_ms: (1797156000000 + $s*1000), service:"matrix-web-ui", level:"info",
      code:$code, msg:"fixture", fields:$fields};
   def http($s; $ms; $extra):
     row($s; "network.http_completed";
@@ -30,12 +28,12 @@ jq -nc '
   (failure(182) | .fields.context_only=true),
   (failure(183) | .fields.visibility_start="hidden"),
   capture(340; "pending")
-' > "$stream/active.jsonl"
+')
 
 check_plan() {
   local file="$plans/$1.toml"
-  clio plan check --file "$file" --json
-  clio plan run --dir "$stream" --file "$file" --to 1797156360000 --json |
+  vela plan check --file "$file" --json
+  vela plan run --dir "$data/store/logs/matrix-web-ui" --file "$file" --to 1797156360000 --json |
     jq -e "def group(\$k): [.results[] | select(.key == \$k) | .values | map_values(.value)][0];
            .coverage == \"complete\" and ($2)"
 }
@@ -48,7 +46,5 @@ check_plan http 'group(["mobile","review","visible",false]) |
   .requests == 5 and .slow == 2 and .unexpected == 2 and .peak_ms == 1000'
 check_plan failures 'group(["mobile","review",502,"http"]).unexpected == 2 and
   group(["mobile","review",0,"abort"]).unexpected == 0'
-clio rule check --config "$plans/replay.toml" --json
-clio replay --config "$plans/replay.toml" --dir "$stream" --rule foreground-http \
-  --since 1797156000000 --until 1797156360000 --mode recompute --json |
-  jq -e '.coverage == "complete" and [.transitions[].firing] == [true,false]'
+# A replay goes by the time of arrival, which a fixture cannot set.
+vela rule check --config "$plans/replay.toml" --json

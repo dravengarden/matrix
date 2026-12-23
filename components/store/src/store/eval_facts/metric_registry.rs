@@ -1,5 +1,5 @@
 //! Validate a metric pack against the dimensions and measures the ledger can
-//! roll up. Only validated declarations enter an active registry snapshot.
+//! group by. Only validated declarations enter an active registry snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,16 +31,27 @@ const ENVELOPE_DIMS: &[(&str, DimSpec)] = &[
     ("machine_id", DimSpec::Token48),
 ];
 
-fn rollup_dim(family: Family, name: &str) -> Option<DimSpec> {
+fn metric_dim(family: Family, name: &str) -> Option<DimSpec> {
     let spec = family.spec();
     ENVELOPE_DIMS
         .iter()
         .chain(
             spec.dims
                 .iter()
-                .filter(|(dim, _)| spec.rollup_dims.contains(dim)),
+                .filter(|(dim, _)| spec.metric_dims.contains(dim)),
         )
         .find_map(|(dim, kind)| (*dim == name).then_some(*kind))
+}
+
+/// The name under which Vela has a dimension that a metric can group by.
+#[must_use]
+pub fn vela_dimension(family: Family, name: &str) -> Option<String> {
+    metric_dim(family, name)?;
+    Some(if ENVELOPE_DIMS.iter().any(|(dim, _)| *dim == name) {
+        name.to_owned()
+    } else {
+        format!("dim.{name}")
+    })
 }
 
 pub fn validate_pack(pack: &EvalMetricPack) -> Result<()> {
@@ -116,7 +127,7 @@ fn validate_term(term: &EvalMetricTerm, strata: &[String]) -> Result<Family> {
     }
     for (dim, values) in &term.conditions {
         let kind =
-            rollup_dim(family, dim).with_context(|| format!("{dim} is not a rollup dimension"))?;
+            metric_dim(family, dim).with_context(|| format!("{dim} is not a metric dimension"))?;
         ensure!(
             values.iter().all(|value| kind.accepts(value)),
             "invalid vocabulary value for {dim}"
@@ -124,8 +135,8 @@ fn validate_term(term: &EvalMetricTerm, strata: &[String]) -> Result<Family> {
     }
     for dim in strata {
         ensure!(
-            rollup_dim(family, dim).is_some(),
-            "stratum {dim} is not a rollup dimension"
+            metric_dim(family, dim).is_some(),
+            "stratum {dim} is not a metric dimension"
         );
     }
     Ok(family)
@@ -224,7 +235,7 @@ impl MetricRegistry {
                 {
                     let family = Family::parse(&term.family).expect("validated family");
                     for dim in &declaration.strata {
-                        if let Some(kind) = rollup_dim(family, dim) {
+                        if let Some(kind) = metric_dim(family, dim) {
                             add_vocabulary(&mut registry.strata, dim, kind);
                         }
                     }
@@ -351,7 +362,7 @@ mod tests {
             ),
             (
                 json!({"numerator":{"family":"user_turn","count":"$facts","where":{"text_key":["deadbeefdeadbeef"]}}}),
-                "not a rollup dimension",
+                "not a metric dimension",
             ),
             (
                 json!({"numerator":{"family":"turn","sum":["cache_read"],"where":{"renewed":["true"]}}}),

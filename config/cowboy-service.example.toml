@@ -347,14 +347,10 @@ schema = 1
 # Full currently runs the same lanes as monitor. Operator-only host setting.
 # one of "off", "monitor", "full"; needs a restart.
 # mode = "off"
-# Retention window in days for raw Evals facts and account snapshots.
-# Operator-only host setting.
+# Days that the Controller keeps an Evals fact after it was written and sent to Vela.
+# Facts that were not sent are always kept. Operator-only host setting.
 # integer from 7 to 365; applies live.
-# raw_retention_days = 90
-# Retention window in days for hourly Evals rollups. Daily rollups are retained.
-# Operator-only host setting.
-# integer from 30 to 1825; applies live.
-# hourly_retention_days = 365
+# raw_retention_days = 14
 
 [doc_translation]
 # Maximum concurrent upstream document translation batches per provider account

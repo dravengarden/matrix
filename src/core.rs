@@ -95,6 +95,7 @@ pub use hub_queue::{
 mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
+mod moved_output;
 use mobile_review::*;
 mod session_attention;
 mod session_residency;
@@ -1318,6 +1319,29 @@ pub struct HubMemoryStats {
     pub broadcast_last_bytes: usize,
 }
 
+/// One worker event and everything it causes become one step of a moved
+/// session's transcript.
+#[derive(Debug, Clone, Serialize)]
+pub enum MovedMark {
+    /// The following rows come from one worker event.
+    Begin,
+    /// They are complete. With `output` the event itself is finished too, and
+    /// may be acknowledged once they are durable.
+    ///
+    /// An event that needs one more write in the main Store, which may only
+    /// follow its rows, takes two steps: its rows without `output`, and after
+    /// that write an empty step with it. A crash between them repeats the
+    /// event, and never loses it.
+    End {
+        #[serde(skip)]
+        output: Option<crate::transcript::writer::Output>,
+    },
+    /// The projection stopped in the middle. None of it counts.
+    Abort,
+    /// The session was read from the ledger again after it was held.
+    Resume,
+}
+
 /// Persistence intent sent on the write-behind channel from `Hub` to the
 /// background DB writer task in `crate::server`. Each variant maps 1:1 to a
 /// [`crate::store::Store`] call.
@@ -1328,11 +1352,19 @@ pub enum StoreWrite {
     Barrier {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// A fence of all writes leaves out those that wait for the ledger.
+        #[serde(skip)]
+        beside_ledger: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
     },
     InsertSession(Box<SessionMeta>),
     AppendEvent(Envelope),
+    /// About the rows of a session whose transcript the ledger keeps.
+    Moved {
+        session_id: String,
+        mark: MovedMark,
+    },
     UpdateStatus {
         session_id: String,
         status: Status,
@@ -1803,6 +1835,8 @@ struct HubInner {
     /// Optional write-behind channel to the DB writer. `None` ⇒ in-memory
     /// only (no `--database-url` configured).
     store_tx: Option<StoreSink>,
+    /// The sessions whose transcript the ledger keeps.
+    moved: Mutex<HashMap<String, moved_output::Moved>>,
     /// Hand-off to the background dispatcher task that owns the `Supervisor`.
     /// Set once at startup via [`Hub::set_dispatch_tx`]; `None` until then (and
     /// in tests), in which case a drain decision is computed but no prompt is
@@ -1945,6 +1979,7 @@ impl Hub {
                 #[cfg(any(test, feature = "test-support"))]
                 full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
+                moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
                 actor_prompts: Mutex::default(),

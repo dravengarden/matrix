@@ -29,7 +29,7 @@ use super::super::super::{AppState, AuthenticatedProductRequest};
 use super::super::{
     ServicePolicy, auth, check_trusted_unattended_placement, is_colocated_placement, now_ms,
 };
-use super::{json_error, map_store_err};
+use super::{closed, json_error, map_store_err};
 use crate::automations::schedule::compute_next_slot;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile};
 use crate::store::automations::{
@@ -87,11 +87,7 @@ pub async fn create_intent(
         );
     }
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
+        return closed(&state, "Store unavailable");
     };
     let Ok(action) = ChallengeAction::parse(&req.action) else {
         return json_error(
@@ -189,11 +185,7 @@ pub async fn get_intent(
         );
     }
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
+        return closed(&state, "Store unavailable");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)
@@ -279,11 +271,7 @@ pub async fn create_challenge(
         }
     };
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
+        return closed(&state, "Store unavailable");
     };
     let Ok(action) = ChallengeAction::parse(&req.action) else {
         return json_error(
@@ -518,11 +506,7 @@ async fn consume_browser_action(
         );
     }
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
+        return closed(&state, "Store unavailable");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)

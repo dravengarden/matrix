@@ -54,7 +54,7 @@ fn turn_end(reason: &str) -> Event {
 struct World {
     store: Store,
     home: TranscriptHome,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl World {
@@ -66,6 +66,7 @@ impl World {
             dir.path().join("m.sqlite3").display()
         );
         let store = Store::connect(&url, dir.path().join("a")).await.unwrap();
+        store.observe_origin(dir.path().to_owned()).await.unwrap();
         store.migrate().await.unwrap();
         store
             .insert_user(&crate::store::ProductUser {
@@ -87,11 +88,7 @@ impl World {
         store.upsert_event_batch(&[first], &next).await.unwrap();
         let home = TranscriptHome::new(&store).await;
         home.take(&store, "s", &[]).await;
-        Self {
-            store,
-            home,
-            _dir: dir,
-        }
+        Self { store, home, dir }
     }
 
     async fn texts(&self, query: &str) -> Vec<String> {
@@ -197,6 +194,80 @@ async fn an_occurrence_that_is_known_stays_one() {
     let at = "SELECT CAST(created_at_ms AS TEXT) FROM notification_intents \
               WHERE dedupe_key = 'req:perm:s:1'";
     assert_eq!(world.texts(at).await, ["7"], "the first record stays");
+}
+
+/// The main Store comes from a backup and the ledger does not. The rows that
+/// it lacks are applied, but the owner may have heard of them long ago.
+#[tokio::test]
+async fn after_a_restore_the_missing_rows_notify_nobody() {
+    let world = World::new().await;
+    let backup = world.dir.path().join("backup.sqlite3");
+    let copy = format!("VACUUM INTO '{}'", backup.display());
+    world.store.execute_for_test(&copy).await.unwrap();
+    // The mark that every backup carries. Without one, a copy from the running
+    // start looks like the file itself.
+    let url = format!("sqlite://{}", backup.display());
+    let copied = Store::connect(&url, world.dir.path().join("a")).await;
+    let mark = format!(
+        "PRAGMA application_id = {}",
+        crate::file_origin::SNAPSHOT_ID
+    );
+    copied.unwrap().execute_for_test(&mark).await.unwrap();
+    world.home.append("s", story()).await;
+    apply(&world.store, "s", Seen::Live).await.unwrap();
+    assert_eq!(world.intents().await, told());
+    let start = async |file: &std::path::Path| {
+        let url = format!("sqlite://{}", file.display());
+        let store = Store::connect(&url, world.dir.path().join("a")).await;
+        let store = store.unwrap();
+        let state = world.dir.path().to_owned();
+        store.observe_origin(state).await.unwrap();
+        store.locate_transcripts(world.home.path()).await.unwrap();
+        store
+    };
+    let intents = async |store: &Store| {
+        let all = "SELECT dedupe_key FROM notification_intents ORDER BY dedupe_key";
+        store.texts(all).await
+    };
+
+    let restored = start(&backup).await;
+    assert!(restored.restored_behind_ledger("s").await.unwrap());
+    assert!(catch_up(&restored).await.unwrap().is_empty());
+    assert!(intents(&restored).await.is_empty());
+    let incidents = "SELECT id FROM runtime_incidents";
+    assert_eq!(restored.texts(incidents).await, ["turn-error:s:3"]);
+    let next = "SELECT CAST(next_seq AS TEXT) FROM sessions WHERE id = 's'";
+    assert_eq!(restored.texts(next).await, ["4"]);
+    // The live rows after it are new to everybody.
+    let event = |seq| vec![envelope(seq, permission(&format!("later-{seq}")))];
+    world.home.append("s", event(4)).await;
+    apply(&restored, "s", Seen::Live).await.unwrap();
+    assert_eq!(intents(&restored).await, ["req:perm:s:4"]);
+
+    // So are those that a crash left behind after the restore.
+    world.home.append("s", event(5)).await;
+    drop(restored);
+    let next = start(&backup).await;
+    assert!(!next.restored_behind_ledger("s").await.unwrap());
+    assert!(catch_up(&next).await.unwrap().is_empty());
+    assert_eq!(intents(&next).await, ["req:perm:s:4", "req:perm:s:5"]);
+}
+
+/// A restore is over for a session that misses no rows, too.
+#[tokio::test]
+async fn a_restore_without_missing_rows_silences_nothing_later() {
+    let world = World::new().await;
+    std::fs::remove_file(world.dir.path().join("file-witness.json")).unwrap();
+    let url = format!("sqlite://{}", world.dir.path().join("m.sqlite3").display());
+    let store = Store::connect(&url, world.dir.path().join("a"))
+        .await
+        .unwrap();
+    let state = world.dir.path().to_owned();
+    store.observe_origin(state).await.unwrap();
+    store.locate_transcripts(world.home.path()).await.unwrap();
+    assert!(store.restored_behind_ledger("s").await.unwrap());
+    assert!(catch_up(&store).await.unwrap().is_empty());
+    assert!(!store.restored_behind_ledger("s").await.unwrap());
 }
 
 /// Its time counts from the event and not from the restart that finds it.

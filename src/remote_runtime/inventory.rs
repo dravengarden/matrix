@@ -96,6 +96,9 @@ pub(super) fn command_admitted(shared: &Arc<Shared>, id: &str) -> bool {
     {
         return false;
     }
+    if shared.hub.output_is_held(id) {
+        return false;
+    }
     if shared.hub.session_is_cold(id) {
         start_tail_read(shared, id, "runtime_command");
         return false;
@@ -158,6 +161,10 @@ pub(super) fn defer_worker_event(
         return Ok(Some(frame));
     }
     if !shared.hub.matches_runtime_agent(session_id, *agent_no) {
+        return Ok(None);
+    }
+    // Neither kept nor acknowledged: the worker has them for the next start.
+    if shared.hub.output_is_held(session_id) {
         return Ok(None);
     }
     // A replay of an already consumed event needs only its ACK, not history.

@@ -104,6 +104,12 @@ pub async fn list_rows(
 }
 
 pub async fn annotate(store: &Ledger, owner: &str, revision: Option<&str>, view: &mut Value) {
+    if view["state"] == "paused"
+        && let Some(id) = view["id"].as_str()
+        && let Ok(Some(reason)) = store.pause_reason(id).await
+    {
+        view["pause_reason"] = json!(reason);
+    }
     let Some(revision) = revision else { return };
     match store.automation_agent_source(owner, revision).await {
         Ok(Some((id, source))) => {

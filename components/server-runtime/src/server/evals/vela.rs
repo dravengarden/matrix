@@ -1,76 +1,101 @@
-//! Copies the fact ledger to a Vela collector on this host. The ledger stays
-//! the authority: nothing reads the copy back.
+//! Sends the facts of the ledger to a Vela collector on this host. All Evals
+//! reads get their numbers there, with [`ask`].
 
-use std::net::IpAddr;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
-use serde::Deserialize;
+use anyhow::Result;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
-use tokio::time::sleep;
-use url::Url;
+use tokio::time::{Instant, sleep};
 
+use super::query::Failure;
 use crate::store::Store;
 use crate::store::eval_facts::{EvalCopyCursor, EvalProjectorError, EvalStoredFact};
+use crate::vela::{
+    Sender, attribute,
+    sql::{self, Coverage, Rows},
+};
 
-const LANE: &str = "copy.vela";
+pub(super) const LANE: &str = "copy.vela";
 const SERVICE: &str = "matrix-evals";
 const BATCH: i64 = 1_000;
 /// Between full batches, so that the first copy leaves room for other work.
 const YIELD: Duration = Duration::from_millis(250);
-const IDLE: Duration = Duration::from_secs(10);
+/// Where writes are serialized, a fact is in Vela a moment after this.
+const IDLE: Duration = Duration::from_secs(2);
+const IDLE_SETTLING: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_ANSWER: usize = 16 * 1024;
-/// Longer than a write to the ledger takes. See `Store::eval_facts_after`.
+/// Longer than a write to the ledger takes where writes run beside each other.
+/// See `Store::eval_facts_after`.
 const SETTLE_MS: i64 = 60_000;
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Answer {
+    Complete(Vec<Vec<Value>>),
+    /// More rows than one answer can have. Ask for less.
+    Truncated,
+}
+
+/// Runs one statement. Only an answer that Vela calls complete becomes numbers.
+pub(super) async fn ask(
+    vela: &sql::Reader,
+    statement: &str,
+    deadline: Instant,
+) -> Result<Answer, Failure> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    match vela.query_arrays(statement, left).await {
+        Ok(Rows { rows, coverage }) => match coverage {
+            Coverage::Complete => Ok(Answer::Complete(rows)),
+            Coverage::Truncated => Ok(Answer::Truncated),
+            Coverage::OutOfTime => Err(Failure::VELA_TIMEOUT),
+            Coverage::Partial => Err(Failure::VELA_INCOMPLETE),
+        },
+        Err(error) => {
+            tracing::warn!(%error, "evals cannot read Vela");
+            Err(match error {
+                sql::Error::OutOfTime => Failure::VELA_TIMEOUT,
+                sql::Error::Unavailable(_) => Failure::VELA_UNAVAILABLE,
+            })
+        }
+    }
+}
+
 pub(super) struct Copy {
-    client: reqwest::Client,
-    endpoint: Url,
+    sender: Sender,
 }
 
 impl Copy {
     pub(super) fn new(url: &str) -> Result<Self> {
-        let url = Url::parse(url).context("invalid Vela URL")?;
-        let loopback = url
-            .host_str()
-            .map(|host| host.trim_matches(['[', ']']))
-            .and_then(|host| host.parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        ensure!(
-            url.scheme() == "http" && loopback,
-            "Evals facts are copied only to http on a loopback address"
-        );
-        Ok(Self {
-            client: reqwest::Client::builder()
-                .timeout(TIMEOUT)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-            endpoint: url.join("/v1/logs")?,
-        })
+        let sender = Sender::new(url, TIMEOUT)?;
+        Ok(Self { sender })
     }
 
     pub(super) async fn run(self, store: Store, mut shutdown: watch::Receiver<bool>) {
         let mut backoff = Duration::from_secs(2);
+        let serialized = store.eval_writes_are_serialized();
+        let idle = if serialized { IDLE } else { IDLE_SETTLING };
         loop {
+            let until = if serialized {
+                i64::MAX
+            } else {
+                super::projectors::now_ms() - SETTLE_MS
+            };
             let result = tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => return,
-                result = self.step(&store, super::projectors::now_ms() - SETTLE_MS) => result,
+                result = self.step(&store, until) => result,
             };
             let pause = match result {
                 Ok(more) => {
                     backoff = Duration::from_secs(2);
-                    if more { YIELD } else { IDLE }
+                    if more { YIELD } else { idle }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, ?backoff, "copying eval facts to Vela failed");
+                    tracing::warn!(%error, ?backoff, "sending eval facts to Vela failed");
                     if let Err(error) = store
                         .advance_eval_projector(LANE, None, &[], Some(EvalProjectorError::Delivery))
                         .await
                     {
-                        tracing::warn!(%error, "eval copy could not persist its error state");
+                        tracing::warn!(%error, "sending eval facts could not persist its error state");
                     }
                     let pause = backoff;
                     backoff = (backoff * 2).min(Duration::from_secs(300));
@@ -85,7 +110,7 @@ impl Copy {
     }
 
     /// Sends one batch. A batch can be sent twice, and a fact keeps its key.
-    async fn step(&self, store: &Store, until_ms: i64) -> Result<bool> {
+    pub(super) async fn step(&self, store: &Store, until_ms: i64) -> Result<bool> {
         let cursor: EvalCopyCursor = store.eval_copy_cursor(LANE).await?;
         let facts = store.eval_facts_after(&cursor, until_ms, BATCH).await?;
         let Some(last) = facts.last() else {
@@ -99,61 +124,8 @@ impl Copy {
 
     async fn send(&self, facts: &[EvalStoredFact]) -> Result<()> {
         let records = facts.iter().map(record).collect::<Result<Vec<_>>>()?;
-        let body = json!({"resourceLogs": [{
-            "resource": {"attributes": [attribute("service.name", &json!(SERVICE))?]},
-            "scopeLogs": [{"logRecords": records}],
-        }]});
-        let mut response = self
-            .client
-            .post(self.endpoint.clone())
-            .json(&body)
-            .send()
-            .await?;
-        ensure!(
-            response.status() == reqwest::StatusCode::OK,
-            "Vela answered with status {}",
-            response.status()
-        );
-        let mut answer = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                answer.len() + chunk.len() <= MAX_ANSWER,
-                "Vela sent too long an answer"
-            );
-            answer.extend_from_slice(&chunk);
-        }
-        ensure!(
-            accepts_all(&answer),
-            "Vela did not accept all of {} facts",
-            facts.len()
-        );
-        Ok(())
+        self.sender.send(SERVICE, records).await
     }
-}
-
-/// Whether this is the answer of OTLP that nothing was rejected. The count can
-/// be a string, as JSON has 64-bit integers.
-fn accepts_all(answer: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Answer {
-        #[serde(default)]
-        partial_success: Partial,
-    }
-    #[derive(Default, Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Partial {
-        #[serde(default)]
-        rejected_log_records: Value,
-        #[serde(default, rename = "errorMessage")]
-        _error_message: Option<String>,
-    }
-    // A struct can also be read from an array.
-    answer.trim_ascii_start().starts_with(b"{")
-        && serde_json::from_slice::<Answer>(answer).is_ok_and(|answer| {
-            let rejected = answer.partial_success.rejected_log_records;
-            rejected.is_null() || rejected == 0 || rejected == "0"
-        })
 }
 
 fn record(fact: &EvalStoredFact) -> Result<Value> {
@@ -205,16 +177,6 @@ fn record(fact: &EvalStoredFact) -> Result<Value> {
         "eventName": "matrix.eval.fact",
         "attributes": attributes,
     }))
-}
-
-fn attribute(name: &str, value: &Value) -> Result<Value> {
-    let value = match value {
-        Value::String(text) => json!({"stringValue": text}),
-        Value::Bool(flag) => json!({"boolValue": flag}),
-        Value::Number(number) if number.is_i64() => json!({"intValue": number.to_string()}),
-        _ => bail!("eval fact has an unexpected value for {name}"),
-    };
-    Ok(json!({"key": name, "value": value}))
 }
 
 #[cfg(test)]

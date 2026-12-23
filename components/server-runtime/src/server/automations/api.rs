@@ -110,6 +110,21 @@ pub(super) fn json_error(status: StatusCode, code: &str, message: impl Into<Stri
         .into_response()
 }
 
+/// What to answer while there are no automations: what the owner has to
+/// repair, or `otherwise`.
+fn closed_reason(state: &AppState, otherwise: &str) -> (StatusCode, &'static str, String) {
+    let (code, message) = match state.automations.not_moved() {
+        Some(reason) => ("automations_not_moved", reason.to_string()),
+        None => ("store_unavailable", otherwise.to_owned()),
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, code, message)
+}
+
+pub(super) fn closed(state: &AppState, otherwise: &str) -> Response {
+    let (status, code, message) = closed_reason(state, otherwise);
+    json_error(status, code, message)
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
@@ -160,11 +175,7 @@ pub async fn get(
     Path(id_or_slug): Path<String>,
 ) -> Response {
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Automations are not available on this host",
-        );
+        return closed(&state, "Automations are not available on this host");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)
@@ -267,11 +278,7 @@ pub async fn stage_inner(
     caller_placement: Option<CallerMachinePlacement>,
 ) -> Result<StageRevisionResult, (StatusCode, &'static str, String)> {
     let Some(store) = state.automations.ledger() else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable".into(),
-        ));
+        return Err(closed_reason(state, "Store unavailable"));
     };
     if req.operation_id.is_empty()
         || req.operation_id.len() > 128
@@ -350,11 +357,10 @@ async fn prepare_stage(
         caller_placement,
     } = prepared;
     let policy = ServicePolicy::from_state(state);
-    let store = state.automations.ledger().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "store_unavailable",
-        "Store unavailable".into(),
-    ))?;
+    let store = state
+        .automations
+        .ledger()
+        .ok_or_else(|| closed_reason(state, "Store unavailable"))?;
     let placement =
         resolve_authoritative_placement(state, owner_user_id, &bundle.spec, runtime.as_deref())
             .await
@@ -483,11 +489,7 @@ pub async fn pause_inner(
     caller_placement: Option<&CallerMachinePlacement>,
 ) -> Result<(AutomationRecord, bool), (StatusCode, &'static str, String)> {
     let Some(store) = state.automations.ledger() else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable".into(),
-        ));
+        return Err(closed_reason(state, "Store unavailable"));
     };
     if operation_id.is_empty() || operation_id.len() > 128 {
         return Err((
@@ -572,11 +574,7 @@ pub async fn run_now_inner(
         ));
     }
     let Some(store) = state.automations.ledger() else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable".into(),
-        ));
+        return Err(closed_reason(state, "Store unavailable"));
     };
     if operation_id.is_empty() || operation_id.len() > 128 {
         return Err((
@@ -755,11 +753,7 @@ pub async fn list_runs(
     Query(query): Query<LimitQuery>,
 ) -> Response {
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Automations are not available on this host",
-        );
+        return closed(&state, "Automations are not available on this host");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)
@@ -783,11 +777,7 @@ pub async fn get_run(
     Path((id_or_slug, run_id)): Path<(String, String)>,
 ) -> Response {
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Automations are not available on this host",
-        );
+        return closed(&state, "Automations are not available on this host");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)
@@ -837,11 +827,7 @@ pub async fn mark_seen_inner(
     run_id: &str,
 ) -> Result<AutomationRunRecord, (StatusCode, &'static str, String)> {
     let Some(store) = state.automations.ledger() else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable".into(),
-        ));
+        return Err(closed_reason(state, "Store unavailable"));
     };
     let auto = store
         .get_automation(owner_user_id, id_or_slug)
@@ -927,11 +913,7 @@ pub async fn continue_run(
         return json_error(status, code, "Interactive browser session required");
     }
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Automations are not available on this host",
-        );
+        return closed(&state, "Automations are not available on this host");
     };
     let Ok(Some(auto)) = store
         .get_automation(&auth_req.principal.user_id, &id_or_slug)
@@ -1043,11 +1025,7 @@ pub async fn update_push_prefs(
         );
     }
     let Some(store) = state.automations.ledger() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Automations are not available on this host",
-        );
+        return closed(&state, "Automations are not available on this host");
     };
     if let Some(v) = req.advertised_max_payload_version
         && !(1..=2).contains(&v)

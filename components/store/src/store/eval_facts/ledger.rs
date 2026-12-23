@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    EVAL_HOUR_MS, EvalFact, EvalLedger, EvalSessionKey, canonical_json, is_lower_hex, is_token48,
-    now_ms, read_ledger, write_ledger,
+    EvalFact, EvalLedger, EvalSessionKey, Family, canonical_json, is_lower_hex, is_token48, now_ms,
+    read_ledger, write_ledger,
 };
 use crate::digest::hex_sha256;
 use crate::store::{Store, observed_sql as sql, strip_nul_str};
@@ -21,12 +21,12 @@ const INSERT_FACT: &str = "INSERT INTO eval_facts (
     $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
 ) ON CONFLICT (fact_id) DO NOTHING";
 
-pub(super) const MARK_DIRTY: &str = "INSERT INTO eval_rollup_dirty (family, bucket_start_ms)
-    VALUES ($1, $2) ON CONFLICT (family, bucket_start_ms) DO UPDATE SET bucket_start_ms = excluded.bucket_start_ms";
-
-pub(super) fn hour_start(at_ms: i64) -> i64 {
-    at_ms.saturating_sub(at_ms.rem_euclid(EVAL_HOUR_MS))
-}
+// What must outlive a fact that was sent and pruned.
+const KEEP_SESSION: &str =
+    "INSERT INTO eval_fact_sessions (session_id) VALUES ($1) ON CONFLICT (session_id) DO NOTHING";
+const KEEP_TEXT_KEY: &str =
+    "INSERT INTO eval_user_text_keys (session_id, session_created_at_ms, text_key)
+    VALUES ($1, $2, $3) ON CONFLICT (session_id, session_created_at_ms, text_key) DO NOTHING";
 
 struct PreparedFact<'a> {
     fact: &'a EvalFact,
@@ -54,10 +54,14 @@ fn text(value: Option<&str>) -> Option<std::borrow::Cow<'_, str>> {
 
 macro_rules! insert_facts {
     ($tx:ident, $prepared:expr) => {{
-        // Copies read the ledger in this order, so it is the time of the write.
-        let ingested_at_ms = now_ms();
+        // Vela gets the facts in this order. Each write has a later time than
+        // the one before, also if the clock stands still or goes back.
+        let last: Option<i64> = sql::query_scalar("SELECT MAX(ingested_at_ms) FROM eval_facts")
+            .fetch_one(&mut *$tx)
+            .await?;
+        let ingested_at_ms = now_ms().max(last.map_or(0, |last| last.saturating_add(1)));
         let mut inserted = 0i64;
-        let mut dirty = std::collections::BTreeSet::new();
+        let mut sessions = std::collections::BTreeSet::new();
         for PreparedFact {
             fact,
             dims,
@@ -96,13 +100,27 @@ macro_rules! insert_facts {
                 .await?;
             if result.rows_affected() == 1 {
                 inserted += 1;
-                dirty.insert((fact.family, hour_start(fact.observed_at_ms)));
+                let Some(session) = text(env.session_id.as_deref()) else {
+                    continue;
+                };
+                if let (Family::UserTurn, Some(created), Some(key)) = (
+                    fact.family,
+                    env.session_created_at_ms,
+                    fact.dims.get("text_key").and_then(Value::as_str),
+                ) {
+                    sql::query(KEEP_TEXT_KEY)
+                        .bind(session.as_ref())
+                        .bind(created)
+                        .bind(key)
+                        .execute(&mut *$tx)
+                        .await?;
+                }
+                sessions.insert(session);
             }
         }
-        for (family, hour) in dirty {
-            sql::query(MARK_DIRTY)
-                .bind(family.as_str())
-                .bind(hour)
+        for session in sessions {
+            sql::query(KEEP_SESSION)
+                .bind(session.as_ref())
                 .execute(&mut *$tx)
                 .await?;
         }
@@ -183,7 +201,7 @@ impl EvalDigestKind {
 }
 
 impl Store {
-    /// Insert validated facts and mark the hours affected by new rows.
+    /// Insert validated facts. A fact that is there already keeps its values.
     pub async fn insert_eval_facts(&self, facts: &[EvalFact]) -> Result<i64> {
         if !self.evals_mode().enabled() || facts.is_empty() {
             return Ok(0);
@@ -351,36 +369,32 @@ impl Store {
         decode_hmac_key(&stored)
     }
 
-    /// Every session a fact names, in order. The index starts with the
-    /// session, so step from one session to the next instead of reading every
-    /// fact: a session has hundreds of them.
+    /// Every session that a fact has named, in order, also after the facts
+    /// were pruned.
     pub async fn eval_ledger_session_ids(&self) -> Result<Vec<String>> {
-        const SESSIONS: &str = "WITH RECURSIVE named(id) AS (SELECT MIN(session_id) FROM eval_facts UNION ALL SELECT (SELECT MIN(session_id) FROM eval_facts WHERE session_id > named.id) FROM named WHERE named.id IS NOT NULL) SELECT id FROM named WHERE id IS NOT NULL";
         if self.observed_storage_metrics.eval_ledger.is_none() {
             return Ok(Vec::new());
         }
         Ok(read_ledger!(self.eval_ledger()?, |pool| {
-            sql::query_scalar(SESSIONS).fetch_all(pool).await
+            sql::query_scalar("SELECT session_id FROM eval_fact_sessions ORDER BY session_id")
+                .fetch_all(pool)
+                .await
         })?)
     }
 
-    /// Used by the event projector for repeat detection. The lookup is scoped
-    /// to one session incarnation, and returns bare HMACs only.
+    /// The distinct texts of the user in one session incarnation, as bare
+    /// HMACs. The event projector finds repeats with them.
     pub async fn eval_user_turn_text_keys(&self, session: &EvalSessionKey) -> Result<Vec<String>> {
-        let rows: Vec<String> = read_ledger!(self.eval_ledger()?, |pool| {
+        Ok(read_ledger!(self.eval_ledger()?, |pool| {
             sql::query_scalar(
-            "SELECT dims FROM eval_facts WHERE session_id = $1 AND session_created_at_ms = $2 AND family = 'user_turn'"
-        )
-        .bind(strip_nul_str(&session.session_id)).bind(session.session_created_at_ms)
-        .fetch_all(pool).await
-        })?;
-        let mut keys = Vec::new();
-        for row in rows {
-            if let Some(key) = serde_json::from_str::<Value>(&row)?["text_key"].as_str() {
-                keys.push(key.to_owned());
-            }
-        }
-        Ok(keys)
+                "SELECT text_key FROM eval_user_text_keys
+                 WHERE session_id = $1 AND session_created_at_ms = $2 ORDER BY text_key",
+            )
+            .bind(strip_nul_str(&session.session_id))
+            .bind(session.session_created_at_ms)
+            .fetch_all(pool)
+            .await
+        })?)
     }
 }
 

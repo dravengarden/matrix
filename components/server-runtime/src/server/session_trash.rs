@@ -295,7 +295,10 @@ async fn move_to_trash(
         }
     }
     if let Some(store) = state.store.as_ref() {
-        if let Some(barrier) = state.hub.store_barrier()
+        for id in &reservation.result.sessions {
+            super::moved_rows::settled(&state.hub, store, id).await?;
+        }
+        if let Some(barrier) = state.hub.store_barrier_for(&reservation.result.sessions)
             && !matches!(
                 tokio::time::timeout(std::time::Duration::from_secs(5), barrier).await,
                 Ok(Ok(Ok(true)))
@@ -384,7 +387,7 @@ pub fn restore_as(
     );
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        if let Some(barrier) = state.hub.store_barrier()
+        if let Some(barrier) = state.hub.store_barrier_for(&restored.sessions)
             && !matches!(barrier.await, Ok(Ok(true)))
         {
             return;
@@ -590,6 +593,7 @@ fn delete_one(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
                 .into(),
         );
     }
+    super::moved_rows::may_delete(&state.hub, session_id)?;
     let meta = state.hub.session_info(session_id).map(|info| info.meta);
     let colocated = meta.as_ref().is_some_and(|meta| {
         meta.execution_binding

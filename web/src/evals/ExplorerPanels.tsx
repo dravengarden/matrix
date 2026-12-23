@@ -29,7 +29,7 @@ import {
 } from "./model";
 import type { EvalsRead } from "./useEvalsWorkspace";
 import { FilterPills } from "../observability/DashboardPrimitives";
-import { Action, Notice, Stack, Text } from "../ui/primitives";
+import { Action, Stack, Text } from "../ui/primitives";
 
 type Query = Readonly<Record<string, unknown>> | null;
 
@@ -293,12 +293,6 @@ export function ExemplarsPanel({
       <ReadGate read={exemplars} what="exemplars">
         {(data) => (
           <Stack gap="sm">
-            {data.sampling.truncated && (
-              <Notice tone="neutral" compact title="Sampled">
-                Scanned {formatCount(data.sampling.scanned)} of the newest{" "}
-                {formatCount(data.sampling.limit)} facts.
-              </Notice>
-            )}
             {data.sessions.length === 0 ? (
               <Text role="caption" tone="secondary">
                 No sessions you can see contribute to this window.

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::store::eval_facts::EVAL_DAY_MS;
 
 use super::query::{
-    Aggregate, Bounds, Context, Detail, Estimation, Failure, Filters, ReadQuery, ScanPlan, Slice,
-    Tier, Window, estimate, families, omit, params, route, trim_covered, validate_stratum,
+    Aggregate, Bounds, Context, Data, Detail, Estimation, Failure, Filters, MAX_DAYS, ReadQuery,
+    Scan, Slice, Window, estimate, families, omit, params, route, validate_stratum,
 };
 use super::registry::MetricRegistry;
 
@@ -48,7 +48,7 @@ impl SortKey {
     }
 }
 
-struct Drilldown {
+pub(super) struct Drilldown {
     metric: String,
     dim: String,
     window: Window,
@@ -84,14 +84,14 @@ impl ReadQuery for Drilldown {
                 raw.time(),
                 now,
                 "28d",
-                3650,
+                MAX_DAYS,
                 cursor.pinned_at_ms,
                 cursor.bounds,
             )?,
-            None => Window::resolve(raw.time(), now, "28d", 3650, EVAL_DAY_MS)?,
+            None => Window::resolve(raw.time(), now, "28d", MAX_DAYS, EVAL_DAY_MS)?,
         };
-        if window.bounds().days() > 3650 {
-            return Err("aligned drilldown window must be at most 3650 days".into());
+        if window.bounds().days() > MAX_DAYS {
+            return Err("aligned drilldown window must be at most 365 days".into());
         }
         Ok(Self {
             metric: raw.metric,
@@ -113,74 +113,54 @@ impl ReadQuery for Drilldown {
         filter_hash(&(self.filters_hash, self.window.bounds(), &self.cursor))
     }
 
-    fn compute<'a>(
-        self,
-        ctx: &'a mut Context<'_>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            if self.cursor.as_ref().is_some_and(|cursor| {
-                cursor.scope != ctx.scope.fingerprint()
-                    || cursor.registry_digest != ctx.registry.digest
-                    || cursor.complete_through_ms != ctx.watermark()
-                    || cursor.filters != self.filters_hash
-            }) {
-                return Err(CURSOR_ERROR.into());
-            }
-            let bounds = self.window.bounds();
-            let metric = ctx.registry.metric(&self.metric).expect("validated metric");
-            let families = families(metric);
-            let coverage = ctx.cover(&families, bounds).await?;
-            let tier = coverage.tier(&families, bounds);
-            let mut plan = ScanPlan::default();
-            plan.require(tier, &families, bounds);
-            let data = ctx.scan(plan).await?;
-            let slice = Slice {
-                tier,
-                bounds,
-                metric,
-                families: &families,
-                filters: &self.filters,
-            };
-            let cells = slice
-                .fold(
-                    &data,
-                    &ctx.budget,
-                    (bounds.to_ms - bounds.from_ms).max(1),
-                    Some(&self.dim),
-                    None,
-                )
-                .filter(|_| !coverage.expired);
-            let mut rows = if let Some(cells) = cells {
-                let cells = cells
-                    .into_iter()
-                    .map(|(key, cells)| (key, cells.into_values().next().unwrap()));
-                breakdown(ctx, &self, tier, cells.collect())
-            } else {
-                ctx.budget.exhaust(&self.metric);
-                Vec::new()
-            };
-            if let Some(cursor) = &self.cursor {
-                rows.retain(|row| row.0.order(&cursor.after).is_gt());
-            }
-            let mut resolved = ctx.resolved(
-                &self.window,
-                tier.name(),
-                &self.filters,
-                self.detail,
-                [&metric.pack],
-            );
-            resolved["metric"] = json!(self.metric);
-            resolved["dim"] = json!(self.dim);
-            if tier == Tier::Daily {
-                resolved["covered"] = json!(coverage.covered(&families));
-            }
-            let body = json!({
-                "schema": "matrix.evals.drilldown/v1", "resolved_query": resolved,
-                "budget": ctx.budget.body(), "omitted": {},
-            });
-            Ok(self.page(ctx, body, rows))
-        })
+    fn scan(&self, ctx: &Context) -> Result<Scan, Failure> {
+        if self.cursor.as_ref().is_some_and(|cursor| {
+            cursor.scope != ctx.scope
+                || cursor.registry_digest != ctx.registry.digest
+                || cursor.complete_through_ms != ctx.complete_through_ms
+                || cursor.filters != self.filters_hash
+        }) {
+            return Err(CURSOR_ERROR.into());
+        }
+        let metric = ctx.registry.metric(&self.metric).expect("validated metric");
+        let bounds = self.window.bounds();
+        let mut scan = Scan::new(&self.filters)?;
+        scan.metric(metric)?;
+        scan.stratum(&self.dim, &[]);
+        scan.window(bounds, bounds.to_ms - bounds.from_ms);
+        Ok(scan)
+    }
+
+    fn render(self, ctx: &mut Context, data: &Data) -> Result<Value, Failure> {
+        let registry = std::sync::Arc::clone(&ctx.registry);
+        let metric = registry.metric(&self.metric).expect("validated metric");
+        let bounds = self.window.bounds();
+        let slice = Slice {
+            bounds,
+            metric,
+            families: &families(metric),
+        };
+        let step = (bounds.to_ms - bounds.from_ms).max(1);
+        let mut rows = if let Some(cells) = slice.fold(data, &ctx.budget, step, true, None) {
+            let cells = cells
+                .into_iter()
+                .map(|(key, cells)| (key, cells.into_values().next().unwrap()));
+            breakdown(ctx, &self, cells.collect())
+        } else {
+            ctx.budget.exhaust(&self.metric);
+            Vec::new()
+        };
+        if let Some(cursor) = &self.cursor {
+            rows.retain(|row| row.0.order(&cursor.after).is_gt());
+        }
+        let mut resolved = ctx.resolved(&self.window, &self.filters, self.detail, [&metric.pack]);
+        resolved["metric"] = json!(self.metric);
+        resolved["dim"] = json!(self.dim);
+        let body = json!({
+            "schema": "matrix.evals.drilldown/v1", "resolved_query": resolved,
+            "budget": ctx.budget.body(), "omitted": {},
+        });
+        Ok(self.page(ctx, body, rows))
     }
 }
 
@@ -218,13 +198,9 @@ fn excesses(
 
 fn shrink(
     statistic: Statistic,
-    tier: Tier,
     cells: &[(Option<String>, Aggregate)],
     estimates: &[Estimation],
 ) -> Vec<Option<f64>> {
-    if tier != Tier::SessionDaily {
-        return vec![None; cells.len()];
-    }
     let result = match statistic {
         Statistic::Proportion => {
             eb_beta_binomial(
@@ -277,15 +253,12 @@ fn shrink(
 }
 
 fn breakdown(
-    ctx: &mut Context<'_>,
+    ctx: &mut Context,
     query: &Drilldown,
-    tier: Tier,
     cells: Vec<(Option<String>, Aggregate)>,
 ) -> Vec<(SortKey, Value)> {
-    let metric = ctx
-        .registry
-        .metric(&query.metric)
-        .expect("validated metric");
+    let registry = std::sync::Arc::clone(&ctx.registry);
+    let metric = registry.metric(&query.metric).expect("validated metric");
     let stat = metric.declaration.statistic;
     let estimates: Vec<_> = cells
         .iter()
@@ -296,14 +269,14 @@ fn breakdown(
                 query.filters_hash,
                 filter_hash(&(query.window.bounds(), value))
             );
-            estimate(metric, Some(cell), tier, 0, &mut ctx.budget, &seed)
+            estimate(metric, Some(cell), 0, &mut ctx.budget, &seed)
         })
         .collect();
     let excess = excesses(stat, metric.declaration.direction, &cells);
     let shrunk = if ctx.budget.timed_out() {
         vec![None; cells.len()]
     } else {
-        shrink(stat, tier, &cells, &estimates)
+        shrink(stat, &cells, &estimates)
     };
     let mut rows: Vec<_> = cells.into_iter().zip(estimates).zip(excess).zip(shrunk)
         .map(|((((value, _), estimate), excess_share), shrunk)| {
@@ -322,7 +295,7 @@ fn breakdown(
 }
 
 impl Drilldown {
-    fn page(&self, ctx: &Context<'_>, mut body: Value, mut rows: Vec<(SortKey, Value)>) -> Value {
+    fn page(&self, ctx: &Context, mut body: Value, mut rows: Vec<(SortKey, Value)>) -> Value {
         let limit = match self.detail {
             Detail::Compact => self.limit.min(10),
             Detail::Full => self.limit,
@@ -333,10 +306,10 @@ impl Drilldown {
             body["rows"] = json!(rows.iter().map(|(_, value)| value).collect::<Vec<_>>());
             body["next_cursor"] = json!(rows.last().filter(|_| omitted > 0).map(|(key, _)| {
                 encode_cursor(&Cursor {
-                    scope: ctx.scope.fingerprint(),
+                    scope: ctx.scope,
                     filters: self.filters_hash,
                     registry_digest: ctx.registry.digest.clone(),
-                    complete_through_ms: ctx.watermark(),
+                    complete_through_ms: ctx.complete_through_ms,
                     pinned_at_ms: self
                         .cursor
                         .as_ref()
@@ -353,7 +326,7 @@ impl Drilldown {
             }
             if rows.pop().is_some() {
                 omitted += 1;
-            } else if !trim_covered(&mut body) {
+            } else {
                 break;
             }
         }
@@ -364,33 +337,40 @@ impl Drilldown {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::server::evals::query::tests::{cache_registry, query_fixture, run_fixture};
+    use crate::server::evals::query::tests::{Turns, cache_registry, run_fixture};
+    use crate::store::eval_facts::eval_day_start;
 
     #[tokio::test]
     async fn evals_drilldown_cursors_bind_watermark_and_registry() {
-        let fixture = query_fixture().await;
-        let mut registry = cache_registry();
+        let at = eval_day_start(chrono::Utc::now().timestamp_millis());
+        let turns = [Turns { at, count: 12 }];
+        let mut registry = Arc::new(cache_registry());
         let query = "metric=evals-cache/cache_hit_ratio&window=1d&dim=provider&limit=1";
-        let first = run_fixture::<Drilldown>(&fixture.state, &registry, query, 0)
+        let first = run_fixture::<Drilldown>(&registry, query, &turns, 0)
             .await
             .unwrap();
         assert_eq!(first["schema"], "matrix.evals.drilldown/v1");
         assert_eq!(first["rows"].as_array().unwrap().len(), 1);
         let cursor = first["next_cursor"].as_str().unwrap();
         let query = format!("{query}&cursor={cursor}");
-        let second = run_fixture::<Drilldown>(&fixture.state, &registry, &query, 0)
+        let second = run_fixture::<Drilldown>(&registry, &query, &turns, 0)
             .await
             .unwrap();
         assert_ne!(first["rows"][0]["value"], second["rows"][0]["value"]);
         assert!(second["next_cursor"].is_null());
         assert!(matches!(
-            run_fixture::<Drilldown>(&fixture.state, &registry, &query, 1).await,
+            run_fixture::<Drilldown>(&registry, &query, &turns, 1).await,
             Err(Failure::Invalid(CURSOR_ERROR))
         ));
-        registry.digest.push_str("-changed");
+        Arc::get_mut(&mut registry)
+            .unwrap()
+            .digest
+            .push_str("-changed");
         assert!(matches!(
-            run_fixture::<Drilldown>(&fixture.state, &registry, &query, 0).await,
+            run_fixture::<Drilldown>(&registry, &query, &turns, 0).await,
             Err(Failure::Invalid(CURSOR_ERROR))
         ));
     }
