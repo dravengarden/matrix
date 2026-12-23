@@ -60,26 +60,16 @@ function TraceBadge({ trace }: { trace: string | null | undefined }) {
 }
 
 function RetentionNotice({ coverage }: { coverage: UiCoverage }) {
-  if (
-    !coverage.retention_limited &&
-    !coverage.degraded_layout &&
-    !coverage.truncated &&
-    !coverage.issues.length
-  )
-    return null;
+  if (!coverage.retention_limited && !coverage.truncated && !coverage.issues.length) return null;
   return (
     <Notice
       compact
       tone="warning"
       title={
-        coverage.retention_limited || coverage.degraded_layout
-          ? "Retention-limited UI evidence"
-          : "Incomplete UI evidence"
+        coverage.retention_limited ? "Retention-limited UI evidence" : "Incomplete UI evidence"
       }
     >
       Oldest retained record: {formatTime(coverage.oldest_record_ms)}.
-      {coverage.degraded_layout &&
-        " Degraded layout (active.prev.jsonl); retained coverage may be incomplete."}
       {coverage.truncated && " Read truncated; missing records are not a clean result."}
       {coverage.issues.length > 0 && ` Issues: ${coverage.issues.join(", ")}.`}
     </Notice>

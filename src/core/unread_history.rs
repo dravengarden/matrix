@@ -61,7 +61,7 @@ impl Hub {
         let order = self.inner.order.lock();
         let held = |id: &&String| {
             let session = sessions.get(*id);
-            session.is_some_and(|session| session.history_unavailable)
+            session.is_some_and(|session| session.history_unavailable) && !self.output_is_held(id)
         };
         order.iter().filter(held).cloned().collect()
     }
@@ -70,6 +70,9 @@ impl Hub {
     /// under the usual rules. Tells whether it had prompts waiting, `None` while
     /// the session is still held.
     pub fn release_history(&self, id: &str) -> Option<bool> {
+        if self.output_is_held(id) {
+            return None;
+        }
         let waiting = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions.get_mut(id).filter(|s| s.cold_tail.is_none())?;

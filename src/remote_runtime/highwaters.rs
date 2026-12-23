@@ -24,6 +24,8 @@ use super::{
 };
 use crate::runtime_trace::SpanRecord;
 use crate::store::provider_accounts::portable::PortableCall;
+use crate::transcript::position::SkipReason;
+use crate::transcript::writer::Output;
 
 const MAX_RETAINED_HIGHWATERS: usize = 4096;
 /// Maximum consecutive cross-reconnect retryable-exhaustion cycles for a single
@@ -119,6 +121,11 @@ impl RuntimeHighwaters {
 }
 
 impl super::RemoteRuntime {
+    /// The ledger has more events of moved sessions than were acknowledged.
+    pub fn output_stored(&self) {
+        let _ = self.shared.notify.send(());
+    }
+
     /// Share a per-machine highwater table across consecutive connections for
     /// that Machine before installing the runtime in `RuntimeRouter`.
     pub fn attach_highwaters(&self, highwaters: std::sync::Arc<RuntimeHighwaters>) {
@@ -395,8 +402,69 @@ fn project_admitted_worker_event(
 
 const RETRYABLE_EVENT_BACKOFF_MS: [u64; 3] = [25, 75, 150];
 
+/// What is still to do with the event of a moved session.
+#[derive(Clone, Copy, PartialEq)]
+enum Unfinished {
+    /// Nothing, also for every other session.
+    No,
+    /// Its position, once everything it needs is saved.
+    Position,
+    /// Its position only: the event is refused for good.
+    Refused(SkipReason),
+}
+
+fn output_of(key: &(String, String), runtime_seq: u64, skipped: Option<SkipReason>) -> Output {
+    Output {
+        worker_epoch: key.1.clone(),
+        runtime_seq,
+        skipped,
+    }
+}
+
+fn finish_output(shared: &Shared, key: &(String, String), runtime_seq: u64, left: Unfinished) {
+    let skipped = match left {
+        Unfinished::No => return,
+        Unfinished::Position => None,
+        Unfinished::Refused(reason) => Some(reason),
+    };
+    let output = output_of(key, runtime_seq, skipped);
+    shared.hub.finish_output(&key.0, output);
+}
+
+/// Acknowledge what the ledger has of the workers that sent something on this
+/// connection. It runs on the connection's own task, so never in the middle of
+/// an event.
+pub(super) async fn send_stored_acks<W: AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+) -> Result<()> {
+    let due: Vec<_> = {
+        let mut sent = shared.stored_acks.lock();
+        let due = sent.iter_mut().filter_map(|(key, sent)| {
+            let durable = shared.hub.durable_output(&key.0, &key.1);
+            (durable > *sent).then(|| {
+                *sent = durable;
+                (key.clone(), durable)
+            })
+        });
+        due.collect()
+    };
+    for ((session_id, worker_epoch), runtime_seq) in due {
+        if shared.shutdown.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let ack = Frame::Ack {
+            session_id,
+            worker_epoch,
+            runtime_seq,
+        };
+        write_broker_frame(writer, &ack).await?;
+    }
+    Ok(())
+}
+
 enum EventAttempt {
-    Settled,
+    Settled(Unfinished),
     Disconnected,
     Retryable { transient_store: bool },
 }
@@ -532,6 +600,26 @@ async fn record_before_projection(
     Ok(task_report)
 }
 
+/// Whether an event may be settled after the save of its returned prompt. A
+/// moved session is held instead of failing the connection.
+fn returned_prompt_saved(
+    shared: &Shared,
+    key: &(String, String),
+    settled: Result<()>,
+) -> Result<bool> {
+    let Err(error) = settled else {
+        return Ok(true);
+    };
+    if !shared.hub.output_is_in_ledger(&key.0) {
+        return Err(error);
+    }
+    // The ledger may be the reason, and a new connection would stop every
+    // other session of this Machine for it.
+    let reason = format!("a returned prompt is not saved: {error:#}");
+    shared.hub.hold_output(&key.0, &reason);
+    Ok(false)
+}
+
 async fn try_handle_new_worker_event(
     shared: &Shared,
     highwaters: &RuntimeHighwaters,
@@ -556,6 +644,7 @@ async fn try_handle_new_worker_event(
     let prepared = PreparedProjection::new(key, runtime_seq, event);
     let advance_key = key.clone();
     let mut record_diagnostics = false;
+    let mut left = Unfinished::Refused(SkipReason::Refused);
     let admission = native_admission::event(
         shared,
         &key.0,
@@ -567,8 +656,10 @@ async fn try_handle_new_worker_event(
             // released this replacement runtime.
             if highwaters.get(key).is_some_and(|seen| runtime_seq <= seen) {
                 already_seen = true;
+                left = Unfinished::No;
                 return;
             }
+            let step = shared.hub.begin_output(&key.0);
             undelivered_ack = project_admitted_worker_event(
                 shared,
                 key,
@@ -578,6 +669,18 @@ async fn try_handle_new_worker_event(
                 agent_no,
                 &mut record_diagnostics,
             );
+            left = Unfinished::No;
+            if let Some(step) = step {
+                // What it still has to save may only follow its rows, and the
+                // event must come again when that does not happen.
+                let saves = task_report
+                    || undelivered_ack.is_some()
+                    || super::native_donor::reports_expired_auth(event);
+                step.end((!saves).then(|| output_of(key, runtime_seq, None)));
+                if saves {
+                    left = Unfinished::Position;
+                }
+            }
             if !task_report && undelivered_ack.is_none() {
                 // Record atomically while still holding `projection_fence` so
                 // `disconnect()` cannot unblock a replacement runtime before the
@@ -612,7 +715,7 @@ async fn try_handle_new_worker_event(
                     super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event)
                         .await?;
                 }
-                notice_recovery::settle_event_undelivered(
+                let settled = notice_recovery::settle_event_undelivered(
                     shared,
                     key,
                     runtime_seq,
@@ -620,14 +723,17 @@ async fn try_handle_new_worker_event(
                     admitted,
                     undelivered_ack,
                 )
-                .await?;
+                .await;
+                if !returned_prompt_saved(shared, key, settled)? {
+                    return Ok(EventAttempt::Disconnected);
+                }
                 if !advanced_in_fence
                     && !advance_fenced_highwater(shared, highwaters, key.clone(), runtime_seq)
                 {
                     return Ok(EventAttempt::Disconnected);
                 }
             }
-            Ok(EventAttempt::Settled)
+            Ok(EventAttempt::Settled(left))
         }
     }
 }
@@ -725,6 +831,59 @@ async fn prepare_worker_event(shared: &Shared, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether an event follows the last one seen. After a Cowboy restart the
+/// worker has already discarded every acknowledged prefix, so the first replayed
+/// sequence may be greater than one. Once this controller observes a sequence,
+/// gaps are errors.
+fn continues(
+    shared: &Shared,
+    key: &(String, String),
+    previous: Option<u64>,
+    runtime_seq: u64,
+    moved: bool,
+) -> Result<bool> {
+    let Some(previous) = previous.filter(|seen| runtime_seq > seen.saturating_add(1)) else {
+        return Ok(true);
+    };
+    let (session_id, worker_epoch) = key;
+    if moved {
+        // A new connection would bring the same events. Nothing is skipped.
+        shared
+            .hub
+            .hold_output(session_id, "worker events before this one are missing");
+        return Ok(false);
+    }
+    anyhow::bail!(
+        "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
+    );
+}
+
+async fn finish_settled(
+    shared: &Shared,
+    key: &(String, String),
+    runtime_seq: u64,
+    event: &RuntimeEvent,
+    left: Unfinished,
+) {
+    let _stage = shared
+        .pump_observation
+        .enter_worker(WorkerStage::Projection);
+    super::native_donor::persist_native_auth_expired_before_ack(shared, &key.0, event).await;
+    finish_output(shared, key, runtime_seq, left);
+    clear_unresolved_floor_if_settled(shared, key, runtime_seq);
+}
+
+/// Acknowledge an event once the ledger has it, a repeated one again.
+fn ack_when_stored(shared: &Shared, key: (String, String), runtime_seq: u64) {
+    let before = runtime_seq.saturating_sub(1);
+    shared
+        .stored_acks
+        .lock()
+        .entry(key)
+        .and_modify(|sent| *sent = (*sent).min(before))
+        .or_insert(before);
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -744,16 +903,16 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     if has_unresolved_floor_below(shared, &key, runtime_seq) {
         return Ok(());
     }
-    let previous = highwaters.get(&key);
-    // After a Cowboy restart the worker has already discarded every
-    // ACKed prefix, so the first replayed sequence may be greater than
-    // one. Once this controller observes a sequence, gaps are errors.
-    if let Some(previous) = previous
-        && runtime_seq > previous.saturating_add(1)
-    {
-        anyhow::bail!(
-            "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
-        );
+    let moved = shared.hub.output_is_in_ledger(&session_id);
+    if moved && shared.hub.output_is_held(&session_id) {
+        return Ok(());
+    }
+    // The ledger knows what was acknowledged, also after a restart.
+    let previous = highwaters
+        .get(&key)
+        .or_else(|| moved.then(|| shared.hub.durable_output(&session_id, &worker_epoch)));
+    if !continues(shared, &key, previous, runtime_seq, moved)? {
+        return Ok(());
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
         prepare_worker_event(shared, &session_id).await?;
@@ -775,17 +934,8 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
             .await?
             {
                 EventAttempt::Disconnected => return Ok(()),
-                EventAttempt::Settled => {
-                    let _stage = shared
-                        .pump_observation
-                        .enter_worker(WorkerStage::Projection);
-                    super::native_donor::persist_native_auth_expired_before_ack(
-                        shared,
-                        &session_id,
-                        &event,
-                    )
-                    .await;
-                    clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
+                EventAttempt::Settled(left) => {
+                    finish_settled(shared, &key, runtime_seq, &event, left).await;
                     break;
                 }
                 EventAttempt::Retryable { transient_store } => {
@@ -805,7 +955,11 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                         {
                             CapOutcome::NotCapped => {}
                             CapOutcome::Disconnected => return Ok(()),
-                            CapOutcome::Discarded => break,
+                            CapOutcome::Discarded => {
+                                let left = Unfinished::Refused(SkipReason::RetriesExhausted);
+                                finish_output(shared, &key, runtime_seq, left);
+                                break;
+                            }
                         }
                     }
                     // Transient DB outage or missing snapshot remained unresolved
@@ -830,6 +984,10 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         return Ok(());
     }
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
+    if moved {
+        ack_when_stored(shared, key, runtime_seq);
+        return send_stored_acks(shared, writer).await;
+    }
     write_broker_frame(
         writer,
         &Frame::Ack {

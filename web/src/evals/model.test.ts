@@ -63,19 +63,12 @@ test("values, intervals and differences are formatted by unit without verdicts",
   assertEquals(formatValue(1_572_864, "bytes"), "1.5 MiB");
   assertEquals(formatValue(null, "ratio"), "—");
   assertEquals(intervalLabel([0.9, 0.92], null, "ratio"), "[90%, 92%]");
-  assertEquals(
-    intervalLabel(null, "session_tier_not_covered", "ratio"),
-    "No CI: session tier does not cover the window",
-  );
-  assertEquals(
-    intervalLabel(null, "hourly_tier", "ratio"),
-    "No CI: hourly tier (point estimate only)",
-  );
+  assertEquals(intervalLabel(null, "budget_exhausted", "ratio"), "No CI: read budget exhausted");
   assertEquals(formatDifference(0.012, "ratio"), "+1.2 pp");
   assertEquals(formatDifference(-0.012, "ratio"), "−1.2 pp");
-  const missing = deltaText(null, "session_tier_not_covered", "ratio");
+  const missing = deltaText(null, "budget_exhausted", "ratio");
   assertEquals(missing.absolute, "—");
-  assertEquals(missing.note, "No comparison: session tier does not cover the window");
+  assertEquals(missing.note, "No comparison: read budget exhausted");
 });
 
 test("omitted counts and CSV projections keep raw values", () => {
@@ -86,12 +79,8 @@ test("omitted counts and CSV projections keep raw values", () => {
   );
   const csv = scorecardCsv(overviewFixture());
   assertEquals(csv.header.length, csv.rows[0]!.length);
-  const notCovered = csv.rows.find((row) => row[1] === "evals-cache/cache_write_per_turn")!;
-  assertEquals(
-    [notCovered[9], notCovered[10], notCovered[12]],
-    [null, null, "session_tier_not_covered"],
-  );
+  const spent = csv.rows.find((row) => row[1] === "evals-cache/cache_write_per_turn")!;
+  assertEquals([spent[8], spent[9], spent[11]], [null, null, "budget_exhausted"]);
   const tables = healthTables(healthFixture());
   assertEquals(tables.facts.rows[0], ["turn", 8210, 2]);
-  assertEquals(tables.coverage.rows.length, 3);
 });

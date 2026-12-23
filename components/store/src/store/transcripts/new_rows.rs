@@ -13,9 +13,17 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 use super::{Find, Kind, Snapshot, StorageBackend, Store, Stored, Transcript};
 use super::{bound, content, decoded, sql};
+use crate::file_origin::DataFile;
 use crate::model::Envelope;
+use crate::store::TranscriptUnavailable;
 use crate::task_notifications::Occurrence;
 use crate::transcript_anchors::SUBAGENT_UPDATE;
+
+/// The last restore of the main Store that a session has dealt with, a private
+/// key beside its mark.
+fn restore_key(session_id: &str) -> String {
+    format!("transcript_ledger:restore:{session_id}")
+}
 
 /// A stored row, and when it was written.
 #[derive(Debug, Clone)]
@@ -135,15 +143,64 @@ impl Store {
         u64::try_from(next).context("the session has a negative position")
     }
 
+    /// Whether the main Store was restored since the session was last brought
+    /// up to date at a start. The owner may have heard of its new rows then.
+    pub async fn restored_behind_ledger(&self, session_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("the ledger takes transcripts only from SQLite");
+        };
+        let dealt: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
+            .bind(restore_key(session_id))
+            .fetch_optional(&db.pool)
+            .await
+            .context("read the restore a session has dealt with")?;
+        let dealt = dealt.map(|epoch| epoch.parse()).transpose()?;
+        Ok(self.origins.restored_since(DataFile::Main, dealt))
+    }
+
+    /// The session is up to date at a start without any new row.
+    pub async fn settle_restore(&self, session_id: &str) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("the ledger takes transcripts only from SQLite");
+        };
+        let mut tx = sql::immediate(&db.pool, "settings::settle_restore").await?;
+        self.note_restore(&mut tx, session_id).await?;
+        sql::commit(tx).await.context("note the restore")
+    }
+
+    async fn note_restore(
+        &self,
+        tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+        session_id: &str,
+    ) -> Result<()> {
+        // Without an observation the next start is as uncertain as this one.
+        if let Some(Some(epoch)) = self.origins.last_restore(DataFile::Main) {
+            sql::query(
+                "INSERT INTO settings(key, value, updated_at_ms) VALUES ($1, $2, $3) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
+                 updated_at_ms = excluded.updated_at_ms",
+            )
+            .bind(restore_key(session_id))
+            .bind(epoch.to_string())
+            .bind(chrono::Utc::now().timestamp_millis())
+            .execute(&mut **tx)
+            .await
+            .context("note the restore a session has dealt with")?;
+        }
+        Ok(())
+    }
+
     /// The last step for these rows: record the notifications, each with the time
     /// of its event, and move the position, in one commit. An occurrence whose
     /// time is over is left out, and one that is recorded stays as it is.
+    /// `at_start` also settles [`Self::restored_behind_ledger`].
     pub async fn settle_new_rows(
         &self,
         session_id: &str,
         rows: &NewRows,
         occurrences: &[(Occurrence, i64)],
         now_ms: i64,
+        at_start: bool,
     ) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("the ledger takes transcripts only from SQLite");
@@ -186,10 +243,65 @@ impl Store {
             moved.rows_affected() == 1,
             "the position of {session_id} moved meanwhile"
         );
+        if at_start {
+            self.note_restore(&mut tx, session_id).await?;
+        }
         sql::commit(tx).await.context("commit the new rows")?;
         let ends: Vec<_> = rows.rows.iter().map(|row| row.envelope.clone()).collect();
         crate::store::eval_sources::mark_session_dirty(self, &ends);
         Ok(())
+    }
+
+    /// Which of these native conversations are being deleted at their provider
+    /// for the active agent of the session. No row may name them any more.
+    pub async fn purging_children(
+        &self,
+        session_id: &str,
+        children: &[String],
+    ) -> Result<Vec<String>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a session in SQLite can move");
+        };
+        let mut purging = Vec::new();
+        for child in children {
+            let found: bool = sql::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM native_conversation_purges p \
+                 JOIN session_agents a ON a.provider = p.provider_id \
+                 AND a.provider_account_id = p.account_id \
+                 JOIN sessions s ON s.id = a.session_id AND s.machine_id = p.machine_id \
+                 WHERE s.id = $1 AND a.state = 'active' AND p.state = 'purging' \
+                 AND p.native_conversation_id = $2)",
+            )
+            .bind(session_id)
+            .bind(child)
+            .fetch_one(&db.pool)
+            .await
+            .context("read the conversations being deleted")?;
+            if found {
+                purging.push(child.clone());
+            }
+        }
+        Ok(purging)
+    }
+
+    /// The last event of each worker that the ledger has for a moved session.
+    /// Fails with [`TranscriptUnavailable`] when it cannot tell.
+    pub async fn worker_positions(&self, session_id: &str) -> Result<Vec<(String, u64)>> {
+        let read = async {
+            let home = self.transcripts.0.get();
+            let home = home.context("the ledger is not located")?;
+            let rows: Vec<(String, i64)> = sql::query_as(
+                "SELECT worker_epoch, durable_seq FROM core_transcript_positions \
+                 WHERE session_id = $1",
+            )
+            .bind(session_id)
+            .fetch_all(&home.pool)
+            .await?;
+            let rows = rows.into_iter();
+            rows.map(|(epoch, seq)| Ok((epoch, u64::try_from(seq)?)))
+                .collect::<Result<Vec<_>>>()
+        };
+        read.await.context(TranscriptUnavailable)
     }
 
     /// The sessions of this Store that have moved, for the catch-up at start.

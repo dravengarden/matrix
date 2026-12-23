@@ -1,5 +1,16 @@
 # Matrix Evals E1: analysis engine, metric registry, reads and workspace
 
+## Amendment, 2026-12-23: no rollups
+
+The reads compute from the facts in Vela (`chg-1sq9ck`, `req-evefk7`). The
+session-daily grain of section 2 and the tiers and routing of section 4 are
+history: their tables, sealing, maintenance and store API do not exist any
+more. In the response shapes of section 5, `tier`, `covered`,
+`ci_unavailable: "hourly_tier" | "session_tier_not_covered"`, the
+`resolution` and `count` of release markers, `sampling.limit`,
+`sampling.truncated` and `rollups` in `evals.health` are gone. `vela` in
+`evals.health` is new. The requirements below are the current ones.
+
 ## Context
 
 Phase E1 of the approved umbrella `chg-1sq9ck`
@@ -746,34 +757,33 @@ the engine version.
 
 Metrics come only from active `eval_metric_pack` generations, namespaced
 `<plugin>/<metric>`; a pack whose terms reference unknown families,
-measures, non-rollup dimensions, out-of-vocabulary values or ill-formed
-proportions is refused at activation and excluded at startup; publication
+measures, dimensions that are not for metrics, out-of-vocabulary values
+or ill-formed proportions is refused at activation and excluded at startup; publication
 alone never changes the active registry; reads echo the registry digest and
 the contributing pack generations.
 
 - Verified-by: manual:planned for E1 — test:components/store/src/store/eval_facts/metric_registry.rs::invalid_pack_terms_are_refused
 - Verified-by: manual:planned for E1 — test:components/store/src/store/eval_facts/metric_registry.rs::first_party_eval_packs_validate
 
-### ADDED req-e1cstr: Evals intervals are clustered by session incarnation over fully covered windows
+### ADDED req-e1cstr: Evals intervals are clustered by session incarnation
 
-Every Evals interval is computed from per-session-incarnation aggregates
-over a window the session tier fully covers; otherwise the read returns a
-point estimate with `ci: null` and a reason, never an unclustered or
-partial-window interval.
+Every Evals interval is computed from per-session-incarnation aggregates of
+the facts in the whole window. A session that is active in several buckets
+is one unit of the window. When there is no interval the read returns a point
+estimate with `ci: null` and a reason, never an unclustered or partial-window
+interval.
 
-- Verified-by: manual:planned for E1 — test:components/store/src/store/eval_facts/tests.rs::session_daily_rollups_match_raw_fold
-- Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/query/tests.rs::tiers_without_units_return_no_interval
+- Verified-by: test:components/server-runtime/src/server/evals/query/tests.rs::overlapping_windows_share_their_buckets_and_their_sessions
 
-### ADDED req-e1read: Evals reads follow the analytical contract with tier-bounded windows
+### ADDED req-e1read: Evals reads follow the analytical contract with bounded windows
 
-Evals reads are mode-gated, read one consistent snapshot, echo a resolved
-query with tier, alignment, registry digest, engine version and
-completeness watermark, enforce the analytical deadline, point budget and
-reader admission, bound windows per tier, and return exemplars only for
-sessions the caller may see.
+Evals reads are mode-gated, echo a resolved query with alignment, registry
+digest, engine version and completeness watermark, enforce the analytical
+deadline, point budget and reader admission, bound their windows, and return
+exemplars only for sessions the caller may see.
 
-- Verified-by: manual:planned for E1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::evals_reads_are_mode_gated_and_echo_resolved_query
-- Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/query/tests.rs::budget_exhaustion_returns_partial_results
+- Verified-by: test:components/server-agent-api/src/server/agent_api/control_tests.rs::evals_reads_are_mode_gated_and_echo_resolved_query
+- Verified-by: test:components/server-runtime/src/server/evals/query/tests.rs::a_spent_budget_gives_no_estimate_and_says_so
 
 ### ADDED req-e1gwsp: The Evals workspace is read-only and exposes each chart's query
 
@@ -785,4 +795,4 @@ observational outputs are labeled.
 
 ## Verification
 
-- Verified-by: manual:After Controller + Web deploy and pack activation on Hawk, evals.overview (7d) p95 latency over 20 calls is under 1.5 s with no budget exhaustion, the three packs appear in evals.registry with no rejections, session-tier coverage spans raw retention, and the workspace renders all three sections; recorded in the close commit.
+- Verified-by: manual:After Controller + Web deploy and pack activation on Hawk, evals.overview (7d) p95 latency over 20 calls is under 1.5 s with no budget exhaustion, the three packs appear in evals.registry with no rejections, `vela.readable` is true in evals.health, and the workspace renders all three sections; recorded in the close commit.

@@ -260,7 +260,7 @@ source → signed .cowboy-plugin → Catalog → stage + probe → atomic activa
 | Workspace extension | GitHub — pull requests, issues, and Actions through the Machine's GitHub CLI session                  |
 | Machine browser     | Machine browser — owner-operated Chromium for account sign-in, isolated per account                   |
 | Authentication      | [Better Auth](examples/authentication/better-auth/README.md), Passkeys, Password, Google, Apple — signed data-only local and OIDC sign-in ([overview](examples/authentication/README.md)) |
-| Telemetry           | Local Clio observability by default; optional signed OTLP export plugins ([contract](docs/telemetry-plugins.md)) |
+| Telemetry           | Local observability by default; optional signed OTLP export plugins ([contract](docs/telemetry-plugins.md)) |
 
 Browse every Plugin, with live versions, on the [website](https://dravengarden.github.io/matrix/#ecosystem).
 

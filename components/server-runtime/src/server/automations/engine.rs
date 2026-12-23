@@ -7,6 +7,7 @@ pub(in crate::server::automations) mod launch;
 pub(crate) use launch::{ProviderBlock, admit_account};
 mod observe;
 pub mod quota;
+mod start;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -993,7 +993,7 @@ pub(super) fn prompt_admission_refusal(
     None
 }
 
-fn arm_worker_replay(worker: &mut super::WorkerPeer) {
+pub(super) fn arm_worker_replay(worker: &mut super::WorkerPeer) {
     let floor = worker
         .earliest_unacked_seq
         .unwrap_or(worker.acked_runtime_seq.saturating_add(1))

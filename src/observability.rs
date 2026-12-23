@@ -2004,7 +2004,7 @@ mod tests {
                 OverviewSources {
                     frontend_performance_store: Some(store),
                     logs_dir: None,
-                    ui_logs: crate::ui_logs::UiLogWriter::disabled(),
+                    ui_logs: crate::ui_logs::UiLogs::disabled(),
                     observability: writer,
                     store: None,
                     hub: crate::core::Hub::new(),

@@ -81,7 +81,7 @@ pub struct AppState {
     pub observability_cache: Arc<cowboy::observability_overview::ObservabilityOverviewCache>,
     pub performance_reader: cowboy::performance_query::Reader,
     pub upgrade_overview_cache: Arc<upgrade_api::UpgradeOverviewCache>,
-    pub ui_logs: crate::ui_logs::UiLogWriter,
+    pub ui_logs: crate::ui_logs::UiLogs,
     pub web_push: Arc<WebPushService>,
     pub notifications: notifications::Presence,
     pub public_origins: Arc<Vec<String>>,
@@ -92,6 +92,7 @@ pub struct AppState {
     pub device_authorizations: Arc<crate::client_auth::DeviceAuthorizations>,
     pub device_access: Arc<crate::client_auth::DeviceAccessSessions>,
     pub capacity_runtime: Arc<ActiveCapacityRuntime>,
+    pub evals: evals::Evals,
     pub agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
 }
 
@@ -173,7 +174,7 @@ pub struct AppStateInputs {
     pub allow_colocated_trusted_unattended: bool,
     pub zed_adapter_socket: Option<PathBuf>,
     pub observability: Observability,
-    pub ui_logs: crate::ui_logs::UiLogWriter,
+    pub ui_logs: crate::ui_logs::UiLogs,
     pub web_push: Arc<WebPushService>,
     pub product_auth_enabled: bool,
     pub product_authentication: Arc<crate::auth_plugins::ProductAuthentication>,
@@ -325,6 +326,7 @@ impl AppState {
             capacity_runtime: Arc::new(ActiveCapacityRuntime::default()),
             #[cfg(any(test, feature = "test-support"))]
             query_fixture: Default::default(),
+            evals: evals::Evals::default(),
             agent_api: i.agent_api,
         })
     }

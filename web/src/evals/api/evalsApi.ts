@@ -6,7 +6,6 @@ import { EVALS_FILTER_DIMS, type EvalsFilters } from "../vocabulary";
 
 export { EVALS_FILTER_DIMS, type EvalsFilterDim, type EvalsFilters } from "../vocabulary";
 
-export type EvalsTier = "session_daily" | "hourly" | "daily" | "raw";
 export type EvalsUnit = "ratio" | "percent" | "tokens" | "ms" | "bytes" | "usd" | "count";
 export type EvalsDirection = "higher_is_better" | "lower_is_better" | "neutral";
 export type EvalsLifecycle = "incubating" | "active" | "deprecated" | "retired";
@@ -22,7 +21,7 @@ export interface EvalsResolvedWindow {
   source?: string;
   window?: string;
   canonical?: string;
-  /** Day/hour tiers expand exact bounds; the expansion is always reported. */
+  /** Exact bounds expand to whole buckets; the expansion is always reported. */
   aligned?: boolean;
   partial?: boolean;
 }
@@ -35,7 +34,6 @@ export interface EvalsPackRef {
 
 export interface EvalsResolvedQuery {
   window?: EvalsResolvedWindow;
-  tier?: EvalsTier | string;
   filters?: Record<string, readonly string[] | string | null>;
   detail?: "compact" | "full";
   registry_digest?: string;
@@ -43,7 +41,6 @@ export interface EvalsResolvedQuery {
   packs?: readonly EvalsPackRef[];
   as_of_ms?: number;
   complete_through_ms?: number;
-  covered?: { from_ms: number; to_ms: number } | null;
   [key: string]: unknown;
 }
 
@@ -111,7 +108,6 @@ export interface EvalsOverviewMetric {
   unit: EvalsUnit;
   direction: EvalsDirection;
   lifecycle: EvalsLifecycle;
-  tier: EvalsTier | string;
   estimate: number | null;
   ci: EvalsInterval;
   ci_method: string | null;
@@ -129,8 +125,6 @@ export interface EvalsReleaseMarker {
   at_ms: number;
   component: string;
   change: string;
-  resolution: "exact" | "day";
-  count?: number;
 }
 
 export interface EvalsBudget {
@@ -154,6 +148,7 @@ export interface EvalsSeriesPoint {
   bucket_start_ms: number;
   estimate: number | null;
   ci: EvalsInterval;
+  ci_unavailable?: string | null;
   n_units: number;
   partial: boolean;
 }
@@ -251,7 +246,7 @@ export interface EvalsExemplarSession {
 export interface EvalsExemplars extends EvalsEnvelope {
   schema?: string;
   sessions: readonly EvalsExemplarSession[];
-  sampling: { population: string; limit: number; scanned: number; truncated: boolean };
+  sampling: { population: string; scanned: number };
   next_cursor: string | null;
 }
 
@@ -273,15 +268,14 @@ export interface EvalsHealth {
     last_error_code: string | null;
   }[];
   facts_24h: readonly { family: string; rows: number }[];
-  rollups?: {
+  /** The store that the reads use, and the ledger facts that it still lacks. */
+  vela: {
+    configured: boolean;
+    readable: boolean;
+    error: string | null;
     complete_through_ms: number | null;
-    dirty_hours: number;
-    session_daily?: {
-      covered: readonly { family: string; from_day_ms: number; to_day_ms: number }[];
-      pending_days: number;
-      late_facts: number;
-      excluded_facts: number;
-    };
+    unsent_facts: number;
+    oldest_unsent_age_ms: number | null;
   };
   registry?: {
     digest: string;
@@ -507,7 +501,7 @@ export function drilldownQuery(query: EvalsDrilldownQuery) {
 }
 export function exemplarsQuery(query: EvalsExemplarsQuery) {
   const window = /^(\d+)d$/.exec(query.window);
-  // Exemplars are bounded to raw retention (≤ 90 d).
+  // The Controller reads exemplars of at most 90 days.
   const bounded = window && Number(window[1]) > 90 ? "90d" : query.window;
   return {
     metric: query.metric,
