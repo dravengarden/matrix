@@ -84,7 +84,7 @@ impl RestoreIndexRow {
         }
     }
 
-    fn set_history(&mut self, history: RestoreHistory) {
+    fn take_history(&mut self, history: RestoreHistory) {
         self.event_count = history.event_count;
         self.next_seq = history.next_seq;
         self.last_event_at_ms = history.last_event_at_ms;
@@ -171,7 +171,7 @@ impl Transcript<'_> {
         }
     }
 
-    pub(super) async fn restore_history(&mut self, next_seq: u64) -> Result<RestoreHistory> {
+    pub(super) async fn history_at_start(&mut self, next_seq: u64) -> Result<RestoreHistory> {
         let bounds = self.bounds(0..u64::MAX).await?;
         let (last_event_at_ms, unknown) = self.last_activity().await?;
         let context_marker = self
@@ -216,7 +216,7 @@ impl Transcript<'_> {
         })
     }
 
-    async fn restore_tail(&mut self, history: RestoreHistory) -> Result<RestoreTail> {
+    async fn hot_tail(&mut self, history: RestoreHistory) -> Result<RestoreTail> {
         let newest = Find {
             order: Order::Newest,
             limit: HOT_TAIL,
@@ -246,7 +246,7 @@ impl Store {
         let Some(next_seq) = rows.moved_to() else {
             return Ok(None);
         };
-        let history = rows.restore_history(next_seq).await?;
+        let history = rows.history_at_start(next_seq).await?;
         Ok(Some((rows, history)))
     }
 
@@ -269,7 +269,7 @@ impl Store {
                             tracing::error!(session = %row.meta.id, ledger = history.next_seq, store = row.next_seq, "the ledger lacks rows that this session had");
                         }
                         let next_seq = history.next_seq.max(row.next_seq);
-                        row.set_history(RestoreHistory { next_seq, ..history });
+                        row.take_history(RestoreHistory { next_seq, ..history });
                     }
                     Err(error) => {
                         let error = error.context(TranscriptUnavailable);
@@ -291,7 +291,7 @@ impl Store {
         }
         let read = async {
             match self.moved_history(id).await? {
-                Some((mut rows, history)) => rows.restore_tail(history).await.map(Some),
+                Some((mut rows, history)) => rows.hot_tail(history).await.map(Some),
                 None => Ok(None),
             }
         };

@@ -1042,6 +1042,12 @@
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
   },
+  "components/server-runtime/src/server/startup_restore/history_recovery.rs": {
+    "call:release_history": 1
+  },
+  "components/server-runtime/src/server/startup_restore/ledger.rs": {
+    "call:settle_transcript_marks": 1
+  },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
@@ -2510,6 +2516,10 @@
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
     "store_write:PutSetting": 1
+  },
+  "src/core/unread_history.rs": {
+    "call:settle_restored_cancels": 1,
+    "ordering:sessions": 4
   },
   "src/core/worker_background.rs": {
     "call:mutate_background": 2,
