@@ -1039,6 +1039,7 @@
   "components/server-runtime/src/server/startup_restore.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:freeze_lineage_prefix": 3,
+    "call:observe_origin": 1,
     "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
     "call:restore_forks": 1,
@@ -1060,6 +1061,7 @@
     "call:release_history": 1
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
+    "call:observe_origin": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
