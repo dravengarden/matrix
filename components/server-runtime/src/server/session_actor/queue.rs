@@ -87,7 +87,12 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
     fn read(host: &ActorRuntimeHost<B, E>, scope: &str) -> Result<Heads> {
         let owned = host.ledger().read(rows::owned)?;
         let mut heads = Heads::with_capacity(owned.len());
-        for session in owned {
+        for (session, has_items) in owned {
+            // Maintenance asks every two seconds, and most sessions are empty.
+            if !has_items {
+                heads.insert(session, None);
+                continue;
+            }
             let state = host.actor_state(&format!("{PREFIX}{session}"), scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {

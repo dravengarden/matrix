@@ -105,13 +105,18 @@ pub fn generation(db: &Connection, session: &str) -> Result<Option<u64>> {
         .optional()?)
 }
 
-/// All sessions that the actor owns.
+/// All sessions that the actor owns, and whether each has an item. One without
+/// has an empty queue, because an item and its place there are one commit.
 ///
 /// # Errors
 /// When the ledger cannot be read.
-pub fn owned(db: &Connection) -> Result<Vec<String>> {
-    let mut query = db.prepare("SELECT session_id FROM core_session_owners WHERE owner='actor'")?;
-    let ids = query.query_map([], |row| row.get(0))?;
+pub fn owned(db: &Connection) -> Result<Vec<(String, bool)>> {
+    let mut query = db.prepare(
+        "SELECT session_id, EXISTS(
+             SELECT 1 FROM core_session_items AS item WHERE item.session_id=owner.session_id)
+         FROM core_session_owners AS owner WHERE owner='actor'",
+    )?;
+    let ids = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 

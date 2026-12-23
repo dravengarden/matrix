@@ -566,3 +566,55 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         _ => (Rule::ClearQueue, false),
     }
 }
+
+/// Maintenance asks for all heads every two seconds.
+#[tokio::test]
+async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
+    use crate::server::{
+        session_actor::queue::Queues, session_maintenance::actor_queues::ActorQueues as _,
+    };
+    use std::time::Instant;
+    const OWNED: usize = 1_500;
+    let tmp = tempfile::tempdir()?;
+    let host = sessions(tmp.path()).await?;
+    let give_to = async |session: &str, op: &str, command: &Command| {
+        let (actor, op) = (
+            format!("session:{session}"),
+            format!("session/{session}/{op}"),
+        );
+        let turn = Turn {
+            component: Some("session"),
+            input: serde_json::to_value(command)?,
+            ..request(host.ledger().epoch(), &actor, &op, 0)
+        };
+        host.turn_reply(&turn, None).await.map(drop)
+    };
+    let begin = Command::Begin {
+        identity: Identity::default(),
+        status: Status::Running,
+    };
+    for n in 0..OWNED {
+        give_to(&format!("s{n}"), "begin", &begin).await?;
+    }
+    let pause = command(Rule::Pause { on: true }, None);
+    for session in ["s7", "s8"] {
+        give_to(session, "pause", &pause).await?;
+        give_to(session, "submit", &submit("i", "c", "text")).await?;
+    }
+    let queues = Queues::new(host.clone(), AUTH.owner_scope.to_owned());
+    queues.heads().await?;
+    let began = Instant::now();
+    let heads = queues.heads().await?;
+    let took = began.elapsed();
+    eprintln!("the heads of {OWNED} sessions took {took:?}");
+    assert_eq!(heads.len(), OWNED);
+    let mut queued: Vec<_> = (heads.iter())
+        .filter(|(_, head)| head.is_some())
+        .map(|(session, _)| session.as_str())
+        .collect();
+    queued.sort_unstable();
+    assert_eq!(queued, ["s7", "s8"]);
+    // Far above what it takes, and far below a round.
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    Ok(())
+}

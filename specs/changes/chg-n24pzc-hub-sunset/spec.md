@@ -944,6 +944,11 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    Slice 3 reports the turns of the worker, it prevents the first move. Test:
    Slice 3 `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.
 
+9. Maintenance asks for the heads of all sessions every two seconds. It loads
+   only sessions that have an item; one without has an empty queue. On
+   2026-12-23 that was 14 of 1,318. Test, with 1,500 owned sessions:
+   `the_heads_of_many_sessions_are_read_quickly`.
+
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
 
