@@ -765,9 +765,13 @@ not stop. The question for the receipt also takes the row lock that the agent
 transaction takes first, and so waits for one that still runs, also after a lost
 connection or a restart. Until the answer is there the operation stays open.
 
-A replacement does not raise `folder_revision`, and this stays so. A repeated
-step 3 therefore recognizes its own work by `default_agent_id` and
-`_agent_epoch`, not by the revision.
+A trigger raises `folder_revision` on every update of a folder row, also for a
+replacement. The rows of one owner are always written together, so each folder
+change raises the revision of all folders of that owner. `library` does the same,
+and a preview is refused after the same changes as today. Step 3 raises the
+revision too, so a repeat cannot compare it with the recorded one. It is safe
+because the folders and the end of the operation are one commit: an operation
+that has ended is not applied again.
 
 *Archiving* has the same hold, also when a Blueprint deletes the agent. It has no
 folder part, but its check covers folders in Trash too. It gets that second list
