@@ -20,6 +20,8 @@ use sha2::Sha256;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+mod collected;
+
 /// The answers, and the answers with their reads.
 const ANSWERS: &str = "c6c9ce9638ff4b939f8cf146316cea221037688d58e2e9a0c21a8c687236b626";
 const WITH_READS: &str = "3d2c7b2a5561b902840a65bbaeec599e2ba6491be46398987ed9f497a8ae9b38";
