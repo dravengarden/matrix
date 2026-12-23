@@ -848,7 +848,7 @@ impl Hub {
         let order = self.folder_tx_lock().lock_owned().await;
         let (fence, drain) = {
             let _gate = self.inner.sync_apply_gate.lock();
-            (self.begin_folder_tx()?, self.store_barrier_for(&[]))
+            (self.begin_folder_tx()?, self.store_barrier_for::<&str>(&[]))
         };
         match drain {
             Some(ack) => {

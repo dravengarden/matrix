@@ -582,7 +582,8 @@ from the epoch that the session has dealt with (`transcript_ledger:restore:*` in
 the main Store counts as restored. Rows from after that start notify as usual.
 When the ledger alone is older, the session is held. When both are restored, a
 Machine may send an event again whose acknowledgement was lost before the
-restore. Nothing tells it from a new one, so its notification can come twice.
+restore. Nothing tells it from a new one, so its notification can come twice. That is
+accepted.
 
 **At start** the store writer runs before the Home opens the ledger. Rows wait
 in memory until then. A cold session learns the positions of its workers together
@@ -2538,6 +2539,12 @@ queries that still go to `events` directly. A session that uses or used
 
 **Still open in this track:**
 
+- Before any session moves: the owner can delete a held session whose history
+  stays broken. Only after a start of the Controller has read it again and failed,
+  and only after an explicit confirmation that its unapplied rows are lost; never
+  automatically, also not by the retention of the Trash. Its worker must still get
+  the stop. With a test for the refusal without the confirmation, before such a
+  start, and by the retention.
 - The Hub changes a status before the projection (refusal hold, clean recycle,
   lost sandbox). A replay has to give the same answer, so its inputs must be in
   the event or in stored state, not in the Hub's memory.

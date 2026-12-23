@@ -486,3 +486,34 @@ async fn a_row_waits_for_the_release_before_it() {
     tokio::time::timeout(limit, written).await.unwrap();
     assert_eq!(world.stored("moved").await.0, 2);
 }
+
+/// A deletion orders all sessions of the queue, so it needs its own place here:
+/// behind the rows of its session, and nowhere for a held one.
+#[tokio::test]
+async fn a_deletion_follows_the_rows_of_its_session() {
+    let mut world = world(quick()).await;
+    let deleted = "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL ORDER BY id";
+    world.mode.store(FAILS, Ordering::SeqCst);
+    world.row("moved", 1);
+    world.send(StoreWrite::DeleteSession("moved".to_owned()));
+    world.send(StoreWrite::DeleteSession("old".to_owned()));
+    // Longer than others wait: nobody hears of a refusal here.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(world.store.texts(deleted).await, ["old"]);
+    world.mode.store(WORKS, Ordering::SeqCst);
+    let gone = async {
+        while world.store.texts(deleted).await != ["moved", "old"] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, gone).await.unwrap();
+    assert_eq!(world.stored("moved").await.0, 2, "its row came first");
+
+    world.row("other", 9);
+    world.held().await;
+    world.send(StoreWrite::DeleteSession("other".to_owned()));
+    assert_eq!(world.barrier(None).await, Ok(true));
+    assert_eq!(world.store.texts(deleted).await, ["moved", "old"]);
+    world.stop().await;
+}

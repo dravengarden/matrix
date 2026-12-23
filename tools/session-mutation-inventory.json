@@ -500,7 +500,7 @@
     "store_write:AppendEvent": 2,
     "store_write:Barrier": 2,
     "store_write:ClearEvents": 2,
-    "store_write:DeleteSession": 1,
+    "store_write:DeleteSession": 2,
     "store_write:FreezeLineagePrefix": 1,
     "store_write:Moved": 3,
     "store_write:UpdateSessionUsage": 1

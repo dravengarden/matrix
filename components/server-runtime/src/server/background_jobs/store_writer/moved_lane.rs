@@ -253,7 +253,12 @@ impl MovedLane {
         {
             return self.fence(write);
         }
-        let lane = write.persistence_ordering_lane();
+        // A deletion orders all sessions of the queue, and it follows the rows
+        // of its own.
+        let lane = match &write {
+            StoreWrite::DeleteSession(id) => Some(id.as_str()),
+            write => write.persistence_ordering_lane(),
+        };
         let Some(id) = lane
             .filter(|id| self.moved.contains(*id))
             .map(str::to_owned)

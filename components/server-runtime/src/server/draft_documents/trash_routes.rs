@@ -37,7 +37,7 @@ pub(super) fn verify_operator_dataset(
 }
 
 pub(super) async fn await_store_barrier(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
-    let Some(rx) = state.hub.store_barrier_for(&[]) else {
+    let Some(rx) = state.hub.store_barrier_for::<&str>(&[]) else {
         if state.store.is_some() {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,

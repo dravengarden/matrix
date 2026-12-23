@@ -103,7 +103,7 @@ async fn finish_cancelled_draft_restore_if_needed(
     restore_source_if_trashed(state, &auth.principal, source)?;
     for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
         let _locks = lock_pending_pair(&state.hub, source, destination).await;
-        lineage::flush_store_barrier(state).await?;
+        lineage::flush_store_barrier(state, &[source, destination]).await?;
         let plan = match state.hub.begin_restore_drafts_on_cancel_replay(
             destination,
             source,
@@ -144,7 +144,7 @@ async fn finish_cancelled_draft_restore_if_needed(
         }
         let needs_flush = state.hub.commit_transfer_pending_memory(plan);
         if needs_flush {
-            lineage::flush_store_barrier(state).await?;
+            lineage::flush_store_barrier(state, &[source, destination]).await?;
         }
         return Ok(());
     }
@@ -225,7 +225,7 @@ async fn begin_cancel_handoff_durably(
     use crate::core::session_continuation::CancelHandoffBegin;
     for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
         let pending_locks = lock_pending_pair(&state.hub, source, destination).await;
-        lineage::flush_store_barrier(state).await?;
+        lineage::flush_store_barrier(state, &[source, destination]).await?;
         match state.hub.begin_cancel_handoff_with_restore(
             destination,
             source,
@@ -359,7 +359,7 @@ async fn take_back(
             .hub
             .commit_cancel_handoff_memory_with_restore(plan, target_key, target_value);
     if needs_flush {
-        lineage::flush_store_barrier(&state).await?;
+        lineage::flush_store_barrier(&state, &[&source, &id]).await?;
     }
     drop(_pending_locks);
     let note = finish_cancelled_retire_and_source(&state, &id, &source, &mut context).await;

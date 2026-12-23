@@ -779,8 +779,10 @@ impl Hub {
     /// [`Self::store_barrier`] for work that concerns only these sessions, and
     /// whatever belongs to no session. It does not wait for the ledger, so that
     /// a failing one refuses nothing else, unless one of them has moved there.
-    pub fn store_barrier_for(&self, sessions: &[String]) -> Option<StoreAckRx> {
-        let moved = sessions.iter().any(|id| self.output_is_in_ledger(id));
+    pub fn store_barrier_for<S: AsRef<str>>(&self, sessions: &[S]) -> Option<StoreAckRx> {
+        let moved = sessions
+            .iter()
+            .any(|id| self.output_is_in_ledger(id.as_ref()));
         self.evidence_barrier(None, !moved)
     }
 

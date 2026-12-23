@@ -332,7 +332,7 @@ async fn patch(
         .sidebar_folder_id
         .as_ref()
         .is_some_and(|folder| !folder.is_empty())
-        && let Some(barrier) = state.hub.store_barrier_for(&[])
+        && let Some(barrier) = state.hub.store_barrier_for::<&str>(&[])
         && !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(5), barrier).await,
             Ok(Ok(Ok(true)))
