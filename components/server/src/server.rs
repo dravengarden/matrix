@@ -282,6 +282,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         hub.set_dispatch_tx(dispatch_tx);
 
         let scheduler_task = start_scheduler(&hub, store.as_ref(), &runtime_health).await;
+        startup_restore::spawn_history_recovery(&hub, &shutdown_rx);
         let runtime_reconciliation_task = spawn_runtime_reconciliation(
             &hub,
             store.as_ref(),

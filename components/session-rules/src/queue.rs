@@ -26,6 +26,8 @@ pub struct Gate {
     pub moving: bool,
     /// The native copy of a fork is not ready.
     pub fork_staging: bool,
+    /// The stored conversation cannot be read now.
+    pub unread: bool,
 }
 
 impl Gate {
@@ -42,10 +44,11 @@ impl Gate {
     }
 
     /// Whether an operation that owns the conversation is still running: a
-    /// Clear, a move to another session, or the staging of a fork.
+    /// Clear, a move to another session, or the staging of a fork. One that
+    /// nobody can read waits in the same way until it is back.
     #[must_use]
     pub const fn changing(self) -> bool {
-        self.clearing || self.moving || self.fork_staging
+        self.clearing || self.moving || self.fork_staging || self.unread
     }
 }
 

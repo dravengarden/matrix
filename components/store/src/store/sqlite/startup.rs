@@ -60,6 +60,7 @@ impl SqliteSessionRow {
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
+            history_unavailable: None,
             sidebar_detached: false,
             trigger: None,
             id: self.id,

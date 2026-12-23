@@ -103,6 +103,7 @@ impl Session {
                 || self.clear_pending
                 || self.handoff_fences.blocks_dispatch()
                 || self.native_fork_staging
+                || self.history_unavailable
                 || self.editing.is_some()
                 || !self.steer_reservations.is_empty()
                 || !self.reserved_recovery_cmids.is_empty()
@@ -142,7 +143,7 @@ impl Session {
     }
 }
 
-fn checkpoint_key(id: &str) -> String {
+pub(super) fn checkpoint_key(id: &str) -> String {
     format!("{}{id}", settings_keys::SESSION_STARTUP_HISTORY_PREFIX)
 }
 

@@ -1,7 +1,9 @@
 //! Index and live-tail restore of the Hub from durable state at Controller startup.
 
 use super::*;
+mod history_recovery;
 mod ledger;
+pub use history_recovery::spawn_history_recovery;
 pub use ledger::locate_preferences;
 mod residency;
 

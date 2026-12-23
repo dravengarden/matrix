@@ -1,0 +1,103 @@
+//! Brings back the sessions whose history could not be read.
+
+use std::time::Duration;
+
+use tokio::sync::watch;
+
+use super::Hub;
+
+/// Between two attempts.
+const RETRY: Duration = Duration::from_secs(10);
+/// Between two sessions that both have prompts waiting, as between the first
+/// starts of a Provider account's sessions after an outage.
+const GAP: Duration = Duration::from_secs(15);
+
+/// Try the held sessions again and again, and let them go on one by one.
+pub fn spawn_history_recovery(hub: &Hub, shutdown: &watch::Receiver<bool>) {
+    let (hub, mut shutdown) = (hub.clone(), shutdown.clone());
+    tokio::spawn(async move {
+        tokio::select! {
+            () = recover(&hub, RETRY, GAP) => {}
+            _ = shutdown.wait_for(|stop| *stop) => {}
+        }
+    });
+}
+
+async fn recover(hub: &Hub, retry: Duration, gap: Duration) {
+    loop {
+        tokio::time::sleep(retry).await;
+        for id in hub.sessions_held_for_history() {
+            if let Err(error) = hub.ensure_resident(&id, "history_recovery").await {
+                tracing::debug!(session = %id, error = %format!("{error:#}"), "session history still unavailable");
+                continue;
+            }
+            if hub.release_history(&id) == Some(true) {
+                tokio::time::sleep(gap).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Store;
+    use super::*;
+    use crate::core::{DispatchReq, Status};
+
+    #[tokio::test]
+    async fn held_sessions_keep_their_queue_and_come_back_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let ids = ["one", "two"];
+        for id in ids {
+            let mut meta = crate::store::fixtures::session(id);
+            meta.status = Status::Running;
+            store.insert_session(&meta).await.unwrap();
+            let row = serde_json::json!({"id": format!("q-{id}"), "text": id});
+            let queue = [serde_json::from_value(row).unwrap()];
+            store.update_pending(id, &queue, &[]).await.unwrap();
+            store.hide_transcript(id, true).await.unwrap();
+        }
+        let hub = Hub::new();
+        super::super::restore_hub_from_store(&store, &hub)
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<DispatchReq>(8);
+        hub.set_dispatch_tx(tx);
+        assert_eq!(hub.sessions_held_for_history().len(), 2);
+        for id in ids {
+            let meta = hub.session_info(id).unwrap().meta;
+            assert_eq!(
+                meta.history_unavailable.as_deref(),
+                Some(crate::core::HISTORY_UNAVAILABLE)
+            );
+            hub.retry_resource_wait(id);
+        }
+
+        let (retry, gap) = (Duration::from_millis(20), Duration::from_millis(500));
+        let recovery = recover(&hub, retry, gap);
+        let look = async {
+            tokio::time::sleep(retry * 5).await;
+            assert!(rx.try_recv().is_err(), "nothing is sent while held");
+            assert_eq!(hub.sessions_held_for_history().len(), 2);
+            for id in ids {
+                store.hide_transcript(id, false).await.unwrap();
+            }
+            let first = rx.recv().await.unwrap();
+            let at = tokio::time::Instant::now();
+            assert_eq!(hub.sessions_held_for_history().len(), 1);
+            let second = rx.recv().await.unwrap();
+            assert!(at.elapsed() >= gap - retry);
+            assert_ne!(first.session_id, second.session_id);
+            assert!(hub.sessions_held_for_history().is_empty());
+        };
+        tokio::select! {
+            () = recovery => {}
+            () = look => {}
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}

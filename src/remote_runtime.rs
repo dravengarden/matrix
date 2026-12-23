@@ -152,6 +152,9 @@ pub struct Shared {
     pending_inventory: Mutex<HashMap<String, (WorkerSnapshot, u16, bool)>>,
     pending_tail_reads: Mutex<HashSet<String>>,
     pending_worker_events: Mutex<HashMap<String, VecDeque<(Frame, usize)>>>,
+    /// Sessions of which this connection dropped events without an ACK, because
+    /// their history cannot be read.
+    withheld_events: Mutex<HashSet<String>>,
     pending: Mutex<PendingCommands>,
     steering: Mutex<HashMap<(String, String), oneshot::Sender<String>>>,
     /// The Machine starts a `native_fork` launch with `session/fork`; an
@@ -363,6 +366,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                withheld_events: Mutex::new(HashSet::new()),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: machine_protocol
@@ -456,6 +460,7 @@ impl RemoteRuntime {
                 pending_inventory: Mutex::new(HashMap::new()),
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
+                withheld_events: Mutex::new(HashSet::new()),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: true,
@@ -1962,6 +1967,7 @@ async fn connection_manager(
         }
         shared.inventory_seen.store(false, Ordering::Release);
         shared.pending_worker_events.lock().clear();
+        shared.withheld_events.lock().clear();
         shared.pending_inventory.lock().clear();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
@@ -6291,6 +6297,89 @@ pub(crate) mod tests {
             hub.residency_prometheus()
                 .contains("cowboy_hub_hydrations_total{reason=\"machine_inventory\"} 1")
         );
+    }
+
+    /// Output of a session whose history cannot be read is neither kept nor
+    /// acknowledged, and does not cost the other sessions their connection.
+    #[tokio::test]
+    async fn a_session_without_its_history_takes_no_output_until_it_is_back() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let (id, hub) = ("held", Hub::new());
+        let mut meta = crate::store::fixtures::session(id);
+        meta.status = Status::Busy;
+        store.insert_session(&meta).await.unwrap();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 0,
+                reached_start: true,
+                next_seq: 0,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: serde_json::json!({}),
+                mobile_review_state: serde_json::Value::Null,
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                id.into(),
+                crate::core::ColdRestoreProjection {
+                    history_unavailable: true,
+                    ..Default::default()
+                },
+            )]),
+        );
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+        let shared = &runtime.shared;
+        let event = |runtime_seq| Frame::WorkerEvent {
+            agent_no: None,
+            session_id: id.into(),
+            worker_epoch: "epoch-1".into(),
+            runtime_seq,
+            event: RuntimeEvent::Status {
+                state: WorkerState::Running,
+                detail: None,
+            },
+            diagnostics: vec![],
+        };
+        let mut acknowledged = Vec::new();
+        // More than the buffer for unread sessions takes.
+        for seq in 5..400 {
+            handle_frame(shared, event(seq), &mut acknowledged)
+                .await
+                .unwrap();
+        }
+        assert!(shared.pending_worker_events.lock().is_empty());
+        inventory::drain_ready_ingress(shared, &mut acknowledged)
+            .await
+            .unwrap();
+        // Its turn is not judged without the history.
+        assert!(hub.finalize_runtime_reconciliation().is_empty());
+        assert!(hub.session_runtime_reconciliation_pending(id));
+
+        hub.set_residency_store(store);
+        assert!(hub.ensure_resident(id, "test").await.unwrap());
+        // The next event would acknowledge the withheld ones.
+        handle_frame(shared, event(400), &mut acknowledged)
+            .await
+            .unwrap();
+        assert!(acknowledged.is_empty());
+        let replay = inventory::drain_ready_ingress(shared, &mut acknowledged).await;
+        assert!(replay.unwrap_err().to_string().contains("reconnecting"));
+        shared.withheld_events.lock().clear();
+        for seq in 5..8 {
+            handle_frame(shared, event(seq), &mut acknowledged)
+                .await
+                .unwrap();
+        }
+        assert!(!acknowledged.is_empty());
+        assert_eq!(shared.highwaters.lock().get(&(id.into(), "epoch-1".into())), Some(7));
     }
 
     #[tokio::test]

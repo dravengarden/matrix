@@ -258,6 +258,7 @@ impl Hub {
             clearing: s.clear_pending,
             moving: s.handoff_fences.blocks_dispatch(),
             fork_staging: s.native_fork_staging,
+            unread: s.history_unavailable,
         }
     }
 

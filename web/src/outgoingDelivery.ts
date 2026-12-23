@@ -16,7 +16,7 @@ import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 
 export type OutgoingSession = Pick<
   SessionMeta,
-  "status" | "paused" | "machine_id" | "resource_wait"
+  "status" | "paused" | "machine_id" | "resource_wait" | "history_unavailable"
 >;
 
 export interface OutgoingQueueOptions {
@@ -33,6 +33,7 @@ export interface OutgoingQueueOptions {
  *  dispatch is deferred on resource admission or a reconnecting Machine. A
  *  stopped agent with no such wait needs an explicit Send now instead. */
 function hubSendsNext(session: OutgoingSession, machines: readonly MachineSummary[]): boolean {
+  if (session.history_unavailable) return false;
   if (session.status === "running" || session.status === "starting") return true;
   if (session.status === "busy") return false;
   return Boolean(session.resource_wait) || machineWait(session, machines) !== null;
