@@ -1777,6 +1777,12 @@ What follows for the design, still to be worked out and reviewed before a merge:
   does not see a main Store or an `auth.sqlite3` that was put back alone, and it
   tells only the start that recovers. The hold must therefore be stored before
   anything is sent, and stay until the owner's release.
+  Proposal: the commit that opens a restored ledger stores "restored in epoch N",
+  and each domain compares N with the epoch it has dealt with. For a main Store
+  that is older than the ledger, the transcript track proposes a comparison per
+  session with `next_seq`. That does not help accounts or `auth.sqlite3`; for them
+  each file needs the snapshot mark and a counter outside the backup. Who writes
+  the row and the marks is open.
 - *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
   writes the Machine in the same transaction today. With two files this needs an
   order that is safe to repeat. It has to be settled before group C.
