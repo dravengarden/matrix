@@ -122,9 +122,13 @@ purge, `delete_session`, retention and a trashed root's cascade.
   stop keeps the session for retry.
 - Deletion is refused while a cancellable handoff still points back to the
   source. This is rechecked after claiming.
+- The deletion writes the final status in the same update: a session that was
+  starting, running or busy ends as `exited`. The purge sweep ends rows that
+  still say otherwise. Neither starts or stops a process.
 
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::all_session_purge_paths_delete_only_the_remaining_original_batch`
 - Verified-by: `test:src/core/session_trash.rs::a_claimed_deletion_refuses_restore_and_a_stale_claim_is_skipped`
+- Verified-by: `test:components/store/src/store/eval_sources/pre_delete.rs::a_deleted_session_has_ended`
 
 ### req-6d2x7f: Retention never deletes early
 

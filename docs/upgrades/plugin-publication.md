@@ -671,13 +671,14 @@ Catalog it just read, so the digest — the entire trust claim — is never type
 by hand, and it derives one deterministic operation identity per (machine,
 plugin, version) so a retry after a lost response reuses the same one instead
 of installing twice. A dry run is the default. It refuses rather than guesses:
-a Plugin holding an active session lease is left alone, a release that is not
+a release that is not
 `ready` or that does not declare that Machine's platform is not a target, an
 installed version ahead of the Catalog is never downgraded, a Plugin the
 Machine does not already run is never installed, and every skip is reported
 with its reason. After applying it re-reads the inventory, because an applied
 receipt and an installed generation are different facts, and exits nonzero
-while anything remains unconverged.
+while anything remains unconverged. Running sessions do not hold an upgrade
+back; see [what happens to them](../agent-driven-plugin-release.md#converging-instead-of-typing-digests).
 
 The `--machine` order is the rollout order and its first entry is the canary: a
 Machine that does not converge stops the rest, so a bad release reaches one

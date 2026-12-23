@@ -4,6 +4,7 @@ mod transfer_helpers;
 pub(in crate::core) use transfer_helpers::HandoffFences;
 pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
 
+use super::session_parent::RestoredMarks;
 use super::{Hub, QueuedMessage, settings_keys};
 use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
@@ -1213,12 +1214,17 @@ pub(super) fn sidebar_project(meta: &super::SessionMeta) -> Option<&str> {
 
 impl Hub {
     /// Project persisted continuation marks after settings and sessions load.
+    /// Every mark is in place before a session that its owner keeps working in
+    /// runs what its fence held. An unreadable mark holds only the source that
+    /// an accepted receipt names for it. Without a receipt it holds nothing, as
+    /// no mark fences a session that its owner keeps working in.
     pub fn restore_continuations(&self) {
         let sessions = self.session_list();
         let key = |id: &str| format!("{}{id}", settings_keys::SESSION_CONTINUED_FROM_PREFIX);
         // Continuations created before the mark existed are named by their
         // source's accepted send receipt. Record them once, so a later send
         // from that source cannot erase the relationship.
+        let mut accepted = Vec::new();
         for source in &sessions {
             let Some(delivery) = crate::session_context::read(self, &source.id)
                 .ok()
@@ -1236,36 +1242,55 @@ impl Hub {
                 .is_some_and(|receipt| {
                     receipt.state == "cancelled" && receipt.session_id == delivery.session_id
                 });
-            if !cancelled
-                && sessions.iter().any(|meta| meta.id == delivery.session_id)
+            if cancelled {
+                continue;
+            }
+            if sessions.iter().any(|meta| meta.id == delivery.session_id)
                 && self.setting(&key(&delivery.session_id)).is_none()
             {
                 self.set_setting(key(&delivery.session_id), json!(source.id));
             }
+            accepted.push((delivery.session_id, source.id.as_str()));
         }
+        let mut marks = Vec::with_capacity(sessions.len());
+        let mut held = Vec::new();
         for meta in &sessions {
+            let mut mark = RestoredMarks::new(&meta.id);
             let cancelled = crate::session_context::read(self, &meta.id)
                 .ok()
                 .and_then(|context| context.delivery)
                 .is_some_and(|receipt| {
                     receipt.state == "cancelled" && receipt.session_id == meta.id
                 });
-            if let Some(source) = self
-                .setting(&key(&meta.id))
-                .and_then(|value| value.as_str().map(str::to_owned))
-            {
-                if cancelled {
+            match self.setting(&key(&meta.id)) {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::String(_)) if cancelled => {
                     self.set_setting(key(&meta.id), serde_json::Value::Null);
-                    self.set_continued_from(&meta.id, None);
-                } else {
-                    self.set_continued_from(&meta.id, Some(source));
+                    mark.continued_from = Some(None);
+                }
+                Some(serde_json::Value::String(source)) => {
+                    mark.continued_from = Some(Some(source));
+                }
+                Some(_) => {
+                    let sources: Vec<&str> = accepted
+                        .iter()
+                        .filter(|(destination, _)| *destination == meta.id)
+                        .map(|(_, source)| *source)
+                        .collect();
+                    tracing::error!(session = %meta.id, held = ?sources, "unreadable continuation mark");
+                    held.extend(sources);
                 }
             }
-            if self.setting(&resumed_key(&meta.id)) == Some(json!(true)) {
-                self.project_handoff_resumed(&meta.id, true);
+            mark.handoff_resumed = self.setting(&resumed_key(&meta.id)) == Some(json!(true));
+            marks.push(mark);
+        }
+        let resumed = self.place_restored_marks(marks);
+        self.restore_sidebar_parents(&[]);
+        for id in resumed {
+            if !held.contains(&id.as_str()) {
+                self.resume_handoff_held_work(&id);
             }
         }
-        self.restore_sidebar_parents(&[]);
     }
 
     /// Keep working in a handed-off source beside its continuation, or (on a

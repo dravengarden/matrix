@@ -1,6 +1,8 @@
 //! Restore metadata and transcript tails have separate types. A cold session
 //! never masquerades as a loaded session with an empty log.
+use super::policy_profiles::fence::verify_sqlite_policies;
 use super::*;
+use sqlx::{Sqlite, pool::PoolConnection};
 
 #[cfg(test)]
 mod benchmark;
@@ -10,7 +12,7 @@ mod pins;
 pub use history::{RestoreHistory, TranscriptUnavailable};
 
 /// The first row of a native fork: its context already has a prompt.
-const FORK_ORIGIN: &str = "cowboy_fork_origin";
+pub(super) const FORK_ORIGIN: &str = "cowboy_fork_origin";
 
 /// Persisted metadata needed for the phase-one Hub shell, with no events.
 pub struct RestoreIndexRow {
@@ -148,9 +150,30 @@ impl Store {
             StorageBackend::Postgres(backend) => backend.load_restore_index().await?,
             StorageBackend::Sqlite(backend) => backend.load_restore_index().await?,
         };
-        self.index_moved_transcripts(&mut index).await?;
-        self.arrange_sessions(&mut index).await;
+        self.complete_index(&mut index).await?;
         Ok(index)
+    }
+
+    /// The same index for Controller startup, where the disk is cold and
+    /// nothing is served yet: SQLite reads its parts and the policy check side
+    /// by side. A failed read fails startup, whichever it is.
+    async fn load_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
+        if let StorageBackend::Sqlite(backend) = &self.backend {
+            let policies =
+                async |mut conn: PoolConnection<Sqlite>| verify_sqlite_policies(&mut conn).await;
+            if let Some(mut index) = backend.load_restore_index_beside(policies).await? {
+                self.complete_index(&mut index).await?;
+                return Ok(index);
+            }
+            tracing::info!("reading the restore index in sequence");
+        }
+        self.load_restore_index().await
+    }
+
+    async fn complete_index(&self, index: &mut [RestoreIndexRow]) -> Result<()> {
+        self.index_moved_transcripts(index).await?;
+        self.arrange_sessions(index).await;
+        Ok(())
     }
 
     /// Read the tail matching an index row. The caller must fence writes and
@@ -172,13 +195,15 @@ impl Store {
         &self,
         pinned: &HashSet<String>,
     ) -> Result<Vec<StartupSession>> {
-        self.load_selected(|index| index.requires_tail(pinned))
+        let index = self.load_startup_index().await?;
+        self.load_tails(index, |index| index.requires_tail(pinned))
             .await
     }
 
     /// Compatibility API for callers that require all retained tails.
     pub async fn load_all(&self) -> Result<Vec<LoadedSession>> {
-        self.load_selected(|_| true)
+        let index = self.load_restore_index().await?;
+        self.load_tails(index, |_| true)
             .await?
             .into_iter()
             .map(|session| {
@@ -190,11 +215,11 @@ impl Store {
             .collect()
     }
 
-    async fn load_selected(
+    async fn load_tails(
         &self,
+        index: Vec<RestoreIndexRow>,
         needs_tail: impl Fn(&RestoreIndexRow) -> bool,
     ) -> Result<Vec<StartupSession>> {
-        let index = self.load_restore_index().await?;
         attach_selected_tails(index, needs_tail, |id, count| async move {
             self.load_restore_tail(&id, count).await
         })

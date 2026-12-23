@@ -2,6 +2,7 @@
 //! echo has left the Controller's bounded transcript.
 use super::{StorageBackend, Store};
 use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::TURN_END;
 use crate::store::transcripts::{Find, Kind, Order, Row, Transcript};
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -24,6 +25,16 @@ pub enum DurablePromptBoundary {
 pub struct DurablePromptEvidence {
     pub echo_seq: u64,
     pub boundary: DurablePromptBoundary,
+}
+
+/// The one turn of a managed call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallTurn {
+    /// `None` while no end is stored, also after a crash.
+    pub stop_reason: Option<String>,
+    pub final_text: String,
+    pub generated_images: Vec<Value>,
+    pub usage: Option<crate::agent_model::TurnUsage>,
 }
 
 /// Collect the final assistant message walking backwards. This mirrors the
@@ -119,26 +130,13 @@ impl ToolCalls {
     }
 }
 
-async fn finished(
+const TOOLS: [Kind; 2] = [Kind::Update("tool_call"), Kind::Update("tool_call_update")];
+
+async fn final_text(
     rows: &mut Transcript<'_>,
     turn: Range<u64>,
-    end: &Row,
     mut answer: FinalAssistantText,
-) -> Result<DurablePromptBoundary> {
-    let stop_reason = end
-        .text("/stop_reason")
-        .context("missing durable prompt stop reason")?;
-    let mut tools = ToolCalls::default();
-    let calls = Find {
-        range: turn.clone(),
-        kinds: &[Kind::Update("tool_call"), Kind::Update("tool_call_update")],
-        ..Find::default()
-    };
-    rows.each(calls, |row| {
-        tools.push(row);
-        ControlFlow::Continue(())
-    })
-    .await?;
+) -> Result<String> {
     let newest = Find {
         range: turn,
         order: Order::Newest,
@@ -149,37 +147,118 @@ async fn finished(
         _ => ControlFlow::Continue(()),
     })
     .await?;
-    let usage = end.payload.get("usage").filter(|value| !value.is_null());
+    Ok(answer.finish())
+}
+
+fn usage(end: &Row) -> Option<crate::agent_model::TurnUsage> {
+    let usage = end.payload.get("usage").filter(|value| !value.is_null())?;
+    serde_json::from_value(usage.clone()).ok()
+}
+
+async fn finished(
+    rows: &mut Transcript<'_>,
+    turn: Range<u64>,
+    end: &Row,
+    answer: FinalAssistantText,
+) -> Result<DurablePromptBoundary> {
+    let stop_reason = end
+        .text("/stop_reason")
+        .context("missing durable prompt stop reason")?;
+    let mut tools = ToolCalls::default();
+    let calls = Find {
+        range: turn.clone(),
+        kinds: &TOOLS,
+        ..Find::default()
+    };
+    rows.each(calls, |row| {
+        tools.push(row);
+        ControlFlow::Continue(())
+    })
+    .await?;
     Ok(DurablePromptBoundary::Finished {
         stop_reason: stop_reason.to_owned(),
         end_seq: end.seq,
-        final_text: answer.finish(),
+        final_text: final_text(rows, turn, answer).await?,
         tool_calls: tools.count(),
-        usage: usage.and_then(|value| serde_json::from_value(value.clone()).ok()),
+        usage: usage(end),
     })
 }
 
 impl Store {
+    /// The turn of the session from `from_seq` on, until its first end: the same
+    /// as `Hub::managed_turn` reads from memory. Without an end it is what was
+    /// said so far.
+    ///
+    /// # Errors
+    /// When a row cannot be read or decoded. That is not an empty answer.
+    pub async fn call_turn(&self, session_id: &str, from_seq: u64) -> Result<CallTurn> {
+        let (provider, version) = self
+            .answering_provider(session_id)
+            .await?
+            .context("session of a call")?;
+        let mut rows = self.transcript(session_id).await?;
+        let first_end = Find {
+            range: from_seq..u64::MAX,
+            kinds: &[TURN_END],
+            limit: 1,
+            ..Find::default()
+        };
+        let end = rows.find(&first_end).await?.pop();
+        let turn = from_seq..end.as_ref().map_or(u64::MAX, |end| end.seq);
+        let final_text = final_text(
+            &mut rows,
+            turn.clone(),
+            FinalAssistantText::new(&provider, &version),
+        )
+        .await?;
+        let mut generated_images = Vec::new();
+        let tools = Find {
+            range: turn,
+            kinds: &TOOLS,
+            ..Find::default()
+        };
+        rows.each(tools, |row| {
+            let update = &row.payload["update"];
+            if crate::managed_calls::media::generated_update(update) {
+                generated_images.push(update.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .await?;
+        let stop_reason = |end: &Row| end.text("/stop_reason").map(str::to_owned);
+        Ok(CallTurn {
+            stop_reason: match &end {
+                Some(end) => Some(stop_reason(end).context("missing stop reason")?),
+                None => None,
+            },
+            final_text,
+            generated_images,
+            usage: end.as_ref().and_then(usage),
+        })
+    }
+
+    async fn answering_provider(&self, session_id: &str) -> Result<Option<(String, String)>> {
+        let query = "SELECT provider, provider_version FROM sessions WHERE id = $1";
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as(query)
+                    .bind(session_id)
+                    .fetch_optional(&$db.pool)
+                    .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        })
+    }
+
     pub async fn prompt_turn_evidence(
         &self,
         session_id: &str,
         cmid: &str,
     ) -> Result<Option<DurablePromptEvidence>> {
-        let provider: Option<(String, String)> = {
-            let query = "SELECT provider, provider_version FROM sessions WHERE id = $1";
-            macro_rules! read {
-                ($db:expr) => {
-                    sql::query_as(query)
-                        .bind(session_id)
-                        .fetch_optional(&$db.pool)
-                        .await?
-                };
-            }
-            match &self.backend {
-                StorageBackend::Postgres(db) => read!(db),
-                StorageBackend::Sqlite(db) => read!(db),
-            }
-        };
+        let provider = self.answering_provider(session_id).await?;
         let mut rows = self.transcript(session_id).await?;
         let Some(echo_seq) = rows.latest_echo(cmid).await? else {
             return Ok(None);

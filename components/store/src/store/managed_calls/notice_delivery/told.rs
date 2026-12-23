@@ -18,6 +18,10 @@ macro_rules! on_pool {
     };
 }
 
+/// Why a notice of a moved session is `unknown` when the turn that could have
+/// used it is over and its transcript, read to the end, shows no echo.
+pub const ECHO_UNREADABLE: &str = "echo_unreadable";
+
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +69,23 @@ impl Store {
         let ids: Vec<String> =
             on_pool!(self, db => sql::query_scalar(&all).bind(session).fetch_all(&db.pool).await?);
         Ok(ids)
+    }
+
+    /// Whether this notice of this session ended because nobody could read its
+    /// echo. Only such a notice can be closed by a person.
+    pub async fn notice_echo_unreadable(&self, session: &str, completion_id: &str) -> Result<bool> {
+        let select = format!(
+            "SELECT EXISTS(SELECT 1 FROM {} WHERE parent_session_id = $1 \
+             AND completion_id = $2 AND state = 'unknown' AND reason = $3)",
+            notice_table(completion_id)
+        );
+        let found: bool = on_pool!(self, db => sql::query_scalar(&select)
+            .bind(session)
+            .bind(completion_id)
+            .bind(ECHO_UNREADABLE)
+            .fetch_one(&db.pool)
+            .await?);
+        Ok(found)
     }
 
     /// End a notice as its session said. Only one without an echo: what the

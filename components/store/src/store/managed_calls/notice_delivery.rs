@@ -34,6 +34,7 @@ pub(in crate::store) use tables::{
     accept_echo_sql, echo_origin_compatible, kind_key, kind_table, notice_kind_or_call,
     notice_table,
 };
+pub use told::ECHO_UNREADABLE;
 
 pub const INSERT_ENQUEUED: &str = "INSERT INTO managed_call_notices \
     (completion_id, call_id, parent_session_id, state, dispatch_started_at_ms, echo_seq, reason, created_at_ms, updated_at_ms) \

@@ -159,7 +159,15 @@ async fn rows_of_a_moved_session(url: &str) {
     assert!(!settle("call-notice:c", unconfirmed).await.unwrap());
     let read = (NoticeDeliveryState::Consumed, "result_read");
     assert!(!settle("call-notice:c", read).await.unwrap());
-    assert!(settle("session-notice:s-t:p", read).await.unwrap());
+    let unreadable = async |session, id| store.notice_echo_unreadable(session, id).await.unwrap();
+    assert!(!unreadable("s", "call-notice:c").await, "another reason");
+    let peer = "session-notice:s-t:p";
+    assert!(!unreadable("s", peer).await, "it still waits");
+    let lost = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+    assert!(settle(peer, lost).await.unwrap());
+    assert!(unreadable("s", peer).await);
+    assert!(!unreadable("s-t", peer).await, "another session");
+    assert!(!settle(peer, read).await.unwrap());
     for state in [NoticeDeliveryState::Enqueued, NoticeDeliveryState::Accepted] {
         assert!(settle("call-notice:c", (state, "x")).await.is_err());
     }

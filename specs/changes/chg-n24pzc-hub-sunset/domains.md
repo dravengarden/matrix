@@ -9,11 +9,11 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Domain | Goes to | When | Ledger format |
 | --- | --- | --- | --- |
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
-| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 11 |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 3 knows it before anyone writes it |
+| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
-| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 12 |
-| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 13 for the definitions |
+| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
+| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
@@ -395,7 +395,7 @@ refuse the call.
 
 ## Built and not in use
 
-No start calls this code, and no release reads or writes formats 11 to 13. A
+No start calls this code, and no release reads or writes formats 3 to 5. A
 switch needs, in this order: the reader in a release, the floor of the host, the
 format in `WRITES` of a later release, the calls at the start (`locate` before
 anything reads, `connect` once the Home is open), and a person who starts the move.
@@ -409,24 +409,37 @@ beside it. Tests: the same random requests in both places, exact equality of all
 reads before and after each move, a failure at every step, a restart after it,
 and a ledger that is missing, damaged or not configured.
 
-**Projects** (format 11). The record is the text of the file, byte for byte, with
+**Lost and unreadable are two things.** Lost: the domain has moved, and no
+configured ledger file has it. That stays until a person has found the ledger
+and restarts. Unreadable: there is a ledger, and it cannot be read. Then each
+request gets "unavailable, try again" (`LedgerUnavailable`, HTTP 503), nothing is
+taken for new, and at most once a second one request looks again. The process
+goes on by itself once the ledger can be read. This also holds without a mark,
+because the main Store can be an older copy. A start does not need the ledger: the
+experiment assignments that it loads then come from the main Store, whose copy has
+every fence up to the last change, and each later use asks the ledger.
+
+**Projects** (format 3). The record is the text of the file, byte for byte, with
 its revision. Lost allows nothing. An edit compares the revision in the ledger
 commit. Admission reads a snapshot and never waits for an edit. The old file stays,
 because a release that reads only the file takes a missing one for "allow
 everything". If the ledger cannot be read right after the move, the snapshot
-stays in use, since both places have the same text, and edits are refused until
-the next start. An edit waits for a ledger commit, so its handler has to leave
-the async thread before the switch. Nothing else of this domain moves here: the
+stays in use, since both places have the same text, and an edit first looks where
+the placement is. While the ledger cannot be read at a start, nothing is allowed.
+A reader never waits: it starts a thread that looks again. The egress evidence is
+not asked for anew after that, since the placement itself has not changed. The
+handler of an edit runs on a blocking thread, with the notice to the egress
+tracker, so a client that goes away does not cut an edit in two. Nothing else of this domain moves here: the
 folder defaults belong to `library`, and `workspace_preparations` is only in
 memory and becomes an effect of the session.
 
-**Receipts** (format 12). All receipts of sessions that still have a row move,
+**Receipts** (format 4). All receipts of sessions that still have a row move,
 also those in the Trash. The others are counted, reported and stay in the main
 Store. Their sessions are listed in the ledger, and an operation of theirs is
-refused, so it never looks new. Until the Home is open, receipts can be read and
+refused, so it never looks new. The list of supervisions still shows theirs. Until the Home is open, receipts can be read and
 nothing is admitted.
 
-**Experiments** (format 13). The definitions, revisions, proposals, audit log and
+**Experiments** (format 5). The definitions, revisions, proposals, audit log and
 snapshots move. The assignments stay in the main Store, because the transaction
 that creates a session writes them, also in the native sign-in of Claude
 (`provider_accounts/logins/native_admission.rs`). That transaction reads the
@@ -447,8 +460,22 @@ definitions as rows.
 - Creating a session does not need the ledger. If the ledger is lost, a new session
   can still join an experiment, and its use then fails or, where the fence is not
   read today either, goes on as today.
-- Open before the switch: the deletion of a user removes his definitions only from
-  the main Store. The ledger needs the same step.
+- **Deleting a user** takes three commits: the ledger notes the deletion, the main
+  Store deletes the user, the ledger removes his definitions, revisions, proposals
+  and audit log. After a crash the note tells the next start what to do: a user who
+  is still there keeps everything, and otherwise the removal is finished. If the
+  ledger cannot be written, the deletion is refused before anything is gone. The
+  decision snapshots name no user and stay, as in the main Store. The ID of an
+  audit entry is never used again, because the Evals read the log by ID.
+
+**The end of the orphan receipts.** They stay in the main Store as long as it
+exists. The last step before it goes is a second import: the rows of the listed
+sessions go into the same ledger table, unchanged, and the list is emptied in the
+same commit. Then an old operation gets its old answer again, and no special rule
+is left. They are about 1 MB. Nothing is deleted; an age limit for receipts would be
+a decision of its own, for all receipts and not only for these. This step is not
+built. It belongs to the release that removes the main Store, and that release must
+refuse to start while the list is not empty.
 
 ## Slices
 

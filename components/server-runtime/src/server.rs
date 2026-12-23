@@ -44,6 +44,7 @@ pub mod native_conversation_gc;
 pub use matrix_server_auth::server::secure_transport;
 pub mod colocated_preparation;
 pub mod send_delivery;
+pub mod session_actor;
 pub mod session_configuration;
 pub mod session_context;
 pub mod session_create_replay;
@@ -1472,6 +1473,7 @@ pub mod provider_reset_timer;
 pub use provider_reset_timer::*;
 
 pub mod persistence_lifetime;
+pub mod startup_phases;
 pub mod startup_restore;
 pub mod startup_tasks;
 pub use startup_restore::*;
