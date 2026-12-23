@@ -24,6 +24,8 @@ enum End {
     Crash,
     /// Stopped the way a release stops it.
     Release,
+    /// Stopped like that, but its dispatcher hung until the deadline.
+    Cut,
 }
 
 /// One Controller process over the durable state in a directory.
