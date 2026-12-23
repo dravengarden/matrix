@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
+use crate::core::OwnerNoticeWithdrawalOp;
 use crate::matrix_session_rules::session as actor;
 use crate::matrix_session_rules::{Rules, Status as RuleStatus, stop};
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
@@ -63,6 +64,12 @@ fn same_timer(restart: stop::Restart) -> stop::Restart {
     stop::Restart { cmid, ..restart }
 }
 
+fn sorted(of: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut all: Vec<_> = of.collect();
+    all.sort();
+    all
+}
+
 type Row = (
     String,
     Option<String>,
@@ -82,6 +89,7 @@ struct Seen {
     queue: Vec<Row>,
     drafts: Vec<Row>,
     deferred: Vec<String>,
+    steered: Vec<(String, String)>,
     editing: Option<String>,
     editing_epoch: u64,
     restart: Option<stop::Restart>,
@@ -239,6 +247,9 @@ impl Pair {
                 deferred: (s.deferred_scheduled_drafts.iter())
                     .filter_map(|id| text(s, id))
                     .collect(),
+                steered: sorted(s.steer_reservations.iter().filter_map(|(operation, held)| {
+                    Some((operation.clone(), text(s, &held.row_id)?))
+                })),
                 editing: s.editing.as_ref().and_then(|id| text(s, id)),
                 editing_epoch: s.editing_epoch,
                 restart: (restart.and_then(|value| serde_json::from_value(value).ok()))
@@ -274,6 +285,10 @@ impl Pair {
             queue: s.queue.iter().map(item).collect(),
             drafts: s.drafts.iter().map(item).collect(),
             deferred: s.deferred.iter().map(|id| self.texts[id].clone()).collect(),
+            steered: sorted(
+                (s.steered.iter())
+                    .map(|held| (held.operation.clone(), self.texts[&held.id].clone())),
+            ),
             editing: (s.editing.as_ref())
                 .filter(|open| listed(&open.id))
                 .map(|open| self.texts[&open.id].clone()),
@@ -304,7 +319,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(24);
+        let choice = dice.roll(27);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -396,6 +411,8 @@ impl Pair {
             19 | 20 => self.outcome(dice),
             21 => self.turn(dice),
             22 => self.status(dice),
+            23 | 24 => self.steer(dice, queued, draft),
+            25 => self.cancel(dice),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
@@ -595,6 +612,68 @@ impl Pair {
         self.hub.set_status(S, status, detail.map(str::to_owned));
         let to = rule_status(status);
         self.actor(Command::StatusChanged { to, reason }, None)
+    }
+
+    fn steer(
+        &mut self,
+        dice: &mut Dice,
+        queued: Option<String>,
+        draft: Option<String>,
+    ) -> Option<String> {
+        let operation = format!("steer-{}", dice.roll(3));
+        let ends = dice.roll(4);
+        if ends < 2 {
+            let delivered = ends == 0;
+            if delivered {
+                self.hub.commit_steer_reservation(S, &operation);
+            } else {
+                self.hub.release_steer_reservation(S, &operation);
+            }
+            let ended = Command::Steered {
+                operation,
+                delivered,
+            };
+            return self.actor(ended, None);
+        }
+        let from_queue = dice.roll(2) == 0;
+        let id = if from_queue { queued } else { draft }?;
+        let source = SteerSource {
+            kind: if from_queue {
+                SteerSourceKind::Queued
+            } else {
+                SteerSourceKind::Draft
+            },
+            id: self.hub_id(&id),
+        };
+        let text = self.texts[&id].clone();
+        let _ = (self.hub).reserve_steer_source(S, &operation, &source, &text, &[]);
+        self.actor(Command::Steer { id, operation }, None)
+    }
+
+    /// A client takes back a prompt that waits, or that is on its way.
+    fn cancel(&mut self, dice: &mut Dice) -> Option<String> {
+        let way = self.state.sent.as_ref().filter(|_| self.leaving.is_some());
+        let mut cmids: Vec<_> = (self.state.queue.iter())
+            .chain(way.map(|sent| &sent.item))
+            .filter_map(|item| item.cmid.clone())
+            // The ID of a timer differs on both sides.
+            .filter(|cmid| !cmid.starts_with(SCHED_PREFIX))
+            .collect();
+        cmids.sort();
+        let cmid = dice.pick(&cmids)?;
+        // Intended: the Hub keeps the editor of a row that is cancelled, and so
+        // holds the queue for nobody. The actor closes it with the row.
+        let open = self.state.editing.as_ref().map(|open| open.id.as_str());
+        let row = (self.state.queue.iter()).find(|item| item.cmid.as_ref() == Some(&cmid));
+        let edited = |item: &&actor::Item| open == Some(&item.id);
+        if row.is_some_and(|item| edited(&item) && !self.state.is_steered(&item.id)) {
+            let mut sessions = self.hub.inner.sessions.lock();
+            let s = sessions.get_mut(S).unwrap();
+            (s.editing, s.editing_token) = (None, None);
+        }
+        let op = OwnerNoticeWithdrawalOp::CancelSubmitted { cmid: &cmid };
+        let _ = self.hub.apply_or_preview_owner_notice_withdrawal(S, &op);
+        self.actor(Command::CancelQueued { cmid }, None)
     }
 
     fn hold_or_clear(

@@ -828,7 +828,7 @@ Where the actor checks it:
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. `awaits_target` is set by nothing yet | `random_commands_decide_the_same_as_in_the_hub`, Slice 2 `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only` |
-| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | Not there yet: the call to `drain` passes "not reserved" | Slice 2 `a_row_that_is_steered_or_withdrawn_does_not_leave` |
+| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |
 | H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | Not there yet: `Context::Held` for notices | Slice 5 `notices_of_a_session_that_was_taken_over_stay` |
 | H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
@@ -875,8 +875,9 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    and does not go through its other sessions. Tested with the Claude fake.
 4. A command that waits in the transport while its account closes (H43) is not
    written after a restart of the Controller either.
-5. H11 (`awaits_target`), H12, H13, H17 and H20 have no complete counterpart yet.
-   Each of them prevents the first move. H12 comes with Slice 2.
+5. H11 (`awaits_target`), H13, H17 and H20 have no complete counterpart yet.
+   Each of them prevents the first move. H12 has one since Slice 2; the calls
+   that steer do not give it their commands yet.
 6. A prompt that the worker returns after the Machine accepted it goes back to
    the actor, not into the Hub's queue. The worker's report is acknowledged only
    after the actor's turn is stored. Until Slice 3 does this, it prevents the
@@ -899,8 +900,12 @@ Each is dark: nothing outside tests calls it.
 
 1. State, rows and transitions of queue, drafts, turn and holds. The same random
    commands go to the Hub and to the actor, and both must show the same queue,
-   drafts, flight and dispatches. One difference is intended: a prompt that
-   comes back keeps its item ID, so an open editor stays with it.
+   drafts, flight and dispatches. Two differences are intended. A prompt that
+   comes back keeps its item ID, so an open editor stays with it. A client's
+   cancel of the row that is open in the editor closes that editor; the Hub
+   leaves it, and the queue then waits for an edit of a row that is gone. An
+   editor of any other row still holds the queue. Test:
+   `cancelling_the_edited_row_closes_only_its_own_editor`.
 2. Dispatch with its handler and a fake Machine. Crash tests before and after
    each step, and the `claude_safety` suite on the actor.
 3. Leases, notices, rounds, reservation; the fence with its triggers.

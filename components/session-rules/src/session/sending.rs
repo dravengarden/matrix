@@ -30,6 +30,11 @@ impl State {
     }
 
     #[must_use]
+    pub fn is_steered(&self, id: &str) -> bool {
+        self.steered.iter().any(|held| held.id == id)
+    }
+
+    #[must_use]
     pub fn queue_facts(&self) -> queue::Queue {
         let head = self.queue.first();
         let editing = match self.editing.as_ref().map(|open| open.id.as_str()) {
@@ -197,6 +202,7 @@ impl Turn<'_> {
             epoch,
             stage: Stage::Leaving,
             requested,
+            cancelled: false,
         });
     }
 
@@ -228,9 +234,10 @@ impl Turn<'_> {
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.allows(head.cmid.as_deref());
-        // Withdrawing and steering reserve a row; both are still to come.
+        // An owner's withdrawal is one turn here, so only a steer holds a row.
+        let steered = || self.s.is_steered(&head.id);
         let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
-        if queue::drain(gate, facts, by, revive, context, || false) != queue::Decision::Dispatch {
+        if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
             return;
         }
         let (kind, cmid) = (head.kind, head.cmid.clone());
@@ -262,9 +269,7 @@ impl Turn<'_> {
         if self.s.identity.managed {
             return Err(Refusal::Controlled);
         }
-        if queue::Edit::Promote.respects().trash {
-            self.refuse_trashed()?;
-        }
+        self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         let mut item = self.s.queue.remove(at);
         item.by = Some(by.clone());
@@ -322,7 +327,9 @@ impl Turn<'_> {
 
     pub(super) fn delivered(&mut self, epoch: u64) -> Done {
         // Late evidence counts as well: the prompt did arrive.
-        self.sent(epoch)?.stage = Stage::Delivered;
+        let sent = self.sent(epoch)?;
+        sent.stage = Stage::Delivered;
+        sent.cancelled = false;
         self.fly(flight::Command::HandedOver { epoch });
         Ok(())
     }
@@ -334,6 +341,13 @@ impl Turn<'_> {
         };
         let owner = flight::Owner::Epoch(epoch);
         self.fly(flight::Command::Return { owner });
+        if sent.cancelled {
+            let Item { id, cmid, .. } = sent.item;
+            self.effects.push(Effect::Drop { id });
+            self.cancelled(cmid);
+            self.drain_automatic();
+            return Ok(());
+        }
         let head_requested = self.s.queue_facts().head_requested;
         let at = queue::return_position(head_requested).min(self.s.queue.len());
         let request = self.request(request::Command::Returned {
@@ -354,8 +368,10 @@ impl Turn<'_> {
         self.sent(epoch)?;
         let owner = flight::Owner::Epoch(epoch);
         self.fly(flight::Command::Return { owner });
-        let gone = self.s.sent.take();
-        (self.effects).extend(gone.map(|sent| Effect::Drop { id: sent.item.id }));
+        if let Some(sent) = self.s.sent.take() {
+            self.effects.push(Effect::Drop { id: sent.item.id });
+            self.cancelled(sent.item.cmid.filter(|_| sent.cancelled));
+        }
         Ok(())
     }
 
@@ -363,6 +379,10 @@ impl Turn<'_> {
         let sent = self.sent(epoch)?;
         if sent.stage == Stage::Leaving {
             sent.stage = Stage::Unconfirmed;
+            if std::mem::take(&mut sent.cancelled) {
+                let cmid = sent.item.cmid.clone();
+                (self.events).extend(cmid.map(|cmid| Event::CancelUncertain { cmid }));
+            }
         }
         Ok(())
     }

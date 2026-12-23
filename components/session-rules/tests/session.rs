@@ -128,6 +128,203 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     assert_eq!(sends(&sent), 1);
 }
 
+const RETRY: Command = Command::Drain {
+    by: Drain::Retry,
+    revive: true,
+};
+
+/// A row that is being steered may already be with the agent, so nothing else
+/// takes it. An owner's withdrawal is one turn: the row is gone after it.
+#[test]
+fn a_row_that_is_steered_or_withdrawn_does_not_leave() {
+    let end = |delivered| Command::Steered {
+        operation: "op".into(),
+        delivered,
+    };
+    let queued = [
+        Command::Pause { on: true },
+        submit("a"),
+        submit("b"),
+        Command::Steer {
+            id: "a".into(),
+            operation: "op".into(),
+        },
+        Command::Pause { on: false },
+    ];
+    let state = after(queued);
+    assert_eq!(state.queue.len(), 2);
+    let by = Origin::Owner;
+    for refused in [
+        Command::SendNow {
+            id: "a".into(),
+            by: by.clone(),
+            command: None,
+        },
+        Command::QueuedToDraft {
+            id: "a".into(),
+            by: by.clone(),
+        },
+        Command::EditQueued {
+            id: "a".into(),
+            text: Text::Given,
+            by,
+        },
+    ] {
+        assert_eq!(decide(&state, refused), Err(Refusal::Steered));
+    }
+    let asked = decide(&state, RETRY).unwrap();
+    assert_eq!((sends(&asked), asked.state.queue.len()), (0, 2));
+    let sent = |outcome: &Outcome<State, Event, Effect>| {
+        outcome.effects.iter().find_map(|effect| match effect {
+            Effect::Send { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+    };
+    // The agent has "a", so "b" is next. Or it certainly has not.
+    let arrived = decide(&state, end(true)).unwrap();
+    assert_eq!(sent(&arrived).as_deref(), Some("b"));
+    let came_back = decide(&state, end(false)).unwrap();
+    assert_eq!(sent(&came_back).as_deref(), Some("a"));
+    assert_eq!(
+        decide(&came_back.state, end(true)),
+        Err(Refusal::NotCurrent)
+    );
+
+    let withdrawn = after([
+        Command::Pause { on: true },
+        submit("a"),
+        Command::CancelQueued { cmid: "c-a".into() },
+        Command::Pause { on: false },
+    ]);
+    assert_eq!(sends(&decide(&withdrawn, RETRY).unwrap()), 0);
+}
+
+/// Taking a prompt back while the agent may be getting it promises nothing,
+/// but a prompt that turns out unsent does not leave later.
+#[test]
+fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
+    let cmid = || "c-a".to_owned();
+    let cancel = || Command::CancelQueued { cmid: cmid() };
+    let sent_b = |outcome: &Outcome<State, Event, Effect>| {
+        let b = |effect: &Effect| matches!(effect, Effect::Send { id, .. } if id == "b");
+        sends(outcome) == 1 && outcome.effects.iter().any(b)
+    };
+    let steered = after([
+        Command::Pause { on: true },
+        submit("a"),
+        submit("b"),
+        Command::Steer {
+            id: "a".into(),
+            operation: "op".into(),
+        },
+        Command::Pause { on: false },
+    ]);
+    let on_its_way = after([submit("a"), submit("b")]);
+    let unsent = [
+        Command::Steered {
+            operation: "op".into(),
+            delivered: false,
+        },
+        Command::Returned {
+            epoch: 1,
+            keeps_request: true,
+        },
+    ];
+    for (state, unsent) in [&steered, &on_its_way].into_iter().zip(unsent) {
+        let noted = decide(state, cancel()).unwrap();
+        assert_eq!(noted.events, [Event::CancelNoted { cmid: cmid() }]);
+        assert_eq!(noted.effects, []);
+        let dropped = decide(&noted.state, unsent).unwrap();
+        // "b" is the owner's, and leaves with the same decision.
+        let told = [Event::Cancelled { cmid: cmid() }, Event::OwnerTurn];
+        assert_eq!(dropped.events, told);
+        assert!(sent_b(&dropped), "{:?}", dropped.effects);
+        assert!(dropped.state.queue.is_empty());
+    }
+
+    // It stays unconfirmed, and the sender hears that it may have arrived.
+    let noted = decide(&on_its_way, cancel()).unwrap().state;
+    let uncertain = decide(&noted, Command::Unconfirmed { epoch: 1 }).unwrap();
+    assert_eq!(uncertain.events, [Event::CancelUncertain { cmid: cmid() }]);
+    assert!(uncertain.state.unconfirmed());
+    assert_eq!(decide(&uncertain.state, cancel()), Err(Refusal::TooLate));
+
+    let delivered = decide(&noted, Command::Delivered { epoch: 1 }).unwrap();
+    assert_eq!(delivered.events, []);
+    assert_eq!(decide(&delivered.state, cancel()), Err(Refusal::Missing));
+}
+
+/// The Hub keeps the editor open, which holds the queue for a row that is gone.
+#[test]
+fn cancelling_the_edited_row_closes_only_its_own_editor() {
+    let edited = |row: &str, device: Option<&str>| {
+        after([
+            Command::Pause { on: true },
+            submit("a"),
+            submit("b"),
+            submit("c"),
+            Command::Edit {
+                id: Some(row.into()),
+                token: device.map(str::to_owned),
+            },
+            Command::Pause { on: false },
+        ])
+    };
+    let cancel = || Command::CancelQueued { cmid: "c-a".into() };
+    for device in [None, Some("phone")] {
+        let own = edited("a", device);
+        assert_eq!(sends(&decide(&own, RETRY).unwrap()), 0);
+        let cancelled = decide(&own, cancel()).unwrap();
+        assert_eq!(cancelled.state.editing, None);
+        assert_eq!(sends(&cancelled), 1);
+
+        // Another row is open, here or on another device: it still holds.
+        let other = edited("c", device);
+        let cancelled = decide(&other, cancel()).unwrap();
+        assert_eq!(cancelled.state.editing, other.editing);
+        assert!(cancelled.state.editing.is_some());
+        assert_eq!(sends(&cancelled), 0);
+        assert_eq!(sends(&decide(&cancelled.state, RETRY).unwrap()), 0);
+    }
+}
+
+#[test]
+fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
+    let mut state = after([Command::Pause { on: true }, submit("a")]);
+    state.requests.awaits_target = true;
+    let automatic = Command::Drain {
+        by: Drain::Automatic,
+        revive: true,
+    };
+    let quiet = [
+        Command::Pause { on: false },
+        automatic,
+        Command::StatusChanged {
+            to: Status::Running,
+            reason: stop::Reason::Other,
+        },
+        Command::HoldDelivery { operation: None },
+    ];
+    for command in quiet {
+        let outcome = decide(&state, command.clone()).unwrap();
+        assert_eq!(sends(&outcome), 0, "{command:?}");
+        state = outcome.state;
+    }
+    assert_eq!(sends(&decide(&state, RETRY).unwrap()), 1);
+}
+
+#[test]
+fn a_prompt_with_nothing_to_say_is_gone_and_the_next_one_can_leave() {
+    let state = after([submit("a"), submit("b"), Command::Dropped { epoch: 1 }]);
+    assert!(state.sent.is_none());
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(
+        decide(&state, Command::Dropped { epoch: 1 }),
+        Err(Refusal::NotCurrent)
+    );
+    assert_eq!(sends(&decide(&state, RETRY).unwrap()), 1);
+}
+
 #[test]
 fn nothing_leaves_while_the_controller_sees_no_way() {
     let facts = Facts {
@@ -220,7 +417,13 @@ fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
             by: Origin::Owner,
             command: None,
         };
-        for command in [send, Command::Drain { by, revive }] {
+        for command in [
+            send,
+            Command::Drain {
+                by,
+                revive,
+            },
+        ] {
             let facts = facts.clone();
             if let Ok(out) = Session::decide(&state, Input { facts, command }, now) {
                 assert_eq!((sends(&out), out.state.queue.len()), (0, 1), "hold {n}");

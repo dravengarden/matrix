@@ -98,6 +98,16 @@ impl Item {
     }
 }
 
+/// An item and the operation that steers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steered {
+    pub id: String,
+    pub operation: String,
+    /// Its sender took it back meanwhile. It goes if the agent did not get it.
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
 /// The item somebody holds open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Editor {

@@ -12,7 +12,7 @@ mod sending;
 use serde::{Deserialize, Serialize};
 
 use super::{Now, Outcome, Rules, Status, flight, queue, request, stop};
-pub use items::{Delivery, Editor, Item, Kind, Origin, Schedule, Text};
+pub use items::{Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,9 @@ pub struct Sent {
     pub stage: Stage,
     /// Somebody asked for it now, so a return keeps that request.
     pub requested: bool,
+    /// Its sender took it back on the way. It does not return to the queue.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +75,10 @@ pub struct State {
     pub drafts: Vec<Item>,
     /// Scheduled drafts that came due while they were in use.
     pub deferred: Vec<String>,
+    /// Items being steered into the running turn. They stay as they are until
+    /// it is known whether the agent has them.
+    #[serde(default)]
+    pub steered: Vec<Steered>,
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
@@ -98,6 +105,7 @@ impl State {
             queue: Vec::new(),
             drafts: Vec::new(),
             deferred: Vec::new(),
+            steered: Vec::new(),
             editing: None,
             editing_epoch: 0,
             sent: None,
@@ -254,6 +262,16 @@ pub enum Command {
     HoldDelivery {
         operation: Option<String>,
     },
+    /// Hold an item for the operation that steers it into the running turn.
+    Steer {
+        id: String,
+        operation: String,
+    },
+    /// The operation ended. The agent has the text, or certainly not.
+    Steered {
+        operation: String,
+        delivered: bool,
+    },
     /// Something the head may have waited for has changed.
     Drain {
         by: queue::Drain,
@@ -309,6 +327,13 @@ pub enum Event {
     NoticeSettled { cmid: String },
     /// The first prompt that waits after a second failure: tell the owner.
     AutomaticPromptsWait,
+    /// Too late to take this prompt back for certain. If it turns out that the
+    /// agent never got it, it is dropped.
+    CancelNoted { cmid: String },
+    /// The prompt was taken back and will not run.
+    Cancelled { cmid: String },
+    /// The cancelled prompt may have reached the agent.
+    CancelUncertain { cmid: String },
     /// An unconfirmed prompt became a draft.
     Parked { id: String },
 }
@@ -357,6 +382,10 @@ pub enum Refusal {
     Missing,
     /// The message ID belongs to another prompt.
     IdInUse,
+    /// It is being steered into the running turn.
+    Steered,
+    /// The prompt may have reached the agent already.
+    TooLate,
     /// A late report about another prompt or turn.
     NotCurrent,
     /// The prompt was not proven unconfirmed.
@@ -457,6 +486,11 @@ impl Turn<'_> {
                 }
                 Ok(())
             }
+            Command::Steer { id, operation } => self.steer(&id, operation),
+            Command::Steered {
+                operation,
+                delivered,
+            } => self.steer_ended(&operation, delivered),
             Command::Drain { by, revive } => {
                 self.drain(by, revive, None, None, None);
                 Ok(())
