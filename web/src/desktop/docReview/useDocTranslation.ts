@@ -1,9 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { lookupDocTranslations, translateDocBlocks } from "../../api/docTranslationApi";
+import {
+  lookupDocTranslations,
+  readTranslatorStatus,
+  translateDocBlocks,
+} from "../../api/docTranslationApi";
+import { apiFetch } from "../../api/httpClient";
 import { classifyReadFailure } from "../../networkRecovery";
 import { reportClientLog } from "../../observability";
 import type { ReadingMode } from "./annotations";
 import type { DocumentBlock } from "./blockSegmenter";
+import { type TranslatedDocument, TargumQueue } from "./targumModel";
 import type { useDocViewport } from "./useDocViewport";
 import {
   admitResults,
@@ -31,17 +37,38 @@ function reportLookupFailure(error: unknown) {
   });
 }
 
+/** Null until known. Without a connected Plugin, or when its state cannot be
+ * read, the Controller's own route translates. */
+function useStreamingTranslator(wanted: boolean): boolean | null {
+  const [streaming, setStreaming] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    const request = new AbortController();
+    readTranslatorStatus(request.signal).then(
+      ({ connected }) => setStreaming(connected),
+      () => {
+        if (!request.signal.aborted) setStreaming(false);
+      },
+    );
+    return () => request.abort();
+  }, [wanted]);
+  return streaming;
+}
+
 export function useDocTranslation(
   blocks: readonly DocumentBlock[],
   mode: ReadingMode,
   viewport: ReturnType<typeof useDocViewport>,
+  { library, path, text, frontmatter }: TranslatedDocument,
 ) {
+  const streaming = useStreamingTranslator(mode !== "en");
   const units = useMemo(() => translationUnits(blocks), [blocks]);
   const [state, setState] = useState<{ units: typeof units; view: TranslationView }>();
-  const queue = useRef<TranslationQueue | null>(null);
+  const queue = useRef<TranslationQueue | TargumQueue | null>(null);
   const view = state?.units === units ? state.view : EMPTY;
   const { capture, mayChange, whenSettled } = viewport;
   useEffect(() => {
+    if (streaming === null) return;
     let latest = EMPTY;
     let shown = EMPTY;
     let cancel: (() => void) | undefined;
@@ -66,26 +93,32 @@ export function useDocTranslation(
       }
       if (held) cancel = whenSettled(show);
     };
-    const owner = new TranslationQueue(
-      units,
-      translateDocBlocks,
-      (next) => {
-        latest = next;
-        show();
-      },
-      lookupDocTranslations,
-      reportLookupFailure,
-    );
+    const publish = (next: TranslationView) => {
+      latest = next;
+      show();
+    };
+    const owner = streaming
+      ? new TargumQueue({ library, path, text, frontmatter }, blocks, publish, {
+          fetch: apiFetch,
+          schedule: requestAnimationFrame,
+        })
+      : new TranslationQueue(
+          units,
+          translateDocBlocks,
+          publish,
+          lookupDocTranslations,
+          reportLookupFailure,
+        );
     queue.current = owner;
     return () => {
       cancel?.();
       owner.dispose();
       if (queue.current === owner) queue.current = null;
     };
-  }, [units, capture, mayChange, whenSettled]);
+  }, [streaming, blocks, units, library, path, text, frontmatter, capture, mayChange, whenSettled]);
   useEffect(() => {
-    queue.current?.update(viewport.visible, mode !== "en", viewport.tableRows);
-  }, [units, viewport.visible, viewport.tableRows, mode]);
+    queue.current?.update(viewport.visible, mode !== "en", viewport.tableRows, viewport.onScreen);
+  }, [streaming, units, viewport.visible, viewport.onScreen, viewport.tableRows, mode]);
   useLayoutEffect(() => viewport.restore(), [view, viewport.restore]);
   return {
     ...view,
