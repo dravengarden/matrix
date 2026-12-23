@@ -295,6 +295,115 @@ impl InstallOperation {
     }
 }
 
+/// What the next state of an installation is. Nothing here reads a clock, a table
+/// or a connection; the Store writes what these rules return.
+impl InstallOperation {
+    /// Whether this operation keeps other operations out of its slot, and fences
+    /// the Plugin after a restart. A resolved staging failure does not.
+    pub const fn holds_slot(&self, staging_resolved: bool) -> bool {
+        !self.phase.terminal() && !staging_resolved
+    }
+
+    fn at(self, phase: InstallPhase, problem: Option<InstallProblem>, now_ms: i64) -> Self {
+        Self {
+            phase,
+            problem,
+            attention_from: None,
+            updated_at_ms: now_ms.max(self.updated_at_ms),
+            ..self
+        }
+    }
+
+    pub fn advanced(
+        self,
+        to: InstallPhase,
+        problem: Option<InstallProblem>,
+        now_ms: i64,
+    ) -> Result<Self> {
+        let from = self.phase;
+        let next = Self {
+            attention_from: (to == InstallPhase::NeedsAttention).then_some(from),
+            ..self.at(to, problem, now_ms)
+        };
+        next.validate()?;
+        Ok(next)
+    }
+
+    /// The Service stopped while this operation was open.
+    pub fn interrupted(self, now_ms: i64) -> Result<Self> {
+        if self.phase == InstallPhase::NeedsAttention {
+            return Ok(self);
+        }
+        self.advanced(
+            InstallPhase::NeedsAttention,
+            Some(InstallProblem::Interrupted),
+            now_ms,
+        )
+    }
+
+    /// Only an operation retired before `Installing` was never sent.
+    pub fn unsent_aborted(self, staging_resolved: bool, now_ms: i64) -> Result<Self> {
+        ensure!(
+            self.phase == InstallPhase::NeedsAttention
+                && self.attention_from == Some(InstallPhase::Prepared)
+                && self.machine_receipt.is_none()
+                && !staging_resolved,
+            "install was not retired before dispatch"
+        );
+        let next = self.at(
+            InstallPhase::Aborted,
+            Some(InstallProblem::TransportNotSent),
+            now_ms,
+        );
+        next.validate()?;
+        Ok(next)
+    }
+
+    /// The first answer of the Machine, on the connection that sent the step.
+    pub fn received(self, receipt: InstallReceipt, now_ms: i64) -> Result<Self> {
+        ensure!(
+            self.phase == InstallPhase::Installing && self.machine_receipt.is_none(),
+            "install receipt compare-and-swap failed"
+        );
+        self.answered(receipt, now_ms)
+    }
+
+    /// A later observation of an operation that is already fenced. It must be final.
+    pub fn reconciled(self, receipt: InstallReceipt, now_ms: i64) -> Result<Self> {
+        ensure!(
+            matches!(
+                receipt.outcome,
+                InstallOutcome::Applied { .. } | InstallOutcome::Rejected { .. }
+            ) || receipt.outcome.retryable_staging_failure(),
+            "nonterminal receipt cannot resolve installation"
+        );
+        self.answered(receipt, now_ms)
+    }
+
+    fn answered(self, receipt: InstallReceipt, now_ms: i64) -> Result<Self> {
+        let (phase, problem, attention_from) = match receipt.outcome {
+            InstallOutcome::Applied { .. } => (InstallPhase::MachineAcknowledged, None, None),
+            InstallOutcome::Rejected { .. } => (
+                InstallPhase::Aborted,
+                Some(InstallProblem::MachineRejected),
+                None,
+            ),
+            InstallOutcome::Pending { .. } | InstallOutcome::Unknown { .. } => (
+                InstallPhase::NeedsAttention,
+                Some(InstallProblem::UnknownMachineOutcome),
+                Some(InstallPhase::Installing),
+            ),
+        };
+        let next = Self {
+            attention_from,
+            machine_receipt: Some(receipt),
+            ..self.at(phase, problem, now_ms)
+        };
+        next.validate()?;
+        Ok(next)
+    }
+}
+
 /// Durable proof that a fresh Operator inspected one exact failed staging
 /// attempt and the Machine still reported its original installation target.
 /// This retires only the Service/Machine slot fence; it is not installation

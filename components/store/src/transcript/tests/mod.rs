@@ -20,6 +20,7 @@ mod inbox;
 mod ledger;
 mod legacy_projection;
 mod lifetime;
+mod notices;
 mod position;
 mod projection;
 mod readers;

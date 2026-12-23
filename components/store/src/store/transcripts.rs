@@ -32,6 +32,30 @@ pub enum Kind {
     Event(&'static str),
     /// A session update by its `sessionUpdate`, such as `user_message_chunk`.
     Update(&'static str),
+    /// An event of a kind that this release does not know.
+    Unknown,
+}
+
+/// The kinds of [`crate::agent_model::Event`].
+pub(super) const EVENT_KINDS: [&str; 5] = [
+    "update",
+    "permission_request",
+    "permission_resolved",
+    "lifecycle",
+    "turn_end",
+];
+
+/// A row that is there, and what this release makes of it.
+#[derive(Debug)]
+pub(super) enum Read {
+    Row(Row),
+    /// Its content is not what a row looks like here. Reading it again does not
+    /// help.
+    Undecodable {
+        seq: u64,
+        at_ms: i64,
+        error: anyhow::Error,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,7 +236,7 @@ pub enum Within<'a> {
 
 /// One session's rows at one moment.
 pub struct Transcript<'a> {
-    session_id: String,
+    pub(super) session_id: String,
     snapshot: Snapshot<'a>,
     dialect: &'static Dialect,
     /// The rows this reader may see.
@@ -265,14 +289,19 @@ fn condition(dialect: &Dialect, kinds: &[Kind], cmid: bool) -> Result<String> {
         match kind {
             Kind::Event(name) => events.push(quoted(name)?),
             Kind::Update(name) => updates.push(quoted(name)?),
+            Kind::Unknown => {}
         }
     }
+    let known = EVENT_KINDS.map(|name| format!("'{name}'")).join(",");
+    let unknown = kinds
+        .contains(&Kind::Unknown)
+        .then(|| format!("{0} IS NULL OR {0} NOT IN ({known})", dialect.event));
     let any = [(dialect.event, events), (dialect.update, updates)];
     let any = any.iter().filter(|(_, names)| !names.is_empty());
     let any = any.map(|(column, names)| format!("{column} IN ({})", names.join(",")));
     Ok(format!(
         "{text} AND ({})",
-        any.collect::<Vec<_>>().join(" OR ")
+        any.chain(unknown).collect::<Vec<_>>().join(" OR ")
     ))
 }
 
@@ -281,22 +310,22 @@ type Stored = (i64, i64, Option<String>, Option<String>);
 type Anchored = (String, i64, i64, Option<String>, Option<String>);
 
 /// Read a row's content, for a large one from its Object.
-async fn content(objects: Option<&LocalCas>, row: Stored) -> Result<(u64, i64, String)> {
+async fn content(objects: Option<&LocalCas>, row: Stored) -> Result<(u64, i64, Vec<u8>)> {
     let (seq, at_ms, payload, object) = row;
     let text = match (payload, object, objects) {
-        (Some(payload), _, _) => payload,
+        (Some(payload), _, _) => payload.into_bytes(),
         (None, Some(digest), Some(objects)) => {
             let objects = objects.clone();
             let bytes = tokio::task::spawn_blocking(move || objects.read(&digest)).await?;
-            String::from_utf8(bytes.with_context(|| format!("Object of row {seq}"))?)?
+            bytes.with_context(|| format!("Object of row {seq}"))?
         }
         _ => bail!("row {seq} has no content"),
     };
     Ok((unsigned(seq)?, at_ms, text))
 }
 
-fn decoded((seq, at_ms, text): (u64, i64, String)) -> Result<Row> {
-    let payload = serde_json::from_str(&text).with_context(|| format!("content of row {seq}"))?;
+fn decoded((seq, at_ms, text): (u64, i64, Vec<u8>)) -> Result<Row> {
+    let payload = serde_json::from_slice(&text).with_context(|| format!("content of row {seq}"))?;
     Ok(Row {
         seq,
         at_ms,
@@ -305,6 +334,13 @@ fn decoded((seq, at_ms, text): (u64, i64, String)) -> Result<Row> {
 }
 
 impl Transcript<'_> {
+    /// The sequence after the newest row, when the ledger keeps this session.
+    pub(super) fn moved_to(&self) -> Option<u64> {
+        self.objects
+            .is_some()
+            .then(|| u64::try_from(self.visible.end).unwrap_or(0))
+    }
+
     fn range(&self, range: &Range<u64>) -> (i64, i64) {
         (
             bound(range.start).max(self.visible.start),
@@ -328,6 +364,17 @@ impl Transcript<'_> {
     /// The rows with their content: a page, a range, the newest of a kind, or
     /// one step through a long transcript.
     pub async fn find(&mut self, find: &Find<'_>) -> Result<Vec<Row>> {
+        let rows = self.read(find).await?.into_iter();
+        rows.map(|row| match row {
+            Read::Row(row) => Ok(row),
+            Read::Undecodable { error, .. } => Err(error),
+        })
+        .collect()
+    }
+
+    /// The same, but a row that this release cannot decode is an answer. An
+    /// error means that the rows could not be read now.
+    pub(super) async fn read(&mut self, find: &Find<'_>) -> Result<Vec<Read>> {
         let Dialect {
             at,
             payload,
@@ -353,7 +400,11 @@ impl Transcript<'_> {
                 if bytes > find.bytes && !rows.is_empty() {
                     break;
                 }
-                rows.push(decoded(row)?);
+                let (seq, at_ms) = (row.0, row.1);
+                rows.push(match decoded(row) {
+                    Ok(row) => Read::Row(row),
+                    Err(error) => Read::Undecodable { seq, at_ms, error },
+                });
             }
             Ok(rows)
         })
@@ -392,6 +443,11 @@ impl Transcript<'_> {
                 })
             })
             .collect()
+    }
+
+    /// Whether a newer release may have written rows that this one reads.
+    pub(super) fn in_ledger(&self) -> bool {
+        self.objects.is_some()
     }
 
     pub async fn row(&mut self, seq: u64) -> Result<Option<Row>> {
@@ -493,6 +549,8 @@ struct Home {
     objects: LocalCas,
     /// Whether any session may have moved.
     in_use: AtomicBool,
+    /// Whether the ledger has told what moved, so that `in_use` says it.
+    asked: AtomicBool,
 }
 
 #[derive(Default)]
@@ -601,13 +659,14 @@ macro_rules! main_rows {
 
 impl Store {
     /// Say where the Home's ledger is, before anything reads a transcript.
-    /// Until then a moved session is unavailable.
-    ///
-    /// # Errors
-    /// When the ledger cannot be read. Then no moved session can be, either.
+    /// Until then a moved session is unavailable. It also is while the ledger
+    /// cannot be read; the marks tell which sessions that concerns.
     pub async fn locate_transcripts(&self, home: PathBuf) -> Result<()> {
         let look = home.clone();
-        let in_use = tokio::task::spawn_blocking(move || any_moved(&look)).await??;
+        let found = tokio::task::spawn_blocking(move || any_moved(&look)).await?;
+        if let Err(error) = &found {
+            tracing::error!(error = %format!("{error:#}"), "the ledger cannot be read; sessions that moved to it are unavailable");
+        }
         let options = SqliteConnectOptions::new()
             .filename(home.join("home.sqlite3"))
             .read_only(true)
@@ -616,11 +675,19 @@ impl Store {
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .acquire_timeout(Duration::from_secs(5))
+            // One that failed on a damaged file must not outlive its repair.
+            .before_acquire(|db, _| {
+                Box::pin(async move {
+                    let look = sql::query("SELECT count(*) FROM sqlite_schema");
+                    Ok(look.execute(db).await.is_ok())
+                })
+            })
             .connect_lazy_with(options);
         let home = Home {
             pool,
             objects: LocalCas::reader(&home),
-            in_use: AtomicBool::new(in_use),
+            asked: AtomicBool::new(found.is_ok()),
+            in_use: AtomicBool::new(found.unwrap_or(false)),
         };
         ensure!(
             self.transcripts.0.set(home).is_ok(),
@@ -667,17 +734,13 @@ impl Store {
     /// a transcript. It never removes the mark of a session that had moved, so
     /// one that this ledger lacks stays unavailable.
     pub async fn settle_transcript_marks(&self) -> Result<()> {
-        let (StorageBackend::Sqlite(db), Some(home)) = (&self.backend, self.transcripts.0.get())
+        let (StorageBackend::Sqlite(_), Some(home)) = (&self.backend, self.transcripts.0.get())
         else {
             return Ok(());
         };
-        let marks: Vec<(String, String)> =
-            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
-                .bind(mark_key(""))
-                .fetch_all(&db.pool)
-                .await
-                .context("read the marks of moved transcripts")?;
-        if marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
+        let marks = self.transcript_marks().await?;
+        let asked = home.asked.load(Ordering::Acquire);
+        if asked && marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
             return Ok(());
         }
         let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
@@ -689,8 +752,7 @@ impl Store {
             Vec::new()
         };
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
-        for (key, value) in marks {
-            let id = key[mark_key("").len()..].to_owned();
+        for (id, value) in marks {
             let moved = unsettled.contains(&id);
             if value == MOVED {
                 unsettled.remove(&id);
@@ -701,7 +763,36 @@ impl Store {
         for id in unsettled {
             self.mark_transcript(&id, true).await?;
         }
+        home.asked.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub(super) async fn transcript_marked(&self, session_id: &str) -> Result<bool> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(false);
+        };
+        sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
+            .bind(mark_key(session_id))
+            .fetch_one(&db.pool)
+            .await
+            .context("ask where the transcript is")
+    }
+
+    /// The sessions with a mark, and what it says.
+    pub(super) async fn transcript_marks(&self) -> Result<Vec<(String, String)>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        let marks: Vec<(String, String)> =
+            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
+                .bind(mark_key(""))
+                .fetch_all(&db.pool)
+                .await
+                .context("read the marks of moved transcripts")?;
+        let marks = marks.into_iter();
+        Ok(marks
+            .map(|(key, value)| (key[mark_key("").len()..].to_owned(), value))
+            .collect())
     }
 
     /// The rows of `session_id` that its fork `fork` shows as its beginning.

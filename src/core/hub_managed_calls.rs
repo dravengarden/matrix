@@ -194,6 +194,22 @@ impl Hub {
         )
     }
 
+    /// Whether nothing in this Controller shows where the prompt `cmid` is:
+    /// not waiting, not handed over by this process, and not in the retained log.
+    #[must_use]
+    pub fn has_no_trace_of(&self, session_id: &str, cmid: &str) -> bool {
+        self.inspect_session(session_id, |s| {
+            let has = |rows: &[QueuedMessage]| rows.iter().any(|m| m.cmid.as_deref() == Some(cmid));
+            !s.dispatched_cmids.iter().any(|seen| seen.cmid == cmid)
+                && !s.in_flight_dispatch_cmids.contains(cmid)
+                && !s.reserved_recovery_cmids.contains(cmid)
+                && !has(&s.queue)
+                && !has(&s.drafts)
+                && !s.log.iter().any(|row| row.cmid.as_deref() == Some(cmid))
+        })
+        .unwrap_or(false)
+    }
+
     /// What `find` makes of a session's retained log (an event's sequence), with the
     /// log's first sequence and whether it is the whole history. The retained
     /// log holds every event not yet trimmed, written to the store or not,

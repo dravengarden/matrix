@@ -15,6 +15,7 @@ const OPEN: Gate = Gate {
     clearing: false,
     moving: false,
     fork_staging: false,
+    unread: false,
 };
 
 const ONE: Queue = Queue {
@@ -129,7 +130,11 @@ fn a_notice_waits_for_the_operation_that_owns_the_conversation() {
         fork_staging: true,
         ..exited
     };
-    for gate in [clearing, moving, staging] {
+    let unread = Gate {
+        unread: true,
+        ..exited
+    };
+    for gate in [clearing, moving, staging, unread] {
         let wake = |closing, leads| wakes_for_notice(gate, ONE, closing, || leads);
         assert_eq!(wake(false, true), Wake::Later);
         assert_eq!(wake(false, false), Wake::No, "it would not have led");
@@ -195,9 +200,10 @@ fn gate() -> impl Strategy<Value = Gate> {
         rare(),
         rare(),
         rare(),
+        rare(),
     )
         .prop_map(
-            |(status, free, trashed, delivery_hold, clearing, moving, fork_staging)| Gate {
+            |(status, free, trashed, delivery_hold, clearing, moving, fork_staging, unread)| Gate {
                 status,
                 free,
                 trashed,
@@ -205,6 +211,7 @@ fn gate() -> impl Strategy<Value = Gate> {
                 clearing,
                 moving,
                 fork_staging,
+                unread,
             },
         )
 }
@@ -239,7 +246,7 @@ proptest! {
             let decision = drain(gate, queue, by, revive, || context, || reserved);
             if decision == Decision::Dispatch {
                 prop_assert!(gate.free && !gate.trashed && !gate.delivery_hold);
-                prop_assert!(!gate.clearing && !gate.moving && !gate.fork_staging);
+                prop_assert!(!gate.clearing && !gate.moving && !gate.fork_staging && !gate.unread);
                 prop_assert!(gate.status == Status::Running || (revive && gate.status.stopped()));
                 prop_assert!(context && !reserved && !queue.empty);
                 prop_assert!(by.requested() || !queue.paused);

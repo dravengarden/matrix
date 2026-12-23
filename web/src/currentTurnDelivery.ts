@@ -1,5 +1,4 @@
 import { apiFetch, apiFetchJson } from "./api/httpClient";
-import { networkLoad } from "./networkUiTelemetry";
 import { currentTurnReporter } from "./deliveryUiTelemetry";
 /** `turn_unavailable` is a proven non-delivery whose captured turn ended, or
  * never opened: the same send may run as the next turn. */
@@ -85,52 +84,6 @@ export function createCurrentTurnRegistry(): CurrentTurnRegistry {
       checkpoints.delete(id);
     },
   };
-}
-
-export class TurnEndedError extends Error {
-  constructor() {
-    super("The active turn is no longer available.");
-  }
-}
-
-export async function captureDeliveryTarget(session: string): Promise<DeliveryTarget> {
-  // Captured at activation when the picker had no fresh target yet; retried
-  // like the picker's read so one slow request does not refuse the Steer.
-  let response: Response | null = null;
-  let failure: unknown = null;
-  for (const [index, delay] of [0, 400, 1200].entries()) {
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-    const started = performance.now();
-    try {
-      response = await apiFetch(`/api/sessions/${encodeURIComponent(session)}/delivery-options`, {
-        signal: AbortSignal.timeout(5000),
-        cache: "no-store",
-      });
-      networkLoad(session, "delivery_options", started, response.ok, {
-        op: "capture_target",
-        attempt: index + 1,
-        status: response.status,
-      });
-      if (response.ok) break;
-    } catch (error) {
-      networkLoad(session, "delivery_options", started, false, {
-        op: "capture_target",
-        attempt: index + 1,
-      });
-      failure = error;
-      response = null;
-    }
-  }
-  if (!response?.ok) {
-    throw failure instanceof Error && failure.name !== "TimeoutError"
-      ? failure
-      : new Error("Delivery options are unavailable.");
-  }
-  const options = (await apiFetchJson(response)) as { target?: DeliveryTarget | null };
-  if (!options.target) {
-    throw new TurnEndedError();
-  }
-  return options.target;
 }
 
 /** Only the originating gesture may POST. Reload/reconnect and explicit Retry

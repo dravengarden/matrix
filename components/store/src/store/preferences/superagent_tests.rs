@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::observed_sql as sql;
+use crate::store::{StorageBackend, observed_sql as sql};
 #[tokio::test]
 async fn superagent_unsent_retry_is_atomic_and_candidate_pages_do_not_lose_ties() {
     let dir = tempfile::tempdir().unwrap();
