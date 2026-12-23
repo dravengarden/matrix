@@ -9,6 +9,7 @@
 //! Without a Home that runs the Pack, Swarm is unavailable and nothing else
 //! changes.
 pub mod effects;
+mod hold;
 pub mod http;
 mod state;
 
@@ -86,6 +87,10 @@ pub async fn install(
 ) -> crate::actor_runtime::EffectHandlers {
     if !home.runs_component(COMPONENT).await {
         return Default::default();
+    }
+    if let Err(error) = hold::correct(state, home).await {
+        let error = format!("{error:#}");
+        tracing::error!(error, "the sessions of open swarms may not be held");
     }
     let _ = state.swarms.0.set(Arc::downgrade(home));
     effects::handlers(state)
@@ -221,9 +226,24 @@ struct Committed {
     replayed: bool,
 }
 
+/// Commit one input. The coordinator's session is held from before a swarm
+/// opens until it has closed.
+async fn commit(
+    state: &AppState,
+    coordinator: &str,
+    session_id: &str,
+    operation: &str,
+    input: Value,
+) -> Result<Committed> {
+    let held = hold::before(state, coordinator, &input).await?;
+    let done = commit_input(state, coordinator, session_id, operation, input).await;
+    hold::after(state, coordinator, held).await;
+    done
+}
+
 /// Commit one input and read back what it did. A refusal is part of the
 /// actor's state too, so a retry of the operation is refused the same way.
-async fn commit(
+async fn commit_input(
     state: &AppState,
     coordinator: &str,
     session_id: &str,

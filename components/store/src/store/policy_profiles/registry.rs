@@ -5,8 +5,17 @@ use super::{
     snapshot::canonical,
 };
 use crate::store::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store, mcp_servers::Server,
-    observed_sql as sql, portolan::authorization, reader_floor::AgentRevision, skills::Skill,
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    agents::home::{
+        change::Change,
+        copy::{self, noting},
+        place::Turn,
+    },
+    mcp_servers::Server,
+    observed_sql as sql,
+    portolan::authorization,
+    reader_floor::AgentRevision,
+    skills::Skill,
 };
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -115,6 +124,7 @@ pub(in crate::store) fn approved_adoption(
             && req.digest == adoption_digest(owner, agent, expected, set),
         "step_up_required"
     );
+    copy::note_approval(req.digest.clone());
     Ok(())
 }
 macro_rules! registry {
@@ -130,7 +140,11 @@ macro_rules! registry {
             ) -> Result<(String, i64)> {
                 let (table, prefix) = resource.table();
                 let (id, expected) = head.map_or_else(
-                    || (crate::model::short_id::mint_m(prefix), 0),
+                    || {
+                        let id = crate::model::short_id::mint_m(prefix);
+                        copy::note_id(&id);
+                        (id, 0)
+                    },
                     |(id, n)| (id.to_owned(), n),
                 );
                 let revision = expected.checked_add(1).context("revision exhausted")?;
@@ -226,7 +240,7 @@ macro_rules! registry {
                 Ok(projections)
                 }).await
             }
-            async fn backfill_resources(&self) -> Result<()> {
+            async fn backfill_resources(&self, turn: &Turn<'_>) -> Result<()> {
                 let rows:Vec<(String,String,i64,String)>=sql::query_as("SELECT owner_user_id,agent_id,revision,payload FROM agent_revisions r WHERE schema_version=1 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=r.owner_user_id AND b.agent_id=r.agent_id AND b.agent_revision=r.revision) ORDER BY owner_user_id,agent_id,revision").fetch_all(&self.pool).await?;
                 for (owner, agent, revision, payload) in rows {
                     let Ok(d) = serde_json::from_str::<AgentRevision>(&payload) else {
@@ -238,10 +252,17 @@ macro_rules! registry {
                     let mut tx = self.policy_write_tx("policy_profiles::backfill_resources").await?;
                     let missing:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_revisions r WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3 AND payload=$4 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3))").bind(&owner).bind(&agent).bind(revision).bind(payload).fetch_one(&mut *tx).await?;
                     if missing {
-                        self.index_resources(&mut tx, &owner, &agent, revision, &d, None)
-                            .await?;
+                        noting(async {
+                            self.index_resources(&mut tx, &owner, &agent, revision, &d, None)
+                                .await?;
+                            let change = Change::Backfill {
+                                agent: agent.clone(),
+                                revision,
+                            };
+                            self.commit_catalog(tx, turn, &owner, change, &[]).await
+                        })
+                        .await?;
                     }
-                    sql::commit(tx).await?;
                 }
                 Ok(())
             }
@@ -262,15 +283,15 @@ impl Store {
         archive: bool,
     ) -> Result<(String, i64)> {
         rules::appendable(owner, resource, expected, archive)?;
+        let change = Change::Resource {
+            resource: Box::new(resource.clone()),
+            expected: expected.map(|(id, n)| (id.to_owned(), n)),
+            archive,
+        };
         #[cfg(any(test, feature = "test-support"))]
-        crate::store::agents::home::observed::saw(owner, || {
-            crate::store::agents::home::change::Change::Resource {
-                resource: Box::new(resource.clone()),
-                expected: expected.map(|(id, n)| (id.to_owned(), n)),
-                archive,
-            }
-        });
+        crate::store::agents::home::observed::saw(owner, || change.clone());
         let barrier = self.portolan.admit().await?;
+        let turn = self.change_catalog().await?;
         macro_rules! append {
             ($db:expr) => {{
                 let mut tx = $db
@@ -296,28 +317,38 @@ impl Store {
                     )
                     .await?;
                 }
-                sql::commit(tx).await?;
+                $db.commit_catalog(tx, &turn, owner, change, &[]).await?;
                 self.portolan.notify.notify_one();
                 Ok(pin)
             }};
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => append!(db),
-            StorageBackend::Sqlite(db) => append!(db),
-        }
+        let append = async {
+            match &self.backend {
+                StorageBackend::Postgres(db) => append!(db),
+                StorageBackend::Sqlite(db) => append!(db),
+            }
+        };
+        Box::pin(noting(append)).await
     }
     pub(in crate::store) async fn index_agent_resources(&self) -> Result<()> {
+        let turn = self.change_catalog().await?;
         match &self.backend {
-            StorageBackend::Postgres(db) => db.backfill_resources().await,
-            StorageBackend::Sqlite(db) => db.backfill_resources().await,
+            StorageBackend::Postgres(db) => db.backfill_resources(&turn).await,
+            StorageBackend::Sqlite(db) => db.backfill_resources(&turn).await,
         }
+    }
+
+    /// The rows that older agents and a new release lack.
+    pub(in crate::store) async fn index_catalog_rows(&self) -> Result<()> {
+        self.index_agent_resources().await?;
+        self.index_catalog().await
     }
 }
 
 impl Store {
     /// One card per pinned revision. A newer head does not change a consumer's view.
     pub async fn profile_cards(&self, owner: &str) -> Result<Vec<Card>> {
-        let rows = self.catalog().cards(owner).await?;
+        let rows = self.catalog().await?.cards(owner).await?;
         let mut cards = Vec::<Card>::new();
         for row in rows {
             if let Some(card) = cards
@@ -353,7 +384,11 @@ impl Store {
         agent: &str,
         revision: i64,
     ) -> Result<Vec<super::Floor>> {
-        let rows = self.catalog().profiles(owner, agent, revision).await?;
+        let rows = self
+            .catalog()
+            .await?
+            .profiles(owner, agent, revision)
+            .await?;
         ensure!(!rows.is_empty(), "missing_policy_profile");
         rows.into_iter()
             .map(|(id, n, limits, payload, digest)| {

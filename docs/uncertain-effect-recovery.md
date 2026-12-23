@@ -5,8 +5,8 @@ L1w. L2 and L4 are designed here and implemented later.
 
 ## Problem
 
-Runtime proxies on OVH reach the Hawk execution keeper through their worker's
-execution endpoint, the OVH Machine, the Controller relay and the Hawk Machine.
+Runtime proxies on Studio reach the Workshop execution keeper through their worker's
+execution endpoint, the Studio Machine, the Controller relay and the Workshop Machine.
 A Controller restart (component activation) breaks the Machine WebSockets.
 Twice on 2026-11-23 an Antigravity turn was fenced with
 `cowboy.uncertain_effect` and its session parked until the owner acknowledged
@@ -15,14 +15,14 @@ it. Example: `sess-1795343291454`, sequence 6, `process/terminate` of an
 
 ## What actually happened
 
-Evidence from the Controller journal (VictoriaLogs) and the OVH journal:
+Evidence from the Controller journal (VictoriaLogs) and the Studio journal:
 
 | UTC         | Event                                                                                    |
 | ----------- | ---------------------------------------------------------------------------------------- |
-| 03:05:55.67 | `cowboy.service` stopping; OVH Machine: `Connection reset without closing handshake`     |
-| 03:05:57–13 | OVH Machine reconnect attempts at 1.5, 4, 8.6, 17 s (exponential backoff 1, 2, 4, 8, 16) |
+| 03:05:55.67 | `cowboy.service` stopping; Studio Machine: `Connection reset without closing handshake`     |
+| 03:05:57–13 | Studio Machine reconnect attempts at 1.5, 4, 8.6, 17 s (exponential backoff 1, 2, 4, 8, 16) |
 | 03:06:14    | `cowboy.service` started                                                                 |
-| 03:06:32.64 | OVH Machine authenticated again (next backoff slot): **37 s** without a Controller       |
+| 03:06:32.64 | Studio Machine authenticated again (next backoff slot): **37 s** without a Controller       |
 | 03:06:36.5  | Held worker invocations complete: `call_observed` 19–41 s for many sessions, no losses   |
 | 03:06:39.8  | `sess-1795343291454`: uncertain `process/terminate` recorded                             |
 | 03:06:40.4  | Its prompt finished `cancelled` (the proxy ends a turn with an unknown effect)           |
@@ -53,7 +53,7 @@ facade misread "process forgotten" as "termination unconfirmed".
 ### Second case: a stop lost in worker teardown
 
 `sess-1795399435399` (Antigravity) parked with `process/terminate`, sequence
-2, with no Controller restart. OVH journal:
+2, with no Controller restart. Studio journal:
 
 | UTC          | Event                                                                                                                |
 | ------------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -80,7 +80,7 @@ The task statement assumed a keeper journal had to be built. Most of it exists:
   same `RuntimeRequest` on `Replay` and every 30 s (`worker_execution.rs`,
   `frames`). `Refused{Unavailable|Capacity}` keeps it pending; it never
   re-sends under a new identity.
-- The Hawk keeper (`execution_host/ledger.rs`) admits an operation once per id
+- The Workshop keeper (`execution_host/ledger.rs`) admits an operation once per id
   (digest-checked; a different body under the same id is `OperationConflict`),
   answers repeats from the retained outcome, and keeps tombstones for 15 min,
   beyond the worker's 180 s bound. `Observe{operation_id}` reports
@@ -359,8 +359,8 @@ pre-existing unbounded dial is unchanged. After the window, or after any failure
 authentication refusal included), it falls back to the existing exponential
 backoff. The
 rule is local to `machine_cli/reconnect.rs`. It needs no Controller change, no
-close code and no protocol version, and it covers both relay legs (Hawk and
-OVH Machines). The target is an outage close to the Controller's own ~19 s
+close code and no protocol version, and it covers both relay legs (Workshop and
+Studio Machines). The target is an outage close to the Controller's own ~19 s
 start, under the executor's 30 s retention. It is measured through the first
 successful relayed request after a restart. At most three Machines reconnect,
 so a 1 s cadence against a starting Controller is negligible load. A refused
@@ -544,7 +544,7 @@ findings are folded in. L2 is implemented later, after its own design review.
   Controller reader ships first, then the Machine broker, then workers emit them
   only when the broker's negotiated protocol is at least a new
   `UNCERTAIN_SETTLEMENT_PROTOCOL_VERSION` (as `retire_observation` does). The
-  OVH Machine broker re-encodes snapshots for the Controller, so it also
+  Studio Machine broker re-encodes snapshots for the Controller, so it also
   projects them down to the Controller's negotiated version (Welcome, snapshots
   and replayed updates). A frame without settlement fields keeps the legacy
   park. The F7 fix ships with the same worker. Retained host builds require
@@ -608,6 +608,6 @@ post-reconnect check and Check-and-resume follow L2 as designed below.
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | L1    | Antigravity Plugin (facade only)                                                                                                                                                                             |
 | L1b   | Antigravity Plugin (facade only)                                                                                                                                                                             |
-| L3    | Machine host release: Hawk uses the writer-preserving `.#matrix-machine-writer-host-release` (active deletion writer); OVH uses `.#matrix-machine-host-release`. Both retain the accepted worker pin         |
+| L3    | Machine host release: Workshop uses the writer-preserving `.#matrix-machine-writer-host-release` (active deletion writer); Studio uses `.#matrix-machine-host-release`. Both retain the accepted worker pin         |
 | L4    | Banner wording now needs nothing. `target`, settlement and Check-and-resume follow L2                                                                                                                        |
 | L2    | Controller reader, then the Machine broker codec staged with an accepted compatible worker pin, then `.#matrix-machine-release` with a worker pin advance (includes the F7 fix), then the Antigravity Plugin |

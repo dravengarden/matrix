@@ -38,9 +38,9 @@ Review history (Codex Astra Max, risk high):
 
 ## Why
 
-On Hawk, all of the following run as `draven` (UID 1000):
+On Workshop, all of the following run as `operator` (UID 1000):
 
-- the Controller (system `cowboy.service`, `User=draven`);
+- the Controller (system `cowboy.service`, `User=user`);
 - the Machine broker (user `cowboy-machine.service`, in `user@1000`'s
   `app.slice`);
 - the ACP workers (`cowboy-worker-*`);
@@ -108,17 +108,17 @@ It could be any of these, and each calls for a different remedy:
 So L0 measures the mechanism before committing to the expensive, review-heavy
 remedies.
 
-#### L0 empirical finding (OVH, 2026-11-27)
+#### L0 empirical finding (Studio, 2026-11-27)
 
-Fourteen days of production L0 telemetry on OVH recorded 122 `cowboy.machine.heartbeat_gap` events across 13 episodes (Hawk recorded 0):
+Fourteen days of production L0 telemetry on Studio recorded 122 `cowboy.machine.heartbeat_gap` events across 13 episodes (Workshop recorded 0):
 
 - 2 episodes were normal worker-generation rollovers (stale worker fenced during session revive).
 - 11 of 11 real stall episodes (120 events) showed zero worker cgroup starvation (`cpu` 4-31 ms, `memory` 0 ms, `io` 0-6 ms, `memory_high=0`, `memory_max=0`, `oom=0`), while every connected session simultaneously reported `gap_broker_lag_ms` of 11.4-20.2 s.
 - Each stall matched synchronous CPU/filesystem operations inside `MachinePluginStore` running on Tokio's async worker threads (staging/hashing/flushing Provider archives, post-install full `inventory()`, and periodic browser capability checks calling `inventory()` across every installed Agent Provider tarball), starving Tokio's epoll driver and timer wheel.
 
-This confirmed the **A broker-side stall** row above: neither L-split nor L-lane would have helped. Offloading blocking `MachinePluginStore` operations to `spawn_blocking` and scoping non-Agent inventory queries (`inventory_non_agent`) away from Agent Provider runtime archives eliminates every observed OVH stall as a host-only Machine release; L-split and L-lane remain deferred until future L0 telemetry shows actual worker-cgroup pressure.
+This confirmed the **A broker-side stall** row above: neither L-split nor L-lane would have helped. Offloading blocking `MachinePluginStore` operations to `spawn_blocking` and scoping non-Agent inventory queries (`inventory_non_agent`) away from Agent Provider runtime archives eliminates every observed Studio stall as a host-only Machine release; L-split and L-lane remain deferred until future L0 telemetry shows actual worker-cgroup pressure.
 
-#### L0 finding (Hawk, 2026-12-22)
+#### L0 finding (Workshop, 2026-12-22)
 
 Between 09:11 and 09:36 UTC the broker isolated four healthy sessions after
 48-59 s of silence. This time the first row of the table was the cause:
@@ -185,7 +185,7 @@ are used up, so these amendments are **unreviewed**.
   - **Scopes.** Fixed counter files are read from validated directories on
     the cgroup v2 mount:
     - the worker unit;
-    - every ancestor up to the root, including OVH's capped
+    - every ancestor up to the root, including Studio's capped
       `user-1000.slice` (L-S11);
     - the broker's own unit;
     - the host `/proc/pressure/*`, from a separate proc scope.
@@ -218,7 +218,7 @@ are used up, so these amendments are **unreviewed**.
   - a 32 MiB-frame flood.
 
   Record which loads reproduce gaps above 45 s, and what L0-1 shows for each.
-  Production records from Hawk are then classified against this matrix.
+  Production records from Workshop are then classified against this matrix.
 - **L0-6. Telemetry sinks.** The Machine telemetry bridge keeps an explicit
   field allowlist and has no structured value visitor
   (`src/logs/capture.rs:699-883`). The gap record is therefore a bounded,
@@ -301,7 +301,7 @@ built from those periodic samples:
   (`gap_broker_lag_complete`).
 - A gap waits at most one tick.
 
-**Measured cost (L0-3).** One tick over Hawk's live 139 worker and execution
+**Measured cost (L0-3).** One tick over Workshop's live 139 worker and execution
 cgroups plus 6 shared scopes took a median of 6.5 ms (max 8.2 ms), about
 0.07% of one CPU at the 10 s period. Measured 2026-11-23 with the ignored
 test `sampler_cost_on_this_host`, under ordinary load, not the L0-5 stress
@@ -348,7 +348,7 @@ schema comes from the Machine itself (`matrix config schema --scope device`
 with the Machine's binary). Writing Device configuration stays an operator
 action.
 
-**Query** (VictoriaLogs on Hawk):
+**Query** (VictoriaLogs on Workshop):
 
 ```text
 event_name:"cowboy.machine.heartbeat_gap" OR event_name:"cowboy.machine.heartbeat_gap.scope" OR event_name:"cowboy.machine.heartbeat_gap.dropped"
@@ -362,8 +362,8 @@ event_name:"cowboy.machine.heartbeat_gap" OR event_name:"cowboy.machine.heartbea
 
 | Step | What | Deploys via | Rollback | Flags |
 |---|---|---|---|---|
-| L0-0 | **Pin compatibility preflight.** On the exact integrated commit, `retained-worker-interface-compatible` must hold. As of `789e64c24`, `Cargo.toml` and `Cargo.lock` already differ from the pinned worker source `1da02869a`, so no host release builds from `main` | Build check only | n/a | If incompatible, L0 waits for, or rides on, a **separately approved worker pin advance** (`docs/machine-worker-pin-advance-runbook.md`). That replaces every live Hawk worker generation |
-| L0-a | The broker gap record and the sampler | `.#matrix-machine-writer-host-release` on Hawk (active deletion writer). OVH and Falcon use the resident-fix output their runbooks select. **Never `.#matrix-machine-release` on Hawk while the writer is active** | See the next row | Machine component activation: restarts only the resident Machine and retains workers |
+| L0-0 | **Pin compatibility preflight.** On the exact integrated commit, `retained-worker-interface-compatible` must hold. As of `789e64c24`, `Cargo.toml` and `Cargo.lock` already differ from the pinned worker source `1da02869a`, so no host release builds from `main` | Build check only | n/a | If incompatible, L0 waits for, or rides on, a **separately approved worker pin advance** (`docs/machine-worker-pin-advance-runbook.md`). That replaces every live Workshop worker generation |
+| L0-a | The broker gap record and the sampler | `.#matrix-machine-writer-host-release` on Workshop (active deletion writer). Studio and Attic use the resident-fix output their runbooks select. **Never `.#matrix-machine-release` on Workshop while the writer is active** | See the next row | Machine component activation: restarts only the resident Machine and retains workers |
 | L0-a′ | Rollback | The previous admitted resident release that keeps both writers and the accepted worker generation | 1. Remove the whole `[diagnostics]` section (an empty table is still an unknown section to an older Machine) from the Device configuration, or restore a configuration the rollback binary accepts (older Machines reject unknown keys: `docs/configuration.md:45-69`, `machine_cli.rs:513-521`). 2. Validate with that binary's `matrix config check`. 3. Activate, then verify worker and keeper identities are retained | Machine component activation |
 | L0-b | VM reproduction | No host | n/a | None |
 
@@ -425,10 +425,10 @@ round 2.
   surviving worker. `prepare_transient_unit` must not stop a late reconnect.
   Reconcile a leftover agent by exact invocation after fencing its prior
   launch (`machine_broker.rs:3337-3345,3685-3697,4179-4208`).
-- **L-S11. OVH.** Both user slices descend from OVH's capped
-  `user-1000.slice`. Gate any OVH rollout on a resource transaction that
+- **L-S11. Studio.** Both user slices descend from Studio's capped
+  `user-1000.slice`. Gate any Studio rollout on a resource transaction that
   places the task limit below the split and verifies every worker ancestor
-  (`machine_cli/host_resources.rs:375-383`, `docs/ovh-machine-maintenance.md:39-55`).
+  (`machine_cli/host_resources.rs:375-383`, the host maintenance runbook).
 - **L-S12. Placement and slices.** Revision 2's layout remains the target:
   `cowboy.slice/cowboy-control.slice` for workers,
   `cowboy.slice/cowboy-agents.slice` for tasks, and no `MemoryHigh` or
@@ -472,7 +472,7 @@ Each sub-part I-1 to I-10 needs its own design document and review round.
   workers and keepers. Agents run as an agent UID (D1). Future user MCP
   servers run as a separate sandbox UID per account or per session.
 - **Spawner.** A root spawner starts units across identities. The precedent is
-  OVH's `cowboy-account-sandbox` (`packaging/account-sandbox`): file-backed
+  Studio's `cowboy-account-sandbox` (`packaging/account-sandbox`): file-backed
   `LoadCredential`, a fixed command table, `SCM_RIGHTS` return and
   close-to-stop.
 - **Peer checks.** Every Unix control socket checks its kernel peer.
@@ -502,22 +502,20 @@ identity, including a prompt-injected one.
 
 #### I-1 Credential and operator identity separation (critical)
 
-- **The operator SSH identity.** `draven`'s SSH identity reaches OVH's
-  `ovh-operator`, which has NOPASSWD ALL
-  (`docs/antigravity-real-accounts-design.md:431`). An agent UID that holds
-  it is OVH root, with no activation and no receipt. The owner accepted this
-  as residual R3-1 for Antigravity on 2026-11-18. Part I cannot claim
-  control-secret protection while that acceptance stands, so D1 revisits it.
+- **The operator SSH identity.** An agent that runs as the operator's own user
+  holds the operator's SSH identity, and with it administrative access to other
+  Machines, with no activation and no receipt. Part I cannot claim
+  control-secret protection while that holds, so D1 revisits it.
   Before any Part I step:
   - the operator SSH identity moves to an admin identity that agents cannot
     read;
-  - agents reach OVH only through a scoped key or a fixed wrapper.
+  - agents reach another Machine only through a scoped key or a fixed wrapper.
 - **Owner product credentials.** CLI device logins (`src/cli.rs:305`,
-  `docs/product-cli.md:14`) and browser sessions held under `draven` bypass
+  `docs/product-cli.md:14`) and browser sessions held under the operator's user bypass
   the managed-call gateway with account-wide authority.
   - Inventory them, then revoke or relocate them.
   - Give the automation that needs them a scoped credential. One example is
-    OVH rollout hibernation (`docs/ovh-machine-maintenance.md:59`).
+    Studio rollout hibernation.
 - **sudo.**
   - Implement the allowlist as administrator-owned wrappers. Each wrapper
     fixes its verbs, targets, arguments, environment and pager behavior.
@@ -633,7 +631,7 @@ This covers S3 and O3 from revision 1.
   - Run startup checks in both the forward and the rollback direction.
 - **One owner at a time.**
   - Persist one boot selector.
-  - Fence the old user unit and its socket. OVH's rollback helper otherwise
+  - Fence the old user unit and its socket. Studio's rollback helper otherwise
     starts the old unit (`tools/ovh_machine_host_maintenance.py:124`;
     `src/machine_install.rs:744`).
   - Publish verified deletion, incarnation and cleanup state atomically,
@@ -664,7 +662,7 @@ This covers S3 and O3 from revision 1.
 
 #### I-8 Controller move
 
-An in-place chown leaves existing database descriptors usable by a `draven`
+An in-place chown leaves existing database descriptors usable by a `operator`
 process.
 
 - Quiesce writers.
@@ -676,7 +674,7 @@ process.
 Every intermediate step defines its callers and socket policy, or switches
 mutually dependent units atomically.
 
-- Hawk's co-located Core client runs in the Controller. It must move together
+- Workshop's co-located Core client runs in the Controller. It must move together
   with the Machine socket policy, or keep a compatible path.
 - Ship a compatible cold bootstrap before introducing any new spawn flag.
 
@@ -694,12 +692,12 @@ mutually dependent units atomically.
   - only authorized channels exported.
 - **Network policy.** Enforce every signed or Device network policy on the
   unit that opens the sockets, or refuse the launch. This covers IPv4-only and
-  the OVH account IP denials (`packaging/account-sandbox/src/units.rs:208`,
-  `docs/requirements.md:59`). Verify OVH native egress and its proxy route.
+  the Studio account IP denials (`packaging/account-sandbox/src/units.rs:208`,
+  `docs/requirements.md:59`). Verify Studio native egress and its proxy route.
 - **Escaped load.** User services, rootless containers and `nix-daemon` builds
   can exhaust global memory or PIDs regardless of CPU weights.
   - Budget those subtrees and reserve host headroom.
-  - Test sshd, Stormbird and the heartbeat under memory and PID pressure.
+  - Test sshd, the overlay network and the heartbeat under memory and PID pressure.
 
 ### Future user-MCP sandbox (placement only)
 
@@ -712,16 +710,16 @@ mutually dependent units atomically.
   - grant-scoped worktree binds;
   - Landlock through `exec-confined`.
 - **Network.** Per-unit `IPAddressDeny=any` plus an allowlist, and nftables
-  `meta skuid` / `socket cgroupv2` rules, as `matrix-agent` uses on Hawk.
+  `meta skuid` / `socket cgroupv2` rules, as `matrix-agent` uses on Workshop.
 - **Authentication.** A gateway peer check yields `sandbox(S, server)`. That claim is authority only when sandbox UIDs are not shared across sessions or servers, by the same rule as I-5.
 
 Nothing beyond placement is designed here.
 
 ### Hosts
 
-- **Hawk.** Runs the Controller and a Machine, and executes work for OVH
+- **Workshop.** Runs the Controller and a Machine, and executes work for Studio
   runtimes through its keepers. L0 comes first, then any split, then Part I.
-- **OVH.** Runs the Machine and the runtime, with no Controller. The agent
+- **Studio.** Runs the Machine and the runtime, with no Controller. The agent
   identity is `ubuntu`, which already has no sudo.
   - Today the account-sandbox control socket is `root:ubuntu 0660`, and the
     daemon reads the peer but does not authorize with it
@@ -729,8 +727,8 @@ Nothing beyond placement is designed here.
     therefore request account units.
   - I-2 closes this. An interim fix that authorizes `uid == ubuntu` does not
     help while tools share `ubuntu`, so the fix waits for Part I.
-- **Falcon (Machine only).** L0 follows Hawk. Part I is a follow-up.
-- **macbook-air.** A non-goal: it runs no Matrix component.
+- **Attic (Machine only).** L0 follows Workshop. Part I is a follow-up.
+- **laptop.** A non-goal: it runs no Matrix component.
 
 ## Flags needing explicit owner confirmation
 
@@ -738,8 +736,8 @@ Nothing beyond placement is designed here.
   only the resident Machine and retains workers. It needs no network,
   firewall, Columbus or worker pin change.
 - **A later split or lane.** These need a worker pin advance, which replaces
-  every live Hawk worker generation. They also need a Columbus machine
-  transaction, which changes user units only, and OVH maintenance with its
+  every live Workshop worker generation. They also need a Columbus machine
+  transaction, which changes user units only, and Studio maintenance with its
   resource transaction (L-S11).
 - **Part I.** Every sub-part, because they touch sudo policy, SSH identities,
   durable Machine namespaces, a Controller restart, nftables and per-unit
@@ -751,22 +749,22 @@ Decided by the owner on 2026-11-23 (relayed by coordinator
 `sess-1794888946545`):
 
 - **L0: go.**
-  - Hawk first, then OVH. The coordinator performs the activations.
+  - Workshop first, then Studio. The coordinator performs the activations.
   - A worker pin advance is allowed if L0-0 requires one. It goes through the
     Machine maintenance runbook.
   - Data collection runs for two weeks or 5 gaps. Then the owner selects the
     remedy (L0-7).
-- **D1: keep `draven` as the Hawk agent identity.** Later Part I slices
+- **D1: keep `operator` as the Workshop agent identity.** Later Part I slices
   will:
   - migrate the operator SSH identity and the owner's CLI and browser
-    credentials out of `draven` (I-1);
+    credentials out of `operator` (I-1);
   - reduce sudo to fixed wrappers.
 
   The `cowboy-agent` UID alternative is not pursued.
 
-- **D2: a `hawk-admin` login.** Its key lives only on owner devices,
-  mirroring OVH's `ovh-operator`; `pam_u2f` is not used. The I-1 slice
-  creates it before narrowing `draven`'s sudo.
+- **D2: a `workshop-admin` login.** Its key lives only on owner devices,
+  mirroring Studio's `studio-operator`; `pam_u2f` is not used. The I-1 slice
+  creates it before narrowing `operator`'s sudo.
 - **D3: agent-initiated activation stays recorded authority (R1).** This
   matches the owner's default-deploy preference. Part I therefore never
   claims protection against a deliberate malicious activation. The audit
@@ -776,7 +774,7 @@ Decided by the owner on 2026-11-23 (relayed by coordinator
 Still open:
 
 - **D5. Budgets for a later split.** The `cowboy-control.slice` `MemoryLow`,
-  the task `TasksMax`, and the OVH numbers.
+  the task `TasksMax`, and the Studio numbers.
 - **D6 (now binding, not a choice).** Per-session execution identities and
   writable homes (I-5) are a prerequisite for using `agent(S)` as authority.
   Antigravity round 3 may carry `agent(S)` only as observed-unit provenance

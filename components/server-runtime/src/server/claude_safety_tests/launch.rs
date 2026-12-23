@@ -20,6 +20,8 @@ use crate::mcp_binding::TransportRequest;
 use crate::product_auth::ProductPrincipal;
 use crate::server::agents::{self, CallerKind, policy, resources};
 use crate::server::capability_exposure::test_support::OWNER_ID;
+use crate::server::catalog::tests::served;
+use crate::server::home_admission_http::startup::OpenedHomeAdmission;
 use crate::server::{AppState, agent_tools, client_commands, mcp_bindings, provider_accounts};
 use crate::store::policy_profiles::registry::{Resource, Selection};
 
@@ -75,7 +77,7 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     let mut set: Vec<_> = bound.unwrap().into_iter().map(|b| b.selection).collect();
     for resource in [
         json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["claude-code"],"requires":["skills.list"]}}),
-        json!({"mcp":{"name":"suger","placement":"workspace","transport":"stdio","tools":["suger_read"],"sources":["github"]}}),
+        json!({"mcp":{"name":"acme","placement":"workspace","transport":"stdio","tools":["acme_read"],"sources":["github"]}}),
     ] {
         let resource: Resource = serde_json::from_value(resource).unwrap();
         let made = store.append_resource_revision(OWNER_ID, &resource, None, false);
@@ -90,13 +92,13 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     let adopted = adopted.await.unwrap();
 
     let inventory = json!({"plugins":[{
-        "plugin_id":"suger","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
+        "plugin_id":"acme","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
         "generation_digest":format!("sha256:{}", "b".repeat(64)),
         "contract_fingerprint":format!("sha256:{}", "c".repeat(64)),
     }]});
     let install = format!("UPDATE machines SET inventory='{inventory}' WHERE id='{MACHINE}'");
     store.execute_for_test(&install).await.unwrap();
-    let selected = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_read","suger_write"],"sources":["github","mail"]}]"#;
+    let selected = r#"[{"name":"acme","plugin_id":"acme","tools":["acme_read","acme_write"],"sources":["github","mail"]}]"#;
     let actor = client_commands::folder_actor(state, &owner());
     let folder = json!({"id":FOLDER,"name":"Work","defaults":{"mcp_bindings":selected}});
     state
@@ -130,7 +132,7 @@ async fn prepare_servers(
                 }).collect();
                 json!({
                     "handle":format!("native-{}", "e".repeat(32)),
-                    "path":"/private/suger.json","command":mcp_bindings::launch::LOCAL_CLI,
+                    "path":"/private/acme.json","command":mcp_bindings::launch::LOCAL_CLI,
                     "descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":tools},
                 })
             }
@@ -274,10 +276,15 @@ async fn recorded(controller: &HubController, machine: &Machine, bound: bool) ->
     text
 }
 
-async fn compare(name: &str, bound: bool, recording: &str) {
+/// With `moved` the ledger has the catalog before there is an agent.
+async fn compare(name: &str, bound: bool, recording: &str, moved: bool) {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = HubController::start(directory.path(), &machine).await;
+    let mut home = None;
+    if moved {
+        home = Some(move_catalog(&controller, directory.path()).await);
+    }
     let text = recorded(&controller, &machine, bound).await;
     if let Some(path) = std::env::var_os("CATALOG_ANSWERS") {
         std::fs::write(std::path::Path::new(&path).join(name), &text).unwrap();
@@ -285,15 +292,71 @@ async fn compare(name: &str, bound: bool, recording: &str) {
     assert_eq!(machine.launches(), 1);
     assert_eq!(machine.delivered().len(), 1);
     controller.end(End::Crash).await;
+    drop(home);
     assert!(text == recording, "{text}");
+}
+
+async fn move_catalog(controller: &HubController, dir: &std::path::Path) -> OpenedHomeAdmission {
+    let store = controller.store();
+    let home = served::started(dir, &store).await;
+    served::move_to_home(dir, &store, &home).await;
+    home
 }
 
 #[tokio::test]
 async fn a_claude_launch_from_the_catalog_is_unchanged() {
-    compare("launch.json", false, RECORDED).await;
+    compare("launch.json", false, RECORDED, false).await;
 }
 
 #[tokio::test]
 async fn a_claude_launch_with_a_skill_and_a_server_is_unchanged() {
-    compare("launch_bound.json", true, RECORDED_BOUND).await;
+    compare("launch_bound.json", true, RECORDED_BOUND, false).await;
+}
+
+/// Byte for byte the launch that was recorded with the tables.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_launch_is_byte_identical_from_the_ledger() {
+    compare("launch-ledger.json", false, RECORDED, true).await;
+    compare("launch_bound-ledger.json", true, RECORDED_BOUND, true).await;
+}
+
+/// A prompt whose policy cannot be checked is refused. Nothing sends it later,
+/// not when the ledger can be read again and not after another start.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_catalog_refuses_and_sends_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let machine = Machine::default();
+    let controller = HubController::start(dir, &machine).await;
+    let home = move_catalog(&controller, dir).await;
+    recorded(&controller, &machine, false).await;
+    machine.finish_all();
+    machine.settled().await;
+    assert_eq!(machine.delivered().len(), 1);
+    controller.end(End::Release).await;
+    drop(home);
+
+    served::damage(dir);
+    let state = crate::server::principal::tests::state(dir);
+    let controller = HubController::start_with(dir, &machine, Some(state.clone())).await;
+    assert_eq!(
+        controller.store().catalog_domain_place().await,
+        crate::store::DomainPlace::Unreadable
+    );
+    controller.submit(SESSION, "second", "Again").await;
+    assert_eq!(machine.settled().await.len(), 1);
+    let why = controller.explain().await;
+    assert!(why.contains("Session policy unavailable"), "{why}");
+    served::mend(dir);
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    let store = controller.store();
+    assert!(!store.agents(OWNER_ID).await.unwrap().is_empty());
+    assert_eq!(machine.settled().await.len(), 1);
+    // It waits in the queue for a person.
+    assert_eq!(controller.seen(SESSION, "Again"), (1, 0, 0));
+    controller.end(End::Crash).await;
+
+    let controller = HubController::start_with(dir, &machine, Some(state)).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    controller.end(End::Crash).await;
 }

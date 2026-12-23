@@ -13,7 +13,7 @@
     "placement": {},
     "tools": [],
     "mcp_bindings": [
-      "suger"
+      "acme"
     ],
     "skills": [
       "review"
@@ -76,11 +76,11 @@
       },
       "definition": {
         "mcp": {
-          "name": "suger",
+          "name": "acme",
           "transport": "stdio",
           "placement": "workspace",
           "tools": [
-            "suger_read"
+            "acme_read"
           ],
           "sources": [
             "github"
@@ -445,16 +445,16 @@
           "denials": [],
           "mcp": [
             {
-              "name": "suger",
+              "name": "acme",
               "server": {
                 "generation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "plugin_id": "suger"
+                "plugin_id": "acme"
               },
               "sources": [
                 "github"
               ],
               "tools": [
-                "suger_read"
+                "acme_read"
               ]
             }
           ],
@@ -494,16 +494,16 @@
       ],
       "mcp": [
         {
-          "name": "suger",
+          "name": "acme",
           "server": {
             "generation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "plugin_id": "suger"
+            "plugin_id": "acme"
           },
           "sources": [
             "github"
           ],
           "tools": [
-            "suger_read"
+            "acme_read"
           ]
         }
       ],
@@ -573,8 +573,8 @@
       "command": "LOCAL CLI",
       "bindings": [
         {
-          "name": "suger",
-          "descriptor": "/private/suger.json"
+          "name": "acme",
+          "descriptor": "/private/acme.json"
         }
       ]
     },
@@ -587,13 +587,13 @@
   "policy": {
     "mcp": [
       {
-        "name": "suger",
+        "name": "acme",
         "server": {
-          "plugin_id": "suger",
+          "plugin_id": "acme",
           "generation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         },
         "tools": [
-          "suger_read"
+          "acme_read"
         ],
         "sources": [
           "github"
@@ -681,13 +681,13 @@
       "workspace_id": "project",
       "epoch": "EPOCH",
       "binding": {
-        "name": "suger",
+        "name": "acme",
         "server": {
-          "plugin_id": "suger",
+          "plugin_id": "acme",
           "generation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         },
         "tools": [
-          "suger_read"
+          "acme_read"
         ],
         "sources": [
           "github"
@@ -700,13 +700,13 @@
     "epoch": "EPOCH",
     "bindings": [
       {
-        "name": "suger",
+        "name": "acme",
         "server": {
-          "plugin_id": "suger",
+          "plugin_id": "acme",
           "generation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         },
         "tools": [
-          "suger_read"
+          "acme_read"
         ],
         "sources": [
           "github"

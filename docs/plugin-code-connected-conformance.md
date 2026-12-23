@@ -225,10 +225,10 @@ independent restoration and general graph/state leases. This test-only change
 does not require or authorize a production component restart.
 
 The
-[2026-09-16 acceptance record](releases/plugin-code-connected-conformance-2026-09-16.md)
+2026-09-16 acceptance record
 binds three successful runs to their exact supplied artifacts and records the
 separate complete source gate. The later
-[installation acceptance](releases/plugin-process-cleanup-2026-09-16.md) adds
+installation acceptance adds
 two eight-group runs against the core cleanup candidates and removes the
 pre-seeded installation shortcut. Neither record changes the exclusions above.
 The protocol-20
@@ -237,47 +237,47 @@ three new groups; historical v2 receipts do not accept them. The protocol-21
 [Service navigation extension](plugin-service-buffer-navigation.md) adds checks
 12–17. The isolated Controller opts into its private candidate policy; the
 production default remains closed. Historical v3 receipts do not accept it. Its
-[candidate acceptance](releases/service-navigation-candidate-2026-09-17.md)
+candidate acceptance
 records two complete v4 runs and the exact immutable inputs. The distinct inert
 sync used for reconnect testing is created only after the navigation handoff and
 parent release have completed; its process-wide guard is never bypassed. The
 [native text reader](plugin-native-text-reads.md) adds check 18, a new core-only
 support probe and independent read validation without changing navigation
 admission or enabling its Web consumer. The
-[Budget outcome acceptance](releases/sync-budget-outcomes-2026-09-19.md) adds
+Budget outcome acceptance adds
 the complete v6 19-check run and separately records Controller/Web reader
 activation without Machine maintenance or production Plugin installation. The
-later [signed Zed rollout](releases/zed-budget-rollout-2026-09-19.md) repeats
+later signed Zed rollout repeats
 the 19-check v6 chain against its exact supplied artifacts, then separately
 records actual Machine maintenance and Zed `1.18.0` installation. Its retained
 worker observations do not establish native resume or supported-device
 acceptance. The
-[Session read-route rollout](releases/plugin-session-read-routes-2026-09-19.md)
+Session read-route rollout
 adds v7 check 20, rejects a supplied pre-fix Controller and accepts two
 corrected immutable Controllers. It separately records Controller-only
 activation with the resident Machine, native installation and original workers
 unchanged. The
-[read-authority rollout](releases/plugin-code-read-authority-2026-09-19.md) adds
+read-authority rollout adds
 v8 check 21, rejects the prior Controller's post-logout HTTP 200 and accepts the
 corrected immutable Controller's full chain. Its component activation and later
 independent Provider-auth rotation are recorded separately. The
-[legacy-language rollout](releases/plugin-language-read-authority-2026-09-19.md)
+legacy-language rollout
 adds v9 checks 22–25, rejects the old artifact's post-logout language reply and
 accepts the corrected immutable Controller's complete 25-check chain. The
-[owned-outcome rollout](releases/plugin-buffer-outcome-authority-2026-09-19.md)
+owned-outcome rollout
 adds v10 checks 26–28, rejects the old artifact's post-logout Open reply and
 accepts two complete 28-check runs against the supplied previous and current
 Machine artifacts. Original effects remain recorded before response refusal;
 Controller-only activation is separately observed with all 16 workers retained.
 The
-[continuation-finalization rollout](releases/plugin-continuation-finalization-2026-09-19.md)
+continuation-finalization rollout
 adds v11 checks 29–31, rejects the old artifact's failed owned read after
 logout, and accepts two complete 31-check chains with seven actual lost-reply
 timeouts. It records the initial insufficient test-budget failure separately
 from those successful runs. Final-source Controller activation retains all 14
 workers in its own observed window; no Machine, Web or Plugin generation is
 replaced. The
-[root-identity rollout](releases/plugin-machine-workspace-identity-2026-09-20.md)
+root-identity rollout
 adds v12 check 32 and raises the required Machine protocol to 22. Its supplied
 Machine is the only party that mints or enforces a root identity; the supplied
 Controller carries an opaque value it cannot construct. The old Controller and
@@ -285,7 +285,7 @@ Machine pair serves the replaced root as if nothing had changed, so that pair is
 recorded as the expected negative. Controller-only activation is separate: the
 resident protocol-21 Machine advertises no identity and keeps its previous
 behaviour until its own maintenance boundary. The
-[colocated rollout](releases/plugin-colocated-connected-2026-09-25.md) adds v13
+colocated rollout adds v13
 check 33 and is the first coverage of the topology the primary deployment
 actually runs. It became possible only once colocated execution required an
 explicit permission: before that, a fixture could have reached this branch

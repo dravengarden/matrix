@@ -20,7 +20,7 @@ export COWBOY_SIM_UDID="<selected Simulator UUID>"
 bash tools/cowboysim.sh launch
 bash tools/cowboysim.sh status
 bash tools/cowboysim.sh eval 'document.title'
-bash tools/cowboysim.sh aeval 'return await window.__COWBOY_NATIVE_PLUGIN_HOST.invoke("webauthn", {action:"capabilities",rp_id:"matrix.stormbird.xyz"})'
+bash tools/cowboysim.sh aeval 'return await window.__COWBOY_NATIVE_PLUGIN_HOST.invoke("webauthn", {action:"capabilities",rp_id:"matrix.example.com"})'
 bash tools/cowboysim.sh shot /tmp/cowboy-simulator.png
 ```
 
@@ -29,7 +29,7 @@ bridge using Simulator child environment variables. It does not modify global
 Simulator preferences or install a new app. Choose a distinct
 `MATRIX_SIM_DEVPORT` for concurrently running tasks.
 
-From Hawk, use Matrix's direct SSH wrapper. Configure the stable `macbook-air`
+From Workshop, use Matrix's direct SSH wrapper. Configure the stable `laptop`
 SSH alias, or select another trusted alias with `COWBOY_SIM_MAC_HOST`.
 The remote path is required and must identify the root of a Matrix Git worktree:
 
@@ -48,7 +48,7 @@ does not resolve personal plugin caches, copy source, or accept unknown SSH keys
 Before accepting evidence, confirm the chosen UUID, bridge response, URL,
 native-host version and user agent. The local loader starts at
 `tauri://localhost` and then intentionally navigates to
-`https://matrix.stormbird.xyz`; the remote origin alone does not prove the App is
+`https://matrix.example.com`; the remote origin alone does not prove the App is
 a PWA or a native shell. Check `window.__cowboyNativeShell` and
 `window.__COWBOY_NATIVE_PLUGIN_HOST` as well.
 

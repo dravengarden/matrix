@@ -193,8 +193,8 @@ The owner chooses the Codex account and, optionally, the Machine.
   serialized account admission and host runtime policy. A pinned Machine is
   the only candidate and never fails over (`machine_unavailable`,
   `machine_update_required`, `machine_not_allowed`). Automatic placement
-  orders by the Service list `doc_translation.machine_order` (default
-  `["ovh"]`), then Machine ID, and moves a batch to the next Machine at most
+  orders by the Service setting `doc_translation.machine_order`, which has a
+  built-in default, then Machine ID, and moves a batch to the next Machine at most
   once, only on an offline, busy or replica-pending refusal of a turn that
   certainly did not start (nothing was sent, or the Machine answered
   `started: false`). A turn that may have run, such as after a lost or late

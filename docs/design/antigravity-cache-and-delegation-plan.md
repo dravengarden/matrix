@@ -7,27 +7,27 @@
 
 ## 1. Background & Empirical Motivation
 
-Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-12-07/08 upstream Google `gemini-4-neon` backend cache-replica incident), 30-day `turn_cache_facts`, and all 117 local Hawk `agy` transcripts show three high-leverage local/architectural sources of avoidable uncached input tokens on Antigravity:
+Clean 14-day Workshop telemetry (2026-11-25 through 2026-12-06, excluding the 2026-12-07/08 upstream Google `gemini-4-neon` backend cache-replica incident), 30-day `turn_cache_facts`, and all 117 local Workshop `agy` transcripts show three high-leverage local/architectural sources of avoidable uncached input tokens on Antigravity:
 
 1. **Split-execution `native_resume` prefix invalidation (`projection.mjs`)**
    - Across the clean 14-day window, `native_resume` turns averaged **420k uncached tokens/turn** vs **169k/turn** for non-resume turns (`47.06M` uncached across 112 resume turns).
    - `proxy.mjs` invokes `runtime.projection(targetCwd)` on every `session/new`, `session/load`, and `session/resume` and sends the result as `_meta.antigravity.systemPrompt.append`.
    - `projection.mjs` embeds live `Git branch: ...` and up to 200 lines of live `Git status --short` directly into that static system prompt. Any file edit, stage, commit, or branch switch mutates the system prompt on the next resume (and between Round 1 and Round 2 of a continued managed review), causing 100% prefix cache invalidation even at 0.5–5 minute idle gaps.
 2. **Delegated/spawned cold prefix bloat (`direct-native-runtime.mjs` + missing signed `executor_v1` profile)**
-   - Step-1 cross-session prefix cache reuse across all 117 Hawk `agy` conversations is **0/117 (0%)**; optimization must focus on shortening the cold prefix and preserving single-thread prefix stability rather than cross-spawn prefix sharing.
-   - Hawk direct-native step-1 cold prefix median is **29,259 tokens** (27k–33k on `origin=api` spawns, accounting for ~81% of total uncached tokens on short 2–4 step spawns).
-   - `direct-native-runtime.mjs` unconditionally loads ambient local MCP configs (`~/.claude.json`, `~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity-cli/mcp_config.json`, `<cwd>/.mcp.json`). On Hawk, `~/.claude.json` mounts `chrome-devtools-draven` (**30 tools, 24,608 bytes ≈ 6,152 tokens**) into every single Antigravity session, including unattended delegated executors that never drive Chrome.
+   - Step-1 cross-session prefix cache reuse across all 117 Workshop `agy` conversations is **0/117 (0%)**; optimization must focus on shortening the cold prefix and preserving single-thread prefix stability rather than cross-spawn prefix sharing.
+   - Workshop direct-native step-1 cold prefix median is **29,259 tokens** (27k–33k on `origin=api` spawns, accounting for ~81% of total uncached tokens on short 2–4 step spawns).
+   - `direct-native-runtime.mjs` unconditionally loads ambient local MCP configs (`~/.claude.json`, `~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity-cli/mcp_config.json`, `<cwd>/.mcp.json`). On Workshop, `~/.claude.json` mounts `chrome-devtools-draven` (**30 tools, 24,608 bytes ≈ 6,152 tokens**) into every single Antigravity session, including unattended delegated executors that never drive Chrome.
    - Unlike Codex (which uses signed `runtime.delegation_profiles.executor_v1`), Antigravity delegations currently launch with the interactive profile: they run prompt-time Zion `memory_recall` (up to 6,000 chars + up to 5s latency on Turn 1) and inject interactive `callGuidance` (plus split-execution `ROOT_DELEGATION` / `ROUTING_TAIL`) instructing the executor on `calls.start`/`review.start`/`mcp_matrix_Subagent` (contradicting `EXECUTOR_CONTRACT_V3`).
 3. **Antigravity `context_rollover` default idle threshold (`120m` vs observed 60m cliff)**
    - `components/store/src/context_rollover.rs` sets both `default_idle_minutes("antigravity")` and `recommended_idle_minutes("antigravity")` to `Some(120)`.
-   - 30-day `turn_cache_facts` (human turns, `input >= 80k`, excluding rollover/compaction) show median uncached input stays flat at **83k** (`30–45m`, n=37) and **81k** (`45–60m`, n=24), then jumps **4.1×** to **333k** (`60–90m`, n=20) and **313k** (`90–120m`, n=21). Clean 14-day `1–2h` non-renewed turns burned `12.99M` uncached tokens (`351k/turn` vs `244k/turn` with renewal). Live Hawk `user_preferences` already overrides `idle_minutes.antigravity` to `60`.
+   - 30-day `turn_cache_facts` (human turns, `input >= 80k`, excluding rollover/compaction) show median uncached input stays flat at **83k** (`30–45m`, n=37) and **81k** (`45–60m`, n=24), then jumps **4.1×** to **333k** (`60–90m`, n=20) and **313k** (`90–120m`, n=21). Clean 14-day `1–2h` non-renewed turns burned `12.99M` uncached tokens (`351k/turn` vs `244k/turn` with renewal). Live Workshop `user_preferences` already overrides `idle_minutes.antigravity` to `60`.
 
 ## 2. Goals & Non-Goals
 
 ### Goals
 1. **Keep split-execution resume prefixes byte-stable across worktree edits** by removing mutable `Git branch` and `Git status --short` from `buildProjection` while preserving `Git repository root`, workspace readiness probing, and byte-for-byte `READINESS_PROBE` parity with `READINESS_SCRIPT`.
 2. **Adopt Matrix's existing signed `delegation_profiles.executor_v1` contract for Antigravity** (both colocated direct-native and split-execution) **without modifying `components/wire/src/` or `cowboy-provider-sdk`** (preserving `retained-worker-interface-compatible == true` so resident-only Machine releases build cleanly with zero worker pin advance):
-   - Extend Controller/Machine delegation launch wiring to Antigravity, gate creation-time `delegation_launch` pinning on the connected runtime Machine's negotiated protocol (`>= DELEGATION_LAUNCH_PROTOCOL_VERSION`, 12) so older Machines (e.g. Falcon/OVH) cleanly omit `delegation_launch` instead of pinning an unstartable launch, and allow colocated Antigravity in `worker_launch.rs::validate_delegation_launch`.
+   - Extend Controller/Machine delegation launch wiring to Antigravity, gate creation-time `delegation_launch` pinning on the connected runtime Machine's negotiated protocol (`>= DELEGATION_LAUNCH_PROTOCOL_VERSION`, 12) so older Machines (e.g. Attic/Studio) cleanly omit `delegation_launch` instead of pinning an unstartable launch, and allow colocated Antigravity in `worker_launch.rs::validate_delegation_launch`.
    - Under `--cowboy-delegation-profile=executor-v1` in `agy-proxy`:
      - Skip ambient `nativeLocalMcpServers` discovery in direct-native mode (eliminating `chrome-devtools-draven` ~6.1k tokens and unused stdio subprocess startup while keeping explicit `prepareMcpBindings`, `matrix` control-plane MCP, and configured `zion` MCP tools).
      - Disable prompt-time Zion `memory_recall` in both direct-native and split-execution modes (preserving `observe` when configured).
@@ -37,12 +37,12 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
 4. **Complete plugin manifest & schema-3 component release closure** (bumping `cowboy.provider-runtime`, `cowboy-antigravity-acp`, `cowboy-antigravity-launch`, affected `agent_provider` plugins, appending the next component release to `components/registry.json`, regenerating `components/worker-registry-input.json`, and documenting the release in `docs/plugin-components.md`), passing both `nix develop -c just check-compact` (exit `0`) and `nix build --dry-run .#matrix-machine-host-release .#matrix-machine-writer-host-release`.
 
 ### Non-Goals
-- **No `components/wire/src/`, `components/provider-sdk/`, or `cowboy-workers` pin changes**: the pinned retained worker (`2e66fa443`) already implements `DELEGATION_LAUNCH_PROTOCOL_VERSION = 12`, `DelegationLaunchSpec`, `prepare_delegation`, and `select_colocated_profile`. Avoiding wire changes preserves `retained-worker-interface-compatible` and avoids draining/replacing live Hawk workers.
+- **No `components/wire/src/`, `components/provider-sdk/`, or `cowboy-workers` pin changes**: the pinned retained worker (`2e66fa443`) already implements `DELEGATION_LAUNCH_PROTOCOL_VERSION = 12`, `DelegationLaunchSpec`, `prepare_delegation`, and `select_colocated_profile`. Avoiding wire changes preserves `retained-worker-interface-compatible` and avoids draining/replacing live Workshop workers.
 - **No cross-spawn prefix-sharing target**: step-1 cross-session cache hit rate is empirically 0/117; do not add cross-session prompt canonicalization hacks.
 - **No changes to interactive (non-delegated) Antigravity sessions' local MCP loading**: interactive sessions keep `nativeLocalMcpServers` (`chrome-devtools-draven`, etc.) unchanged.
 - **No Antigravity per-run override fields on `sessions.delegate`**: Antigravity uses `{ "profile": "executor_v1" }` (`codex: None`) under the existing `DelegationLaunchSpec` struct; `memory_recall` and `web_search` on `sessions.delegate` remain Codex-only in this phase.
 - **No changes to `direct-native-policy.mjs` tool allow/deny rules** or `auth_generation` home directory reuse.
-- **No live Hawk/OVH deployment during task execution**: deployment happens only after all waves are integrated and verified on the integration branch.
+- **No live Workshop/Studio deployment during task execution**: deployment happens only after all waves are integrated and verified on the integration branch.
 
 ## 3. Architecture & Decisions
 
@@ -72,7 +72,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
     ```
   - Why `--cowboy-execution-mode=split-execution` is kept in `executor_v1.arguments`:
     - `src/worker/execution_launch.rs::select_colocated_profile` requires exactly one `--cowboy-execution-mode` argument equal to `--cowboy-execution-mode=split-execution` and swaps it in-place to `COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT` (`--cowboy-execution-mode=direct-native`) for finalized colocated bindings.
-    - Thus one signed `executor_v1` argument list cleanly serves both split-execution runtimes (`--cowboy-execution-mode=split-execution --cowboy-delegation-profile=executor-v1`) and colocated Hawk/Falcon runtimes (`--cowboy-execution-mode=direct-native --cowboy-delegation-profile=executor-v1`).
+    - Thus one signed `executor_v1` argument list cleanly serves both split-execution runtimes (`--cowboy-execution-mode=split-execution --cowboy-delegation-profile=executor-v1`) and colocated Workshop/Attic runtimes (`--cowboy-execution-mode=direct-native --cowboy-delegation-profile=executor-v1`).
 - **Launcher guard (`components/provider-runtime/packages/antigravity-launch/launch.sh`)**:
   - For `acp` invocations, `launch.sh` already forwards `"$@"` verbatim to `agy-proxy` (checking `--cowboy-execution-mode=direct-native` to permit descriptorless colocated launch).
   - For non-`acp` invocations (`launch.sh:57-64`), extend the refusal pattern to `--cowboy-managed-profile*|--cowboy-execution-mode*|--cowboy-delegation-profile*` (exit `64`).
@@ -103,7 +103,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
 - **Zero `components/wire/src/` and zero `components/provider-sdk/` edits**:
   - `DelegationRuntimeProfile::ExecutorV1` and `RuntimeContract.delegation_profiles` already exist in `cowboy-provider-sdk 3.9.0`, and `plugins/antigravity/provider.json` already declares `"sdk_version": "3.9.0"`.
   - `DELEGATION_LAUNCH_PROTOCOL_VERSION = 12` and `PROTOCOL_VERSION = 12` stay untouched in `components/wire/src/runtime_wire.rs`. The retained worker binary (`cowboy-workers @ 2e66fa443`) already accepts `--delegation-launch` for `antigravity` (`codex: None`) and runs `select_colocated_profile`.
-  - Because `components/wire/src/` is untouched, `flake.nix`'s `retained-worker-interface-compatible` stays `true`, and `.#matrix-machine-host-release` + `.#matrix-machine-writer-host-release` build cleanly without advancing `cowboy-workers` or replacing live Hawk workers.
+  - Because `components/wire/src/` is untouched, `flake.nix`'s `retained-worker-interface-compatible` stays `true`, and `.#matrix-machine-host-release` + `.#matrix-machine-writer-host-release` build cleanly without advancing `cowboy-workers` or replacing live Workshop workers.
 - **Creation-time Machine protocol check (`src/remote_runtime.rs`, `components/server-runtime/src/server/session_api/delegation_creation.rs`)**:
   - Add `pub fn protocol(&self) -> u16 { self.shared.protocol.load(Ordering::Acquire) }` on `RemoteRuntime` (`src/remote_runtime.rs`).
   - In `apply_agent_creation_settings` (`delegation_creation.rs`), compute:
@@ -116,7 +116,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
         });
     ```
     and pass `runtime_supports_delegation` into `apply_pinned_agent_settings` / `SessionDelegationTask::pinned_setting(package, runtime_supports_delegation)`.
-  - When `runtime_supports_delegation` is `false` (any connected Machine speaking runtime protocol `< 12`, such as Falcon or OVH before their Machine upgrade), `pinned_setting` cleanly omits `delegation_launch` (the same fallback as a legacy plugin package without `delegation_profiles`), preventing creation from pinning an unstartable `delegation_launch` even if a newer plugin package is installed on that Machine.
+  - When `runtime_supports_delegation` is `false` (any connected Machine speaking runtime protocol `< 12`, such as Attic or Studio before their Machine upgrade), `pinned_setting` cleanly omits `delegation_launch` (the same fallback as a legacy plugin package without `delegation_profiles`), preventing creation from pinning an unstartable `delegation_launch` even if a newer plugin package is installed on that Machine.
   - When `runtime_supports_delegation` is `true`, `pinned_setting` keeps its existing exact catalog check: fail closed if the catalog package is missing, persist `delegation_launch` if `package.manifest.runtime.delegation_profiles.contains_key(&launch.profile)`, and omit `delegation_launch` on legacy packages without `delegation_profiles`.
 - **Machine broker launch validation (`components/machine/src/machine_broker/worker_launch.rs`)**:
   - In `validate_delegation_launch`:
@@ -152,8 +152,8 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
   3. Bump the 7 `agent_provider` plugins that depend on `cowboy.provider-runtime` (`antigravity`, `claude-code`, `claude-deepseek`, `codex-deepseek`, `codex`, `deepseek-harness`, `grok`) by `+1` patch in both `plugin.json` and `provider.json` (and update their `cowboy.provider-runtime` dependency pin in `plugin.json`).
   4. Append the next minor component release (`3.<next>.0`) to `components/registry.json`, regenerate `components/worker-registry-input.json` (`bun tools/worker-registry-input.ts`), and document the release in `docs/plugin-components.md`.
 - **Production rollout sequence (post-integration, outside task execution)**:
-  1. Upgrade Hawk's resident-only `matrix-machine-writer-host-release` (no live worker drain/replacement, updates `worker_launch.rs:948` on Hawk — the only existing protocol-12 colocated Machine) and deploy `matrix-controller-release`. Because `antigravity` `0.2.85` has no `delegation_profiles`, existing Antigravity delegations continue running seamlessly during binary rollout, and Falcon/OVH (currently `< protocol 12`) automatically omit `delegation_launch` via D3's runtime-protocol check.
-  2. Publish and converge the new `antigravity` plugin release once Hawk's resident-only Machine release is active. (When Falcon/OVH later upgrade their Machine binaries to `>= protocol 12`, they receive the `worker_launch.rs:948` fix simultaneously with protocol 12.)
+  1. Upgrade Workshop's resident-only `matrix-machine-writer-host-release` (no live worker drain/replacement, updates `worker_launch.rs:948` on Workshop — the only existing protocol-12 colocated Machine) and deploy `matrix-controller-release`. Because `antigravity` `0.2.85` has no `delegation_profiles`, existing Antigravity delegations continue running seamlessly during binary rollout, and Attic/Studio (currently `< protocol 12`) automatically omit `delegation_launch` via D3's runtime-protocol check.
+  2. Publish and converge the new `antigravity` plugin release once Workshop's resident-only Machine release is active. (When Attic/Studio later upgrade their Machine binaries to `>= protocol 12`, they receive the `worker_launch.rs:948` fix simultaneously with protocol 12.)
 
 ---
 

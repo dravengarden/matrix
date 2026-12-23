@@ -161,8 +161,9 @@ and `web/src/aboutPreferences.ts` with owner-scoped visibility, meter and window
 order per Identity in owner preferences. Register the display settings as
 neutral under req-v2c010 with scoped discovery and preference writes. Migrate existing choices without enabling hidden rows.
 Show current session's visible Identity first, then saved order. Render Vendor
-badge and handle once. Default Husky to Gemini 5h then W without a group label,
-Lark and Pika to W then 5h. W means weekly. Match by window semantics.
+badge and handle once. Without a saved choice show the 5h window first, then W,
+without a group label. An owner preference may put W first for an Identity. W
+means weekly. Match by window semantics.
 Show remaining percentage and emphasize the lowest fresh remaining value.
 When space permits only one window show that tightest value with its label,
 breaking ties by saved order. Reserve widths and expose overflow by keyboard
@@ -170,7 +171,7 @@ and touch with full meter, reset time, freshness and Credential detail.
 Mark stale values, distinguish unknown from zero and omit unsupported windows.
 Use cached reads only. Preserve explicit refresh admission under req-y20002.
 
-- Verified-by: manual:Render Husky, Lark and Pika at wide and narrow widths, reorder and reload, then replay missing, stale and zero windows without starting collectors.
+- Verified-by: manual:Render three Identities with different saved window orders at wide and narrow widths, reorder and reload, then replay missing, stale and zero windows without starting collectors.
 
 ### req-b7n3qd: One refused usage event neither blocks nor loses others
 

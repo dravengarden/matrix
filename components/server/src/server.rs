@@ -231,8 +231,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let machine_presence_task =
             spawn_machine_presence_sweeper(store.as_ref(), &machine_snapshots, &shutdown_rx);
         restore_provider_reset_schedules(&usage, store.as_ref()).await?;
-        let reset_task =
-            spawn_provider_reset_timer(usage.clone(), store.clone(), shutdown_rx.clone());
+        let reset_task = start_provider_reset_timer(&usage, store.as_ref(), &shutdown_rx);
         let supervisor = Arc::new(
             Supervisor::new(
                 hub.clone(),
@@ -1161,9 +1160,7 @@ fn spawn_background_tasks(
         tokio::spawn(run_usage_broadcast(Arc::clone(state))),
         tokio::spawn(superagent::run(Arc::clone(state))),
         tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
-        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
-            &state.accounts,
-        ))),
+        tokio::spawn(run_account_resets(Arc::clone(&state.accounts))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
         tokio::spawn(session_context::settlement::run(Arc::clone(state))),
         tokio::spawn(background_commands::reconcile::run_reconciler(

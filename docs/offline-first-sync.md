@@ -358,8 +358,8 @@ presenting an outage before it has retried.
 The open session's "Waiting for Machine … to reconnect" notice follows the same
 rule: 30 s while the Machine is still redialling, at once when the Controller's
 60 s reconnect grace has already expired. Between the 2026-12-17 reconnect fixes
-and 2026-12-21, every Controller restart and ordinary drop of OVH, Hawk and
-Falcon recovered within 20 s; the one longer gap was a real network outage
+and 2026-12-21, every Controller restart and ordinary drop of Studio, Workshop and
+Attic recovered within 20 s; the one longer gap was a real network outage
 (141 s). In-place state (the outgoing row, Settings, the Desktop status
 line) stays immediate.
 

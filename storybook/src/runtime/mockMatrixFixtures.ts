@@ -102,7 +102,7 @@ function installedPlugin(id: string, version: string, digestByte: string): Machi
 export const DEMO_WORKSPACES = {
   cowboy: { id: "ws-cowboy", display_name: "cowboy", canonical_path: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11" },
   columbus: { id: "ws-columbus", display_name: "columbus", canonical_path: "/srv/storage/fast0/projects/columbus" },
-  marketplace: { id: "ws-suger", display_name: "marketplace-service", canonical_path: "/srv/storage/fast0/workspaces/suger/projects/marketplace-service" },
+  storefront: { id: "ws-acme", display_name: "storefront-service", canonical_path: "/srv/storage/fast0/workspaces/acme/projects/storefront-service" },
   ios: { id: "ws-ios", display_name: "cowboy-ios", canonical_path: "/Users/demo/src/cowboy-ios" },
   cardea: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/srv/storage/fast0/projects/columbus/cardea" },
   cardeaMac: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/Users/demo/src/columbus/cardea" },
@@ -153,7 +153,7 @@ export function createDemoMachines(): MachineSummary[] {
   const GiB = 1024 ** 3;
   return [
     demoMachine("hawk", DEMO_PROVIDER_IDS,
-      [DEMO_WORKSPACES.cowboy, DEMO_WORKSPACES.columbus, DEMO_WORKSPACES.marketplace, DEMO_WORKSPACES.cardea],
+      [DEMO_WORKSPACES.cowboy, DEMO_WORKSPACES.columbus, DEMO_WORKSPACES.storefront, DEMO_WORKSPACES.cardea],
       {
         observed_at_ms: NOW, cpu_count: 32, load_1m_milli: 3120,
         memory_total_bytes: 128 * GiB, memory_available_bytes: 89 * GiB,

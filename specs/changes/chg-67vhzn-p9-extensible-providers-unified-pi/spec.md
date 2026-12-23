@@ -160,16 +160,16 @@ typed schemas, never configurable wildcards.
 | (Provider, Runtime, CredentialSchema) | Mandatory decision |
 | --- | --- |
 | `(anthropic, pi, anthropic.*oauth*)` | Hard deny via compiled FORBIDDEN_SCHEMA_RUNTIME in Controller and Machine, including all Claude subscription aliases and future OAuth versions. Pi accepts only explicitly listed Anthropic API keys. |
-| `(anthropic, pi, anthropic-api-key-v1)` | Exact enrolled OVH pin, static IPv4 and lifetime ipv4_only_v1 kernel confinement. Default agent_initiated = false. |
-| `(anthropic, claude-code, claude-code-auth-v1)` | Same OVH, static IPv4 and ipv4_only_v1 kernel requirements. machine_native only, no portable replication. Require UnsetEnvironment=ANTHROPIC_BASE_URL and clear inherited endpoint and credential overrides. |
-| `(non-anthropic-provider, claude-code, api-key)` | Only individually verified signed variants such as claude-deepseek. Require isolated runtime home, zero Anthropic credentials projected and enforced denial of all Anthropic egress including telemetry and auxiliary clients. Block unverified variants even on OVH. |
+| `(anthropic, pi, anthropic-api-key-v1)` | Exact enrolled Studio pin, static IPv4 and lifetime ipv4_only_v1 kernel confinement. Default agent_initiated = false. |
+| `(anthropic, claude-code, claude-code-auth-v1)` | Same Studio, static IPv4 and ipv4_only_v1 kernel requirements. machine_native only, no portable replication. Require UnsetEnvironment=ANTHROPIC_BASE_URL and clear inherited endpoint and credential overrides. |
+| `(non-anthropic-provider, claude-code, api-key)` | Only individually verified signed variants such as claude-deepseek. Require isolated runtime home, zero Anthropic credentials projected and enforced denial of all Anthropic egress including telemetry and auxiliary clients. Block unverified variants even on Studio. |
 | `(google, antigravity, antigravity-auth-v1)` | Apply owner-approved chg-qrmhf1 Option 1 and the Google host checks below. Personal consumer subscription only, no Vertex or API keys, sharing, switching or synthetic keepalive. Require a single-member-per-family IPv4-only sealed browser under req-zvd62w and req-9d9b13. |
 | `(google, pi, pi-google-ai-ultra-v1)` | Require the Google host checks below under a separate compiled Ultra rule. Isolate schema, home, storage and renewal from Antigravity. Never reuse credentials across runtimes. Pre-warm defaults off. Require explicit owner opt-in and an independent per-Account rate limit. Never synthesize history. Auto-stop on 429 or exhaustion. |
 | `(google, pi, gemini-api-key-*)` | Deny until each version has a distinct compiled API-key schema and explicit host Floor. Never accept Ultra or Antigravity credentials. |
 | `(openai, pi, openai-api-key-v1)` and `(deepseek, pi, deepseek-api-key-v1)` | Compiled direct API bindings only to their respective built-in origins. Floor::None, paid API default deny. |
 | `(ordinary-descriptor, pi, ordinary-api-key-v1)` | Apply the compiled ordinary rule below. Scope the typed key to the registered Provider. |
 
-For both Google subscription rows require explicit enrollment within ovh/hawk/falcon, the host-owned
+For both Google subscription rows require explicit enrollment within studio/workshop/attic, the host-owned
 antigravity-runtime tag, exact floor_file_digest over local policy bytes for that enrollment and lifetime
 ipv4_only_v1 kernel confinement. A tag alone never grants Ultra or Antigravity access.
 
@@ -177,7 +177,7 @@ Grant Floor::None to a trusted signed and registered ordinary Provider descripto
 owner-registered Custom Endpoint on Pi only with a typed ordinary API key, no protected Credential or
 Contact realms and successful req-v2p904 checks. This includes OpenRouter, Cloudflare Workers AI and
 Relace using own credits or keys on Pi, even Claude via OpenRouter or third-party anthropic_messages. No
-Anthropic or Antigravity OVH or IPv4 limits apply on Hawk, Falcon or OVH. Keep paid API default deny.
+Anthropic or Antigravity Studio or IPv4 limits apply on Workshop, Attic or Studio. Keep paid API default deny.
 Reject every unclassified tuple.
 
 Keep both guards, fresh egress_facts and verified process enforcement for confined tuples. Bind secrets

@@ -404,7 +404,7 @@ fn binding_epoch_and_empty_source_denial_survive_snapshot_round_trip() {
         placement: "hawk".into(),
     };
     let epoch = "a".repeat(32);
-    let mut binding:crate::mcp_binding::Binding=serde_json::from_value(serde_json::json!({"name":"reports","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list"]})).unwrap();
+    let mut binding:crate::mcp_binding::Binding=serde_json::from_value(serde_json::json!({"name":"reports","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list"]})).unwrap();
     inputs.push(Floor::signed(epoch.clone(), vec![binding.clone()]).unwrap());
     let pin = Pin {
         id: "mcp-example".into(),
@@ -465,7 +465,7 @@ fn signed_sources_are_monotonic_per_server_and_generation() {
             .map(|i| format!("source_{i}"))
             .collect();
         serde_json::from_value::<crate::mcp_binding::Binding>(serde_json::json!({
-            "name":name,"server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},
+            "name":name,"server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))},
             "tools":["list"],"sources":sources
         })).unwrap()
     };
@@ -575,7 +575,7 @@ async fn private_and_mcp(
             .is_err()
     );
     let mut signed: crate::mcp_binding::Binding = serde_json::from_value(
-        serde_json::json!({"name":"reports","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list","write"],"sources":["public","other"]}),
+        serde_json::json!({"name":"reports","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list","write"],"sources":["public","other"]}),
     )?;
     let epoch = "a".repeat(32);
     rows.push(Floor::signed(epoch.clone(), vec![signed.clone()]).unwrap());

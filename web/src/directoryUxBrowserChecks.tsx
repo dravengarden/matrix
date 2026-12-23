@@ -21,7 +21,7 @@ const tree: SessionFoldersValue = {
       project: null,
       defaults: { provider: "claude-code" },
     },
-    { id: "root", name: "Suger", parent: "parent", position: 0, project: null },
+    { id: "root", name: "Acme", parent: "parent", position: 0, project: null },
     { id: "child", name: "Review", parent: "root", position: 0, project: null },
   ],
   placement: { a: "root", b: "root", nested: "child", late: "root" },
@@ -51,7 +51,7 @@ const machine = {
       display_name: `columbus/${id}`,
       canonical_path: `/work/columbus/projects/${id}`,
     })),
-    { id: "suger", display_name: "suger", canonical_path: "/work/suger" },
+    { id: "acme", display_name: "acme", canonical_path: "/work/acme" },
     { id: "cowboy", display_name: "cowboy", canonical_path: "/work/cowboy" },
     { id: "od-1", display_name: "open-design", canonical_path: "/work/design" },
     { id: "shared", display_name: "open-design/shared", canonical_path: "/work/design/shared" },
@@ -67,7 +67,7 @@ const session = (id: string): SessionMeta => ({
   } as Record<string, string>)[id] ?? id,
   provider: "claude-code",
   status: "running",
-  cwd: "/work/suger",
+  cwd: "/work/acme",
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
 function check(value: unknown, message: string): void {

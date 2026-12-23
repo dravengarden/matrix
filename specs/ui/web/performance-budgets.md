@@ -128,7 +128,7 @@ added long tasks and latency within the agreed paired-median bounds,
 live toggle for rollback. Do not infer field admission from the isolated
 WebKit microbenchmark alone.
 
-Use only Hawk-local PerformanceMonitor histograms and closed Clio aggregate
+Use only Workshop-local PerformanceMonitor histograms and closed Clio aggregate
 reports or bounded UI anomaly queries; no raw per-page OTLP/principal hashes
 for agent triage and no histogram export to VictoriaMetrics. Owner-ratified
 dual-cap rotation (host-owned archive/timer policy distinct from code):

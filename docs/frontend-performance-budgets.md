@@ -6,8 +6,6 @@ description: Canonical frontend performance budget pointers and machine-readable
 
 The [frontend measurement and acceptance budgets](../specs/ui/web/performance-budgets.md) and [shell continuity and deterministic performance](../specs/ui/web/shell-continuity-and-perf.md) own the requirements. Numeric thresholds remain in [machine-readable budget contract](../contracts/frontend-performance-budgets.json). Monitor registration and capture procedures are in [frontend performance monitor](client-opentelemetry.md#frontend-performance-monitor). The CI tables below retain the existing parser interface; their invariant cells link to Living Specs.
 
-[Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/frontend-performance-budgets.md).
-
 ## 1. Reference workload, tracks, and telemetry boundaries
 
 [req-0nj8ry](../specs/ui/web/performance-budgets.md#req-0nj8ry-reference-workload-and-five-independent-acceptance-tracks), [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence).
@@ -100,4 +98,4 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 
 ### 5.2 Phased roadmap
 
-[Historical rollout roadmap](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/frontend-performance-budgets.md#52-phased-roadmap); [req-cwqqab](../specs/ui/web/performance-budgets.md#req-cwqqab-performance-policy-separates-deterministic-gates-release-evidence-and-triage).
+Historical rollout roadmap; [req-cwqqab](../specs/ui/web/performance-budgets.md#req-cwqqab-performance-policy-separates-deterministic-gates-release-evidence-and-triage).

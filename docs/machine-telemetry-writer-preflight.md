@@ -1,9 +1,9 @@
 # Machine telemetry writer-policy preflight
 
-The [2026-09-14 candidate record](releases/machine-writer-preflight-2026-09-14.md)
+The 2026-09-14 candidate record
 records initial publication and immutable checks. The separately authorized
-[Machine activation](releases/machine-writer-preflight-activation-2026-09-14.md)
-subsequently deployed the exact accepted release on Hawk. Managed production
+Machine activation
+subsequently deployed the exact accepted release on Workshop. Managed production
 policies remain unconfigured; retained workers are not evidence of completed
 generation drain or new-generation native-session acceptance.
 

@@ -2,7 +2,7 @@
 
 Fourth step of the [durable incarnation design](plugin-session-incarnation-design.md),
 after the [reader](plugin-session-incarnation-reader.md) and the
-[writer](plugin-session-incarnation-writer.md), which is active on Hawk. The change
+[writer](plugin-session-incarnation-writer.md), which is active on Workshop. The change
 is written, tested and **deliberately not on `main`**: it is the local branch
 `incarnation-carriage-20261006` (gated at `eeb37e5e`: two carriage commits on `477768bd` merged with `main` at `f9421bc1`; now `6a38c580`, checked out at `worktrees/incarnation-carriage-20261006`) in
 the Matrix repository that backs the task worktrees. It has not been pushed because
@@ -75,13 +75,12 @@ that includes it.
 On 2026-10-07 the carriage (`abf08c88`, merged into `main` as `4039df61`) and the pin
 advance to it (`f469cf04`) were pushed after a fresh full gate (all six steps exit 0,
 2636 tests passed, 0 failed). The Machine (writer host release, generation
-`worker-95d6504d…`) and then the Controller were activated on Hawk; see
-[the release record](releases/worker-pin-incarnation-carriage-2026-10-07.md). The
+`worker-95d6504d…`) and then the Controller were activated on Workshop. The
 Machine now stamps the lineage and the Controller consumes it. The value is
 process-local on the Controller. Commit `77c62f36` added a content-free count to the
 [durable-state report](machine-durable-state-diagnostics.md), and the Controller
 release of that commit was the first production observation: immediately after its
-restart `controllerObserved` read `sessions: 8, withLineage: 8` for Hawk, matching the
+restart `controllerObserved` read `sessions: 8, withLineage: 8` for Workshop, matching the
 Machine's 8 lineages. The values themselves, and a lineage change retiring a real
 observation, remain unobserved.
 

@@ -77,11 +77,11 @@ commands of that query kind and no other command. Source tests additionally
 cover the closed wire shape, response-kind mismatch, pre-dispatch and
 parked-reply connection replacement, and Session path ABA.
 
-The [accepted Controller rollout](releases/plugin-code-read-authority-2026-09-19.md)
+The accepted Controller rollout
 records the old-artifact negative result, all 21 connected checks, complete
 source/build gates, actual reader floors and production activation. Its bounded
 deployment continuity and later Provider-auth roll are reported separately.
-The [legacy-language rollout](releases/plugin-language-read-authority-2026-09-19.md)
+The legacy-language rollout
 extends acceptance to all 25 connected checks and records Controller-only
 activation with the 16 original workers retained in its own observation window.
 

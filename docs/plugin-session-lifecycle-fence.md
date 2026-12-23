@@ -35,5 +35,5 @@ protects declarations against worker observations, and the
 [Session filesystem observation](plugin-session-root-observations.md) supplies
 physical identities for buffered reads, not general worktree authority.
 
-The [published Machine release](releases/plugin-session-lifecycle-fence-2026-10-03.md)
+The published Machine release
 records source validation and bounded production continuity separately.

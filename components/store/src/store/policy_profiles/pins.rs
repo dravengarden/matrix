@@ -3,7 +3,7 @@ use super::{
     registry::{Resource, Selection},
     rules,
 };
-use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql};
+use crate::store::{PostgresStorage, SqliteStorage, Store, observed_sql as sql};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,18 +116,8 @@ backend!(SqliteStorage, sqlx::Sqlite);
 
 impl Store {
     pub async fn agent_resources(&self, owner: &str, agent: &str, n: i64) -> Result<Vec<Bound>> {
-        macro_rules! read {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let pins = $db.bound_resources(&mut tx, owner, agent, n).await?;
-                sql::commit(tx).await?;
-                Ok(pins)
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        }
+        let rows = self.catalog().await?.bound(owner, agent, n).await?;
+        rows.into_iter().map(decode).collect()
     }
     pub async fn card_resource(
         &self,
@@ -137,7 +127,12 @@ impl Store {
         revision: i64,
     ) -> Result<Bound> {
         let table = crate::store::card_reads::resource_table(kind)?;
-        decode(self.catalog().resource(table, owner, id, revision).await?)
+        decode(
+            self.catalog()
+                .await?
+                .resource(table, owner, id, revision)
+                .await?,
+        )
     }
     pub async fn resource_heads(&self, owner: &str) -> Result<Vec<Bound>> {
         self.resource_index(owner, None).await
@@ -152,7 +147,11 @@ impl Store {
             if kind.is_some_and(|name| name != k) {
                 continue;
             }
-            let rows = self.catalog().heads(table, owner, kind.is_some()).await?;
+            let rows = self
+                .catalog()
+                .await?
+                .heads(table, owner, kind.is_some())
+                .await?;
             ensure!(kind.is_none() || rows.len() <= 300, "catalog too large");
             for row in rows {
                 let b = decode(row)?;

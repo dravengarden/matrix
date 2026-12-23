@@ -6,8 +6,6 @@ description: Original Matrix architecture route with canonical Living Spec links
 
 This is the historical design route. [Matrix Living Specs](specs/README.md) own current requirements; [documentation index](docs/INDEX.md) leads to guides and operational evidence.
 
-[Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/design.md).
-
 ## 1. Goal
 
 [req-4p2k7a](specs/architecture/platform-topology.md#req-4p2k7a-one-service-endpoint-separate-execution-lifetimes), [req-6m3v9a](specs/domains/provider-contracts.md#req-6m3v9a-provider-agnostic-host-cr-1-cr-2).
@@ -62,15 +60,15 @@ This is the historical design route. [Matrix Living Specs](specs/README.md) own 
 
 ## 11. Build order (first vertical slice)
 
-[Historical section](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/design.md#11-build-order-first-vertical-slice) (not current product policy).
+Historical section, not current product policy.
 
 ## Validation log
 
-[Historical section](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/design.md#validation-log) (not current product policy).
+Historical section, not current product policy.
 
 ## 12. Open risks
 
-[Historical section](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/design.md#12-open-risks) (not current product policy).
+Historical section, not current product policy.
 
 ## 13. Zed remote-development coexistence
 

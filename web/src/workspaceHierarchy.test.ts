@@ -7,7 +7,7 @@ test("hierarchy preserves selectable parents and opaque duplicate identities", (
     { value: "a", label: "hawk/columbus", help: "/root/a" },
     { value: "b", label: "hawk/columbus/cowboy", help: "/root/b" },
     { value: "c", label: "hawk/columbus/cowboy", help: "/root/c" },
-    { value: "d", label: "falcon/suger", help: "/root/d" },
+    { value: "d", label: "falcon/acme", help: "/root/d" },
   ]);
   const parent = workspaceBranch(root, ["hawk", "columbus"]);
   assertEquals(parent.entries.map((entry) => entry.value), ["a"]);

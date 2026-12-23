@@ -87,8 +87,7 @@ credential and no delivery to the model:
 
 - The worker labels a child from the child's own `config_option_update` or a
   one-model usage breakdown (`src/acp_subagents.rs:234-279`, `:500-508`,
-  `:682-689`). The 3.134 rollout shows the label
-  (`docs/releases/antigravity-subagents-3-134-rollout-2026-11-22.md:59`).
+  `:682-689`). The rollout showed the label.
 - The proxy discarded the child's `session/new` result. After it opens a child it
   replays the parent's `session/set_model` and `session/set_config_option`
   settings (`subagents.mjs`, `Subagents.configured` and `start`). A replay's
@@ -282,7 +281,7 @@ Repository `.mcp.json` stays excluded (D1).
 Detailed design: [`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-design.md).
 
 **Owner decision (2026-11-26, Option 1 — pragmatic same-UID parity):** On target
-hosts such as Hawk and Falcon, the Controller, Machine, execution keeper,
+hosts such as Workshop and Attic, the Controller, Machine, execution keeper,
 ordinary `RunCommand` processes, Claude Code's native stdio MCP servers, and
 same-UID Matrix files all share OS UID `1000`
 ([`host-isolation-design.md`](host-isolation-design.md)). Within one UID, a
@@ -314,7 +313,7 @@ Requirements enforced by R2:
   field, gated on `ackProtocol >= 1`) or atomically converted to
   `uncertain_effect = "tools/call"` on timeout, disconnect, or reopen.
 - **Safe rollback floor without Schema-2 bump.** Using Schema-1
-  `active_processes` avoids a ledger schema bump, gated on retiring any OVH
+  `active_processes` avoids a ledger schema bump, gated on retiring any Studio
   fallback worker older than `d3b59b8ca` (`f2aa86175`) and proving three-tier
   populated-ledger reopen + second-reopen recovery per
   [`antigravity-post-edit-r4-design.md`](antigravity-post-edit-r4-design.md) §7.1.
@@ -552,8 +551,8 @@ no keeper change. The implementation records that with a diff check.
   regenerated. If origin/main gains another Plugin or component change first, the
   release commit conflicts in the Plugin manifests and registry: drop it and
   regenerate it on the new tip (the code commits do not touch those files). Signing,
-  publication and `matrix operator converge` (canary Hawk, then OVH; Antigravity on
-  OVH is installed by exact release) are the release owner's steps and are not done
+  publication and `matrix operator converge` (canary Workshop, then Studio; Antigravity on
+  Studio is installed by exact release) are the release owner's steps and are not done
   here.
 - **agy pin:** unchanged.
 - **Existing sessions:** they keep their pinned Plugin generation, so a running agy

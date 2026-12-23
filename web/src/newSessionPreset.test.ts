@@ -79,23 +79,23 @@ test("switching AI installation drops another Provider's directory preset and pi
       values: {},
     },
   ];
-  const sugerDefaults = {
+  const acmeDefaults = {
     provider: "claude-code",
     preset: "claude-code/sonnet-xhigh",
   };
   // Same provider inherits the directory preset.
   assertEquals(
-    inheritedSessionPreset("claude-code", sugerDefaults, false),
+    inheritedSessionPreset("claude-code", acmeDefaults, false),
     "claude-code/sonnet-xhigh",
   );
   assertEquals(
-    inheritedSessionPreset("claude-code", sugerDefaults, true),
+    inheritedSessionPreset("claude-code", acmeDefaults, true),
     "claude-code/sonnet-xhigh",
   );
   // Switching to Antigravity drops Claude Code's preset and selects Antigravity's default.
   const agyInherited = inheritedSessionPreset(
     "antigravity",
-    sugerDefaults,
+    acmeDefaults,
     true,
   );
   assertEquals(agyInherited, undefined);
@@ -106,7 +106,7 @@ test("switching AI installation drops another Provider's directory preset and pi
   // Even without an explicit installation click (e.g. project moved to a machine without Claude),
   // a directory preset paired with Claude Code is not applied to Antigravity.
   assertEquals(
-    inheritedSessionPreset("antigravity", sugerDefaults, false),
+    inheritedSessionPreset("antigravity", acmeDefaults, false),
     undefined,
   );
   // A directory with only preset (implicit claude-code) also drops cleanly for another provider.
@@ -137,7 +137,7 @@ test("switching AI installation drops another Provider's directory preset and pi
     "codex/missing",
   );
   // Loading state (empty provider) does not surface a transient incompatible preset.
-  assertEquals(inheritedSessionPreset("", sugerDefaults, false), undefined);
+  assertEquals(inheritedSessionPreset("", acmeDefaults, false), undefined);
 });
 
 test("compatiblePresetOverride keeps same-provider overrides and Agent default, and clears foreign overrides", () => {

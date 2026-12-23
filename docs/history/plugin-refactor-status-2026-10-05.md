@@ -1,7 +1,7 @@
 # Plugin refactor exit status — October 5
 
 This is a dated reading of [the completion ledger](plugin-refactor-completion.md)
-against the code and Hawk's production receipts. It adds no acceptance of its
+against the code and Workshop's production receipts. It adds no acceptance of its
 own; where the ledger and an older release disagree, this page names which was
 re-checked. The refactor is **not complete**: the code exits and the real
 account, device, native-generation and policy exits below remain open.
@@ -9,15 +9,13 @@ account, device, native-generation and policy exits below remain open.
 Production at this reading: Machine writer release `9c79b9c3` (transaction
 `1791179356912329897-9c79b9c379ec`, worker generation `worker-748825b4…`,
 retained worker source `b97c2724…`); Controller and Web were moved by independent
-tasks. **Update 2026-10-06 (later):** the incarnation writer is also active on Hawk
-([release](../releases/incarnation-writer-2026-10-06.md)); steps 1-3 of the durable
+tasks. **Update 2026-10-06 (later):** the incarnation writer is also active on Workshop; steps 1-3 of the durable
 incarnation design are done and step 4, carriage to the Controller with stale
 observation refusal, is implemented and tested but held on a local branch because
 its wire change would block host-only Machine releases until the worker pin
 advances ([record](../plugin-session-incarnation-carriage.md)). Nothing consumes the
 lineage in production yet. **Update 2026-10-07:** the carriage and the pin advance to
-it are on `main` (`f469cf04`) and active on Hawk's Machine and Controller
-([release](../releases/worker-pin-incarnation-carriage-2026-10-07.md)); no live worker
+it are on `main` (`f469cf04`) and active on Workshop's Machine and Controller; no live worker
 was drained. The connected Code failure that predated it was a test-relay gap (it
 refused the periodic `HostResources` event), not a product defect; the conformance now
 passes against the deployed Controller.
@@ -30,16 +28,16 @@ still unanchored. The paragraph below is the 2026-10-05 reading.
 
 Source on main but **not active** because host-only Machine releases are blocked
 (main carries the independent wire change `22de6bbf`, so the retained worker pin
-must advance first, which drains every live Hawk worker): the
+must advance first, which drains every live Workshop worker): the
 [incarnation reader](../plugin-session-incarnation-reader.md), bounded in-process
 cleanup retries, and the shared `namespace.rs` refactor. The refactor touches the
 active deletion journal, so its native old/new writer conformance must be re-run on
 a built artifact before it ships. The
-[worker-pool candidate](../releases/machine-pool-candidate-2026-10-05.md)
+worker-pool candidate
 (`worker-5e009066…`) has Codex execution, logs, session and Codex/Claude
-(Hawk-installed) coexistence accepted; Claude native execution (needs the
+(Workshop-installed) coexistence accepted; Claude native execution (needs the
 3.4.7 runtime built) and connected Code (needs the exact Zed pair) are open. The
-Columbus owner knows `sessionIncarnations` on Hawk only; Falcon is untouched and
+Columbus owner knows `sessionIncarnations` on Workshop only; Attic is untouched and
 need not change until a release declaring the dataset is meant for it.
 
 State words follow the ledger: **implemented**, **verified** (automated
@@ -50,7 +48,7 @@ exit, not a proxy).
 
 | Exit | Implemented / verified / activated | Still missing, and what would close it |
 | --- | --- | --- |
-| A. P0 typed resolution, continuous identity | Finite release/Catalog, Service/Machine Site, telemetry and Code-read observations; Machine root/workspace identity (protocol 24/25) and Controller-local root identity; process-local lifecycle fence; terminal deletion journal and Hawk writer; **cleanup continuation (this release)** | General graph/Site/state-lease contracts; continuous Machine-owned Session/worktree/security-domain identity from launch through reset and termination; **durable Session incarnation**; state leases/policy ([design](../plugin-state-lease-design.md): no consumer exists, so deliberately not built); binding resolved results to finite domain executors ([rule and inventory](../plugin-domain-executor-binding.md): done for telemetry, the only domain with such an executor; nothing generic by design); portable deletion-writer admission; more refusal/cancel/change/independent-observation vectors |
+| A. P0 typed resolution, continuous identity | Finite release/Catalog, Service/Machine Site, telemetry and Code-read observations; Machine root/workspace identity (protocol 24/25) and Controller-local root identity; process-local lifecycle fence; terminal deletion journal and Workshop writer; **cleanup continuation (this release)** | General graph/Site/state-lease contracts; continuous Machine-owned Session/worktree/security-domain identity from launch through reset and termination; **durable Session incarnation**; state leases/policy ([design](../plugin-state-lease-design.md): no consumer exists, so deliberately not built); binding resolved results to finite domain executors ([rule and inventory](../plugin-domain-executor-binding.md): done for telemetry, the only domain with such an executor; nothing generic by design); portable deletion-writer admission; more refusal/cancel/change/independent-observation vectors |
 | B. Session cleanup | Preparation containment, original-root retention, bounded markers, target handles, `openat2` scans, descendant handles, leaf identity, deferred marker finalization, retry identity and marker progress — all activated; **durable continuation activated, startup/admission accepted, not exercised live** | Two non-transactional marker unlinks; non-atomic final identity comparison and name unlink; unfrozen same-inode/concurrent content; completed paths mean "original scan", not "empty now"; a hung system call is not interrupted (per-pass wall-clock budget exists in source, see the cleanup-targets contract); non-Linux fallback ordering; cross-Session retained-resource budget; crash/power-loss proof; a live deletion→restart→resume observation |
 | C. P3 state compatibility | Finite security, telemetry and browser dataset namespaces; [design](../plugin-state-dataset-design.md) written, unimplemented | General state-dataset identity; actual old/new reader and writer coexistence; exclusive fenced ownership; principal change, crash/reopen, version change; independent workspace/generation coexistence; active, next-recovery and cold immutable readers. New migrations only; the deployed SQLx baselines stay byte-exact |
 | D. P4 Agent/Plugin capability | Connected installation writer and Code HTTP chain accepted | Agent authentication projection lifecycle; actual native-generation replacement; each capability's install/upgrade/uninstall, cancel, crash and partial-effect boundary; same-ID dedup and changed-input refusal |
@@ -106,12 +104,12 @@ The full contract is the [incarnation design](../plugin-session-incarnation-desi
 
 1. Generalize the owner's floor and admission to a dataset key, reader-only first,
    without changing the deletion dataset's bytes or behaviour (Columbus work,
-   separate maintenance acceptance). **Done on Hawk** (Columbus `5af9f70b`,
+   separate maintenance acceptance). **Done on Workshop** (Columbus `5af9f70b`,
    host transaction `1791181417007228582-5af9f70b5281`): the owner now knows an
    optional `sessionIncarnations` declaration, a per-dataset floor and
    committed-state admission; undeclared artifacts stay valid until a floor or
    state exists. Not exercised by a Cowboy release yet and **not activated on
-   Falcon**, which keeps its older owner until its own host activation.
+   Attic**, which keeps its older owner until its own host activation.
 2. Ship a Machine reader for the incarnation namespace with the writer disabled.
    **Implemented, verified and published** (`4d792318`, see the
    [reader contract](../plugin-session-incarnation-reader.md)); **not activated**:

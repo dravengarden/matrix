@@ -9,7 +9,7 @@ description: Audit, publish, converge, and roll out Matrix plugins, runtimes, an
 
 Discover MCP help once per revision. Start with
 `matrix.control.read("diagnostics.upgrade_overview", {})`.
-Expand with `{query:{compact:false,machines:"hawk,ovh",plugins:"codex,claude-code",layers:"plugins,operations"}}`.
+Expand with `{query:{compact:false,machines:"<machine-id>,<machine-id>",plugins:"codex,claude-code",layers:"plugins,operations"}}`.
 Scalar CSV filters (<=16): machines, plugins, drift_status, layers
 (fleet,plugins,components,sessions,operations). Never mix singular machine/plugin
 with plural aliases. Fleet counts precede filters; drift_status selects Plugin

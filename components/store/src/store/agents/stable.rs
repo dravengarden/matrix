@@ -116,8 +116,7 @@ impl Store {
             head.slug.as_deref() == Some(slug) || rules::slug_of(&base, slug),
             "slug_conflict"
         );
-        #[cfg(any(test, feature = "test-support"))]
-        crate::store::agents::home::observed::saw(owner, || home::change::Change::Consolidate {
+        let change = home::change::Change::Consolidate {
             slug: slug.into(),
             head: id.clone(),
             revision: head.current_revision,
@@ -129,7 +128,10 @@ impl Store {
                 .chain(aliases.iter().copied())
                 .map(|(id, a)| (id.clone(), a.definition.clone()))
                 .collect(),
-        });
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || change.clone());
+        let turn = self.change_catalog().await?;
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             let changed=sql::query("UPDATE agents SET slug=$3 WHERE owner_user_id=$1 AND id=$2 AND current_revision=$4 AND archived=FALSE AND (slug IS NULL OR slug=$3)")
@@ -162,7 +164,7 @@ impl Store {
                     .await?;
                 }
             }
-            sql::commit(tx).await?;
+            db.commit_catalog(tx, &turn, owner, change, &[]).await?;
         });
         if guard.enabled && !aliases.is_empty() {
             self.portolan.notify.notify_one();

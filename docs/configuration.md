@@ -12,8 +12,8 @@ nothing about them belongs in Columbus host configuration or the database.
 
 | Scope | File | Read by |
 | --- | --- | --- |
-| Service | `<data-dir>/config/matrix-service.toml` (legacy `cowboy-service.toml`; Hawk: `/var/lib/cowboy/config/`) | `matrix serve` |
-| Device | `<state-dir>/config/matrix-device.toml` (legacy `cowboy-device.toml`; OVH: `…/services/svc-…/config/`) | `matrix-machine` |
+| Service | `<data-dir>/config/matrix-service.toml` (legacy `cowboy-service.toml`; Workshop: `/var/lib/cowboy/config/`) | `matrix serve` |
+| Device | `<state-dir>/config/matrix-device.toml` (legacy `cowboy-device.toml`; Studio: `…/services/svc-…/config/`) | `matrix-machine` |
 
 The files live in Matrix's own writable state, not in a Nix store or a host
 repository, so an agent can change them without a deployment. A missing file
@@ -25,8 +25,8 @@ Commented templates listing every setting are generated from the schema:
 [`config/cowboy-device.example.toml`](../config/cowboy-device.example.toml).
 A test fails when they drift from the code.
 
-The canonical control-plane origin is `https://matrix.stormbird.xyz`; the
-legacy `https://cowboy.stormbird.xyz` remains a transition origin. Control-plane
+The examples use `https://matrix.example.com` as the control-plane origin. Its
+former origin can stay as a transition origin after a rename. Control-plane
 environment settings prefer `MATRIX_*` and fall back to `COWBOY_*` when unset.
 Zion memory enrollment variables are separate. Existing on-disk names, client
 storage keys, and package IDs are not renamed by the branding transition.
@@ -34,7 +34,7 @@ storage keys, and package IDs are not renamed by the branding transition.
 ## Pinned credential custody
 
 The live Device setting `auth.pinned_custody_allowed` defaults to an empty list.
-Only OVH should list `matrix-pi-anthropic`. Removing it wipes that Provider’s
+Only Studio should list `matrix-pi-anthropic`. Removing it wipes that Provider’s
 local replicas, runtime homes and Pi state for all accounts. **This ends the
 Provider’s sessions on that Machine permanently.** The owner sees
 `provider_custody_removed` on exit and on attempts to resume. After the
@@ -42,7 +42,7 @@ operator restores custody and the account synchronizes, start a new session.
 Restoring the same key cannot recover deleted homes.
 
 The Controller separately
-requires `--provider-runtime-machine matrix-pi-anthropic=ovh`. Changing the
+requires `--provider-runtime-machine matrix-pi-anthropic=studio`. Changing the
 Controller pin alone does not remove previously delivered credentials.
 The Device operator owns custody. Matrix MCP cannot widen it because a
 Controller that can deliver credentials must not also grant itself permission
@@ -395,17 +395,17 @@ profile unless the Device forces IPv4. Existing placements stay on their
 Machine. Verify all share placements before upgrading the Controller as
 unsupported shares will be unavailable until their Machine qualifies.
 
-### OVH transition to per-unit selection
+### Studio transition to per-unit selection
 
 1. Record the previous host release, worker identities, Device file and
    placements. Verify `cowboy-browser-bootstrap`, `cowboy-browser-sealed`
    and `cowboy-browser-sealed-ipv4` are all enforced. Upgrade the Controller
    first from the clean, gated revision on main. Check its receipt, health,
-   version, Machine presence and OVH's force-all capability.
-2. Follow [OVH Machine maintenance](ovh-machine-maintenance.md) on Hawk.
+   version, Machine presence and Studio's force-all capability.
+2. Follow Studio Machine maintenance on Workshop.
    With the original file still forcing IPv4, run
    `tools/ovh-machine-host-release.sh "$release"` using the immutable
-   `.#matrix-machine-release` path accepted by the OVH driver. Omit
+   `.#matrix-machine-release` path accepted by the Studio driver. Omit
    `--workers`. Check the committed receipt, worker identities, worker
    command, desired generation and force-all report. This makes the
    rollback binary understand both settings.
@@ -428,7 +428,7 @@ unsupported shares will be unavailable until their Machine qualifies.
    force-all and retained workers before reverting binaries or Controller.
    If enforcement cannot be verified, leave restricted access disabled.
 
-After activation update Columbus `machines/ovh/docs/machine-browser-policy.md`
+After activation update the host browser policy
 with the actual mode and receipts. See [Machine browsers](machine-browser.md#host-sandbox-policy-outside-matrix)
 for confinement and replacement behavior.
 

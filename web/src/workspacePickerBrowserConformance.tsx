@@ -28,7 +28,7 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
   const entries = [
     { value: "parent-id", label: "hawk/columbus", help: "Parent root" },
     { value: "child-id", label: "hawk/columbus/cowboy", help: "Project root" },
-    { value: "other-id", label: "falcon/suger", help: "Other root" },
+    { value: "other-id", label: "falcon/acme", help: "Other root" },
   ];
   const hiddenEntries = [
     ...entries,

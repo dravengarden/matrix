@@ -21,7 +21,7 @@ Related documents:
 
 ### 1.1 Owner-Approved Trust Model (Option 1 — 2026-11-26)
 
-On target hosts such as Hawk and Falcon today, the Controller (`User=draven`),
+On target hosts such as Workshop and Attic today, the Controller (`User=user`),
 Machine, execution keeper (`matrix-execution-host`), ordinary session
 `RunCommand` processes, Claude Code's native stdio MCP servers, and
 `~/.config/cowboy/client-auth` all execute under the same OS UID (`1000`,
@@ -34,7 +34,7 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 
 1. **Honest same-UID parity with Claude Code**: Antigravity R2 adopts the exact
    same target-user trust anchor as Claude Code's existing `~/.claude.json`
-   stdio MCP servers on Hawk/Falcon. R2 makes **no false claim** of cross-UID
+   stdio MCP servers on Workshop/Attic. R2 makes **no false claim** of cross-UID
    sandbox confinement or `bwrap` isolation.
 2. **Explicit residual risk**: Until [`host-isolation-design.md`](host-isolation-design.md)
    Part I establishes a separate control UID / peer-credential boundary, any
@@ -52,9 +52,9 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 1. **Zero secrets or config values cross off the target Machine**:
    `~/.claude.json`, server `env` values, `args`, and executable paths are
    parsed and held exclusively inside the target `matrix-execution-host` keeper.
-   Only `{ name, scope, fingerprint }` leaves the target to the OVH worker. No
+   Only `{ name, scope, fingerprint }` leaves the target to the Studio worker. No
    change is made to `LaunchContract`, `StartSession`, `contract.json`, or the
-   OVH account-sandbox unit.
+   Studio account-sandbox unit.
 2. **Anti-accidental-repo-execution guardrail (neutral cwd + lexical repo-path checks)**:
    - Repository `.mcp.json` files are **never** read (deferred to D1).
    - User MCP servers start in a neutral, read-only, mode-`0500` directory
@@ -119,9 +119,9 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 7. **Zero wire-interface churn (`retained-worker-interface-compatible`)**:
    - `components/wire/src/` is **not modified**. The 4 string constants are
      defined in keeper and worker modules and kept identical by a workspace unit
-     test (the existing `READINESS_SCRIPT` pattern), allowing Hawk and Falcon to
+     test (the existing `READINESS_SCRIPT` pattern), allowing Workshop and Attic to
      deploy target support as resident host releases without replacing live
-     Hawk/Falcon workers.
+     Workshop/Attic workers.
 
 ---
 
@@ -130,7 +130,7 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 ### 2.1 Shared String Constants (Zero `components/wire/src` Changes)
 
 To avoid tripping `retained-worker-interface-compatible` (`flake.nix:1016-1028`)
-and forcing unnecessary worker generation swaps on Hawk/Falcon, the four string
+and forcing unnecessary worker generation swaps on Workshop/Attic, the four string
 constants live in `components/machine/src/execution_host/user_mcp.rs` and
 `src/worker_execution/extension_broker.rs`, verified byte-identical by a unit
 test:
@@ -499,7 +499,7 @@ persist.
 **Binding rollout invariant**:
 - **Minimum rollback floor**: worker generation `>= f2aa86175` (contains
   `d3b59b8ca`).
-- Before enabling R2 user-MCP writes in production on OVH, run the
+- Before enabling R2 user-MCP writes in production on Studio, run the
   [`antigravity-post-edit-r4-design.md`](antigravity-post-edit-r4-design.md) §7.1
   **three-tier populated-ledger proof** (automatic `previous.conf`, manual
   rollback targets, and every per-session `fallback_pins` / live retained worker
@@ -508,7 +508,7 @@ persist.
   increments `uncertain_sequence`) AND second reopen (retains incremented
   `uncertain_sequence` and fence). Any selectable fallback binary below floor
   MUST be retired first.
-- (Live audit on 2026-11-26 confirmed all live OVH worker binaries including
+- (Live audit on 2026-11-26 confirmed all live Studio worker binaries including
   the sole retained older generation already contain `active_processes` and
   `cowboy-worker-mcp-`; formal §7.1 execution on every fallback binary remains a
   required gate before rollout.)
@@ -701,7 +701,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
   (below proxy's 185 s socket timer). Calls exceeding 170 s (e.g. long external
   Xcode builds) trigger `MaybeSent` / `UncertainEffect("tools/call")`; async
   MCP progress / streaming calls are out of scope for R2.
-- **Bounded OVH logs & prompt notes**: For user servers, OVH worker `tracing`
+- **Bounded Studio logs & prompt notes**: For user servers, Studio worker `tracing`
   logs and system-prompt notes emit **only** `{ server_name, reason_code }` from
   a closed enum (`disabled`, `init_timeout`, `process_exited`, `protocol_error`,
   `start_failed`, `reserved_name_collision`, `result_too_large`, `call_timeout`,
@@ -713,7 +713,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
 
 ## 6. Mixed-Version & Rollback Compatibility Matrix
 
-| Target Machine | Target Keeper | OVH Worker | Antigravity Proxy | Behavior |
+| Target Machine | Target Keeper | Studio Worker | Antigravity Proxy | Behavior |
 |---|---|---|---|---|
 | **Old** (pre-R2) | **Old** (pre-R2) | **New** (R2) | **New** (`0.2.40`) | Keeper omits `cowboyUserMcp`; worker skips sweep & Phase 2; Phase 1 works identically. |
 | **Old** (rolled back; `[execution]` removed) | **New** (retained R2) | **New** (R2) | **New** (`0.2.40`) | Old Manager omits `managerGate` → retained R2 keeper **fails closed** on `listUserMcp`/`startUserMcp` (`user_mcp_manager_gate_required`); `stopUserMcp` still works for orphan cleanup! |
@@ -829,24 +829,24 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
 
 1. **Order of deployment**:
    - **Step 1 (Target hosts first — resident host releases)**: Deploy R2
-     Machine host release to Hawk and Falcon (`retained-worker-interface-compatible`
-     holds → zero live Hawk/Falcon worker replacement!).
-   - **Step 2 (Pre-rollout floor proof on OVH)**: Run R4 §7.1 three-tier
+     Machine host release to Workshop and Attic (`retained-worker-interface-compatible`
+     holds → zero live Workshop/Attic worker replacement!).
+   - **Step 2 (Pre-rollout floor proof on Studio)**: Run R4 §7.1 three-tier
      populated-ledger reopen + second-reopen proof with
-     `cowboy-pending-call:*` against EVERY selectable fallback binary on OVH;
+     `cowboy-pending-call:*` against EVERY selectable fallback binary on Studio;
      confirm all are `>= f2aa86175`.
    - **Step 3 (Worker pin advance + all 6 independent worker acceptance suites
      + `session-deletion-production-conformance`)**: Advance
      `inputs.cowboy-workers`, publish `3.156.0` / `antigravity 0.2.40` plugins,
-     upgrade OVH Machine + Workers (`--workers`), converge fleet plugins, and
-     activate `antigravity 0.2.40` on OVH.
-2. **Live OVH `antigravity 0.2.40` ↔ Hawk canary**:
+     upgrade Studio Machine + Workers (`--workers`), converge fleet plugins, and
+     activate `antigravity 0.2.40` on Studio.
+2. **Live Studio `antigravity 0.2.40` ↔ Workshop canary**:
    - Positive control: real stdio server from `~/.claude.json` discovered with
      `<server>_` prefix; live tool call returns expected output via correlated
      ack with `parked: null, uncertain_effects: null`; child process environment
      verified clean (no `COWBOY_*`, no keeper `CODEX_HOME`) and cwd verified at
      `/tmp/cowboy-user-mcp-<uid>/<incarnation>`.
-   - Kill-switch control: flip `execution.user_mcp = false` live on Hawk →
+   - Kill-switch control: flip `execution.user_mcp = false` live on Workshop →
      running user server terminates promptly and new session lists zero user
      MCP tools; restore `execution.user_mcp = true` afterward and clean up all
      canary artifacts.

@@ -110,8 +110,8 @@ installation is interrupted by the actual Machine writer, reopened, and closed
 through JSON frames and CLI admission before a separately confirmed Service
 resolution. No real destination or production credential is used.
 
-Hawk's populated active/rollback/cold reader floor on both Sites is now
-[accepted](releases/telemetry-reader-floors-2026-09-13.md). Other targets and
+Workshop's populated active/rollback/cold reader floor on both Sites is now
+accepted. Other targets and
 subsequent artifacts still need their own floor acceptance.
 
 The [Service resolution surface](telemetry-resolution-surface.md) now provides
@@ -131,6 +131,6 @@ needs a separately justified treatment, not a universal “repair” button. Alr
 emitted OTel is `NoRestore`; this slice adds no external inverse or automatic
 compensation. Provider, native ABI, signed Plugin/SDK and worker inputs are unchanged.
 
-The [reader-only release receipt](releases/telemetry-machine-recovery-2026-09-12.md)
+The reader-only release receipt
 records the separately accepted Controller/Machine transactions, protocol 17,
 unchanged workers/Web and still-closed production admission.

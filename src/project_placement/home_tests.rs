@@ -188,17 +188,16 @@ fn the_text_goes_there_and_back_byte_for_byte() {
     assert_eq!(std::fs::read(host.file()).unwrap(), written);
 }
 
-/// This release does not write the format, and a host that could go back to an
-/// older release refuses.
+/// A host that could go back to a release from before the format refuses.
 #[test]
-fn nothing_moves_before_the_release_and_the_host_allow_it() {
+fn nothing_moves_before_the_host_allows_it() {
     let host = Host::new();
     let (store, ledger) = (host.start(), host.ledger());
     edit(&store, "ovh").unwrap();
     let floor = host.path("floor");
+    host.set_floor(matrix_store::ledger_format::PLACEMENT - 1);
     let refused = store.move_to_home(&host.places(), &ledger, &floor);
     assert_eq!(refused.unwrap_err().to_string(), REFUSED);
-    host.set_floor(matrix_store::ledger_format::PLACEMENT - 1);
     let refused = host.move_with(&store, &ledger, import_for_test);
     assert_eq!(refused.unwrap_err().to_string(), REFUSED);
     assert_eq!(host.mark(), None);

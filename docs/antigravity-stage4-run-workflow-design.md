@@ -15,7 +15,7 @@ Baseline: `origin/main` at `a3c41f41f`, building directly on Stage 1 (`docs/anti
 
 ## 1. Architectural Ownership & Core Invariants
 
-In Antigravity's split-execution architecture (`agy` runs in a confined OVH account unit while the workspace lives on a Target Machine such as Hawk or Falcon), native `run_workflow` cannot execute inside the OVH unit because the repository files, `ScriptPath`, `Cwd`, `python3`, and workspace tools exist only on the Target Machine, and the OVH `agy` process is stopped when the session idles.
+In Antigravity's split-execution architecture (`agy` runs in a confined Studio account unit while the workspace lives on a Target Machine such as Workshop or Attic), native `run_workflow` cannot execute inside the Studio unit because the repository files, `ScriptPath`, `Cwd`, `python3`, and workspace tools exist only on the Target Machine, and the Studio `agy` process is stopped when the session idles.
 
 ### 1.1 Component Authority Boundaries
 
@@ -176,16 +176,16 @@ Key columns: `agent_id TEXT PRIMARY KEY`, `workflow_id TEXT NOT NULL REFERENCES 
 
 ## 7. Staged Zero-Downtime Rollout & Verification Matrix
 
-1. **Plugin (`3.179.0`, `antigravity 0.2.59`, `provider-runtime 1.3.54`)**: Publish 7/7 plugins to `/var/lib/cowboy/plugins/catalog` and converge Hawk & OVH.
+1. **Plugin (`3.179.0`, `antigravity 0.2.59`, `provider-runtime 1.3.54`)**: Publish 7/7 plugins to `/var/lib/cowboy/plugins/catalog` and converge Workshop & Studio.
 2. **Controller & Web**: Deploy additive `0107_workflows.sql` / `0082_workflows.sql`, `NoticeKind::Workflow`, `child_capacity.rs`, workflow coordinator/reconciler, Agent API, REST/WS, Web UI (`workflows.enabled` stays `false` until both Target and Runtime reach Protocol 60).
-3. **Worker Pin & Protocol 60 Machine Rollout**: Verify `executorDigest` equality + `just execution-keeper-conformance` (12/12), advance `inputs.cowboy-workers`, roll out Hawk, OVH (`--workers`), and Falcon; `workflows.enabled` flips to `true` automatically.
-4. **Live Production Acceptance (OVH + Hawk on `antigravity 0.2.59`)**: Synchronous `WaitMsBeforeAsync` workflow, multi-phase background workflow (`phase`, `log`, frozen `trajectory`, `parallel` read-only `inherit` + writable `share` with commit SHA handoff, multi-turn `a = agent(...)` across 2 turns + `del a`, `[Matrix]` completion notice, `cleanup_state = 'confirmed'`), `StopWorkflow` cancellation, and Plan-mode refusal.
+3. **Worker Pin & Protocol 60 Machine Rollout**: Verify `executorDigest` equality + `just execution-keeper-conformance` (12/12), advance `inputs.cowboy-workers`, roll out Workshop, Studio (`--workers`), and Attic; `workflows.enabled` flips to `true` automatically.
+4. **Live Production Acceptance (Studio + Workshop on `antigravity 0.2.59`)**: Synchronous `WaitMsBeforeAsync` workflow, multi-phase background workflow (`phase`, `log`, frozen `trajectory`, `parallel` read-only `inherit` + writable `share` with commit SHA handoff, multi-turn `a = agent(...)` across 2 turns + `del a`, `[Matrix]` completion notice, `cleanup_state = 'confirmed'`), `StopWorkflow` cancellation, and Plan-mode refusal.
 
 ---
 
 ## Appendix A: Native `run-workflow/SKILL.md` API Parity Checklist
 
-Verified against OVH's `builtin/skills/run-workflow/SKILL.md` (`agy 1.5.20`):
+Verified against Studio's `builtin/skills/run-workflow/SKILL.md` (`agy 1.5.20`):
 
 | Native `run_workflow` Contract | Stage 4 Mapping |
 | --- | --- |

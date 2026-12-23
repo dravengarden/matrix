@@ -554,3 +554,37 @@ async fn a_late_echo_settles_an_unreadable_one() {
     old.store.project_actor_notices("s", 0).await.unwrap();
     assert_eq!(state(), "call-notice:s-a consumed turn_completed 0");
 }
+
+/// The turn is over. A readable echo settles the notice, an unreadable one leaves
+/// it unconfirmed, and rows that cannot be read decide nothing.
+#[tokio::test]
+async fn after_the_turn_the_rows_decide() {
+    let id = "call-notice:s-a";
+    for (named, state) in [
+        (true, "call-notice:s-a consumed turn_completed 0"),
+        (false, "call-notice:s-a unknown echo_unreadable "),
+    ] {
+        let home = directory();
+        let old = moved(home.path(), &[prompt(0, id, "a"), end(1)]).await;
+        let ledger = Connection::open(home.path().join("home.sqlite3")).unwrap();
+        if !named {
+            // An echo of a kind that this release does not know, without a name.
+            let sql = r#"UPDATE core_transcript_rows SET event_kind='turn_over',
+                             payload='{"kind":"turn_over"}', cmid=NULL WHERE seq=0"#;
+            assert_eq!(ledger.execute(sql, []).unwrap(), 1);
+        }
+        let shown = || notices(&old.db, "s")[0].0.clone();
+        let rename = |from, to| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            ledger.execute_batch(&sql).unwrap();
+        };
+        rename("core_transcript_rows", "hidden");
+        assert!(old.store.settle_after_turn("s", id, 5).await.is_err());
+        assert_eq!(shown(), "call-notice:s-a enqueued  ");
+        rename("hidden", "core_transcript_rows");
+        for _ in 0..2 {
+            old.store.settle_after_turn("s", id, 5).await.unwrap();
+            assert_eq!(shown(), state);
+        }
+    }
+}

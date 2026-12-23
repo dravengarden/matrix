@@ -506,7 +506,7 @@ async fn a_directory_default_that_selects_nothing_keeps_its_reason() -> Result<(
     db.execute_for_test(&format!("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status,public_key) VALUES ('hawk','hawk','local','linux','x86_64','offline','{key}') ON CONFLICT(id) DO UPDATE SET public_key=excluded.public_key")).await?;
     let active = |digit: &str| {
         json!({
-            "plugin_id":"suger","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
+            "plugin_id":"acme","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
             "generation_digest":format!("sha256:{}", digit.repeat(64)),
             "contract_fingerprint":format!("sha256:{}", "c".repeat(64)),
         })
@@ -525,7 +525,7 @@ async fn a_directory_default_that_selects_nothing_keeps_its_reason() -> Result<(
         username: "owner".into(),
         role: crate::admin::AdminRole::Owner,
     };
-    let defaults = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_read"]}]"#;
+    let defaults = r#"[{"name":"acme","plugin_id":"acme","tools":["acme_read"]}]"#;
     state
         .hub
         .sync_apply_as(

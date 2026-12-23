@@ -10,7 +10,7 @@ async fn child(status: Status, detail: Option<&str>) -> Fixture {
     let state = &fixture.state;
     let runtime = RemoteRuntime::for_test(state.hub.clone(), vec![worker("child", "starting")]);
     runtime.connect_for_test();
-    state.runtime_router.install("hawk".into(), runtime);
+    state.runtime_router.install("workshop".into(), runtime);
     state
         .hub
         .set_status("child", status, detail.map(str::to_owned));
@@ -26,7 +26,7 @@ fn release(fixture: &Fixture, conversation: &serde_json::Value) {
         "schema": 1, "call_id": "call", "request_id": "request", "request_digest": "digest",
         "provider": "codex", "purpose": "analysis", "access": "read-only", "labels": {},
         "placement": {"service_id": "s", "parent_session_id": "parent", "parent_revision": "r",
-            "machine_id": "hawk", "workspace_id": "w", "cwd": "/workspace"},
+            "machine_id": "workshop", "workspace_id": "w", "cwd": "/workspace"},
         "child_session_id": "child", "state": "starting", "revision": 2,
         "created_at_ms": 1, "updated_at_ms": 1
     }))

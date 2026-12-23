@@ -10,7 +10,7 @@ the rollout drains it at its native safe boundary and acceptance still requires
 its exact worker or one replacement. Busy, crashed and dormant sessions are not
 touched. The summary is written for the maintenance receipt.
 
-See docs/ovh-machine-maintenance.md.
+The runbook is in the private deployment repository.
 """
 
 import argparse

@@ -1,6 +1,6 @@
 # Private buffer synchronization owners
 
-Zed Plugin/adapter `1.8.0` is [signed, published and installed on Hawk](releases/zed-sync-owners-2026-09-16.md),
+Zed Plugin/adapter `1.8.0` is signed, published and installed on Workshop,
 paired with the unchanged static `cowboy-zed-server 1.0.0`. This extends the
 [native conditional primitive](plugin-native-buffer-sync.md), not the ordinary
 Review API or core authorization. Existing native connections were retained;

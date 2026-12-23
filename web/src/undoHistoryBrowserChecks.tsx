@@ -286,7 +286,7 @@ export function renderUndoHistoryPreview(): void {
       </BrowserProductTheme>
     </SurfaceProvider>,
   );
-  recordUndo('"CS-FWK-001 review" moved to Trash', [
+  recordUndo('"TASK-001 review" moved to Trash', [
     { kind: "restore_calls", parent: "p", ids: ["a"] },
   ]);
   recordUndo("Moved to Drafts: Investigate Marketplace sync retries", [

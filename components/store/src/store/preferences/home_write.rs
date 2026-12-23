@@ -219,54 +219,12 @@ impl Store {
                 .bind(MARK)
                 .execute(&mut *tx)
                 .await?;
-                if let Some(Approval { proof_id, digest }) = &owed.approval {
-                    sql::query(
-                        "INSERT INTO portolan_approvals(proof_id,owner_id,operation_id,digest) \
-                         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-                    )
-                    .bind(proof_id)
-                    .bind(&owner)
-                    .bind(&operation)
-                    .bind(digest)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                let recorded: Option<i64> = sql::query_scalar(
-                    "SELECT revision FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2",
-                )
-                .bind(&owner)
-                .bind(&operation)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if let Some(audit) = owed.audit.as_ref().filter(|_| recorded.is_none()) {
-                    // Its first number may have gone to another change since.
-                    let revision: i64 = sql::query_scalar(
-                        "INSERT INTO portolan_watermark(singleton,accepted) VALUES (1,1) \
-                         ON CONFLICT(singleton) DO UPDATE SET accepted=portolan_watermark.accepted+1 \
-                         RETURNING accepted",
-                    )
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    sql::query(
-                        "INSERT INTO portolan_audit \
-                         (revision,owner_id,operation_id,digest,actor,privileged,accepted_ms,projection,proof_id) \
-                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-                    )
-                    .bind(revision)
-                    .bind(&owner)
-                    .bind(&operation)
-                    .bind(&audit.digest)
-                    .bind(&audit.actor)
-                    .bind(audit.privileged)
-                    .bind(audit.accepted_ms)
-                    .bind(&audit.projection)
-                    .bind(audit.proof_id.as_deref())
-                    .execute(&mut *tx)
-                    .await?;
-                    sql::query("INSERT INTO portolan_outbox(revision) VALUES($1)")
-                        .bind(revision)
-                        .execute(&mut *tx)
+                if let Some(approval) = &owed.approval {
+                    db.record_approval(&mut tx, &owner, &operation, approval)
                         .await?;
+                }
+                if let Some(audit) = &owed.audit {
+                    db.record_audit(&mut tx, &owner, &operation, audit).await?;
                 }
                 sql::commit(tx).await?;
             });

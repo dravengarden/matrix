@@ -782,7 +782,7 @@ mod tests {
                 &hawk_floor,
                 &key,
                 LeaseVendor::Anthropic,
-                Ipv4Addr::new(192, 168, 0, 96),
+                Ipv4Addr::new(192, 168, 1, 10),
                 true,
             )
             .is_err()
@@ -798,7 +798,7 @@ mod tests {
                     &hawk_floor,
                     &key,
                     allowed_vendor,
-                    Ipv4Addr::new(192, 168, 0, 96),
+                    Ipv4Addr::new(192, 168, 1, 10),
                     true,
                 )
                 .is_ok()

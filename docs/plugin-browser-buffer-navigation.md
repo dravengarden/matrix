@@ -102,7 +102,7 @@ The isolated Firefox owner suite now requires 24 cases: the previous 11 plus
 seven navigation and six destination cases, using browser WebCrypto, Response
 streams, real clicks and cancellation. Other product-context, cleanup, synchronization, source,
 working-diff and document-refresh suites remain mandatory regressions. Exact
-results belong in the [candidate record](releases/browser-navigation-candidate-2026-09-18.md).
+results belong in the candidate record.
 
 This is not complete intended destination-view integration, native acquisition
 pre-allocation bounds, intended-consumer or supported-device acceptance, a

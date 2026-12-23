@@ -11,7 +11,7 @@ Its narrower report explicitly leaves effective runtime/enrolled ownership
 unchecked; do not substitute one host's preflight for the other.
 
 The
-[2026-09-14 Controller release](releases/telemetry-policy-preflight-2026-09-14.md)
+2026-09-14 Controller release
 records actual owner preflight, immutable role acceptance and activation,
 including the separate failed all-worker continuity observation. It does not
 accept a production managed-policy cutover.

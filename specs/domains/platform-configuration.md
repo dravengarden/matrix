@@ -208,8 +208,8 @@ Return bounded location, code and repair hint on refusal. Never echo secrets.
 In platform configuration, default to legacy. Only explicit Service startup
 wiring selects v4. Validate the app X ID, kid, private Ed25519 key reference,
 expected generations and epoch, exact registered HTTPS callback, subject,
-account, identity and action audiences, origin `https://cardea.stormbird.xyz`,
-issuer under `/oauth2/v4` and disjoint ID, access and receipt JWKS pins.
+account, identity and action audiences, the exact Cardea origin built into
+the Controller, issuer under `/oauth2/v4` and disjoint ID, access and receipt JWKS pins.
 Reject partial, ambiguous or mixed profiles and endpoint substitutions.
 Keep key material and registration binding under host control. Expose no
 remote writer for this trust configuration. Never contact v4 in legacy mode

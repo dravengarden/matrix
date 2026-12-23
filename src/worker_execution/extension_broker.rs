@@ -1367,7 +1367,7 @@ not json
 
     #[test]
     fn tool_names_stay_in_the_gate_namespace_and_aliases_are_unique() {
-        assert!(tool_name("cowboy_read") && tool_name("suger-query"));
+        assert!(tool_name("cowboy_read") && tool_name("acme-query"));
         assert!(
             !tool_name("") && !tool_name("a b") && !tool_name("x.y") && !tool_name(&"a".repeat(65))
         );

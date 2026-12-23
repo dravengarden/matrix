@@ -131,7 +131,7 @@ test("legacy folder defaults resolve IDs and exact raw names containing the deta
 test("batch selection respects explicit Global placement, project filing and subtree boundaries", () => {
   const tree: SessionFoldersValue = {
     folders: [
-      { id: "root", name: "Root", parent: null, position: 0, project: "suger" },
+      { id: "root", name: "Root", parent: null, position: 0, project: "acme" },
       {
         id: "child",
         name: "Child",
@@ -150,7 +150,7 @@ test("batch selection respects explicit Global placement, project filing and sub
     title: id,
     provider: "codex",
     cwd: "/work",
-    workspace_name: "suger",
+    workspace_name: "acme",
     status: "running",
   }));
   sessions.push({

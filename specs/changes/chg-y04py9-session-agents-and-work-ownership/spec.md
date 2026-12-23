@@ -134,7 +134,7 @@ acceptance, written against the code slice it touches.
 | Phase | Scope | Exit criterion |
 | --- | --- | --- |
 | **S1 Agent foundation** | `session_agents` with agent 1 per session and projection reconciliation; `agent_no` on runtime wire, native tracking, usage and telemetry; agent-aware native retention, references, purge and auth-generation retention; Machine capability, journals and launch state keyed by session and agent; recoverable agent-advance protocol; colocated and split execution-binding transitions designed and proven; all read-side awareness a later switch writes (`agent_switched` marker schema, boundary predicates and SQLite indexes, agent-scoped experiment assignment and MCP binding placement schemas) | No behaviour change; rollback to the previous release is clean; a Machine and Controller test harness can advance an agent end to end |
-| **S2 In-place switch** | Controller switch sequence and preconditions, agent-scoped state reset, writing agent-scoped settings (experiments, MCP bindings, capabilities, config revert) into the S1 schemas, Turn-0 digest, API and web UI | A dormant session switches Provider and account on Hawk with work running and no lost or duplicated notice |
+| **S2 In-place switch** | Controller switch sequence and preconditions, agent-scoped state reset, writing agent-scoped settings (experiments, MCP bindings, capabilities, config revert) into the S1 schemas, Turn-0 digest, API and web UI | A dormant session switches Provider and account on Workshop with work running and no lost or duplicated notice |
 | **S3 Session-owned work** | Store view with owner and participant roles, admission locks, durable approvals, peer and approval notice ledgers, restore pins | Trash, purge and restore use only the view; peer and approval notices survive restart exactly once |
 | S4 Fork take-over (deferred) | Ownership transfer between sessions | Reconsidered after S1–S3 |
 
@@ -279,7 +279,7 @@ same-Machine changes and lists blocking work; Fork shows the source's active
 work read-only.
 
 - Verified-by: manual:planned for S2/S3 — test:web/src/sessionAgents.test.ts::switch_marker_and_segments_render
-- Verified-by: manual:Hawk — delegate from a Codex planner session, switch it to Claude in place while the executor runs; the completion reaches the session once and the Claude agent handles it
+- Verified-by: manual:Workshop — delegate from a Codex planner session, switch it to Claude in place while the executor runs; the completion reaches the session once and the Claude agent handles it
 
 ### MODIFIED req-6d2x7b @ sha256:6dd43debc92e: The Trash move is atomic and idle-only
 
@@ -329,4 +329,4 @@ transaction.
 ## Verification
 
 - Verified-by: check:check-compact
-- Verified-by: manual:Hawk — account retirement: switch an existing session's account in place without creating a new session
+- Verified-by: manual:Workshop — account retirement: switch an existing session's account in place without creating a new session

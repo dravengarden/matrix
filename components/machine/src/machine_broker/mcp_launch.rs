@@ -641,7 +641,7 @@ mod tests {
             Some(Box::new(
                 serde_json::from_value::<crate::mcp_binding::NativeLaunchPlan>(
                     serde_json::json!({"schema":1,"command":"/bin/cowboy",
-                        "bindings":[{"name":"suger","descriptor":descriptor}]}),
+                        "bindings":[{"name":"acme","descriptor":descriptor}]}),
                 )
                 .unwrap(),
             ))
@@ -680,7 +680,7 @@ mod tests {
         assert!(super::relaunchable(&session));
         session.mcp_plan = Some(Box::new(
             serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/d.json"}]}))
+                "bindings":[{"name":"acme","descriptor":"/d.json"}]}))
             .unwrap(),
         ));
         // A worker's own report never carries the switches.
@@ -734,7 +734,7 @@ mod tests {
         let mut session: super::StartSession = serde_json::from_value(serde_json::json!({
             "session_id":"s","provider":"claude-code","cwd":"/w","generation":"g",
             "mcp_plan":{"schema":1,"command":"/bin/matrix",
-                "bindings":[{"name":"suger","descriptor":"/d.json"}]}
+                "bindings":[{"name":"acme","descriptor":"/d.json"}]}
         }))
         .unwrap();
         super::ensure_worker_accepts_session_plan(&current, &session)

@@ -130,7 +130,7 @@ fake it by repointing a profile. Subsequent host activation still needs its own
 accepted forward/recovery transition. Keep all old signed releases and their
 immutable bytes in the Catalog while old consumers require them.
 
-For Hawk's installed Columbus activator `a872284`, rollback restores the
+For Workshop's installed Columbus activator `a872284`, rollback restores the
 `previousRelease` captured from the active profile under the machine lock for
 that transaction only. After success is Git-pinned, receipted and the journal
 removed, the next transaction captures the now-active bridge as its predecessor.
@@ -192,8 +192,8 @@ Catalog/URL verification. Historical Catalog bytes and failure receipts remain
 intact. This does not claim native-history resume or old/new coexistence passed.
 
 The live Controller is still the bridge. The full successor's read-only check
-against actual Hawk configuration rejects the missing exact WebAuthn storage
+against actual Workshop configuration rejects the missing exact WebAuthn storage
 Host selection. First Host activation needs its separate NixOS policy and
 storage recovery transition; the existing component-only rollback cannot undo
-that transition. See [the publication record](releases/plugin-publication-2026-09-07.md)
+that transition. See the publication record
 for exact released identities, evidence and remaining activation boundaries.

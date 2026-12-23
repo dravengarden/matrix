@@ -2,7 +2,7 @@
 
 ## Symptom & Reproduction
 
-Hawk Clio, exact observed-time range 2026-12-11 04:35–05:36 UTC:
+Workshop Clio, exact observed-time range 2026-12-11 04:35–05:36 UTC:
 desktop macOS WebKit / `cowboy-v1796966009` main_thread_stall had 317
 begun, 4 delivered ends, 283 buffer drops, 30 pending (ratio 0.0126).
 iOS WebKit / `cowboy-v1796955896` ui.response had 32 begun, 1 delivered,
@@ -100,7 +100,7 @@ unobserved page tails remain separate.
 
 ## Delta
 
-### MODIFIED req-qqtn73 @ sha256:757134561148: Zero hot-path cost and bounded local aggregate evidence
+### MODIFIED req-qqtn73 @ sha256:249387ee300b: Zero hot-path cost and bounded local aggregate evidence
 
 Capture uses unchanged in-memory bounds (MAX_ACTIVE=32,
 MAX_PENDING_PER_OPERATION=32), no DOM/storage reads, timers, serialization
@@ -129,7 +129,7 @@ toggle for rollback. Require separate quiet Chromium and WebKitGTK runs;
 do not infer field admission or physical-device acceptance from the
 isolated WebKit microbenchmark alone.
 
-Use only Hawk-local PerformanceMonitor histograms and closed Clio aggregate
+Use only Workshop-local PerformanceMonitor histograms and closed Clio aggregate
 reports or bounded UI anomaly queries; no raw per-page OTLP/principal hashes
 for agent triage and no histogram export to VictoriaMetrics. Owner-ratified
 dual-cap rotation (host-owned archive/timer policy distinct from code):

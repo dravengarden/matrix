@@ -75,7 +75,7 @@ Pre-migration bootstrap services retain their older separate directories:
   trust/
 ```
 
-It never reads or writes Hawk Zed's mutable state. A read-only extension source
+It never reads or writes Workshop Zed's mutable state. A read-only extension source
 may be populated from the same declared extension set, but installation state
 is private. Project `.zed/settings.json` and `.editorconfig` remain shared
 because they belong to the worktree. UI settings are ignored.

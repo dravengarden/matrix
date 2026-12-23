@@ -13,7 +13,7 @@ sources with different shapes, and agents reconcile them by reading prose:
 | `prepare-delegation` / `dispatch-plan` skill bodies | "default Sol Medium", "no GPT 6.2 for security topics", "no GPT for UI design", "no Astra/Fable" | prose |
 | Repository guidance (`AGENTS.md`/`CLAUDE.md`) | which paths are high risk | prose |
 
-Observed consequences (Hawk Controller ledger, `models/field/2026-11-23.json`,
+Observed consequences (Workshop Controller ledger, `models/field/2026-11-23.json`,
 `docs/review-routing.md`):
 
 1. **Over-provisioning.** 511 of 538 GPT reviews in 14 days ran `astra-max`
@@ -300,7 +300,7 @@ removed preset or model.
 2. **Release N+1 (shadow):** model facts, agent cards, `models.resolve`,
    `InspectRiskProfile` behind a Machine contract version gate, and receipts
    recorded beside the existing selection without changing it. Seven days of
-   shadow receipts are compared with live selections on Hawk.
+   shadow receipts are compared with live selections on Workshop.
 3. **Release N+2 (resolve):** `calls.start` and `sessions.delegate` use the
    resolver when no preset is named; delegation/review skills shrink to
    "declare role, risk and root/base; use the resolution; state why".
@@ -330,7 +330,7 @@ removed preset or model.
    use as a cheap fallback must move to a current-generation preset first),
    unused effort steps, and superseded-generation targets and observations in
    `models/`.
-6. **Outside Matrix:** Columbus `CLAUDE.md` review policy and Hawk global
+6. **Outside Matrix:** Columbus `CLAUDE.md` review policy and Workshop global
    guidance adopt the three classes, and Columbus gains a `.matrix/risk.toml`.
 7. **Periodic tracking:** the daily `model-intel` audit reports, per Provider,
    role and class, receipt-based escalation rate, first-pass delegation success
@@ -428,4 +428,4 @@ reference to a removed preset or model.
 ## Verification
 
 - Verified-by: check:check-compact
-- Verified-by: manual:Release N+1 shadow receipts compared with live selections on Hawk for 7 days before Release N+2
+- Verified-by: manual:Release N+1 shadow receipts compared with live selections on Workshop for 7 days before Release N+2

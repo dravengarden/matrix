@@ -22,7 +22,7 @@ fn profile() -> ProcessProfile {
         "schema":1,"service_id":format!("svc-{}", "a".repeat(32)),
         "session_id":"parent","runtime_machine":"ovh","execution_machine":"hawk",
         "workspace_id":"workspace","epoch":"b".repeat(32),
-        "binding":{"name":"suger","server":{"plugin_id":"fixture-mcp","generation_digest":format!("sha256:{}", "c".repeat(64))},"tools":["fixture_read"]}
+        "binding":{"name":"acme","server":{"plugin_id":"fixture-mcp","generation_digest":format!("sha256:{}", "c".repeat(64))},"tools":["fixture_read"]}
     })).unwrap()
 }
 

@@ -8,7 +8,7 @@ copy credentials between live sessions.
 
 ## September 2026 failure
 
-On Hawk, a Claude runtime refreshed at 15:00 while other runtime generations
+On Workshop, a Claude runtime refreshed at 15:00 while other runtime generations
 retained the credential that expired at 15:05. Subsequent failures at 15:21 and
 15:42 cleared those generations' tokens. The Machine still held Service
 generation 5. Its recursive authentication watcher covered 169,194 directories
@@ -47,7 +47,7 @@ Session history stays in each generation's own home; only the credential
 directory is shared. `native_claude_shared_credential_store_conformance`
 accepts a new native CLI only while it still honours that directory.
 
-### Hawk acceptance, 2026-09-18
+### Workshop acceptance, 2026-09-18
 
 Revision `79137456` passed `just check-compact`, the plugin/provider gates, and
 both ignored native-CLI conformance tests against the installed 2.1.272 binary
@@ -58,8 +58,8 @@ Controller and Machine releases activated first (`outcome=succeeded`,
 `worker-9c07ddc149d208d345e5`). claude-code `3.1.27`
 (`sha256:d1991bf651012867940e3cccd39588d5f4dd890e872a93aacd920bfec7fcdb28`)
 was probed, signed, published and installed through operation
-`hawk-claude-code-3-1-27-shared-credential-store`; the Machine receipt is
-`applied` and Hawk reports it active with `replica_state=current`. Worker
+`workshop-claude-code-3-1-27-shared-credential-store`; the Machine receipt is
+`applied` and Workshop reports it active with `replica_state=current`. Worker
 conformance covered coexistence with the retained 3.1.26 generation, and the
 account usage control returned live quota afterwards.
 
@@ -118,7 +118,7 @@ Release verification must separately establish the installed watcher count,
 Service generation advancement, agreement of credential projections and native
 session recovery. A green isolated test is not evidence of those live effects.
 
-## Hawk acceptance, 2026-09-17
+## Workshop acceptance, 2026-09-17
 
 Code revision `60ab09c0f47bf840288e369b95d661430fde8e9c` passed
 `just check-compact`, final Rust Clippy/tests, and the native CLI conformance

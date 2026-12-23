@@ -74,6 +74,8 @@ fn age(value: &mut Value, by_ms: i64) {
 struct Requests {
     collections: usize,
     resets: usize,
+    /// The request ID of each reset, as the Provider sees it.
+    reset_ids: Vec<String>,
     silent: bool,
 }
 
@@ -120,8 +122,13 @@ impl Scene {
                             json!({"status":"available","rate_limits":limits}),
                         )
                     }
-                    MachineCommand::ConsumeNativeReset { request_id, .. } => {
+                    MachineCommand::ConsumeNativeReset {
+                        request_id,
+                        request,
+                        ..
+                    } => {
                         seen.resets += 1;
+                        seen.reset_ids.push(request.idempotency_key);
                         (request_id, json!({"outcome":"reset","credit_id":"grant:1"}))
                     }
                     _ => continue,
@@ -286,4 +293,83 @@ async fn a_scheduled_claude_reset_is_sent_once_across_restarts() {
         scene.poll().await;
         assert_eq!(scene.requests.lock().resets, 1);
     }
+}
+
+/// A main Store restored from a backup taken before the reset was sent has the
+/// schedule again. Without the withdrawal at the start, the timer sends it a
+/// second time within an hour, under the same request ID, even for a held
+/// account. See "Scheduled resets after a restore" in chg-n24pzc-hub-sunset.
+#[tokio::test]
+async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
+    let mut scene = Scene::new().await;
+    scene.poll().await;
+    scene.restart(4 * MINUTE);
+    let auth = account_caller_cases()
+        .into_iter()
+        .find_map(|(auth, person)| person.then_some(auth));
+    let routes = accounts_routes().with_state(scene.state.clone());
+    let client = AccountTestClient::new(routes, auth.unwrap()).await;
+    let path = format!("{ROOT}/{}/usage/reset/schedule", scene.account.as_str());
+    let body = json!({"confirm":"confirm","fire_at_ms":now_ms() + 10 * MINUTE});
+    // No start has checked this Store, so the owner reads that it will not run.
+    let set = allowed::ok(&client, "PUT", &path, body).await;
+    assert_eq!(set["reset_notice"]["kind"], "paused");
+    let usage = format!("{ROOT}/{}/usage", scene.account.as_str());
+    let read = async || allowed::ok(&client, "GET", &usage, Value::Null).await;
+    assert_eq!(read().await["reset_notice"], set["reset_notice"]);
+    let store = scene.state.store.clone().unwrap();
+    let account = scene.account.as_str().to_owned();
+    let backup = store.account_reset_schedule("owner", &account).await;
+    let backup = backup.unwrap().unwrap();
+    let (key, authority) = (&backup.idempotency_key, &backup.authority);
+    let put_back = async |fire_at_ms: i64| {
+        store
+            .upsert_account_reset_schedule("owner", &account, fire_at_ms, key, authority)
+            .await
+            .unwrap();
+    };
+
+    put_back(now_ms() - 1).await;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().reset_ids, std::slice::from_ref(key));
+    let left = store.account_reset_schedule("owner", &account).await;
+    assert!(left.unwrap().is_none(), "claimed before it was sent");
+
+    // The usage files are not part of the main Store: they stay as they are.
+    scene.restart(10 * MINUTE);
+    scene.poll().await;
+    scene.restart(4 * MINUTE);
+    store
+        .set_account_state(&crate::store::account_controls::StateChange {
+            account_id: &account,
+            owner_user_id: "owner",
+            provider_id: "claude-code",
+            state: crate::account_controls::AccountState::VerificationRequired,
+            reason: "fixture",
+            until_ms: None,
+            expected_revision: None,
+            fence: None,
+            now_ms: now_ms(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    put_back(now_ms() - 59 * MINUTE).await;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().reset_ids, [key.clone(), key.clone()]);
+
+    // The same again, now with what a start does before the timer.
+    scene.restart(10 * MINUTE);
+    scene.poll().await;
+    scene.restart(4 * MINUTE);
+    put_back(now_ms() - 1).await;
+    let main = crate::file_origin::DataFile::Main;
+    store.origins().suppose(main, Some(1));
+    let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
+    assert_eq!(withdrawn, [format!("account-{account}")]);
+    let shown = read().await;
+    assert_eq!(shown["reset_notice"]["kind"], "withdrawn");
+    assert!(shown["reset_schedule"].is_null());
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().resets, 2);
 }

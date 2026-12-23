@@ -3,7 +3,7 @@
 ## Context
 
 **Outcome.** An operator or authorized agent can diagnose latency, jank,
-resource growth and runtime failures across Hawk, OVH, Falcon and MacBook Air,
+resource growth and runtime failures across Workshop, Studio, Attic and laptop,
 and Desktop, iOS and PWA, from one Matrix Observability workspace. Start at a
 session, anomaly, SLO bucket or build comparison; move to a correlated
 waterfall and resource timeline without SSH, manually joining clocks, or
@@ -50,11 +50,11 @@ is installed everywhere.
 | SQLite / queue evidence | `components/sqlite-observe`, `src/logs/sqlite_metrics.rs`, overview SQLite section; `req-y10001/02`: holder/waiter, origin/fingerprint, SQL/idle/action, reserved-pool attribution, peak markers, missing intervals; `src/remote_runtime/pump_observation.rs` and Machine broker liveness counters/typed signals. | Read these same evidence contracts, including sampled vs observed ticks, never infer causality from coincident pressure or count a missing interval as zero. New server resource signal definitions and database scheduling are owned by neighboring sessions. |
 | Clocks and transport | `components/wire/src/machine_protocol/frame.rs` heartbeat has only `sent_at_ms`; `machine_connection/frames.rs` observes arrival on Controller. Existing authenticated, connection-fenced Machine command/reply routing (`src/machine_control`); `machine_connection.rs` and Machine CLI use bounded writers. | A one-way timestamp is **not** a clock estimate. Add optional bounded four-stamp heartbeat echo using negotiated capability, no overlapping probe or new heartbeat duty. Separate low-priority read lane, never await store/diagnostic work in business readers or writers. |
 | Observability UI | `web/src/observability/{ObservabilityDashboard,PerformanceSloPanel,BugsAnomaliesPanel,ClioStorageHealthPanel,useObservabilityDashboard}.tsx/ts` (hook is .ts), `web/src/api/observabilityApi.ts` and browser conformance fixture: operator-only dashboard, no ambient polling, cohort/gap-aware p95 and anomaly handoff. | One existing dashboard grows a Trace/Perf detail mode and shared scope/time state, not another console; link rows and session actions to the same workspace. Shared typed service with AI. |
-| Existing skills | Built-in `src/cowboy_skills_catalog/perf/SKILL.md` already supplies `/matrix:perf`; repo `.agents/skills/frontend-performance/SKILL.md` owns Lab and frontend budgets. Clio's `skills/clio/SKILL.md` is offline/host-level diagnosis; Columbus `machines/hawk/nixos/services/victoria/skills/victoria-{logs,metrics}/SKILL.md` are host-level fallback. | Improve the existing built-in, make it the only top-level Matrix perf playbook. Reference established fixtures/contracts and lower-level skills instead of copying them. Ordinary agents use scoped Matrix reads, not raw files or host fallback to bypass authorization. |
+| Existing skills | Built-in `src/cowboy_skills_catalog/perf/SKILL.md` already supplies `/matrix:perf`; repo `.agents/skills/frontend-performance/SKILL.md` owns Lab and frontend budgets. Clio's `skills/clio/SKILL.md` is offline/host-level diagnosis; Columbus `machines/workshop/nixos/services/victoria/skills/victoria-{logs,metrics}/SKILL.md` are host-level fallback. | Improve the existing built-in, make it the only top-level Matrix perf playbook. Reference established fixtures/contracts and lower-level skills instead of copying them. Ordinary agents use scoped Matrix reads, not raw files or host fallback to bypass authorization. |
 | Existing operational capacity | `components/wire/src/machine_protocol/host_resources.rs`, `components/machine/src/machine_cli.rs` 15s HostResources heartbeat, `server/memory_reclaim.rs`, `session_maintenance.rs`, `background_jobs.rs` use headroom/disk watermark for reclaim, admission and retention. | Core keeps these existing necessary operational readings and policies unchanged; no promotion into a new general resource time series or second sampler. |
 | Legacy diagnostic resource snapshots | `src/observability_overview.rs::runtime_memory`, `src/memory_observability.rs`, `components/server-runtime/src/server/observability_api.rs::{api_metrics,Prometheus projection}`, `components/server-auth/src/server/{admin_api,types}.rs` read daemon RSS/cgroup on demand; legacy Info/admin DTOs require numeric RSS, modern storage runtime fields already nullable. `req-v10011`. | Migrate diagnostic-only native reads to optional provider-backed cached evidence, with compatible consumer transition and explicit unavailable instead of fake zero. Preserve existing operational counters/health paths. |
 | Signed Plugin architecture | `specs/domains/plugin-releases.md` req-5r8c2a–g; `components/plugin-sdk/src/{lib,compatibility,host,telemetry}.rs`: SDK 1.26, closed kinds, release schemas 1–8, exact signed runtime artifacts, host invocation; TelemetryBackend is data-only egress. Current host platform enum Linux/macOS only. | Add distinct Resource Evidence Provider payload/kind and decoder floor. Reuse Catalog and Machine lifecycle; no new Agent Provider, sink, install authority or unrestricted dynamic client runtime. |
-| Host infrastructure | Hawk service listing: `matrix.service`, `victoriametrics.service`, `victorialogs.service`, `victoriatraces.service` active; `clio --version` 0.3.0; frontend daily/observe timers scheduled. Columbus `machines/hawk/nixos/docs/services/victoria.md` explicitly says Matrix no longer binds Hawk Victoria; host journal/scrapes still run. | Treat Victoria as supplementary host evidence, not a product trace warehouse or required dependency. An enabled optional resource Provider may consume separately labelled, already authorized Matrix-related host aggregate signals; Core does not poll or scan host resources for dashboards. No arbitrary LogsQL/PromQL, cross-service log bodies, remote export expansion or host changes here. Host collection belongs to Columbus. |
+| Host infrastructure | Workshop service listing: `matrix.service`, `victoriametrics.service`, `victorialogs.service`, `victoriatraces.service` active; `clio --version` 0.3.0; frontend daily/observe timers scheduled. Columbus `machines/workshop/nixos/docs/services/victoria.md` explicitly says Matrix no longer binds Workshop Victoria; host journal/scrapes still run. | Treat Victoria as supplementary host evidence, not a product trace warehouse or required dependency. An enabled optional resource Provider may consume separately labelled, already authorized Matrix-related host aggregate signals; Core does not poll or scan host resources for dashboards. No arbitrary LogsQL/PromQL, cross-service log bodies, remote export expansion or host changes here. Host collection belongs to Columbus. |
 
 Live Matrix MCP at inventory time: `machines.list` showed all four Machines
 connected; discovery exposed the local analytical operations, not a federated
@@ -121,7 +121,7 @@ this digest requires another owner-approved delta.
 
 | Option | Decision |
 | --- | --- |
-| Central raw OTLP/trace warehouse on Hawk (VictoriaTraces, etc.) | Reject. New always-on network/storage cost, privacy/cardinality, SPOF; changes Clio's local-first and forwarding contract. |
+| Central raw OTLP/trace warehouse on Workshop (VictoriaTraces, etc.) | Reject. New always-on network/storage cost, privacy/cardinality, SPOF; changes Clio's local-first and forwarding contract. |
 | Query remote stores via SSH, vendor dashboards, or per-agent Clio scripting | Retain for authorized host incident recovery, not the product. No consistent principal scope, time axis, pagination or Machine-offline coverage; shell access is not an application read capability. |
 | Generic Clio implements global discovery/federation/client ingest | Reject. Clio's generic standard OTLP/local bounded store/offline query charter knows nothing of Machine identity or product auth. |
 | Always-on Core resource samplers, with reporting toggle | Reject. Disabling emission is not disabling measurement; adds idle/hot-path overhead, bundles policy in Core, duplicates independently owned collectors and cannot honestly represent missing plugins. |
@@ -843,7 +843,7 @@ Observability UI              /matrix:perf (Matrix read program)
               |                         +---- Machine A -> local adapters
               |                         +---- Machine B -> local adapters
               |                         +---- offline -> explicit coverage
-              +---- Hawk-local sources / admitted historical optional aggregates
+              +---- Workshop-local sources / admitted historical optional aggregates
                  bounded k-way merge, coverage, clock map, no write effects
 ```
 
@@ -877,7 +877,7 @@ host aggregate adapters are available only through an accepted optional
 Provider capability (historical retained reads permitted); use the same
 bounded selection contract, explicit scrape provenance and coverage.
 An overlapping mirrored source is not independent evidence. Retain quantities/units/source semantics, not a new
-event store. Querying the colocated Controller and Hawk Machine must not count
+event store. Querying the colocated Controller and Workshop Machine must not count
 one physical store twice, including reader admission on the physical store.
 
 **Matrix diagnostic SQLite reader isolation.** The existing
@@ -1421,7 +1421,7 @@ bugs/anomalies, Trace/Perf and storage/source drill-ins. A session action,
 anomaly/incident row, selected SLO bucket or build comparison opens the
 same Trace/Perf workspace with resolved filters. Desktop: command/keyboard
 reachable filters and next/previous evidence, shared crosshair/zoom/time axis,
-span waterfall grouped by emitter Machine/role (client | Controller@Hawk |
+span waterfall grouped by emitter Machine/role (client | Controller@Workshop |
 Machine@selected host | worker | owned adapter/opaque ACP), resource tracks
 aligned below (optional admitted CPU/memory/IO/PSI/runtime resource tracks, existing
 Core SQLite wait/hold/pool and operational WS backpressure as supported). Select a span or resource interval to show

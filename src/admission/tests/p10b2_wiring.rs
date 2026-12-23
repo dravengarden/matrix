@@ -109,7 +109,7 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
         &ovh_id,
         "epoch-1",
         "chal-001",
-        "40.160.141.233",
+        "192.0.2.10",
         &digest,
         &boot_1,
         true,
@@ -131,7 +131,7 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
             EgressVendor::Anthropic,
             Some(&enrollment),
             Some(&digest),
-            Some(Ipv4Addr::new(40, 160, 141, 233)),
+            Some(Ipv4Addr::new(192, 0, 2, 10)),
             189,
         ),
         Condition::Verified
@@ -145,7 +145,7 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
             EgressVendor::Anthropic,
             Some(&enrollment),
             Some(&digest),
-            Some(Ipv4Addr::new(40, 160, 141, 233)),
+            Some(Ipv4Addr::new(192, 0, 2, 10)),
             190,
         ),
         Condition::Verified
@@ -167,18 +167,18 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
         tracker.record_signed_reply("ovh", "epoch-1", &raw, 60_000, t + 1)
     };
 
-    assert!(refresh("chal-002", 120, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-002", 120, "192.0.2.10", &digest, &boot_1, true).is_ok());
     assert!(tracker.observe_fresh("ovh", 121).is_some());
 
     // Boot ID change -> immediate BootChange invalidation.
     assert_eq!(
-        refresh("chal-003", 125, "40.160.141.233", &digest, &boot_2, true),
+        refresh("chal-003", 125, "192.0.2.10", &digest, &boot_2, true),
         Err(EgressInvalidationReason::BootChange)
     );
     assert!(tracker.observe_fresh("ovh", 126).is_none());
 
     // Route / IPv4 change -> immediate RouteChange invalidation.
-    assert!(refresh("chal-004", 130, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-004", 130, "192.0.2.10", &digest, &boot_1, true).is_ok());
     assert_eq!(
         refresh("chal-005", 135, "198.51.100.7", &digest, &boot_1, true),
         Err(EgressInvalidationReason::RouteChange)
@@ -186,12 +186,12 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
     assert!(tracker.observe_fresh("ovh", 136).is_none());
 
     // Floor digest change -> immediate PolicyChange invalidation.
-    assert!(refresh("chal-006", 140, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-006", 140, "192.0.2.10", &digest, &boot_1, true).is_ok());
     assert_eq!(
         refresh(
             "chal-007",
             145,
-            "40.160.141.233",
+            "192.0.2.10",
             &"b".repeat(64),
             &boot_1,
             true
@@ -201,15 +201,15 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
     assert!(tracker.observe_fresh("ovh", 146).is_none());
 
     // Confinement failure -> immediate ConfinementFailed invalidation.
-    assert!(refresh("chal-008", 150, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-008", 150, "192.0.2.10", &digest, &boot_1, true).is_ok());
     assert_eq!(
-        refresh("chal-009", 155, "40.160.141.233", &digest, &boot_1, false),
+        refresh("chal-009", 155, "192.0.2.10", &digest, &boot_1, false),
         Err(EgressInvalidationReason::ConfinementFailed)
     );
     assert!(tracker.observe_fresh("ovh", 156).is_none());
 
     // Generation change and policy revision change immediately invalidate.
-    assert!(refresh("chal-010", 160, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-010", 160, "192.0.2.10", &digest, &boot_1, true).is_ok());
     tracker.note_generation_change("ovh", "gen-v2");
     assert!(tracker.observe_fresh("ovh", 161).is_none());
     assert_eq!(
@@ -217,7 +217,7 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
         Some(EgressInvalidationReason::GenerationChange)
     );
 
-    assert!(refresh("chal-011", 170, "40.160.141.233", &digest, &boot_1, true).is_ok());
+    assert!(refresh("chal-011", 170, "192.0.2.10", &digest, &boot_1, true).is_ok());
     tracker.note_policy_change("ovh", 2);
     assert!(tracker.observe_fresh("ovh", 171).is_none());
     assert_eq!(
@@ -242,7 +242,7 @@ fn egress_facts_89s_pass_90s_expiry_replay_and_immediate_invalidation() {
         &other_id,
         "epoch-2",
         "chal-new",
-        "40.160.141.233",
+        "192.0.2.10",
         &digest,
         &boot_1,
         true,
@@ -488,7 +488,7 @@ async fn legacy_pre_p7_and_p7_session_resume_immutable_bindings_and_default_off(
         &ovh_id,
         "ep-ovh",
         "ch-ovh-1",
-        "40.160.141.233",
+        "192.0.2.10",
         &floor_digest,
         &boot,
         true,
@@ -518,7 +518,7 @@ async fn legacy_pre_p7_and_p7_session_resume_immutable_bindings_and_default_off(
             guard_b: Condition::Verified,
             expected_enrollment: None,
             expected_floor_digest: Some(&floor_digest),
-            expected_ipv4: Some(Ipv4Addr::new(40, 160, 141, 233)),
+            expected_ipv4: Some(Ipv4Addr::new(192, 0, 2, 10)),
             policy_revision: 1,
             pricing_revision: 1,
             lease_epoch: 1,
@@ -592,7 +592,7 @@ async fn legacy_pre_p7_and_p7_session_resume_immutable_bindings_and_default_off(
             guard_b: Condition::Verified,
             expected_enrollment: None,
             expected_floor_digest: Some(&floor_digest),
-            expected_ipv4: Some(Ipv4Addr::new(40, 160, 141, 233)),
+            expected_ipv4: Some(Ipv4Addr::new(192, 0, 2, 10)),
             policy_revision: 1,
             pricing_revision: 1,
             lease_epoch: 1,
@@ -1213,7 +1213,7 @@ async fn live_generation_and_policy_changes_invalidate_and_wake_egress_bridge_im
         &ovh_id,
         "epoch-wake-1",
         &first_nonce,
-        "40.160.141.233",
+        "192.0.2.10",
         &"c".repeat(64),
         &uuid::Uuid::new_v4().to_string(),
         true,

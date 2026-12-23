@@ -226,7 +226,11 @@ pub async fn http_schedule(
     )
     .await;
     state.hub.broadcast_account_usage_changed(owner);
-    Json(json!({"reset_schedule":{"fire_at_ms":request.fire_at_ms}})).into_response()
+    let mut body = json!({"reset_schedule":{"fire_at_ms":request.fire_at_ms}});
+    if let Ok(Some(notice)) = store.reset_notice(id.as_str(), true, now).await {
+        body["reset_notice"] = json!(notice);
+    }
+    Json(body).into_response()
 }
 
 /// `DELETE /api/provider-accounts/{account_id}/usage/reset/schedule`: cancel

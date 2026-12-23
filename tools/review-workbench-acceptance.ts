@@ -109,7 +109,7 @@ async function navigationActions() {
   await until("!document.querySelector('[data-detent-sheet]')");
   await page.evaluate("fixture.select('project')");
   await until(
-    "document.querySelector('[data-review-context-button]')?.textContent.includes('Suger project')",
+    "document.querySelector('[data-review-context-button]')?.textContent.includes('Acme project')",
   );
   await click('[aria-label="More review actions"]');
   await click('[aria-label="Back to session Improve review"]');

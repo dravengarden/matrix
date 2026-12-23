@@ -66,9 +66,9 @@ production Operator authority or an externally exploitable HTTP-route finding.
 
 No Plugin/SDK/component release, Machine protocol, SQL migration, durable
 journal, identity-file format or production policy changes. The
-[Controller release](releases/plugin-service-sites-2026-09-15.md) passed
+Controller release passed
 complete source gates and all 807 immutable role checks and is published and
-active on Hawk. Its bounded activation window retained Machine, 15 workers and
+active on Workshop. Its bounded activation window retained Machine, 15 workers and
 Victoria; the pre-existing GTK portal failed state was preserved, not cleared.
 
 Workspace/Session/security-domain resolution, general state leases, graph
