@@ -467,6 +467,15 @@ async fn reconcile_one_bg_notice(
             }
             return;
         }
+        NoticeEchoEvidence::Unclear => {
+            if notice.state == NoticeDeliveryState::Enqueued {
+                let _ = store
+                    .mark_call_notice_unknown(parent, cid, "dispatch_unconfirmed", None, now)
+                    .await;
+                let _ = state.hub.remove_queued_by_cmid(parent, cid);
+            }
+            return;
+        }
         NoticeEchoEvidence::Absent => {}
     }
 

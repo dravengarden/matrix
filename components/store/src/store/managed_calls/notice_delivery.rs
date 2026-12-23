@@ -11,12 +11,14 @@ use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::Claim;
 use crate::store::transcripts::Within;
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod echo;
+mod moved;
 mod projection;
 mod tables;
 pub(in crate::store) use projection::{
@@ -143,6 +145,8 @@ pub enum DispatchClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeEchoEvidence {
     Absent,
+    /// This release cannot decode a row that may be the echo.
+    Unclear,
     Echoed {
         echo_seq: u64,
         /// `Some(true)` for a completed `TurnEnd`, `Some(false)` for a cancelled
@@ -154,7 +158,10 @@ pub enum NoticeEchoEvidence {
 
 impl NoticeEchoEvidence {
     /// The state of the notice that this proves, its echo and the reason.
-    fn settles(self) -> Result<Option<(&'static str, i64, Option<&'static str>)>> {
+    fn settles(self) -> Result<Option<(&'static str, Option<i64>, Option<&'static str>)>> {
+        if self == Self::Unclear {
+            return Ok(Some(("unknown", None, Some("dispatch_unconfirmed"))));
+        }
         let Self::Echoed {
             echo_seq,
             turn_completed,
@@ -169,7 +176,7 @@ impl NoticeEchoEvidence {
             None if superseded_by_user_turn => ("unknown", Some("superseded_by_user_turn")),
             None => ("accepted", None),
         };
-        Ok(Some((state, i64::try_from(echo_seq)?, reason)))
+        Ok(Some((state, Some(i64::try_from(echo_seq)?), reason)))
     }
 }
 
@@ -279,7 +286,7 @@ impl Store {
             "invalid call notice completion_id"
         );
         let moved = if self.transcript_moved(parent).await? {
-            Some(self.call_notice_echo_outcome(parent, completion_id).await?)
+            Some(self.legacy_echo_outcome(parent, completion_id).await?)
         } else {
             None
         };
@@ -300,7 +307,7 @@ impl Store {
         if moved.is_none() {
             return Ok(outcome);
         }
-        let again = self.call_notice_echo_outcome(parent, completion_id).await;
+        let again = self.legacy_echo_outcome(parent, completion_id).await;
         let settled = match &again {
             Ok(evidence) => evidence.settles()?,
             Err(_) => None,
@@ -521,7 +528,18 @@ impl Store {
             return Ok(NoticeEchoEvidence::Absent);
         }
         let mut rows = self.transcript(parent).await?;
-        echo::outcome(&mut rows, completion_id).await
+        echo::outcome(&mut rows, completion_id, None).await
+    }
+
+    /// The same for a call from before the notices had rows: nothing says when
+    /// its notice may have gone out.
+    async fn legacy_echo_outcome(
+        &self,
+        parent: &str,
+        completion_id: &str,
+    ) -> Result<NoticeEchoEvidence> {
+        let mut rows = self.transcript(parent).await?;
+        echo::outcome(&mut rows, completion_id, Some(&Claim::unknown())).await
     }
 
     /// Persist a session's queue + drafts and atomically commit any notice
@@ -763,7 +781,7 @@ macro_rules! notice_impl {
                 }
                 let evidence = if Self::notice_dispatch_trusted_in(&mut *tx, parent, completion_id).await? {
                     match (Store::transcript_in(&mut *tx, parent).await?, moved) {
-                        (Within::Here(mut rows), _) => echo::outcome(&mut rows, completion_id).await?,
+                        (Within::Here(mut rows), _) => echo::outcome(&mut rows, completion_id, None).await?,
                         (Within::Moved, Some(moved)) => moved,
                         (Within::Moved, None) => {
                             anyhow::bail!("transcript_unavailable: {parent} moved just now")
@@ -778,7 +796,7 @@ macro_rules! notice_impl {
                             state,
                             None,
                             None,
-                            Some(echo_seq),
+                            echo_seq,
                             reason,
                             LegacyAdoptionOutcome::SettledFromEvidence,
                         ),
@@ -1160,7 +1178,7 @@ macro_rules! notice_impl {
             async fn settle_or_drop_adopted(
                 &self,
                 (completion_id, stamp, command_id): (&str, i64, &str),
-                settled: Option<(&str, i64, Option<&str>)>,
+                settled: Option<(&str, Option<i64>, Option<&str>)>,
                 now_ms: i64,
             ) -> Result<()> {
                 let ours = "completion_id = $1 AND state = 'enqueued' \
@@ -1343,3 +1361,6 @@ notice_impl!(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod repeat_tests;

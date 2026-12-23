@@ -3,7 +3,7 @@ use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
-use crate::store::transcripts::{Find, Row};
+use crate::store::transcripts::{Find, Read, Row};
 use anyhow::Result;
 use std::ops::ControlFlow;
 
@@ -416,13 +416,29 @@ impl Store {
     /// and an echo only counts when an authoritative Cowboy `prompt_dispatches`
     /// row backs the cmid: a client-authored message that reused the
     /// `session-notice:` prefix never proves a Controller notice was handed off.
+    /// A dispatched notice whose echo may be a row that this release cannot
+    /// decode counts, because it must not go out again.
     pub async fn has_peer_notice_echo(&self, sender: &str, cmid: &str) -> Result<bool> {
         let echoed = {
             let mut rows = self.transcript(sender).await?;
-            let echoes = rows.find(&echoes(cmid)).await?;
-            echoes.iter().any(|row| notice_origin(row, true))
+            let mut echoed = rows.unclear_echo(cmid, None).await?.is_some();
+            if !echoed {
+                let echoes = rows.find(&echoes(cmid)).await?;
+                echoed = echoes.iter().any(|row| notice_origin(row, true));
+            }
+            echoed
         };
-        Ok(echoed && self.trusted_peer_dispatch(sender, cmid).await?)
+        let Some((dispatched_at_ms, returned)) = self.trusted_peer_dispatch(sender, cmid).await?
+        else {
+            return Ok(false);
+        };
+        if echoed || returned {
+            return Ok(echoed);
+        }
+        let claim = self.claim(sender, cmid, dispatched_at_ms).await?;
+        let mut rows = self.transcript(sender).await?;
+        let unclear = rows.unclear_echo(cmid, Some(&claim)).await?;
+        Ok(unclear.is_some())
     }
 
     /// Cold proof for failed-launch cleanup. Unlike the watch's result read,
@@ -442,7 +458,12 @@ impl Store {
                 ..Find::default()
             };
             let mut completed = false;
-            rows.each(ends, |end| {
+            // A later completed turn counts as well, so an end that this release
+            // cannot decode is passed over.
+            rows.each_read(ends, |end| {
+                let Read::Row(end) = end else {
+                    return ControlFlow::Continue(());
+                };
                 let reason = end.text("/stop_reason").unwrap_or_default();
                 let reason = reason.replace('_', "").to_ascii_lowercase();
                 completed = matches!(reason.as_str(), "endturn" | "done");
@@ -455,28 +476,34 @@ impl Store {
             .await?;
             completed
         };
-        Ok(consumed && self.trusted_peer_dispatch(sender, cmid).await?)
+        Ok(consumed && self.trusted_peer_dispatch(sender, cmid).await?.is_some())
     }
 
-    /// Whether the Controller itself dispatched the prompt as a peer notice.
-    async fn trusted_peer_dispatch(&self, session: &str, cmid: &str) -> Result<bool> {
+    /// Whether the Controller itself dispatched the prompt as a peer notice:
+    /// when, and whether the worker returned it.
+    async fn trusted_peer_dispatch(
+        &self,
+        session: &str,
+        cmid: &str,
+    ) -> Result<Option<(i64, bool)>> {
         let origin = serde_json::to_string(&DeliveryOrigin::cowboy("session_notice"))?;
-        let query = "SELECT EXISTS (SELECT 1 FROM prompt_dispatches \
-                     WHERE session_id = $1 AND cmid = $2 AND origin = $3)";
+        let query = "SELECT dispatched_at_ms, CAST(undelivered_retired AS BIGINT) \
+                     FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2 AND origin = $3";
         macro_rules! dispatched {
             ($db:expr) => {
-                sql::query_scalar(query)
+                sql::query_as(query)
                     .bind(session)
                     .bind(cmid)
                     .bind(origin)
-                    .fetch_one(&$db.pool)
+                    .fetch_optional(&$db.pool)
                     .await?
             };
         }
-        Ok(match &self.backend {
+        let found: Option<(i64, i64)> = match &self.backend {
             StorageBackend::Postgres(db) => dispatched!(db),
             StorageBackend::Sqlite(db) => dispatched!(db),
-        })
+        };
+        Ok(found.map(|(at_ms, returned)| (at_ms, returned != 0)))
     }
 
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {

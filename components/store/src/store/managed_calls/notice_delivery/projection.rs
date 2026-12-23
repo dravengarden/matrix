@@ -1,5 +1,6 @@
 //! Live transcript event and transcript-clear projection into `managed_call_notices`.
 
+use super::moved::{Answers, Asks};
 use super::{
     Result, accept_echo_sql, echo_origin_compatible, is_completed_turn_stop_reason, kind_key,
     kind_table, notice_kind_or_call,
@@ -10,7 +11,7 @@ use crate::store::observed_sql as sql;
 
 /// `(table, unqualified delivery key, table-qualified delivery key)` of every
 /// durable notice ledger.
-fn notice_tables() -> impl Iterator<Item = (&'static str, String, String)> {
+pub(super) fn notice_tables() -> impl Iterator<Item = (&'static str, String, String)> {
     NoticeKind::ALL.into_iter().map(|kind| {
         let table = kind_table(kind);
         (table, kind_key(kind, None), kind_key(kind, Some(table)))
@@ -130,6 +131,7 @@ macro_rules! project_events_fn {
             update: &serde_json::Value,
             seq: i64,
             now_ms: i64,
+            moved: Option<&mut Answers>,
         ) -> Result<()> {
             // Steering injected into the current turn shares the active turn
             // boundary and must not supersede an accepted notice.
@@ -191,6 +193,36 @@ macro_rules! project_events_fn {
                         .execute(&mut **tx)
                         .await?;
                 }
+            } else if let Some(answers) = moved {
+                for (table, key, _) in notice_tables() {
+                    let accepted_sql = format!(
+                        "SELECT {key}, echo_seq FROM {table} \
+                         WHERE parent_session_id = $1 AND state = 'accepted' \
+                           AND echo_seq IS NOT NULL AND echo_seq < $2"
+                    );
+                    let accepted: Vec<(String, i64)> = sql::query_as(&accepted_sql)
+                        .bind(&envelope.session_id)
+                        .bind(seq)
+                        .fetch_all(&mut **tx)
+                        .await?;
+                    let supersede_sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'unknown', reason = 'superseded_by_user_turn', \
+                             updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         WHERE parent_session_id = $1 AND {key} = $2 AND state = 'accepted'",
+                        $max_fn
+                    );
+                    for (cmid, echo_seq) in accepted {
+                        if answers.ended(&cmid, echo_seq, seq, Asks::UntaggedPrompt)? {
+                            sql::query(&supersede_sql)
+                                .bind(&envelope.session_id)
+                                .bind(&cmid)
+                                .bind(now_ms)
+                                .execute(&mut **tx)
+                                .await?;
+                        }
+                    }
+                }
             } else {
                 // Contiguous untagged multi-block continuation chunks (such as a
                 // rollover preamble followed by the notice text) belong to the
@@ -234,6 +266,7 @@ macro_rules! project_events_fn {
             seq: i64,
             stop_reason: &str,
             now_ms: i64,
+            mut moved: Option<&mut Answers>,
         ) -> Result<()> {
             let completed = is_completed_turn_stop_reason(stop_reason);
             let (next_state, reason) = if completed {
@@ -303,13 +336,17 @@ macro_rules! project_events_fn {
                     $max_fn
                 );
                 for (completion_id, echo_seq) in candidates {
-                    let (intervening,): (bool,) = sql::query_as(check_sql)
-                        .bind(session_id)
-                        .bind(echo_seq)
-                        .bind(seq)
-                        .bind(&completion_id)
-                        .fetch_one(&mut **tx)
-                        .await?;
+                    let intervening = if let Some(answers) = moved.as_deref_mut() {
+                        answers.ended(&completion_id, echo_seq, seq, Asks::TurnEnd)?
+                    } else {
+                        sql::query_scalar(check_sql)
+                            .bind(session_id)
+                            .bind(echo_seq)
+                            .bind(seq)
+                            .bind(&completion_id)
+                            .fetch_one(&mut **tx)
+                            .await?
+                    };
                     if !intervening {
                             sql::query(&promote_sql)
                                 .bind(session_id)
@@ -323,10 +360,14 @@ macro_rules! project_events_fn {
             Ok(())
         }
 
+        /// Settle notices by what the transcript says. `moved` answers for
+        /// `events` when the session's rows are in the ledger. An event that
+        /// comes twice changes nothing.
         pub(in crate::store) async fn $fn_name(
             tx: &mut sqlx::Transaction<'_, $db>,
             events: &[Envelope],
             now_ms: i64,
+            mut moved: Option<&mut Answers>,
         ) -> Result<()> {
             let mut relevant: Vec<&Envelope> = events
                 .iter()
@@ -356,10 +397,11 @@ macro_rules! project_events_fn {
                 let seq = i64::try_from(envelope.seq)?;
                 match &envelope.event {
                     Event::Update { update } => {
-                        $user_fn(tx, envelope, update, seq, now_ms).await?;
+                        $user_fn(tx, envelope, update, seq, now_ms, moved.as_deref_mut()).await?;
                     }
                     Event::TurnEnd { stop_reason, .. } => {
-                        $turn_end_fn(tx, &envelope.session_id, seq, stop_reason, now_ms).await?;
+                        let moved = moved.as_deref_mut();
+                        $turn_end_fn(tx, &envelope.session_id, seq, stop_reason, now_ms, moved).await?;
                     }
                     Event::Lifecycle {
                         status: Status::Crashed | Status::Interrupted | Status::Exited,

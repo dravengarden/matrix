@@ -42,13 +42,22 @@ pub(super) fn settle(
     live: &impl Live,
 ) -> Action {
     let settled = notice.state == NoticeDeliveryState::Unknown;
-    let NoticeEchoEvidence::Echoed {
-        echo_seq,
-        turn_completed,
-        superseded_by_user_turn,
-    } = evidence
-    else {
-        return settle_absent(notice, live);
+    let (echo_seq, turn_completed, superseded_by_user_turn) = match evidence {
+        NoticeEchoEvidence::Echoed {
+            echo_seq,
+            turn_completed,
+            superseded_by_user_turn,
+        } => (echo_seq, turn_completed, superseded_by_user_turn),
+        // It may have arrived, so it is never sent again.
+        NoticeEchoEvidence::Unclear if notice.state == NoticeDeliveryState::Enqueued => {
+            return Action::Unknown {
+                reason: "dispatch_unconfirmed",
+                echo_seq: None,
+                drop_copy: true,
+            };
+        }
+        NoticeEchoEvidence::Unclear => return Action::Leave,
+        NoticeEchoEvidence::Absent => return settle_absent(notice, live),
     };
     let unknown = |reason| Action::Unknown {
         reason,

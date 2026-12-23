@@ -22,6 +22,8 @@ pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
 mod recovery_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unreadable_tests;
 
 const RECOVERY_PAGE_SIZE: i64 = 200;
 const MAX_CONFLICT_RETRIES: usize = 3;

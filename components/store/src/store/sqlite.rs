@@ -4826,7 +4826,8 @@ impl SqliteStorage {
                 .await
                 .context("INSERT SQLite notification intent")?;
         }
-        super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms()).await?;
+        super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms(), None)
+            .await?;
         super::turn_cache_facts::project_events_sqlite(
             &mut transaction,
             events,
