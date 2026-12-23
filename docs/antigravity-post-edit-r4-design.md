@@ -13,10 +13,10 @@ and all 20 Round 3 implementation refinements (`call-a3786da36d6cd20f44ba1423`):
   running AFTER `ensureConnected()` and immediately BEFORE `socket.send()`;
   refused large-edit staged payloads clean up via non-fencing `fs/remove`.
 - **R3-H4:** Accurate transport scope — **zero** diagnostic bytes enter the
-  runtime Machine (OVH) <-> Controller primary WebSocket (independent HTTPS
+  runtime Machine (Studio) <-> Controller primary WebSocket (independent HTTPS
   `POST /api/machine/post-edit-inspect`), while Controller -> Target Machine
   reuses Matrix's existing `SessionReadScope` + `zed` `AdapterRequest`
-  (loopback on Hawk, identical to Claude/Codex `code.post_edit`).
+  (loopback on Workshop, identical to Claude/Codex `code.post_edit`).
 - **R3-H5 / R3-H6:** `POST_EDIT_TARGET_SLOTS(4)` permit is moved into the
   spawned target observation task so an HTTP timeout never releases it before
   target settlement; `acquire::acquire_on_scope` uses `zed_session::agent_buffer_request_on_connection`
@@ -96,7 +96,7 @@ Matrix's proven production primitives:
 | 5 | High | H6: Authorization can expire after `fileLocks` check during `current()`, `payloadDirectory()`, or `fs/writeFile` | **Closed in `Facade` (§6.3):** Re-run `assertAuthorizedBeforeEffect()` (signal, turn, `modeGuard.confirm()`, read/invalidation fence) immediately before **every** effect enqueue (`current`, `payloadDirectory`, `fs/writeFile`, and `process/start`), cleaning up any staged `--request-file` payload if apply is refused; retain settlement from `process/start` admission onward. |
 | 6 | High | H14: Duplicate refusal's backpressured `send` can outlive `activeCalls` deletion in original's `finally` | **Closed in `serveMcp` (§6.4):** Store the chosen `sendPromise` on `entry` synchronously under the `!entry.committed` latch; original `finally` awaits `entry.sendPromise` before deleting `activeCalls[callKey]`. |
 | 7 | High | H9: Selected diagnostic WS send can stall primary `machine_transport` writer for 15 s / close primary WS | **Eliminated by Decision 2A (§3.5):** `machine_cli <-> Controller` uses independent HTTPS `POST /api/machine/post-edit-inspect`; zero diagnostic bytes ever touch the primary Machine WebSocket. |
-| 8 | High | H9: Controller -> Target Machine RPC still uses shared reliable `AdapterRequest`/`AdapterResponse` | **Closed by Decision 1A + §4.2:** Controller -> Target reuses existing `SessionReadScope` + `diagnostics::read` (co-located on Hawk for OVH sessions; identical to Claude/Codex `code.post_edit`), bounded by dedicated per-target `POST_EDIT_TARGET_SLOTS = 4` held through settlement + single-path limit + strict remaining-deadline gating before each step. |
+| 8 | High | H9: Controller -> Target Machine RPC still uses shared reliable `AdapterRequest`/`AdapterResponse` | **Closed by Decision 1A + §4.2:** Controller -> Target reuses existing `SessionReadScope` + `diagnostics::read` (co-located on Workshop for Studio sessions; identical to Claude/Codex `code.post_edit`), bounded by dedicated per-target `POST_EDIT_TARGET_SLOTS = 4` held through settlement + single-path limit + strict remaining-deadline gating before each step. |
 | 9 | High | H8: Target adapter timeout releases permit while native work continues | **Closed in Controller (§4.2):** Hold per-target `POST_EDIT_TARGET_SLOTS` (`4`) `OwnedSemaphorePermit` inside the spawned read task until the underlying `diagnostics::read` future conclusively settles (returns or hits the existing adapter bound), never releasing early on HTTP caller disconnect or 4 s timeout. |
 | 10 | High | H3/H12: Policy revocation unfenced between steps; async store check runs after live checks; pre-reply can't undo baseline commit | **Closed in Controller (§4.1):** Run `authorize_step()` (async `read_parent` + `superagent::restricted` FIRST, followed synchronously with zero intervening `.await` by live `worker` + exact `turn_id` + `trust.current` + `session::current` + deadline check) before admission, before `acquire`, before `refresh`, before each poll, and immediately before the synchronous baseline commit & response construction. |
 | 11 | High | H7: Staged Zed Plugin rollout breaks exact JSON check on `AgentAcquisitionSupport` | **Eliminated by Decision 1A:** `plugins/zed/adapter` and `AgentAcquisitionSupport` are **unchanged**. |
@@ -175,7 +175,7 @@ boundary as public `cowboy.code.diagnostics` and Claude/Codex
     background commands, binary/non-UTF-8 writes, and any mutation of
     `ExecutionRequest` ledgers, `RelayGuard`, or `UncertainEffect`.
 
-### 2.3 End-to-End Flow (Zero Primary-WS Traffic, 1 OVH<->Hawk HTTPS RTT)
+### 2.3 End-to-End Flow (Zero Primary-WS Traffic, 1 Studio<->Workshop HTTPS RTT)
 
 ```text
 agy (MCP tools/call EditFile/WriteFile)
@@ -772,7 +772,7 @@ In `components/provider-runtime/packages/antigravity-acp/{plan-gate.mjs,proxy.mj
 
 ### 7.1 Populated-Ledger Fallback Recovery Verification (H5, R2-M9)
 
-Before any Hawk or OVH Machine rollout carrying R4 (or combined R4 + R2):
+Before any Workshop or Studio Machine rollout carrying R4 (or combined R4 + R2):
 
 1. Inventory and pin by SHA-256 **every** selectable fallback worker binary
    (automatic `previous.conf`, manual release rollback target, and every
@@ -802,7 +802,7 @@ Before any Hawk or OVH Machine rollout carrying R4 (or combined R4 + R2):
 - Because `components/wire/src/runtime_wire.rs` changes (`Runtime 9`) affect
   `retained-worker-interface-compatible`, keep all commits on isolated branch
   `feat/agy-post-edit-r4` until full gates, code review, and explicit owner
-  approval for the coordinated `inputs.cowboy-workers` pin advance + Hawk/OVH
+  approval for the coordinated `inputs.cowboy-workers` pin advance + Workshop/Studio
   rollout (or combined R4 + R2 pin advance).
 
 ---
@@ -885,8 +885,8 @@ passed on isolated canary launch argv to `facade-relay.mjs`, never via
   `POST /api/machine/post-edit-inspect` and logged on Controller's
   `cowboy.code.post_edit_inspect` event (absent in production).
 
-Run live acceptance on a dedicated free-tier Antigravity canary account on OVH
-against a Hawk worktree:
+Run live acceptance on a dedicated free-tier Antigravity canary account on Studio
+against a Workshop worktree:
 
 1. **Positive control (Language Servers ON)**:
    - Unread file `b` defines a symbol emitting a fresh session-unique nonce in

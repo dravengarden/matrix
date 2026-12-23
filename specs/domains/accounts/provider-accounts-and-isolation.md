@@ -318,7 +318,7 @@ An Anthropic subscription always requires the single host-pinned Machine.
 Only verified predecessor records omitting both fields resolve legacy
 `claude-code` to `claude-code.anthropic` and `machine_native`. Reject
 missing or unknown custody otherwise, portable projection and any
-conflicting evidence. Preserve `claude-code=ovh` through Backend lookup.
+conflicting evidence. Preserve a `claude-code=<machine>` pin through Backend lookup.
 Missing pin denies every identity use, including on rollback.
 
 | Decision 0 test row | Assertion |

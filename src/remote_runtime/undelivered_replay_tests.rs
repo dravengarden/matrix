@@ -90,7 +90,7 @@ impl Controller {
         worker.worker_epoch = EPOCH.into();
         worker.state = WorkerState::Running;
         let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker]);
-        *runtime.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+        *runtime.shared.native_store.lock() = Some(("workshop".into(), store.clone()));
         Self {
             hub,
             runtime,
@@ -204,7 +204,7 @@ async fn a_replayed_return_does_not_pull_back_a_prompt_that_was_sent_again() {
 
     let first = Controller::start(&store, Vec::new());
     let mut meta = first.hub.session_info("s").unwrap().meta;
-    meta.machine_id = "hawk".into();
+    meta.machine_id = "workshop".into();
     store.insert_session(&meta).await.unwrap();
     first
         .dispatch(&store, text("from the owner"), "cmd-1")

@@ -1,7 +1,7 @@
 # Machine installation attempts
 
 Status: reader and finite protocol-19 writer
-[published and activated on Hawk](releases/plugin-install-writers-2026-09-14.md),
+published and activated on Workshop,
 2026-09-14, after both lanes' actual recovery/cold reader floors were accepted.
 The [Service schema-two bridge](plugin-install-journal.md) binds observed targets
 and atomically stores exact receipts, without a protocol-seven fallback.

@@ -93,13 +93,13 @@ These tests establish Matrix protocol behavior, not restoration of a particular
 upstream CLI's on-disk native history, complete Controller/Machine installation,
 or release acceptance. The live native-history evidence below is a separate
 acceptance check. The signed 3.1.14/1.2.2 production installation is recorded
-in [the publication receipt](releases/plugin-publication-2026-09-07.md), not in
+in the publication receipt, not in
 this earlier preparation snapshot.
 
 ## Live native-history acceptance — 2026-09-08
 
 With Controller and both Machines on clean `6edd2936`, the approved product
-device used the existing idle-only reload endpoint for two visible Hawk Codex
+device used the existing idle-only reload endpoint for two visible Workshop Codex
 sessions: `sess-1788587997563` and `sess-1788749947513`. Each explicitly selected
 installed 3.1.14 (`sha256:293ae7ce9aeee75a1dbb88557d66466c4e9b35786988bb324c8d854d5d43fb55`)
 from 3.1.8. Both returned 202 and reached Running with their original native ID
@@ -177,7 +177,7 @@ All eight disappeared from Product metadata (404), acquired durable soft-delete
 timestamps and had their worker units collected. The before/after active-ID set
 differs by exactly those eight. The eleven migrated sessions and this current
 session retain their binding, native ID and queue/draft counts; all twelve
-workers remain active. The new audit has no retained unbound Hawk session and
+workers remain active. The new audit has no retained unbound Workshop session and
 only the current 3.1.8 turn awaiting its idle-only upgrade.
 
 `legacy-cleanup-accepted-1788817918522.json`, SHA-256

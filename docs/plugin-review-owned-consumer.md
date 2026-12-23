@@ -23,8 +23,8 @@ values fail closed. Once this mounted Session view observes Owned, later
 manifests cannot downgrade it. Unsupported native preparation/read/synchronization
 fails visibly without legacy fallback. This consumer does not upgrade
 protocol-19 Machines or install the signed Zed `1.9.0` native pair; those are
-separate maintenance/installation boundaries. Hawk's later
-[working-diff release observation](releases/review-owned-diff-2026-09-17.md)
+separate maintenance/installation boundaries. Workshop's later
+working-diff release observation
 records an already-active protocol-20 Machine, still with Zed 1.8. Manifest
 selection alone is not complete native-path acceptance.
 
@@ -100,7 +100,7 @@ activate those components on a registered Machine, establish real LSP freshness,
 recover abandoned owners or accept a physical device. Preserve all existing
 browser ownership, product-context, synchronization and cleanup regressions.
 
-The [2026-09-17 Controller/Web delivery](releases/review-owned-consumer-2026-09-17.md)
+The 2026-09-17 Controller/Web delivery
 records the complete gate, 44 browser cases, two actual eleven-group process
 runs and production continuity. The active protocol-19 Machine and Zed 1.8
 were not upgraded; conditional consumer delivery is not their native cutover.

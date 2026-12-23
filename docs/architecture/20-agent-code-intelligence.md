@@ -125,14 +125,13 @@ consumers of the [Code Review Engine](19-code-review-engine.md) capabilities.
   cleanup visits are bounded and rotate past unconfirmed outcomes. Transport
   loss abandons the old route without claiming native thread exit or redirecting
   cleanup. The exact protocol-42 candidate passed native Codex/Claude execution,
-  recovery, Provider coexistence, logs and connected Code acceptance
-  ([receipts](../experiments/code-observer-worker-pin-2026-11-07.json)).
-  Hawk Machine and Controller activation of `84b6e45bf` both recorded
+  recovery, Provider coexistence, logs and connected Code acceptance.
+  Workshop Machine and Controller activation of `84b6e45bf` both recorded
   `succeeded` / `committed`. Running executables matched the exact releases;
   all four Machines reconnected. A temporary Go probe returned its exact
   content hash, `document_current` and the expected `UndeclaredName`; Machine
   fd inspection separately confirmed an inotify observer of this Session root.
-  The probe was removed after verifying its hash. Two retained Hawk Sessions
+  The probe was removed after verifying its hash. Two retained Workshop Sessions
   underwent managed generation cutover and returned to `running`, unpaused
   with empty queues; their old worker PIDs were not preserved. A third earlier
   worker PID had also ended, without evidence here attributing its exit.
@@ -247,14 +246,14 @@ to a standing continuation or enabled as production background watching.
   evidence only; the input frontier for dependencies and configuration is
   still open, so nothing reports `fresh`.
 
-  Hawk's gopls v0.22.0 does not advertise diagnostic pull. A direct stdio
+  Workshop's gopls v0.22.0 does not advertise diagnostic pull. A direct stdio
   probe on 2026-11-06 showed that its pushed diagnostics omit the version for
   `didOpen` version 0, but include version 1. Private server 1.11.0 starts
   document versions at 1 and only treats a publication as versioned when the
   exact LSP snapshot is retained. Zed's special version-0 fallback when no
-  snapshot exists is not analysis evidence. Hawk's production MCP route returned
+  snapshot exists is not analysis evidence. Workshop's production MCP route returned
   `document_current` for gopls after the 1.26.0 installation and Controller
-  activation; see the [exact release evidence](../releases/zed-initial-version-2026-11-06.md).
+  activation.
   This remains document evidence, not project freshness.
 
 ### Acquisition: gated
@@ -311,7 +310,7 @@ the old process group remains measurable until its last owner releases it.
 A stop request is not evidence of zero descendants. Navigation and
 synchronization Unknowns keep their own fences.
 
-Hawk activated this admission and runtime replacement implementation from
+Workshop activated this admission and runtime replacement implementation from
 `35d9effa0fd9477a58e05e43bbfc75cc7f99a57c` on 2026-11-06. Controller transaction
 `1793969604518101125-35d9effa0fd9` and Machine transaction
 `1793969644803941790-35d9effa0fd9` both reported `succeeded` / `committed`;
@@ -333,7 +332,7 @@ that owner. Independently authorized recovery of those uncertain holdings
 remains separate work. This is Machine-process state, not persistence across
 a Machine restart.
 
-Hawk activated the Machine-owned idle cleanup and retained process retirement
+Workshop activated the Machine-owned idle cleanup and retained process retirement
 from `2b154933ef0313f2590acf4a3ce0ab41fd1d68ea` on 2026-11-06. Controller
 transaction `1793977879629449763-2b154933ef03` and Machine transaction
 `1793977908771016764-2b154933ef03` both reported `succeeded` / `committed`,
@@ -353,14 +352,14 @@ The separate worker candidate from that same revision subsequently passed
 Codex native execution (34 checks), Claude native execution (96), managed
 read-only Claude (7), session/recovery (39), logs (11), connected Code (38),
 and both Providers' distinct-generation coexistence and descendant drain.
-The [immutable acceptance record](../experiments/code-worker-pin-2026-11-06.json)
+The immutable acceptance record
 binds `worker-39e0360cdcbff26cfa61` and the supplied release artifacts. These
 isolated fixtures use no production credentials and do not establish a
 production pin activation. The session fixture uses a short `/tmp` root;
 the initial long Nix-shell temporary path failed Unix socket startup before
 the scenario ran and is not included as accepted evidence.
 
-Hawk subsequently activated pin commit
+Workshop subsequently activated pin commit
 `53fcbb9500cc8648298ec221dbdd9f810a800615`, transaction
 `1793980312127758480-53fcbb9500cc` (`succeeded` / `committed`). Both existing
 idle workers actually cut over from `worker-4f248c87703274b63cd9` to
@@ -369,7 +368,7 @@ arguments and Machine cutover logs. Six missing-file production reads left
 `tracked: 0`; four subsequent existing Go files each returned `acquired: true`
 and `document_current`. The Machine reconnected ready, `/healthz` returned
 `ok`, and the public SPA returned HTTP 200 with `no-store`. This accepts the
-Hawk worker cutover, not an upgrade of the current OVH-hosted Provider session.
+Workshop worker cutover, not an upgrade of the current Studio-hosted Provider session.
 
 Automatic acquisition now preflights regular files before selecting a runtime
 or reserving an owner. Missing files, directories and symlink components return
@@ -384,7 +383,7 @@ launch a backend before the automatic acquisition budget. Reads through an
 already configured legacy socket retain their existing behavior; this does not
 launch a process or confer new buffer ownership.
 
-Hawk activated the cold-read guard from
+Workshop activated the cold-read guard from
 `a408035c6cb1fbf174d006c1ad1efab900f091f4`, transaction
 `1793981545889231556-a408035c6cb1` (`succeeded` / `committed`). Starting with
 no installed Zed processes, two missing-file production observations returned
@@ -418,10 +417,10 @@ operations retain their fence. Once independently authorized recovery has
 confirmed cleanup, the old lease can retire even if a later attempt is pending,
 without querying or clearing the later attempt. This is an owned-reference
 recovery improvement, not Machine restart persistence or legacy maintenance.
-On 2026-11-07 Hawk installed this release from
+On 2026-11-07 Workshop installed this release from
 `941b6b790dd8fddace7467d67260f71c6424b97e`, composite digest
 `64fbaff7169bbe9b82f89cd222ff46bfb19bf0abd11205f9b08e52148ed44dba`,
-through `hawk-zed-1-32-0-open-recovery` (completed/applied). The complete
+through `workshop-zed-1-32-0-open-recovery` (completed/applied). The complete
 gate passed, including 159 adapter tests. The exact static native pair proved
 that querying a real failed Open retires its original lease without replay,
 while independently prepared replacement and known-buffer owners still work.
@@ -429,7 +428,7 @@ Signed installation/drain, actual active/recovery Catalog readers and all
 three published URL digests passed. A production MCP probe retained matching
 content/diagnostics initially and `stale`/`changed` after a disk edit; its
 summary preserved the reason and its temporary file was removed. Controller
-PID 1875594 and both existing Hawk workers were unchanged, health and SPA
+PID 1875594 and both existing Workshop workers were unchanged, health and SPA
 checks passed, and all four Machines were online. Unknown failure injection
 is isolated native-fixture evidence, not a production-session experiment.
 
@@ -457,11 +456,11 @@ gate, 163 adapter tests (two ignored), 84 focused Machine tests (four ignored),
 and the immutable native pair. The latter discarded an actual Close reply,
 queried its original reference, reopened the same owner, and proved that the
 old Execute preserved the replacement. Signed install/drain, both actual
-Controller Catalog readers and all published URL hashes passed. Hawk activated
+Controller Catalog readers and all published URL hashes passed. Workshop activated
 the resident Machine in transaction `1794031492207402104-db286dddca70`, retaining
 worker generation `worker-39e0360cdcbff26cfa61`; the two existing worker PIDs,
 executables and arguments and Controller PID were unchanged. Installation
-`hawk-zed-1-33-0-legacy-release` completed/applied, and inventory reports 1.33.0
+`workshop-zed-1-33-0-legacy-release` completed/applied, and inventory reports 1.33.0
 active with composite digest
 `sha256:a3c81fb50d05b536ef4d4b1fd9090c199a6af9059cbe37cea271fe1f0da50b15`.
 A temporary production Go probe matched its exact source SHA and returned
@@ -485,11 +484,11 @@ Renewal itself does not sample resources or select a runtime: the existing
 owner remains charged, and only new acquisitions need resource admission.
 An original Open that is still unconfirmed returns an error rather than the
 absent-owner reply, preserving the Controller's original idle Close attempt.
-Hawk activated source `649f034c6aec034b0e18f4aae715fceed342e7ce`: Machine
+Workshop activated source `649f034c6aec034b0e18f4aae715fceed342e7ce`: Machine
 transaction `1794035146041326035-649f034c6aec` and Controller transaction
 `1794035632700203074-649f034c6aec` both succeeded/committed. Health and SPA
 returned HTTP 200, the SPA remained `no-store`, all four Machines were online,
-and both existing Hawk worker PIDs, executables and arguments were unchanged.
+and both existing Workshop worker PIDs, executables and arguments were unchanged.
 The first post-restart probe returned `not_open`; the next three returned
 `document_current` / `matching` with the same native instance, buffer and exact
 source SHA. Warm round trips were 259 and 270 ms in this small observation,
@@ -509,7 +508,7 @@ Open's fence. Legacy release preparation also refuses while Open is unresolved.
 A regression failed against 1.33.0 and passed after this guard. The full gate,
 166 adapter tests (two ignored), immutable native pair, signed install/drain,
 Catalog readers, signature and published URL hashes passed. Installation
-`hawk-zed-1-34-0-open-close-fence` completed/applied and inventory confirmed
+`workshop-zed-1-34-0-open-close-fence` completed/applied and inventory confirmed
 1.34.0 active, composite digest
 `sha256:f568d3e395c52c83184243f8c584294ab8c21fea3afd9b4f90c9214ecaeb1e07`.
 
@@ -526,14 +525,14 @@ Source `3056f09dd5dfde8819f0d126934320b9da82035b` passed the full gate,
 166 adapter tests (two ignored), immutable native pair and signed installation/
 drain. Both actual active/recovery Controller Catalog readers accepted the
 publication; independent production signature and all public URL hashes passed.
-Installation `hawk-zed-1-35-0-prepared-release` completed/applied with revision
+Installation `workshop-zed-1-35-0-prepared-release` completed/applied with revision
 `installation-85115af72b7fc502386c275092b56e1ac0634fd06922d10baa8b205d0e0627ca`.
-Hawk inventory reports 1.35.0 active, composite digest
+Workshop inventory reports 1.35.0 active, composite digest
 `sha256:f00af7bdef6261b0c2cd6bdcbf9c3d74f034f1f6503fdda76ab3d633cb406734`.
 The production Go probe returned `document_current` / `matching`, exact SHA
 `e9d99d3a5185fc16770f7794a78c25ed715d2a2f0060371a63c4eab7f044ce5b`, and
 `UndeclaredName`; it was removed after checking those bytes. Health remained
-HTTP 200 and both existing Hawk workers retained their PIDs, executables and
+HTTP 200 and both existing Workshop workers retained their PIDs, executables and
 arguments. No Controller or Machine restart was needed for this Plugin update.
 
 Zed 1.36.0 subsequently accepted the bounded native Open journal correction:
@@ -555,7 +554,7 @@ This does not recover an unfinished native Open or an unknown worktree effect.
 The complete pinned gate passed, as did the installed native fault-injection
 fixture that discards the successful Open reply and releases that original,
 nonzero buffer ID. Its resource admission is synthetic; it does not prove host
-resource admission. Hawk activated the host release on 2026-11-07, transaction
+resource admission. Workshop activated the host release on 2026-11-07, transaction
 `1794040894952929953-1d47b85e08f6` (`succeeded` / `committed`), retaining
 `worker-39e0360cdcbff26cfa61`. Both existing worker PIDs, executables and arguments,
 and the Controller PID, were unchanged. Health, version and SPA checks passed;
@@ -579,7 +578,7 @@ Source `a1aee90dc2196245bc26fc422f4ff670665d3171` passed the complete pinned gat
 the exact static 1.37.0 adapter / 1.14.0 server pair and temporary signed
 installation/drain conformance. Actual Controller active/recovery Catalog readers
 accepted the bound release; its signature and public package/runtime hashes were
-verified independently. Hawk operation `hawk-zed-1-37-0-unfinished-open` completed
+verified independently. Workshop operation `workshop-zed-1-37-0-unfinished-open` completed
 with Machine receipt `applied`, installation
 `installation-77598a26bb6c52c2ba125a796647c60b143502a1a662afdf984e8f918a437163`,
 composite digest
@@ -628,12 +627,12 @@ The temporary installed fixture discards the actual successful acquisition
 reply and confirms original cleanup plus maintenance retirement. Its synthetic
 resource admission does not prove host resource admission.
 
-Hawk activated the compatible Machine host first, transaction
+Workshop activated the compatible Machine host first, transaction
 `1794048124208384270-7c8a73a49310` (`succeeded` / `committed`), retaining
 `worker-39e0360cdcbff26cfa61` and both journal writers disabled. Actual Controller
 active/recovery Catalog readers accepted the signed publication; the signature
 and all public artifact hashes were verified independently. Operation
-`hawk-zed-1-38-0-worktree-acquisition` then completed with Machine receipt
+`workshop-zed-1-38-0-worktree-acquisition` then completed with Machine receipt
 `applied`, installation
 `installation-38f3a3e9813e7c3bd9a66465e54f6e97257a4fc462a8173c12bdfee8dc6a6646`,
 composite digest
@@ -645,7 +644,7 @@ worker PIDs, executables and arguments and the Controller PID were unchanged;
 health, version and SPA checks passed and four Machines were online. Production
 did not inject reply loss, and this does not accept Machine-process-loss recovery.
 
-Hawk activated this maintenance observation from
+Workshop activated this maintenance observation from
 `bc6262f79936e1b75d7cc0ccc3d6af8a6afb9c60` on 2026-11-07, transaction
 `1794018627362793557-bc6262f79936` (`succeeded` / `committed`). The complete
 pinned gate passed. The host release retained `worker-39e0360cdcbff26cfa61`;
@@ -675,10 +674,10 @@ its existing closed diagnostic shape. These fields are inputs to future
 content-matched comparison, not a baseline or proof that an edit caused a
 diagnostic.
 
-Hawk installed signed Zed 1.29.0 on 2026-11-07 from
+Workshop installed signed Zed 1.29.0 on 2026-11-07 from
 `b54c20327552a414b528339510331e60cf8e511a`, composite digest
 `7d6b7ac044e6b3a1fef3a73c14abd67c24a9057d364acf60f898a24f20258f35`.
-The installation operation `hawk-zed-1-29-0-diagnostic-provenance` completed
+The installation operation `workshop-zed-1-29-0-diagnostic-provenance` completed
 with an applied Machine receipt. The exact static adapter/server passed native
 navigation, diagnostic identity, old owned-read compatibility and signed
 installation/drain fixtures. Active and rollback Controller readers accepted
@@ -703,10 +702,10 @@ diagnostic sets can carry this text identity too; missing or over-budget
 identity remains unavailable. Owned-read protocol one stays unchanged.
 This identifies the native mirror, which may differ from disk; it is not an
 immutable baseline capture, an analyzed-input frontier or causal attribution.
-Hawk installed the signed release from
+Workshop installed the signed release from
 `4b9bfee86af161d3b8b4dd827638fa5cbd3a4675`, composite digest
 `6256172e22e016268d90392458a71610c3c57d68636f6faa4146bdaeb1b4dd03`,
-through operation `hawk-zed-1-30-0-buffer-snapshot` (completed/applied).
+through operation `workshop-zed-1-30-0-buffer-snapshot` (completed/applied).
 Controller activation `1794024532993336903-4b9bfee86af1` succeeded and
 committed. The full pinned gate, exact static native pair, signed install/drain,
 active/recovery Catalog readers and published URL digest checks passed.
@@ -735,10 +734,10 @@ Per-server analysis and the captured native snapshot remain visible. No file
 is saved or reloaded, and source equality is not a project input frontier or
 an automatic synchronization grant.
 
-On 2026-11-07, Hawk installed that release from commit
+On 2026-11-07, Workshop installed that release from commit
 `998f199b52c12d27ade6439c4fb7b34e0bbf5c7b`, composite digest
 `722f143bbfbe5889a3a55196177ed4260a114f2d87f663b00ee536800bf6e64d`,
-through `hawk-zed-1-31-0-source-state` (completed/applied). Controller
+through `workshop-zed-1-31-0-source-state` (completed/applied). Controller
 activation `1794027421589112874-998f199b52c1` succeeded and committed.
 The full gate, 155 adapter tests, exact native pair (including a real bind
 mount refusal), signed installation/drain, active/recovery Catalog readers
@@ -748,7 +747,7 @@ content, then reported `stale`/`changed` after a disk edit while retaining
 the old native snapshot and diagnostic. The passive summary retained that
 reason. The source bytes were unchanged by observation and the fixture was
 removed. Health and SPA checks passed, all four Machines were online, and
-both existing Hawk worker PIDs and arguments were unchanged. This accepts
+both existing Workshop worker PIDs and arguments were unchanged. This accepts
 source mismatch detection, not watcher frontiers or automatic baselines.
 
 - Baselines are immutable, content-matched captures at a read or pre-write
@@ -769,7 +768,7 @@ source mismatch detection, not watcher frontiers or automatic baselines.
   recently observed first); a restart discards them. Pre-write capture waits
   for executor receipts, so a read boundary may precede several edits.
 
-  The read boundary shipped in `02d1da0c3`; Hawk's Controller runs it through
+  The read boundary shipped in `02d1da0c3`; Workshop's Controller runs it through
   the concurrent activation of descendant `270f49cd9`, transaction
   `1794123221502657538-270f49cd9f4c` (`succeeded` / `committed`), whose running
   executable matched the active release. A real MCP read of a temporary Go
@@ -808,7 +807,7 @@ source mismatch detection, not watcher frontiers or automatic baselines.
   executable matching the release. The signed package (composite
   `sha256:ccfe12562186857759f130aef1aa667d47f40149c3ffa50c7b37f833a05d641d`)
   was published with all three URLs matching their digests; operation
-  `hawk-zed-1-39-0-agent-refresh` completed with Machine receipt `applied`
+  `workshop-zed-1-39-0-agent-refresh` completed with Machine receipt `applied`
   (installation `installation-310bda29…`), 1.38.0 remaining the rollback
   generation. A real MCP read of a temporary Go file returned
   `document_current`/`no_baseline`; after a disk edit, one read (273 ms)
@@ -864,7 +863,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
 
 - **Claude.** Captured native research: while a Mod `$.http.fetch` is pending
   the native runtime processes no other work, including parent turns and
-  TaskStop (`docs/experiments/claude-native-agent-lifecycle-2026-10-06.json`).
+  TaskStop.
   So the Mod returns the canonical write result unchanged, never awaits
   analysis, and later consumes an already computed bounded result in short
   (≤1 s) exchanges, delivered as its own row through the existing async-note
@@ -904,14 +903,14 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   `deliver: true` (`introduced: 1`, `undefined: missingName`) after the edit.
   Claude Plugin 3.20.30 (composite
   `sha256:4b388ab6f31acacdbc8df80ff10e9a0db350cc7bb0947eb9bbf592c136137e5d`)
-  was published with all five URLs matching and installed on OVH by
-  `ovh-claude-code-3-20-30-post-edit` (`applied`; 3.20.27 is the rollback
+  was published with all five URLs matching and installed on Studio by
+  `studio-claude-code-3-20-30-post-edit` (`applied`; 3.20.27 is the rollback
   generation). A new 3.20.30 session wrote and then edited a Go file; its
   model had the row with `comparison: complete`, `introduced: 1` and the
   `UndeclaredName` message. It answered its own turn before noticing the row,
   so delivery is next-request, not synchronous. The session was trashed.
 - **Codex.** Existing research proves app-server-owned command hooks only, not
-  project-hook exclusion (`docs/experiments/codex-native-hooks-research-2026-10-05.json`).
+  project-hook exclusion.
   A hook is accepted only if conformance proves exact Matrix-owned hook hashes
   are trusted while project hooks are refused under the session's
   `trust_level: "trusted"`, and that it reaches the original execution binding
@@ -933,7 +932,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   controls refuse that mode before any effect; delivery then uses ordinary
   current-turn steering with the same turn target.
 
-  Hawk's Controller runs this from `1b9114700` (transaction
+  Workshop's Controller runs this from `1b9114700` (transaction
   `1794139112893649931-1b911470086f`, `succeeded` / `committed`; Web
   `bc59fbd81`). In a new Codex 3.5.21 session, the first run showed the
   pipeline reaching steering but `sleep 8` ended the turn first; the second
@@ -971,7 +970,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   only, so absence never means unchanged.
 
   Production acceptance (2026-11-09, Controller `ff70b1145`, Claude Plugin
-  3.20.33 installed on OVH by `ovh-claude-code-3-20-33-shell-push`, `applied`,
+  3.20.33 installed on Studio by `studio-claude-code-3-20-33-shell-push`, `applied`,
   after packaged worker 97/97 and managed 7/7 conformance): in a new Codex
   3.5.21 session and a new Claude 3.20.33 session, each created a clean Go
   file, slept, then changed it only with `sed -i`. The observer reported a gap

@@ -153,6 +153,13 @@ test("saved Identity order and Gemini meter survive reload without rounded windo
   );
 });
 
+test("without a saved choice every Identity shows 5h first", () => {
+  assertEquals(identityWindows(defaults, "a"), { meter: "auto", first: "5h" });
+  const saved = { ...defaults, usage_windows: ["a::auto::W::5h"] };
+  assertEquals(identityWindows(saved, "a").first, "W");
+  assertEquals(identityWindows(saved, "b").first, "5h");
+});
+
 test("an equal-revision inventory update uses the primary handle even after both Credentials are renamed", () => {
   const account = (id: string, handle: string) => ({
     id,
@@ -188,14 +195,10 @@ test("an equal-revision inventory update uses the primary handle even after both
   assertEquals(identityHandle(b!), "Husky");
   const cards = registeredUsageAccounts(null, linked, []);
   assertEquals(
-    cards.map((c) => [
-      c.title,
-      c.identity?.name,
-      identityWindows(defaults, c.identity!.id, c.identity!.name).first,
-    ]),
+    cards.map((c) => [c.title, c.identity?.name]),
     [
-      ["Renamed a", "Pika", "W"],
-      ["Renamed b", "Pika", "W"],
+      ["Renamed a", "Pika"],
+      ["Renamed b", "Pika"],
     ],
   );
   linked.registry.revision--;

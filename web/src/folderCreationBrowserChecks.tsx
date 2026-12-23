@@ -87,8 +87,8 @@ export function renderFolderCreationPreview(
   }) as typeof fetch;
   resetProviderCatalog();
   bindProductSyncPrincipal("defaults-fixture");
-  const parent = createSessionFolder("Suger", null, null, {
-    project: "suger",
+  const parent = createSessionFolder("Acme", null, null, {
+    project: "acme",
     machine: "hawk",
     provider: "claude-code",
     preset: "claude-code/opus-default",
@@ -173,7 +173,7 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
         "defaults start discoverable and collapsed",
       );
       check(
-        toggle()?.textContent?.includes("Inherits from Suger"),
+        toggle()?.textContent?.includes("Inherits from Acme"),
         "collapsed summary shows parent inheritance",
       );
       if (mobile) {

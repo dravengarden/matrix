@@ -996,8 +996,8 @@ mod tests {
             epoch: 1,
             admission_id: format!("adm-{instance}"),
             floor_digest: "a".repeat(64),
-            pinned_ipv4: Ipv4Addr::new(40, 160, 141, 233),
-            route_signature: "ipv4:40.160.141.233".into(),
+            pinned_ipv4: Ipv4Addr::new(192, 0, 2, 10),
+            route_signature: "ipv4:192.0.2.10".into(),
             vendor,
             option_2a_eligible: false,
         }
@@ -1103,8 +1103,8 @@ mod tests {
             boot_id: "boot-1111".into(),
             epoch: ep1,
             confinement_ok: true,
-            current_ipv4: Ipv4Addr::new(40, 160, 141, 233),
-            current_route_signature: "ipv4:40.160.141.233".into(),
+            current_ipv4: Ipv4Addr::new(192, 0, 2, 10),
+            current_route_signature: "ipv4:192.0.2.10".into(),
             current_floor_digest: "a".repeat(64),
             authority_expiry_boottime_secs: 1300,
             hard_limits_ok: true,
@@ -1265,7 +1265,7 @@ mod tests {
                 &hawk_floor,
                 &key,
                 LeaseVendor::Anthropic,
-                Ipv4Addr::new(192, 168, 0, 96),
+                Ipv4Addr::new(192, 168, 1, 10),
                 true,
             )
             .is_err()
@@ -1327,7 +1327,7 @@ mod tests {
                 .push((key.to_owned(), Some(unit.to_owned()), reason));
         })));
 
-        let ip = Ipv4Addr::new(40, 160, 141, 233);
+        let ip = Ipv4Addr::new(192, 0, 2, 10);
         let floor_digest = "a".repeat(64);
         let t0 = 1_000_u64;
         reg.register_fresh_lease(
@@ -1355,7 +1355,7 @@ mod tests {
                 now,
                 true,
                 Some(ip),
-                Some("ipv4:40.160.141.233"),
+                Some("ipv4:192.0.2.10"),
                 Some(&floor_digest),
                 false,
             );

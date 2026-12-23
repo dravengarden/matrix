@@ -24,7 +24,7 @@ fn fixture() -> (
         tx,
     );
     let binding = crate::execution_environment::fixture().decode().unwrap();
-    let profile = serde_json::from_value(json!({"schema":1,"service_id":control.service.as_str(),"session_id":"parent","runtime_machine":"ovh","execution_machine":"hawk","workspace_id":"cowboy","epoch":"b".repeat(32),"binding":{"name":"suger","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "c".repeat(64))},"tools":["fixture_read"]}})).unwrap();
+    let profile = serde_json::from_value(json!({"schema":1,"service_id":control.service.as_str(),"session_id":"parent","runtime_machine":"ovh","execution_machine":"hawk","workspace_id":"cowboy","epoch":"b".repeat(32),"binding":{"name":"acme","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "c".repeat(64))},"tools":["fixture_read"]}})).unwrap();
     (control, connection, rx, binding, vec![profile])
 }
 
@@ -150,7 +150,7 @@ async fn keeper_identity_precedes_descriptor_and_owner_retains_receipt() {
         panic!()
     };
     let handle = format!("native-{}", "e".repeat(32));
-    control.record_remote(&connection, MachineEvent::McpTransportResponse { request_id, response: json!({"handle":handle,"path":"/private/suger.json","descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":[{"name":"fixture_read","description":"Read","inputSchema":{"type":"object"}}]}}) });
+    control.record_remote(&connection, MachineEvent::McpTransportResponse { request_id, response: json!({"handle":handle,"path":"/private/acme.json","descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":[{"name":"fixture_read","description":"Read","inputSchema":{"type":"object"}}]}}) });
     let MachineCommand::McpTransport {
         request_id,
         request: TransportRequest::ConfirmNative { .. },
@@ -351,7 +351,7 @@ async fn colocated_plan_owns_all_receipts_and_requires_the_exact_same_command() 
             assert_eq!(
                 json!(owner.plan()),
                 json!({"schema":1,"command":"/local/bin/cowboy","bindings":[
-                {"name":"suger","descriptor":"/private/suger.json"},{"name":"second","descriptor":"/private/second.json"}]})
+                {"name":"acme","descriptor":"/private/acme.json"},{"name":"second","descriptor":"/private/second.json"}]})
             );
             assert!(commands.try_recv().is_err());
             drop(owner);

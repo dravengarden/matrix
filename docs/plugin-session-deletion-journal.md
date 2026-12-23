@@ -35,7 +35,7 @@ Ordinary and bootstrap builds stay read-only. No request, CLI flag or runtime
 environment variable can enable their writer. The dedicated
 `matrix-machine-writer-host-release` (retained workers) and
 `matrix-machine-writer-release` (the commit's own workers) compile the writer
-capability and exact clean Git revision into their native executable. On Hawk it also requires the
+capability and exact clean Git revision into their native executable. On Workshop it also requires the
 administrator-owned component profile to select that exact native executable
 and matching schema-1 writer source, plus a valid existing root reader floor
 for the configured Machine and exact namespace. Refusal occurs before journal
@@ -45,8 +45,8 @@ non-writable authority permissions are checked. The profile is rechecked before
 startup admission completes. This is startup selection, not a revocable lease
 against independent administrator or same-user actions.
 
-The [production writer release](releases/plugin-deletion-production-writer-2026-10-04.md)
-is active on Hawk with writer true and the accepted worker generation retained.
+The production writer release
+is active on Workshop with writer true and the accepted worker generation retained.
 Positive terminal-deletion acknowledgement follows file and directory sync;
 loaded decisions fence cold worker admission. Historical volatile deletes are
 not reconstructed or migrated. The exact old/new production writer matrix
@@ -67,7 +67,7 @@ already-healthy predecessor and Git-pinned candidate paths. Corrupt or dangling
 entries cannot be treated as absent state. Before a root floor is established,
 empty reader namespaces remain compatible with a legacy fallback; pending files
 are not committed evidence. The
-[owner writer-admission release](releases/plugin-deletion-owner-writer-admission-2026-10-04.md)
+owner writer-admission release
 records source guards and actual host activation while retaining the writer-disabled
 Machine. Release metadata does not enable its runtime writer.
 
@@ -96,7 +96,7 @@ selected recovery revision. Selection retains an independent GC root and
 archives the original decision before replacing the journal. It changes no
 success receipt before the existing rollback, health and pinning engine runs.
 Unavailable or changed selected targets never revive the predecessor. The
-[same-generation repair release](releases/plugin-machine-repair-2026-10-03.md)
+same-generation repair release
 records owner tests and activation; no production failure was seeded.
 
 The owner now bounds journal, success-receipt and existing recovery-selection
@@ -106,7 +106,7 @@ and limits bytes read after file metadata inspection. Journal/receipt JSON and
 reader declarations/floor require exact field names and reject duplicate or
 unknown keys, case aliases and trailing values. Existing canonical schema-1
 records remain readable. Refusal leaves owner evidence unchanged. The
-[bounded owner-state release](releases/plugin-owner-state-2026-10-03.md)
+bounded owner-state release
 records the parser/control fixtures and host activation. This does not add
 cross-generation or writer admission.
 
@@ -115,13 +115,13 @@ transaction IDs with the explicit repair command's generated-format rule.
 Missing, null, empty and malformed IDs refuse before recovery effects or
 history filenames can use them. Compatible recovery keeps the original ID even
 when the recovered revision changes. The
-[transaction identity candidate](releases/plugin-transaction-identity-2026-10-03.md)
-passed its gates and clean Hawk build, but host activation was initially refused
-before switching by two unrelated failed OVH observation units. Authorized
+transaction identity candidate
+passed its gates and clean Workshop build, but host activation was initially refused
+before switching by two unrelated failed Studio observation units. Authorized
 successor-revision observations subsequently passed 21/21 samples on each host.
 An obsolete JMS probe with removed test inputs was separately archived and
 retired with explicit user authorization; no JMS network acceptance is claimed.
-Owner source `e516fc8c` then activated successfully on Hawk with passing health
+Owner source `e516fc8c` then activated successfully on Workshop with passing health
 checks. Machine and Controller PIDs stayed unchanged; 16 of 17 worker/keeper
 PIDs were retained, with the remaining exited stale worker recycled by the
 existing broker on session revive. The host transaction's ordinary failed-unit
@@ -133,8 +133,8 @@ rewrite intent or mutate the profile. `recovery-selected` requires the
 Controller or Machine lane and a nonempty explicit target/revision, so loss of
 a selected target cannot revive the implicit predecessor. Existing valid
 commit and rollback replay remain unchanged. The
-[journal phase release](releases/plugin-journal-phase-2026-10-03.md) records
-three-lane rejection/reopen fixtures and successful Hawk owner activation at
+journal phase release records
+three-lane rejection/reopen fixtures and successful Workshop owner activation at
 Columbus source `193565d0`; no invalid production phase was seeded.
 
 Journal and success-receipt maintenance authority must agree with the lane:
@@ -144,9 +144,9 @@ recovery, active-revision acceptance or explicit repair effects. A later
 invocation's flag cannot substitute for the original record, and refusal does
 not rewrite authorization. Existing invocation requirements and valid replay
 remain unchanged. The
-[maintenance authority release](releases/plugin-maintenance-authority-2026-10-04.md)
+maintenance authority release
 records ten invalid-record fixtures, compatible production receipt inspection
-and successful Hawk owner activation at source `ab151b1e`; no invalid production
+and successful Workshop owner activation at source `ab151b1e`; no invalid production
 authorization was seeded.
 
 Published owner source `f5096b38` also requires clean direct children of
@@ -155,11 +155,11 @@ predecessor paths, sharing explicit recovery's path predicate. Prefix-only
 subdirectories, traversal and redundant separators refuse without normalization;
 empty optional predecessors keep bootstrap semantics. Existing manifest,
 lane and reader checks remain necessary. The
-[canonical store-root release](releases/plugin-store-root-2026-10-04.md)
-passed 32 path fixtures, its full gates and clean Hawk build. After explicit user
-instruction to go live, two terminated Stormbird tasks were archived and retired,
-preserving the paused wave and making no Stormbird rollout acceptance claim.
-Owner source `f5096b38` activated successfully on Hawk with passing health checks.
+canonical store-root release
+passed 32 path fixtures, its full gates and clean Workshop build. After explicit user
+instruction to go live, two terminated network tasks were archived and retired,
+preserving the paused wave and making no network rollout acceptance claim.
+Owner source `f5096b38` activated successfully on Workshop with passing health checks.
 Machine, Controller and all 17 worker/keeper PIDs were retained in the bounded
 samples; the host gate's ordinary failed-unit policy remains unchanged.
 
@@ -170,8 +170,8 @@ selection. Machine bootstrap remains a valid ordinary predecessor; explicit
 recovery retains candidate-only admission and never falls back. Interrupted
 recovery can persist its rolling-back intent before this refusal, so it does
 not preserve every structurally valid journal byte. The
-[rollback predecessor release](releases/plugin-rollback-predecessor-2026-10-04.md)
-records three-lane fixtures and successful Hawk owner activation at source
+rollback predecessor release
+records three-lane fixtures and successful Workshop owner activation at source
 `8ad13670`, with the 17 worker/keeper PIDs retained in bounded samples.
 
 Older host activators and older portable installers/launchers remain outside
@@ -183,17 +183,17 @@ Writer-release acceptance and the remaining recovery authorities are still
 open; production writing remains disabled. Release metadata is a build-owned
 claim, not authorization.
 
-The [activation authority audit](plugin-activation-authority.md) identifies the
+The activation authority audit identifies the
 actual unrestricted-root and same-user write bypasses. The user selected keeping
 sudo rights: administrators stay trusted, and supported deployment is constrained
 to the installed owner. Independent old root-capable tools and same-user portable
 installers are outside that guarantee; strong actor isolation is not selected.
 
-The [installed-owner release](releases/plugin-installed-owner-2026-10-04.md)
+The installed-owner release
 now pins supported dispatch to the installed immutable owner and retires the
 caller-built `candidate` transaction option before fetch/build/dispatch.
 Controller failed-rollback repair defaults to `installed`; owner changes use
-host releases. Hawk source `e4a2b363` activated successfully with unchanged
+host releases. Workshop source `e4a2b363` activated successfully with unchanged
 sudoers hashes, Machine/Controller PIDs and all 16 observed worker/keeper PIDs.
 This selected administrator boundary does not fence independent old root tools,
 and it opens no production writer or portable compatible-reader admission.
@@ -210,7 +210,7 @@ reader still refuses committed portable state, and the production writer stays
 off. The publication transcript is specified in
 [Machine operations](machine-operations.md#component-publication).
 
-The [signed reader-claim release](releases/plugin-portable-reader-claim-2026-10-04.md)
+The signed reader-claim release
 records complete gates, preserved v3 transcript/signature mutation fixtures and
 successful separate Controller/Machine activation at source `406471a2`. All
 16 observed worker/keeper PIDs were retained; only each owning daemon restarted
@@ -253,9 +253,7 @@ tools; cache pruning retains its anchor. Floor-bearing installation and recovery
 remain closed; the signed enrolled refresh described below preserves a complete
 authenticated selected cache and the existing floor.
 The current bootstrap diagnostic advertises `host_cache_guard: 2` and is checked
-against both committed-state and floor refusal fixtures before installation.
-See the [portable floor release](releases/plugin-portable-reader-floor-2026-10-04.md).
-See the [cached-startup release](releases/plugin-host-startup-integrity-2026-10-04.md). The [staged-host integrity release](releases/plugin-host-cache-integrity-2026-10-04.md)
+against both committed-state and floor refusal fixtures before installation. The staged-host integrity release
 records that narrower boundary.
 
 Installation and refresh check the same gate before changing bootstrap payloads,
@@ -289,7 +287,7 @@ installation. Replacing original paths during a probe cannot substitute the
 installed host or companions. Success and refusal drop the owned temporary
 bundle. Capture is sequential, not an atomic upstream bundle-version snapshot;
 trusted candidate code and its external dependencies are not sandboxed or made
-immutable. The [bundle snapshot release](releases/plugin-bootstrap-snapshot-2026-10-03.md)
+immutable. The bundle snapshot release
 records the exact packaged installer acceptance.
 
 Rejected Welcome reconciliation no longer requests a host restart. This keeps
@@ -334,31 +332,31 @@ activation transaction or a production writer-release acceptance.
 Continuous Session incarnation, worktree ownership and general state leases
 remain separate from this finite terminal-deletion dataset.
 
-The [Hawk reader release](releases/plugin-session-deletion-reader-2026-10-03.md)
+The Workshop reader release
 records exact source/build gates, writer-disabled observation and bounded
 production continuity separately from writer admission.
 
-The [component compatibility release](releases/plugin-session-deletion-compatibility-2026-10-03.md)
-records the installed Hawk owner guard, declared reader envelope and live
+The component compatibility release
+records the installed Workshop owner guard, declared reader envelope and live
 generation/continuity observations separately from the remaining writer gate.
 
-The [reader-floor release](releases/plugin-session-deletion-floor-2026-10-03.md)
+The reader-floor release
 records the root-owned persistent floor, actual undeclared-artifact refusal and
 bounded same-generation recovery fixtures. Older recovery authorities and
 writer acceptance remain separate.
 
-The [process-crash acceptance](experiments/plugin-session-deletion-process-2026-10-03.md)
+The process-crash acceptance
 records the disposable process matrix, source gates and remaining release
 boundaries. It changes no production writer or deployment admission.
 
-The [immutable reader-pair acceptance](experiments/plugin-session-deletion-releases-2026-10-03.md)
+The immutable reader-pair acceptance
 records the exact release revisions, native and launcher digests, isolated
 31-process matrix and remaining writer/host recovery boundaries.
 
-The [portable refusal release](releases/plugin-session-deletion-portable-2026-10-03.md)
+The portable refusal release
 records the source guard, executable launcher tests and Machine release receipt.
 
-The [bootstrap compatibility release](releases/plugin-bootstrap-guard-2026-10-03.md)
+The bootstrap compatibility release
 records pre-copy probe checks and exact old/new installer refresh controls.
 
 ### Signed pre-floor bootstrap packages
@@ -370,10 +368,10 @@ any bundled code runs, and captured payload bytes are checked after the required
 guard probe and before publication. Floor and committed namespace absence are
 rechecked after that probe. Existing floors still refuse signed installation or
 refresh. This does not create a floor or enable the writer. See
-the [signed package release](releases/plugin-signed-bootstrap-bundle-2026-10-04.md)
+the signed package release
 for bounds, native acceptance and remaining selection/recovery authority.
 
-The subsequent [startup authentication release](releases/plugin-bootstrap-startup-authentication-2026-10-04.md)
+The subsequent startup authentication release
 retains the original manifest, archive and all three payloads in a fresh private
 generation. Its launcher first runs a captured installer-owned verifier, outside
 the publisher package, to authenticate those bytes and independently check local
@@ -385,7 +383,7 @@ committed portable deletion admission remain closed. The verifier, launcher and
 configured key remain administrator-owned authority; same-user mutation is not
 fenced and signed probes are not sandboxes.
 
-The later [signed refresh release](releases/plugin-floored-signed-refresh-2026-10-04.md)
+The later signed refresh release
 admits refresh of an enrolled Machine with a valid existing floor, signed retained
 anchor and complete authenticated selected cache. It authenticates the candidate
 package before contacting the Controller or executing its guard, then rechecks
@@ -395,7 +393,7 @@ unsigned refresh, missing-cache recovery, damaged anchor/floor, key rotation and
 committed deletion state still refuse. Refresh does not select a different cached
 host, replace the floor or enable the writer.
 
-The subsequent [floor selection recovery](releases/plugin-floor-selection-recovery-2026-10-04.md)
+The subsequent floor selection recovery
 adds an explicit offline `cowboy-machine-install --restore-floor-selection`
 command with `--state-dir` and `--artifact-public-key`. It authenticates the intact
 retained anchor and floor before filling missing selection pointers to that exact
@@ -406,7 +404,7 @@ publisher code, Controller request, store repair, floor rewrite or bootstrap
 fallback occurs. Missing/damaged anchor packages, committed deletion state and
 key rotation remain closed; no deletion writer is enabled.
 
-The later [exact anchor package restoration](releases/plugin-anchor-package-recovery-2026-10-04.md)
+The later exact anchor package restoration
 adds paired `--anchor-manifest`/`--anchor-artifact` inputs to the explicit recovery
 command on Linux. The supplied canonical signed proof and original artifact digest
 must match the existing floor exactly. Only a completely absent generation can be
@@ -418,7 +416,7 @@ the floor, fetches an unsigned URL, probes publisher code or enables the writer.
 Non-Linux package rebuilding, damaged-generation replacement, key rotation and
 committed deletion admission remain closed.
 
-The subsequent [explicit damaged-anchor quarantine](releases/plugin-anchor-quarantine-recovery-2026-10-04.md)
+The subsequent explicit damaged-anchor quarantine
 adds `--quarantine-damaged-anchor` to that command only with both original evidence
 inputs. Default recovery still refuses damage. The explicit path verifies the
 original proof, stages a complete authenticated replacement and atomically
@@ -428,7 +426,7 @@ the successful command reports its path. No damaged bytes or links are executed;
 missing-floor reconstruction, publisher rotation, committed deletion admission,
 non-Linux exchange and writer activation remain closed.
 
-The subsequent [streaming startup verifier](releases/plugin-cache-streaming-authentication-2026-10-04.md)
+The subsequent streaming startup verifier
 removes whole-artifact allocation from ordinary cached startup authentication.
 It hashes the regular artifact before parsing and binds the archive's observed
 compressed stream, including trailing bytes, to a second digest check on the same
@@ -437,19 +435,19 @@ path/hash metadata still scales with entry count. Publisher, floor, directory,
 payload and pointer authentication remain unchanged, with no additional recovery
 or deletion-writer authority.
 
-The subsequent [bounded startup key input](releases/plugin-cache-key-input-2026-10-04.md)
+The subsequent bounded startup key input
 uses recovery's regular-file, no-follow and 16 KiB publisher-key checks for
 ordinary cached startup too. FIFO, key symlink, oversized and invalid UTF-8 inputs
 refuse before cached code execution. This changes no floor, publisher or writer
 authority; configured keys must use regular files, as already required by recovery.
 
-The subsequent [logical namespace identity fix](releases/plugin-deletion-namespace-path-2026-10-04.md)
+The subsequent logical namespace identity fix
 retains the caller's absolute namespace path without resolving its final link
 before no-follow directory admission. Initial linked namespaces refuse before
 lock creation or broker binding; replacing a parent alias invalidates the held
 logical directory identity. It changes no production writer admission or schema.
 
-The [immutable private-writer acceptance](experiments/plugin-deletion-immutable-writer-2026-10-04.md)
+The immutable private-writer acceptance
 now supplies two independently built Nix test ELFs for real writer IPC, ACK/dedup,
 exclusive ownership, four SIGKILL commit boundaries, storage/lock failures and
 old/new/old fixture reader reopen. Actual production readers also reopen original
@@ -457,7 +455,7 @@ writer-produced schema-1 evidence. The fixture component/lane is nondeployable
 and refused by the installed owner. This closes an immutable test prerequisite,
 not production writer release/admission, power-loss or portable writer authority.
 
-The subsequent [production writer acceptance](releases/plugin-deletion-production-writer-2026-10-04.md)
-records the exact real release-binary matrix and Hawk writer-enabled activation.
+The subsequent production writer acceptance
+records the exact real release-binary matrix and Workshop writer-enabled activation.
 The earlier reader-only/portable milestones above retain their historical scope;
 portable writer authority and continuous ownership remain unadmitted.

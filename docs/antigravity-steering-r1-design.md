@@ -1,6 +1,6 @@
 # Antigravity Wrap-Up Steering (R1) — Queue-Backed Design (Revision 10)
 
-Status: design, revision 10 (2026-11-24; rebased onto origin/main fe5171504 where Machine protocol is 52 -> bumped to 53). Scoped strictly to **R1 (Owner wrap-up steering for Antigravity)** on top of **C-auth** (`6be003ec6`, live on Hawk Controller). Explicitly excludes C-budget (`session_owner_turns` / B), Plan Mode (`R3`), queued-row Steer promotion for Antigravity, and unrelated `RemoteRuntime::send_pending` / `reset_admission` scheduler rewrites.
+Status: design, revision 10 (2026-11-24; rebased onto origin/main fe5171504 where Machine protocol is 52 -> bumped to 53). Scoped strictly to **R1 (Owner wrap-up steering for Antigravity)** on top of **C-auth** (`6be003ec6`, live on Workshop Controller). Explicitly excludes C-budget (`session_owner_turns` / B), Plan Mode (`R3`), queued-row Steer promotion for Antigravity, and unrelated `RemoteRuntime::send_pending` / `reset_admission` scheduler rewrites.
 
 ---
 
@@ -225,37 +225,37 @@ Across hops:
 
 ---
 
-## 6. Release Sequencing, Hawk Recovery Scoping & Safe Rollback
+## 6. Release Sequencing, Workshop Recovery Scoping & Safe Rollback
 
 ### 6.1 Slice Sequencing & Buildable 5-Artifact Conformance Set
 
 1. **Slice M1 (Wire 53/8 + Broker + Worker + Controller):**
    - Lands on `main` with the `cowboy-workers` pin commit (`retained-worker-interface-compatible`). Strict M1/P2 boundary: M1 commits do **not** touch `plugins/antigravity/` manifests unless exact signed coverage is already published (`just provider-release-coverage`).
    - **Zero DB migrations.** Activate **Controller** first (keeping `providers.antigravity.wrap_up_steering` omitted from Service TOML so default `true` applies cleanly).
-   - **Buildable 5-artifact Machine set (built on Hawk per OVH runtime-only contract):**
-     - **Hawk Machine (4 inputs verified via `just session-deletion-production-conformance OLD NEW READER DEFAULT_READER RECEIPT`, corresponding to `--old-writer`, `--new-writer`, `--reader-release`, and `--default-reader-release` in `tools/session_deletion_production_conformance.py:171-174` and `flake.nix:1012`):**
+   - **Buildable 5-artifact Machine set (built on Workshop per Studio runtime-only contract):**
+     - **Workshop Machine (4 inputs verified via `just session-deletion-production-conformance OLD NEW READER DEFAULT_READER RECEIPT`, corresponding to `--old-writer`, `--new-writer`, `--reader-release`, and `--default-reader-release` in `tools/session_deletion_production_conformance.py:171-174` and `flake.nix:1012`):**
        1. `--old-writer`: first post-wire-53/8 writer revision built against the newly accepted worker pin
        2. `--new-writer`: second distinct post-wire-53/8 writer revision (distinct commit + ELF hash) built against the **same** new worker pin
        3. `--reader-release`: matching reader-only fallback release on the **same** new worker pin — pre-admitted and passed as `--recovery-release` **strictly for atomic recovery of the cutover transaction**
        4. `--default-reader-release`: separate default-reader startup test input (**kept strictly separate from rollback selection**)
        *(Record all 4 immutable store roots and a fresh conformance receipt before cutover.)*
-     - **OVH Machine (1 artifact, `tools/ovh-machine-host-release.sh:36-39`):**
+     - **Studio Machine (1 artifact, `tools/ovh-machine-host-release.sh:36-39`):**
        5. Plain `.#matrix-machine-release` deployed via `tools/ovh-machine-host-release.sh --workers`.
-   - **Maintenance Gate:** Pause for explicit Owner go-ahead before executing live Hawk Machine and OVH Machine worker pin cutover.
+   - **Maintenance Gate:** Pause for explicit Owner go-ahead before executing live Workshop Machine and Studio Machine worker pin cutover.
 2. **Slice P2 (`cowboy-antigravity-acp` `1.0.27` + 7-plugin closure + Antigravity Plugin `0.2.35`, zero unknown manifest fields):**
    - Verified to install and launch on both pre-53 rollback Machines and protocol 53/8 Machines.
 3. **Slice W1 (Web):** atomic `/run/cowboy-web` swap (enabled after the real `agy` canary below passes).
 4. **Bound R1 Acceptance Canary (Real `agy` Verification):**
-   - After pin-advance acceptance verifies target worker generation on Hawk and OVH, run a live canary on a real Antigravity session bound to exact candidate Controller, Machine, Worker, and Plugin `0.2.35` digests confirming: negotiated Machine protocol `53`, both runtime legs `8`, `supports_current_turn == false`, `delivery_controls.next_checkpoint == false`, `wrap_up_steering == true`, **real `agy` 1.5.14 observations proving the model consumed the wrap-up note on BOTH a plain text tool result AND an image-bearing `[text, image]` `ReadFile` result**, immediate drain of the front-queued Owner prompt after `TurnEnd`, and root Stop reaching `agy` immediately during an active facade/extension call.
+   - After pin-advance acceptance verifies target worker generation on Workshop and Studio, run a live canary on a real Antigravity session bound to exact candidate Controller, Machine, Worker, and Plugin `0.2.35` digests confirming: negotiated Machine protocol `53`, both runtime legs `8`, `supports_current_turn == false`, `delivery_controls.next_checkpoint == false`, `wrap_up_steering == true`, **real `agy` 1.5.14 observations proving the model consumed the wrap-up note on BOTH a plain text tool result AND an image-bearing `[text, image]` `ReadFile` result**, immediate drain of the front-queued Owner prompt after `TurnEnd`, and root Stop reaching `agy` immediately during an active facade/extension call.
 
 ### 6.2 Safe Component Rollback Boundaries
 
 - **Advisory hints (no drain precondition):** disabling new `WrapUpHint`s requires no receipt drain because hints are stateless and queued Owner messages live in existing `sessions.queue`.
 - **Controller rollback (descendant corrective release only — never ancestor downgrade with live TOML swaps!):**
   - **Immediate kill-switch (zero deploy):** set `providers.antigravity.wrap_up_steering = false` in Service TOML and reload/restart Controller.
-  - **Post-commit code rollback:** because the Hawk transactional activator rejects ancestor releases after a successful activation and pre-R1 binaries reject unknown TOML keys (`src/config.rs:575,:769`), code rollback is ALWAYS an **ancestry-eligible descendant corrective Controller release** (defaulting `wrap_up_steering` to `false` or keeping the TOML key accepted as a no-op so neither activation nor automatic health-check rollback can ever re-enable `true` by stripping a key while R1 still runs). Removing the key from Service TOML is allowed ONLY after a descendant corrective release that defaults to `false` is active.
+  - **Post-commit code rollback:** because the Workshop transactional activator rejects ancestor releases after a successful activation and pre-R1 binaries reject unknown TOML keys (`src/config.rs:575,:769`), code rollback is ALWAYS an **ancestry-eligible descendant corrective Controller release** (defaulting `wrap_up_steering` to `false` or keeping the TOML key accepted as a no-op so neither activation nor automatic health-check rollback can ever re-enable `true` by stripping a key while R1 still runs). Removing the key from Service TOML is allowed ONLY after a descendant corrective release that defaults to `false` is active.
   - Web outbox downgrade (§4.1) sends plain `Inbound::Submit { front: true }` on pre-R1 Controllers.
-- **Hawk Machine rollback & surviving-worker wire compatibility (three distinct scopes):**
+- **Workshop Machine rollback & surviving-worker wire compatibility (three distinct scopes):**
   - **Cutover transaction failure:** handled by the pre-admitted exact same-pin `--reader-release` passed as `--recovery-release`.
   - **Post-commit resident-Machine regression (compatible with the accepted worker pin):** build and activate a clean, **same-pin descendant corrective Machine release**.
   - **Post-commit retained-worker or wire regression:** runtime protocol **8** and Machine protocol **53** wire shapes are **immutable once shipped** — a corrective wire pin MUST NEVER mutate the wire meaning or shape of protocol 8 in place (it MUST either preserve backward-compatible protocol 8 framing for surviving busy R1 workers — declining `WrapUpHint` while honoring `Cancel`, `PermissionReply`, and `TurnEnded` — OR negotiate a new protocol version while still speaking exact protocol 8 to retained workers until they settle). Execute a **separately accepted corrective worker-pin advance** (new pin + fresh 4-input conformance + fresh acceptance + surviving busy R1 worker reconnect/Stop/settlement test). Never select `--default-reader-release` as a rollback target.

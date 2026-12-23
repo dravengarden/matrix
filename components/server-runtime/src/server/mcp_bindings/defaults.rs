@@ -601,17 +601,17 @@ mod tests {
         .unwrap()
     }
 
-    fn suger() -> Vec<McpBindingDefault> {
-        mcp_bindings(r#"[{"name":"suger","plugin_id":"suger","tools":["suger_status","suger_read"],"sources":["github","local_env"]}]"#).unwrap()
+    fn acme() -> Vec<McpBindingDefault> {
+        mcp_bindings(r#"[{"name":"acme","plugin_id":"acme","tools":["acme_status","acme_read"],"sources":["github","local_env"]}]"#).unwrap()
     }
 
     #[test]
     fn resolution_pins_the_active_generation_of_the_named_mcp_plugin() {
         let bindings = resolve(
-            &suger(),
+            &acme(),
             &[
                 installed("other", "mcp_server", "active"),
-                installed("suger", "mcp_server", "active"),
+                installed("acme", "mcp_server", "active"),
             ],
             "hawk",
             |_, _| None,
@@ -619,8 +619,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             json!(bindings),
-            json!([{"name":"suger","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "b".repeat(64))},
-                "tools":["suger_status","suger_read"],"sources":["github","local_env"]}])
+            json!([{"name":"acme","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "b".repeat(64))},
+                "tools":["acme_status","acme_read"],"sources":["github","local_env"]}])
         );
     }
 
@@ -628,12 +628,12 @@ mod tests {
     fn missing_inactive_or_wrong_kind_plugins_are_not_installed() {
         for inventory in [
             vec![],
-            vec![installed("suger", "mcp_server", "installing")],
-            vec![installed("suger", "agent_provider", "active")],
+            vec![installed("acme", "mcp_server", "installing")],
+            vec![installed("acme", "agent_provider", "active")],
         ] {
             assert_eq!(
-                resolve(&suger(), &inventory, "hawk", |_, _| None).unwrap_err(),
-                "MCP Plugin suger is not installed on Machine hawk"
+                resolve(&acme(), &inventory, "hawk", |_, _| None).unwrap_err(),
+                "MCP Plugin acme is not installed on Machine hawk"
             );
         }
     }
@@ -641,22 +641,22 @@ mod tests {
     #[test]
     fn the_installed_generation_narrows_a_default_and_ambiguity_fails_closed() {
         let names = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let active = installed("suger", "mcp_server", "active");
+        let active = installed("acme", "mcp_server", "active");
         let one = std::slice::from_ref(&active);
         // The generation offers more than the owner selected, and less.
         let contract = |_: &str, digest: &str| {
             assert_eq!(digest, active.generation_digest);
             Some((
-                names(&["suger_read", "suger_write"]),
+                names(&["acme_read", "acme_write"]),
                 names(&["github", "mail"]),
             ))
         };
-        let bindings = resolve(&suger(), one, "hawk", contract).unwrap();
-        assert_eq!(bindings[0].tools, ["suger_read"]);
+        let bindings = resolve(&acme(), one, "hawk", contract).unwrap();
+        assert_eq!(bindings[0].tools, ["acme_read"]);
         assert_eq!(bindings[0].sources, ["github"]);
         assert!(
-            resolve(&suger(), one, "hawk", |_, _| {
-                Some((names(&["suger_write"]), Vec::new()))
+            resolve(&acme(), one, "hawk", |_, _| {
+                Some((names(&["acme_write"]), Vec::new()))
             })
             .unwrap_err()
             .contains("none of the selected tools")
@@ -664,7 +664,7 @@ mod tests {
         let mut other = active.clone();
         other.generation_digest = format!("sha256:{}", "d".repeat(64));
         assert!(
-            resolve(&suger(), &[active.clone(), other], "hawk", |_, _| None)
+            resolve(&acme(), &[active.clone(), other], "hawk", |_, _| None)
                 .unwrap_err()
                 .contains("several active generations")
         );
@@ -814,8 +814,8 @@ mod tests {
             true,
         );
         let bindings = resolve(
-            &suger(),
-            &[installed("suger", "mcp_server", "active")],
+            &acme(),
+            &[installed("acme", "mcp_server", "active")],
             "hawk",
             |_, _| None,
         )
@@ -895,8 +895,8 @@ mod tests {
             true,
         );
         let bindings = resolve(
-            &suger(),
-            &[installed("suger", "mcp_server", "active")],
+            &acme(),
+            &[installed("acme", "mcp_server", "active")],
             "hawk",
             |_, _| None,
         )

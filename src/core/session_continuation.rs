@@ -1384,8 +1384,8 @@ mod tests {
             provider_auth_generation: None,
             provider_behavior: None,
             machine_id: "hawk".into(),
-            workspace_id: Some("suger".into()),
-            workspace_name: Some("suger".into()),
+            workspace_id: Some("acme".into()),
+            workspace_name: Some("acme".into()),
             workspace_source_path: None,
             execution_binding: None,
             cwd: format!("/worktrees/{id}"),
@@ -1637,7 +1637,7 @@ mod tests {
             let meta = &mut sessions.get_mut("source").unwrap().meta;
             meta.workspace_name = Some(" ".into());
             meta.workspace_id = None;
-            meta.cwd = "/home/owner/columbus/projects/suger".into();
+            meta.cwd = "/home/owner/columbus/projects/acme".into();
         }
         let actor = FolderActor {
             user_id: Some("me".into()),
@@ -1648,7 +1648,7 @@ mod tests {
             "folders",
             "create".into(),
             "create",
-            &json!({"id":"suger-folder","name":"Suger","project":"suger"}),
+            &json!({"id":"acme-folder","name":"Acme","project":"acme"}),
         )
         .unwrap();
         hub.place_continuation("source", "target", false, &actor)
@@ -1659,7 +1659,7 @@ mod tests {
         );
         assert_eq!(
             hub.sync_value("folders")["placement"]["target"],
-            "suger-folder"
+            "acme-folder"
         );
         hub.sync_apply_as(
             &actor,

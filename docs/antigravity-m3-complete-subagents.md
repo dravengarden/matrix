@@ -8,7 +8,7 @@
 
 ## 1. Problem Statement & Goals
 
-In Matrix today, `agy 1.5.20` declares no ACP `subagents` capability and its native `invoke_subagent` / `define_subagent` / `manage_subagents` / `send_message` tools execute locally on OVH (where the workspace directory is an empty runtime directory, `agy` processes are subject to OVH `MemoryMax=8G` hibernation, and Matrix sees no ACP subagent lifecycle). Therefore, Matrix's `antigravity-acp` proxy currently hosts a minimal in-turn `Subagent` + `StopSubagent` facade (`components/provider-runtime/packages/antigravity-acp/subagents.mjs`).
+In Matrix today, `agy 1.5.20` declares no ACP `subagents` capability and its native `invoke_subagent` / `define_subagent` / `manage_subagents` / `send_message` tools execute locally on Studio (where the workspace directory is an empty runtime directory, `agy` processes are subject to Studio `MemoryMax=8G` hibernation, and Matrix sees no ACP subagent lifecycle). Therefore, Matrix's `antigravity-acp` proxy currently hosts a minimal in-turn `Subagent` + `StopSubagent` facade (`components/provider-runtime/packages/antigravity-acp/subagents.mjs`).
 
 That baseline leaves four concrete gaps:
 
@@ -33,8 +33,8 @@ M3 separates subagent execution into two clean, honest tiers behind one unified 
 | Dimension | Tier A — Fast In-Turn Proxy Subagent | Tier B — Durable Cross-Turn & Isolated-Worktree Subagent |
 |---|---|---|
 | **Selection trigger** | `workspace: "inherit"` AND `background: false` (default) | `workspace: "share"` OR `workspace: "branch"` (required when `background: true`; Tier B has **no** `inherit` mode) |
-| **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Matrix child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `matrix-execution-host` keeper & `Ledger` |
-| **Startup & RAM** | ~1 s, ~10 MB incremental RAM | Normal Antigravity session (~320 MB active on OVH); because `system: false`, **eligible for normal OVH capacity/memory hibernation when idle** (prioritized ahead of ordinary user sessions) |
+| **Runtime host** | Native child `agy` session inside parent's Studio `agy` process (`subagents.mjs`) | First-class Matrix child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `matrix-execution-host` keeper & `Ledger` |
+| **Startup & RAM** | ~1 s, ~10 MB incremental RAM | Normal Antigravity session (~320 MB active on Studio); because `system: false`, **eligible for normal Studio capacity/memory hibernation when idle** (prioritized ahead of ordinary user sessions) |
 | **Target workspace** | Parent's canonical workspace root (`inherit`) | Always an isolated Git worktree prepared by `execution/sessions.rs` via `Action::Prepare { base_session_id: Some(parent_session_id), include_uncommitted: Some(false for share \| true for branch) }`; fails closed unless `WorkspaceLocation::is_isolated_for(child_id)` holds (`worktree_id == child_id && cwd != source_path && !path_is_descendant(cwd, source_path)`) |
 | **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Matrix MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*`, `process/write`, and all `process/start` except fixed-shape read-only `SearchFiles` `rg` and startup readiness probe; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `matrix_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
 | **Lifetime across parent turns** | **Running** children still stop at parent turn end (parent `Ledger` closes cleanly). **Settled** children stay open in `idle` state (bounded LRU `MAX_IDLE = 16`, zero `agy` work while idle) and reopen via `reopen()` on `SendSubagentMessage` in later parent turns. | Fully cross-turn! Child runs in its own turn & `Ledger` after parent ends its turn, surviving parent hibernation and Controller restarts. |
@@ -51,7 +51,7 @@ All five tools stay inside the closed `mcp_matrix_*` facade namespace. Existing 
 
 ### 3.1 `DefineSubagent`
 
-Registers a reusable custom subagent type for the current parent session (in-memory in `subagent-definitions.mjs`, and synced to Controller `subagent_definitions` when `durableSubagents` is enabled so definitions survive OVH hibernation/restarts).
+Registers a reusable custom subagent type for the current parent session (in-memory in `subagent-definitions.mjs`, and synced to Controller `subagent_definitions` when `durableSubagents` is enabled so definitions survive Studio hibernation/restarts).
 
 - **Inputs**:
   - `name` (`string`, required): `^[a-z][a-z0-9_-]{0,47}$`; reserved names `"self"` and `"research"` are immutable and rejected.
@@ -226,19 +226,19 @@ Four additive tables, all with `ON DELETE CASCADE` (preserving rollback compatib
      ```
    - Both parent AND child sides are guarded, and NO `idle` or unconfirmed child can ever be orphaned by cascading away `subagent_sessions`!
 
-### 5.2 Dedicated Non-`system` Subagent Session Identity & OVH Reclaim Eligibility
+### 5.2 Dedicated Non-`system` Subagent Session Identity & Studio Reclaim Eligibility
 
 Tier B child sessions are created with **`system: false`** and a dedicated **`subagent_parent_id: Option<String>`** field on `SessionMeta` (persisted via `session_subagent_parent:<child>` setting, plus `subagent_policy: Option<SubagentPolicy>` holding `{ enable_write_tools, enable_mcp_tools }` persisted via `session_subagent_policy:<child>`):
 
 - **Sidebar hiding**: `SessionMeta::for_client()` includes `subagent_parent_id`; Web/iOS top-level sidebar filters out `subagent_parent_id != null` (users inspect Tier B children from their parent's `SubagentCard`).
-- **OVH hibernation & reclaim**: Because `system == false`, `session_reclaim::choose` (`session_reclaim.rs:69-83`) treats idle Tier B children (`status == Idle && background_tasks == 0`) as **fully eligible** for capacity & memory reclaim — and sorts idle subagent sessions ahead of ordinary user sessions so idle children hibernate first under OVH memory pressure!
+- **Studio hibernation & reclaim**: Because `system == false`, `session_reclaim::choose` (`session_reclaim.rs:69-83`) treats idle Tier B children (`status == Idle && background_tasks == 0`) as **fully eligible** for capacity & memory reclaim — and sorts idle subagent sessions ahead of ordinary user sessions so idle children hibernate first under Studio memory pressure!
 - **Capacity caps (atomic in store)**:
   - `MAX_ACTIVE_TIER_B_PER_PARENT = 4` (`state IN ('starting', 'running')`)
   - `MAX_TOTAL_TIER_B_PER_PARENT = 16` (`state <> 'killed'`)
   - `MAX_ACTIVE_TIER_B_PER_MACHINE = 8` (`state IN ('starting', 'running')`)
   - `MAX_TOTAL_TIER_B_PER_MACHINE = 32` (`state <> 'killed'`, bounding resident/worktree footprint per Machine!)
 - **Explicit per-surface policy for `subagent_parent_id.is_some()`** (instead of `system: true` accidents):
-  - **Allowed**: Controller-internal prompt dispatch from `subagents.start` / `subagents.send` ONLY, normal OVH hibernation/resume, normal provider-account revocation & 429 controls, read-only Matrix MCP (`matrix_status`/`matrix_read`/`matrix_receipt`) and user/folder MCP when `subagent_policy.enable_mcp_tools == true`.
+  - **Allowed**: Controller-internal prompt dispatch from `subagents.start` / `subagents.send` ONLY, normal Studio hibernation/resume, normal provider-account revocation & 429 controls, read-only Matrix MCP (`matrix_status`/`matrix_read`/`matrix_receipt`) and user/folder MCP when `subagent_policy.enable_mcp_tools == true`.
   - **Refused (including external prompt gate!)**:
     - **External prompt gate**: reject ANY prompt entering a `subagent_parent_id.is_some()` session unless submitted by the Controller's internal `subagents.start` / `subagents.send` dispatcher — blocking WebSocket `Send` / `RetryTurn` (`client_commands::submit_command`), WebSocket `MoveDraft` (`refuse_move_draft_target_in`), HTTP `POST /api/sessions/:id/prompt` / `current_turn` (`send_delivery::submit`), `agent_api` `queue.submit` / `sessions.*`, `scheduled_prompts`, `peer_notices`, and direct `session_api` prompt endpoints so `subagent_turns` / `active_turn_seq` CAS stays strictly 1:1.
     - **Tool & lifecycle gates**: refuse `subagents.*`, `commands.*`, `calls.*`, `review.*`, `sessions.create/duplicate/delete`, `queue.submit`, `matrix_execute` mutations, `wrap_up`, `rollover`, `superagent` coordination, and direct user Trash (parent Kill / Delete owns lifecycle).
@@ -304,7 +304,7 @@ Every Tier B `subagents.start` follows Matrix's single-driver preparation archit
    - Explicit post-terminal `subagents.read` withdrawal goes through the **full `result_read` + settlement-fence path** (`pending_commit_lock` / `try_begin_notice_claim_guard`, mirroring `background_commands` and `managed_calls`), marking `subagent_notices` `state = 'consumed', reason = 'result_read'` strictly `WHERE subagent_id = ? AND turn_seq <= ? AND state = 'enqueued'` so a concurrent notice dispatch cannot race past a read.
 3. **UI Stop Routing (`sessions.cancel_subagent`)**:
    - Before forwarding `cancel_subagent(child_id)` to the parent's worker, check if `(session_id, child_id)` is a Tier B `subagent_sessions` row. If yes, call `subagents::stop_subagent(state, session_id, child_id)` directly (works even while the parent is hibernated!).
-   - Tier B rows do NOT increment the parent's in-process `background_tasks` counter, allowing the parent's OVH `agy` worker to hibernate cleanly while Tier B children run and wake via `subagent-notice:`.
+   - Tier B rows do NOT increment the parent's in-process `background_tasks` counter, allowing the parent's Studio `agy` worker to hibernate cleanly while Tier B children run and wake via `subagent-notice:`.
 4. **Parent Clear, Close, Trash, Delete & Reconciler**:
    - **Parent `Clear`** (fast DB-only under `order_session_clear` — ZERO remote RPCs under the lock!):
      - CAS all non-killed `subagent_sessions` of `parent_session_id` to `state = 'stopping'`, record new `clear_generation`, delete `subagent_definitions` for `parent_session_id`, and mark pending `subagent_notices` as `consumed(session_cleared)`.
@@ -365,10 +365,10 @@ Every Tier B `subagents.start` follows Matrix's single-driver preparation archit
 
 ### Rollout Order (Explicitly Accounting for `extension_broker.rs` Worker Pin & Protocol 58!)
 1. **Step 1 — Publish & Converge `3.175.0` Plugins (`antigravity 0.2.55` + companion Providers)**: Tier A upgrades (`DefineSubagent`, `research` read-only, multi-turn `SendSubagentMessage`, `ManageSubagents`, strict child MCP allowlist) go live immediately; Tier B (`background`, `share`/`branch`) stays cleanly hidden until Steps 2–3.
-2. **Step 2 — Deploy Controller (`matrix-controller-release`) on Hawk**: Applies additive migrations `0105`/`0080`, enables `subagents.*` Agent API, `subagent_notices`, UI Stop routing, external prompt gate, and `agent_api::status` capability reporting (stays `worktrees: false` until runtime Machine reaches protocol 58!).
+2. **Step 2 — Deploy Controller (`matrix-controller-release`) on Workshop**: Applies additive migrations `0105`/`0080`, enables `subagents.*` Agent API, `subagent_notices`, UI Stop routing, external prompt gate, and `agent_api::status` capability reporting (stays `worktrees: false` until runtime Machine reaches protocol 58!).
 3. **Step 3 — `cowboy-workers` Pin Promotion & Machine Worker-Bundle Rollout (`extension_broker.rs` + protocol 58)**:
    - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `execution-keeper-conformance` (12/12) — `matrix-execution-host` is unchanged.
-   - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`matrix-machine-writer-host-release`** on Hawk (and OVH Machine maintenance so OVH broker reaches protocol 58, passes `--subagent-policy`, and OVH workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
+   - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`matrix-machine-writer-host-release`** on Workshop (and Studio Machine maintenance so Studio broker reaches protocol 58, passes `--subagent-policy`, and Studio workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
    - Note: `extension_broker.rs` also forwards the bounded `experimental` capability map, eliminating worker-pin dependency for Stage 3/4 capability flags!
 4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only including `SearchFiles` + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Matrix]` durable wakeup notice -> `ManageSubagents(kill)` verified target keeper stopped & child `deleted_at` committed, plus read-only Tier B `research` proving `SearchFiles` succeeds while `RunCommand`/`WriteFile` fail closed).
 

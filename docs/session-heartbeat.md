@@ -284,7 +284,7 @@ and a controlled experiment shows a heartbeat keeps them warm.
   worker-epoch skips; chain stop rules and `k_max`; withdrawal when a notice
   arrives; restart recomputation; classification thresholds; reclaim
   protection; no heartbeat for non-enabled Providers (shadow records only).
-- Live acceptance on Hawk/OVH: a Claude planner (>=300k context) watching an
+- Live acceptance on Workshop/Studio: a Claude planner (>=300k context) watching an
   executor that runs >= 2.5 hours receives 2-3 heartbeats, each classified
   warm with a single request, and the final completion wake is warm; a
   control planner without heartbeats shows a missed wake for the same idle

@@ -33,7 +33,7 @@ Audience rule: use industry-standard metric definitions and statistical
 vocabulary (OEC, pass^k, CUPED, confidence sequences, MDE, SRM, CATE, FDR,
 Cohen's κ, recall@k, etc.); do not simplify for novices.
 
-### Real cases that motivate it (Hawk, 2026-11..12)
+### Real cases that motivate it (Workshop, 2026-11..12)
 
 - Matrix MCP: 7-day dedup audit of 4,991 calls had `cowboy_read` 8.9% and
   `cowboy_execute` 17.6% error rates, `review.start` 32.6%, `widgets.publish`
@@ -983,4 +983,4 @@ affects assignment, exposure or agent turns.
 
 ## Verification
 
-- Verified-by: manual:Each phase change records its own verification; this umbrella closes after E3 with registry v1, reports and GUI live on Hawk, and records E4–E6 as follow-up phase changes.
+- Verified-by: manual:Each phase change records its own verification; this umbrella closes after E3 with registry v1, reports and GUI live on Workshop, and records E4–E6 as follow-up phase changes.

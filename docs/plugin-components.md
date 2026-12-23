@@ -183,7 +183,7 @@ that announces none, which is the default, leaves every command as before. The
 other nine Plugins pinning provider-runtime advance one patch version.
 
 Component release 3.255.0 records `cowboy.provider-runtime` 1.3.113:
-`deepseek-harness` 1.0.140 adds OVH remote / split-execution mode
+`deepseek-harness` 1.0.140 adds Studio remote / split-execution mode
 (`provider.execution-jsonrpc.v1` + `runtime.behavior.execution` pinned to the
 accepted `0.159.3` executor digest) backed by Matrix-owned Cordis remote
 filesystem and subprocess plugins (`execution-descriptor.mjs`,
@@ -218,7 +218,7 @@ Upfront HTTP 400 responses still fail immediately. The ten other providers
 pinning provider-runtime advance one patch for the new component pin.
 
 Antigravity 0.2.115 keeps component release 3.240.0 and its unchanged closure.
-The Hawk plan-mode canary of 0.2.113 still refused `call_mcp_tool`: `agy-hook`
+The Workshop plan-mode canary of 0.2.113 still refused `call_mcp_tool`: `agy-hook`
 is the native `cowboy-agy-relay`, whose split, managed and direct-native gates
 now resolve lazy MCP calls exactly like `mcp-call.mjs`. The shared
 direct-native policy fixture carries the observed `call_mcp_tool` payloads.
@@ -226,7 +226,7 @@ direct-native policy fixture carries the observed `call_mcp_tool` payloads.
 Component release 3.239.0 records provider-runtime 1.3.103 with
 `cowboy-antigravity-acp` 1.0.78. agy 1.5.29 ignores the session
 `forceAllToolsEager` opt-in and still reaches MCP tools through
-`call_mcp_tool`, which split execution's `PreToolUse` gate refused (Hawk
+`call_mcp_tool`, which split execution's `PreToolUse` gate refused (Workshop
 canary of Antigravity 0.2.112). The hook, the proxy's permission layer and tool
 provenance now resolve `call_mcp_tool` to `mcp_<ServerName>_<ToolName>` and
 apply exactly that name's rule in every mode, denying unresolvable calls; the
@@ -1031,7 +1031,7 @@ deepseek-harness 1.0.26, grok 3.2.7).
 Component release 3.118.0 records provider-runtime 1.3.4, whose
 `cowboy-antigravity-acp` 1.0.2 accepts the execution descriptor with
 systemd's `LoadCredential` mode (root 0440 plus an ACL for the unit's user):
-1.0.1 refused any group bit, so the first OVH runtime stopped before
+1.0.1 refused any group bit, so the first Studio runtime stopped before
 `initialize`. Group write and any access for others are still refused.
 Antigravity 0.2.3 pins it. Every other Provider that pins provider-runtime
 advances one patch version without behavior changes and stays unpublished
@@ -1040,7 +1040,7 @@ codex 3.6.7, codex-deepseek 3.1.67, deepseek-harness 1.0.25 and grok 3.2.6.
 
 Component release 3.117.0 changes only Antigravity: 0.2.2 declares split
 execution (`provider.execution-jsonrpc.v1`, the shared `jsonrpc_v1` executor
-digest), so an Antigravity session runs `agy` on OVH with its workspace tools on
+digest), so an Antigravity session runs `agy` on Studio with its workspace tools on
 the development Machine, following the owner decision in
 [Antigravity real accounts](antigravity-real-accounts-design.md#split-execution-declaration-owner-decision-2026-11-20).
 Every other Plugin keeps its 3.116.0 version and closure.
@@ -1156,8 +1156,7 @@ Component release 3.109.0 records provider-runtime 1.2.2: Claude Code 2.1.326
 with Claude Agent ACP 0.107.3, Codex ACP 2.7.0 with native Codex 0.166.0, Grok
 1.0.77 and dsh 0.2.2-rc.1. Every Plugin that pins provider-runtime advances one
 patch version: claude-code 3.20.41, claude-deepseek 3.1.60, codex 3.5.30,
-codex-deepseek 3.1.60, grok 3.1.60 and deepseek-harness 1.0.18. See
-[the release record](releases/agent-runtimes-2026-11-17.md).
+codex-deepseek 3.1.60, grok 3.1.60 and deepseek-harness 1.0.18.
 
 Component release 3.108.0 records plugin-sdk 1.15.0: the `mcp_server`
 contract gains an optional MCP Apps declaration (signed inline views and
@@ -1172,8 +1171,7 @@ zed 1.39.3. No Plugin changes behavior.
 Component release 3.107.0 records provider-runtime 1.2.1: Claude Code 2.1.321
 (Claude Fable 5.2) with Claude Agent ACP 0.102.0 (Agent SDK 0.3.321). Every
 Plugin that pins provider-runtime advances one patch version; only Claude Code
-3.20.36 and Claude DeepSeek 3.1.58 change behavior. See
-[the release record](releases/agent-runtimes-2026-11-10.md).
+3.20.36 and Claude DeepSeek 3.1.58 change behavior.
 
 Component release 3.106.0 records Claude Code 3.20.35 and Claude DeepSeek
 3.1.57, which keep the worker after the adapter's `incomplete_tool_call` turn
@@ -1326,8 +1324,7 @@ and Grok 1.0.50. Node and both DeepSeek gateways keep their exact pins. All six
 Agent Plugins pin that shared runtime component and advance one patch version
 each. Codex ACP 2.2 declares native Codex `^0.160.1`, so Codex 0.161 and 0.162
 are not adopted. Claude Code 3.19.20 also follows what native 2.1.296 changed
-for the target tools it answers; see
-[`releases/agent-runtimes-2026-10-11.md`](releases/agent-runtimes-2026-10-11.md).
+for the target tools it answers.
 Zed and GitHub are unaffected.
 
 Component release 3.46.0 changes no component. It records Claude Code 3.19.18,
@@ -1405,7 +1402,7 @@ host ships it (`libjemalloc.so.2` under `/usr/lib/<arch>-linux-gnu`, as on
 Ubuntu) and neither `LD_PRELOAD` nor `MALLOC_CONF` is already set. One arena
 and a one-second dirty decay return freed native memory instead of keeping
 glibc's fragmented peak: with the real adapter modules under a transcript-like
-stream on OVH, 45 MiB became 34 MiB of anonymous memory for 6% more CPU. The
+stream on Studio, 45 MiB became 34 MiB of anonymous memory for 6% more CPU. The
 launcher removes the preload before it starts anything, so native Claude,
 hooks and MCP servers keep their usual environment; hosts without the library
 run as before. Native pins and component release 3.61.0 are unchanged. It is a
@@ -1413,7 +1410,7 @@ runtime change requiring packaged acceptance.
 
 Claude Code 3.20.8 starts native Claude with `BUN_GC_TIMER_INTERVAL=100` unless
 the environment already sets it. Bun then checks whether to collect every
-100 ms: against a scripted API on OVH, 40 turns peaked at 147 instead of
+100 ms: against a scripted API on Studio, 40 turns peaked at 147 instead of
 182 MiB of anonymous memory and settled at 109 instead of 122 MiB, with no
 measurable CPU cost while busy or idle. Native pins and component release
 3.61.0 are unchanged. It is a runtime change requiring packaged acceptance.

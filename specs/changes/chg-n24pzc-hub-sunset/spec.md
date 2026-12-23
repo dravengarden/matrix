@@ -10,8 +10,8 @@ actor, or an effect or a projection of one.
 
 **Rules for the work.** Go fast and in parallel. A short interruption, such as
 a Controller restart, is fine. A full outage is not. Wait only where the wait
-protects data or accounts. The migration must never raise the risk of a Claude
-account ban; that rule wins over speed (see [Claude accounts](#claude-accounts)).
+protects data or accounts. The migration must never change how a Claude
+account is used; that rule wins over speed (see [Claude accounts](#claude-accounts)).
 
 **Where we are.** The Hub still runs everything except one shadow actor.
 
@@ -56,13 +56,13 @@ two database files.
 
 ### Claude accounts
 
-Matrix runs Claude Code only on OVH. What Anthropic can see must not change
+Matrix runs Claude Code only on Studio. What Anthropic can see must not change
 because of this migration. "Claude" means every session, account and Plugin of
 the Anthropic vendor, including `matrix-pi-anthropic`.
 
 | Rule | How it is kept |
 | --- | --- |
-| Machine host, worker, Claude Plugin, launch and egress on OVH stay byte for byte the same | No stage deploys to OVH. The desired component and Plugin set for OVH is compared before and after each Controller release and must be equal, because a published automatic component reaches a connected Machine by itself (`docs/machine-component-convergence.md`) |
+| Machine host, worker, Claude Plugin, launch and egress on Studio stay byte for byte the same | No stage deploys to Studio. The desired component and Plugin set for Studio is compared before and after each Controller release and must be equal, because a published automatic component reaches a connected Machine by itself (`docs/machine-component-convergence.md`) |
 | Binary, arguments, environment, unit, instructions and tool schema stay the same | The Controller also supplies instructions and the MCP tool list. The check compares all fields of `PassthroughBaseline` (`components/machine/src/passthrough_policy/equivalence.rs`) for a Claude launch built by the old and the new Controller |
 | Credentials stay where they are | The credential vault files are not moved or rewritten. No login, refresh or renewal is part of any stage |
 | No uncertain Claude prompt is sent again | It ends as "unknown" and waits for the user |
@@ -72,7 +72,7 @@ the Anthropic vendor, including `matrix-pi-anthropic`.
 | Claude moves last | Transcript, sessions and account rows of Claude move only after every other provider has moved and works |
 | Tests never use a live Claude account | Fakes, recordings or other providers only |
 
-If a change on OVH is truly needed, it goes last and alone, after a passed
+If a change on Studio is truly needed, it goes last and alone, after a passed
 comparison of the running launch with the accepted one, and with its own
 approval.
 
@@ -176,7 +176,7 @@ worker generation, stops the process and then tells the actor.
 
 ### Transcript and live output
 
-Live numbers from Hawk, seven days to 2026-12-22, counted per minute:
+Live numbers from Workshop, seven days to 2026-12-22, counted per minute:
 
 | Measure | Value |
 | --- | --- |
@@ -232,7 +232,7 @@ do, because it can deliver out of order after a failure.
 without a limit (`src/worker.rs:91`). It gets a limit of 64 MiB, of which 4 MiB
 are reserved for turn and lifecycle events. At the limit the worker stops
 reading from the provider until space is free. The limit is a launch option that
-is off by default, and it is released only to Hawk and Falcon. OVH keeps its
+is off by default, and it is released only to Workshop and Attic. Studio keeps its
 present worker and the Controller supports both.
 
 **Sealing.** When a turn is over and newer rows exist, Core packs its rows into
@@ -527,16 +527,16 @@ to the main Store and compared, the Hub takes `D` as its `H`, and one ledger
 commit gives the path back.
 
 **Order.** New sessions first, then sessions without a worker, then idle workers;
-Hawk before Falcon, one provider after the other. Sessions of the Anthropic
+Workshop before Attic, one provider after the other. Sessions of the Anthropic
 vendor, including `matrix-pi-anthropic`, move last, in Stage 8, after every other
 provider has moved and works. The same rules apply to them, and three more:
 
 - One idle session moves first, and the Claude check compares every command that
   its Machine receives. The move itself must send none.
 - No Claude worker is stopped, restarted or prompted to make it idle or to learn
-  `H`. If the broker on OVH does not meet the first condition, its sessions wait;
+  `H`. If the broker on Studio does not meet the first condition, its sessions wait;
   the broker is not updated for this.
-- The worker on OVH keeps its output without a limit until it is acknowledged.
+- The worker on Studio keeps its output without a limit until it is acknowledged.
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
@@ -1178,7 +1178,7 @@ Two more read folders inside a transaction: an agent cannot be archived while a
 folder uses it, and a draft change checks its parent. The orders are written
 alone, and nothing decides on them.
 
-**Live sizes** (Hawk, 2026-12-22, one owner).
+**Live sizes** (Workshop, 2026-12-22, one owner).
 
 | Data | Rows | Bytes |
 | --- | --- | --- |
@@ -2715,7 +2715,7 @@ By the owner on 2026-12-23. Nothing of it is built or switched on yet.
    describes what a move would need; there is none. `usage-renewals.json` was not
    part of the question. It stays a file as well unless there is a reason.
 5. **Enrolling and revoking a Machine from the command line** needs a signed-in
-   owner. One local emergency path remains. It works only on Hawk itself, is
+   owner. One local emergency path remains. It works only on Workshop itself, is
    logged, and cannot be reached over the network.
 
 What follows for the design, still to be worked out and reviewed before a merge:
@@ -2818,7 +2818,7 @@ Until the first two can ask the Controller they have to fail, with a clear text,
 as soon as the mark is set. Today access to the file is enough to use them. Asking
 the Controller needs an identity, so this is a question of access for the owner.
 
-**Known gaps today**, found in the review of OVH and not caused by this plan. Both
+**Known gaps today**, found in the review of Studio and not caused by this plan. Both
 are for a later fix of the Machine, which this change does not touch:
 
 - A Machine replaces a worker after a rollout by itself
@@ -2945,7 +2945,7 @@ queries that still go to `events` directly. A session that uses or used
 
 A backup takes `evals.sqlite`, the main Store, `home.sqlite3`, the CAS and then
 the manifest. No session moves while it runs, so both databases agree on the
-owner. The Hawk backup already includes the ledger and its referenced Objects.
+owner. The Workshop backup already includes the ledger and its referenced Objects.
 Before Stage 6 switches, close the gaps listed in
 `specs/changes/chg-zvd8v2-actor-abi-v1/spec.md` (size limits, checkpoints, copy
 order, incomplete sets) and test one full restore.
@@ -2959,7 +2959,7 @@ After a restore, deleted sessions must not come back:
   to full actor IDs. A plain ID would match nothing.
 - Sessions on a remote Machine stay closed until that Machine has connected and
   told which of them it has deleted. This needs a new question in the Machine
-  protocol, so OVH cannot answer it. There a session stays closed until the user
+  protocol, so Studio cannot answer it. There a session stays closed until the user
   opens it, and the Machine refuses an ID that is in its journal.
 
 #### Recognising a restore
@@ -3018,16 +3018,16 @@ before its needs are met; only its switch waits.
 | **1. Ledger for volume** (`matrix/ledger-volume`) | Budget table met in the Rust host | Empty old Log rows and release Objects; "undeliverable" instead of abort; reads and CAS outside the lock, then lanes and Rust slots | L | `swarm-actor` |
 | **2. Session rules** (`matrix/session-rules`) | Hub calls the crate; behavior the same | Crate, state type and dependency check; queue and dispatch rules; then the slices below | L | — |
 | **3. Transcript reducer** (`matrix/transcript-reducer`) | Reducer with open parts and reload, no I/O | Move `EventReducer` to its own crate; save and load its state; test that a reload at any event gives the same rows | M | — |
-| **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
+| **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and Studio desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
-| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
+| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Workshop and Attic | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
 | **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider. Widgets, pinned documents and experiments move on their own | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls, and recovery that [skips moved sessions](#recovery-skips-moved-sessions) |
 | **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
 | **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
 | **11. Close and delete** | Gone-test holds | Open the main Store read-only; delete Hub and old Store; delete migrations and PostgreSQL | M | 8, 9, 10 and all old rows copied |
-| **12. Falcon Home** | Falcon works with Hawk down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
-| **13. Worker limit on OVH** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
+| **12. Attic Home** | Attic works with Workshop down | Message link with numbering; account lease; client shows two Homes | L | 7 and accounts, auth, Machines, catalog, projects of 10; chg-24jrxg |
+| **13. Worker limit on Studio** | Same worker everywhere | Only if still wanted. One release, nothing else in it | S | All others; comparison passed; own approval |
 
 CI is not a domain any more. Fleet runs it, and its code is removed.
 
@@ -3136,7 +3136,7 @@ A test is deleted only when a crate or ledger test covers the same behavior.
 1. `src/core.rs` and `src/core/` do not exist. No code names `Hub` or
    `StoreWrite`.
 2. The Controller starts and passes its tests with no main Store file.
-3. On Hawk no process opens the main Store for writing.
+3. On Workshop no process opens the main Store for writing.
 4. Only `HomeWriter` opens `home.sqlite3` for writing.
 5. Every old transcript range is in the ledger or CAS, with equal count and
    digest, and no read uses the old tables. This is checked before anything is
@@ -3163,13 +3163,13 @@ A test is deleted only when a crate or ledger test covers the same behavior.
 | Many Controller restarts reach Claude through usage reads or renewals at start | The check counts commands at start. Combine switches into few releases |
 | A write path is missed by the fence | Triggers in the database, not a list of callers |
 | The state of a newer release is not readable after a rollback | One release reads before the next one writes; test with a file written by the newer one |
-| Output fills the worker while the Controller is down | The worker pauses the provider at its limit. On OVH the present behavior stays |
-| The Hawk disk is lost with the list of deleted sessions, and OVH cannot list its own | Copy the list to a second host on every purge. Until then restored OVH sessions are marked "restored, check before use" |
+| Output fills the worker while the Controller is down | The worker pauses the provider at its limit. On Studio the present behavior stays |
+| The Workshop disk is lost with the list of deleted sessions, and Studio cannot list its own | Copy the list to a second host on every purge. Until then restored Studio sessions are marked "restored, check before use" |
 | Mixed ownership lasts long because of Claude | Stage 8 follows Stage 7 directly |
 
 ### Decisions for the owner
 
-1. **PostgreSQL** support ends in Stage 11. The ledger is SQLite only and Hawk
+1. **PostgreSQL** support ends in Stage 11. The ledger is SQLite only and Workshop
    runs SQLite. Recommended: yes.
 2. **The old main Store file** (2.9 GB) can be deleted after one restore from the
    new backup has worked. Deleting cannot be undone. Recommended: yes, then.
@@ -3232,14 +3232,14 @@ limits per Claude account do not rise. Claude sessions and accounts move after
 all other providers. No test uses a live Claude account. A Controller release of
 this migration is refused if the check fails.
 
-- Verified-by: manual:Run the Claude check of Stage 4 on every release. Compare launch fields, the OVH desired set and all commands sent to a fake Machine at start, handover and rollback with the accepted release.
+- Verified-by: manual:Run the Claude check of Stage 4 on every release. Compare launch fields, the Studio desired set and all commands sent to a fake Machine at start, handover and rollback with the accepted release.
 
 ### ADDED req-hs7a07: The legacy server stays gone
 
 After Stage 11 the gone-test holds. The repository check refuses a new writer
 outside the ledger.
 
-- Verified-by: manual:Run the gone-test on a clean checkout and on Hawk.
+- Verified-by: manual:Run the gone-test on a clean checkout and on Workshop.
 
 ### ADDED req-hs7a08: Every durable item has a named target
 
@@ -3259,5 +3259,5 @@ opened before that Machine's deletions are known or enforced by the Machine.
 
 ## Verification
 
-- Verified-by: manual:Restore the full Hawk backup set to an empty Home before Stage 6 and compare counts and digests.
+- Verified-by: manual:Restore the full Workshop backup set to an empty Home before Stage 6 and compare counts and digests.
 - Verified-by: manual:Before Stage 7, load every session from its rows at idle and compare it with memory. Require no difference.

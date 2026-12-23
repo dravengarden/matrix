@@ -1,18 +1,18 @@
 # Antigravity D3 Background Commands & Orchestrator Support (Stage 1 Design — Revision 9)
 
-Status: **Design (Revision 9 — Ready for Implementation)** — Controller-owned Target Machine background commands + M2 `agy` Orchestrator safety, hardened across all review rounds (`cowboy-background.slice` true sibling with `MemoryHigh=infinity` & `56G + 20G = 76G` Hawk hard-limit budget in `critical-resources.nix`, synchronous `<= 5 s` `Start` admission confirmation, finite-limit `FragmentPath` self-probe, SHA-256 `Namespace` dir, core `cgroup.freeze`/`cgroup.kill` on child `task/`, PG-only `FOR SHARE`, `pass.rs:126`/`revocation.rs:54`/`completion.rs` revocation gates, capability-gated `background` schema, and `git+ssh` rev-to-rev `executorDigest` check).
+Status: **Design (Revision 9 — Ready for Implementation)** — Controller-owned Target Machine background commands + M2 `agy` Orchestrator safety, hardened across all review rounds (`cowboy-background.slice` true sibling with `MemoryHigh=infinity` & `56G + 20G = 76G` Workshop hard-limit budget in `critical-resources.nix`, synchronous `<= 5 s` `Start` admission confirmation, finite-limit `FragmentPath` self-probe, SHA-256 `Namespace` dir, core `cgroup.freeze`/`cgroup.kill` on child `task/`, PG-only `FOR SHARE`, `pass.rs:126`/`revocation.rs:54`/`completion.rs` revocation gates, capability-gated `background` schema, and `git+ssh` rev-to-rev `executorDigest` check).
 
 ## 1. Context & Architectural Ownership
 
 Matrix's Antigravity parity roadmap (`docs/antigravity-parity-round-2.md` §D3) requires complete, uncompromised cross-turn background command execution on the Target Machine, plus safe support for `agy 1.5.20`'s native dual-model Orchestrator models (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`).
 
-Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral OVH runtime worker and `execution_host` keeper over a new `Runtime 11` wire protocol. Revisions 4–9 move ownership cleanly onto Matrix's existing authority boundaries:
+Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral Studio runtime worker and `execution_host` keeper over a new `Runtime 11` wire protocol. Revisions 4–9 move ownership cleanly onto Matrix's existing authority boundaries:
 
 - **Controller** is the single durable source of truth (`background_commands` + `background_command_notices` tables in PostgreSQL/SQLite), reusing Matrix's authenticated `matrix_execute` / `matrix_read` / `matrix_receipt` Agent API gateway and `managed_call_notices`-parity durable notice delivery state machine.
-- **Target Machine** (`cowboy-machine`) runs a standalone `background_commands::Manager` over an additive `Machine 57` command/event family — completely independent of `execution_host` keeper, `execution.sock`, OVH worker state, and `Runtime` protocol (`Runtime` remains at `10`).
+- **Target Machine** (`cowboy-machine`) runs a standalone `background_commands::Manager` over an additive `Machine 57` command/event family — completely independent of `execution_host` keeper, `execution.sock`, Studio worker state, and `Runtime` protocol (`Runtime` remains at `10`).
 - **Antigravity Facade (`antigravity-acp`)** stays thin: foreground `RunCommand` stays 100% unchanged on turn-scoped `execution_host` `process/start`; background `RunCommand({ background: true })`, `RunCommand({ command_id: "bg-..." })`, and `StopCommand({ command_id: "bg-..." })` route through the session's existing authenticated `cowboy` MCP (`matrix_execute`) after `proxy.mjs` exact-payload Plan-mode authorization (and `background` is advertised on `RunCommand` only when Controller reports `commands` support).
 - **Lifetime, resource-isolation & process-tree contracts (explicit)**:
-  1. **True sibling `cowboy-background.slice` (NOT nested under `cowboy-agents.slice`, NEVER inside `cowboy-machine.service`)**: every background job runs inside its own transient systemd user service (`cowboy-bg-<command_id>.service`) placed in **`cowboy-background.slice`** (a true sibling of `cowboy-agents.slice` under `cowboy.slice`, because systemd derives slice hierarchy from `-`). Following Hawk's established policy (`columbus/machines/hawk/nixos/services/cowboy/default.nix:411-426`), both slice and units set **`MemoryHigh=infinity`** (no `MemoryHigh` reclaim throttling) and hard **`MemoryMax=20G`**, **`MemorySwapMax=2G`**, **`TasksMax=4096`** (slice) / **`2048`** (unit), **`OOMPolicy=kill`**, **`CPUWeight=50`**. Background usage stays completely outside `cowboy-agents.slice` headroom (`machine_cli/host_resources.rs:53-55, 104`), cannot OOM-kill `cowboy-machine`, and **survives `cowboy-machine` upgrades and restarts**.
+  1. **True sibling `cowboy-background.slice` (NOT nested under `cowboy-agents.slice`, NEVER inside `cowboy-machine.service`)**: every background job runs inside its own transient systemd user service (`cowboy-bg-<command_id>.service`) placed in **`cowboy-background.slice`** (a true sibling of `cowboy-agents.slice` under `cowboy.slice`, because systemd derives slice hierarchy from `-`). Following Workshop's established policy (`columbus/machines/workshop/nixos/services/cowboy/default.nix:411-426`), both slice and units set **`MemoryHigh=infinity`** (no `MemoryHigh` reclaim throttling) and hard **`MemoryMax=20G`**, **`MemorySwapMax=2G`**, **`TasksMax=4096`** (slice) / **`2048`** (unit), **`OOMPolicy=kill`**, **`CPUWeight=50`**. Background usage stays completely outside `cowboy-agents.slice` headroom (`machine_cli/host_resources.rs:53-55, 104`), cannot OOM-kill `cowboy-machine`, and **survives `cowboy-machine` upgrades and restarts**.
   2. **Self-contained per-job supervisor (`matrix-machine --bg-runner`)**: runs as the transient unit's main process, launches the contained job inside a delegated child **`task/`** sub-cgroup (using core `cgroup.freeze` / `cgroup.kill` without writing `subtree_control` on the unit root), independently enforces hard `deadline_ms` TTL, streams bounded `256 KiB` head+tail output to `output/<id>.out`, and atomically writes `results/<id>.json` (`schema: 1`) on exit.
   3. **Top-level shell exit terminates the job tree**: inside the job's PID namespace, a minimal Rust PID-1 init supervises `[shell, "-c", command]` as PID 2; when the top-level shell exits, PID 1 reports the exact exit code over a status pipe and exits, causing the kernel to `SIGKILL` remaining descendants (`cmd &`). Commands meant to stay alive must keep their top-level shell waiting (e.g., `cargo test`, `nix build`, `cmd1 & cmd2 & wait`).
 
@@ -42,7 +42,7 @@ Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral OV
 ## 3. M1 Architecture: End-to-End Call Flow
 
 ```text
-agy (OVH sandbox)
+agy (Studio sandbox)
   └─ mcp_matrix_RunCommand({ command, background: true, timeout_seconds })
        │  (`background` advertised only when Controller reports `commands` capability)
        ▼
@@ -112,33 +112,33 @@ Controller (`components/server-runtime/src/server/background_commands/`)
 ### 4.1 Threat Model & Resource Isolation
 
 **Explicit Threat Model (Non-Adversarial Same-UID Workspace Trust — Option 1 Parity)**:
-Background workspace commands execute as the Target Machine's unprivileged OS user (e.g., `draven` UID 1000 on Hawk) under the same same-UID trust model as foreground `RunCommand` (`docs/antigravity-user-mcp-r2-design.md` Option 1). Developer builds (`git`, `nix develop`, `cargo`, `bun`, `ssh`, `gh`, local dev/test servers) require user toolchains under `/home` and normal loopback/network connectivity, so `/home` is intentionally NOT masked and `CLONE_NEWNET` is intentionally NOT used.
+Background workspace commands execute as the Target Machine's unprivileged OS user (e.g., `operator` UID 1000 on Workshop) under the same same-UID trust model as foreground `RunCommand` (`docs/antigravity-user-mcp-r2-design.md` Option 1). Developer builds (`git`, `nix develop`, `cargo`, `bun`, `ssh`, `gh`, local dev/test servers) require user toolchains under `/home` and normal loopback/network connectivity, so `/home` is intentionally NOT masked and `CLONE_NEWNET` is intentionally NOT used.
 
 Target Machine containment provides **cooperative defense-in-depth plus hard cgroup v2 resource isolation** (NOT an adversarial security sandbox against a hostile same-UID payload):
 1. Isolates aggregate and per-job memory, swap, PIDs, and CPU from both `cowboy-machine.service` AND interactive `cowboy-agents.slice` workers via a true sibling **`cowboy-background.slice`**;
-2. Preserves Hawk's host-wide build-gate throttling (`justfile:1315-1338` `/tmp/cowboy-gate-slots`) and disk-backed `TMPDIR` without exposing `/run/user/<uid>/bus` or host `/tmp` control sockets;
+2. Preserves Workshop's host-wide build-gate throttling (`justfile:1315-1338` `/tmp/cowboy-gate-slots`) and disk-backed `TMPDIR` without exposing `/run/user/<uid>/bus` or host `/tmp` control sockets;
 3. Prevents accidental inspection/tampering with Matrix Machine state (`state_dir`), credentials/identity keys, `execution_host` contracts/sockets, runtime `/tmp` sockets, and telemetry sockets;
 4. Guarantees deterministic process-tree termination, signal forwarding, zombie reaping, and cgroup cleanup on TTL expiry, `Stop`, `Clear`, `Close`, or account revocation.
 
-### 4.2 True Sibling `cowboy-background.slice`, Hawk 93 GiB Budget & Headroom (Fixing R8-#1, #3, #5)
+### 4.2 True Sibling `cowboy-background.slice`, Workshop 93 GiB Budget & Headroom (Fixing R8-#1, #3, #5)
 
 - **True sibling slice `cowboy-background.slice` under `cowboy.slice` (Columbus NixOS prerequisite in §8)**:
   - Because systemd determines slice hierarchy from `-` in the slice name, a slice named `cowboy-agents-bg.slice` would nest inside `cowboy-agents.slice` and push interactive workers past their `MemoryHigh=48G` ceiling.
-  - Instead, Hawk defines **`cowboy-background.slice`** (a true sibling of `cowboy-agents.slice` directly under `cowboy.slice`!) with Hawk's proven hard-cap policy (`columbus/machines/hawk/nixos/services/cowboy/default.nix:411-426` — **`MemoryHigh=infinity`** to avoid 2-hour 90% PSI throttling stalls!):
+  - Instead, Workshop defines **`cowboy-background.slice`** (a true sibling of `cowboy-agents.slice` directly under `cowboy.slice`!) with Workshop's proven hard-cap policy (`columbus/machines/workshop/nixos/services/cowboy/default.nix:411-426` — **`MemoryHigh=infinity`** to avoid 2-hour 90% PSI throttling stalls!):
     - `MemoryAccounting=true`
     - `MemoryHigh=infinity`
     - `MemoryMax=20G`
     - `MemorySwapMax=2G`
     - `TasksMax=4096`
     - `CPUWeight=50`
-  - **Explicit Hawk 93 GiB host hard-limit budget (`columbus/machines/hawk/nixos/services/critical-resources.nix:138-142`)**:
-    - Hawk's `critical-resources.nix` currently sets `cowboy-agents.slice` hard `MemoryMax=64G` (alongside `MemoryHigh=48G`, `MemorySwapMax=4G` in `services/cowboy/default.nix:388-403`; observed live peak 52.2 GB).
-    - To keep combined task hard limits **`<= 76G`** (reserving `>= 17 GiB` of Hawk's 93 GiB RAM for Controller, PostgreSQL, GNOME, rootless docker, and OS), Step 1 updates `critical-resources.nix` using **Option A**:
+  - **Explicit Workshop 93 GiB host hard-limit budget (`columbus/machines/workshop/nixos/services/critical-resources.nix:138-142`)**:
+    - Workshop's `critical-resources.nix` currently sets `cowboy-agents.slice` hard `MemoryMax=64G` (alongside `MemoryHigh=48G`, `MemorySwapMax=4G` in `services/cowboy/default.nix:388-403`; observed live peak 52.2 GB).
+    - To keep combined task hard limits **`<= 76G`** (reserving `>= 17 GiB` of Workshop's 93 GiB RAM for Controller, PostgreSQL, GNOME, rootless docker, and OS), Step 1 updates `critical-resources.nix` using **Option A**:
       - Lower `cowboy-agents.slice` hard `MemoryMax` from `64G` to **`56G`** (~60.1 GB, above the 52.2 GB peak; verify live `memory.current` before activation per `critical-resources.nix`'s pre-activation rule);
       - Configure sibling `cowboy-background.slice` with `MemoryHigh=infinity`, hard **`MemoryMax=20G`**, `MemorySwapMax=2G`, `TasksMax=4096`, `CPUWeight=50`;
       - Hard-limit sum: **`56G + 20G = 76G`**. Activation checks in `critical-resources.nix` verify **both** slices (`cowboy-agents.slice` and `cowboy-background.slice`).
   - **Headroom reporting (`machine_cli/host_resources.rs:53-55, 104`)**: `cowboy-background.slice` is intentionally **excluded** from `cowboy-agents.slice` interactive worker headroom reporting — background builds are bounded independently by `cowboy-background.slice`'s 20 GiB hard cap and never prematurely hibernate interactive sessions or block worker launches.
-  - OVH is runtime-only (per `AGENTS.md`) and never runs Target Machine background commands.
+  - Studio is runtime-only (per `AGENTS.md`) and never runs Target Machine background commands.
 - **Per-job transient systemd user service**:
   ```text
   systemd-run --user --quiet --collect --service-type=exec \
@@ -314,13 +314,13 @@ Every `CALL_NOTICE_PREFIX` hook site is generalized to handle BOTH `CALL_NOTICE_
 
 Strict rollout order (every step verified before proceeding):
 
-1. **Step 1 — Host Prerequisite (Columbus NixOS on Hawk)**:
-   - Update `columbus/machines/hawk/nixos/services/critical-resources.nix` (and `services/cowboy/default.nix` if declaring the sibling unit) to: (a) lower `cowboy-agents.slice` hard `MemoryMax` from `64G` to `56G` (checking live `memory.current` before activation per `critical-resources.nix`), (b) add true sibling **`cowboy-background.slice`** (`MemoryAccounting=true`, `MemoryHigh=infinity`, `MemoryMax=20G`, `MemorySwapMax=2G`, `TasksMax=4096`, `CPUWeight=50`; hard-limit sum `56G + 20G = 76G <= 76G`), and (c) verify **both** slices in `critical-resources.nix`'s activation check. OVH is runtime-only and needs no background-command slice.
+1. **Step 1 — Host Prerequisite (Columbus NixOS on Workshop)**:
+   - Update `columbus/machines/workshop/nixos/services/critical-resources.nix` (and `services/cowboy/default.nix` if declaring the sibling unit) to: (a) lower `cowboy-agents.slice` hard `MemoryMax` from `64G` to `56G` (checking live `memory.current` before activation per `critical-resources.nix`), (b) add true sibling **`cowboy-background.slice`** (`MemoryAccounting=true`, `MemoryHigh=infinity`, `MemoryMax=20G`, `MemorySwapMax=2G`, `TasksMax=4096`, `CPUWeight=50`; hard-limit sum `56G + 20G = 76G <= 76G`), and (c) verify **both** slices in `critical-resources.nix`'s activation check. Studio is runtime-only and needs no background-command slice.
 2. **Step 2 — Antigravity Provider Plugin Release (`>= M2_ORCHESTRATOR_SAFE_RELEASE`)**:
    - Bump `cowboy-antigravity-acp` and ship the Antigravity Provider plugin release (`>= M2_ORCHESTRATOR_SAFE_RELEASE`). Because `facade.mjs` advertises `RunCommand`'s `background` parameter ONLY when Controller reports `commands` capability, shipping the plugin first causes zero broken `background` tool calls before Step 3 & Step 4! Migrate/re-pin active Antigravity sessions onto `>= M2_ORCHESTRATOR_SAFE_RELEASE` before enabling any Orchestrator acceptance grant.
 3. **Step 3 — Controller Deployment (BEFORE Machine 57)**:
    - Deploy Controller carrying the additive PostgreSQL migration, Machine 57 support, `commands.*` Agent API, revocation serialization, and M2 Controller gates. Mixed-version safety: while Machines remain on `<= 56`, `matrix_status` reports `commands.enabled = false`, `commands.start` returns `machine_upgrade_required`, and foreground `RunCommand` is unaffected.
-4. **Step 4 — `cowboy-workers` Pin Promotion & Hawk Writer-Host Machine Deployment (`flake.nix:19, 983-1263`)**:
+4. **Step 4 — `cowboy-workers` Pin Promotion & Workshop Writer-Host Machine Deployment (`flake.nix:19, 983-1263`)**:
    - Adding `Machine 57` edits `components/wire/src` (`retained-worker-interface-files`).
    - Build and verify `matrix-machine-release` (`writer = false`, `retainWorkers = false`) solely to validate the build and promote the `cowboy-workers` flake input pin (`flake.nix:19`, separate maintenance & acceptance boundary).
    - **Mechanical `executorDigest` verification gate** (using the exact `git+ssh` URL from `flake.nix:19` against BOTH the prior pin rev and the candidate new pin rev):
@@ -330,8 +330,8 @@ Strict rollout order (every step verified before proceeding):
      test "$old_digest" = "$new_digest"
      ```
      Proceed ONLY when both digests are byte-identical!
-   - **Never deploy `matrix-machine-release` (`writer = false`) onto Hawk** (active deletion writer).
-   - After pin promotion is accepted, build and deploy Hawk exclusively with **`matrix-machine-writer-host-release`** (`retainWorkers = true`, `writer = true`).
+   - **Never deploy `matrix-machine-release` (`writer = false`) onto Workshop** (active deletion writer).
+   - After pin promotion is accepted, build and deploy Workshop exclusively with **`matrix-machine-writer-host-release`** (`retainWorkers = true`, `writer = true`).
 
 ---
 

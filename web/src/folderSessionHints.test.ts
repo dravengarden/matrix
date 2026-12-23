@@ -10,15 +10,15 @@ import {
 
 const tree: SessionFoldersValue = {
   folders: [
-    { id: "suger", name: "Suger", parent: null, position: 0, project: null },
-    { id: "fwk", name: "CS-FWK-001", parent: "suger", position: 0, project: null },
-    { id: "atl", name: "CS-ATL-006", parent: "suger", position: 1, project: null },
-    { id: "empty", name: "New", parent: "suger", position: 2, project: null },
+    { id: "acme", name: "Acme", parent: null, position: 0, project: null },
+    { id: "fwk", name: "TASK-001", parent: "acme", position: 0, project: null },
+    { id: "atl", name: "TASK-006", parent: "acme", position: 1, project: null },
+    { id: "empty", name: "New", parent: "acme", position: 2, project: null },
   ],
   placement: {
     "sess-100": "fwk",
     "sess-300": "atl",
-    "sess-200": "suger",
+    "sess-200": "acme",
     "sess-400": "fwk",
   },
 };
@@ -30,7 +30,7 @@ function session(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
     provider: "claude-code",
     provider_account_id: "lynx",
     machine_id: "ovh",
-    workspace_id: "suger",
+    workspace_id: "acme",
     cwd: "/runtime/" + id,
     status: "idle",
     ...extra,
@@ -43,7 +43,7 @@ test("a directory follows its own newest session before its subtree", () => {
     tree,
     "fwk",
   );
-  assertEquals(hints?.project, "suger");
+  assertEquals(hints?.project, "acme");
   assertEquals(hints?.provider, "claude-code");
   assertEquals(hints?.runtime_machine, "ovh");
   assertEquals(hints?.account, "lynx");
@@ -57,7 +57,7 @@ test("an empty directory follows the newest session of its nearest ancestor", ()
     "empty",
   );
   assertEquals(hints?.project, "other");
-  assertEquals(hints?.folder, "suger");
+  assertEquals(hints?.folder, "acme");
 });
 
 test("trashed, system and unplaced sessions never supply hints", () => {
@@ -92,16 +92,16 @@ test("the summary names its real sources", () => {
   assertEquals(
     createDefaultsSummary({
       directoryName: "X",
-      explicitSources: ["Suger", "Suger"],
+      explicitSources: ["Acme", "Acme"],
       hintSession: "T",
     }),
-    "Defaults from Suger · other choices match the latest session “T” · Change any choice for this session.",
+    "Defaults from Acme · other choices match the latest session “T” · Change any choice for this session.",
   );
 });
 
 const chosen = {
-  project: "suger",
-  projectName: "suger",
+  project: "acme",
+  projectName: "acme",
   machine: "hawk",
   runtime_machine: "ovh",
   provider: "claude-code",
@@ -109,19 +109,19 @@ const chosen = {
 
 test("saving defaults pins only what the directory does not already pin", () => {
   assertEquals(createDefaultsChanges({}, chosen), {
-    project: "suger",
+    project: "acme",
     machine: "hawk",
     runtime_machine: "ovh",
     provider: "claude-code",
   });
   assertEquals(
-    createDefaultsChanges({ project: "suger", provider: "claude-code" }, chosen),
+    createDefaultsChanges({ project: "acme", provider: "claude-code" }, chosen),
     undefined,
   );
   assertEquals(
     createDefaultsChanges(
       {
-        project: "suger",
+        project: "acme",
         runtime_machine: "ovh",
         provider: "codex",
         preset: "codex/astra",

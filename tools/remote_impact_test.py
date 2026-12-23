@@ -146,7 +146,7 @@ class ImpactTest(unittest.TestCase):
                          ["skills"])
 
     def test_files_outside_remote_execution_select_nothing(self):
-        changed = ["docs/remote-tools-coverage-audit-2026-10-05.md", "src/config.rs", "web/src/App.tsx"]
+        changed = ["docs/machine-operations.md", "src/config.rs", "web/src/App.tsx"]
         self.assertEqual(impact(changed, CHECK_MAP), {"native_changed": [], "suites": {}, "unmapped": []})
 
 

@@ -7,7 +7,7 @@ adapter improvement, not another file-sync service or network policy.
 
 ## Correctness contract
 
-The target is the file authority. OVH never creates a mirrored source tree or a
+The target is the file authority. Studio never creates a mirrored source tree or a
 file-content cache. A range read returns selected UTF-8 lines, original line
 counts and SHA-256 of the **entire** file from the same bounded read. The
 existing native result shape and whole-file read-before-write check remain.
@@ -56,7 +56,7 @@ cancellation budget and is not shipped. Since 2026-10-12 a command quiet for
 three such reads stops polling: it waits for the executor's notification
 naming the process, bounded by 15 seconds, and reads once more. No read is in
 flight during that wait, so TaskStop is unaffected; the
-[native probe](experiments/claude-quiet-reads-native-2026-10-12.json) measured
+native probe measured
 6 reads for a 9-second quiet command, output on time, and 2.6 ms to stop a
 command in that wait.
 The native probe checks quiet output and TaskStop while collection is pending;
@@ -111,9 +111,9 @@ Plugin release operation, rather than copying files into installed generations.
 
 ## Production receipt: 2026-10-04
 
-Signed Claude Plugin 3.4.4 is published and installed on OVH with digest
+Signed Claude Plugin 3.4.4 is published and installed on Studio with digest
 `sha256:51d13bf26ed9a9bfa5359cc08fb8da6034a178f45e501a46f2829128cefb894e`.
-The installation operation is `ovh-claude-range-3-4-4-20261004`. Its first response
+The installation operation is `studio-claude-range-3-4-4-20261004`. Its first response
 exceeded the 90-second deadline and fenced the slot as uncertain; exact receipt
 reconciliation completed it without repeating the Machine effect. Replica and
 materialization remained current. Ten observed pre-existing Machine, worker and
@@ -121,21 +121,21 @@ Claude processes retained both PID and start time. No service restart was
 requested. New sessions receive the new generation; existing workers retain
 their generation.
 
-The [deployment receipt](experiments/claude-range-deployment-2026-10-04.json)
+The deployment receipt
 includes Linux and actual macOS runtime probes, old/new worker coexistence,
 packaged native worker conformance, active/recovery/cold Controller readers,
 signature-verified Catalog identity and five digest-verified public artifact
 downloads. The bootstrap role was checked against the live host activation
 script, rather than inferred from a remembered CLI path.
 
-The [native measurement](experiments/claude-range-native-2026-10-04.json) reduced
+The native measurement reduced
 serialized RPC bytes from 1,398,511 to 6,199 for the generated file and selected
 range: over 99.5 percent less transfer. RPC count increased from two to five in
 this sample, and local duration increased from about 14 to 26 ms. This is a
 transfer improvement, not a measured WAN latency improvement. Files below
 128 KiB still use two RPCs.
 
-The [rejected wait experiment](experiments/claude-range-longwait-rejected-2026-10-04.json)
+The rejected wait experiment
 preserves the cancellation regression: approximately 9.95 seconds with a
 ten-second process-read wait versus 0.958 seconds with the retained one-second
 wait. The cancellation budget was not relaxed.
@@ -161,14 +161,14 @@ gate passed before the final additive Machine-host merge; Provider checks and
 all 13 Machine-component tests passed again after integration. No Controller,
 Machine-host, Web or native application release is activated by this task.
 
-The subsequent [OVH API path observation](experiments/ovh-provider-direct-api-2026-10-04.json)
+The subsequent Studio API path observation
 captured outbound TLS ClientHello for `chatgpt.com` on native IPv6 and
-`api.anthropic.com` on native IPv4/IPv6, all on OVH's `ens3`, with outer
+`api.anthropic.com` on native IPv4/IPv6, all on Studio's `ens3`, with outer
 destinations matching official-origin DNS. Observed native Provider processes
 had no HTTP/SOCKS proxy environment or custom API base URL. Kernel defaults
 use `ens3`; no redirect, TPROXY or DNAT rules were present. This establishes
 sampled direct API egress, not an audit of every historical request.
-Account usage placement remains independent: Anthropic uses OVH, while
-OpenAI, xAI and DeepSeek use Hawk as previously selected. The Claude model
+Account usage placement remains independent: Anthropic uses Studio, while
+OpenAI, xAI and DeepSeek use Workshop as previously selected. The Claude model
 probe exceeded its local response window, so successful full-turn acceptance
 and the timeout's root cause remain unverified despite the direct-path evidence.

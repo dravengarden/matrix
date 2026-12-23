@@ -286,7 +286,7 @@ async fn historical_matrix_generation_handshakes_and_retires_but_cannot_be_used(
     // mandatory MCP launch binding.
     let plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(serde_json::json!({
         "schema":1,"command":"/bin/cowboy",
-        "bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+        "bindings":[{"name":"acme","descriptor":"/private/acme.json"}]
     }))
     .unwrap();
     let path = store

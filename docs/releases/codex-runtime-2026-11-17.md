@@ -1,8 +1,7 @@
 # Codex runtime upgrade — 2026-11-17
 
 Status: released in component release 3.109.0 (codex 3.5.30, codex-deepseek
-3.1.60); see [the combined record](agent-runtimes-2026-11-17.md) for
-publication and installation.
+3.1.60).
 
 ## Dependency audit
 
@@ -89,8 +88,6 @@ The 33 recorded AIR initialize fixtures again advertise
 
 ## Verification
 
-Receipts and logs are under `$FAST0_ROOT/agent/tmp/codex-deps-2026-11-17/`;
-the accepted 0.166.0 receipts carry a `-0.166.0` suffix.
 Every fixture used scripted loopback APIs and fake credentials; no real model
 request was made. `tools/remote_impact.py --base HEAD~1` selected exactly the
 Codex suites below.

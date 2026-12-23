@@ -6,14 +6,12 @@ description: Historical Desktop v4 decision-row pointers to the canonical UI Liv
 
 This historical requirements log is now a decision index. The [Desktop layout and control requirements](../specs/ui/web/desktop-layout-and-controls.md), [Desktop cockpit and keyboard ownership](../specs/ui/web/desktop-cockpit-and-shortcuts.md) and [current keyboard reference](../web/src/desktop/FOCUS.md) are canonical. Row labels below preserve navigation; original dates, statuses and superseded proposals remain in the archived log.
 
-[Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/desktop-cockpit-v4-requirements.md).
-
 ## 1. Process
 
 | Legacy rows | Canonical pointers |
 | --- | --- |
 | P1–P6, P8–P9 | [req-wb8a09](../specs/ui/web/shell-continuity-and-perf.md#req-wb8a09-storybook-preview-mirrors-real-app-geometry), [req-4p2k7f](../specs/architecture/platform-releases.md#req-4p2k7f-independently-activated-component-artifacts), [req-dngjnt](../specs/ui/web/desktop-layout-and-controls.md#req-dngjnt-one-explicit-desktop-sizing-and-type-system-l45-l49-l50-l66-l80), [req-cwqqab](../specs/ui/web/performance-budgets.md#req-cwqqab-performance-policy-separates-deterministic-gates-release-evidence-and-triage); [repository guide](../AGENTS.md); [spec skill](../.agents/skills/spec/SKILL.md) |
-| P7 | [Historical staffing and workflow decision](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/desktop-cockpit-v4-requirements.md#1-process) (not a product requirement) |
+| P7 | Historical staffing and workflow decision (not a product requirement) |
 
 ## 2. Shell and layout
 
@@ -49,4 +47,4 @@ This historical requirements log is now a decision index. The [Desktop layout an
 
 ## 6. Decision log
 
-[Historical decision log](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/desktop-cockpit-v4-requirements.md#6-decision-log).
+Historical decision log.

@@ -43,7 +43,7 @@ Preserve historical worktree names and their Git metadata.
 | liveview | 14 | 0 | 44 | 0 |
 | matrix-pi | 23 | 0 | 121 | 56 |
 | raphael | 1 | 0 | 2 | 0 |
-| stormbird | 171 | 3 | 1672 | 0 |
+| overlay network | 171 | 3 | 1672 | 0 |
 | storybook-addon-apple-device | 2 | 0 | 5 | 0 |
 | storybook-review | 12 | 0 | 58 | 0 |
 | ux-design | 3 | 0 | 8 | 0 |
@@ -161,12 +161,12 @@ an isolated Columbus checkout. Rehearse cold recovery without rebooting producti
 | base | Update machines/flake.nix inputs and selectors, regenerate lock with unchanged worker revision, migrate both justfiles and machines/scripts/cowboy-candidate-activate.sh with a forwarding entry. Check cold bootstrap and existing profiles. |
 | common | Update matrix-component module, workspace-health.jq and its tests for both owner spellings, matrix-worker-env, CI, DeepSeek services, Fleet, model gateway, TCP and shell tests. Switch scoped env writers only after readers ship. |
 | activation | In machines/internal/activate, matrixrelease and modelgatewayrelease read both receipt schemas, paths and binary names first. Keep one transaction lock and owner. Exercise interrupted activation, rollback, startup admission and web recovery before changing writers. |
-| hawk | In services/matrix/default.nix reconcile the installed workspaces.json and active revision with project-defs/matrix. Source already derives IDs from directory names. Replace advertised cowboy with matrix once, preserve old inbound lookup and compare sorted ID hash, discovery and resume. Keep projects/cowboy → matrix until mapped consumers drain. Switch adapter env, wrappers, runtime mounts, frontend probes, SQLite and service dependencies together. Keep one broker socket, one slice tree and one web asset target. Update routes, OIDC callbacks, backup policies and resource tests before retiring any alias. |
+| workshop | In services/matrix/default.nix reconcile the installed workspaces.json and active revision with project-defs/matrix. Source already derives IDs from directory names. Replace advertised cowboy with matrix once, preserve old inbound lookup and compare sorted ID hash, discovery and resume. Keep projects/cowboy → matrix until mapped consumers drain. Switch adapter env, wrappers, runtime mounts, frontend probes, SQLite and service dependencies together. Keep one broker socket, one slice tree and one web asset target. Update routes, OIDC callbacks, backup policies and resource tests before retiring any alias. |
 | scratch | Teach reclaim, dedupe, native Cargo and target discovery both prefixes. Protect all active roots, test dry-run exclusions and retain the same gate locks. |
 | design | Update open-design/default.nix, agent and GC scripts, sync skill and tests. Map OD_COWBOY_SLOTS to OD_MATRIX_SLOTS and similarly LOCK_DIR, PROJECTS_ROOT, RUNTIME and TARGET. Share lock directory and capacity across wrappers. |
 | rollback | services/matrix/postgres.nix describes retired PostgreSQL. Keep it disabled. If rollback support is retained, alias postgresql-cowboy and cowboy-postgres-backup service/timer to canonical names with one scheduler. Preserve user, role, socket, data and backups. Test restoration offline and columbus-agent isolation probes. Never start a second database. |
-| falcon | Update nixos configuration, flake, critical-resources, mirror and health observer. Keep existing socket alias and state identity. Verify Machine presence, workspace mapping and shared limits before changing another host. |
-| ovh | Update matrix/{matrix-workspaces,workspaces}.json for both hawk and falcon mapped IDs and sources, keep old lookup. Stage admission drop-ins, maintenance and retention readers before writers. Rehearse AppArmor profiles, browser and Claude policy in guests. Leave active Claude and Antigravity workers, profiles, network and auth untouched. Defer any change requiring replacement to separate maintenance after drain. |
+| attic | Update nixos configuration, flake, critical-resources, mirror and health observer. Keep existing socket alias and state identity. Verify Machine presence, workspace mapping and shared limits before changing another host. |
+| studio | Update matrix/{matrix-workspaces,workspaces}.json for both workshop and attic mapped IDs and sources, keep old lookup. Stage admission drop-ins, maintenance and retention readers before writers. Rehearse AppArmor profiles, browser and Claude policy in guests. Leave active Claude and Antigravity workers, profiles, network and auth untouched. Defer any change requiring replacement to separate maintenance after drain. |
 | scripts | Update check-machines-nix and check-machines-outputs with dual checks, then docs-preview and storybook-preview with their tests. |
 | routes | Migrate matrix-web resource.ts and service/DNS docs with both origins valid. Check routing, callback, TLS and cache behavior before withdrawing old DNS. |
 
@@ -191,7 +191,7 @@ writers. Keep old protocol emission for each unupgraded destination.
   path or lineage and usage tests accept both header families and paths.
   Verify unchanged cache lineage and per-provider isolation before switching senders.
 - Fleet control and Argus telemetry normalize old component IDs and units without
-  double counting. Update Raphael's repo plan. In Stormbird update control apps,
+  double counting. Update Raphael's repo plan. In the overlay network update control apps,
   config, profile and operational scripts, retaining old routing during rollout.
 - Construct and storybook-review update CLI, Tauri, reviewConfig, packaging,
   fixtures and acceptance tools. Include addon options, UX schema, Liveview HTTP,

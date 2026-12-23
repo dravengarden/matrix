@@ -36,9 +36,9 @@ What 984 recorded sessions with 91,000 commands on both targets needed:
 
 89 % needed none of `sudo`, special credentials, user services or Docker.
 
-A probe on Hawk (2026-12-17) ran the proposed sandbox as the plain user.
-`nix develop`, `cargo`, `bun test`, Git commits, `ssh` to GitHub and Falcon,
-`hawk route`, the system journal and a nested sandbox all worked. Entering it
+A probe on Workshop (2026-12-17) ran the proposed sandbox as the plain user.
+`nix develop`, `cargo`, `bun test`, Git commits, `ssh` to GitHub and Attic,
+`workshop route`, the system journal and a nested sandbox all worked. Entering it
 took 9 ms. The probe found two traps:
 
 - Root-owned files appear to belong to `nobody`, so `ssh` refuses the host's
@@ -114,7 +114,7 @@ containers and VMs.
    rollback release can read them.
 2. The owner approves `host-admin` for `columbus` and `matrix`, and the grants
    for `cardea` and `carrack`.
-3. Switch on one project (`vela`), then the rest of Hawk, then Falcon. Between
+3. Switch on one project (`vela`), then the rest of Workshop, then Attic. Between
    steps, run the Claude comparison of req-ev1a05 and look for new permission
    errors in three days of sessions.
 
@@ -249,4 +249,4 @@ Automated tests cover each rule above with a real sandbox, including:
 - Verified-by: check:check-compact
 - Verified-by: manual:In vela, cardea and carrack run each project's own check and one push from an isolated session
 - Verified-by: manual:Compare command latency with and without isolation and keep the median difference under 20 ms
-- Verified-by: manual:Compare the Claude startup survey and OVH launch before and after each rollout step
+- Verified-by: manual:Compare the Claude startup survey and Studio launch before and after each rollout step

@@ -1,8 +1,8 @@
 # Controller-owned buffer continuations
 
-Status: the [original candidate](releases/plugin-controller-buffer-owners-2026-09-15.md)
+Status: the original candidate
 is included in the separately activated Controller `0fded719`; the
-[six Agent publications](releases/agent-publication-2026-09-15.md) closed its
+six Agent publications closed its
 original prerequisite. The subsequent [owned Review consumer](plugin-review-owned-consumer.md)
 and [working-diff consumer](plugin-review-owned-diff.md) use this ownership path;
 their Web rollout and actual Machine/Zed and device acceptance remain separately
@@ -12,7 +12,7 @@ The additive [owned observation API](plugin-owned-buffer-reads.md) now implement
 diagnostic and symbol reads; its rollout remains separately recorded.
 The separate [synchronization API](plugin-service-buffer-sync.md) adds finite
 original-owner preparation/confirmation, independently of ordinary buffer reads.
-The [outcome-authority rollout](releases/plugin-buffer-outcome-authority-2026-09-19.md)
+The outcome-authority rollout
 adds fresh original-login checks without discarding recorded effects; it is
 accepted against two supplied Machine artifacts and activated on Controller.
 

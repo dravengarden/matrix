@@ -670,7 +670,7 @@
     },
     "codex-hooks": {
       "kind": "native",
-      "command": "tools/remote_native_hooks_probe.py under the isolation wrapper (docs/remote-tools-coverage-audit-2026-10-05.md)",
+      "command": "tools/remote_native_hooks_probe.py under the isolation wrapper",
       "entry": "tools/remote_native_hooks_probe.py",
       "native": [
         "codex",

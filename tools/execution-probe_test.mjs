@@ -30,7 +30,7 @@ const plan = {
   mcp: {
     schema: 1,
     command: "/nix/store/test-cli/bin/cowboy",
-    bindings: [{ name: "suger", descriptor: "/target/private/binding.json" }],
+    bindings: [{ name: "acme", descriptor: "/target/private/binding.json" }],
   },
 };
 
@@ -113,7 +113,7 @@ async function fixture(t, mode = "success") {
 
 test("Codex probes the bound target and emits only target placement and a context placeholder", async (t) => {
   const { calls, descriptor } = await fixture(t);
-  const entries = await codexMcpBindings(plan, descriptor, ["cowboy_binding_suger"]);
+  const entries = await codexMcpBindings(plan, descriptor, ["cowboy_binding_acme"]);
   const start = calls.find((call) => call.method === "process/start");
   assert.deepEqual(start.params.argv, [
     "/nix/store/test-cli/bin/cowboy",
@@ -125,7 +125,7 @@ test("Codex probes the bound target and emits only target placement and a contex
   assert.equal(calls.filter((call) => call.method === "process/start").length, 1);
   assert.equal(calls.filter((call) => call.method === "process/terminate").length, 0);
   const configuration = bindingConfiguration(entries, descriptor);
-  assert.match(configuration[1], /^mcp_servers.cowboy_binding_suger_2=/);
+  assert.match(configuration[1], /^mcp_servers.cowboy_binding_acme_2=/);
   assert.match(
     configuration[1],
     /environment_id="target-env",cwd="\/target",env=\{COWBOY_CALL_CONTEXT=""\}/,
@@ -143,7 +143,7 @@ test("a session without an execution binding mounts bindings on its own machine"
   assert.deepEqual(probed, [[null, [identity.command, "mcp", "--binding-capabilities"]]]);
   const [flag, value] = bindingConfiguration(entries, null);
   assert.equal(flag, "-c");
-  assert.match(value, /^mcp_servers\.\w+_binding_suger=/);
+  assert.match(value, /^mcp_servers\.\w+_binding_acme=/);
   // No keeper injects the context there; Codex passes its own by name only.
   assert.match(value, /env_vars=\["MATRIX_CALL_CONTEXT",/);
   assert.equal(/environment_id|cwd=/.test(value), false);
@@ -209,7 +209,7 @@ test("Codex refuses local fallback and managed binding plans before probing", as
   );
   assert.deepEqual(bindingConfiguration([], null), []);
   assert.throws(
-    () => bindingConfiguration([{ name: "suger", argv: ["/command"] }], { binding: {} }),
+    () => bindingConfiguration([{ name: "acme", argv: ["/command"] }], { binding: {} }),
     /target placement/,
   );
 });

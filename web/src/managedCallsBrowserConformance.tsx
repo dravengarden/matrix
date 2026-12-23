@@ -190,7 +190,7 @@ function summary(
     placement: {
       parent_session_id: "parent",
       machine_id: "hawk",
-      workspace_id: "marketplace-service",
+      workspace_id: "storefront-service",
     },
     child_session_id: `child-${call}`,
     state,

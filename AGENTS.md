@@ -2,7 +2,9 @@
 
 Drive Codex over ACP from anywhere. A single Rust (axum) process serves both
 the API and the embedded React SPA, with
-one agent subprocess per session. Deployed as a NixOS service on hawk (:3333).
+one agent subprocess per session. Deployed as a NixOS service (:3333).
+Host names, addresses, accounts and release records of a deployment belong in
+its own private repository, never here (`just public-names-check`).
 Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
 ## Specifications (Vasco SDD)
@@ -33,7 +35,7 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 - Queue heavy builds and gates with `fleet enqueue --repo matrix` (the
   default `verify` runs `check-compact`) or use `fleet run`. Avoid unbounded
   parallel local Cargo runs.
-- On Hawk, keep disposable gate and build trees on mounted fast0. On Falcon,
+- On a host with fast0 mounted, keep disposable gate and build trees there. Elsewhere,
   use a writable `TMPDIR` (defaults to `/var/tmp`). When a separate scratch
   tree is needed, resolve `TMPDIR`
   with `bash tools/gate-tmpdir.sh`, allocate with `mktemp -d -p "$scratch"`,
@@ -118,13 +120,13 @@ require the exact successful build receipt and App Store Connect / TestFlight up
   Host releases also retain that pin's native execution runtime while using the
   current keeper. Recovery must preserve saved executor digests; do not silently
   advance the target executor when only upgrading the resident Machine.
-- Targets with an active schema-one Session deletion writer (Hawk) never take
+- Targets with an active schema-one Session deletion writer never take
   `.#matrix-machine-release`: it is reader-only, so later deletions are lost on
   restart. To advance their workers use `.#matrix-machine-writer-release`; use
   `.#cowboy-machine-writer-host-release` for resident fixes. The latter retains the
   same accepted worker/Code/Zed bundle and the installed writer capability.
   Its startup admission requires the fixed root component selection, exact
-  native build and existing Hawk reader floor. Ordinary/bootstrap builds stay
+  native build and existing reader floor. Ordinary/bootstrap builds stay
   read-only; reader-only artifacts remain compatible explicit recovery targets.
 - Host configuration that adds mandatory Machine arguments also advances its
   cold recovery input. Use `.#cowboy-machine-host-bootstrap-release` to retain
@@ -242,8 +244,8 @@ list and the affected paths, and give a reason for `high`.
   37-module cycle is down to 8 (store), 6 (Plugins) and 4 (Hub) modules). Depend on a narrower module or move the shared
   type into a contract module instead. Run `bun tools/check-module-layers.ts
   --update` after a change that removes edges.
-- **Reboot convergence is a core requirement**: after any Machine (Hawk, OVH,
-  Falcon) reboots successfully, Matrix must return to service with no human
+- **Reboot convergence is a core requirement**: after any Machine
+  reboots successfully, Matrix must return to service with no human
   step. Units start at boot, always restart (exit 75 included) and never stay
   start-limited; cross-host readiness is retried, not fatal; transient state is
   rebuilt and lost lifetimes are recovered without replaying uncertain effects.
@@ -341,7 +343,7 @@ list and the affected paths, and give a reason for `high`.
   WebSocket creation path fails closed. Direct API/ACP callers retain their
   caller-owned local workspace for compatibility. Never turn the stable
   checkout or `/etc/nixos` back into a Web task workspace.
-- If a project task needs Hawk NixOS integration, create a second isolated
+- If a project task needs host NixOS integration, create a second isolated
   Columbus worktree from freshly fetched `origin/main`. Commit the full machine
   configuration there, integrate the active deployment revision, and use the
   machine-owned build/activation commands. A clean commit may deploy before it

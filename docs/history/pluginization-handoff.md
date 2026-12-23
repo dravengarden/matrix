@@ -23,7 +23,7 @@ and digest-bound receipt. No external shell checkout or static-library overlay
 was used. Physical installation, Passkey/OIDC and IME acceptance remain open.
 
 **Current production state — 2026-09-08 Asia/Shanghai:** all seven current
-Plugins are signed, published and installed on **both Hawk and Falcon**: six
+Plugins are signed, published and installed on **both Workshop and Attic**: six
 Agent Plugins **3.1.14**, Zed **1.2.2**, component release **2.7.0**. Final
 authenticated verification accepted all **14 installation slots** with their
 exact published digests. The Catalog has 50 signed releases; historical bytes
@@ -34,13 +34,13 @@ Controller and both Machines are now `7ba2b192`, with the unchanged exact worker
 generation `worker-8acc0548415e5404ac08`; Web remains `54884f7e` (SW 1636).
 The approved device receives 200 with `no-store` from `/api/auth/me`, including
 after the owned CLI refreshes a stale access grant. Both hosts are Columbus
-`362f6220`: the old Zed units/socket arguments and Hawk startup npm bootstrap
+`362f6220`: the old Zed units/socket arguments and Workshop startup npm bootstrap
 are retired. Host activation retained the Controller, Machines and independent
 model-gateway PIDs; subsequent explicit Machine maintenance dropped the old
 socket arguments. Legacy state and signed archives remain recoverable.
 See **Device approval and registered-Machine rollout** at the end and
-[the publication record](../releases/plugin-publication-2026-09-07.md) and
-[completion record](../releases/plugin-completion-2026-09-08.md) for exact
+the publication record and
+completion record for exact
 versions, authorization boundaries and receipts.
 
 Earlier sections are chronological evidence, not current pending-state lists.
@@ -452,7 +452,7 @@ Remaining architecture work (historical snapshot; see the September 6 follow-up 
    Resolve selection semantics for more than one code-intelligence Plugin
    explicitly; do not silently replace the existing shared Code service.
    The Nix-built ELF also requires its Nix loader/closure: a passing probe on
-   Hawk is not evidence for an arbitrary Linux Machine. Zed's `1.1.10` candidate
+   Workshop is not evidence for an arbitrary Linux Machine. Zed's `1.1.10` candidate
    is deliberately still unbound, rather than claiming these gaps are solved.
 2. **Finish immutable runtime release acceptance.** All six Agent matrices
    have now been built and bound for Linux x86_64 and macOS aarch64. Their
@@ -572,7 +572,7 @@ package, host bundle and bound runtime artifact: all matched, with 16 distinct
 runtime artifacts across the two platforms. Zed remains data-only/unbound.
 
 Linux executable probes passed in the owned runtime builder. All eight unique
-macOS components were additionally tested on the registered `macbook-air`
+macOS components were additionally tested on the registered `laptop`
 (macOS 26.4.1 build 25E253, arm64), not merely downloaded or cross-built:
 
 | Component | Exact dependency version | Declared probe result |
@@ -608,7 +608,7 @@ and explicit limitations. It is an ignored local verification record, not a
 production publication, installation or deployment receipt. The durable
 completion/remaining-work summary is this committed document.
 
-Read-only inspection of Hawk's actual Service established the concrete cutover
+Read-only inspection of Workshop's actual Service established the concrete cutover
 prerequisites, rather than assuming a fresh deployment:
 
 - The running unit uses `/var/lib/cowboy`, the legacy-compatible Catalog at
@@ -844,7 +844,7 @@ harness source arrived via Git. Records are
 `dist/native-plugin-conformance/<id>-receipt.json`. The production Apple bridge
 also passes all **8 real WKWebView ABI tests** on a freshly created iOS 26.5
 Simulator. Its receipt is
-`dist/native-plugin-conformance/macbook-air-3b281bea.json`; the test Simulator
+`dist/native-plugin-conformance/laptop-3b281bea.json`; the test Simulator
 was removed. This is not a full Tauri App or physical-device/passkey login
 receipt. At this checkpoint the full shell's version-controlled source location
 was still needed; this was subsequently resolved from the same repository's
@@ -991,7 +991,7 @@ Exact Apps and full build receipts remain under the isolated Mac Git worktree
 `macos-d852d45242b2.P2tEPA`, `ios-sim-d852d45242b2.iLbjmy`, and
 `ios-d852d45242b2.6taBiL`, respectively. The macOS bundle additionally passes
 `codesign --verify --deep --strict`; the device archive was confirmed unsigned.
-Generated receipts were copied back to this Hawk task worktree at
+Generated receipts were copied back to this Workshop task worktree at
 `dist/native-shell/receipts-d852d452/` (`macos-build.json`, `ios-sim-build.json`,
 `ios-build.json`, `ios-sim-smoke.json`, `native-abi.json`). Cross-machine source
 exchange used Git only; SCP carried generated receipts, not source.
@@ -999,7 +999,7 @@ exchange used Git only; SCP carried generated receipts, not source.
 Acceptance completed at `b7ba99ed`:
 
 - **12 native source/control tests**, source/lock validation, shell syntax and
-  keyboard geometry pass on both Hawk and Mac.
+  keyboard geometry pass on both Workshop and Mac.
 - **13 actual Tauri App checks** pass on a fresh iOS 26.5 Simulator: native
   keyboard markers and tweak bridges, Tauri IPC, immutable Plugin ABI,
   unknown-capability and unentitled-Passkey denial, opener file rejection,
@@ -1034,7 +1034,7 @@ and pushed at **`208b2cbb20bb5604ec809d37675dfe2db5369aea`**.
 
 On the registered arm64 Mac, the exact unchanged `d852d452` Debug Simulator App
 passes **21 end-to-end checks** on a newly created iOS 26.5 Simulator. It reaches
-`https://cowboy.stormbird.xyz`, renders the real sign-in form, retains the
+`https://matrix.example.com`, renders the real sign-in form, retains the
 immutable native Plugin ABI and tweak bridges, successfully executes permitted
 remote haptics IPC, rejects local-file and local-only Settings URL access, and
 returns the expected logged-out JSON shape from `GET /api/auth/status`.
@@ -1050,9 +1050,9 @@ unrendered UI, wrong origin/port, incompatible or authenticated status response,
 missing native bridge, missing opener command, unauthorized positive IPC and
 overbroad Settings permissions. The updated native gate passes **22 TypeScript tests
 and 5 Python harness tests**, source/lock validation, shell syntax and keyboard
-geometry on both Hawk and Mac.
+geometry on both Workshop and Mac.
 
-The remote receipt is retained on Hawk at
+The remote receipt is retained on Workshop at
 `dist/native-shell/receipts-d852d452/remote-208b2cbb.json`, SHA-256
 `bc4ecb835d0fa53cf22360c8076313ba3b50bae23a180c9afa28b65c8acb4033`.
 Its Mac source is
@@ -1154,7 +1154,7 @@ used no production signing key and accessed no real account.
 
 The user authorized the previously proposed Controller-only activation and
 automatic-rollback-target acceptance, excluding new Plugin publication and
-machine-policy changes. The compatible reader is now **active on Hawk**.
+machine-policy changes. The compatible reader is now **active on Workshop**.
 
 Before dispatch, fresh `origin/main` was `4741d063`, a Web-only scroll-measurement
 change descending from the deployed `c293e0e9`. The separate bridge branch
@@ -1180,10 +1180,10 @@ actual active component profile as its bridge input. The actual public Catalog
 also passed read-only inspection with all **34 signed releases** intact.
 
 The existing machine-owned `cowboy-controller-activate` recipe dispatched
-`hawk-cowboy-controller-activate.service` once. The transaction completed at
+the Controller activation unit once. The transaction completed at
 **2026-09-06 04:50:23 UTC** (12:50:23 CST), with `outcome: succeeded`,
 `phase: committed`, `maintenance: false`, no recovery and no incomplete journal.
-Receipt: `/var/lib/hawk-component-deployments/cowboy-controller/current.json`;
+Receipt: `/var/lib/workshop-component-deployments/cowboy-controller/current.json`;
 transaction **`1788670188239711739-1814cb19e152`**. Controller profile generation
 is now **151**, and the machine-owned Git pin agrees with `1814cb19`. The running
 process is PID **2472823**, replacing 986810, and its `/proc` executable matches
@@ -1191,9 +1191,9 @@ the exact accepted Nix bytes. The service has no automatic restart loop.
 
 Post-activation acceptance additionally verified:
 
-- `/healthz` is healthy; Hawk and Falcon are online with unchanged active ACP
+- `/healthz` is healthy; Workshop and Attic are online with unchanged active ACP
   generations `worker-a4ad441efe0461691687` and `worker-e11838bbb2e6e27902da`.
-- All **19 existing worker PIDs and start times** are unchanged. Hawk Machine
+- All **19 existing worker PIDs and start times** are unchanged. Workshop Machine
   PID 3991423 and Zed adapter PID 3991201 and their start times are unchanged.
 - Host system, Machine and Web roots and the service-unit policy are unchanged.
   SPA `/version` remains `fa264f43802c4cd374b31e01b160766c`; root and `sw.js`
@@ -1315,7 +1315,7 @@ Temporary fixture state and that key were removed before writing the receipt.
 Separate read-only, empty-environment/network-isolated inspection of the actual
 public Catalog returned the same **34 exact signed identities** from both the
 bridge and successor, without creating the designated Service directory.
-Hawk remains on Controller `1814cb19`, PID **2472823**, `active`, `NRestarts=0`,
+Workshop remains on Controller `1814cb19`, PID **2472823**, `active`, `NRestarts=0`,
 with `/healthz` healthy and its Web root unchanged. This turn activated no
 component, published no Plugin, changed no Service policy or production
 credential, and used no production signing key. SDKs, Plugin versions, runtime
@@ -1403,7 +1403,7 @@ release or substitute for final clean-source production build/verification.
 
 Production remains on `1814cb19`, PID **2472823**, `active`, `NRestarts=0`, with
 `/healthz` healthy. The profile, successful activation receipt and Git pin agree;
-`/var/lib/hawk-component-deployments/cowboy-controller/in-progress.json` is absent.
+`/var/lib/workshop-component-deployments/cowboy-controller/in-progress.json` is absent.
 The 34-release public package/envelope/trust tree hash remains
 `bbcfdc252b204af42e7c8abed1ffe2bd37cb225ffc106d5927c679c3c5789767`.
 No production Catalog, trust key, Service policy or runtime was changed.
@@ -1747,7 +1747,7 @@ nix develop -c env -u COWBOY_PROVIDER_PACKAGE_PATH \
 ```
 
 The inspected installed Columbus activator is still `a8722843904e`. It dispatched
-`hawk-cowboy-controller-activate.service`, rechecked fresh ancestry under the
+the Controller activation unit, rechecked fresh ancestry under the
 machine lock, and restarted only `cowboy.service`. The transaction
 **`1788749945463743805-c0911dd012ba`** started at **02:59:05Z** and committed at
 **02:59:32Z** (10:59 Shanghai time). It completed with exit **0**,
@@ -1789,7 +1789,7 @@ pushed to `cowboy/catalog-reader-bridge-sess-1788279284752`.
 
 Durable evidence (SHA-256):
 
-- Machine receipt `/var/lib/hawk-component-deployments/cowboy-controller/current.json`:
+- Machine receipt `/var/lib/workshop-component-deployments/cowboy-controller/current.json`:
   `ea46738a64d0ac02f9e184e25eab850926f0e8c09e9cb2e871a32ddcb645ab7c`.
   Its immutable history entry is
   `history/1788749945463743805-c0911dd012ba-succeeded.json` under the same directory.
@@ -2188,7 +2188,7 @@ prior turn's historical record and were not changed by this task. The active
 Web root is `/nix/store/zzba80ajr1xzgcwzga149chyjys1szik-cowboy-web-0.1.0`.
 The Controller remains the `c0911dd0` reader with its successful committed
 receipt, SHA-256 `ea46738a64d0ac02f9e184e25eab850926f0e8c09e9cb2e871a32ddcb645ab7c`.
-Loopback health is `ok`, Hawk is online/connected, and its ACP generation is
+Loopback health is `ok`, Workshop is online/connected, and its ACP generation is
 `worker-a4ad441efe0461691687`.
 
 The next substantive boundary is a reviewed broken-baseline release/retirement
@@ -2308,43 +2308,43 @@ Fresh main `983de476` was merged with the task, including incoming authenticatio
 recovery UI and SW cache 1635. The full pinned-shell gate passed. An ancestry
 merge of active Controller `c0911dd0` preserves the full successor's reader and
 Host implementation. Clean, committed, published source **1d0a5064** built all
-three Hawk component outputs, with unchanged accepted Controller/worker binary
+three Workshop component outputs, with unchanged accepted Controller/worker binary
 hashes. All six current Agents passed exact Linux real-worker acceptance and
 fresh macOS aarch64 probes; Zed passed signed install/drain conformance. Complete
 staged and production Catalog/signature audits and actual-reader gates passed.
 
 **Not activated:** Controller, Web, Machine, Host policy, authentication, or
 registered-Machine Plugin slots. Existing services and sessions remain intact.
-Actual Hawk configuration fails the full successor's read-only Host preflight
+Actual Workshop configuration fails the full successor's read-only Host preflight
 because it lacks an exact WebAuthn storage Host selection. First Host activation
 requires its separate NixOS policy/storage recovery transition; the existing
 component-only rollback would restore a bridge that refuses post-Host authority.
 Do not deploy through that gap or edit generated authentication JSON in place.
 
-An authorized Product API token was requested for Hawk/Falcon installation but
+An authorized Product API token was requested for Workshop/Attic installation but
 not supplied; unauthenticated `/api/plugins` returns 401. Do not scrape cookies,
 borrow Provider credentials, mint bypass tokens, or weaken endpoint auth.
 
-See [the complete publication record](../releases/plugin-publication-2026-09-07.md)
+See the complete publication record
 for exact identities, immutable Nix outputs, evidence paths, host-policy findings
 and remaining live-transition boundaries. Historical native-resume / first-turn
 configuration acceptance remains open; new-session startup did not prove it.
 
 ## Confirmed Host and component rollout — 2026-09-07
 
-The user's subsequent confirmation authorized Hawk's separate authentication /
+The user's subsequent confirmation authorized Workshop's separate authentication /
 Passkey storage maintenance. The earlier unactivated-component status above is
 superseded; the seven signed publications and historical receipts are unchanged.
 
 **Activated and verified:**
 
-- Hawk Controller and Web: committed Cowboy `7118cf33`. Controller bootstrap
+- Workshop Controller and Web: committed Cowboy `7118cf33`. Controller bootstrap
   import succeeded at 11:53:51 UTC; final catalog-only activation succeeded at
   11:59:04 UTC. Web succeeded at 11:56:32 UTC, version
   `fe9bf606cf496afbbd5f396b14eb5a20`, SW cache 1635.
-- Hawk and Falcon Machine: exact committed `1d0a5064` release, both connected
-  and online on `worker-4718f2ebbba9e4069713`. Hawk succeeded at 11:55:42 UTC;
-  Falcon at 12:11:33 UTC. All four component receipts and public HTML/SW bytes
+- Workshop and Attic Machine: exact committed `1d0a5064` release, both connected
+  and online on `worker-4718f2ebbba9e4069713`. Workshop succeeded at 11:55:42 UTC;
+  Attic at 12:11:33 UTC. All four component receipts and public HTML/SW bytes
   and cache headers passed final read-only verification. Installed PWAs need a
   hard reload.
 - Password 1.0.0, Passkey 1.0.0 and Cardea 1.2.0 are active signed Hosts under
@@ -2355,18 +2355,18 @@ superseded; the seven signed publications and historical receipts are unchanged.
 Columbus `f334336e` added durable explicit compatible Controller recovery and
 Plugin-state backup. Independent review found two rollback/provenance edge
 cases; both were fixed, regression-tested and re-reviewed before deployment.
-`c9f16a0b` completed Hawk's catalog-only service policy. Both full NixOS
+`c9f16a0b` completed Workshop's catalog-only service policy. Both full NixOS
 transactions retained Controller/Machine/Zed PIDs; the component maintenance
 transactions owned their separate restarts. `3e0f0100` added explicit selection
 of the existing versioned deployment app through the normal Machine recipe.
 All changes passed `just verify` and were pushed to Columbus main.
 
-Falcon's installed `744a6f5` deployment reader still uses `/api/machines`, now
+Attic's installed `744a6f5` deployment reader still uses `/api/machines`, now
 correctly authenticated. Its first attempt restored the prior Machine but
 could not verify that recovery because of the same HTTP 401. The current
 owned transaction recovered the journal and completed the retry. Failed and
-recovered receipts remain intact. No Falcon NixOS switch or auth bypass was
-performed. For later Falcon Machine releases, use
+recovered receipts remain intact. No Attic NixOS switch or auth bypass was
+performed. For later Attic Machine releases, use
 `cowboy-machine-activate <release> candidate` from a clean committed isolated
 Columbus worktree until a separately reviewed host release updates its tool.
 
@@ -2384,10 +2384,10 @@ actual login/native-history resume and first-prompt configuration restoration
 are not proved by component health. Do not borrow cookies or Provider secrets,
 mint bypass tokens, disable auth, delete authority markers or claim every
 installed Plugin is upgraded. Use explicit native device approval or a
-user-supplied mode-0600 token file on Hawk; Catalog refresh separately requires
+user-supplied mode-0600 token file on Workshop; Catalog refresh separately requires
 `AdminOperator` authority.
 
-See [the updated release record](../releases/plugin-publication-2026-09-07.md)
+See the updated release record
 for exact closures, source commits and retained evidence. Detailed ignored
 receipts are under `dist/provider-runtime-cache/host-cutover-20260907/`,
 including `live-release.json`; durable host/component receipts remain in their
@@ -2420,7 +2420,7 @@ See the release record's device-authorization section and ignored
 
 The user's next approval **succeeded at 2026-09-07 15:40:59 UTC**, and the
 requesting CLI exited successfully. The approved task device is
-`Hawk plugin rollout 2026-09-07`, public-key fingerprint
+`Workshop plugin rollout 2026-09-07`, public-key fingerprint
 `SHA256:Mw1kvWIUIj3HyKvdAXOW_f_DhfeAh61P_7OJymI7gfc`. Its task-private
 credential is mode 0600 in a mode-0700 directory; normal `cowboy login`
 refresh succeeded after Controller replacement without another browser flow.
@@ -2441,7 +2441,7 @@ actual catalog-only configuration preflight and all six release-coverage checks.
 
 The owned Controller-only transaction succeeded at **16:02:48 UTC**. All 25
 public artifact URLs then passed exact SHA-256/cache/ETag verification. The
-existing Web release, Machine generation, Hawk Machine PID 1017375 and legacy
+existing Web release, Machine generation, Workshop Machine PID 1017375 and legacy
 Zed PID 1017122 were unchanged; both Machines stayed healthy and online.
 
 Between **16:05:26 and 16:08:54 UTC**, all 12 Agent upgrades and both Zed

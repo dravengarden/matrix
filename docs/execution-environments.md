@@ -1,13 +1,12 @@
 # Native execution environments
 
 Status: Codex native remote execution activated, 2026-10-02. Its runtime and
-existing authentication remain on OVH; Hawk and Falcon provide execution. See
-the [production receipt](releases/native-execution-rollout-2026-10-02.json).
+existing authentication remain on Studio; Workshop and Attic provide execution.
 Claude Code Plugin 3.2.1 (native CLI 2.1.287) is also installed and active on
-OVH, with target context and file/process tools. Its verification and limits are
+Studio, with target context and file/process tools. Its verification and limits are
 recorded in the
-[Claude rollout](releases/claude-native-execution-2026-10-02.md) and
-[read-only concurrency rollout](releases/claude-tool-concurrency-2026-10-02.md). Core binding
+Claude rollout and
+read-only concurrency rollout. Core binding
 readers were deployed on 2026-10-01. The implementation adds explicit creation
 admission, a target-owned keeper, authenticated routing and a native Provider
 bridge. Eighteen native-turn checks pass, including a lost actual start receipt,
@@ -20,20 +19,20 @@ work. Its fixture Agent performs no model inference. Both gates use disposable
 state and do not accept production activation. The native gate also drives the
 built Codex ACP artifact through a real new session and cold load; both retain
 target guidance and the original filesystem without effect replay. Receipts:
-[native worker](experiments/execution-worker-2026-10-02.json) and
-[authenticated sessions](experiments/execution-session-2026-10-02.json). The
+native worker and
+authenticated sessions. The
 public-session gate also passes with the built
-[cold recovery Controller](experiments/execution-session-cold-floor-2026-10-02.json).
-The [Catalog gate](experiments/execution-catalog-readers-2026-10-02.json)
+cold recovery Controller.
+The Catalog gate
 accepts all six exact staged releases against the active reader bridge,
 next-transaction recovery reader and built cold reader. These candidate
 cold-reader results do not establish that a host has activated that recovery
 configuration. See the
-[rollout record](releases/native-execution-rollout-2026-10-02.md) for the
+rollout record for the
 current production boundary. The existing Matrix adapter remains available for
 retained sessions and unsupported Providers; existing conversations do not move
 automatically. The
-[Controller release receipt](releases/execution-binding-readers-2026-10-01.md)
+Controller release receipt
 records the activated reader revision and connected Code acceptance.
 
 ## Reserved sandbox directories during storage moves
@@ -45,7 +44,7 @@ permissions. This path deliberately does not follow `TMPDIR` or `CODEX_HOME`.
 Storage migrations must leave this directory in place, not replace it with a
 symlink. Do not relax the sandbox check or fall back to unsandboxed execution.
 
-On 2026-10-18, Hawk's temporary-storage migration replaced this directory with
+On 2026-10-18, Workshop's temporary-storage migration replaced this directory with
 a symlink into `tmp-legacy`. Both retained failed Claude Review probes returned
 `error building bubblewrap command: app-server socket directory must be a
 user-owned directory with mode 0700`; the adapter hid that behind `Target Bash
@@ -59,9 +58,9 @@ output or private environment details.
 
 ## Product outcome
 
-The Agent runtime stays on OVH. Its model connection, native conversation,
+The Agent runtime stays on Studio. Its model connection, native conversation,
 subscription authentication and private runtime state stay with that runtime.
-Hawk or Falcon supplies the task's files, shell, tools and processes. A normal
+Workshop or Attic supplies the task's files, shell, tools and processes. A normal
 file edit and verification should require the same model-visible operations as
 running the Agent beside the files. Network round trips still cost time.
 
@@ -72,68 +71,40 @@ must not be presented as the host's when the task concerns the actual host.
 Repository tasks use target-owned isolated worktrees. Host administration uses
 an explicit host-access scope; a repository binding alone does not grant it.
 
-## OVH public egress
+## Public egress
 
-All Claude and Anthropic browsing, including sign-in, verification and
-ordinary use in standalone browsers, must run on OVH through its approved
-native public egress. Never open those pages on Hawk, Falcon or the viewer
-device. Use a separate standalone browser for each Claude account.
-See [Standalone browsers](machine-browser.md#standalone-browsers).
-
-## OVH Remote audit, 2026-10-11
+A Provider account is used from one Machine: its sign-in, its Agent runtime
+and its account browser run there and use that Machine's own public egress.
+Choosing another execution target moves files, shell and tools, never the
+model connection. See [Standalone browsers](machine-browser.md#standalone-browsers).
 
 The [deployment invariants](../specs/domains/execution/worker-and-machine-lifecycle.md#req-q4fgdy-remote-runtime-and-target-maintain-truthful-independent-authority)
-are normative. This is a point-in-time audit, not a claim about future sessions
-or every possible tool result. No network policy or live session was changed.
+are normative. What follows from them for a split session:
 
-- Live OVH Codex, Claude, ACP workers and Machine processes had no HTTP, HTTPS
-  or ALL proxy variables, in either case. The host timezone was UTC; those
-  processes had no `TZ` override.
-- Established Codex and Claude public TCP/443 sockets used OVH public source
-  addresses. Their destinations matched contemporaneous public DNS for
-  `chatgpt.com` and `api.anthropic.com`. IPv4 and IPv6 policy routing used the
-  normal uplink. The sole nftables table redirected only the three execution
-  peers' private addresses on ports 22/443, not public API destinations. This
-  supports direct API egress for the observed connections, not an eternal
-  guarantee from environment variables alone.
-- The Machine's Controller socket used the private interface. The installed
-  stream redirection rules already separated peer traffic from public APIs.
-  Underlay selection, proxy-failure acceptance and latency measurement belong to
-  the separate infrastructure task; this audit does not accept a particular
-  transport or claim the best latency.
-- Pinned executor 0.159.3 initialization was probed on the development host with
-  `TZ=Asia/Shanghai`. Its `environmentInfo` contained paths, shell, platform,
-  version, provider identity and capabilities, but no timezone or geographic
-  field. This is a protocol probe without an Agent or API request.
-- Native Codex also generates a model-visible `<timezone>` element. Setting
-  runtime `TZ=UTC` on Hawk was insufficient: native discovery still used the
-  host's `/etc/localtime`. Isolated mount namespaces then gave the runtime
-  `Etc/UTC` and the executor `Asia/Shanghai`. Both 0.159.3 and 0.160.1 passed:
-  initial and cold-resumed API requests retained the runtime timezone, while
-  a target command returned its real `+0800` offset. Both executable digests
-  were observed on OVH, whose system timezone resolves to `Etc/UTC`. The
-  [0.159.3](experiments/ovh-timezone-0.159.3-2026-10-11.json) and
-  [0.160.1](experiments/ovh-timezone-0.160.1-2026-10-11.json) receipts cover
-  scripted loopback APIs only, without credentials or real model inference.
+- The Agent runtime connects to the model API directly from the runtime
+  Machine. Only traffic between Machines uses the private network.
+- The execution target reports paths, shell, platform, version, provider
+  identity and capabilities. It reports no timezone or geographic field.
+- Native Codex generates a model-visible `<timezone>` element from the runtime
+  host's `/etc/localtime`; setting `TZ` alone does not change it. A target
+  command still returns the target's real time offset.
 - Claude's `WorkspaceTools.context()` constructs the native environment block
   from cwd, repository membership, OS and shell. It does not spread executor
   metadata into the prompt. The connection layer keeps raw executor errors
   private; the tool/Mods boundaries retain generic failure and uncertain-result
-  messages. New regression cases inject regional metadata and error details.
+  messages.
 
 Inherited proxy variables are not globally removed by Matrix's generic Provider
-launcher: other placements can legitimately use them. OVH's service environment
-and network policy therefore remain part of deployment acceptance. This audit
-does not prove the contents of arbitrary file reads, shell commands, project
-hooks, MCP results or already-existing conversation history. Ordinary target
-commands still use the target's actual environment, including its local time
-conventions. No country-word filtering or falsified tool output is used.
+launcher: other placements can legitimately use them. The runtime Machine's
+service environment and network policy therefore remain part of deployment
+acceptance. Ordinary target commands use the target's actual environment,
+including its local time conventions. Tool output is never filtered or changed.
 
 ## Ownership decision
 
 Matrix must understand the environment. A Provider-only SSH wrapper would leave
 Code, Review, uploads, process cancellation, reconnect and cleanup pointed at
-the OVH entry repository. It would also let a resumed session silently execute
+the Studio entry repository. It would also let a resumed session silently execute
 against a different target.
 
 | Concern                                                                         | Owner                                               | Delivery                                     |
@@ -143,7 +114,7 @@ against a different target.
 | Target worktree, file identity and process ownership                            | Target Machine                                      | Machine-owned execution implementation       |
 | Codex environment protocol and Claude tool translation                          | Respective Agent Provider                           | Existing signed Agent Plugins                |
 | Code, Review, resource views and target health                                  | Matrix core and their existing capability consumers | Existing Web, Controller and Code boundaries |
-| Physical placement and provisioned logical interfaces                           | Columbus / Stormbird                                | Machine-owned infrastructure configuration   |
+| Physical placement and provisioned logical interfaces                           | Host configuration                                | Machine-owned infrastructure configuration   |
 | Project identities, display groups and runtime policy                           | Matrix core                                         | Native Machine registry and Service policy    |
 
 Do not add a separately installed SSH Plugin for these native Machines. Do not
@@ -155,12 +126,12 @@ the existing signed lifecycle. It cannot own a second installer or supervisor.
 
 ```mermaid
 flowchart LR
-    Runtime["OVH: native Agent runtime and subscription"] --> Provider["OVH: existing Provider Plugin"]
+    Runtime["Studio: native Agent runtime and subscription"] --> Provider["Studio: existing Provider Plugin"]
     Provider --> Channel["Matrix: bound Machine channel"]
     Binding["Matrix: durable session/environment binding"] --> Channel
     Binding --> Code["Code / Review / uploads / cancellation"]
     Code --> Channel
-    Channel --> Executor["Hawk or Falcon: Machine executor"]
+    Channel --> Executor["Workshop or Attic: Machine executor"]
     Executor --> Workspace["Target worktree, files and processes"]
 ```
 
@@ -197,9 +168,9 @@ artifacts for the host to reclaim.
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model-authored SSH or `mx` wrappers               | Useful compatibility path; leaves routing, quoting and tool choice in each model turn. Native tools and Code can still disagree.                                                   |
 | SSHFS or a synchronized local checkout            | Can help browsing, but does not move command execution, hooks, processes or services. Chatty filesystem operations and a second writable view require their own consistency model. |
-| Run the whole Agent in the remote VM              | Naturally aligns its tools, but violates the requirement that the Agent runtime and model connection stay on OVH.                                                                  |
+| Run the whole Agent in the remote VM              | Naturally aligns its tools, but violates the requirement that the Agent runtime and model connection stay on Studio.                                                                  |
 | Redirect only the shell through a sandbox hook    | Insufficient coverage: filesystem tools, image reads, guidance, checkpoints and background-task control need the same target.                                                      |
-| Native session binding and Provider tool adapters | Chosen direction. Keeps one target filesystem and target-owned processes while retaining the native Agent and subscription on OVH. Requires integration and connected acceptance.  |
+| Native session binding and Provider tool adapters | Chosen direction. Keeps one target filesystem and target-owned processes while retaining the native Agent and subscription on Studio. Requires integration and connected acceptance.  |
 
 ## Session identity and routing
 
@@ -223,7 +194,7 @@ session retains its existing exact Provider and authentication generations. This
 is an identity record, not a Machine execution grant or worker launch contract.
 Durable migrations and reader compatibility precede the first writer. Legacy
 sessions resolve to their original Machine and cwd. A missing remote target or
-unsupported binding must never resolve to OVH by default.
+unsupported binding must never resolve to Studio by default.
 
 PostgreSQL migration 0053 and SQLite migration 0027 retain this independent
 record. Absent fields/SQL NULL mean legacy placement; a present JSON null is an
@@ -253,7 +224,7 @@ target stop before removing the session. Abandoning a pending preparation also
 persists a target tombstone so a late request cannot recreate it. Worktrees and
 uncommitted files are retained.
 
-The runtime cwd is private OVH state. The execution cwd is a target-native path.
+The runtime cwd is private Studio state. The execution cwd is a target-native path.
 Do not make paths appear equivalent by rewriting arbitrary tool output or
 mounting a second writable copy. File URLs, absolute paths, symlinks, temporary
 directories and process handles retain their original environment identity.
@@ -267,21 +238,21 @@ Consumers use the same core resolver:
   model-only attachments remain ordinary Service attachments.
 - Artifact reads and image viewing consume original target handles.
 - Runtime stop, remote command stop and environment unavailability are distinct
-  states. Killing an OVH process alone is not evidence of remote cancellation.
+  states. Killing a Studio process alone is not evidence of remote cancellation.
 - Restart and resume validate the existing binding and native session together.
   They do not create a fresh worktree or silently switch executors.
 - Deleting a session never treats a target source root as disposable runtime
   state. Uncommitted task files survive disconnects and component upgrades.
 
 The New Session surface selects Project, then an installed AI such as
-`Claude · OVH`. Matrix derives Local/Remote from their Machines and checks the
+`Claude · Studio`. Matrix derives Local/Remote from their Machines and checks the
 exact installation against the target executor. The compact summary states
 where AI runs and where files/commands execute. Both creation APIs enforce the
 Service policy. See [native projects](native-projects.md) for registration,
 discovery, host-policy persistence, Operator commands and Matrix migration.
 
 Projects are registered on their actual Machine; presentation labels do not
-encode routes or depend on an OVH directory layout. Stormbird/Columbus own
+encode routes or depend on a Studio directory layout. The host configuration owns
 network reachability. The Agent receives target cwd, shell, OS and guidance,
 and ordinary tools need no SSH host, transfer command or routing argument.
 Recommended/configuration refresh changes preferences, not existing placement.
@@ -327,7 +298,7 @@ settings, hooks, skills, Git context, file checkpoints and language services.
 Transport aliases do not redirect these automatically. Explicitly project the
 target project guidance into the session and execute project-owned hooks beside
 the project. Keep Provider settings, authentication and native session history
-owned by OVH. Unsupported project capabilities must be visible; they must not
+owned by Studio. Unsupported project capabilities must be visible; they must not
 read or modify the entry repository as a fallback.
 
 The historical `2.1.286` native fixture confirmed a context problem (also
@@ -342,8 +313,8 @@ is enabled. Do not accept merely appending another routing instruction,
 rewriting arbitrary model output, or disabling the failed assertion as proof of
 transparent remote execution. A custom system prompt alone is not evidence that
 native user-message context has been replaced. The native task can remain on
-OVH; this is a Provider context integration requirement, not a reason to move it
-to Hawk. The reproducible fixture separately tests a custom system prompt,
+Studio; this is a Provider context integration requirement, not a reason to move it
+to Workshop. The reproducible fixture separately tests a custom system prompt,
 documented attachment/Git/CLAUDE.md suppression, client-composed prompts, and
 client-composed prompts with that suppression. Each executes a real native tool
 round trip against a scripted API; each still sends the runtime directory. The
@@ -359,8 +330,7 @@ facade uses `ReadFile`, `EditFile`, `WriteFile`, `GlobFiles`, `GrepFiles` and
 `EditNotebook`; ordinary operations remain one tool call. Native project hooks,
 skills, plan files and implicit file attachments are disabled. Since Plugin
 3.5.0, native background subagents run with the same target-routed tools; worktree
-and remote isolation, custom agents, foreground agents and teammates stay refused
-(see the [agent admission follow-up](remote-tools-coverage-audit-2026-10-05.md#native-agent-admission-plugin-350)).
+and remote isolation, custom agents, foreground agents and teammates stay refused.
 Guidance is a literal bounded snapshot of ancestor `AGENTS.md`, `CLAUDE.md` and
 `.claude/CLAUDE.md`, with identical content deduplicated; automatic `@` imports,
 `.claude/rules` and nested-directory instruction discovery are not implemented.
@@ -411,7 +381,7 @@ native lifetime fixture observes the original process survive a short reconnect
 and a 35-second attached interval, but observes the session expire and its
 process stop after 35 seconds detached. A persistent upstream WebSocket listener
 alone therefore does not provide the required job lifetime. The Machine needs a
-session-owned target keeper that remains attached while OVH or the Controller is
+session-owned target keeper that remains attached while Studio or the Controller is
 disconnected. It must outlive ordinary Controller and Machine reconnects, retain
 bounded output and effect outcomes, and validate the original binding and
 executor incarnation before reconnecting a Provider. Its lifecycle belongs
@@ -508,7 +478,7 @@ checks both Provider lanes, slow delivery of 9 MiB of stdout/stderr, concurrent
 large input, exact output order and exit status, cancellation after the flood,
 and recovery of a lost start receipt without reexecution. Transport tests also
 cover legacy cursor expiry and request-capacity isolation.
-The [2026-10-04 native acceptance receipt](experiments/execution-transport-recovery-2026-10-04.json)
+The 2026-10-04 native acceptance receipt
 records both current Provider lanes and a real legacy keeper. The Codex lane
 also emits 8 MiB while its control transport is unavailable for 35 seconds.
 
@@ -520,9 +490,9 @@ the trusted loopback TLS proxy boundary and does not test external TLS
 termination. It uses no production credentials or model requests. Retained
 Controllers predating device binding can use the original fixture mode.
 
-The [production receipt](experiments/execution-transport-deployment-2026-10-04.json)
-records the October 4 activation of `c4f29d40` on Falcon, Hawk and OVH, selecting
-`worker-9fce17441fdd1e8ca642`. All 13 original Hawk workers and seven OVH workers
+The production receipt
+records the October 4 activation of `c4f29d40` on Attic, Workshop and Studio, selecting
+`worker-9fce17441fdd1e8ca642`. All 13 original Workshop workers and seven Studio workers
 retained their PID, start time and executable at acceptance. Busy workers adopt
 the new generation at their native safe boundary. Existing keepers retain their
 original environment; the new worker's legacy recovery path covers event gaps.
@@ -694,7 +664,7 @@ The file belongs to the Machine's operator:
    binding. Bind Code/Review, attachments, artifacts and task cancellation. Core
    must not infer successful routing from a Provider's displayed label.
 4. Publish immutable Provider releases after their existing gates and install
-   them on OVH through the normal lifecycle. Upgrade native Machine components
+   them on Studio through the normal lifecycle. Upgrade native Machine components
    only through their scoped maintenance path, preserving active workers.
 5. Enable new remote sessions after connected acceptance. Existing Matrix/mx
    sessions retain their current behavior; their native conversations are not
@@ -724,9 +694,9 @@ the scripted sequence, not real model quality, billing or token savings.
 
 | Gate                                                                        | Result                                    | Established behavior                                                                                                                                                                                                                                                                   |
 | --------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Codex turn receipt](experiments/execution-codex-turn-2026-10-01.json)      | 8 checks                                  | Native patch and ordinary command affect the target, target instructions load, native conversation resumes with target selection reasserted, missing target rejects before the API, and the command is not replayed.                                                                   |
-| [Claude turn receipt](experiments/execution-claude-turn-2026-10-01.json)    | 13 observations; remote readiness blocked | Native model-emitted file/shell names dispatch through MCP aliases, runtime files stay unchanged, target project guidance is explicit, disabled local calls fail, and the conversation resumes. Four alternative public context controls still leave the runtime cwd in model context. |
-| [Executor lifetime receipt](experiments/execution-lifetime-2026-10-01.json) | 5 checks                                  | Duplicate starts refuse, short reconnect retains the original process, attached ownership survives 35 seconds, and a 35-second detach expires the session and stops its process.                                                                                                       |
+| Codex turn receipt      | 8 checks                                  | Native patch and ordinary command affect the target, target instructions load, native conversation resumes with target selection reasserted, missing target rejects before the API, and the command is not replayed.                                                                   |
+| Claude turn receipt    | 13 observations; remote readiness blocked | Native model-emitted file/shell names dispatch through MCP aliases, runtime files stay unchanged, target project guidance is explicit, disabled local calls fail, and the conversation resumes. Four alternative public context controls still leave the runtime cwd in model context. |
+| Executor lifetime receipt | 5 checks                                  | Duplicate starts refuse, short reconnect retains the original process, attached ownership survives 35 seconds, and a 35-second detach expires the session and stops its process.                                                                                                       |
 
 Run these from the pinned shell using repository-owned entrypoints, supplying
 the complete native binary/resource layout and a new absolute receipt path:
@@ -753,7 +723,7 @@ It was extracted into an isolated temporary directory, not installed as a Plugin
 or substituted into an existing generation.
 
 The
-[native binding receipt](experiments/execution-native-binding-2026-10-01.json)
+native binding receipt
 adds six checks against the exact same native executable. In a disposable
 network namespace, with separate closed homes and runtime/target directories,
 `environment/add` and `thread/start` retain both locations, load only the
@@ -773,16 +743,16 @@ loopback. Supply the complete native executable/resource layout with
 credentials. This complements the cross-host executor probe below; it does not
 exercise an enrolled Matrix Machine channel or a Provider release.
 
-The [2026-10-01 receipt](experiments/execution-environments-2026-10-01.json)
-records two successful runs with the probe process on OVH and native Codex
+The 2026-10-01 receipt
+records two successful runs with the probe process on Studio and native Codex
 `0.159.3` execution on each target. Both passed all eight checks, including the
 observed target hostname and fixture cleanup. These are small metadata RPCs on
 one persistent connection, not Agent task timings or a general network SLA:
 
 | Route                      | Median of 10 sequential metadata requests | Wall time of 10 pipelined metadata requests |
 | -------------------------- | ----------------------------------------- | ------------------------------------------- |
-| OVH to Hawk                | 402 ms per request                        | 711 ms for the batch                        |
-| OVH through Hawk to Falcon | 405 ms per request                        | 722 ms for the batch                        |
+| Studio to Workshop                | 402 ms per request                        | 711 ms for the batch                        |
+| Studio through Workshop to Attic | 405 ms per request                        | 722 ms for the batch                        |
 
 The earlier Matrix/SSH command measurements used a different operation and are
 not a controlled speedup comparison. Model-visible turns and token usage have
@@ -790,12 +760,12 @@ not been measured for this candidate. Claude tool dispatch and subscriptions are
 not exercised by these executor probes.
 
 Two packaging/identity observations affect the production contract. Copying the
-Falcon executable alone reported `executorVersion: 0.0.0`, despite `--version`
+Attic executable alone reported `executorVersion: 0.0.0`, despite `--version`
 printing `0.159.3`; retaining the original `codex-package.json` and `bin` layout
 fixed the handshake. The version check was not weakened. Also, both hosts
 reported the same upstream `providerId`, which describes a build rather than
 Matrix Machine identity. Neither that field nor a displayed version is target
-authorization or an exact executable digest. The Falcon binary/metadata fixture
+authorization or an exact executable digest. The Attic binary/metadata fixture
 was temporary and has been removed; it was not a complete Plugin installation or
 a sandbox-runtime acceptance test.
 
@@ -808,7 +778,7 @@ NixOS Linux tool paths. Invoke it from the pinned project shell:
 
 ```sh
 nix develop -c python3 tools/execution_environment_probe.py \
-  --receipt /tmp/execution-probe.json --expected-host hawk \
+  --receipt /tmp/execution-probe.json --expected-host workshop \
   -- /absolute/path/to/pinned/codex exec-server --listen stdio
 ```
 
@@ -825,7 +795,7 @@ the executable for a disposable target probe.
   [core/Plugin ownership](plugin-spatiotemporal-design.md)
 - [Existing ACP transport](architecture/01-acp-transport.md)
 - [Workspace extension boundary](workspace-extensions.md)
-- [Matrix compatibility release](releases/matrix-workspaces-2026-10-01.md)
+- Matrix compatibility release
 - [Codex App Server environment interface](https://learn.chatgpt.com/docs/app-server)
 - [Pinned Codex executor source](https://github.com/openai/codex/tree/rust-v0.159.3/codex-rs/exec-server)
 - [Pinned executor detached-session lifetime](https://github.com/openai/codex/blob/rust-v0.159.3/codex-rs/exec-server/src/server/session_registry.rs)
@@ -836,8 +806,7 @@ the executable for a disposable target probe.
 ## Colocated workspace preparation
 
 Colocated session records have a pending intent and a finalized binding.
-For ordinary Antigravity sessions the owner's 2026-12-05 decision
-([login-once plan, D3](antigravity-login-once-plan.md)) enables
+For ordinary Antigravity sessions the owner's 2026-12-05 decision enables
 `direct-native` when the selected runtime Machine is also the development
 Machine. A split session continues to use the existing remote binding and
 keeper. Claude Code's placement and both remote Antigravity profiles are
@@ -897,7 +866,7 @@ Antigravity uses linked copies, not native ACP conversation forks. Remote-mode
 preparation, executor pins and concurrency are unchanged.
 
 Deploy the matching Controller, Machine/worker generation and signed
-Antigravity Provider on Hawk before enabling its runtime placement. The
+Antigravity Provider on Workshop before enabling its runtime placement. The
 local/synthetic gates do not prove a signed-in native Google turn or its
-refresh; acceptance of the vault migration and a real Hawk/OVH session pair
+refresh; acceptance of the vault migration and a real Workshop/Studio session pair
 belongs to the dispatcher.

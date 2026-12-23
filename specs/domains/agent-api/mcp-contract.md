@@ -174,7 +174,7 @@ Run matrix_read size and syntax gates, optional warm tsgo pre-check, then
 existing Blitz esbuild and workerd V8 isolation, mandatory Rust Broker
 validation, RBAC and budget reservation before resource adapters. Keep
 sandbox startup failure closed. No Bun fallback, deno_core or rusty_v8.
-First prototype typescript-go LSP/IPC on Hawk and publish warm p50/p95,
+First prototype typescript-go LSP/IPC on Workshop and publish warm p50/p95,
 cold start and crash/restart stability under concurrent workloads. Use a
 persistent isolated checker with 150 ms deadline (permitted 75–300 ms).
 Timeout, crash, unavailable service or uncertain diagnostics fall through

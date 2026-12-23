@@ -246,7 +246,7 @@ mod tests {
         tree.apply(
             &FolderActor::local(),
             "create",
-            &json!({"id":"root","name":"Root","project":"suger"}),
+            &json!({"id":"root","name":"Root","project":"acme"}),
         )
         .unwrap();
         tree.apply(
@@ -321,7 +321,7 @@ mod tests {
             tree.apply(
                 &foreign,
                 "create",
-                &json!({"id":"new","name":"New","parent":"root","defaults":{"project":"suger"}})
+                &json!({"id":"new","name":"New","parent":"root","defaults":{"project":"acme"}})
             )
             .is_err()
         );
@@ -335,7 +335,7 @@ mod tests {
         let inherited = tree.resolve_defaults(&actor, "child").unwrap();
         assert_eq!(
             inherited.values[&DefaultKey::Project].as_deref(),
-            Some("suger")
+            Some("acme")
         );
         assert_eq!(inherited.sources[&DefaultKey::Machine], "root");
         tree.apply(
@@ -375,8 +375,8 @@ mod tests {
 
     #[test]
     fn mcp_binding_defaults_validate_inherit_and_clear() {
-        let suger = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_status","suger_read"],"sources":["github","local_env"]}]"#;
-        let parsed = mcp_bindings(suger).unwrap();
+        let acme = r#"[{"name":"acme","plugin_id":"acme","tools":["acme_status","acme_read"],"sources":["github","local_env"]}]"#;
+        let parsed = mcp_bindings(acme).unwrap();
         let digest = format!("sha256:{}", "a".repeat(64));
         assert_eq!(
             parsed[0].binding(digest.clone()).server.generation_digest,
@@ -385,9 +385,9 @@ mod tests {
         for invalid in [
             "[]",
             "{}",
-            r#"[{"name":"s","plugin_id":"suger","tools":[]}]"#,
-            r#"[{"name":"s","plugin_id":"suger","tools":["a","a"]}]"#,
-            r#"[{"name":"s","plugin_id":"suger","tools":["a"],"generation_digest":"x"}]"#,
+            r#"[{"name":"s","plugin_id":"acme","tools":[]}]"#,
+            r#"[{"name":"s","plugin_id":"acme","tools":["a","a"]}]"#,
+            r#"[{"name":"s","plugin_id":"acme","tools":["a"],"generation_digest":"x"}]"#,
             r#"[{"name":"s","plugin_id":"../x","tools":["a"]}]"#,
             r#"[{"name":"s","plugin_id":"a","tools":["a"]},{"name":"s","plugin_id":"b","tools":["a"]}]"#,
         ] {
@@ -401,13 +401,13 @@ mod tests {
         tree.apply(
             &actor,
             "defaults",
-            &json!({"id":"root","values":{"mcp_bindings":suger}}),
+            &json!({"id":"root","values":{"mcp_bindings":acme}}),
         )
         .unwrap();
         let child = tree.resolve_defaults(&actor, "child").unwrap();
         assert_eq!(
             child.values[&DefaultKey::McpBindings].as_deref(),
-            Some(suger)
+            Some(acme)
         );
         assert_eq!(child.sources[&DefaultKey::McpBindings], "root");
         tree.apply(
@@ -456,7 +456,7 @@ mod tests {
             &mut tree,
             "root",
             Some(value(json!([binding(
-                "suger",
+                "acme",
                 &["status", "read"],
                 &["github", "env"]
             )]))),
@@ -466,13 +466,13 @@ mod tests {
             &mut tree,
             "leaf",
             Some(value(json!([
-                binding("suger", &["write", "read"], &["env", "mail"]),
+                binding("acme", &["write", "read"], &["env", "mail"]),
                 binding("other", &["anything"], &[])
             ]))),
         );
         assert_eq!(
             effective(&tree, "leaf"),
-            Some(json!([binding("suger", &["read"], &["env"])]))
+            Some(json!([binding("acme", &["read"], &["env"])]))
         );
         assert_eq!(
             tree.resolve_defaults(&actor, "leaf").unwrap().sources[&DefaultKey::McpBindings],
@@ -482,7 +482,7 @@ mod tests {
         set(
             &mut tree,
             "child",
-            Some(value(json!([binding("suger", &["status"], &[])]))),
+            Some(value(json!([binding("acme", &["status"], &[])]))),
         );
         assert_eq!(effective(&tree, "leaf"), None);
         set(&mut tree, "child", None);
@@ -495,7 +495,7 @@ mod tests {
             &mut tree,
             "child",
             Some(value(
-                json!([{"name":"renamed","plugin_id":"suger","tools":["read"]}]),
+                json!([{"name":"renamed","plugin_id":"acme","tools":["read"]}]),
             )),
         );
         assert_eq!(effective(&tree, "leaf"), None);

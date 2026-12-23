@@ -5,7 +5,7 @@ The historical slices below are evidence of individual steps, not whole-refactor
 The [install/upgrade continuation repair](plugin-install-continuation.md) closes live
 ownership and authorization gaps. The subsequent [Service install journal](plugin-install-journal.md)
 adds persistent intent/progress, restart fences and reloadable history.
-The [protocol-19 installation writer](releases/plugin-install-writers-2026-09-14.md)
+The protocol-19 installation writer
 now has accepted reader floors, connected receipt/restart tests and activation;
 independent post-effect recovery and full capability/native acceptance remain
 explicit exit items.
@@ -17,7 +17,7 @@ retains the v1 format; general dataset authority and old/new-client writer
 fencing remain P3 exits, not implied by this local concurrency repair.
 The [finite telemetry resolver](resolved-telemetry-ports.md) now ties verified
 contracts and original installation-observation leases to the binding/export
-executors. Its [Controller acceptance](releases/resolved-telemetry-ports-2026-09-14.md)
+executors. Its Controller acceptance
 does not complete general graph, scope or state-dataset resolution.
 
 状态：整体重设计，2026-09-09；替代本文先前逐项补充的草案。接口、类型和目录拆分均为目标，不是已发布
@@ -33,7 +33,7 @@ SDK。设计审计基线为 `05756e67bdf6d80e8a790a160954158e1f9f109c`；第一�
 [Machine 回执](machine-plugin-operation-receipts.md) 加入协议 10 的耐久卸载步骤、去重与只读查询；
 Machine 默认 reader-only，实际启用需要独立维护切换。第六批
 [安装代次与 CAS](plugin-installation-incarnations.md) 加入协议 11 的独立 incarnation、卸载
-前置条件和耐久 tombstone；兼容 reader 与 Hawk 冷启动恢复版本均已验收，写入仅在明确准入的
+前置条件和耐久 tombstone；兼容 reader 与 Workshop 冷启动恢复版本均已验收，写入仅在明确准入的
 Machine 启用。耐久自动补偿仍未实现。
 第七批 [恢复检查](plugin-recovery-assessment.md) 在同一 Machine 生命周期锁下核对历史回执与当前
 tombstone，Service 再检查自身记录是否变化；只读结果不授予恢复执行权，也不清除 fence。
@@ -117,19 +117,19 @@ Machine writer readiness 或后台外发授权。生产配置尚未切换，P2 �
 
 [不可变跨端验收](telemetry-connected-conformance.md) 已覆盖实际 active/rollback/cold
 Controller × Machine 的全部九种角色组合。最新
-[managed OTLP 验收](releases/telemetry-managed-delivery-conformance-2026-09-13.md)
+managed OTLP 验收
 通过 45 个流程结果，包含 144 个外发阶段：真实进程队列、绑定 RPC、HTTP、丢 ACK 不重发、
 撤销/恢复后的旧策略隔离、独立本地记录及重启不重放。临时身份与隔离协议接收端不等同真实 Victoria
 或生产配置；实际 Operator 授权、主机策略切换及生产外发/故障/重启验收仍是 P2 退出前提。
 
-后续 [真实 Victoria 数据库验收](releases/telemetry-victoria-conformance-2026-09-14.md)
+后续 真实 Victoria 数据库验收
 已补齐同版不可变 Logs/Metrics/Traces 程序的隔离验证：九种 Controller/Machine 角色组合全部通过，
 18 轮实际查询验证关联 log/span、18 条精确指标序列和数据库重启后的相同结果；Matrix 重启不重放。
 保留原有 45 流程故障验收，并修正夹具的空响应头、native scope 标签和 trace 索引等待窗口。
 该批不操作线上数据库、不激活生产策略；真实 Operator 确认、完整生产配置和 managed 切换仍未完成。
 
 [Controller 配置预检](telemetry-policy-preflight.md) 已复用真实启动校验，拒绝无效 writer/background
-策略且不创建 Service 或授予外发权；[2026-09-14 发布](releases/telemetry-policy-preflight-2026-09-14.md)
+策略且不创建 Service 或授予外发权；2026-09-14 发布
 已通过最终制品 96/294/78/45 项验收并只激活 Controller。生产 managed 配置仍未切换；发布期间
 3 个 Grok worker 发生 drain/resume，日志指向自动凭据换代；严格零中断核验未通过，不能将恢复就绪
 写成所有 worker 从未重启。其余 10 个 worker、Machine 进程与 Web 保持不变，凭据换代下的
@@ -139,16 +139,16 @@ Controller × Machine 的全部九种角色组合。最新
 重叠同步合并为一条在途命令，共享原超时与结果；取消不重发、完成结果不缓存，新连接和新代次
 独立处理。这是核心通信生命周期修复，不改变新凭据换代必须排空并恢复原生会话的 CR-9 契约，
 也不把临时副本测试或 worker 恢复就绪视为生产凭据收敛、无中断验收或 P2 完成。
-[本批发布](releases/provider-auth-sync-2026-09-14.md) 已通过完整质量门禁与不可变制品
+本批发布 已通过完整质量门禁与不可变制品
 96/294/78/45 项验收，仅激活 Controller；发布前后 170 秒的三次快照中 13 个 worker
 保持原 PID/启动时间，未观察到凭据换代。该窗口不能替代真实换代/原生会话验收，也不覆盖上轮失败记录。
 
 [Machine writer 配置预检](machine-telemetry-writer-preflight.md) 补齐核心只读诊断，并把无效策略拒绝
 前置到组件、账本及 Provider 身份初始化之前。报告只含配置声明，不从 CLI 或策略自报身份推断真实
 enrolled owner，不打开安装、绑定或私有目的地；构建/发布该候选也不等于激活 Machine 或完成 P2。
-[本批候选验收](releases/machine-writer-preflight-2026-09-14.md) 已完成完整门禁、31 项命令检查及
+本批候选验收 已完成完整门禁、31 项命令检查及
 96/294 项不可变 reader/writer 验收，当时尚未激活 Machine。随后用户明确授权
-[Machine 维护部署](releases/machine-writer-preflight-activation-2026-09-14.md)：最新 main 制品补齐
+Machine 维护部署：最新 main 制品补齐
 31/96/294/78/45 项验收并成功激活；Controller、Web 与生产 managed 策略未变。335 秒的三次
 快照中 13 个 worker 保留原 PID/启动时间，12 个可核对的原生会话标识哈希一致，1 个缺少日志证据。
 新 desired generation 已在线，但本窗口没有观察到 worker 换入新代次；不把进程保留等同全部
