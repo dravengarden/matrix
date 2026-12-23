@@ -965,6 +965,65 @@ memory, because nobody tells it.
 - An answer in the same call (`inline.rs`) reads the committed state of the
   sender. If the caller is gone, the row is still there and becomes a notice.
 
+#### Notifications, route receipts and the model audit
+
+These three belong to calls as well. No code exists for them yet. It comes after
+the bridge.
+
+**Writers of `notification_intents`.** The deliveries are an actor's work already
+("Moving notification deliveries"). The table is the outbox in front of it, and it
+ends with its last writer:
+
+| Writer today | Occurrence | Writer after the move |
+| --- | --- | --- |
+| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | End of a turn, permission request | `session`, in the commit that consumes the inbox entry |
+| End of a call (`managed_calls.rs:536`), in its transaction | `call`: completion or failure | `call`, in the commit that ends it |
+| Approval of a call (`coordinator.rs:1136`, `approval/recovery.rs:124`, `astra_gate.rs:248`), queued through the Hub | `approval` | `call`, in the commit that asks |
+| Advice about a watched session (`peer_notices/advisories.rs:107`), on its own | Peer needs input or is idle | `session` that owns the watch |
+| Incidents (`background_jobs.rs:235`, `323`, `790`), after the incident | `incident` | The owner of incidents, not decided here |
+| Session supervisor (`session_supervisor/notify.rs:74`), on its own; it needs to know whether the row is new | A session waits for its owner; sessions with one cause share a row | The owner of the supervisor, not decided here. The answer to its message says whether the operation was new |
+
+Each sends one message to `principal:<user>` with today's `dedupe_key` as
+operation ID, so a repeated one changes nothing. The sender decides what its row
+decides today: a system session or one without an owner sends nothing. The
+actor takes over the due time, the expiry and the later expansion. Until its last
+writer has moved, both ways exist, and the operation ID keeps an occurrence that
+takes both from being pushed twice.
+
+**Route receipts.** `route_receipts` says why a route was advised. A receipt is
+written once, after the admission and outside of its transaction, and a failed
+write is only logged. One reader exists: a later request that names an execution
+in `escalated_from` (`review_routing.rs:1461`).
+
+- For a call the receipt becomes a field of `call:<id>`, sent as its own message
+  after the admission. An admission never waits for it.
+- 575 of the 1366 rows are of the kind `delegation`, and their ID is a session.
+  Those belong to the `session` that was created, not to a call.
+- The reader asks the owner of the ID and checks the parent, as the query does
+  today. A missing receipt stays "unavailable", which refuses the escalation.
+- Old rows stay in the main Store with the old calls. 54 rows name a call that is
+  gone. Nothing deletes receipts today; in an actor they end with it.
+
+**The daily model audit** opens the database file itself
+(`.agents/skills/model-intel/scripts/`), so every move takes rows away from it
+without an error:
+
+| Reads | Breaks in | Needs |
+| --- | --- | --- |
+| `events`, to see whether `turn_cache_facts` is complete, and as a fallback (`cache-telemetry.ts:640-805`) | **Stage 6**: new turns of a moved session are not in `events`, so the check no longer notices a missing fact | The Store's own answer whether the projection is complete. No fallback to rows |
+| `turn_cache_facts` with `sessions` | Stage 7 | The same API |
+| `managed_agent_calls` (`field.ts:225-285`) | Stage 9: only old calls | A page of completed calls |
+| `provider_usage_events` | When usage moves | With usage, not here |
+
+A read-only API of the Controller replaces the file: completed calls in a time
+range, by page, with exactly the fields that `field.ts` reads (provider, purpose,
+model, effort, declared risk, selection, tokens, minutes, verdict, number of
+findings, `reused_from`). It returns no instruction, result text or path. It reads
+old rows and moved calls through the index of calls, in one order. The audit
+switches to it before the first call moves and compares both ways once. If the API
+does not answer, the audit reports "unavailable", as it does today without a
+database, and never counts what is left.
+
 #### Before Stage 9: what Stages 6 to 8 break
 
 Calls stay in the main Store while transcripts and sessions leave it. These must
@@ -1097,7 +1156,11 @@ pure function that the old code calls, and compares both on random input.
 4. **A stuck call** after a crash between dispatch and send, see above. It must
    end visibly and never send the prompt again. To be fixed after the bridge for
    Stage 6.
-5. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+5. **The audit breaks in Stage 6**, before calls move: it reads `events`. Its part
+   for `turn_cache_facts` has to be ready before that switch.
+6. **Incidents and the session supervisor** write notifications, but have no actor
+   yet.
+7. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
    with it in Stage 11.
 
 ### What the live switch still needs
