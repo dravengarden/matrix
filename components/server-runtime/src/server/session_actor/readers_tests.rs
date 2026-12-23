@@ -96,6 +96,11 @@ const STORED: &[(&str, &str)] = &[
         "components/server-runtime/src/server/managed_calls/notice_delivery.rs",
         "session.queue",
     ),
+    // Reminders that a start takes back, before the Hub has the session.
+    (
+        "components/server-runtime/src/server/startup_restore.rs",
+        "session.queue",
+    ),
 ];
 
 const FIELDS: [&str; 5] = [
@@ -159,6 +164,24 @@ fn function(line: &str) -> Option<&str> {
     (end > 0).then(|| &rest[..end])
 }
 
+/// The lines of a file without its test modules.
+fn code(source: &str) -> Vec<&str> {
+    let (mut code, mut test) = (Vec::new(), false);
+    let mut lines = source.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(test)]" {
+            // An item of its own, up to its last line.
+            test = lines.peek().is_some_and(|next| next.ends_with('{'));
+        }
+        if test {
+            test = line != "}";
+        } else {
+            code.push(line);
+        }
+    }
+    code
+}
+
 /// The functions of the Hub that look at the fields, by file.
 fn found() -> BTreeSet<(String, String)> {
     let mut files = vec![Path::new(ROOT).join("src/core.rs")];
@@ -170,17 +193,8 @@ fn found() -> BTreeSet<(String, String)> {
             continue;
         }
         let source = read(&path);
-        let (mut current, mut test) = (String::new(), false);
-        let mut lines = source.lines().peekable();
-        while let Some(line) = lines.next() {
-            if line == "#[cfg(test)]" {
-                // An item of its own, up to its last line.
-                test = lines.peek().is_some_and(|next| next.ends_with('{'));
-            }
-            if test {
-                test = line != "}";
-                continue;
-            }
+        let mut current = String::new();
+        for line in code(&source) {
             if let Some(name) = function(line) {
                 name.clone_into(&mut current);
             }
@@ -269,8 +283,7 @@ fn every_reader_of_the_stored_queue_is_known() {
             continue;
         }
         let source = read(&path);
-        let end = source.find("#[cfg(test)]\nmod ").unwrap_or(source.len());
-        for line in source[..end].lines() {
+        for line in code(&source) {
             let selects = (line.split_once("SELECT ")).is_some_and(|(_, rest)| {
                 let columns = rest.split(" FROM ").next().unwrap();
                 columns.split(|c| !is_word(c)).any(|word| word == "queue")

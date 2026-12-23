@@ -518,8 +518,10 @@ impl Hub {
                 tracing::error!(session_id = %expected.id, "Provider reload requires resident admission");
                 return Err("session requires resident admission".into());
             }
+            let mut holder = holder(self, session, expected);
+            holder.unchanged &= session.meta.status == expected.status;
             validate_provider_reload_session(
-                self, session, expected, version, digest, behavior, automatic, carry,
+                session, holder, version, digest, behavior, automatic, carry,
             )?;
             let rollback = ProviderReloadRollback {
                 operation_id: uuid::Uuid::new_v4().to_string(),
@@ -867,17 +869,14 @@ impl Hub {
 }
 
 fn validate_provider_reload_session(
-    hub: &Hub,
     session: &Session,
-    expected: &SessionMeta,
+    holder: Holder,
     version: &str,
     digest: &str,
     behavior: &ProviderBehaviorContract,
     automatic: bool,
     carry: Option<&NamedReleaseCarry>,
 ) -> Result<(), String> {
-    let mut holder = holder(hub, session, expected);
-    holder.unchanged &= session.meta.status == expected.status;
     let worker_free = session.worker_background.pins() == Some(0);
     release::admit_reload(holder, automatic, worker_free).map_err(|refusal| refusal.to_string())?;
     session

@@ -149,6 +149,7 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
         hub.set_status(S, Seen::Busy, None);
         hub.note_turn_started(S, "t");
         hub.end_turn(S, Some("t"), true);
+        hub.set_status(S, Seen::Running, None);
         let rx = open.then_some(rx);
         bring(heard).await;
         let seen = state(&host);

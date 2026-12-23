@@ -215,10 +215,10 @@ impl Pair {
 
     /// The Hub's ID of the item, found by its text, which is unique.
     fn hub_id(&self, id: &str) -> String {
-        let (queue, drafts) = self.hub.queue_and_drafts(S, |_| true).unwrap();
-        let text = &self.texts[id];
-        let mut rows = queue.into_iter().chain(drafts);
-        rows.find(|row| row.text == *text).unwrap().id
+        let sessions = self.hub.inner.sessions.lock();
+        let (s, text) = (&sessions[S], &self.texts[id]);
+        let mut rows = s.queue.iter().chain(&s.drafts);
+        rows.find(|row| row.text == *text).unwrap().id.clone()
     }
 
     fn ids(items: &[actor::Item]) -> Vec<String> {
