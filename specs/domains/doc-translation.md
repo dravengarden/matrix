@@ -104,6 +104,11 @@ copy of the sealed credential that the Machine removes on every exit.
   collector's app-server can reach no refresh endpoint whatever the request
   says. An expired or rejected credential degrades with `sign_in_required`,
   naming the account, and is never retried with a refresh.
+- The turn runs in an isolated Codex thread: only the translation rules and
+  the batch reach the model, without tools, skills, MCP servers, Plugins,
+  inherited instructions or environment context. The pinned Codex version has
+  passed `just codex-translate-contract`, which checks the request a real
+  binary sends. No other Codex operation of the collector changes with it.
 - The generic Plugin host route never starts a translation; only the
   account-admitted `TranslatePortableBlocks` (Machine protocol 75) does. A
   credential wipe, account fence or removal kills a running translation and
@@ -146,6 +151,9 @@ copy of the sealed credential that the Machine removes on every exit.
 - Verified-by: `test:components/machine/src/machine_cli/command_sessions.rs::renewal_and_translation_are_refused_on_the_generic_host_route`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate maps a rejected or unrefreshable token to authentication required without retry`
+- Verified-by: `test:plugins/collector-sidecars.test.js::only the Codex translation turn changes the app-server's features`
+- Verified-by: `test:plugins/collector-sidecars.test.js::the pinned Codex passed the translation contract`
+- Verified-by: `manual:run just codex-translate-contract with the pinned Codex binary`
 
 ### req-9d4t6f: Translation account and Machine selection
 

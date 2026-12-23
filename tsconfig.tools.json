@@ -76,6 +76,7 @@
     "tools/check-ui-boundaries_test.ts",
     "tools/check-worktree-dependencies.ts",
     "tools/check-worktree-dependencies_test.ts",
+    "tools/codex-translate-contract.ts",
     "tools/composition-link-conformance.ts",
     "tools/desktop-performance-ab.ts",
     "tools/execution_environment_lifetime_probe.ts",

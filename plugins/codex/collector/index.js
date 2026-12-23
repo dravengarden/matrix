@@ -34,6 +34,14 @@ class ResetFailure extends Error {
 /** Port 0 accepts no connection: a refresh attempt fails locally. */
 export const REFRESH_REFUSED_URL = "http://127.0.0.1:0/cowboy-refresh-refused";
 
+/** Features the translation's app-server turns off. The isolated thread
+ * (`translate`) already runs without tools, skills and Plugins; this only
+ * stops the app-server from asking the backend for the account's Plugins
+ * before every turn. Keep the list short and run `just
+ * codex-translate-contract` after a change: with every optional feature off
+ * the app-server does not start. */
+export const TRANSLATION_DISABLED_FEATURES = ["plugins"];
+
 /** The app-server's extra spawn options: a refresh-free request's
  * app-server can reach no refresh endpoint. */
 export function appServerOptions(refreshable) {
@@ -53,7 +61,7 @@ class JsonRpcLines {
    * address nothing can listen on: the app-server refreshes an expired access
    * token on its own (`proactive_expiry`, verified against 0.169.1), so the
    * flag alone could not keep the refresh token from the vendor. */
-  static async start({ refreshable = true, cwd = undefined } = {}) {
+  static async start({ refreshable = true, cwd = undefined, disabledFeatures = [] } = {}) {
     const command =
       process.env.COWBOY_PLUGIN_COMMAND_CODEX ??
       process.env.COWBOY_CODEX_COMMAND ??
@@ -67,6 +75,7 @@ class JsonRpcLines {
         "features.memories=false",
         "-c",
         "analytics.enabled=false",
+        ...disabledFeatures.flatMap((feature) => ["-c", `features.${feature}=false`]),
       ],
       ...appServerOptions(refreshable),
       ...(cwd ? { cwd } : {}),
@@ -268,7 +277,7 @@ export async function reset(rpc, request) {
 }
 
 /* Document translation (`operation: "translate"`): one ephemeral,
- * read-only Codex turn with no MCP servers in an empty temporary directory,
+ * read-only, isolated Codex turn without tools in an empty temporary directory,
  * on the private credential copy the Machine staged. It never redeems a
  * refresh token: the app-server can reach no refresh endpoint whatever the
  * request says, and a rejected token is authentication required, never a
@@ -357,7 +366,15 @@ export async function translate(rpc, request, cwd) {
       approvalPolicy: "never",
       sandbox: "read-only",
       cwd,
-      baseInstructions: TRANSLATION_SYSTEM_PROMPT,
+      baseInstructions: "Translate technical documentation.",
+      // Codex repeats the base instructions in an isolated thread, so the
+      // rules are the developer instructions.
+      developerInstructions: TRANSLATION_SYSTEM_PROMPT,
+      // Only these instructions and the prompt reach the model: no inherited
+      // instructions, skills, MCP servers, environment context or tools.
+      isolatedDynamicTools: true,
+      dynamicTools: [],
+      environments: [],
       config: {
         "features.memories": false,
         "analytics.enabled": false,
@@ -435,7 +452,11 @@ async function main() {
     if (request.operation === "translate") {
       // Refresh-free unconditionally, whatever the request carries.
       cwd = translationDirectory();
-      rpc = await JsonRpcLines.start({ refreshable: false, cwd });
+      rpc = await JsonRpcLines.start({
+        refreshable: false,
+        cwd,
+        disabledFeatures: TRANSLATION_DISABLED_FEATURES,
+      });
       console.log(JSON.stringify(await translate(rpc, request, cwd)));
       return;
     }

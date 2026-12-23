@@ -12,6 +12,7 @@ import {
   parseTranslations as parseCodexTranslations,
   REFRESH_REFUSED_URL as CODEX_REFRESH_REFUSED_URL,
   TRANSLATION_OUTPUT_SCHEMA as CODEX_TRANSLATION_SCHEMA,
+  TRANSLATION_SYSTEM_PROMPT as CODEX_TRANSLATION_PROMPT,
   reset as resetCodex,
   isTokenExpired as codexTokenExpired,
   nearestCredit as nearestCodexCredit,
@@ -31,6 +32,10 @@ import {
   readLines as grokLines,
   settingsPlan,
 } from "./grok/collector/index.js";
+import codexProvider from "./codex/provider.json" with { type: "json" };
+import codexTranslateContract from "../contracts/codex-translate-request.json" with {
+  type: "json",
+};
 import codexDeclaration from "./codex/collector/portable-account.json" with { type: "json" };
 import grokDeclaration from "./grok/collector/portable-account.json" with { type: "json" };
 import grokHost from "./grok/host.json" with { type: "json" };
@@ -837,6 +842,8 @@ for await (const chunk of process.stdin) {
     pending = pending.slice(newline + 1);
     appendFileSync(log, JSON.stringify({ request: message }) + "\n");
     if (message.method === "initialize") send({ id: message.id, result: {} });
+    // Usage and resets: end at the first read.
+    if (process.env.MODE === "closed" && message.method !== "initialize") process.exit(0);
     if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "t1" } } });
     if (message.method === "turn/start") {
       send({ id: message.id, result: { turn: { id: "u1" } } });
@@ -898,6 +905,16 @@ async function runCodexTranslate(mode, request) {
   }
 }
 
+/** Every app-server the collector starts, whatever the operation. */
+const CODEX_APP_SERVER_ARGV = [
+  "app-server",
+  "--stdio",
+  "-c",
+  "features.memories=false",
+  "-c",
+  "analytics.enabled=false",
+];
+
 const translateRequest = {
   operation: "translate",
   model: "gpt-6-luna",
@@ -923,11 +940,7 @@ test("Codex translate runs one ephemeral read-only turn that can reach no refres
   const spawns = entries.filter((entry) => entry.spawn).map((entry) => entry.spawn);
   equal(spawns.length, 1, "one app-server");
   equal(spawns[0].refresh, CODEX_REFRESH_REFUSED_URL, "refresh endpoint refused");
-  equal(
-    spawns[0].argv,
-    ["app-server", "--stdio", "-c", "features.memories=false", "-c", "analytics.enabled=false"],
-    "argv",
-  );
+  equal(spawns[0].argv, [...CODEX_APP_SERVER_ARGV, "-c", "features.plugins=false"], "argv");
   equal(spawns[0].cwd.includes("matrix-doc-translate-"), true, "empty temporary cwd");
   const requests = entries.filter((entry) => entry.request).map((entry) => entry.request);
   const thread = requests.find((request) => request.method === "thread/start").params;
@@ -937,6 +950,10 @@ test("Codex translate runs one ephemeral read-only turn that can reach no refres
   equal(thread.config.mcp_servers, {}, "no MCP servers");
   equal(thread.config["features.memories"], false, "no memories");
   equal(thread.cwd, spawns[0].cwd, "thread cwd");
+  equal(thread.isolatedDynamicTools, true, "isolated from local instructions and tools");
+  equal([thread.dynamicTools, thread.environments], [[], []], "no tools or environments");
+  equal(thread.baseInstructions, codexTranslateContract.base_instructions, "base instructions");
+  equal(thread.developerInstructions, CODEX_TRANSLATION_PROMPT, "translation rules");
   const turn = requests.find((request) => request.method === "turn/start").params;
   equal(turn.effort, "low", "effort");
   equal(turn.outputSchema, CODEX_TRANSLATION_SCHEMA, "output schema");
@@ -946,6 +963,22 @@ test("Codex translate runs one ephemeral read-only turn that can reach no refres
     false,
     "no account or refresh request",
   );
+});
+
+test("only the Codex translation turn changes the app-server's features", async () => {
+  for (const operation of ["collect", "consume_reset"]) {
+    const { entries } = await runCodexTranslate("closed", { operation, token_refresh: false });
+    const spawns = entries.filter((entry) => entry.spawn).map((entry) => entry.spawn);
+    equal(spawns.length, 1, `${operation} one app-server`);
+    equal(spawns[0].argv, CODEX_APP_SERVER_ARGV, `${operation} argv`);
+  }
+});
+
+test("the pinned Codex passed the translation contract", () => {
+  // After an upgrade run `just codex-translate-contract CODEX --write` with the
+  // new binary: it fails if Codex sends the translation tools or context again.
+  const pinned = codexProvider.runtime.dependencies.find(({ id }) => id === "openai-codex");
+  equal(codexTranslateContract.codex_version, pinned.version, "verified Codex version");
 });
 
 test("Codex translate maps a rejected or unrefreshable token to authentication required without retry", async () => {

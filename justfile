@@ -151,6 +151,11 @@ device-browser-conformance BROWSER TEST_BINARY CERTUTIL:
 transcript-font-scale-browser-conformance BROWSER THEME="light" FLOOR="12" SURFACE="desktop" MODE="native":
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/transcript-font-scale-browser.ts "$@"' conformance "{{BROWSER}}" "{{THEME}}" "{{FLOOR}}" "{{SURFACE}}" "{{MODE}}"
 
+# The translation turn of a real Codex binary against a loopback mock of the
+# subscription backend. ARGS `--write` records the verified version.
+codex-translate-contract CODEX *ARGS:
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/codex-translate-contract.ts "$@"' contract "{{CODEX}}" {{ARGS}}
+
 # Same native engine with independent Worker owners and abrupt termination.
 idb-outbox-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1" idb-outbox' conformance "{{BROWSER}}"

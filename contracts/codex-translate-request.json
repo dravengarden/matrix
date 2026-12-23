@@ -1,0 +1,17 @@
+{
+  "codex_version": "0.179.0",
+  "models": [
+    "gpt-6-luna",
+    "gpt-6-terra"
+  ],
+  "base_instructions": "Translate technical documentation.",
+  "input_items": [
+    "message"
+  ],
+  "max_overhead_bytes": 4096,
+  "backend_paths": [
+    "/backend-api/codex/models",
+    "/backend-api/codex/responses",
+    "/backend-api/wham/accounts/check"
+  ]
+}
