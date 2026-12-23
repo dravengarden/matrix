@@ -16,10 +16,12 @@ use sha2::{Digest as _, Sha256};
 
 // The overview uses the same terminal set as the durable journal, not
 // a separate notion of success. Keep the bounded read and saturation count
-// on the exact same predicate.
+// on the exact same predicate. An operation whose staging was resolved keeps
+// its phase as evidence, but nobody has to act on it any more.
 macro_rules! unresolved_where {
     () => {
-        " WHERE service_id = $1 AND phase NOT IN ('completed', 'authentication_pending', 'aborted')"
+        " WHERE service_id = $1 AND phase NOT IN ('completed', 'authentication_pending', 'aborted') \
+         AND staging_resolved_at_ms IS NULL"
     };
 }
 
