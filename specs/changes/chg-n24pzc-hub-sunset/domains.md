@@ -530,6 +530,16 @@ Expected: `outcome` is `succeeded` and `revision` that of the reader release,
 less than 3, stop: the activator refuses too, with `first activate a release that only
 reads the format`.
 
+The Controller bootstrap release of the host must read 3 as well, and be installed
+before this step. NixOS selects it only when the component profile is lost. If it is
+older, the host then refuses to start it and Matrix stays down until a person activates
+a newer release:
+
+    B=$(grep -o '/nix/store/[a-z0-9]*-[a-z]*-controller-release' /run/current-system/activate | sort -u)
+    jq '{revision,actorLedger}' $B/etc/*-release/source.json
+
+Expected: one release, with `readerSchema` 3 or higher. `null` means that it reads none.
+
 Then, in a clean checkout of the revision to release:
 
     nix build .#matrix-controller-release --out-link result-controller
@@ -554,9 +564,13 @@ and the host returns to the reader release, and also if nothing ever moves:
 - The floor is never lowered. Never write or delete its file by hand.
 - The way back is the reader release or a later one. A fault that needs an older
   state needs a new release with `reader` 3 or higher.
+- Once the new release is accepted, the activator refuses the reader release itself,
+  because its revision is an ancestor of the active one. To return by hand, commit a
+  revert of the faulty change on top of the active revision and activate that. It
+  keeps `writer` 3: `ledger-format-check` refuses a lower one. Only a failed
+  activation or a crash loop returns to the old release itself.
 
-What stays possible: to go back to the reader release at any time, and to move the
-placement back. Before the activation everything can be undone.
+What stays possible: to move the placement back at any time. Before the activation everything can be undone.
 
 ### The move
 
