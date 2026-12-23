@@ -2320,7 +2320,7 @@
     "call:cancel_draft_timer": 1,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft": 1,
-    "ordering:sessions": 9
+    "ordering:sessions": 10
   },
   "src/core/hub_queue/drafts.rs": {
     "call:activate_draft_with_front": 1,

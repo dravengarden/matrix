@@ -529,6 +529,8 @@ async fn a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable() {
 async fn an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path()).await;
+    import(&server.store, &server.home).await;
+    import_drafts(&server.store, &server.home).await;
     server.create("s");
     server.create("t");
     let (hub, soon) = (&server.hub, chrono::Utc::now().timestamp_millis() + 1_500);
