@@ -7,6 +7,8 @@ use crate::store::provider_accounts::logins::NativeCompletion;
 use crate::usage::native::Scope;
 
 mod eval_snapshots;
+mod native_machines;
+use native_machines::Skipped;
 mod passive;
 mod pools;
 pub(crate) mod portable;
@@ -154,12 +156,11 @@ async fn target_for(
             .cloned()
             .collect()
     };
-    let (mut outdated, mut pending, mut unsupported, mut read_only) = (false, false, false, false);
-    let mut capability_missing = false;
+    let mut skipped = Skipped::default();
     for machine in &machines {
         let (login, login_pending) = snapshot.native_login(store, owner, id, &machine.id).await?;
         let Some((operation, completion)) = login else {
-            pending |= login_pending;
+            skipped.pending |= login_pending;
             continue;
         };
         let Ok(installed) = active_machine_plugin(
@@ -187,13 +188,13 @@ async fn target_for(
             // A Provider upgrade invalidates a native Claude login by design;
             // say so instead of implying the account never signed in.
             Err(UsageGeneration::Outdated) => {
-                outdated = true;
+                skipped.outdated = true;
                 continue;
             }
             Err(UsageGeneration::Unavailable) => continue,
             // Another login may still declare usage: keep looking.
             Err(UsageGeneration::Unsupported) => {
-                unsupported = true;
+                skipped.unsupported = true;
                 continue;
             }
         };
@@ -203,7 +204,7 @@ async fn target_for(
             .into_iter()
             .find(|binding| binding.account == provider)
         else {
-            unsupported = true;
+            skipped.unsupported = true;
             continue;
         };
         // A reset considers only a login whose exact installed release
@@ -211,7 +212,7 @@ async fn target_for(
         if purpose == Purpose::Reset
             && reset::exact_reset_binding(state, &installed, &provider).is_none()
         {
-            read_only = true;
+            skipped.read_only = true;
             continue;
         }
         match native_route_after_binding(
@@ -223,11 +224,11 @@ async fn target_for(
         ) {
             Ok(()) => {}
             Err("broker_capability_missing") => {
-                capability_missing = true;
+                skipped.capability_missing = true;
                 continue;
             }
             Err(_) => {
-                read_only = true;
+                skipped.read_only = true;
                 continue;
             }
         }
@@ -239,20 +240,7 @@ async fn target_for(
             installed,
         })));
     }
-    Err(if capability_missing {
-        "broker_capability_missing"
-    } else if purpose == Purpose::Reset && read_only {
-        // Verified logins exist, but none can spend a reset.
-        "account_reset_unsupported"
-    } else if pending {
-        "native_login_pending"
-    } else if outdated {
-        "native_login_outdated"
-    } else if unsupported {
-        SIGNED_IN_USAGE_UNSUPPORTED
-    } else {
-        "native_login_required"
-    })
+    Err(skipped.refusal(purpose))
 }
 
 /// The ranking is only a snapshot. The login/profile awaits can span a
@@ -275,31 +263,27 @@ fn ranked_native_machines<'a>(
     purpose: Purpose,
     machines: &'a [crate::store::MachineRecord],
 ) -> Vec<&'a crate::store::MachineRecord> {
-    let mut machines: Vec<_> = machines
-        .iter()
-        .filter(|machine| !machine.revoked)
-        // A reset considers only logins whose Machine can spend one under
-        // host policy, before ranking: an old or disallowed login never
-        // masks an eligible one.
-        .filter(|machine| {
-            purpose == Purpose::Usage
-                || resets_on(state, &account.provider_id, &machine.id)
-                || state
-                    .machine_control
-                    .check_account_admission(&machine.id, &account.provider_id, &account.id)
-                    .is_err()
-        })
-        .collect();
-    // Prefer the login whose Machine can serve every named-usage operation
-    // (reads and resets) under host policy, so an old or disallowed login
-    // never masks an eligible one; the order is deterministic.
-    machines.sort_by_key(|machine| {
-        (
-            machine_rank(state, &account.provider_id, &machine.id),
-            machine.id.clone(),
-        )
-    });
-    machines
+    let control = &state.machine_control;
+    native_machines::ranked(
+        machines,
+        purpose,
+        |machine| resets_on(state, &account.provider_id, machine),
+        |machine| {
+            control
+                .check_account_admission(machine, &account.provider_id, &account.id)
+                .is_err()
+        },
+        |machine| {
+            control
+                .connection_protocol(machine)
+                .map(|(_, version)| version)
+        },
+        |machine| {
+            state
+                .supervisor
+                .vendor_request_allowed(&account.provider_id, machine)
+        },
+    )
 }
 
 /// Whether a login's Machine can spend a named reset under host policy.
@@ -320,33 +304,6 @@ fn reset_protocol_current(
             // A two-start reset needs a Machine that enforces its spacing.
             version >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION
         })
-}
-
-fn machine_rank(state: &AppState, provider_id: &str, machine_id: &str) -> (bool, u8) {
-    login_rank(
-        state
-            .machine_control
-            .connection_protocol(machine_id)
-            .map(|(_, version)| version),
-        state
-            .supervisor
-            .vendor_request_allowed(provider_id, machine_id),
-    )
-}
-
-/// Placement rank of a native login's Machine: allowed by host policy and
-/// reset-capable first, then usage-capable, then connected, then offline.
-fn login_rank(protocol: Option<u16>, allowed: bool) -> (bool, u8) {
-    use crate::machine_protocol::{
-        NATIVE_RESET_SPACING_PROTOCOL_VERSION, NATIVE_USAGE_PROTOCOL_VERSION,
-    };
-    let capability = match protocol {
-        Some(version) if version >= NATIVE_RESET_SPACING_PROTOCOL_VERSION => 0,
-        Some(version) if version >= NATIVE_USAGE_PROTOCOL_VERSION => 1,
-        Some(_) => 2,
-        None => 3,
-    };
-    (!allowed || protocol.is_none(), capability)
 }
 
 /// Why a Machine's installed generation cannot serve an account's usage.
@@ -1343,30 +1300,6 @@ mod tests {
                 || Some("anthropic".into())
             ),
             Ok("anthropic".to_owned())
-        );
-    }
-
-    #[test]
-    fn an_old_or_disallowed_login_never_masks_an_eligible_one() {
-        use crate::machine_protocol::{
-            NATIVE_RESET_PROTOCOL_VERSION, NATIVE_RESET_SPACING_PROTOCOL_VERSION,
-            NATIVE_USAGE_PROTOCOL_VERSION,
-        };
-        let eligible = login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), true);
-        for worse in [
-            // A Machine that cannot enforce the reset spacing never ranks
-            // as reset-capable.
-            login_rank(Some(NATIVE_RESET_PROTOCOL_VERSION), true),
-            login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true),
-            login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false),
-            login_rank(Some(1), true),
-            login_rank(None, true),
-        ] {
-            assert!(eligible < worse, "{worse:?}");
-        }
-        assert!(
-            login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true)
-                < login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false)
         );
     }
 

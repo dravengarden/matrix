@@ -10,6 +10,9 @@ use crate::project_placement::RuntimeRestrictions;
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 
+#[path = "execution_route_old_rule.rs"]
+mod old_rule;
+
 const RECORDED: &str = "41f21a35dbfd2c44a021df4c3b82dc748f817bf93813575a968102026aebc0a7";
 const MACHINES: [&str; 4] = ["falcon", "hawk", "local", "ovh"];
 const PLUGINS: [&str; 3] = ["antigravity", "claude-code", "codex"];
