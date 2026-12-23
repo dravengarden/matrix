@@ -414,7 +414,7 @@ R3a adds multi-session group plans without waves or retry amplification (depth
 
 - Verified-by: manual:planned for Slice 2/3 — usage-to-hold canonical `outageId` reconciliation, 12/16-session FIFO, R3a group-plan and depth-2 anti-amplification tests
 
-### ADDED req-ap5w04: OVH claude-code is admitted as an automatic switch target strictly under Rust invariants C1–C10
+### ADDED req-ap5w04: Same-Machine claude-code on its pinned Machine is admitted as an automatic switch target strictly under Rust invariants C1–C10
 
 Consuming `matrix/claude-account-hold` and gated by Stage 4 and
 `sessions.supervisor_claude_switch_enabled`, Rust independently enforces
