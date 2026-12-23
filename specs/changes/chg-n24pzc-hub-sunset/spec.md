@@ -710,9 +710,12 @@ read it. A person starts it; no release or restart does.
 
 **What proves that Claude sees the same.** `claude_safety_tests/launch.rs::a_claude_launch_from_the_catalog_is_unchanged`
 records one launch from an Agent of the catalog: definition, resources, policy
-snapshot with its digest, and the `StartSession` that a fake Machine gets. It has
-no MCP binding or Skill; the Store sequence covers their snapshots. Step 3 adds
-the comparison of both sources:
+snapshot with its digest, and the `StartSession` that a fake Machine gets.
+`a_claude_launch_with_a_skill_and_a_server_is_unchanged` does the same with a
+Skill and an MCP server, and records the tools that the Machine is asked for.
+`store/agents/sequence/adoption.rs` shows when the approval for a wider pin is
+asked, and that a refused adoption or replacement writes nothing. Step 3 adds the
+comparison of both sources:
 
 - `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:
   random Agents, profiles, Skills, bindings and routes. Compares the bytes of the

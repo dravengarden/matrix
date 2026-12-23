@@ -2,7 +2,11 @@
 //! before the catalog moves. Another text means that a launch changed. Only a
 //! new default of the Claude plugin or of the Tools settings may do that.
 
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::hub::HubController;
 use super::login::{self, MACHINE};
@@ -10,16 +14,25 @@ use super::machine::Machine;
 use super::{Controller, End};
 use crate::agent_model::Status;
 use crate::core::{Hub, SessionOrigin, SessionRegistration};
+use crate::machine_control::ConnectionToken;
+use crate::machine_protocol::{MachineCommand, MachineEvent};
+use crate::mcp_binding::TransportRequest;
+use crate::product_auth::ProductPrincipal;
 use crate::server::agents::{self, CallerKind, policy, resources};
 use crate::server::capability_exposure::test_support::OWNER_ID;
-use crate::server::{AppState, agent_tools, provider_accounts};
+use crate::server::{AppState, agent_tools, client_commands, mcp_bindings, provider_accounts};
+use crate::store::policy_profiles::registry::{Resource, Selection};
 
 const SESSION: &str = "pinned";
 const RECORDED: &str = include_str!("launch.json");
+const RECORDED_BOUND: &str = include_str!("launch_bound.json");
+/// The folder whose default selects one server.
+const FOLDER: &str = "work";
 
 /// The signed plugin, the account's metadata and the agent made from them, as
-/// a start of the Controller leaves them. Returns the agent of the account.
-async fn generate(state: &AppState, account: &str) -> (String, i64) {
+/// a start of the Controller leaves them. Returns the agent of the account and
+/// the installed version and digest of the plugin.
+async fn generate(state: &AppState, account: &str) -> (String, i64, (String, String)) {
     let report = crate::config::check_text(
         crate::config::Scope::Service,
         "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
@@ -27,7 +40,7 @@ async fn generate(state: &AppState, account: &str) -> (String, i64) {
     );
     state.service_config.reload(&report).unwrap();
     let raw = include_str!("../../../../../plugins/claude-code/provider.json");
-    agents::tests::install_source(&state.provider_catalog, raw).unwrap();
+    let installed = agents::tests::install_source(&state.provider_catalog, raw).unwrap();
     let store = state.store.as_ref().unwrap();
     agents::startup(state).await;
     store
@@ -42,28 +55,135 @@ async fn generate(state: &AppState, account: &str) -> (String, i64) {
         .into_iter()
         .filter(|(_, agent)| agent.definition.account_id == account);
     let (id, agent) = found.next().expect("the account has an agent");
-    (id, agent.current_revision)
+    (id, agent.current_revision, installed)
 }
 
-async fn recorded(controller: &HubController, machine: &Machine) -> String {
+fn owner() -> ProductPrincipal {
+    ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: crate::admin::AdminRole::Owner,
+    }
+}
+
+/// Give the agent one Skill and one MCP server, and the owner a folder that
+/// selects this server from a plugin of the Machine. The plugin offers more
+/// tools than the agent may use. Returns the new revision.
+async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i64 {
+    let store = state.store.as_ref().unwrap();
+    let bound = store.agent_resources(OWNER_ID, agent, revision).await;
+    let mut set: Vec<_> = bound.unwrap().into_iter().map(|b| b.selection).collect();
+    for resource in [
+        json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["claude-code"],"requires":["skills.list"]}}),
+        json!({"mcp":{"name":"suger","placement":"workspace","transport":"stdio","tools":["suger_read"],"sources":["github"]}}),
+    ] {
+        let resource: Resource = serde_json::from_value(resource).unwrap();
+        let made = store.append_resource_revision(OWNER_ID, &resource, None, false);
+        let (id, revision) = made.await.unwrap();
+        set.push(Selection {
+            id,
+            revision,
+            constraints: None,
+        });
+    }
+    let adopted = agents::adopt_approved(store, account, agent, revision, &set);
+    let adopted = adopted.await.unwrap();
+
+    let inventory = json!({"plugins":[{
+        "plugin_id":"suger","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
+        "generation_digest":format!("sha256:{}", "b".repeat(64)),
+        "contract_fingerprint":format!("sha256:{}", "c".repeat(64)),
+    }]});
+    let install = format!("UPDATE machines SET inventory='{inventory}' WHERE id='{MACHINE}'");
+    store.execute_for_test(&install).await.unwrap();
+    let selected = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_read","suger_write"],"sources":["github","mail"]}]"#;
+    let actor = client_commands::folder_actor(state, &owner());
+    let folder = json!({"id":FOLDER,"name":"Work","defaults":{"mcp_bindings":selected}});
+    state
+        .hub
+        .sync_apply_as(&actor, "folders", "folder".into(), "create", &folder)
+        .unwrap();
+    adopted
+}
+
+/// The Machine's side of preparing the servers of a launch. Keeps what it was
+/// asked to offer.
+async fn prepare_servers(
+    state: Arc<AppState>,
+    connection: ConnectionToken,
+    mut commands: UnboundedReceiver<MachineCommand>,
+    asked: Arc<Mutex<Vec<Value>>>,
+) {
+    while let Some(command) = commands.recv().await {
+        let MachineCommand::McpTransport {
+            request_id,
+            request,
+        } = command
+        else {
+            continue;
+        };
+        let response = match request {
+            TransportRequest::PrepareNative { profile } => {
+                asked.lock().push(json!(profile));
+                let tools: Vec<_> = profile.binding.tools.iter().map(|name| {
+                    json!({"name":name,"description":"A tool","inputSchema":{"type":"object"}})
+                }).collect();
+                json!({
+                    "handle":format!("native-{}", "e".repeat(32)),
+                    "path":"/private/suger.json","command":mcp_bindings::launch::LOCAL_CLI,
+                    "descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":tools},
+                })
+            }
+            TransportRequest::ConfirmNative { .. } => json!({"confirmed":true}),
+            _ => continue,
+        };
+        let event = MachineEvent::McpTransportResponse {
+            request_id,
+            response,
+        };
+        state.machine_control.record_remote(&connection, event);
+    }
+}
+
+/// `bound`: from an agent with a Skill and a server, in a folder that selects
+/// this server.
+async fn recorded(controller: &HubController, machine: &Machine, bound: bool) -> String {
     let state = controller.state();
     let store = state.store.as_ref().unwrap();
     let profile = login::profile(store).await;
-    let (agent, revision) = generate(state, profile.account_id.as_str()).await;
-    let (sender, _commands) = tokio::sync::mpsc::unbounded_channel();
-    state
-        .machine_control
-        .install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    let account = profile.account_id.as_str();
+    let (agent, mut revision, installed) = generate(state, account).await;
+    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+    let connection =
+        state
+            .machine_control
+            .install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    // Otherwise the Machine stays connected and answers nothing.
+    let mut silent = None;
+    let (mut version, mut digest) = (profile.provider_version, profile.generation_digest);
+    if bound {
+        revision = bind(state, account, &agent, revision).await;
+        // Only an installed plugin that mounts servers gets one.
+        (version, digest) = installed.clone();
+        crate::install_controller_hooks();
+        mcp_bindings::launch::start(state);
+        state.machine_control.mark_local_mcp_supported(&connection);
+        let state = Arc::clone(state);
+        tokio::spawn(prepare_servers(state, connection, commands, asked.clone()));
+    } else {
+        silent = Some(commands);
+    }
     let registration = SessionRegistration {
         id: SESSION.into(),
         provider: "claude-code".into(),
-        provider_version: profile.provider_version,
-        provider_generation_digest: profile.generation_digest,
+        provider_version: version,
+        provider_generation_digest: digest,
         provider_account_id: profile.account_id.clone(),
         provider_auth_generation: Some(profile.generation),
         provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
         machine_id: MACHINE.into(),
-        workspace_id: None,
+        workspace_id: bound.then(|| "project".into()),
         workspace_name: None,
         workspace_source_path: None,
         execution_binding: None,
@@ -75,13 +195,18 @@ async fn recorded(controller: &HubController, machine: &Machine) -> String {
         owner_username: None,
     };
     let person = CallerKind::PersonInteractive;
-    policy::reserve(state, &registration, None, None, None, person, None)
+    let owner = owner();
+    let folder = bound.then_some((&owner, Some(FOLDER), None));
+    policy::reserve(state, &registration, None, None, None, person, folder)
         .await
         .unwrap();
     let mut meta = Hub::prepare_session(registration);
     meta.created_at_ms = Some(1);
     store.insert_session(&meta).await.unwrap();
     assert!(state.hub.project_persisted_session(meta.clone()));
+    if bound {
+        mcp_bindings::defaults::resolve_at_creation(state, &owner, SESSION, Some(FOLDER)).await;
+    }
     // Its first prompt starts the worker, as for any sleeping session.
     state.hub.set_status(SESSION, Status::Exited, None);
 
@@ -101,7 +226,7 @@ async fn recorded(controller: &HubController, machine: &Machine) -> String {
     // From the plugin and the registration, not from the catalog.
     let behavior = launch["provider_behavior"].take();
     assert_eq!(behavior, json!(meta.provider_behavior));
-    let answer = json!({
+    let mut answer = json!({
         "agent": store.agent(OWNER_ID, &agent).await.unwrap().unwrap().definition,
         "resources": store.agent_resources(OWNER_ID, &agent, revision).await.unwrap(),
         "snapshot": snapshot,
@@ -110,6 +235,11 @@ async fn recorded(controller: &HubController, machine: &Machine) -> String {
         "calls": agent_tools::admitted_calls(state, &meta).await,
         "skills": resources::skills(state, OWNER_ID, &meta).await.unwrap(),
     });
+    if bound {
+        answer["servers"] = json!(*asked.lock());
+        answer["selection"] = mcp_bindings::defaults::observation(&state.hub, SESSION);
+    }
+    drop(silent);
     let mut text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
     // Names in place of the IDs and keys that every run makes anew.
     let inputs = snapshot["inputs"].as_array().unwrap();
@@ -125,20 +255,45 @@ async fn recorded(controller: &HubController, machine: &Machine) -> String {
     ] {
         text = text.replace(&value.to_string(), &json!(name).to_string());
     }
+    if bound {
+        for pin in snapshot["pins"].as_array().unwrap() {
+            let id = pin["id"].as_str().unwrap();
+            let name = if id.starts_with("skl-") {
+                "SKILL"
+            } else {
+                "SERVER"
+            };
+            text = text.replace(id, name);
+        }
+        let service = asked.lock()[0]["service_id"].to_string();
+        text = text.replace(&service, "\"SERVICE\"");
+        text = text.replace(&json!(installed.0).to_string(), "\"PLUGIN VERSION\"");
+        text = text.replace(&installed.1, "PLUGIN DIGEST");
+        text = text.replace(mcp_bindings::launch::LOCAL_CLI, "LOCAL CLI");
+    }
     text
 }
 
-#[tokio::test]
-async fn a_claude_launch_from_the_catalog_is_unchanged() {
+async fn compare(name: &str, bound: bool, recording: &str) {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let controller = HubController::start(directory.path(), &machine).await;
-    let text = recorded(&controller, &machine).await;
+    let text = recorded(&controller, &machine, bound).await;
     if let Some(path) = std::env::var_os("CATALOG_ANSWERS") {
-        std::fs::write(std::path::Path::new(&path).join("launch.json"), &text).unwrap();
+        std::fs::write(std::path::Path::new(&path).join(name), &text).unwrap();
     }
     assert_eq!(machine.launches(), 1);
     assert_eq!(machine.delivered().len(), 1);
     controller.end(End::Crash).await;
-    assert!(text == RECORDED, "{text}");
+    assert!(text == recording, "{text}");
+}
+
+#[tokio::test]
+async fn a_claude_launch_from_the_catalog_is_unchanged() {
+    compare("launch.json", false, RECORDED).await;
+}
+
+#[tokio::test]
+async fn a_claude_launch_with_a_skill_and_a_server_is_unchanged() {
+    compare("launch_bound.json", true, RECORDED_BOUND).await;
 }

@@ -1321,6 +1321,10 @@
     "sql:insert_into:session_folders": 1,
     "sql:update:session_folders": 2
   },
+  "components/store/src/store/agents/sequence/adoption.rs": {
+    "call:create_agent": 3,
+    "call:replace_agent": 1
+  },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
   },

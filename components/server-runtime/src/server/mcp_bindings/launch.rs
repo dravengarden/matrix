@@ -413,3 +413,5 @@ pub fn start(state: &Arc<AppState>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::server) use tests::LOCAL_CLI;

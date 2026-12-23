@@ -1173,6 +1173,9 @@ pub async fn rows(store: &Store) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
+mod adoption;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -1203,7 +1206,7 @@ mod tests {
         ),
     ];
 
-    async fn store(dir: &Path, capture: bool) -> Store {
+    pub(super) async fn store(dir: &Path, capture: bool) -> Store {
         let url = format!("sqlite://{}?mode=rwc", dir.join("catalog.sqlite").display());
         let store = Store::connect(&url, dir.into()).await.unwrap();
         store.migrate().await.unwrap();
