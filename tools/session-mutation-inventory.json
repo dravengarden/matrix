@@ -645,7 +645,8 @@
   },
   "components/server-runtime/src/server/library.rs": {
     "call:set_order": 1,
-    "call:settle_library": 1
+    "call:settle_library": 1,
+    "ordering:folders": 5
   },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
@@ -1046,6 +1047,12 @@
     "call:set_residency_store": 1,
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
+  },
+  "components/server-runtime/src/server/startup_restore/history_recovery.rs": {
+    "call:release_history": 1
+  },
+  "components/server-runtime/src/server/startup_restore/ledger.rs": {
+    "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
@@ -1448,8 +1455,10 @@
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2
   },
+  "components/store/src/store/experiments/assignment.rs": {
+    "call:arm_for_bucket": 1
+  },
   "components/store/src/store/experiments/queries.rs": {
-    "call:arm_for_bucket": 1,
     "sql:insert_into:session_experiment_assignments": 1,
     "sql:update:session_experiment_assignments": 2
   },
@@ -1479,6 +1488,9 @@
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
+  "components/store/src/store/library/folders.rs": {
+    "ordering:folders": 2
+  },
   "components/store/src/store/library/place.rs": {
     "call:clear_orders_mark": 2,
     "call:move_library_as": 2,
@@ -1487,7 +1499,12 @@
     "ordering:sessions": 3
   },
   "components/store/src/store/library/rows.rs": {
+    "ordering:folders": 1,
     "ordering:sessions": 1
+  },
+  "components/store/src/store/library/trash.rs": {
+    "call:release_sessions": 1,
+    "ordering:folders": 2
   },
   "components/store/src/store/managed_calls.rs": {
     "call:admit_managed_call_in_turn": 1
@@ -2589,6 +2606,10 @@
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
     "store_write:PutSetting": 1
+  },
+  "src/core/unread_history.rs": {
+    "call:settle_restored_cancels": 1,
+    "ordering:sessions": 4
   },
   "src/core/worker_background.rs": {
     "call:mutate_background": 2,

@@ -7,7 +7,7 @@ use crate::plugin_operation::resolution::{
     MAX_RESOLUTION_BYTES, ResolutionIntent, ResolutionPermit, ResolutionReceipt,
 };
 use crate::plugin_operation::{
-    MAX_INTENT_BYTES, MAX_OPERATIONS, Operation, Phase, Problem, UninstallIntent,
+    Change, MAX_INTENT_BYTES, MAX_OPERATIONS, Operation, Phase, Problem, UninstallIntent,
 };
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
@@ -204,6 +204,12 @@ fn pre_intent_refusal(error: anyhow::Error) -> anyhow::Error {
 }
 
 impl Store {
+    /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
+    /// compensation may still reactivate the removed generation.
+    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        dispatch!(self, unfinished_plugin_uninstalls())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn begin_plugin_uninstall(&self, intent: &UninstallIntent) -> Result<()> {
         self.begin_plugin_uninstall_inner(intent, false).await
@@ -313,7 +319,8 @@ impl Store {
             from.permits(to) && to != Phase::Completed,
             "invalid uninstall transition"
         );
-        dispatch!(self, advance_plugin_uninstall(id, from, to, problem))
+        let change = Change::of(from, to, problem);
+        dispatch!(self, advance_plugin_uninstall(id, from, change))
     }
 
     /// Completion and the exact Service-side deletion are one local commit.
@@ -438,7 +445,8 @@ macro_rules! implement_journal {
                     "INSERT INTO plugin_uninstall_operations \
                      (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
                      SELECT $1, $2, $3, $4, $5, $6, 'prepared', $7, $7 \
-                     WHERE (SELECT COUNT(*) FROM plugin_uninstall_operations) < $8 \
+                     WHERE (SELECT COUNT(*) FROM plugin_uninstall_operations \
+                         WHERE phase NOT IN ('completed', 'compensated', 'aborted')) < $8 \
                        AND NOT EXISTS (SELECT 1 FROM plugin_install_operations \
                          WHERE machine_id = $3 AND plugin_id = $4 \
                            AND phase NOT IN ('completed', 'authentication_pending', 'aborted') \
@@ -509,28 +517,24 @@ macro_rules! implement_journal {
                      WHERE phase NOT IN ('completed', 'compensated', 'aborted', 'needs_attention')",
                 ).bind(serde_json::to_string(&Problem::Interrupted)?).bind(now).execute(&mut *tx).await?;
                 for op in &mut operations {
-                    if op.phase != Phase::NeedsAttention {
-                        op.attention_from = Some(op.phase);
-                        op.phase = Phase::NeedsAttention;
-                        op.problem = Some(Problem::Interrupted);
-                        op.updated_at_ms = now;
-                    }
+                    *op = op.clone().interrupted(now);
                 }
                 sql::commit(tx).await?;
                 Ok(operations)
             }
 
-            async fn advance_plugin_uninstall(&self, id: &str, from: Phase, to: Phase, problem: Option<Problem>) -> Result<()> {
+            async fn advance_plugin_uninstall(&self, id: &str, from: Phase, change: Change) -> Result<()> {
                 let mut tx = sql::begin(&self.pool).await?;
                 sql::query($durability).execute(&mut *tx).await?;
                 sql::query($lock).execute(&mut *tx).await?;
                 let changed = sql::query(
-                    "UPDATE plugin_uninstall_operations SET attention_from = CASE WHEN $3 = 'needs_attention' AND phase <> 'needs_attention' THEN phase ELSE attention_from END, \
-                     cause = CASE WHEN $3 = 'restoring_machine' THEN $4 ELSE cause END, phase = $3, problem = $4, updated_at_ms = $5 \
+                    "UPDATE plugin_uninstall_operations SET attention_from = COALESCE($6, attention_from), \
+                     cause = CASE WHEN $7 THEN $4 ELSE cause END, phase = $3, problem = $4, updated_at_ms = $5 \
                      WHERE operation_id = $1 AND phase = $2",
-                ).bind(id).bind(from.as_str()).bind(to.as_str())
-                    .bind(problem.map(|p| serde_json::to_string(&p)).transpose()?)
-                    .bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
+                ).bind(id).bind(from.as_str()).bind(change.phase.as_str())
+                    .bind(change.problem.map(|p| serde_json::to_string(&p)).transpose()?)
+                    .bind(chrono::Utc::now().timestamp_millis())
+                    .bind(change.attention_from.map(Phase::as_str)).bind(change.names_cause).execute(&mut *tx).await?;
                 ensure!(changed.rows_affected() == 1, "uninstall phase changed; reconcile the same operation");
                 sql::commit(tx).await.context("committing uninstall progress")
             }
@@ -601,6 +605,30 @@ implement_journal!(
     "instr",
     "BINARY"
 );
+
+impl PostgresStorage {
+    async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        sql::query_as(
+            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
+             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list unfinished Plugin uninstalls")
+    }
+}
+
+impl SqliteStorage {
+    async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        sql::query_as(
+            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
+             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list unfinished SQLite Plugin uninstalls")
+    }
+}
 
 #[cfg(test)]
 mod tests;

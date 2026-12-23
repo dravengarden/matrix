@@ -436,7 +436,7 @@ async fn try_cap_unadmitted_event(
     Ok(CapOutcome::Discarded)
 }
 
-fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: u64) {
+pub(super) fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: u64) {
     shared
         .unresolved_highwater_floors
         .lock()

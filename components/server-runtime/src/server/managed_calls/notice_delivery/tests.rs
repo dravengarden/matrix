@@ -12,15 +12,15 @@ use tokio::sync::{mpsc, watch};
 
 const PARENT: &str = "parent-notice-test";
 
-struct TestController {
-    hub: Hub,
-    dispatch_rx: mpsc::Receiver<DispatchReq>,
+pub(super) struct TestController {
+    pub(super) hub: Hub,
+    pub(super) dispatch_rx: mpsc::Receiver<DispatchReq>,
     writer: tokio::task::JoinHandle<()>,
     _shutdown_tx: watch::Sender<bool>,
 }
 
 impl TestController {
-    async fn start(store: &Store) -> Self {
+    pub(super) async fn start(store: &Store) -> Self {
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(4096, health.clone());
         let hub = Hub::with_store(Some(sink));
@@ -62,7 +62,7 @@ impl TestController {
         }
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         drop(self.hub);
         tokio::time::timeout(Duration::from_secs(30), self.writer)
             .await
@@ -71,7 +71,7 @@ impl TestController {
     }
 }
 
-async fn setup_store(tag: &str) -> (Store, std::path::PathBuf) {
+pub(super) async fn setup_store(tag: &str) -> (Store, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "cowboy-notice-server-{tag}-{}-{}",
         std::process::id(),
@@ -84,7 +84,7 @@ async fn setup_store(tag: &str) -> (Store, std::path::PathBuf) {
     (store, root)
 }
 
-async fn insert_parent(store: &Store, id: &str, status: &str) {
+pub(super) async fn insert_parent(store: &Store, id: &str, status: &str) {
     let meta = serde_json::from_value(json!({
         "id": id,
         "provider": "codex",
@@ -100,7 +100,12 @@ async fn insert_parent(store: &Store, id: &str, status: &str) {
     store.insert_session(&meta).await.unwrap();
 }
 
-async fn admit_and_complete_call(store: &Store, parent: &str, call_id: &str, ts: i64) -> Record {
+pub(super) async fn admit_and_complete_call(
+    store: &Store,
+    parent: &str,
+    call_id: &str,
+    ts: i64,
+) -> Record {
     let raw = format!(
         r#"{{"schema":1,"request_id":"req-{call_id}","purpose":"review","instruction":"check","context":{{"scope":"current-worktree"}},"access":"read-only","conversation":{{"mode":"fresh"}},"labels":{{"notify":"parent"}}}}"#
     );

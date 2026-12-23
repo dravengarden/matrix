@@ -746,7 +746,7 @@ export async function runManagedCallsBrowserConformance(
         const input = document.querySelector<HTMLInputElement>(
           "input[aria-label='Allow calls to Codex']",
         );
-        return input && !input.disabled ? input : null;
+        return input && !input.closest(":disabled, [aria-disabled='true']") ? input : null;
       },
       "targets must be editable once calls are on",
     );
@@ -813,7 +813,7 @@ export async function runManagedCallsBrowserConformance(
         ) ?? [...document.querySelectorAll<HTMLElement>(
           "[data-call-target='codex'] [data-call-target-options] [role='combobox']",
         )].at(-1);
-        return select && select.getAttribute("aria-disabled") !== "true"
+        return select && !select.closest("[aria-disabled='true']")
           ? select
           : null;
       },
@@ -859,7 +859,7 @@ export async function runManagedCallsBrowserConformance(
         const input = document.querySelector<HTMLInputElement>(
           "input[aria-label='Allow calls to Codex']",
         );
-        return input && !input.disabled ? input : null;
+        return input && !input.closest(":disabled, [aria-disabled='true']") ? input : null;
       },
       "the target switch must be editable after saving",
     )).click();
@@ -875,7 +875,7 @@ export async function runManagedCallsBrowserConformance(
     );
     (await until(() => {
       const reset = button("Use Claude defaults");
-      return reset && !reset.disabled ? reset : null;
+      return reset && !reset.closest("[aria-disabled='true']") ? reset : null;
     }, "reset must be available after saving")).click();
     await until(
       () => sessionWrites.length === 5 ? true : null,

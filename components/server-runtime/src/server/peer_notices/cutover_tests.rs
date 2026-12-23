@@ -565,3 +565,41 @@ pub(super) async fn wave_legacy_digest_and_collisions() {
     );
     harness.finish().await;
 }
+
+/// Whether a notice arrived is not known while the session cannot be read:
+/// neither a new notice nor one from an earlier release goes out.
+pub(super) async fn an_unreadable_session_gets_no_notice() {
+    let mut harness = Harness::new(&["child"]).await;
+    let legacy = "session-notice:child:legacy";
+    let ours = DeliveryOrigin::cowboy("session_notice");
+    harness.flush().await;
+    let queue = [row(legacy, "from an earlier release", ours)];
+    let saved = harness.store().update_pending(PLANNER, &queue, &[]);
+    saved.await.unwrap();
+    harness.restart().await;
+    let store = harness.store();
+    let known = async |cmid: &str| store.peer_notice(PLANNER, cmid).await.unwrap().is_some();
+    let watch = watch("child");
+    let fresh = "session-notice:child:brief";
+    let commit = || {
+        let spec = spec(fresh, PeerNoticeKind::Single, "finished", Vec::new());
+        durable::commit(harness.state(), store, &watch.record, spec)
+    };
+
+    store.hide_transcript(PLANNER, true).await.unwrap();
+    assert!(commit().await.is_err());
+    assert!(!known(fresh).await);
+    for _ in 0..2 {
+        let gate = before_notice_dispatch(harness.state(), PLANNER, Some(legacy)).await;
+        assert!(matches!(gate, DispatchGate::Requeue(_)), "{gate:?}");
+        assert!(!known(legacy).await);
+    }
+    assert_eq!(harness.queue().len(), 1);
+
+    store.hide_transcript(PLANNER, false).await.unwrap();
+    commit().await.unwrap();
+    assert!(known(fresh).await);
+    assert_eq!(harness.queue().len(), 2);
+    proceeds(harness.state(), legacy).await;
+    harness.finish().await;
+}
