@@ -391,7 +391,7 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Live,
-        doc: "Hold every named Claude account when a start finds that the main Store or the\nHome ledger was restored from a backup, or cannot tell. Only the owner's clear\nreleases an account. Switching this off releases nothing.",
+        doc: "Hold every named Claude account when a start finds that the main Store or the\nHome ledger was restored from a backup, or cannot tell. Only the owner's clear\nreleases an account. Switching this off releases nothing.\nSwitching this on holds every named Claude account at once if a file was ever\nrestored before and these holds have not dealt with it, however long ago.\nLook at the Home diagnostics first: `origins` names the last restore of each\nfile. Without a Home, or with PostgreSQL, no restore of the main Store is seen:\nthe accounts are held once, and a later restore holds nothing.",
     },
     Field {
         key: "accounts.antigravity_admission",

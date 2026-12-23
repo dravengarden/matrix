@@ -110,6 +110,30 @@ async fn without_a_restore_or_the_switch_nothing_is_held() {
     assert!(controls.store.account_controls().await.unwrap().is_empty());
 }
 
+/// The switch does not take an old restore as dealt with: a person has to.
+#[tokio::test]
+async fn switching_on_holds_for_a_restore_of_long_ago_until_the_owner_clears() {
+    let (fake, controls, _root) = fixture().await;
+    let meta = claude(&fake);
+    suppose(&controls.store, Some(5));
+    open_home(&controls).await;
+    assert!(!closed(&controls, &meta).await);
+    let switch = |on| fake.hold_after_restore.store(on, Ordering::Relaxed);
+    switch(true);
+    // Closed from the first moment, and held by the next pass.
+    assert!(closed(&controls, &meta).await);
+    controls.tick().await;
+    assert_eq!(control(&controls).await.reason, claude_hold::RESTORED);
+    // Switching it off releases nothing.
+    switch(false);
+    controls.tick().await;
+    assert!(closed(&controls, &meta).await);
+    owner_clears(&controls).await;
+    switch(true);
+    controls.tick().await;
+    assert!(!closed(&controls, &meta).await);
+}
+
 #[tokio::test]
 async fn accounts_stay_closed_while_the_hold_cannot_be_stored() {
     let (fake, first, _root) = fixture().await;
