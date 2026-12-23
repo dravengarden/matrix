@@ -1,5 +1,5 @@
 //! Sessions whose transcript is in the ledger, with a whole Controller around
-//! them. `codex` has moved and `other` has not: Claude sessions cannot move.
+//! them. `moved` has moved and `other` has not: Claude sessions cannot move.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -22,7 +22,9 @@ const FAILS: u8 = 1;
 /// Rows are stored, but no position of a worker.
 const FAILS_POSITIONS: u8 = 2;
 
-const MOVED: &str = "codex";
+/// Its default account is not retired, as those of the large providers are.
+const PROVIDER: &str = "matrix-pi-openai";
+const MOVED: &str = "moved";
 const OTHER: &str = "other";
 
 struct Failing(Ledger, Arc<AtomicU8>);
@@ -69,7 +71,7 @@ impl Scene {
         let machine = Machine::default();
         let controller = HubController::start(directory.path(), &machine).await;
         for (n, session) in [MOVED, OTHER].into_iter().enumerate() {
-            controller.add_session_of("codex", session).await;
+            controller.add_session_of(PROVIDER, session).await;
             controller.submit(session, session, "first").await;
             assert!(
                 machine.wait_for(n + 1).await,

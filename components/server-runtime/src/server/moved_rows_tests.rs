@@ -204,6 +204,15 @@ async fn after_a_restore_the_missing_rows_notify_nobody() {
     let backup = world.dir.path().join("backup.sqlite3");
     let copy = format!("VACUUM INTO '{}'", backup.display());
     world.store.execute_for_test(&copy).await.unwrap();
+    // The mark that every backup carries. Without one, a copy from the running
+    // start looks like the file itself.
+    let url = format!("sqlite://{}", backup.display());
+    let copied = Store::connect(&url, world.dir.path().join("a")).await;
+    let mark = format!(
+        "PRAGMA application_id = {}",
+        crate::file_origin::SNAPSHOT_ID
+    );
+    copied.unwrap().execute_for_test(&mark).await.unwrap();
     world.home.append("s", story()).await;
     apply(&world.store, "s", Seen::Live).await.unwrap();
     assert_eq!(world.intents().await, told());
