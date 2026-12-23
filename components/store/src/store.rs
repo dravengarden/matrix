@@ -136,6 +136,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
+pub use plugin_installations::InstallJournalFull;
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;
@@ -6173,13 +6174,12 @@ impl PostgresStorage {
     pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
         sql::query_scalar(
             "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
-             FROM plugin_install_operations AS operation \
+             FROM plugin_install_operations \
              WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
-             AND (operation.phase NOT IN ('completed', 'aborted') \
-                  OR operation.created_at_ms = ( \
-                      SELECT max(latest.created_at_ms) FROM plugin_install_operations AS latest \
-                      WHERE latest.machine_id = operation.machine_id \
-                      AND latest.plugin_id = operation.plugin_id))",
+             AND (phase NOT IN ('completed', 'aborted') \
+                  OR (machine_id, plugin_id, created_at_ms) IN ( \
+                      SELECT machine_id, plugin_id, max(created_at_ms) \
+                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
         )
         .fetch_all(&self.pool)
         .await
