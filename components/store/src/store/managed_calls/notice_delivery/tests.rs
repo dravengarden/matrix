@@ -237,7 +237,6 @@ fn lifecycle_envelope(session_id: &str, seq: u64, status: Status) -> Envelope {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 /// The transcript of a moved session is read again after the claim.
 #[tokio::test]
 async fn an_adoption_is_taken_back_by_the_second_read() {
@@ -286,6 +285,7 @@ async fn an_adoption_is_taken_back_by_the_second_read() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn conformance(url: &str) {
     let root = std::env::temp_dir().join(format!(
         "cowboy-notice-store-{}-{}",
