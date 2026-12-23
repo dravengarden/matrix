@@ -41,10 +41,8 @@ function isCoreOption(option: ConfigOption): boolean {
 function isPresetDisabled(
   preset: ReturnType<typeof runConfigPresets>[number],
   options: readonly ConfigOption[],
-  unavailable: boolean,
   optionDisabled: (option: ConfigOption) => boolean,
 ): boolean {
-  if (unavailable) return true;
   const changes = runConfigPresetChanges(preset, options);
   const changingModel = changes.some((change) => {
     const option = options.find((item) => item.id === change.configId);
@@ -73,6 +71,70 @@ const compactSelect = {
   },
   "&:focus-within": { outline: "2px solid", outlineColor: "primary.main" },
 };
+
+/** A choice that cannot be made right now stays focusable: `disabled` drops
+ * focus and the ring with it, so a save or a reconnect would take the place
+ * of the person using the field. */
+const heldSelect = (held: boolean, dimmed: boolean) => ({
+  ...(held && { pointerEvents: "none" }),
+  ...(dimmed && { opacity: 0.55 }),
+});
+
+const fieldProps = (desktop: boolean, id: string, held: boolean) =>
+  desktop
+    ? { readOnly: held, SelectDisplayProps: { id, "aria-disabled": held || undefined } }
+    : {};
+
+const inputProps = (desktop: boolean, id: string, held: boolean) =>
+  desktop ? {} : { id, "aria-disabled": held || undefined };
+
+/** Its line is kept: the page is centred, so a row that comes and goes would
+ * move every field under the pointer. */
+function StartStatus(
+  { connected, saving }: { connected: boolean; saving: boolean },
+): React.JSX.Element {
+  return (
+    <Box
+      role="status"
+      sx={{ textAlign: "center", position: "relative", minHeight: "1.25rem", lineHeight: 1 }}
+    >
+      {(!connected || saving) && (
+        <Typography variant="caption" color="text.secondary" sx={{ lineHeight: "1.25rem" }}>
+          {!connected ? "Reconnect to change settings." : "Saving settings…"}
+        </Typography>
+      )}
+      {saving && (
+        <LinearProgress sx={{ position: "absolute", left: 0, right: 0, bottom: 0 }} />
+      )}
+    </Box>
+  );
+}
+
+function StartToggle({ name, label, open, controls, onToggle }: {
+  name: string;
+  label: string;
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+}): React.JSX.Element {
+  return (
+    <Button
+      data-start-toggle={name}
+      aria-keyshortcuts="Enter"
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+      endIcon={<ExpandMore sx={{ transform: open ? "rotate(180deg)" : undefined }} />}
+      sx={{
+        minHeight: desktopSize(44),
+        textTransform: "none",
+        color: open ? "primary.main" : "text.secondary",
+      }}
+    >
+      {label}
+    </Button>
+  );
+}
 
 const coreRow = {
   minWidth: 0,
@@ -114,18 +176,21 @@ export function SessionStartSettings(
     session?.provider_generation_digest,
   );
   const active = activeRunConfigPreset(presets, options);
-  const unavailable = !session || !connected || action.pending;
+  // Passing states. They hold the fields without greying the choices of a menu
+  // that is open, and a save shows only once it is slow enough to notice.
+  const waiting = !session || !connected || action.pending;
+  const dimmed = !session || !connected || action.progress;
   const optionDisabled = (option: ConfigOption): boolean =>
-    unavailable ||
-    providerConfigOptionDisabled(session!.status, presentations.get(option.id));
+    !session || providerConfigOptionDisabled(session.status, presentations.get(option.id));
   const presetDisabled = (preset: (typeof presets)[number]): boolean =>
-    isPresetDisabled(preset, options, unavailable, optionDisabled);
+    isPresetDisabled(preset, options, optionDisabled);
   const renderOption = (
     option: ConfigOption,
     compact: boolean,
   ): React.JSX.Element => {
     const inputId = `${id}-${option.id}`;
     const current = String(option.currentValue);
+    const held = waiting || optionDisabled(option);
     return (
       <FormControl
         key={option.id}
@@ -147,14 +212,14 @@ export function SessionStartSettings(
           <InputLabel htmlFor={inputId} shrink>{option.name}</InputLabel>
         )}
         <Select
+          {...fieldProps(desktop, inputId, held)}
           native={!desktop}
           variant={compact ? "standard" : "outlined"}
           {...(compact ? { disableUnderline: true } : { label: option.name })}
           value={current}
-          disabled={optionDisabled(option) || option.options.length === 0}
-          SelectDisplayProps={desktop ? { id: inputId } : undefined}
+          disabled={option.options.length === 0}
           inputProps={{
-            ...(!desktop ? { id: inputId } : {}),
+            ...inputProps(desktop, inputId, held),
             "aria-label": option.name,
             "data-start-option": option.id,
           }}
@@ -170,7 +235,10 @@ export function SessionStartSettings(
               }])
             );
           }}
-          sx={compact ? compactSelect : { minHeight: 44 }}
+          sx={{
+            ...(compact ? compactSelect : { minHeight: 44 }),
+            ...heldSelect(held, dimmed || optionDisabled(option)),
+          }}
         >
           {!option.options.some((item) => String(item.value) === current) && (
             <StartOption value={current} disabled>{current || "Not set"}</StartOption>
@@ -231,14 +299,13 @@ export function SessionStartSettings(
               Preset
             </Typography>
             <Select
+              {...fieldProps(desktop, `${id}-preset`, waiting)}
               native={!desktop}
               variant="standard"
               disableUnderline
               value={active?.id ?? ""}
-              disabled={unavailable}
-              SelectDisplayProps={desktop ? { id: `${id}-preset` } : undefined}
               inputProps={{
-                ...(!desktop ? { id: `${id}-preset` } : {}),
+                ...inputProps(desktop, `${id}-preset`, waiting),
                 "aria-label": "Preset",
                 "data-start-preset": true,
               }}
@@ -256,7 +323,12 @@ export function SessionStartSettings(
                   )
                 );
               }}
-              sx={{ ...compactSelect, fontWeight: 600, fontSize: "1.0625rem" }}
+              sx={{
+                ...compactSelect,
+                fontWeight: 600,
+                fontSize: "1.0625rem",
+                ...heldSelect(waiting, dimmed),
+              }}
             >
               <StartOption value="" disabled>Custom</StartOption>
               {presets.map((preset) => (
@@ -273,66 +345,34 @@ export function SessionStartSettings(
         )}
         {core.map((option) => renderOption(option, true))}
       </Box>
-      <Box role="status" sx={{ textAlign: "center", position: "relative" }}>
-        {(!connected || action.pending) && (
-          <Typography variant="caption" color="text.secondary">
-            {!connected ? "Reconnect to change settings." : "Saving settings…"}
-          </Typography>
-        )}
-        {action.progress && <LinearProgress sx={{ mt: 0.5 }} />}
-      </Box>
+      <StartStatus connected={connected} saving={action.progress} />
       <Box
         sx={{
           display: "flex",
           justifyContent: advanced.length > 0 ? "space-between" : "center",
           flexWrap: "wrap",
           gap: 0.5,
-          mt: core.length || presets.length ? 1 : 0.25,
           pt: core.length || presets.length ? 0.5 : 0,
           borderTop: core.length || presets.length ? "1px solid" : "none",
           borderColor: "divider",
         }}
       >
         {advanced.length > 0 && (
-          <Button
-            data-start-toggle="run"
-            aria-keyshortcuts="Enter"
-            aria-expanded={showOptions}
-            aria-controls={`${id}-options`}
-            onClick={(): void => setShowOptions(!showOptions)}
-            endIcon={
-              <ExpandMore
-                sx={{ transform: showOptions ? "rotate(180deg)" : undefined }}
-              />
-            }
-            sx={{
-              minHeight: desktopSize(44),
-              textTransform: "none",
-              color: showOptions ? "primary.main" : "text.secondary",
-            }}
-          >
-            More options
-          </Button>
+          <StartToggle
+            name="run"
+            label="More options"
+            open={showOptions}
+            controls={`${id}-options`}
+            onToggle={(): void => setShowOptions(!showOptions)}
+          />
         )}
-        <Button
-          data-start-toggle="tools"
-          aria-keyshortcuts="Enter"
-          aria-expanded={showTools}
-          aria-controls={`${id}-tools`}
-          onClick={(): void => setShowTools(!showTools)}
-          endIcon={
-            <ExpandMore
-              sx={{ transform: showTools ? "rotate(180deg)" : undefined }}
-            />
-          }
-          sx={{
-            minHeight: desktopSize(44),
-            textTransform: "none",
-            color: showTools ? "primary.main" : "text.secondary",
-          }}
-        >
-          Tools & memory
-        </Button>
+        <StartToggle
+          name="tools"
+          label="Tools & memory"
+          open={showTools}
+          controls={`${id}-tools`}
+          onToggle={(): void => setShowTools(!showTools)}
+        />
       </Box>
       <Box id={`${id}-options`} hidden={!showOptions}>
         {showOptions && (

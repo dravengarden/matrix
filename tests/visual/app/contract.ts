@@ -46,4 +46,6 @@ export interface Boot {
   readonly scenario?: string;
   /** Refuse the socket until `Controls.connect`, to watch a load finish. */
   readonly offline?: boolean;
+  /** Open a sleeping session nobody has written to yet. */
+  readonly unstarted?: boolean;
 }
