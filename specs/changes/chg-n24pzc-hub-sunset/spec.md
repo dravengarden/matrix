@@ -914,7 +914,7 @@ Where the actor checks it:
 | H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
 | H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
 | H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
 | H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
@@ -2254,7 +2254,7 @@ It gets two parts:
 | Part | Before | Prints |
 | --- | --- | --- |
 | Cache facts | The first transcript moves (Stage 6) | `moved_turns_without_facts` for a start time: a number or `null` |
-| Completed calls in a time range, by page | The first call moves (Stage 9) | Exactly the fields that `field.ts` reads: provider, purpose, model, effort, declared risk, selection, tokens, minutes, verdict, number of findings, `reused_from`. No instruction, result text or path |
+| Completed calls since a time, by page | The first call moves (Stage 9) | What `field.ts` reads: creation time, provider, purpose, model, effort, declared risk, selection, tokens, run time, verdict, number of findings, whether the result was reused. No instruction, result text, path or ID |
 
 - It is `model-audit cache-facts --database-url … --home … --since-ms …`. `--home`
   is the `state_dir` of the Home configuration.
@@ -2271,6 +2271,11 @@ It gets two parts:
   subcommand as "unknown". It still checks `events` itself for the other sessions.
 - It reads the transcripts of all moved sessions, so only the audit asks for it,
   never a metric or a poll.
+- `model-audit completed-calls` takes the same stores, `--since-ms`, `--limit` and
+  `--after`, which is the `next` of the page before. The last page has `next: null`.
+  A call that cannot be read ends the command; it is never left out.
+- Before the first call moves, this command must read the index of calls too. Until
+  then an older release refuses the ledger, because its format is too new.
 - For the calls, the audit compares both ways once before it switches. If the
   subcommand fails, it reports "unavailable", as it does today without a database,
   and never counts what is left.

@@ -540,7 +540,9 @@ async fn core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own() -> Result<
             })
         })
         .await?;
-    assert!(committed.has_changed()?, "the driver looks at once");
+    // The writer answers first and tells the driver right after it.
+    let told = tokio::time::timeout(Duration::from_secs(10), committed.changed());
+    told.await.expect("the driver is told")?;
     assert_eq!(host.deliver_due().await?, 1);
     assert_eq!(
         state(&host, "actor")[1],
