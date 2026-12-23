@@ -497,6 +497,77 @@ a decision of its own, for all receipts and not only for these. This step is not
 built. It belongs to the release that removes the main Store, and that release must
 refuse to start while the list is not empty.
 
+## Switching the placement
+
+First of the three. Receipts and experiments follow later, each in a release of its
+own that adds one format to `WRITES`, with the same steps.
+
+**Preconditions**
+
+1. A release with `READER` 5 and `WRITES` without 3 serves and is accepted. The host
+   then refuses nothing, and a rollback from the next release selects it.
+2. The release with 3 in `WRITES` (`writer` 3) is activated in the ordinary way,
+   without a recovery release. The activator raises the floor to 3 before the switch.
+   It refuses if the accepted release cannot read 3. **From here on no release below
+   reader 3 can run on this host, also if nothing ever moves.** No start moves it.
+3. The newest backup set is complete and younger than a day
+   (`/var/backup/matrix/complete-*.json`, with its `home-*.tar.zst`). It does not hold
+   `project-placement.json`, so keep a private copy of that file.
+4. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
+
+`matrix` is the binary of the running release, as user `draven` on Hawk:
+`M="$(readlink -f /proc/$(systemctl show matrix -p MainPID --value)/exe) operator --data-dir /var/lib/matrix"`.
+
+**Before**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 3, `writes` `[2, 3]`, placement `main` with `may_move` true, the other two `main` and false |
+| `$M project-policies`, keep the output | The policies and `revision` |
+| `sha256sum /var/lib/matrix/project-placement.json` | Keep it |
+| `/var/lib/matrix/project-placement.place` | Does not exist |
+
+**The move**
+
+    $M home-domains --domain placement --to home
+
+It took at most 91 ms on a copy of the live data. Admission goes on with the snapshot
+and does not wait. The answer is the new status. No restart is needed.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | placement `home`, the others unchanged |
+| `$M project-policies` | Equal to the output before, with the same `revision` |
+| `SELECT revision, text FROM core_placement_record` in the ledger, read-only | The same `revision`; the SHA-256 of `text` is that of the file |
+| `SELECT reader FROM ledger_use` | 3 |
+| `project-placement.place` | `"moved"`. The file `project-placement.json` stays, unchanged |
+| Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the project placement is lost` or `cannot be read` |
+
+Then look once more after the next ordinary restart. No restart only for this.
+
+**The way back**, at any time, with this release or the reader:
+
+    $M home-domains --domain placement --to main
+
+It took 5 ms. It writes the current text, with every edit since, into the file and
+removes the mark. Read the same things; `ledger_use` and the floor stay at 3. After
+that the reader release may also be activated again. A release below reader 3 may not.
+
+**If it stops halfway.** Never edit or delete the file, the mark or a row by hand, and
+do not restart in order to repair.
+
+| Seen | Meaning | Do |
+| --- | --- | --- |
+| HTTP 409 `rollback_release_unverified` | The release or the floor does not allow it. Nothing changed | Check the preconditions |
+| HTTP 409 `another move is running` | The first one goes on | Read the status, which waits for it |
+| Another HTTP 409, placement still `main` | The move failed and took itself back. Admission is unchanged | Read the reason in the journal. Repeat once at most |
+| No answer, or the connection ended | The move goes on without its caller | Read the status, then repeat the same command: it does nothing if the placement is there |
+| The Controller ended meanwhile | The start settles it: with the ledger commit it is `home`, without it `main` | Read the status. Repeat only if it is `main` |
+| `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
+| `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
+
 ## Slices
 
 Smallest first. None changes behavior, and none touches a Provider, a worker or a
