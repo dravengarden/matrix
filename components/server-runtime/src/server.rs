@@ -118,8 +118,8 @@ pub use matrix_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
-#[cfg(unix)]
 pub mod home_domains;
+#[cfg(unix)]
 pub mod local_operator;
 pub mod machine_lanes;
 pub mod machine_post_edit;
