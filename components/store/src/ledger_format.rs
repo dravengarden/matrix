@@ -33,6 +33,11 @@ pub const TRANSCRIPTS: u32 = 3;
 /// transcripts, whose reader ships first; `READER` rises to 4 after that.
 pub const NOTIFICATIONS: u32 = 4;
 
+/// Agents, what they may use, and routes are in the ledger. Nothing puts it in
+/// use yet: `READER` reaches this number only in a release that starts sessions
+/// from there. The numbers before it belong to other domains.
+pub const CATALOG: u32 = 7;
+
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;
 /// The formats this release puts in use. A newer one does not imply an older.
