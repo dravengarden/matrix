@@ -771,6 +771,11 @@
   "components/server-runtime/src/server/memory_relay.rs": {
     "call:submit_experiment": 1
   },
+  "components/server-runtime/src/server/moved_rows.rs": {
+    "call:project_moved_notices": 1,
+    "call:project_turn_end": 1,
+    "call:settle_new_rows": 1
+  },
   "components/server-runtime/src/server/native_conversation_gc.rs": {
     "call:claim_native_conversation_purge": 1,
     "call:release_purge_claim_to_pending": 2,
@@ -1936,6 +1941,10 @@
     "call:mark_transcript": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/transcripts/new_rows.rs": {
+    "call:mark_session_dirty": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:begin_turn_cache_reconcile": 2,
