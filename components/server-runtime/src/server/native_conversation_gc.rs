@@ -6,7 +6,7 @@
 //! claims each unreferenced UUID (`state = 'purging'`) so reference writers
 //! cannot attach it mid-purge, re-verifies in-memory `Hub` state before the
 //! first dispatch, and reconciles the exact Machine outcome before releasing
-//! or settling the claim.
+//! or settling the claim. [`lanes`] sets the pace for each account.
 
 use super::persistence_lifetime::{ClaimExecutionLoss, PurgeClaims};
 use super::*;
@@ -18,12 +18,20 @@ use crate::store::native_conversation_purges::{
     DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationPurgeRecord,
     PURGE_CLAIM_LEASE_MS,
 };
+use lanes::{Lanes, Step};
 use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
+mod lanes;
+
 pub(super) const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
-const BATCH_LIMIT: i64 = 32;
+/// Rows read for one sweep. The oldest row of every account comes first, so
+/// this bounds the accounts of a sweep and not the rows of one account.
+const BATCH_LIMIT: i64 = 128;
+/// Starts the detail of a Machine answer that covers every home of the account
+/// (`PURGED_ALL_HOMES` in the Machine's `native_profile/purge.rs`).
+const PURGED_ALL_HOMES: &str = "absent from all homes";
 const BASE_BACKOFF_MS: i64 = 30_000;
 const MAX_BACKOFF_MS: i64 = 15 * 60 * 1_000;
 
@@ -87,6 +95,7 @@ pub(super) struct NativeGc {
     store: Store,
     hub: Hub,
     machines: Arc<crate::machine_control::MachineControl>,
+    lanes: parking_lot::Mutex<Lanes>,
 }
 
 impl NativeGc {
@@ -99,6 +108,7 @@ impl NativeGc {
             store,
             hub,
             machines,
+            lanes: parking_lot::Mutex::default(),
         }
     }
 
@@ -142,9 +152,23 @@ async fn sweep(gc: &NativeGc, execution: Sweep<'_>) {
         }
     };
     for record in due {
-        if execution.stopped() || process_record(gc, &record, &execution).await.is_break() {
+        let lane = lanes::Key::from(&record);
+        if !gc
+            .lanes
+            .lock()
+            .open(&lane, chrono::Utc::now().timestamp_millis())
+        {
+            continue;
+        }
+        if execution.stopped() {
             break;
         }
+        let ControlFlow::Continue(step) = process_record(gc, &record, &execution).await else {
+            break;
+        };
+        gc.lanes
+            .lock()
+            .record(lane, step, chrono::Utc::now().timestamp_millis());
     }
 }
 
@@ -152,7 +176,7 @@ async fn process_record(
     gc: &NativeGc,
     record: &NativeConversationPurgeRecord,
     execution: &Sweep<'_>,
-) -> ControlFlow<()> {
+) -> ControlFlow<(), Step> {
     let store = &gc.store;
     let now = chrono::Utc::now().timestamp_millis();
     let pre_claim_recovering = record.state == "purging";
@@ -168,7 +192,7 @@ async fn process_record(
                 now,
             )
             .await;
-        return ControlFlow::Continue(());
+        return ControlFlow::Continue(Step::Skipped);
     }
 
     // R4-F1: Use the authoritative `recovered` disposition returned from inside
@@ -196,7 +220,7 @@ async fn process_record(
             // A lost result cannot justify dispatch, backoff, or release.
             // The next sweep rereads the same durable operation and lease.
             tracing::warn!(?loss, "native purge claim execution unavailable");
-            return ControlFlow::Continue(());
+            return ControlFlow::Continue(Step::Skipped);
         }
     };
     let (claimed, recovering_claim) = match claim {
@@ -204,7 +228,7 @@ async fn process_record(
         Ok(
             NativeConversationPurgeClaim::Deferred { .. }
             | NativeConversationPurgeClaim::AlreadyClaimedOrSettled,
-        ) => return ControlFlow::Continue(()),
+        ) => return ControlFlow::Continue(Step::Skipped),
         Err(error) => {
             tracing::warn!(
                 operation = %record.operation_id,
@@ -232,7 +256,7 @@ async fn process_record(
                     )
                     .await;
             }
-            return ControlFlow::Continue(());
+            return ControlFlow::Continue(Step::Skipped);
         }
     };
 
@@ -249,7 +273,7 @@ async fn process_record(
                 now,
             )
             .await;
-        return ControlFlow::Continue(());
+        return ControlFlow::Continue(Step::Skipped);
     }
 
     let Ok(account_id) = ProviderAccountId::try_from(claimed.account_id.clone()) else {
@@ -264,7 +288,7 @@ async fn process_record(
                 )
                 .await;
         }
-        return ControlFlow::Continue(());
+        return ControlFlow::Continue(Step::Skipped);
     };
     let attempt = u64::try_from(claimed.attempts).unwrap_or(0);
     let request = NativeConversationPurgeRequest {
@@ -282,8 +306,9 @@ async fn process_record(
         .machines
         .purge_native_conversation(&claimed.machine_id, &request)
         .await;
-    apply_purge_result(store, &claimed, recovering_claim, outcome, now).await;
-    ControlFlow::Continue(())
+    // The attempt can take longer than the first backoff.
+    let now = chrono::Utc::now().timestamp_millis();
+    ControlFlow::Continue(apply_purge_result(store, &claimed, recovering_claim, outcome, now).await)
 }
 
 async fn apply_purge_result(
@@ -295,9 +320,29 @@ async fn apply_purge_result(
         NativePurgeRpcError,
     >,
     now: i64,
-) {
+) -> Step {
     match result {
         Ok(observation) => match observation.outcome {
+            NativeConversationPurgeOutcome::Purged
+                if !observation
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with(PURGED_ALL_HOMES)) =>
+            {
+                // An older Machine looks in `native/home` only and says
+                // `Purged` when a portable login keeps the conversation
+                // elsewhere. Settling would lose the only record of it.
+                let _ = store
+                    .release_purge_claim_to_pending(
+                        &record.operation_id,
+                        record.attempts,
+                        now.saturating_add(DEFERRED_RECHECK_MS),
+                        Some("the Machine release does not check every home of the account"),
+                        now,
+                    )
+                    .await;
+                Step::Unproven
+            }
             NativeConversationPurgeOutcome::Purged => {
                 tracing::info!(
                     operation = %record.operation_id,
@@ -314,6 +359,7 @@ async fn apply_purge_result(
                         now,
                     )
                     .await;
+                Step::Answered
             }
             NativeConversationPurgeOutcome::Busy => {
                 // Machine verified monotonic attempt fencing (earlier queued
@@ -334,7 +380,7 @@ async fn apply_purge_result(
                             now,
                         )
                         .await;
-                    return;
+                    return Step::Blocked;
                 }
                 let next = now.saturating_add(backoff_ms(record.attempts));
                 let _ = store
@@ -346,6 +392,7 @@ async fn apply_purge_result(
                         now,
                     )
                     .await;
+                Step::Blocked
             }
             NativeConversationPurgeOutcome::Refused => {
                 tracing::warn!(
@@ -364,6 +411,7 @@ async fn apply_purge_result(
                         now,
                     )
                     .await;
+                Step::Answered
             }
         },
         Err(NativePurgeRpcError::NotDispatched(detail)) if !recovering_claim => {
@@ -381,6 +429,7 @@ async fn apply_purge_result(
                     now,
                 )
                 .await;
+            Step::Blocked
         }
         Err(
             NativePurgeRpcError::NotDispatched(detail) | NativePurgeRpcError::Uncertain(detail),
@@ -398,6 +447,7 @@ async fn apply_purge_result(
                     now,
                 )
                 .await;
+            Step::Blocked
         }
     }
 }
@@ -659,7 +709,7 @@ mod tests {
             Ok(NativeConversationPurgeObservation {
                 request: req3,
                 outcome: NativeConversationPurgeOutcome::Purged,
-                detail: None,
+                detail: Some("absent from all homes; removed from 1 homes".into()),
             }),
             now,
         )
@@ -756,5 +806,123 @@ mod tests {
             still_fenced[0].state, "purging",
             "R4-F1: recovered claim must stay fenced in purging on NotDispatched"
         );
+    }
+
+    async fn store_with_purges(accounts: &[&str], rows: usize) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect(
+            &format!(
+                "sqlite://{}?mode=rwc",
+                dir.path().join("store.sqlite").display()
+            ),
+            dir.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        for (index, account) in accounts.iter().enumerate() {
+            let mut meta =
+                super::store_writer_tests::test_session_meta(&format!("sess-gc-lane-{index}"));
+            meta.provider = "antigravity".into();
+            meta.provider_account_id = (*account).to_owned().try_into().unwrap();
+            meta.status = crate::core::Status::Exited;
+            store.insert_session(&meta).await.unwrap();
+            // Every replaced root releases its conversation to the outbox.
+            for _ in 0..=rows {
+                let root = uuid::Uuid::new_v4().to_string();
+                store
+                    .update_agent_session_id(&meta.id, Some(&root))
+                    .await
+                    .unwrap();
+            }
+        }
+        (dir, store)
+    }
+
+    async fn rows(store: &Store) -> Vec<NativeConversationPurgeRecord> {
+        store
+            .list_due_native_conversation_purges(i64::MAX, 1_000)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_unavailable_account_costs_one_attempt_for_all_its_rows() {
+        let accounts = [
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        ];
+        let (_dir, store) = store_with_purges(&[&accounts[0], &accounts[1]], 40).await;
+        assert_eq!(rows(&store).await.len(), 80);
+        let gc = NativeGc::new(
+            store.clone(),
+            Hub::default(),
+            Arc::new(crate::machine_control::MachineControl::new(
+                crate::service_identity::ServiceIdentity::fixture(),
+            )),
+        );
+        for _ in 0..3 {
+            sweep(
+                &gc,
+                Sweep {
+                    stop: None,
+                    claims: None,
+                },
+            )
+            .await;
+        }
+        // No Machine is connected. Each account asked once, not once a row,
+        // and a repeated wake does not ask again.
+        for account in &accounts {
+            let attempts: Vec<i32> = rows(&store)
+                .await
+                .iter()
+                .filter(|row| &row.account_id == account && row.attempts > 0)
+                .map(|row| row.attempts)
+                .collect();
+            assert_eq!(attempts, [1]);
+        }
+    }
+
+    #[tokio::test]
+    async fn purged_by_a_release_that_misses_homes_is_not_settled() {
+        let account = uuid::Uuid::new_v4().to_string();
+        let (_dir, store) = store_with_purges(&[&account], 1).await;
+        let operation = rows(&store).await[0].operation_id.clone();
+        for (attempt, hours, detail, step, left) in [
+            (1, 1, None, Step::Unproven, 1),
+            (2, 8, Some("absent from all homes"), Step::Answered, 0),
+        ] {
+            let now = chrono::Utc::now().timestamp_millis() + hours * 3_600_000;
+            let NativeConversationPurgeClaim::Claimed { record, .. } = store
+                .claim_native_conversation_purge(&operation, now, PURGE_CLAIM_LEASE_MS)
+                .await
+                .unwrap()
+            else {
+                panic!("expected Claimed");
+            };
+            let answer = NativeConversationPurgeObservation {
+                request: NativeConversationPurgeRequest {
+                    operation_id: operation.clone(),
+                    provider_id: record.provider_id.clone(),
+                    account_id: account.clone().try_into().unwrap(),
+                    source_session_id: record.source_session_id.clone(),
+                    native_conversation_id: record.native_conversation_id.clone(),
+                    attempt,
+                },
+                outcome: NativeConversationPurgeOutcome::Purged,
+                detail: detail.map(Into::into),
+            };
+            assert_eq!(
+                apply_purge_result(&store, &record, false, Ok(answer), now).await,
+                step
+            );
+            let rows = rows(&store).await;
+            assert_eq!(rows.len(), left);
+            if let Some(row) = rows.first() {
+                assert_eq!(row.state, "pending");
+                assert_eq!(row.next_attempt_at_ms, now + DEFERRED_RECHECK_MS);
+            }
+        }
     }
 }

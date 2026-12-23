@@ -350,7 +350,10 @@ pub(super) fn tuple_to_record(row: PurgeTuple) -> NativeConversationPurgeRecord 
 }
 
 impl Store {
-    /// List pending, due deferred, or lease-expired `'purging'` outbox rows.
+    /// List pending, due deferred, or lease-expired `'purging'` outbox rows:
+    /// first the longest due row of every account on every Machine, then the
+    /// second of each. No state goes first. A claim that times out each time
+    /// would otherwise fill every batch and keep all other rows from a turn.
     pub async fn list_due_native_conversation_purges(
         &self,
         now_ms: i64,
@@ -361,11 +364,13 @@ impl Store {
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
-                 FROM native_conversation_purges \
-                 WHERE state IN ('pending', 'deferred', 'purging') \
-                   AND next_attempt_at_ms <= $1 \
-                 ORDER BY CASE WHEN state = 'purging' THEN 0 ELSE 1 END, \
-                          next_attempt_at_ms ASC, created_at_ms ASC \
+                 FROM (SELECT *, ROW_NUMBER() OVER (\
+                           PARTITION BY machine_id, provider_id, account_id \
+                           ORDER BY next_attempt_at_ms, created_at_ms, operation_id) AS turn \
+                       FROM native_conversation_purges \
+                       WHERE state IN ('pending', 'deferred', 'purging') \
+                         AND next_attempt_at_ms <= $1) AS due \
+                 ORDER BY turn, next_attempt_at_ms, created_at_ms, operation_id \
                  LIMIT $2",
             )
             .bind(now_ms)
@@ -377,11 +382,13 @@ impl Store {
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
-                 FROM native_conversation_purges \
-                 WHERE state IN ('pending', 'deferred', 'purging') \
-                   AND next_attempt_at_ms <= ?1 \
-                 ORDER BY CASE WHEN state = 'purging' THEN 0 ELSE 1 END, \
-                          next_attempt_at_ms ASC, created_at_ms ASC \
+                 FROM (SELECT *, ROW_NUMBER() OVER (\
+                           PARTITION BY machine_id, provider_id, account_id \
+                           ORDER BY next_attempt_at_ms, created_at_ms, operation_id) AS turn \
+                       FROM native_conversation_purges \
+                       WHERE state IN ('pending', 'deferred', 'purging') \
+                         AND next_attempt_at_ms <= ?1) AS due \
+                 ORDER BY turn, next_attempt_at_ms, created_at_ms, operation_id \
                  LIMIT ?2",
             )
             .bind(now_ms)

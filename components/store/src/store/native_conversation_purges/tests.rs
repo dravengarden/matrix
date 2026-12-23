@@ -1072,3 +1072,79 @@ async fn postgres_switch_back_segments_attribute_legacy_subagent_events() {
     )
     .await;
 }
+
+/// A claim that never ends keeps its row due. Neither its state nor the
+/// backlog of its account may keep the rows of others from a turn.
+#[tokio::test]
+async fn stuck_claims_do_not_starve_other_accounts_or_older_rows() {
+    let (_dir, store) = test_sqlite_store().await;
+    let accounts: Vec<ProviderAccountId> = (0..2)
+        .map(|_| uuid::Uuid::new_v4().to_string().try_into().unwrap())
+        .collect();
+    for (index, account) in accounts.iter().enumerate() {
+        let session = agy_session(&format!("sess-turn-{index}"), account);
+        store.insert_session(&session).await.unwrap();
+        for _ in 0..=[40, 3][index] {
+            let root = uuid::Uuid::new_v4().to_string();
+            store
+                .update_agent_session_id(&session.id, Some(&root))
+                .await
+                .unwrap();
+        }
+    }
+    let due = |now: i64, limit: i64| {
+        let store = store.clone();
+        async move {
+            store
+                .list_due_native_conversation_purges(now, limit)
+                .await
+                .unwrap()
+        }
+    };
+    let now = Utc::now().timestamp_millis() + 1_000;
+    let stuck: Vec<_> = due(now, 100)
+        .await
+        .into_iter()
+        .filter(|row| row.account_id == accounts[0].as_str())
+        .take(35)
+        .collect();
+    for row in &stuck {
+        assert!(matches!(
+            store
+                .claim_native_conversation_purge(&row.operation_id, now, 1)
+                .await
+                .unwrap(),
+            NativeConversationPurgeClaim::Claimed { .. }
+        ));
+        assert!(
+            store
+                .keep_purge_claim_with_backoff(&row.operation_id, 1, now + 10, Some("stuck"), now)
+                .await
+                .unwrap()
+        );
+    }
+
+    let rows = due(now + 20, 32).await;
+    // Turn by turn between the accounts, then the rest of the longer backlog.
+    for pair in rows[..6].chunks(2) {
+        assert_ne!(pair[0].account_id, pair[1].account_id);
+    }
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.account_id == accounts[1].as_str())
+            .count(),
+        3
+    );
+    let first: Vec<_> = rows
+        .iter()
+        .filter(|row| row.account_id == accounts[0].as_str())
+        .take(6)
+        .map(|row| row.state.as_str())
+        .collect();
+    assert_eq!(
+        first,
+        [
+            "pending", "pending", "pending", "pending", "pending", "purging"
+        ]
+    );
+}
