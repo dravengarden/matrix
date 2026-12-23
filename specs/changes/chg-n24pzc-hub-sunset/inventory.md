@@ -320,9 +320,23 @@ only), preferences (moved), notifications (built, not in use).
 | Portolan audit and approvals | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | 0 | Written in the transactions of agents, routes and accounts, so with `catalog`; that design leaves the outbox open |
 | Artifacts | `artifacts` | directory | Copy into the CAS, and a reader for the old paths |
 
+**Proposed slices**, smallest first. None touches sessions, accounts, auth,
+secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
+
+1. Incidents: every statement on `runtime_incidents` alone in
+   `store/runtime_incidents.rs`, with the same recorded answers on both backends.
+   Left outside are the joins of the diagnostic log and of Evals. Done.
+2. Evals sources: one interface per domain instead of SQL on foreign tables, so
+   that a move has to provide the source.
+3. The check of this list, described at the end.
+4. Translation cache: a Core table, or dropped. It can be computed again, but
+   that costs model calls, so the owner decides.
+5. Task acknowledgements into `principal`, with a ledger format of its own.
+6. Incidents into `signal`, after the event batch has moved.
+
 ### Readers that are not in the Controller
 
-They open `cowboy.sqlite3` by its path or name its tables. They fail, or worse
+They open the main Store by its path or name its tables. They fail, or worse
 read an old state, when the data has moved.
 
 | Reader | Reads | Needed |

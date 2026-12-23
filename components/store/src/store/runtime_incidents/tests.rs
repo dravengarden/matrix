@@ -147,7 +147,8 @@ async fn sqlite_runtime_incident_contract() {
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_runtime_incident_contract() {
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
-        .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
+    let (_, url) = std::env::vars()
+        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
+        .expect("the PostgreSQL gate names an isolated empty database");
     contract(&url).await;
 }
