@@ -174,6 +174,9 @@ iPad 834x1194 in WebKit, desktop 1512x982 in Chromium.
 - Displacement, 0px: connection, version, machine, provider, approval and question
   notices, toasts, queue and draft rows, changes in the session list, loading, and
   a streaming reply while the reader scrolls or types.
+- Focus on the start page: a highlight, a focused field or an open menu stays through
+  a save, a dropped connection and session updates. A field that cannot change right
+  now is held with `aria-disabled`; `disabled` would drop its focus.
 
 It is a recipe of its own because it takes longer than the gate allows. Run it for
 any change under `web/`, and look at the images. `just design-check` runs in the gate.

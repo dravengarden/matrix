@@ -63,6 +63,10 @@ events over a hole.
   including upgrade, bootstrap and liveness failures. Failed guards retire
   the socket without waiting for its late close callback. Foreground,
   network and delivery-recovery hints coalesce with pending retry work.
+  A resume (foreground or `online`) may end the wait twice: at once, and when
+  an HTTP response proves the network. Without a resume, HTTP evidence ends at
+  most one wait per 15 s. Early attempts are spread over 250 ms, stay
+  single-flight and do not reset the backoff.
   Exponential backoff uses jitter (first 1–1.25 s, capped at 15 s with
   a spread); admission alone does not reset retry pressure until the
   admitted socket has remained stable for 60 s. Explicit user retry or
@@ -84,6 +88,9 @@ events over a hole.
 - Verified-by: `test:web/src/syncStatus.test.ts::an outage earns a notice only after repeated failed reconnects, then stays until recovery`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::bootstrap watchdog retires a stalled socket into one automatic backoff`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::a failed foreground liveness probe and a stuck upgrade both back off`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::a phone that resumes into a dead socket reconnects at once despite grown backoff`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::an HTTP answer ends one backoff wait; a server that refuses sockets is not stormed`
+- Verified-by: `test:web/src/earlyReconnect.test.ts::a stream of HTTP answers without sockets stays bounded`
 
 ### req-6d3c5d: Durable mutations commit before transport
 
@@ -95,6 +102,13 @@ authoritative.
 - A failed durable confirmation restores only IDs that were not concurrently
   acknowledged. A confirmed ID never reappears.
 - A failed final persistence ends in `needs_reconcile` with a stable failure.
+- A reconnecting socket does not refuse a steer. While it is down, or while the
+  page does not know that the turn takes steering, the page first reads the live
+  turn over HTTP. It steers only the chosen turn. If the read fails, the turn
+  changed or steering is not available, the same send is saved to run next.
+  Once a steer was posted, an unknown outcome stays held.
+- A queued row steered after its turn ended keeps its place in the queue. The
+  page says so as information, not as an error.
 
 - Verified-by: `test:web/src/durableDelivery.integration.test.ts::durable mutation commits its outbox before transport delivery`
 - Verified-by: `test:web/src/durableDelivery.integration.test.ts::offline durable send survives reload and resends the same cmid after reconnect`
@@ -105,6 +119,12 @@ authoritative.
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::failed recovery draft persistence retains the original native delivery outbox`
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::a restored unknown steer is observed once and its terminal receipt stops repeated checks`
 - Verified-by: `test:web/src/store/queueDelivery.test.ts::a steer whose turn ended runs once as the next turn`
+- Verified-by: `test:web/src/store/currentTurnSend.test.ts::a steer pressed while the socket reconnects reaches the running turn once`
+- Verified-by: `test:web/src/store/currentTurnSend.test.ts::an offline steer is saved and runs next after the reconnect`
+- Verified-by: `test:web/src/store/currentTurnSend.test.ts::several offline steers keep their order`
+- Verified-by: `test:web/src/store/currentTurnSend.test.ts::a steer lost after the socket dropped stays held and is never sent again`
+- Verified-by: `test:web/src/pending/stagedRowDelivery.test.ts::a queued steer that came too late says that the message runs from the queue`
+- Verified-by: `test:web/src/store/currentTurnSend.test.ts::a busy session whose steering support is not known yet asks the Controller`
 
 ### req-6d3c5e: Hydration is single-flight and lossless
 
