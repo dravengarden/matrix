@@ -2787,8 +2787,10 @@ the domain has dealt with, which the domain keeps in its own rows. It compares f
 equality, because a restore can also bring an older epoch back. What could not be
 observed counts as restored.
 
-Until the domains use it, it only records and is shown as `files` in the
-diagnostics of the Home. How the ledger recovers does not change: that is still
+Automations use it for the ledger: after a restore all are paused until the owner
+resumes them, waiting runs are settled as not run, and one notice says so. For the
+other domains it only records so far and is shown as `files` in the diagnostics of
+the Home. How the ledger recovers does not change: that is still
 decided by `home-epoch.json`.
 
 The witness is a file of its own because the record in `home-epoch.json` refuses

@@ -10,6 +10,7 @@
 //! and the Store's Agents, one at a time. Take it before any Store
 //! transaction and never keep it while a prompt or a network call is sent.
 
+pub mod restored;
 mod runs;
 mod stage;
 #[cfg(all(test, target_os = "linux"))]
@@ -170,7 +171,8 @@ fn body_actor(id: &str) -> String {
 
 impl Ledger {
     /// The automations of `home`. Refuses with [`NotMoved`], and changes
-    /// nothing, if one of an earlier release is missing there.
+    /// nothing, if one of an earlier release is missing there. After a restore
+    /// they are paused first.
     pub async fn open(home: &Arc<HomeAdmissionHttpService>, store: Store) -> Result<Self> {
         let ledger = Self {
             home: Arc::downgrade(home),
@@ -183,6 +185,7 @@ impl Ledger {
         }
         ensure!(missing == 0, NotMoved(missing));
         let _held = ledger.lock().await;
+        ledger.pause_after_restore(super::now_ms()).await?;
         ledger.mark_orphans().await?;
         ledger.store.set_agent_use(ledger.agent_use_check());
         Ok(ledger)

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::server::AppState;
+use crate::server::automations::now_ms;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::home_admission_http::Automations;
 use crate::server::peer_notices::tests::fixture;
@@ -748,6 +749,148 @@ async fn automations_stay_off_while_an_old_one_has_no_actor() {
         (moved.as_str(), "moved")
     );
     assert!(state.automations.not_moved().is_none());
+    stop.send_replace(true);
+    home.close().await;
+}
+
+/// What a backup brings back may have run since. Nothing of it starts until the
+/// owner resumes it, and one notice says so for all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restore_nothing_runs_until_its_owner_resumes_it() {
+    let (first, home) = rig().await;
+    let old = ledger(&first.state);
+    let make = async |ledger: &Ledger, slug: &str, next: Option<(i64, i64)>| {
+        let input = stage_input(OWNER_ID, slug, slug, &manual());
+        let staged = ledger.stage_automation_revision(&input).await.unwrap();
+        approve(ledger, &staged, next).await.unwrap().id
+    };
+    let of = async |ledger: &Ledger, run: &str| {
+        let run = ledger.get_automation_run(run).await.unwrap().unwrap();
+        (run.automation_id.clone(), run)
+    };
+    let waiting = make(old, "waiting", None).await;
+    let admitted = admitted(admit(old, &waiting, "now").await.unwrap()).id;
+    let deferred = prepared(old, "deferred").await;
+    let later = old.defer_automation_run(
+        &deferred,
+        RunState::DeferredCapacity,
+        NOW + 20,
+        i64::MAX / 2,
+        "busy",
+        NOW + 12,
+    );
+    assert!(later.await.unwrap());
+    let live = prepared(old, "live").await;
+    let due = make(old, "due", Some((NOW + 20, NOW + 25))).await;
+    let by_hand = make(old, "by-hand", None).await;
+    let paused = old.pause_automation(OWNER_ID, &by_hand, None, "mine", "hash", NOW + 13);
+    paused.await.unwrap();
+    let (delayed, _) = of(old, &deferred).await;
+    let (running, _) = of(old, &live).await;
+    let all = [&waiting, &delayed, &running, &due];
+    home.back_up();
+
+    let second = fixture().await;
+    let state = &second.state;
+    let (home, stop) = home.restore(state).await;
+    let restored = ledger(state);
+    let check = async |ledger: &Ledger| {
+        for id in all {
+            let found = ledger.require(id).await.unwrap();
+            assert_eq!(found.automation.state, AutomationState::Paused);
+            assert_eq!(found.automation.next_due_at_ms, None);
+            let reason = ledger.pause_reason(id).await.unwrap();
+            assert_eq!(reason, Some("restored from a backup"));
+        }
+        assert_eq!(ledger.pause_reason(&by_hand).await.unwrap(), None);
+        for run in [&admitted, &deferred] {
+            let (_, run) = of(ledger, run).await;
+            assert_eq!(run.state, RunState::Skipped);
+            assert_eq!(run.error_code.as_deref(), Some("restored_from_backup"));
+        }
+    };
+    check(restored).await;
+    let (_, run) = of(restored, &live).await;
+    assert_eq!(run.state, RunState::Stopping);
+    assert_eq!(run.stop_reason.as_deref(), Some("restored_from_backup"));
+    let rows = state.automations.rows(OWNER_ID, true).await.unwrap();
+    let told = rows
+        .iter()
+        .filter(|row| row["pause_reason"] == "restored from a backup");
+    assert_eq!(told.count(), 4);
+    // One notice for all of them, and then none.
+    until("the notice", async || {
+        restored.untold_of_restore().await.unwrap().is_empty()
+    })
+    .await;
+
+    // Nothing starts, and the run that may live ends.
+    for _ in 0..3 {
+        super::super::engine::tick(state, restored, NOW, now_ms()).await;
+    }
+    assert!(state.automations.launches.lock().is_empty());
+    let (_, run) = of(restored, &live).await;
+    assert_eq!(run.state, RunState::Cancelled);
+    check(restored).await;
+
+    // A new one runs, and so does one that its owner resumed. The next start
+    // leaves both alone.
+    let new = prepared(restored, "new").await;
+    let (new, _) = of(restored, &new).await;
+    let resumed = decide(restored, &waiting, ChallengeAction::ResumeCircuit).await;
+    assert_eq!(resumed.unwrap().state, AutomationState::Active);
+    assert_eq!(restored.pause_reason(&waiting).await.unwrap(), None);
+    stop.send_replace(true);
+    let third = fixture().await;
+    let (home, stop) = home.restart(&third.state).await;
+    for id in [&new, &waiting] {
+        let kept = ledger(&third.state).require(id).await.unwrap();
+        assert_eq!(kept.automation.state, AutomationState::Active);
+    }
+    stop.send_replace(true);
+
+    // The same backup once more: a restore like any other.
+    let fourth = fixture().await;
+    let (home, stop) = home.restore(&fourth.state).await;
+    check(ledger(&fourth.state)).await;
+    stop.send_replace(true);
+    home.close().await;
+}
+
+/// One notice says how many automations of an owner were paused, also if the
+/// Controller stopped halfway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_that_was_cut_short_is_finished_and_counted_in_full() {
+    let (first, home) = rig().await;
+    for slug in ["one", "two", "three"] {
+        prepared(ledger(&first.state), slug).await;
+    }
+    home.back_up();
+    let second = fixture().await;
+    let (home, stop) = home.restore(&second.state).await;
+    let ledger = ledger(&second.state);
+    until("the notice", async || {
+        ledger.untold_of_restore().await.unwrap().is_empty()
+    })
+    .await;
+    // As if it had stopped after the last pause: the record is not written.
+    ledger
+        .put_body("restore", json!({"dealt_with": null, "untold": {}}))
+        .await
+        .unwrap();
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    let untold = ledger.untold_of_restore().await.unwrap();
+    assert_eq!(
+        untold.into_iter().collect::<Vec<_>>(),
+        [(OWNER_ID.to_owned(), 3)]
+    );
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    ledger.told_of_restore().await.unwrap();
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    assert!(
+        ledger.untold_of_restore().await.unwrap().is_empty(),
+        "told again"
+    );
     stop.send_replace(true);
     home.close().await;
 }

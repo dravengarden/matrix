@@ -203,6 +203,14 @@ impl Origins {
         })
     }
 
+    /// The epoch of the last restore of `file`, for the domain to keep.
+    #[must_use]
+    pub fn last_restore(&self, file: DataFile) -> Option<i64> {
+        let files = self.files.lock();
+        let restore = files.get(&file)?.last_restore.as_ref()?;
+        Some(restore.epoch)
+    }
+
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let files = self.files.lock();

@@ -82,8 +82,12 @@ pub async fn install(
         }));
         reason
     });
+    let open = ledger.is_ok();
     let _ = state.automations.ledger.set(ledger);
     state.automations.wake();
+    if open {
+        tokio::spawn(push::tell_of_restore(Arc::clone(state)));
+    }
     effects::handlers(state)
 }
 
