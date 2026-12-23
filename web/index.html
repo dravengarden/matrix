@@ -106,8 +106,10 @@
          keyboard is up, so New Session's Title scrolls off the top and
          only Cancel/Create remain. Pin covers to --vv-offset/--vv-height
          (published from visualViewport). Obsidian compact cards are
-         content-height and keep their own bottom docking. */
-      [data-detent-sheet="true"]:not([data-obsidian-sheet]) {
+         content-height and keep their own bottom docking, and so do other
+         sheets that are not covers: stretching one of those to the top would
+         push its header under the status bar, where nothing can close it. */
+      [data-detent-sheet="true"][data-detent-cover="true"]:not([data-obsidian-sheet]) {
         top: var(--vv-offset, 0px) !important;
         bottom: auto !important;
         height: var(--vv-height, 100dvh) !important;

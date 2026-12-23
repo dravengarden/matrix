@@ -894,7 +894,7 @@ export function DetentSheet(
           role="dialog"
           aria-modal="true"
           aria-label={ariaLabel}
-          data-detent-sheet="true"
+          data-detent-sheet="true" data-detent-cover={isCover ? "true" : undefined}
           // A cover ends at the keyboard edge; elevation casts a dark band
           // into the accessory gap. Only content-sized overlays need a shadow.
           elevation={isCover ? 0 : 8}
