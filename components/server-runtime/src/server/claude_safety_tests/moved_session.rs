@@ -768,7 +768,11 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
-    assert_eq!(scene.said("second").await, 1, "the owner sees what was sent");
+    assert_eq!(
+        scene.said("second").await,
+        1,
+        "the owner sees what was sent"
+    );
 
     let person = &RequestCaller::Person;
     controller.hub().drain_now(MOVED, person);
@@ -969,7 +973,14 @@ async fn a_clear_that_the_ledger_delays(crashes: usize) {
     let old = ["an old answer", "a late answer"];
     for crash in 0..=crashes {
         if crash > 0 {
+            // The prompt waits for the ledger like the rows before it, so the
+            // crash loses it. The prompt API has not confirmed it, and its
+            // caller sends it once more.
+            let hub = scene.controller.hub();
+            let saved = hub.pending_saved(MOVED, Duration::from_millis(200));
+            assert!(!saved.await);
             scene = scene.crash().await;
+            scene.controller.submit(MOVED, "next", "next").await;
         }
         scene.refuses_copies().await;
         // Time for whatever would go out by itself.

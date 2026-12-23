@@ -99,6 +99,16 @@ impl Supervisor {
         let crashed = session
             .as_ref()
             .is_some_and(|meta| meta.status == Status::Crashed);
+        // The Controller stopped before a Clear had replaced the worker, so the
+        // first prompt after it does. Nothing starts by itself.
+        let cleared = !self.hub.clear_pending(session_id)
+            && self
+                .runtime_for_session(session_id)
+                .is_ok_and(|runtime| runtime.has_cleared_worker(session_id));
+        if cleared {
+            self.recycle_session_inner(session_id)?;
+            return Ok(true);
+        }
         if !migrated && !crashed {
             return Ok(false);
         }

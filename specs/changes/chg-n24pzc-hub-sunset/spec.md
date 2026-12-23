@@ -617,7 +617,9 @@ Controller crashes after a pause ended and before the mark is removed, and the
 worker is gone by the next start. The mark goes only after a
 barrier of the session, so the line or the missing rows are stored first; after
 that the queue goes on. After a crash in between the line is not written again.
-The mark is in the main Store. When that fails together with the ledger, or the
+While the history cannot be read, the events stay with the Machine as well, and
+they are requested once it is there. No connection is closed for them.
+The mark is in the main Store and goes past the waiting rows. When that fails together with the ledger, or the
 Controller crashes before the mark is committed, a loss is not told.
 
 A burst may hold up the connection for about two seconds before its session is
@@ -678,7 +680,10 @@ Clear: no prompt leaves, and fork, copy and Trash are refused, also after a rest
 which finishes the Clear first. Repeating a step changes nothing. What the old
 worker says until the Hub has cleared its own copy counts as taken, but gets no row.
 After a restart its worker epoch is recognized, so what it left unread at the
-Machine does not come back.
+Machine does not come back. If the Controller stopped before that worker was
+replaced, the next prompt replaces it; nothing starts by itself. What the owner
+wrote since the Clear goes out by the usual rules. A session in the main Store
+does not have this: there the next prompt waits for a worker that is refused.
 
 If the Hub and the ledger disagree about a Clear, or its outcome is unknown, the
 session is held. After a restore of the main Store alone to a time before a Clear,
@@ -3025,6 +3030,10 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
+- Before any session moves: a change of the queue waits in the lane behind rows
+  that the ledger does not take. If the Controller crashes in such an outage, or
+  before a Clear is finished, a message written since then is lost. The prompt API
+  does not confirm it, but the web app shows it as queued.
 - A fork that the main Store records without a hold in the ledger is not repaired:
   its beginning cannot be read, and a fork of it is refused.
 - A Clear while the Controller does not know the worker of the session cannot name

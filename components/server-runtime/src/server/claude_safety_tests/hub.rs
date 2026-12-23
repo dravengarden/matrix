@@ -153,7 +153,9 @@ impl HubController {
                 tracing::error!(error = %format!("{error:#}"), "the marks are not settled");
             }
             store.hold_fork_rows_in(ledger.clone());
-            store.settle_fork_holds(None).await.unwrap();
+            if let Err(error) = store.settle_fork_holds(None).await {
+                tracing::error!(error = %format!("{error:#}"), "the holds are not settled");
+            }
             let (reports, told) = mpsc::unbounded_channel();
             lane = Some(moved_lane::LaneConfig {
                 record: Arc::clone(record),

@@ -147,25 +147,32 @@ impl Hub {
         epoch: &str,
         native: Option<&str>,
     ) -> RuntimeEpoch {
-        let cleared = native.map(|_| self.cleared_native(session_id));
-        // What a worker of a cleared conversation left unread at the Machine must
-        // not come back after a restart. The ledger knows it by its epoch.
-        let cleared_worker = self.output_is_in_ledger(session_id)
-            && self
-                .cleared_workers(session_id)
-                .iter()
-                .any(|id| id == epoch);
+        let discarded = self.is_discarded(session_id, epoch, native);
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(session_id) else {
             return RuntimeEpoch::Current;
         };
-        let discarded = cleared_worker
-            || native.is_some_and(|native| {
-                cleared
-                    .as_ref()
-                    .is_some_and(|ids| ids.iter().any(|id| id == native))
-            });
         session.runtime_epochs.classify(epoch, discarded)
+    }
+
+    /// Whether a Clear discarded this worker, or the conversation it reports.
+    fn is_discarded(&self, session_id: &str, epoch: &str, native: Option<&str>) -> bool {
+        let has = |ids: Vec<String>, id: &str| ids.iter().any(|one| one == id);
+        // What a worker of a cleared conversation left unread at the Machine must
+        // not come back after a restart. The ledger knows it by its epoch.
+        native.is_some_and(|native| has(self.cleared_native(session_id), native))
+            || (self.output_is_in_ledger(session_id)
+                && has(self.cleared_workers(session_id), epoch))
+    }
+
+    /// Whether the worker of a moved session has to be replaced before the next
+    /// prompt, because a Clear discarded it. The Clear does that itself, unless
+    /// the Controller stops in between.
+    pub(crate) fn needs_new_worker(&self, worker: &crate::runtime_wire::WorkerSnapshot) -> bool {
+        let native = worker.agent_session_id.as_deref();
+        self.output_is_in_ledger(&worker.session_id)
+            && worker.has_connected_owner()
+            && self.is_discarded(&worker.session_id, &worker.worker_epoch, native)
     }
 }
 

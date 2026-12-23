@@ -37,6 +37,22 @@ pub(super) async fn update_worker_snapshots(
     snapshot::reconcile_recoverable_live_workers(shared);
 }
 
+/// Remember that the Machine still has the worker of a cleared conversation, or
+/// that it has another one.
+pub(super) fn note_cleared_worker(shared: &Shared, worker: &WorkerSnapshot, current: bool) {
+    let replaced = shared
+        .workers
+        .lock()
+        .get(&worker.session_id)
+        .is_some_and(|cached| cached.worker_epoch != worker.worker_epoch);
+    let mut cleared = shared.cleared_workers.lock();
+    if !current && !replaced && shared.hub.needs_new_worker(worker) {
+        cleared.insert(worker.session_id.clone());
+    } else {
+        cleared.remove(&worker.session_id);
+    }
+}
+
 /// Never wait on cold history inside the transport pump. The pending map
 /// contains the latest inventory observation, and the hydration task only
 /// admits the tail; projection is serialized by the pump.
