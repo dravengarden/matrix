@@ -39,7 +39,10 @@ pub const LIBRARY_ORDERS: u32 = 7;
 pub const NOTIFICATIONS: u32 = 8;
 /// The incidents are in the ledger.
 pub const INCIDENTS: u32 = 9;
-// 10 is for the catalog.
+/// Agents, what they may use, and routes are in the ledger. Nothing puts it in
+/// use yet: `READER` reaches this number only in a release that starts sessions
+/// from there.
+pub const CATALOG: u32 = 10;
 /// Transcripts of sessions are in the ledger, no longer in the main Store.
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.

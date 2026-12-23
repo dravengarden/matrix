@@ -19,6 +19,18 @@ pub async fn seeded<T>(seed: u64, work: impl Future<Output = T>) -> T {
     SEEDED.scope(std::cell::RefCell::new(random), work).await
 }
 
+/// Where the seeded IDs are now, to take the same ones again.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn position() -> Option<rand::rngs::StdRng> {
+    SEEDED.try_with(|random| random.borrow().clone()).ok()
+}
+
+/// Work that takes the IDs from `position` on.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn again<T>(position: rand::rngs::StdRng, work: impl FnOnce() -> T) -> T {
+    SEEDED.sync_scope(std::cell::RefCell::new(position), work)
+}
+
 #[must_use]
 pub fn mint(prefix: &str, len: usize) -> String {
     let mut bytes = vec![0; len.checked_mul(5).expect("short ID length").div_ceil(8)];

@@ -47,6 +47,20 @@ impl Store {
     pub async fn revise_route(&self, owner: &str, change: Change<'_>) -> Result<()> {
         let guard = self.portolan.admit().await?;
         ensure!(guard.enabled, "capture required");
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::agents::home::observed::saw(owner, || {
+            use crate::store::agents::home::change::{Change, Narrowed};
+            Change::NarrowRoute(Box::new(Narrowed {
+                id: change.id.into(),
+                expected: change.expected,
+                selected: change.selected.to_vec(),
+                overlay: change.overlay.clone(),
+                pin_heads: change.pin_heads,
+                pins: change.pins.clone(),
+                from_agent: change.session.is_some(),
+                privileged: change.privileged,
+            }))
+        });
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if change.privileged {
@@ -142,6 +156,13 @@ impl Store {
         let guard = self.portolan.admit().await?;
         let ids = &route.agent_ids;
         rules::valid_route(route)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::agents::home::observed::saw(owner, || {
+            crate::store::agents::home::change::Change::Route {
+                id: id.into(),
+                route: route.clone(),
+            }
+        });
         let schema = if route.overlay.is_some() { 2_i64 } else { 1 };
         let next = route.revision.checked_add(1).context("agent_conflict")?;
         both!(self, db, {

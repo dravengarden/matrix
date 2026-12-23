@@ -152,7 +152,7 @@ pub(crate) async fn start_admitted(writer: HomeWriter, admission: TurnAdmission)
     Ok(host)
 }
 
-async fn open(path: &Path) -> Result<Host> {
+pub(crate) async fn open(path: &Path) -> Result<Host> {
     start(path, Startup::Live, EMPTY, Arc::default()).await
 }
 

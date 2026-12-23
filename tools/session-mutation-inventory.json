@@ -1375,6 +1375,13 @@
     "call:create_agent": 3,
     "call:replace_agent": 1
   },
+  "components/store/src/store/agents/sequence/neighbours.rs": {
+    "call:create_agent": 2,
+    "call:replace_agent": 1,
+    "ordering:settings": 3,
+    "sql:insert_into:settings": 1,
+    "sql:update:provider_account_registries": 1
+  },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
   },
