@@ -367,6 +367,47 @@ fn direct_mode_peers_are_never_pinned() {
 }
 
 #[test]
+fn a_memory_stall_needs_a_tenth_of_the_latest_period() {
+    let start = Instant::now();
+    let point = |seconds: u64, full_us: Option<u64>| {
+        let memory = counters::Psi {
+            some_us: 0,
+            full_us,
+        };
+        let sample = Sample {
+            memory: Some(memory),
+            ..Sample::default()
+        };
+        (start + Duration::from_secs(seconds), sample)
+    };
+    let stalled = |points: &[Point]| memory_stalled(&points.iter().copied().collect());
+    assert!(stalled(&[point(0, Some(0)), point(10, Some(1_000_000))]));
+    assert!(!stalled(&[point(0, Some(0)), point(10, Some(999_999))]));
+    // Only the latest period counts.
+    assert!(!stalled(&[
+        point(0, Some(0)),
+        point(10, Some(9_000_000)),
+        point(20, Some(9_000_000)),
+    ]));
+    assert!(!stalled(&[point(0, Some(0))]));
+    assert!(!stalled(&[point(0, None), point(10, Some(9_000_000))]));
+}
+
+#[test]
+fn a_memory_stall_expires() {
+    let hub = aged_hub(Duration::from_secs(60));
+    let connection = hub.connect("s1", 1, "e", None, None);
+    assert!(!connection.memory_stalled());
+    connection.stall_on_memory();
+    assert!(connection.memory_stalled());
+    // Seen when the connection's clock was at 20 s; it is at 60 s now.
+    connection
+        .last_memory_stall
+        .store(20_001, Ordering::Relaxed);
+    assert!(!connection.memory_stalled());
+}
+
+#[test]
 fn records_use_the_periodic_history_around_the_gap() {
     let hub = aged_hub(Duration::from_secs(60));
     let mut rx = take_rx(&hub);
