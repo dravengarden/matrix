@@ -484,6 +484,62 @@ impl Client {
         ensure!(round.schema == 1, "unsupported managed round");
         Ok(round)
     }
+
+    /// One tool call's Cowboy overhead: its whole duration less the time the
+    /// backend spent on it, which includes the command itself and any wait
+    /// the caller requested (a long-polled read). Removes the keeper's
+    /// duration member, so clients see the backend's reply unchanged.
+    pub(self) fn observe_tool_call(
+        &self,
+        method: &str,
+        operation: &str,
+        started: std::time::Instant,
+        reply: &mut Value,
+    ) {
+        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let executed_ms = reply
+            .as_object_mut()
+            .and_then(|object| object.remove(crate::execution_protocol::EXECUTED_MS))
+            .and_then(|value| value.as_u64());
+        // Without backend timing a long poll's own wait looks like overhead, so
+        // it never counts as slow.
+        let overhead_ms = executed_ms.map_or(0.0, |ms| (total_ms - ms as f64).max(0.0));
+        let Some(folded) = self
+            .poll_overhead
+            .admit(method, overhead_ms, Instant::now())
+        else {
+            return;
+        };
+        match executed_ms {
+            // `duration_ms` is the metric: `cowboy logs metrics` histograms it
+            // per event, so this event's histogram is the Cowboy overhead. One
+            // per call, or per minute of output polls: the local store keeps it, the journal does not
+            // (logs::EVIDENCE_ONLY).
+            Some(executed_ms) => tracing::info!(
+                target: "cowboy::evidence",
+                event_name = signal_codes::SignalCode::CowboyExecutionToolOverhead.as_str(),
+                session = %self.session,
+                method,
+                %operation,
+                duration_ms = overhead_ms,
+                total_ms,
+                executed_ms,
+                count = folded + 1,
+                "execution tool call overhead"
+            ),
+            // A keeper that predates timing: only the whole duration is known.
+            None => tracing::info!(
+                target: "cowboy::evidence",
+                event_name = signal_codes::SignalCode::CowboyExecutionToolUntimed.as_str(),
+                session = %self.session,
+                method,
+                %operation,
+                total_ms,
+                count = folded + 1,
+                "execution tool call without backend timing"
+            ),
+        }
+    }
 }
 
 pub struct Endpoint {

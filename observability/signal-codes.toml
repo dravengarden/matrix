@@ -1419,7 +1419,7 @@ fields = { "duration_ms" = "scalar", "environment_id" = "scalar", "operation" = 
 [codes."cowboy.execution.tool_overhead"]
 level = "info"
 channel = "tracing"
-owner = "src/worker_execution/overhead.rs"
+owner = "src/worker_execution.rs"
 disposition = "info"
 description = "cowboy execution tool overhead"
 fingerprint = []
@@ -1428,7 +1428,7 @@ fields = { "count" = "scalar", "duration_ms" = "scalar", "executed_ms" = "scalar
 [codes."cowboy.execution.tool_untimed"]
 level = "info"
 channel = "tracing"
-owner = "src/worker_execution/overhead.rs"
+owner = "src/worker_execution.rs"
 disposition = "info"
 description = "cowboy execution tool untimed"
 fingerprint = []
