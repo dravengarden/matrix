@@ -9,11 +9,11 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Domain | Goes to | When | Ledger format |
 | --- | --- | --- | --- |
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
-| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 11 |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 3 knows it before anyone writes it |
+| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
-| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 12 |
-| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 13 for the definitions |
+| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
+| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
@@ -395,7 +395,7 @@ refuse the call.
 
 ## Built and not in use
 
-No start calls this code, and no release reads or writes formats 11 to 13. A
+No start calls this code, and no release reads or writes formats 3 to 5. A
 switch needs, in this order: the reader in a release, the floor of the host, the
 format in `WRITES` of a later release, the calls at the start (`locate` before
 anything reads, `connect` once the Home is open), and a person who starts the move.
@@ -419,7 +419,7 @@ because the main Store can be an older copy. A start does not need the ledger: t
 experiment assignments that it loads then come from the main Store, whose copy has
 every fence up to the last change, and each later use asks the ledger.
 
-**Projects** (format 11). The record is the text of the file, byte for byte, with
+**Projects** (format 3). The record is the text of the file, byte for byte, with
 its revision. Lost allows nothing. An edit compares the revision in the ledger
 commit. Admission reads a snapshot and never waits for an edit. The old file stays,
 because a release that reads only the file takes a missing one for "allow
@@ -433,13 +433,13 @@ tracker, so a client that goes away does not cut an edit in two. Nothing else of
 folder defaults belong to `library`, and `workspace_preparations` is only in
 memory and becomes an effect of the session.
 
-**Receipts** (format 12). All receipts of sessions that still have a row move,
+**Receipts** (format 4). All receipts of sessions that still have a row move,
 also those in the Trash. The others are counted, reported and stay in the main
 Store. Their sessions are listed in the ledger, and an operation of theirs is
 refused, so it never looks new. The list of supervisions still shows theirs. Until the Home is open, receipts can be read and
 nothing is admitted.
 
-**Experiments** (format 13). The definitions, revisions, proposals, audit log and
+**Experiments** (format 5). The definitions, revisions, proposals, audit log and
 snapshots move. The assignments stay in the main Store, because the transaction
 that creates a session writes them, also in the native sign-in of Claude
 (`provider_accounts/logins/native_admission.rs`). That transaction reads the
