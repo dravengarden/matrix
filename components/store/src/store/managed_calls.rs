@@ -18,7 +18,6 @@ pub use approvals::{
 pub(in crate::store) use approvals::{
     expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
 };
-pub use history::EndedCall;
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, completion_id_for_call, is_completed_turn_stop_reason,
