@@ -1003,6 +1003,39 @@ async fn session_daily_tick_shares_row_budget_and_cancels_a_blocked_write() {
 }
 
 #[tokio::test]
+async fn ledger_session_ids_are_the_distinct_ones() {
+    let (_dir, store) = file_eval_store().await;
+    let EvalLedger::Sqlite(ledger) = store.eval_ledger().unwrap() else {
+        unreachable!()
+    };
+    assert!(store.eval_ledger_session_ids().await.unwrap().is_empty());
+    for (first, sessions) in [
+        (0, "NULL"),
+        (1000, "printf('s%d', i * 7 % 37)"),
+        (2000, "''"),
+    ] {
+        sql::query(&format!(
+            "WITH RECURSIVE fixture(i) AS (SELECT {first} UNION ALL SELECT i+1 FROM fixture WHERE i < {first} + 299)
+             INSERT INTO eval_facts
+                (fact_id, family, schema_version, observed_at_ms, ingested_at_ms, lane,
+                 session_id, session_created_at_ms, dims, measures)
+             SELECT printf('%032x', i), 'turn', 1, 1, 1, 'capture', {sessions}, i % 3, '{{}}', '{{}}' FROM fixture",
+        ))
+        .execute(ledger.writer())
+        .await
+        .unwrap();
+        let distinct: Vec<String> = sql::query_scalar(
+            "SELECT DISTINCT session_id FROM eval_facts WHERE session_id IS NOT NULL ORDER BY session_id",
+        )
+        .fetch_all(ledger.readers())
+        .await
+        .unwrap();
+        assert_eq!(store.eval_ledger_session_ids().await.unwrap(), distinct);
+    }
+    assert_eq!(store.eval_ledger_session_ids().await.unwrap().len(), 38);
+}
+
+#[tokio::test]
 async fn session_daily_fifty_thousand_facts_and_snapshot_keyset() {
     use tokio::time::{Duration, Instant};
     let (_dir, store) = file_eval_store().await;
