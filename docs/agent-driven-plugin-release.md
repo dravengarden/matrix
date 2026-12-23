@@ -108,13 +108,21 @@ as soon as that preview names an affected session, so a live conversation is
 never ended to satisfy a list.
 
 Targets come from the Catalog, so no digest is typed. A release that is not
-`ready`, or that does not declare that Machine's platform, is not a target. A
-Plugin holding an active session lease is reported rather than recycled under a
-live worker. An installed version ahead of the Catalog is reported, never
+`ready`, or that does not declare that Machine's platform, is not a target.
+An installed version ahead of the Catalog is reported, never
 downgraded. A Plugin the Machine does not already run is never installed —
 that is a separate decision. Each upgrade carries one deterministic identity
 (`<machine>-<plugin>-<version>-converge`), so repeating a run after a lost
 response observes the saved result instead of installing twice.
+
+Running sessions do not hold an upgrade back. The planner skips a Plugin whose
+Machine reports an active session lease, but every Machine reports zero, so that
+check never applies. What protects a running session is that a release installs
+beside the old one: its worker keeps the generation it was launched with, which
+stays on disk while a session or worker refers to it. With
+`plugins.auto_update_idle_sessions` on, installing an Agent Plugin also makes the
+Controller [reload idle sessions onto it](configuration.md), one at a time per
+Machine; busy sessions wait. Decide on an install with that in mind.
 
 Convergence runs the same durable installation transaction, the same signed
 Catalog resolution and the same host delegation as a single upgrade. It is not

@@ -69,7 +69,14 @@ impl CoreTables for ExperimentTables {
         CREATE TABLE core_experiments_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             experiments INTEGER NOT NULL,
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- The newest ID of an audit entry ever, also of a removed one.
+            last_audit INTEGER NOT NULL
+        ) STRICT;
+        -- Users that are deleted. `done` is 1 once their rows are gone here.
+        CREATE TABLE core_experiments_deleted(
+            user TEXT PRIMARY KEY,
+            done INTEGER NOT NULL
         ) STRICT;
     "];
 }
@@ -110,6 +117,8 @@ pub(in crate::store) struct Definitions {
     pub(super) revisions: Vec<ExperimentRevisionRecord>,
     pub(super) proposals: Vec<ExperimentProposalRecord>,
     pub(super) audit: Vec<ExperimentAuditRecord>,
+    /// The Evals read the log by ID, so an ID is never used again.
+    pub(super) last_audit: i64,
     pub(super) snapshots: Vec<ExperimentDecisionSnapshotRecord>,
 }
 
@@ -172,6 +181,11 @@ impl Domain for ExperimentTables {
                 "SELECT record FROM core_experiments_proposals ORDER BY id",
             )?,
             audit: records(db, "SELECT record FROM core_experiments_audit ORDER BY id")?,
+            last_audit: db.query_row(
+                "SELECT last_audit FROM core_experiments_moved",
+                [],
+                |row| row.get(0),
+            )?,
             snapshots: records(
                 db,
                 "SELECT record FROM core_experiments_snapshots ORDER BY id",
@@ -196,8 +210,8 @@ impl Domain for ExperimentTables {
             add_snapshot(tx, snapshot)?;
         }
         tx.execute(
-            "INSERT INTO core_experiments_moved VALUES(1,?,?)",
-            params![rows.experiments.len(), at_ms],
+            "INSERT INTO core_experiments_moved VALUES(1,?,?,?)",
+            params![rows.experiments.len(), at_ms, rows.last_audit],
         )?;
         Ok(())
     }
@@ -209,6 +223,7 @@ impl Domain for ExperimentTables {
              DELETE FROM core_experiments_proposals;
              DELETE FROM core_experiments_audit;
              DELETE FROM core_experiments_snapshots;
+             DELETE FROM core_experiments_deleted;
              DELETE FROM core_experiments_moved;",
         )?;
         Ok(())
@@ -321,14 +336,14 @@ fn put_audit(tx: &CoreTx<'_, ExperimentTables>, row: &ExperimentAuditRecord) -> 
     Ok(())
 }
 
-/// Store an entry under the next ID. No entry is ever removed.
+/// Store an entry under the next ID.
 pub(super) fn add_audit(
     tx: &CoreTx<'_, ExperimentTables>,
     mut row: ExperimentAuditRecord,
 ) -> Result<()> {
     serde_json::from_str::<Value>(&row.origin_principal_json).context("invalid principal")?;
     row.id = tx.query_row(
-        "SELECT COALESCE(MAX(id),0)+1 FROM core_experiments_audit",
+        "UPDATE core_experiments_moved SET last_audit=last_audit+1 RETURNING last_audit",
         [],
         |row| row.get(0),
     )?;
@@ -566,7 +581,7 @@ fn find<'a>(
 impl Store {
     /// Where the definitions are now. Hold it until the answer is complete.
     pub(super) async fn experiments_place(&self) -> Result<Stay<'_>> {
-        let place = ExperimentTables::place(self).stay().await?;
+        let place = self.stay::<ExperimentTables>().await?;
         if place.home().is_none() {
             // Another process may have moved them.
             self.still_in_main::<ExperimentTables>().await?;
@@ -574,11 +589,13 @@ impl Store {
         Ok(place)
     }
 
-    /// Bring the copy in the main Store up to date. The copy only decides which
-    /// experiments a new session joins, so the change itself has succeeded
+    /// Bring the copy in the main Store up to date, and there the fences of the
+    /// assignments. The copy only decides which experiments a new session joins,
+    /// and what a start knows without the ledger, so the change itself has succeeded
     /// already. A failure is repaired by the next change, or by the next start.
     pub(super) async fn copy_definitions(&self, home: &Arc<Home>) {
         let copied = async {
+            self.settle_deletions(home).await?;
             let rows: Vec<_> = home.definitions().await?.into_values().collect();
             match &self.backend {
                 StorageBackend::Postgres(db) => db.copy_definitions(&rows).await,
@@ -608,7 +625,7 @@ impl Store {
     /// When they are lost.
     pub async fn connect_experiments(&self, ledger: &Ledger) -> Result<()> {
         self.connect_domain::<ExperimentTables>(ledger).await?;
-        let place = ExperimentTables::place(self).stay().await?;
+        let place = self.stay::<ExperimentTables>().await?;
         if let Some(home) = place.home() {
             self.copy_definitions(home).await;
         }
@@ -645,6 +662,10 @@ impl Store {
     /// # Errors
     /// A failure leaves them where the next start finds them.
     pub async fn return_experiments(&self, ledger: &Ledger) -> Result<()> {
+        if let Some(home) = self.stay::<ExperimentTables>().await?.home() {
+            // The main Store takes no experiment of a user who is gone.
+            self.settle_deletions(home).await?;
+        }
         self.return_domain::<ExperimentTables>(ledger).await
     }
 }

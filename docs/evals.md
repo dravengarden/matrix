@@ -34,6 +34,24 @@ If hourly retention removes an hour from a day that still accepts raw facts,
 its contribution stays available to that day's totals until the day closes
 to late facts.
 
+## Copy in Vela
+
+`--evals-vela-url` (`MATRIX_EVALS_VELA_URL`) names a Vela collector on the
+same host, for example `http://127.0.0.1:4318`. Only `http` on a loopback
+address is accepted. In `monitor` and `full` mode the Controller then sends
+every fact to it as an OTLP log record: service `matrix-evals`, event
+`matrix.eval.fact`, the envelope as plain attributes, dimensions as
+`dim.<name>` and measures as `measure.<name>`. The first run sends all
+retained facts. A fact is sent about one minute after the ledger takes it.
+
+The ledger is the record. Matrix never reads the copy, and digests and
+account-window reset times are not in it. `evals.health` lists the copy as
+projector `copy.vela`; error `delivery` means that the collector refused a
+batch or did not answer, and the Controller tries that batch again.
+
+Give the stream `sync_interval = "0s"` in Vela, so an accepted batch is on
+disk before the position advances, and a `max_age` of 365 days.
+
 ## Metric registry
 
 `evals.registry` (`GET /api/evals/registry`) lists the metric declarations

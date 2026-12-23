@@ -2058,7 +2058,7 @@
 ["W2-core","src/core/hub_superagent.rs",{"cowboy":1,"cowboy-superagent":4,"cowboy_provider_sdk":1}]
 ["W2-core","src/core/hub_sync.rs",{"cowboy":7}]
 ["W2-test","src/core/hub_wakeup_tests.rs",{"cowboy":1}]
-["W2-test","src/core/managed_call_tests.rs",{"cowboy.dev":1,"cowboy_provider_sdk":1}]
+["W2-test","src/core/managed_call_tests.rs",{"cowboy.dev":2,"cowboy_provider_sdk":1}]
 ["W2-core","src/core/persistence_queue.rs",{"cowboy_persistence_limited_lanes":1,"cowboy_persistence_retained_bytes":1,"cowboy_persistence_retained_items":1,"ncowboy_persistence_limited_lanes":1,"ncowboy_persistence_retained_bytes":1,"ncowboy_persistence_retained_items":1}]
 ["W2-core","src/core/rule_inputs.rs",{"cowboyDelivery":1}]
 ["W2-core","src/core/runtime_reconciliation.rs",{"cowboy":1}]

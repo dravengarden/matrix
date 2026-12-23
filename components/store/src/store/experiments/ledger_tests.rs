@@ -25,6 +25,7 @@ const LAYERS: [&str; 4] = ["matrix_mcp", "matrix_mcp", "prompt", "cache_policy"]
 
 struct Host {
     dir: tempfile::TempDir,
+    url: String,
     store: Store,
 }
 
@@ -41,13 +42,21 @@ impl Host {
         std::fs::create_dir(dir.path().join("home")).unwrap();
         floor(dir.path(), ledger_format::EXPERIMENTS);
         let file = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
-        let store = Store::connect(url.unwrap_or(&file), dir.path().join("artifacts"))
+        let url = url.unwrap_or(&file).to_owned();
+        let store = Store::connect(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
         create_owner(&store, OWNER, "owner").await;
         create_owner(&store, OTHER, "other").await;
-        Self { dir, store }
+        Self { dir, url, store }
+    }
+
+    /// Another process with the same main Store.
+    async fn restart(&mut self) {
+        self.store = Store::connect(&self.url, self.dir.path().join("artifacts"))
+            .await
+            .unwrap();
     }
 
     fn home(&self) -> PathBuf {
@@ -447,7 +456,7 @@ impl Step {
 /// after a restart in each, and back in the main Store. A move changes no
 /// answer at all.
 async fn both_places(url: Option<&str>) {
-    let (moved, stays) = (Host::new(url).await, Host::new(None).await);
+    let (mut moved, stays) = (Host::new(url).await, Host::new(None).await);
     let ledger = moved.ledger();
     let mut numbers = Numbers(13);
     let (mut sessions, mut number) = (0, 0);
@@ -491,6 +500,7 @@ async fn both_places(url: Option<&str>) {
                 assert_eq!(moved.mark().await, None);
             }
             _ => {
+                moved.restart().await;
                 moved.locate().await;
                 assert_eq!(reads(&moved.store, sessions).await, before);
                 moved.store.connect_experiments(&ledger).await.unwrap();
@@ -664,13 +674,14 @@ async fn a_move_that_fails_leaves_one_place() {
 #[tokio::test]
 async fn definitions_that_moved_and_are_not_readable_are_lost() {
     for damage in ["missing", "damaged", "no home"] {
-        let host = Host::new(None).await;
-        let store = &host.store;
+        let mut host = Host::new(None).await;
         let ledger = host.ledger();
         let id = started(&host).await;
         assert_eq!(host.insert("sess-0").await.len(), 1);
         host.move_there(&ledger).await.unwrap();
         drop(ledger);
+        host.restart().await;
+        let store = &host.store;
         for suffix in ["-wal", "-shm", ""] {
             let file = host.home().join(format!("home.sqlite3{suffix}"));
             let _ = std::fs::remove_file(&file);
@@ -696,5 +707,137 @@ async fn definitions_that_moved_and_are_not_readable_are_lost() {
         assert!(stop.await.is_err());
         assert_eq!(host.insert("sess-1").await.len(), 1);
         assert_eq!(host.mark().await.as_deref(), Some("moved"));
+    }
+}
+
+/// A start without the ledger goes on with the copy, fences included, and the
+/// same process finds the definitions once the ledger can be read.
+#[tokio::test]
+async fn a_ledger_that_can_be_read_again_needs_no_restart() {
+    let mut host = Host::new(None).await;
+    let ledger = host.ledger();
+    let id = started(&host).await;
+    host.insert("sess-0").await;
+    host.move_there(&ledger).await.unwrap();
+    halt(&host, &id).await;
+    let before = reads(&host.store, 1).await;
+    drop(ledger);
+    host.restart().await;
+    let path = host.home().join("home.sqlite3");
+    // The log would still answer, so all of it goes into the file first.
+    let folded = rusqlite::Connection::open(&path).unwrap();
+    folded
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    drop(folded);
+    let file = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "not a database, not at all").unwrap();
+    host.locate().await;
+    let store = &host.store;
+    let active = store.list_active_session_experiment_assignments().await;
+    let active = active.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].exposure_state, ExposureState::Fenced);
+    for error in [
+        store.get_experiment(OWNER, &id).await.unwrap_err(),
+        store
+            .list_session_experiment_assignments("sess-0")
+            .await
+            .unwrap_err(),
+        store.delete_user(OWNER).await.unwrap_err(),
+    ] {
+        assert!(error.is::<crate::store::LedgerUnavailable>(), "{error:#}");
+    }
+    assert!(store.user_by_id(OWNER).await.unwrap().is_some());
+    std::fs::write(&path, file).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(reads(store, 1).await, before);
+}
+
+/// Wherever the deletion of a user ends, the next start has either all of his
+/// experiments with him, or none.
+#[tokio::test]
+async fn deleting_a_user_deletes_his_experiments_in_the_ledger() {
+    deletion_of_a_user(None).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_deleting_a_user() {
+    let (_, url) = std::env::vars()
+        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
+        .expect("the PostgreSQL gate names an isolated empty database");
+    deletion_of_a_user(Some(&url)).await;
+}
+
+async fn deletion_of_a_user(url: Option<&str>) {
+    let mut host = Host::new(url).await;
+    let ledger = host.ledger();
+    for (at, point) in [
+        "none",
+        "before the user is deleted",
+        "after the user is deleted",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if host.store.user_by_id(OWNER).await.unwrap().is_none() {
+            create_owner(&host.store, OWNER, "owner").await;
+        }
+        started(&host).await;
+        host.insert(&format!("sess-{at}")).await;
+        let other = spec(2, 1);
+        host.store
+            .create_experiment(OTHER, &other, floors(8), HUMAN, None, PRINCIPAL, None, "x")
+            .await
+            .unwrap();
+        host.move_there(&ledger).await.unwrap();
+        let last = host
+            .store
+            .eval_experiment_transitions(0, 100)
+            .await
+            .unwrap();
+        let last = last.last().unwrap().id;
+
+        let deleted = failing_at(point, host.store.delete_user(OWNER)).await;
+        assert_eq!(deleted.is_ok(), point == "none");
+        host.restart().await;
+        host.locate().await;
+        host.store.connect_experiments(&ledger).await.unwrap();
+        let store = &host.store;
+        let stays = point == "before the user is deleted";
+        assert_eq!(store.user_by_id(OWNER).await.unwrap().is_some(), stays);
+        let own = store.list_experiments(OWNER, None, None, 50, 0).await;
+        assert_eq!(own.unwrap().len(), usize::from(stays));
+        let proposals = store.list_experiment_proposals(OWNER, None, None).await;
+        assert_eq!(!proposals.unwrap().is_empty(), stays);
+        let others = store.list_experiments(OTHER, None, None, 50, 0).await;
+        assert_eq!(others.unwrap().len(), 1);
+        let create = |owner: &'static str| {
+            let spec = spec(3, 1);
+            async move {
+                store
+                    .create_experiment(owner, &spec, floors(8), HUMAN, None, PRINCIPAL, None, "x")
+                    .await
+            }
+        };
+        if stays {
+            store.delete_user(OWNER).await.unwrap();
+        }
+        let refused = create(OWNER).await.unwrap_err().to_string();
+        assert_eq!(refused, format!("unknown user {OWNER}"));
+        // An ID of the audit log is never used again, here or back there.
+        create(OTHER).await.unwrap();
+        let rows = store.eval_experiment_transitions(last, 100).await.unwrap();
+        assert_eq!(rows.first().unwrap().id, last + 1);
+        store.return_experiments(&ledger).await.unwrap();
+        store
+            .pause_experiment(OTHER, IDS[3], None, HUMAN, None, PRINCIPAL, None, "x")
+            .await
+            .unwrap_err();
+        let kept = store.list_experiments(OTHER, None, None, 50, 0).await;
+        assert_eq!(kept.unwrap().len(), 2);
+        store.delete_user(OTHER).await.unwrap();
+        create_owner(store, OTHER, "other").await;
     }
 }

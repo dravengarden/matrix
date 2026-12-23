@@ -51,10 +51,21 @@ impl Hub {
         status: Status,
         detail: Option<&str>,
     ) -> Option<Outcome<stop::State, stop::Event, Never>> {
+        let mut reason = stop_reason(detail);
+        // Putting a worker to sleep that was kept after a failed turn is no
+        // more than a clean recycle: the failure stays, and nothing queued
+        // later starts the worker by itself.
+        if reason == stop::Reason::Hibernated
+            && s.exit_flags.failed
+            && matches!(was, Status::Crashed | Status::Exited)
+            && crate::core::context_rollover::sleeps_after_failure(&s.meta.provider)
+        {
+            reason = stop::Reason::CleanRecycle;
+        }
         let changed = stop::StatusChanged {
             from: rule_status(was),
             to: rule_status(status),
-            reason: stop_reason(detail),
+            reason,
         };
         stop::Stop::decide(&s.exit_flags, changed, rule_now()).ok()
     }

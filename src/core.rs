@@ -83,7 +83,7 @@ pub(crate) use hub_provider_pins::{
     ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 mod hub_queue;
-pub use context_rollover::KeepaliveInactiveProof;
+pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,

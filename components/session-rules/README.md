@@ -70,6 +70,7 @@ the dependency, and replace the `#[path]` module with
 | How the worker stopped, and revival for the queue | `stop` | `hub_queue/turn_lifecycle.rs` | done |
 | What holds the queue, who may drain it, where a new prompt goes, what an edit respects | `queue` | `hub_queue.rs`, `hub_queue/submit.rs`, `hub_queue/drafts.rs` | done; the rows, their text and finding a message id among them stay |
 | Requests that had to wait, their receipts, the stored wait | `request` | `hub_queue/explicit_intent.rs` | done |
+| The whole session as one state: queue, drafts, the prompt on its way, holds | `session` | none; `session_actor.rs` in the server runs it in tests only | started; compared with the Hub in `hub_queue/session_actor_tests.rs` |
 | Timers of wakeups and scheduled drafts | `schedule` | `src/scheduler.rs`, `hub_queue/drafts.rs` | done; the timer table spans sessions, so it stays with its task |
 | Draft activation, transfer and recovery commits; provenance of a dispatch | - | `hub_queue/drafts.rs`, `hub_queue/draft_transfers.rs`, `hub_dispatch_origin.rs` | not rules yet: they order store commits around rows, and become ledger transitions with the store |
 | Wrap-up, wakeups, peer notices | - | `hub_wrap_up.rs`, `hub_wakeup.rs`, `hub_peer_notice.rs` | remaining, piece G; each of them queues or steers |
