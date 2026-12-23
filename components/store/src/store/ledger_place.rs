@@ -16,7 +16,7 @@ use tokio::{sync::RwLock, task::spawn_blocking};
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
 use super::{
-    StorageBackend, Store, agent_api_operations::ReceiptTables,
+    StorageBackend, Store, agent_api_operations::ReceiptTables, experiments::ExperimentTables,
     observed_sql as sql,
 };
 use crate::{
@@ -84,6 +84,7 @@ impl<D> Default for Place<D> {
 #[derive(Default)]
 pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
+    pub(super) experiments: Place<ExperimentTables>,
 }
 
 impl<D: Domain> Place<D> {
