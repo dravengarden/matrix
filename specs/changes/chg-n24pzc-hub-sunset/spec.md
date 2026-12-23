@@ -2086,6 +2086,16 @@ Three domains wait, although their tables are empty or small:
   released with its own Claude boundary review. Until then the limit is
   documented in `src/core/runtime_epoch_fence.rs`.
 
+**Claude and automations.** No plugin may declare an automation profile for
+`claude-code` until all three hold, and a test checks its manifest:
+
+1. Live: stopping a run withdraws its launch and prompt if they were certainly not
+   written to the Machine. What may have been written is settled as uncertain.
+2. Live: the first prompt of a run takes a turn in the start spacing of its account.
+3. The coordinator of this change has looked at the declaration.
+
+Until then a run for Claude fails before it gets a session.
+
 **Automation and agents.** An automation revision copies the agent revision and
 binding it was approved with, so the approval never depends on agent tables
 that change later. One Controller lock covers an agent edit or archive and the

@@ -1424,6 +1424,18 @@ mod tests {
     /// (`runtime.environment` is resolved here, not through the builtin table).
     /// The launcher applies these AFTER removing inherited `CLAUDE_`/`ANTHROPIC_`
     /// variables, so a host cannot suppress or forge it.
+    /// Without a profile no automation can start a Claude session. It may be
+    /// declared only once stopped runs withdraw what they still wait to send
+    /// and runs take a turn in the account's start spacing, both live, and
+    /// after a review ("Claude and automations" in chg-n24pzc-hub-sunset).
+    #[test]
+    fn claude_code_declares_no_automation_profile() {
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../plugins/claude-code/provider.json")).unwrap();
+        let runtime = source.compile().unwrap().runtime;
+        assert!(runtime.automation_profiles.is_empty());
+    }
+
     #[test]
     fn claude_code_package_carries_its_upstream_retry_posture() {
         let source: StandardProviderSource =
