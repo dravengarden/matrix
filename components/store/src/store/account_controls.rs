@@ -425,7 +425,7 @@ macro_rules! implementation {
                     }
                 }
                 for file in files {
-                    if let Some(epoch) = origins.last_restore(file) {
+                    if let Some(Some(epoch)) = origins.last_restore(file) {
                         sql::query(
                             "INSERT INTO provider_account_restores(file, epoch) VALUES ($1, $2) \
                              ON CONFLICT(file) DO UPDATE SET epoch = EXCLUDED.epoch",

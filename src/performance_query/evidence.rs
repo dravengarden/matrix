@@ -6,7 +6,7 @@ use crate::logs::sqlite_metrics::perf as sqlite;
 use crate::logs::storage::diagnostics::{ScanBudget, ScanCoverage};
 use crate::observability_overview::{PrincipalScope, perf as rum};
 use crate::trace_evidence::TraceSession;
-use crate::ui_logs::{UiAnomalyFilter, read_perf_anomalies};
+use crate::ui_logs::UiAnomalyFilter;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -103,9 +103,6 @@ pub(crate) fn local(
                 result.scan.complete && !result.scan.issues.contains("evidence_ref_unavailable");
             evidence
         }
-        (Population::Operational, Kind::Find) if query.source == "ui_anomalies" => {
-            anomalies(query, window, sources, scope, deadline, &cancelled)
-        }
         (Population::FrontendLatency, Kind::Find | Kind::Top | Kind::Series | Kind::Compare) => {
             frontend(query, window, sources, &mut budget)
         }
@@ -153,21 +150,23 @@ fn json_rows<T: serde::Serialize>(items: impl IntoIterator<Item = T>) -> Vec<Val
         .collect()
 }
 
-fn anomalies(
+pub(crate) fn is_anomaly_query(query: &ResolvedQuery) -> bool {
+    query.population == Population::Operational
+        && query.kind == Kind::Find
+        && query.source == "ui_anomalies"
+}
+
+pub(crate) async fn anomalies(
     query: &ResolvedQuery,
     window: Window,
     sources: &Sources,
     scope: &PrincipalScope,
-    until: Instant,
-    cancelled: &AtomicBool,
+    deadline: Instant,
 ) -> Evidence {
     if query.session_id.is_some() || !query.arm.engine.is_empty() || !query.arm.platform.is_empty()
     {
         return Evidence::unavailable("anomaly_scope_unavailable");
     }
-    let Some(dir) = sources.ui_logs.dir() else {
-        return Evidence::unavailable("ui_logs_unavailable");
-    };
     let set = |values: &[String]| {
         (!values.is_empty()).then(|| values.iter().cloned().collect::<BTreeSet<_>>())
     };
@@ -176,20 +175,17 @@ fn anomalies(
     filter.surface = set(&query.arm.surface);
     filter.build = set(&query.arm.build);
     filter.limit = 50;
-    let owner = match scope {
-        PrincipalScope::Product(owner) => Some(owner.as_str()),
-        PrincipalScope::All => None,
-    };
-    let Ok(report) = read_perf_anomalies(
-        dir,
+    let read = sources.ui_logs.anomalies(
         window.from_ms,
-        window.to_ms,
-        owner,
+        window.to_ms.saturating_sub(1),
+        scope.owner(),
         &filter,
-        until,
-        cancelled,
-    ) else {
-        return Evidence::unavailable("ui_log_scan_unavailable");
+        deadline.saturating_duration_since(Instant::now()),
+    );
+    let report = match read.await {
+        Ok(report) if !report.issues.contains("ui_logs_unavailable") => report,
+        Ok(_) => return Evidence::unavailable("ui_logs_unavailable"),
+        Err(_) => return Evidence::unavailable("ui_log_scan_unavailable"),
     };
     let mut coverage = Coverage::new(
         if report.truncated {

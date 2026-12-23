@@ -88,7 +88,7 @@ fn bounded_discovery_and_cards() {
         assert!(h.to_string().len() <= cap)
     }
     assert_eq!(cowboy::portolan::cards::sections("machine").count(), 45);
-    assert_eq!(cowboy::portolan::cards::sections("service").count(), 78);
+    assert_eq!(cowboy::portolan::cards::sections("service").count(), 77);
 }
 #[test]
 fn cursor_binding() {

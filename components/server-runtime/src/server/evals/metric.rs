@@ -6,12 +6,12 @@ use matrix_evals_stats::{Log2Hist, laney_p_chart, xmr_chart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::store::eval_facts::{EVAL_DAY_MS, EVAL_HOUR_MS};
+use crate::store::eval_facts::{EVAL_DAY_MS, EVAL_HOUR_MS, eval_day_start};
 
 use super::query::{
-    Aggregate, Bounds, Context, Data, Detail, Failure, Filters, ReadQuery, ScanPlan, Slice, Tier,
-    Window, cap, estimate, families, includes, markers, omit, params, partial, plan_markers,
-    raw_floor, route, trim_array, trim_covered, validate_stratum,
+    Aggregate, Bounds, Context, Data, Detail, Failure, Filters, MAX_DAYS, ReadQuery, Scan, Slice,
+    Window, cap, estimate, families, includes, omit, params, partial, route, trim_array,
+    validate_stratum,
 };
 use super::registry::{MetricRegistry, RegistryMetric};
 
@@ -26,7 +26,7 @@ enum Granularity {
 
 params!(metric: String, granularity: Granularity, by: Option<String>, include: Option<String>);
 
-struct Metric {
+pub(super) struct Metric {
     id: String,
     window: Window,
     step: i64,
@@ -51,7 +51,7 @@ impl ReadQuery for Metric {
             now,
             TimeRangeLimits {
                 min_window_ms: MIN_WINDOW_MS,
-                max_window_ms: 3650 * EVAL_DAY_MS,
+                max_window_ms: MAX_DAYS * EVAL_DAY_MS,
                 default_window: "28d",
             },
         )?;
@@ -67,7 +67,7 @@ impl ReadQuery for Metric {
             > if hourly {
                 7 * EVAL_DAY_MS
             } else {
-                3650 * EVAL_DAY_MS
+                MAX_DAYS * EVAL_DAY_MS
             }
         {
             return Err("aligned metric window exceeds the granularity limit".into());
@@ -105,140 +105,128 @@ impl ReadQuery for Metric {
         ))
     }
 
-    fn compute<'a>(
-        self,
-        ctx: &'a mut Context<'_>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let metric = ctx.registry.metric(&self.id).expect("validated metric");
-            let families = families(metric);
-            let bounds = self.window.bounds();
-            let days = Bounds::new(
-                crate::store::eval_facts::eval_day_start(bounds.from_ms),
-                crate::store::eval_facts::eval_day_start(bounds.to_ms - 1) + EVAL_DAY_MS,
-            );
-            let baseline = days.previous(28 * EVAL_DAY_MS);
-            let coverage_window = Bounds::new(
-                if self.includes.contains("control") {
-                    baseline.from_ms
-                } else {
-                    days.from_ms
-                },
-                days.to_ms,
-            );
-            let coverage = ctx.cover(&families, coverage_window).await?;
-            let tier = if self.step == EVAL_HOUR_MS {
-                Tier::Hourly
-            } else {
-                coverage.tier(&families, bounds)
-            };
-            let mut plan = ScanPlan::default();
-            plan.require(tier, &families, bounds);
-            plan_markers(&mut plan, bounds, raw_floor(ctx));
-            let control_tier = coverage.tier(&families, Bounds::new(baseline.from_ms, days.to_ms));
-            if self.includes.contains("control") {
-                plan.require(
-                    control_tier,
-                    &families,
-                    Bounds::new(baseline.from_ms, days.to_ms),
-                );
-            }
-            let data = ctx.scan(plan).await?;
-            let release_markers = markers(ctx, &data, bounds).await?;
-            let slice = Slice {
-                tier,
-                bounds,
-                metric,
-                families: &families,
-                filters: &self.filters,
-            };
-            let total = slice
-                .total(&data, &ctx.budget, None)
-                .filter(|_| !coverage.expired);
-            let seed = format!("{}|{}", ctx.registry.digest, self.fingerprint());
-            let summary = estimate(
-                metric,
-                total.as_ref(),
-                tier,
-                if tier == Tier::Hourly {
-                    0
-                } else {
-                    coverage.excluded(&families, bounds)
-                },
-                &mut ctx.budget,
-                &seed,
-            );
-            let series = if self.includes.contains("series") {
-                self.series(ctx, &data, &slice, &seed)
-            } else {
-                Vec::new()
-            };
-            let distribution = self.distribution(
-                metric,
-                total
-                    .as_ref()
-                    .filter(|_| summary.summary.estimate.is_some()),
-            );
-            let (control, control_reason) = if self.includes.contains("control") {
-                let control_slice = Slice {
-                    tier: control_tier,
+    fn scan(&self, ctx: &Context) -> Result<Scan, Failure> {
+        let metric = ctx.registry.metric(&self.id).expect("validated metric");
+        let bounds = self.window.bounds();
+        let mut scan = Scan::new(&self.filters)?;
+        scan.metric(metric)?;
+        scan.markers(Bounds::new(bounds.from_ms, bounds.to_ms.min(ctx.now)));
+        if let Some(by) = &self.by {
+            scan.stratum(by, &[]);
+        }
+        if self.includes.contains("control") && self.has_baseline(ctx.now) {
+            // The days before the window, and the rest of its first and last day.
+            let (baseline, days) = self.control_days();
+            scan.window(baseline, EVAL_DAY_MS);
+            scan.window(Bounds::new(days.from_ms, bounds.from_ms), EVAL_DAY_MS);
+            scan.window(Bounds::new(bounds.to_ms, days.to_ms), EVAL_DAY_MS);
+        }
+        let series = self.includes.contains("series") || self.includes.contains("control");
+        let step = if series {
+            self.step
+        } else {
+            bounds.to_ms - bounds.from_ms
+        };
+        scan.window(bounds, step);
+        Ok(scan)
+    }
+
+    fn render(self, ctx: &mut Context, data: &Data) -> Result<Value, Failure> {
+        let registry = std::sync::Arc::clone(&ctx.registry);
+        let metric = registry.metric(&self.id).expect("validated metric");
+        let families = families(metric);
+        let bounds = self.window.bounds();
+        let slice = Slice {
+            bounds,
+            metric,
+            families: &families,
+        };
+        let total = slice.total(data, &ctx.budget, None);
+        let seed = format!("{}|{}", registry.digest, self.fingerprint());
+        let summary = estimate(
+            metric,
+            total.as_ref(),
+            data.excluded(&families, bounds),
+            &mut ctx.budget,
+            &seed,
+        );
+        let series = if self.includes.contains("series") {
+            self.series(ctx, data, &slice, &seed)
+        } else {
+            Vec::new()
+        };
+        let distribution = self.distribution(
+            metric,
+            total
+                .as_ref()
+                .filter(|_| summary.summary.estimate.is_some()),
+        );
+        let (control, control_reason) = if !self.includes.contains("control") {
+            (Value::Null, None)
+        } else if !self.has_baseline(ctx.now) {
+            (Value::Null, Some("short_baseline"))
+        } else {
+            let (baseline, days) = self.control_days();
+            control(
+                ctx,
+                data,
+                Slice {
                     bounds: days,
                     ..slice
-                };
-                control(ctx, &data, control_slice, baseline)
-            } else {
-                (Value::Null, None)
-            };
-            let mut resolved = ctx.resolved(
-                &self.window,
-                tier.name(),
-                &self.filters,
-                self.detail,
-                [&metric.pack],
-            );
-            resolved["metric"] = json!(self.id);
-            resolved["granularity"] = json!(if self.step == EVAL_HOUR_MS {
-                "hour"
-            } else {
-                "day"
-            });
-            resolved["bucket_ms"] = json!(self.step);
-            resolved["by"] = json!(self.by);
-            if tier != Tier::SessionDaily {
-                resolved["covered"] = json!(coverage.covered(&families));
-            }
-            let mut body = json!({
-                "schema": "matrix.evals.metric/v1", "resolved_query": resolved,
-                "metric": metric, "summary": summary.summary, "series": series,
-                "distribution": distribution, "control": control, "control_unavailable": control_reason,
-                "release_markers": release_markers, "omitted": {}, "budget": ctx.budget.body(),
-            });
-            if matches!(self.detail, Detail::Compact)
-                && self.includes.contains("distribution")
-                && metric.declaration.statistic == Statistic::Quantile
-                && total
-                    .as_ref()
-                    .is_some_and(|aggregate| !aggregate.histogram.is_empty())
-            {
-                omit(&mut body, "distribution", 1);
-            }
-            Ok(cap(body, self.detail, trim))
-        })
+                },
+                baseline,
+            )
+        };
+        let mut resolved = ctx.resolved(&self.window, &self.filters, self.detail, [&metric.pack]);
+        resolved["metric"] = json!(self.id);
+        resolved["granularity"] = json!(if self.step == EVAL_HOUR_MS {
+            "hour"
+        } else {
+            "day"
+        });
+        resolved["bucket_ms"] = json!(self.step);
+        resolved["by"] = json!(self.by);
+        let mut body = json!({
+            "schema": "matrix.evals.metric/v1", "resolved_query": resolved,
+            "metric": metric, "summary": summary.summary, "series": series,
+            "distribution": distribution, "control": control, "control_unavailable": control_reason,
+            "release_markers": data.markers(), "omitted": {}, "budget": ctx.budget.body(),
+        });
+        if matches!(self.detail, Detail::Compact)
+            && self.includes.contains("distribution")
+            && metric.declaration.statistic == Statistic::Quantile
+            && total
+                .as_ref()
+                .is_some_and(|aggregate| !aggregate.histogram.is_empty())
+        {
+            omit(&mut body, "distribution", 1);
+        }
+        Ok(cap(body, self.detail, trim))
     }
 }
 
 type SeriesCells = Vec<(Option<String>, BTreeMap<i64, Aggregate>)>;
 
 impl Metric {
-    fn series(
-        &self,
-        ctx: &mut Context<'_>,
-        data: &Data,
-        slice: &Slice<'_>,
-        seed: &str,
-    ) -> Vec<Value> {
-        let cells = slice.fold(data, &ctx.budget, self.step, self.by.as_deref(), None);
+    /// Whether Vela still has the days before the window. It calls an answer
+    /// incomplete that needs days it has deleted.
+    fn has_baseline(&self, now: i64) -> bool {
+        self.control_days().0.from_ms >= now - MAX_DAYS * EVAL_DAY_MS
+    }
+
+    /// The 28 days that the control limits come from, and the days that they
+    /// are for.
+    fn control_days(&self) -> (Bounds, Bounds) {
+        let bounds = self.window.bounds();
+        let days = Bounds::new(
+            eval_day_start(bounds.from_ms),
+            eval_day_start(bounds.to_ms - 1) + EVAL_DAY_MS,
+        );
+        (days.previous(28 * EVAL_DAY_MS), days)
+    }
+
+    fn series(&self, ctx: &mut Context, data: &Data, slice: &Slice<'_>, seed: &str) -> Vec<Value> {
+        let cells = slice.fold(data, &ctx.budget, self.step, self.by.is_some(), None);
         if cells.is_none() {
             ctx.budget.exhaust(&self.id);
         }
@@ -275,7 +263,6 @@ impl Metric {
                         let estimated = estimate(
                             slice.metric,
                             point,
-                            slice.tier,
                             0,
                             &mut ctx.budget,
                             &format!("{seed}|{}|{at}", filter_hash(&stratum)),
@@ -284,7 +271,7 @@ impl Metric {
                         json!({
                             "bucket_start_ms": at, "estimate": result.estimate, "ci": result.ci,
                             "ci_unavailable": result.ci_unavailable, "n_units": result.n_units,
-                            "partial": partial(at, self.step, ctx.watermark(), ctx.now),
+                            "partial": partial(at, self.step, ctx.complete_through_ms, ctx.now),
                         })
                     })
                     .collect();
@@ -336,9 +323,9 @@ fn histogram(hist: &Log2Hist) -> (Vec<Value>, Vec<Value>) {
     (buckets, ecdf)
 }
 
-fn daily_cells(ctx: &Context<'_>, data: &Data, slice: &Slice<'_>) -> Option<Vec<Aggregate>> {
+fn daily_cells(ctx: &Context, data: &Data, slice: &Slice<'_>) -> Option<Vec<Aggregate>> {
     let mut cells = slice
-        .fold(data, &ctx.budget, EVAL_DAY_MS, None, None)?
+        .fold(data, &ctx.budget, EVAL_DAY_MS, false, None)?
         .remove(&None)
         .unwrap_or_default();
     Some(
@@ -351,7 +338,7 @@ fn daily_cells(ctx: &Context<'_>, data: &Data, slice: &Slice<'_>) -> Option<Vec<
 }
 
 fn control(
-    ctx: &mut Context<'_>,
+    ctx: &mut Context,
     data: &Data,
     slice: Slice<'_>,
     baseline: Bounds,
@@ -368,14 +355,14 @@ fn control(
     };
     let previous_values: Vec<_> = previous
         .iter()
-        .map(|cell| cell.point(slice.metric, slice.tier))
+        .map(|cell| cell.point(slice.metric))
         .collect();
     if previous_values.iter().flatten().count() < 14 {
         return (Value::Null, Some("short_baseline"));
     }
     let values: Vec<_> = current
         .iter()
-        .map(|cell| cell.point(slice.metric, slice.tier))
+        .map(|cell| cell.point(slice.metric))
         .collect();
     let counts = |cells: &[Aggregate]| {
         cells
@@ -449,7 +436,7 @@ fn trim(body: &mut Value) -> bool {
         omit(body, "distribution", 1);
         return true;
     }
-    if trim_array(body, "release_markers") || trim_covered(body) {
+    if trim_array(body, "release_markers") {
         return true;
     }
     if body.get("metric").is_some_and(|metric| !metric.is_null()) {
@@ -462,16 +449,18 @@ fn trim(body: &mut Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::server::evals::query::tests::{cache_registry, query_fixture, run_fixture};
+    use crate::server::evals::query::tests::{Turns, cache_registry, mean_registry, run_fixture};
 
     #[tokio::test]
     async fn evals_metric_series_reports_point_shape_and_current_bucket_partial() {
-        let fixture = query_fixture().await;
+        let at = eval_day_start(chrono::Utc::now().timestamp_millis());
         let response = run_fixture::<Metric>(
-            &fixture.state,
-            &cache_registry(),
+            &Arc::new(cache_registry()),
             "metric=evals-cache/cache_hit_ratio&window=1d&granularity=day&by=provider",
+            &[Turns { at, count: 12 }],
             0,
         )
         .await
@@ -481,28 +470,31 @@ mod tests {
         assert_eq!(response["summary"]["n_units"], 8);
         assert_eq!(response["series"].as_array().unwrap().len(), 2);
         assert_eq!(response["series"][0]["points"][0]["partial"], true);
-        assert_eq!(response["resolved_query"]["tier"], "session_daily");
+        assert_eq!(response["resolved_query"]["granularity"], "day");
         assert!(response["distribution"].is_null());
     }
-    #[tokio::test]
-    async fn evals_mean_hourly_series_has_null_points_with_identity_reason() {
-        use crate::server::evals::query::tests::{assert_identity_unavailable, mean_fixture};
 
-        let (fixture, registry, day) = mean_fixture().await;
+    #[tokio::test]
+    async fn evals_hourly_series_has_intervals_and_leaves_empty_hours_open() {
+        let day = eval_day_start(chrono::Utc::now().timestamp_millis()) - EVAL_DAY_MS;
         let query = format!(
             "metric=evals-cache/cache_read_per_session&granularity=hour&from_ms={day}&to_ms={}",
             day + 2 * EVAL_HOUR_MS
         );
-        let response = run_fixture::<Metric>(&fixture.state, &registry, &query, 0)
+        let turns = [Turns {
+            at: day + EVAL_HOUR_MS + 1,
+            count: 12,
+        }];
+        let response = run_fixture::<Metric>(&Arc::new(mean_registry()), &query, &turns, 0)
             .await
             .unwrap();
-        assert_eq!(response["resolved_query"]["tier"], "hourly");
-        assert_identity_unavailable(&response["summary"]);
-        assert_eq!(response["summary"]["n_events"], 2);
+        assert_eq!(response["summary"]["estimate"], 2.0);
+        assert_eq!(response["summary"]["n_events"], 8);
         let points = response["series"][0]["points"].as_array().unwrap();
         assert_eq!(points.len(), 2);
-        for point in points {
-            assert_identity_unavailable(point);
-        }
+        assert_eq!(points[0]["estimate"], Value::Null);
+        assert_eq!(points[0]["ci_unavailable"], "no_exposure");
+        assert_eq!(points[1]["estimate"], 2.0);
+        assert!(points[1]["ci"].is_array());
     }
 }

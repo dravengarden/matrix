@@ -61,8 +61,8 @@ export const TimeSeriesWithBand = meta.story({
   ),
 });
 
-export const HourlyPointEstimates = meta.story({
-  name: "Time series · hourly tier (no intervals)",
+export const HourlySeries = meta.story({
+  name: "Time series · hourly",
   render: () => (
     <Frame>
       <TimeSeriesBand

@@ -172,6 +172,9 @@ impl Hub {
                 .lock()
                 .clone()
                 .context("cold session has no durable Store")?;
+            if self.lacks_durable_output(id) {
+                self.learn_durable_output(id, store.worker_positions(id).await?);
+            }
             if foreground {
                 store.content_reads().load_restore_tail(id, count).await
             } else {

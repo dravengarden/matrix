@@ -28,13 +28,14 @@ fn step(runtime_seq: u64, events: Vec<Envelope>) -> Decided {
             runtime_seq,
             skipped: None,
         }),
+        ..Decided::default()
     }
 }
 
 fn change(event: Envelope) -> Decided {
     Decided {
         events: vec![event],
-        output: None,
+        ..Decided::default()
     }
 }
 

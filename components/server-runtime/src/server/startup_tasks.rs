@@ -335,7 +335,6 @@ pub struct ControllerTasks {
     pub dispatcher_task: tokio::task::JoinHandle<()>,
     pub machine_presence_task: Option<tokio::task::JoinHandle<()>>,
     pub telemetry_shutdown: Observability,
-    pub ui_logs_shutdown: crate::ui_logs::UiLogWriter,
 }
 
 impl ControllerTasks {
@@ -354,7 +353,6 @@ impl ControllerTasks {
             mut dispatcher_task,
             machine_presence_task,
             telemetry_shutdown,
-            ui_logs_shutdown,
         } = self;
         scheduler_task.abort();
         automations_task.abort();
@@ -375,8 +373,6 @@ impl ControllerTasks {
             task.abort();
         }
         stop.within(TASKS, "telemetry", telemetry_shutdown.drain())
-            .await;
-        stop.within(TASKS, "UI logs", ui_logs_shutdown.drain())
             .await;
     }
 }

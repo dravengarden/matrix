@@ -535,6 +535,79 @@ provider has moved and works. The same rules apply to them, and three more:
   Its acknowledgement now waits for the commit, so the switch alarms when `D`
   stays behind for more than a minute.
 
+### Worker output of a moved session
+
+Until Stage 7 the Hub still projects and numbers the events of a moved session.
+Its rows go through the store queue as before, but into the ledger.
+
+1. The Hub brackets the rows of one worker event with a begin and an end mark.
+   The end mark names the event, or says that it was skipped and why.
+2. The lane of the store writer (`store_writer/moved_lane.rs`) checks that the
+   rows continue the stored position and commits them with the position. The same
+   row again changes nothing. A gap or another row at a stored sequence is
+   refused.
+3. Their effects follow in one commit of the main Store, which also moves
+   `sessions.next_seq` (`moved_rows`).
+4. The Machine gets the acknowledgement after step 2. Nothing else acknowledges
+   an event of a moved session, also not a repeated one.
+
+**An event with a save of its own**, such as a returned prompt, a returned notice
+or a login that ran out, ends in two steps. Its rows are stored first, then the
+save is committed to the main Store, and only then does the ledger get the
+position. After a crash in between the Machine sends the event again. Rows of
+such an event can then be stored a second time under new sequences: a status, and
+the note about the return, as after a crash today. The save itself recognises the
+event by its worker epoch and sequence, so the prompt is neither queued twice nor
+pulled back after it was sent again.
+
+**A hold.** A session is held when an event is missing, a row does not fit, a
+projection stops in the middle, the queue loses a write, or too much waits for
+the ledger. It then takes no output, starts no worker and sends nothing; its
+queue and drafts stay. The Hub may show rows that are stored nowhere. So nothing
+ends the hold but a start of the Controller, which reads the session from the
+ledger again. If the event is still missing, the session is held again. A slow or
+failing ledger alone holds nobody: the rows wait in memory up to a limit, and the
+session goes on when the ledger works again. Sessions in the main Store, and the
+Machine's connection, are not affected in any of these cases.
+
+**Trash, deletion, fork and Clear** come after the rows. Trash and fork wait for
+a barrier of the session and compare its position with the ledger. They are
+refused when that fails. The write of a Clear, and the freeze of a prefix that a
+fork reads, wait in the lane behind the rows and are refused after 10 seconds. A
+deletion waits there without a limit; that of a held session is refused. A
+barrier for other sessions does not wait for the ledger (`store_barrier_for`).
+
+**A notice that comes back** is given back to the queue only if no echo of it is
+known. The release waits in the lane behind all earlier rows, so an echo before
+it is applied first. A row behind it is not stored before the release is
+committed, also when the queue has to try the release again. So no echo falls
+between the read of the ledger and that commit.
+
+**After a restore of the main Store alone** the ledger is ahead. The start
+applies the missing rows without any notification, because the owner may have
+heard of them before. This holds for as long as `restored_since(main)` differs
+from the epoch that the session has dealt with (`transcript_ledger:restore:*` in
+`settings`, written in the commit that moves `next_seq`). Without an observation
+the main Store counts as restored. Rows from after that start notify as usual.
+When the ledger alone is older, the session is held. When both are restored, a
+Machine may send an event again whose acknowledgement was lost before the
+restore. Nothing tells it from a new one, so its notification can come twice. That is
+accepted.
+
+**At start** the store writer runs before the Home opens the ledger. Rows wait
+in memory until then. A cold session learns the positions of its workers together
+with its history.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_failing_ledger_stops_the_moved_session_and_no_other`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::what_a_crash_lost_comes_again_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_return_that_comes_again_does_not_touch_the_second_dispatch`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_held_session_sends_nothing_and_starts_nothing`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_gap_holds_the_session_and_skips_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::nothing_ends_or_copies_a_session_before_its_rows_are_applied`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_notice_is_given_back_only_after_the_rows_before_it`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_row_waits_for_the_release_before_it`
+- Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::after_a_restore_the_missing_rows_notify_nobody`
+
 ### The Session actor
 
 Design of Stage 7. The [slices](#slices) that exist run in tests only. Numbers
@@ -2820,6 +2893,12 @@ queries that still go to `events` directly. A session that uses or used
 
 **Still open in this track:**
 
+- Before any session moves: the owner can delete a held session whose history
+  stays broken. Only after a start of the Controller has read it again and failed,
+  and only after an explicit confirmation that its unapplied rows are lost; never
+  automatically, also not by the retention of the Trash. Its worker must still get
+  the stop. With a test for the refusal without the confirmation, before such a
+  start, and by the retention.
 - The Hub changes a status before the projection (refusal hold, clean recycle,
   lost sandbox). A replay has to give the same answer, so its inputs must be in
   the event or in stored state, not in the Hub's memory.
@@ -2880,8 +2959,12 @@ the domain has dealt with, which the domain keeps in its own rows. It compares f
 equality, because a restore can also bring an older epoch back. What could not be
 observed counts as restored.
 
-Until the domains use it, it only records and is shown as `files` in the
-diagnostics of the Home. How the ledger recovers does not change: that is still
+Automations use it for the ledger: after a restore all are paused until the owner
+resumes them, waiting runs are settled as not run, and one notice says so. Two
+limits are accepted: a start that cannot observe the ledger file pauses them every
+time, and a push notice that was pending in the backup can go out again. For the
+other domains it only records so far and is shown as `files` in the diagnostics of
+the Home. How the ledger recovers does not change: that is still
 decided by `home-epoch.json`.
 
 The witness is a file of its own because the record in `home-epoch.json` refuses
@@ -2946,7 +3029,10 @@ Three domains wait, although their tables are empty or small:
 
 1. Live: stopping a run withdraws its launch and prompt if they were certainly not
    written to the Machine. What may have been written is settled as uncertain.
-2. Live: the first prompt of a run takes a turn in the start spacing of its account.
+2. Live: the first prompt of a run takes a turn. It starts at least one gap (15 s)
+   after the run before it and after the last spaced start of a session, and
+   waits while a session waits for its turn. A session never waits for a run.
+   By design, a session may therefore start right after a run.
 3. The coordinator of this change has looked at the declaration.
 
 Until then a run for Claude fails before it gets a session.

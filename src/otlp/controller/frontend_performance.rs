@@ -202,7 +202,7 @@ pub(super) fn allows_population(point: &metrics::HistogramDataPoint, scope: &str
     scope == "all" || scope == population
 }
 
-/// Local Clio reader projection of the same closed wire registry.
+/// Local reader projection of the same closed wire registry.
 pub(crate) mod evidence {
     use super::super::{
         MAIN_THREAD_STALL_DURATION, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,

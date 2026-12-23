@@ -1,6 +1,6 @@
 import { Box } from "@mui/material";
 import type {
-  ClioStorageHealth,
+  StoreHealth,
   ObservabilityOverview,
   RuntimeStorageHealth,
 } from "../api/observabilityApi";
@@ -24,7 +24,7 @@ function duration(seconds: number | undefined): string {
   return `${seconds}s`;
 }
 
-function StoreMeasurements({ store }: { store: ClioStorageHealth }) {
+function StoreMeasurements({ store }: { store: StoreHealth }) {
   if (!store.available)
     return (
       <Notice tone="neutral" compact>
@@ -46,12 +46,9 @@ function StoreMeasurements({ store }: { store: ClioStorageHealth }) {
           { label: "Retain", value: duration(store.policy?.retain_seconds) },
           { label: "Rotate every", value: duration(store.policy?.rotate_seconds) },
           { label: "Oldest record", value: formatTime(store.oldest_record_ms) },
-          {
-            label: "Layout",
-            value: store.degraded_layout ? "Degraded" : "Standard",
-            ...(store.degraded_layout ? { tone: "warning" as const } : {}),
-          },
-          { label: "Evicted segments", value: formatCount(store.evictions) },
+          ...(store.evictions === undefined
+            ? []
+            : [{ label: "Evicted segments", value: formatCount(store.evictions) }]),
           ...(store.expired_records === undefined
             ? []
             : [{ label: "Expired records", value: formatCount(store.expired_records) }]),
@@ -66,28 +63,18 @@ function StoreMeasurements({ store }: { store: ClioStorageHealth }) {
                       : formatTime(store.maintained_ms),
                 },
               ]),
-          ...(store.eviction_observation_failures === undefined
-            ? []
-            : [
-                {
-                  label: "Eviction observation failures",
-                  value: formatCount(store.eviction_observation_failures),
-                },
-              ]),
         ]}
       />
-      {(store.retention_limited || store.degraded_layout) && (
+      {store.retention_limited && (
         <Notice tone="warning" compact>
-          {store.retention_limited &&
-            "Oldest retained record is after the requested start, or the retained layout is degraded. "}
-          {store.degraded_layout && "Degraded layout (active.prev.jsonl)."}
+          Oldest retained record is after the requested start.
         </Notice>
       )}
     </>
   );
 }
 
-function StoreCard({ title, store }: { title: string; store: ClioStorageHealth }) {
+function StoreCard({ title, store }: { title: string; store: StoreHealth }) {
   const health = store.health;
   return (
     <EvidenceCard>
@@ -118,12 +105,18 @@ function StoreCard({ title, store }: { title: string; store: ClioStorageHealth }
             value: formatCount(health.errors),
             ...(health.errors > 0 ? { tone: "warning" as const } : {}),
           },
-          { label: "Maintenance runs", value: formatCount(health.maintenance_runs) },
-          {
-            label: "Maintenance failures",
-            value: formatCount(health.maintenance_failures),
-            ...(health.maintenance_failures > 0 ? { tone: "warning" as const } : {}),
-          },
+          ...(health.maintenance_runs === undefined
+            ? []
+            : [{ label: "Maintenance runs", value: formatCount(health.maintenance_runs) }]),
+          ...(health.maintenance_failures === undefined
+            ? []
+            : [
+                {
+                  label: "Maintenance failures",
+                  value: formatCount(health.maintenance_failures),
+                  ...(health.maintenance_failures > 0 ? { tone: "warning" as const } : {}),
+                },
+              ]),
         ]}
       />
       <Text role="micro" tone="secondary">
@@ -159,7 +152,7 @@ function RuntimeCard({ runtime }: { runtime: RuntimeStorageHealth }) {
   );
 }
 
-export function ClioStorageHealthPanel({ report }: { report: ObservabilityOverview }) {
+export function StorageHealthPanel({ report }: { report: ObservabilityOverview }) {
   const { storage, pilot } = report;
   return (
     <Stack gap="md">
