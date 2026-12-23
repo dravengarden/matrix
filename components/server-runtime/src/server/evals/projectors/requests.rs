@@ -22,7 +22,13 @@ pub(super) async fn cache_step(store: &Store, requests: bool) -> Result<Step> {
     let scan: TimeScan = cursor(store, lane).await?;
     let (since, through) = scan.bounds(TWO_HOURS_MS);
     let rows = store
-        .eval_cache_observations(requests, since, through, &scan.after, i64::from(BATCH))
+        .cache_observations(
+            requests,
+            since,
+            through,
+            scan.after.parts(),
+            i64::from(BATCH),
+        )
         .await
         .classify(StoreUnavailable)?;
     let mut facts = Vec::new();
@@ -75,9 +81,13 @@ pub(super) async fn gateway_step(store: &Store) -> Result<Step> {
     let next = match cursor.active.take() {
         Some(active) => Some(active),
         None => store
-            .eval_next_gateway_producer(&cursor.after)
+            .next_usage_producer((&cursor.after.machine_id, &cursor.after.producer_id))
             .await
-            .classify(StoreUnavailable)?,
+            .classify(StoreUnavailable)?
+            .map(|(machine_id, producer_id)| EvalProducer {
+                machine_id,
+                producer_id,
+            }),
     };
     let Some(producer) = next else {
         cursor.after = EvalProducer::default();
@@ -89,7 +99,11 @@ pub(super) async fn gateway_step(store: &Store) -> Result<Step> {
         .binary_search_by(|(key, _)| key.cmp(&producer));
     let sequence = index.ok().map_or(-1, |index| cursor.sequences[index].1);
     let rows = store
-        .eval_gateway_requests(&producer, sequence, i64::from(BATCH))
+        .usage_requests(
+            (&producer.machine_id, &producer.producer_id),
+            sequence,
+            i64::from(BATCH),
+        )
         .await
         .classify(StoreUnavailable)?;
     let mut facts = Vec::new();

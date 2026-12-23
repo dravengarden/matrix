@@ -486,6 +486,7 @@ pub async fn open_persistence(
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
+        ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.
         provider_accounts::retirement::admit_store(provider_auth, &store, service_id)

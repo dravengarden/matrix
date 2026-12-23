@@ -256,6 +256,10 @@ pub struct ServeArgs {
     #[arg(long, env = "MATRIX_LEDGER_READER_FLOOR", value_name = "PATH")]
     pub ledger_reader_floor: Option<PathBuf>,
 
+    /// Vela collector on a loopback address that gets a copy of the Evals facts.
+    #[arg(long, env = "MATRIX_EVALS_VELA_URL", value_name = "URL")]
+    pub evals_vela_url: Option<String>,
+
     /// Restrict a Provider's sessions, login executor and usage commands to an
     /// enrolled Machine. Repeat provider=machine to permit multiple Machines.
     /// Omitted Providers retain their ordinary placement policy.

@@ -85,7 +85,7 @@ mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
 pub mod route_receipts;
-mod runtime_incidents;
+pub mod runtime_incidents;
 pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult, reservations};
@@ -112,6 +112,7 @@ pub mod provider_accounts;
 pub mod reader_floor;
 pub mod session_active_spec;
 pub mod session_agents;
+pub mod session_dimensions;
 pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
@@ -160,6 +161,7 @@ mod transcript_steps;
 pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;
+pub mod usage_history;
 mod usage_ingest;
 
 pub use copy::postgres_to_sqlite;
@@ -534,6 +536,9 @@ pub struct Store {
     origins: std::sync::Arc<crate::file_origin::Origins>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
+    translations: std::sync::Arc<doc_translation_cache::Place>,
+    acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
+    incidents: std::sync::Arc<runtime_incidents::Incidents>,
     moved: std::sync::Arc<ledger_place::Places>,
 }
 
@@ -1928,10 +1933,15 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        dispatch_storage!(self, diagnostic_logs(filter))
+        self.diagnostic_logs_of(filter).await
     }
 
     pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
+        if let Some(incident) = id.strip_prefix("runtime:")
+            && let Some(found) = self.moved_incident(incident).await?
+        {
+            return Ok(found.map(|incident| sqlite::runtime_diagnostic_detail(id, incident)));
+        }
         dispatch_storage!(self, diagnostic_log_detail(id))
     }
 
