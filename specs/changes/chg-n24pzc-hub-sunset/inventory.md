@@ -327,7 +327,9 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
    `store/runtime_incidents.rs`, with the same recorded answers on both backends.
    Left outside are the joins of the diagnostic log and of Evals. Done.
 2. Evals sources: one interface per domain instead of SQL on foreign tables, so
-   that a move has to provide the source.
+   that a move has to provide the source. A test refuses foreign tables in
+   `store/eval_sources/`. Left outside are `events` and the capture before a
+   delete, which belong to the transcript reader. Done.
 3. The check of this list, described at the end. Done.
 4. Translation cache: a Core table, or dropped. It can be computed again, but
    that costs model calls, so the owner decides.
@@ -353,14 +355,10 @@ answer, only the wrong one. These exist today:
 
 | Query | Reads | Effect |
 | --- | --- | --- |
-| `store/eval_sources/` | 12 or more tables of all domains with SQL | Each move silently empties a source of Evals. Only the `events` part is being moved |
+| `store/eval_sources/events.rs`, `pre_delete.rs` | `events` and the rows of a session that is deleted | A moved session gives Evals nothing. The transcript reader provides it. All other sources ask the domain that owns the rows, so whoever moves a domain changes its reader in the same file |
 | The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. Next: the Store's own answer, once the transcript reader is integrated |
 
-Two tables look like such readers and are not. `automation_runs` in
-`eval_sources/context.rs` only names the origin of a session when its execution
-binding does not, and the binding of a run says it.
-
-`swarm_members` is read there, in `child_capacity.rs`,
+`swarm_members` looks like such a table and is not. It is read in `child_capacity.rs`,
 `provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code
 writes it any more, and nothing is missing: a Swarm worker starts as a subagent
 and is in `subagent_sessions`, which each of these queries reads as well. They

@@ -10,6 +10,7 @@ pub mod stats;
 mod telemetry_types;
 #[cfg(test)]
 mod tests;
+mod transitions;
 pub mod types;
 
 pub use queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport};

@@ -4,6 +4,7 @@
 
 use anyhow::{Context as _, Result};
 
+use super::eval_sources::{millis, read_source};
 use super::{
     PostgresStorage, RuntimeIncident, RuntimeIncidentWrite, SqliteStorage, StorageBackend, Store,
     observed_sql as sql, strip_nul, strip_nul_str,
@@ -44,7 +45,48 @@ macro_rules! dispatch_storage {
     };
 }
 
+/// What Evals counts of an incident.
+#[derive(sqlx::FromRow)]
+pub struct ReceivedIncident {
+    pub id: String,
+    pub received_ms: i64,
+    pub occurred_ms: i64,
+    pub classification: String,
+    pub session_id: Option<String>,
+    pub machine_id: Option<String>,
+}
+
 impl Store {
+    /// Incidents received in a time range, in the order of receipt, after the
+    /// last one of the page before.
+    pub async fn incidents_received(
+        &self,
+        since: i64,
+        through: i64,
+        after: (i64, &str),
+        limit: i64,
+    ) -> Result<Vec<ReceivedIncident>> {
+        Ok(read_source!(self, |pool, postgres| {
+            let received = millis("i.received_at", postgres);
+            let occurred = millis("i.occurred_at", postgres);
+            let query = format!(
+                "SELECT id, {received} AS received_ms, {occurred} AS occurred_ms,
+                        classification, session_id, machine_id
+                 FROM runtime_incidents i
+                 WHERE {received} >= $1 AND {received} <= $2 AND ({received}, id) > ($3, $4)
+                 ORDER BY received_ms, id LIMIT $5",
+            );
+            sql::query_as(&query)
+                .bind(since)
+                .bind(through)
+                .bind(after.0)
+                .bind(after.1)
+                .bind(limit)
+                .fetch_all(pool)
+                .await
+        })?)
+    }
+
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
         dispatch_storage!(self, upsert_runtime_incident(incident))
     }
