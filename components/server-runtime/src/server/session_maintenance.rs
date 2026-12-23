@@ -5,6 +5,7 @@ use crate::config::schema::{
     PLUGIN_AUTO_UPDATE_IDLE_SESSIONS, SESSIONS_MEMORY_RECLAIM, SESSIONS_RECLAIM_ON_CAPACITY,
 };
 use crate::core::settings_keys::{MACHINE_MAINTENANCE_PREFIX, SESSION_RESOURCE_WAIT_PREFIX};
+use crate::core::wait_reason;
 use crate::machine_protocol::MachineCapacity;
 
 pub mod crashed_workers;
@@ -14,7 +15,7 @@ mod reclaim_retry_tests;
 pub use crate::core::MACHINE_CONNECTION_WAIT;
 pub use matrix_server_auth::server::WAIT_PREFIX;
 /// The runtime Machine is connected but must prove its egress again first.
-pub const EVIDENCE_WAIT: &str = "waiting for the Machine network check";
+pub const EVIDENCE_WAIT: &str = wait_reason::MACHINE_EVIDENCE;
 /// The wait of an admitted prompt whose execution Machine is offline or booting.
 pub const TARGET_WAIT_REASON: &str = crate::core::TARGET_WAIT_REASON;
 const WAKE_HEADROOM: u64 = 1 << 30;
@@ -84,14 +85,14 @@ pub fn queue_initial_prompt(
         Some(origin.clone()),
         Some(origin),
     );
-    wait(hub, session, "preparing the workspace");
+    wait(hub, session, wait_reason::WORKSPACE);
     Some(cmid)
 }
 
 /// The reason shown while a held explicit send has lost its wait record (a
 /// Controller crash between two writes, a fence that returned it): the
 /// maintenance retry that sends it is recreated under this reason.
-pub const EXPLICIT_RETRY_WAIT: &str = "waiting to send";
+pub const EXPLICIT_RETRY_WAIT: &str = wait_reason::EXPLICIT_RETRY;
 
 pub fn wait(hub: &Hub, session: &str, reason: &str) {
     wait_for_dispatch(hub, session, reason, None);
@@ -234,13 +235,13 @@ fn resource_block(state: &AppState, machine: &str) -> Option<&'static str> {
     }
     let capacities = state.session_maintenance.capacities.read();
     let Some(capacity) = capacities.get(machine) else {
-        return Some("checking Machine capacity");
+        return Some(wait_reason::MACHINE_CAPACITY_UNKNOWN);
     };
     if capacity.draining {
-        return Some("Machine is draining");
+        return Some(wait_reason::MACHINE_DRAINING);
     }
     if session_reclaim::occupied(state, machine) >= capacity.max_sessions as usize {
-        return Some("all worker slots are occupied");
+        return Some(wait_reason::WORKER_SLOTS);
     }
     memory_wait(state, machine)
 }
@@ -360,7 +361,7 @@ pub fn has_waiters(state: &AppState, machine: &str) -> bool {
 pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
     let observed = state.machine_control.host_resources(machine)?;
     if now_ms().saturating_sub(observed.observed_at_ms) > 60_000 {
-        return Some("waiting for a fresh memory observation");
+        return Some(wait_reason::MEMORY_UNKNOWN);
     }
     let resources = &observed.resources;
     let headroom = resources
@@ -379,7 +380,7 @@ pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
         })
         .count() as u64;
     (headroom < WAKE_HEADROOM.saturating_add(starting.saturating_mul(512 << 20)))
-        .then_some("waiting for memory; idle sessions can release resources")
+        .then_some(wait_reason::MEMORY)
 }
 
 fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> {
@@ -395,7 +396,7 @@ fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> 
     let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
     let guard = session_reclaim::decisions(machine)
         .try_lock_owned()
-        .map_err(|_| blocked("maintenance is finishing"))?;
+        .map_err(|_| blocked(wait_reason::MAINTENANCE))?;
     if let Some(reason) = resource_block(state, machine) {
         return Err(blocked(reason));
     }
@@ -417,7 +418,7 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
     session_reclaim::decisions(&info.meta.machine_id)
         .try_lock_owned()
         .map(|guard| Box::new(guard) as Box<dyn Send>)
-        .map_err(|_| format!("{WAIT_PREFIX}maintenance is finishing"))
+        .map_err(|_| format!("{WAIT_PREFIX}{}", wait_reason::MAINTENANCE))
 }
 
 fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {

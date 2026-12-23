@@ -3,6 +3,7 @@ import { Box, CircularProgress, Tooltip } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { Circle, ErrorOutline, Schedule } from "@mui/icons-material";
 import type { ProviderUpdate, SessionAwaiting, Status } from "./protocol";
+import { type ResourceWaitKind, resourceWaitLabel } from "./resourceWait";
 import {
   backgroundProviderUpdateLabel,
   backgroundTasksLabel,
@@ -110,6 +111,7 @@ export function StatusDot({
   passiveBackgroundTasks,
   providerUpdate,
   resourceWait,
+  resourceWaitKind,
   sx,
   desktop = false,
 }: {
@@ -121,6 +123,7 @@ export function StatusDot({
   passiveBackgroundTasks?: number | undefined;
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
+  resourceWaitKind?: ResourceWaitKind | undefined;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
   if (startupFailed) return <StartupFailureGlyph desktop={desktop} />;
@@ -129,13 +132,23 @@ export function StatusDot({
   const delegated =
     (status === "running" || status === "exited") && (awaiting?.delegations ?? 0) > 0;
   if (!delegated && resourceWait && status !== "busy" && status !== "starting") {
-    const label = `Waiting for resources: ${resourceWait}`;
+    const label = resourceWaitLabel({
+      resource_wait: resourceWait,
+      ...(resourceWaitKind ? { resource_wait_kind: resourceWaitKind } : {}),
+    });
+    const quiet = resourceWaitKind === "start_turn";
     return (
       <TooltipSlot title={label}>
         <Schedule
           aria-label={label}
           sx={[
-            { fontSize: desktop ? UI_ICON.sm : glyphSize(12), color: tokenVar("status.warning.fg"), flexShrink: 0 },
+            {
+              fontSize: desktop ? UI_ICON.sm : glyphSize(12),
+              // The settled dot's slot, so the title stays put when a wait begins.
+              width: desktop ? UI_ICON.sm : "1rem",
+              flexShrink: 0,
+              color: tokenVar(quiet ? "text.secondary" : "status.warning.fg"),
+            },
             ...extra,
           ]}
         />

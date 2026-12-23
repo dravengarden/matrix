@@ -18,7 +18,7 @@ use crate::remote_runtime::account_gate::{Admission, Gate as SendGate, Recorder}
 /// hold to be stored. After that the connection starts over and repeats it.
 const STORED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-const NEXT_START: &str = "other sessions of this account start first";
+const NEXT_START: &str = wait_reason::START_TURN;
 
 /// Where one start may be taken: when the queue is dispatched, and when the
 /// command goes to the Machine. Work can stay between the two for long.
@@ -158,7 +158,7 @@ impl Controls {
     /// gates before this one own it.
     fn refusal(&self, meta: &SessionMeta) -> Option<String> {
         if !self.cache.loaded.load(Ordering::Acquire) {
-            return Some("account controls are loading".into());
+            return Some(wait_reason::CONTROLS_LOADING.into());
         }
         if self.signal_pending(&meta.provider_account_id) {
             return Some(SIGNAL_PENDING.into());

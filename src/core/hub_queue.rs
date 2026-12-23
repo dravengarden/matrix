@@ -28,7 +28,7 @@ pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
 
 /// The wait of a prompt the full dispatch channel returned.
-const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
+const DISPATCH_FULL_WAIT: &str = super::wait_reason::DISPATCH_FULL;
 pub use explicit_intent::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
