@@ -98,6 +98,18 @@ async fn late_echoes(store: &Store, peer: &str) {
     assert!(echo(store, "call-notice:c", false).await);
 }
 
+/// The call `c` is over, and the audit finds it once.
+async fn completed_once(store: &Store) {
+    let done = store.completed_calls(0, 9).await.unwrap();
+    assert_eq!(done.len(), 1);
+    let document: serde_json::Value = serde_json::from_str(&done[0].document).unwrap();
+    assert_eq!(document["call_id"], "c");
+    let request: serde_json::Value = serde_json::from_str(&done[0].request_document).unwrap();
+    assert!(request.is_object());
+    let after = store.completed_calls(done[0].admission_order, 9);
+    assert!(after.await.unwrap().is_empty());
+}
+
 async fn rows_of_a_moved_session(url: &str) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
@@ -178,6 +190,7 @@ async fn rows_of_a_moved_session(url: &str) {
             .await
             .unwrap()
     );
+    completed_once(&store).await;
     assert_eq!(
         store.waiting_notices("s").await.unwrap(),
         ["session-notice:s-t:p", "call-notice:c"]
