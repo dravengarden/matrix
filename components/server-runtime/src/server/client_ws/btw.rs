@@ -83,7 +83,10 @@ pub(in crate::server) fn handle(state: &AppState, cmd: Inbound) -> Result<(), St
             &session,
             request,
             conversation,
-            BtwEventPayload::Error { message },
+            BtwEventPayload::Error {
+                message,
+                cause: None,
+            },
         );
     }
     Ok(())

@@ -1,9 +1,13 @@
 //! Bound to one broker connection. No declaration, recovery or replay.
 use super::{CoreCommand, Ordering, RemoteRuntime, Shared, WorkerSnapshot, WorkerState, mpsc};
 use crate::acp::AgentCommand;
-use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload};
+use crate::runtime_wire::{
+    BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload, MAX_BTW_CAUSE_CHARS,
+};
 use parking_lot::Mutex;
 use std::collections::HashMap;
+
+const NOT_RUNNING: &str = "This session is not running now.";
 
 #[derive(Default)]
 pub(super) struct Channel(Mutex<Live>);
@@ -37,7 +41,8 @@ impl Channel {
                 request,
                 conversation,
                 BtwEventPayload::Error {
-                    message: "Side question worker unavailable".into(),
+                    message: NOT_RUNNING.into(),
+                    cause: None,
                 },
             );
         }
@@ -54,6 +59,20 @@ pub(super) fn available(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwC
     })
 }
 
+/// What a client may offer. The Claude Code launcher refuses the provider's
+/// side-question control in an execution-bound session, although the adapter
+/// still advertises it, so every question there would fail.
+pub(super) fn offered(shared: &Shared, worker: &WorkerSnapshot) -> Option<BtwCapabilities> {
+    let refused = worker.launch.as_ref().is_some_and(|launch| {
+        launch.provider == "claude-code"
+            && launch
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| !binding.is_colocated())
+    });
+    available(shared, worker).filter(|_| !refused)
+}
+
 impl RemoteRuntime {
     pub(crate) fn btw(&self, session: &str, cmd: AgentCommand) -> Result<(), String> {
         let shared = &self.shared;
@@ -65,8 +84,9 @@ impl RemoteRuntime {
                     && super::snapshot::admits_worker(shared, w)
                     && shared.hub.matches_runtime_snapshot_binding(w)
             })
-            .ok_or("Side question worker unavailable")?;
-        let caps = available(shared, &worker).ok_or("Side questions unsupported")?;
+            .ok_or(NOT_RUNNING)?;
+        let caps =
+            available(shared, &worker).ok_or("Side questions do not work in this session.")?;
         let (id, request, conversation) = match &cmd {
             AgentCommand::BtwAsk {
                 command_id,
@@ -140,11 +160,11 @@ impl RemoteRuntime {
         }
         live.tx
             .as_ref()
-            .ok_or("Side question connection unavailable")?
+            .ok_or(NOT_RUNNING)?
             .try_send(command)
             .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => "Side question connection busy",
-                mpsc::error::TrySendError::Closed(_) => "Side question connection closed",
+                mpsc::error::TrySendError::Full(_) => "This session is busy. Try again.",
+                mpsc::error::TrySendError::Closed(_) => NOT_RUNNING,
             })?;
         live.pending
             .insert(id, (session.to_owned(), request, conversation));
@@ -158,8 +178,17 @@ pub(super) fn deliver(
     epoch: &str,
     request: String,
     conversation: String,
-    event: BtwEventPayload,
+    mut event: BtwEventPayload,
 ) {
+    if let BtwEventPayload::Error {
+        cause: Some(cause), ..
+    } = &mut event
+    {
+        cause.detail = crate::observability::redact_message(&cause.detail)
+            .chars()
+            .take(MAX_BTW_CAUSE_CHARS)
+            .collect();
+    }
     if super::foreign_session(shared, session) || shared.shutdown.load(Ordering::Acquire) {
         return;
     }
@@ -177,6 +206,39 @@ pub(super) fn deliver(
 mod tests {
     use super::*;
     use crate::core::{Hub, Outbound, SessionOrigin};
+
+    #[test]
+    fn btw_is_not_offered_where_the_claude_launcher_refuses_it() {
+        let hub = Hub::new();
+        let mut worker = super::super::tests::snapshot("s");
+        worker.btw = Some(BtwCapabilities {
+            supported: true,
+            streaming: true,
+            multi_turn: true,
+            cancel: true,
+            promote_native: false,
+        });
+        let runtime = RemoteRuntime::for_test(hub, vec![worker.clone()]);
+        runtime.connect_for_test();
+        runtime
+            .shared
+            .protocol
+            .store(BTW_PROTOCOL_VERSION, Ordering::Release);
+        let mut offer = |provider: &str, phase: Option<&str>| {
+            let launch = worker.launch.as_mut().unwrap();
+            launch.provider = provider.into();
+            launch.execution_binding = phase.map(|phase| {
+                crate::execution_environment::ExecutionBinding::from_record(
+                    serde_json::json!({"schema": 1, "phase": phase}),
+                )
+            });
+            offered(&runtime.shared, &worker).is_some()
+        };
+        assert!(offer("claude-code", None));
+        assert!(offer("claude-code", Some("colocated_v1")));
+        assert!(!offer("claude-code", Some("bound")));
+        assert!(offer("codex", Some("bound")));
+    }
 
     #[tokio::test]
     async fn btw_requires_live_negotiated_epoch_and_never_replays() {

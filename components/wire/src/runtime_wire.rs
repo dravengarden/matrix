@@ -72,12 +72,35 @@ pub struct BtwExchange {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BtwEventPayload {
     Started,
-    Status { status: String },
-    Delta { text: String },
-    Completed { answer: String, synthetic: bool },
+    Status {
+        status: String,
+    },
+    Delta {
+        text: String,
+    },
+    Completed {
+        answer: String,
+        synthetic: bool,
+    },
     Cancelled,
-    Error { message: String },
+    Error {
+        /// Plain words for the person who asked.
+        message: String,
+        /// For the Controller's log only; never forwarded to a client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<BtwErrorCause>,
+    },
 }
+
+/// Why the provider refused a side question. `detail` is bounded and carries
+/// no question, answer or credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BtwErrorCause {
+    pub code: i32,
+    pub detail: String,
+}
+
+pub const MAX_BTW_CAUSE_CHARS: usize = 200;
 
 pub use crate::post_edit_inspect::{
     POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
