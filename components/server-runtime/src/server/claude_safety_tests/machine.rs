@@ -289,6 +289,11 @@ impl Machine {
         self.0.lock().refused_starts.insert(session.into(), refusal);
     }
 
+    /// What the session's worker was started with.
+    pub(super) fn launched(&self, session: &str) -> Option<StartSession> {
+        self.0.lock().workers.get(session)?.launch.clone()
+    }
+
     pub(super) fn launches(&self) -> usize {
         self.0.lock().launches
     }

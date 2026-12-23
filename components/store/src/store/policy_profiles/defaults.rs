@@ -2,7 +2,8 @@
 //! truth for routing, including ordering, null resets and effort defaults.
 use super::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::canonical};
 use crate::store::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql, portolan::defaults,
+    PostgresStorage, SqliteStorage, Store, agents::source::ProfileHead, observed_sql as sql,
+    portolan::defaults,
 };
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
@@ -140,20 +141,14 @@ impl Store {
         legacy: EffectivePolicy,
     ) -> Result<Floor> {
         let id = identity(owner, provider)?;
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(HEAD)
-                    .bind(owner)
-                    .bind(&id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let row: Option<(i64, String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
-        if let Some((n, payload, digest)) = row {
+        let row = self.catalog().profile_head(owner, &id).await?;
+        if let Some(ProfileHead {
+            revision: n,
+            payload,
+            digest,
+            ..
+        }) = row
+        {
             let (1, Resource::Defaults { policy, .. }) =
                 serde_json::from_str::<(u8, Resource)>(&payload)?
             else {

@@ -913,7 +913,8 @@ send what the ledger holds, therefore the host has to refuse it.
 
 ### Moving the catalog
 
-Design only; no actor is written yet. The tables named "catalog" are four things.
+No actor is written yet. The old answers are recorded, and the rules and most
+reads outside a change are in one place each. The tables named "catalog" are four things.
 Rows are from the live database of 2026-12-22.
 
 | Tables | What they are | Rows | Goes to |
@@ -1003,15 +1004,25 @@ read it. A person starts it; no release or restart does.
 
 **Order.**
 
-1. Record the old behavior: answers of every function that touches these tables,
-   over random changes, with errors; a test that names the files with such SQL.
-2. Take out the pure rules and the single source. Behavior the same, no move.
-3. Build actor, rows and import, not connected. Needs `agents` in the same track.
+1. Done: `store/agents/sequence.rs` runs random changes, with errors and damaged
+   rows, and compares all answers, rows and policy snapshots by digest. A test
+   names the files with such SQL.
+2. Done: `agents/rules.rs`, `policy_profiles/rules.rs` and `agents/source.rs`.
+   Behavior the same, no move. Not in the source yet: reads that join other
+   tables (supply, admission shadow, session agents, the target of a binding,
+   Portolan baseline, Store copy).
+3. Build actor, rows and import, not connected. `agents` belongs to this track.
 4. Add the barrier. Run both sources side by side in tests.
 5. Move, on request, after Claude sessions (Stage 8). Supply follows accounts.
 
-**What proves that Claude sees the same.** These tests do not exist yet. Step 1
-writes them against the old code, and step 3 runs them against both sources:
+**What proves that Claude sees the same.** `claude_safety_tests/launch.rs::a_claude_launch_from_the_catalog_is_unchanged`
+records one launch from an Agent of the catalog: definition, resources, policy
+snapshot with its digest, and the `StartSession` that a fake Machine gets.
+`a_claude_launch_with_a_skill_and_a_server_is_unchanged` does the same with a
+Skill and an MCP server, and records the tools that the Machine is asked for.
+`store/agents/sequence/adoption.rs` shows when the approval for a wider pin is
+asked, and that a refused adoption or replacement writes nothing. Step 3 adds the
+comparison of both sources:
 
 - `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:
   random Agents, profiles, Skills, bindings and routes. Compares the bytes of the

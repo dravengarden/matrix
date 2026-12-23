@@ -92,7 +92,16 @@ impl Fixture {
         }
         let service_config = Handle::new(Config::defaults(Scope::Service));
         let runtime_router = RuntimeRouter::new();
-        let machine_control = Arc::new(MachineControl::default());
+        // A Machine prepares MCP servers only for a real Service ID.
+        let machine_control = if crate::service_identity::valid_service_id(service) {
+            std::fs::write(path.join("service-id"), service).unwrap();
+            let identity = crate::service_identity::load_or_create(path).unwrap();
+            assert_eq!(identity.as_str(), service);
+            MachineControl::new(identity)
+        } else {
+            MachineControl::default()
+        };
+        let machine_control = Arc::new(machine_control);
         let desired_components = Arc::new(DesiredComponentSource::load(None, 0).unwrap());
         let component_convergence = Arc::new(ConvergenceState::default());
         let convergence_freeze = Arc::new(ConvergenceFreeze::new(path));
