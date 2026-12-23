@@ -81,9 +81,11 @@ async fn promote(
         .await
         .map_err(|e| e.message)?;
     let draft_id = seed(&state.hub, &session_id, request.title, draft, &caller)?;
-    lineage::flush_store_barrier(&state).await.map_err(|e| {
-        format!("Fork {session_id} created but draft persistence could not be confirmed ({e})")
-    })?;
+    lineage::flush_store_barrier(&state, &[&session_id])
+        .await
+        .map_err(|e| {
+            format!("Fork {session_id} created but draft persistence could not be confirmed ({e})")
+        })?;
     Ok(serde_json::json!({"session_id":session_id,"draft_id":draft_id}))
 }
 

@@ -1,5 +1,5 @@
 import type {
-  ClioStorageHealth,
+  StoreHealth,
   ObservabilityOverview,
   ObservabilityWindow,
   RuntimeIncident,
@@ -112,7 +112,7 @@ export const incidentFixture: RuntimeIncident = {
   trace_id: "s:sess-fixture123",
 };
 
-function storeFixture(overrides: Partial<ClioStorageHealth> = {}): ClioStorageHealth {
+function storeFixture(overrides: Partial<StoreHealth> = {}): StoreHealth {
   return {
     available: true,
     bytes_used: 3 * MIB,
@@ -127,7 +127,6 @@ function storeFixture(overrides: Partial<ClioStorageHealth> = {}): ClioStorageHe
     },
     oldest_record_ms: OBSERVED_AT - 8 * DAY,
     retention_limited: false,
-    degraded_layout: false,
     evictions: 2,
     expired_records: 17,
     maintained_ms: OBSERVED_AT - 60_000,
@@ -171,15 +170,11 @@ export function overviewFixture(window: ObservabilityWindow = "24h"): Observabil
           retain_seconds: 14 * 86_400,
           rotate_seconds: 86_400,
           segment_bytes: 8 * MIB,
-          max_bytes: 64 * MIB,
-          zstd_level: 3,
+          max_bytes: 512 * MIB,
         },
         oldest_record_ms: oldest,
         retention_limited: true,
-        degraded_layout: true,
-        evictions: 2,
-        eviction_observation_failures: 1,
-        health: { ...frontend.health, accepted_events: 780 },
+        health: { accepted: 120, accepted_events: 780, refused: 3, dropped: 5, errors: 1 },
       },
       controller_logs: storeFixture({ bytes_used: 0, segment_count: 0, oldest_record_ms: null }),
       runtime: {
@@ -257,7 +252,6 @@ export function overviewFixture(window: ObservabilityWindow = "24h"): Observabil
     ui_anomalies: {
       oldest_record_ms: oldest,
       retention_limited: true,
-      degraded_layout: true,
       truncated: false,
       issues: [],
     },
@@ -275,7 +269,6 @@ export function anomaliesFixture(window: ObservabilityWindow = "24h"): UiAnomaly
     to_ms: OBSERVED_AT,
     items: [anomalyFixture, secondAnomaly],
     oldest_record_ms: oldest,
-    degraded_layout: true,
     retention_limited: true,
     truncated: false,
     issues: [],

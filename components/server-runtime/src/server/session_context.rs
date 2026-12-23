@@ -1078,7 +1078,7 @@ async fn transfer_pending_durably(
     use crate::core::session_continuation::PendingTransferBegin;
     for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
         let _locks = lock_pending_pair(&state.hub, source, destination).await;
-        lineage::flush_store_barrier(state).await?;
+        lineage::flush_store_barrier(state, &[source, destination]).await?;
         let plan = match state.hub.begin_transfer_pending_on_replace(
             source,
             destination,
@@ -1121,7 +1121,7 @@ async fn transfer_pending_durably(
         let carried = plan.carried_queue_ids.clone();
         let needs_flush = state.hub.commit_transfer_pending_memory(plan);
         if needs_flush {
-            lineage::flush_store_barrier(state).await?;
+            lineage::flush_store_barrier(state, &[source, destination]).await?;
         }
         return Ok(carried);
     }

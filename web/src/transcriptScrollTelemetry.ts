@@ -1,5 +1,5 @@
 // Fine-grained, zero-reflow Transcript scroll diagnostics routed into the
-// async Clio LogFs pipeline (`uiTelemetry.ts`).
+// async UI log pipeline (`uiTelemetry.ts`).
 //
 // Reads zero DOM layout properties on its own — callers pass scalar values
 // (`scrollTop`, `scrollHeight`, `clientHeight`) they have already read.

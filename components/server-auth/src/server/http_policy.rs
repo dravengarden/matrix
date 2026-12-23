@@ -1183,7 +1183,7 @@ mod observability_policy_tests {
     use super::*;
 
     #[tokio::test]
-    async fn clio_and_upgrade_overview_routes_require_product_or_admin_operator() {
+    async fn observability_and_upgrade_overview_routes_require_product_or_admin_operator() {
         use crate::admin::{AdminAccount, AdminIdentities, AdminRole, AdminSessionRecord};
         use crate::store::{ProductApiToken, ProductUser};
         let paths = [

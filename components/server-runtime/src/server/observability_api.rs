@@ -483,10 +483,9 @@ pub async fn api_otlp(
     }
 }
 
-/// Best-effort ingestion for high-detail client UI diagnostics (Transcript
-/// scroll and RichText composer) stored in a dedicated Clio `LogFs` directory.
-/// A success acknowledges durable evidence (or its exact earlier receipt);
-/// bounded admission and write failures are retryable on the idle lane.
+/// Takes the diagnostic records of the browser UI. A success says that the
+/// store has them, or that this Matrix has no store for them. Any other
+/// outcome of the store can be retried on the idle lane.
 pub async fn api_ui_logs(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
@@ -524,7 +523,7 @@ pub async fn api_ui_logs(
         .await
     {
         Ok(
-            crate::ui_logs::UiLogAdmission::Accepted(_) | crate::ui_logs::UiLogAdmission::Duplicate,
+            crate::ui_logs::UiLogAdmission::Accepted(_) | crate::ui_logs::UiLogAdmission::Discarded,
         ) => StatusCode::NO_CONTENT.into_response(),
         Ok(crate::ui_logs::UiLogAdmission::Dropped) => {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
@@ -912,29 +911,42 @@ mod analytical_tests {
         .unwrap()
     }
 
+    /// UI logs whose store answers every statement with `rows`.
+    fn ui_logs(dir: &std::path::Path, rows: &Value) -> cowboy::ui_logs::UiLogs {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let program = dir.join("vela");
+        let answer = json!({"coverage":"complete", "truncated":false, "rows":rows});
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ncat > /dev/null\necho '{answer}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cowboy::ui_logs::UiLogs::new(
+            "http://127.0.0.1:1",
+            crate::vela::sql::Reader::new(program, dir.into()),
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn legacy_pwa_observability_projection_keeps_its_closed_domain_enum() {
         let mut fixture = super::super::peer_notices::tests::fixture().await;
-        let dir = fixture._root.path().join("ui-evidence");
-        let writer = cowboy::ui_logs::UiLogWriter::start(dir.clone(), Default::default()).unwrap();
-        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer;
         let now = chrono::Utc::now().timestamp_millis() - 1000;
         let owner = cowboy::ui_logs::signal_owner_key("observer-test");
-        let records = [
+        let rows = [
             "signals.client_dropped",
             "network.anomaly.ws_close_abnormal",
         ]
-        .into_iter()
         .map(|code| {
-            json!({"service":"cowboy-web-ui", "ts_ms":now,
-                "level":"warning","code":code,"msg":"fixture", "fields":{"owner":owner,
-                    "surface":"desktop","build":"fixture"}})
-            .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-            + "\n";
-        std::fs::write(dir.join("active.jsonl"), records).unwrap();
+            json!({"oldest_ms":now, "total":2, "count":1, "latest_ms":now, "ts_ms":now,
+                "key":"0".repeat(32), "severity":"warning", "code":code,
+                "owner":owner, "first_owner":owner, "last_owner":owner,
+                "surface":"desktop", "build":"fixture"})
+        });
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs =
+            ui_logs(fixture._root.path(), &json!(rows));
         let app = Router::new()
             .route(
                 "/api/observability/overview",
@@ -1003,12 +1015,10 @@ mod analytical_tests {
     #[tokio::test]
     async fn signal_upload_rejects_replaced_dataset_even_for_same_principal() {
         let mut fixture = super::super::peer_notices::tests::fixture().await;
-        let writer = cowboy::ui_logs::UiLogWriter::start(
-            fixture._root.path().join("ui-evidence"),
-            Default::default(),
-        )
-        .unwrap();
-        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer;
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = ui_logs(
+            fixture._root.path(),
+            &json!([{"oldest_ms":null, "total":0}]),
+        );
         let app = Router::new()
             .route("/api/telemetry/ui-logs", post(api_ui_logs))
             .with_state(fixture.state.clone());
@@ -1030,13 +1040,11 @@ mod analytical_tests {
     #[tokio::test]
     async fn analytical_http_gui_preset_alias_cache_and_fixed_rejections() {
         let mut fixture = super::super::peer_notices::tests::fixture().await;
-        // Empty but readable UI evidence makes the preset observation cacheable.
-        let writer = cowboy::ui_logs::UiLogWriter::start(
-            fixture._root.path().join("ui-evidence"),
-            Default::default(),
-        )
-        .unwrap();
-        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer.clone();
+        // An empty but readable store of UI logs makes the preset observation cacheable.
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = ui_logs(
+            fixture._root.path(),
+            &json!([{"oldest_ms":null, "total":0}]),
+        );
         let app = Router::new()
             .route(
                 "/api/observability/overview",
@@ -1109,6 +1117,5 @@ mod analytical_tests {
             body(busy).await,
             json!({"error":cowboy::analytical_query::BUSY_ERROR})
         );
-        writer.drain().await;
     }
 }

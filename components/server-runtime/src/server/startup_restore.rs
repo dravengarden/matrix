@@ -84,6 +84,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // missing worker become Interrupted.
     hub.set_residency_store(store.clone());
     hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_projections);
+    ledger::keep_moved_output(store, hub).await?;
     super::library::transfers::hold_open(store, hub).await?;
     lap!("hub_restore");
     let dispatches = store

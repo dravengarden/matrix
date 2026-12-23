@@ -69,6 +69,8 @@ struct State {
     lost_prompt: Option<String>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
+    /// Still answer commands while it does.
+    answers: bool,
     /// Lose every acknowledgement of an event, so that it is sent again.
     loses_acks: bool,
     /// Those that were lost: session and sequence.
@@ -218,6 +220,12 @@ impl Machine {
         self.0.lock().holds_events = hold;
     }
 
+    /// The Controller hears that its commands arrived, also while it hears of
+    /// no event.
+    pub(super) fn answer_commands(&self, answer: bool) {
+        self.0.lock().answers = answer;
+    }
+
     pub(super) fn lose_acks(&self, lose: bool) {
         self.0.lock().loses_acks = lose;
     }
@@ -229,6 +237,36 @@ impl Machine {
         let lost = state.lost_acks.iter();
         lost.filter(|(id, seq)| id == session && *seq >= last)
             .count()
+    }
+
+    /// The events of `session` that are not acknowledged.
+    pub(super) fn unread(&self, session: &str) -> usize {
+        self.0.lock().workers[session].unread.len()
+    }
+
+    pub(super) fn last_seq(&self, session: &str) -> u64 {
+        self.0.lock().workers[session].last_seq
+    }
+
+    pub(super) fn connections(&self) -> usize {
+        self.0.lock().connections
+    }
+
+    /// The worker of `session` writes a message.
+    pub(super) fn say(&self, session: &str, id: &str, text: &str) {
+        let update = json!({
+            "sessionUpdate": "agent_message_chunk", "messageId": id,
+            "content": {"type": "text", "text": text},
+        });
+        let cmid = None;
+        let event = RuntimeEvent::Update { update, cmid };
+        self.0.lock().event(session, event);
+    }
+
+    /// Lose the last event of `session`, as a worker's damaged buffer would.
+    pub(super) fn lose_last_event(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unread.pop();
     }
 
     /// Every event of `session` counts as acknowledged.
@@ -517,7 +555,7 @@ fn fail_start(state: &mut State, id: String, command: String, how: Reported, det
 }
 
 fn acknowledge(state: &State, session_id: String, command_id: String) {
-    if state.holds_events {
+    if state.holds_events && !state.answers {
         return;
     }
     state.send(Frame::CommandAck {

@@ -39,6 +39,7 @@ mod deleted_session_cleanup;
 mod direct_era;
 mod runtime_cleanup;
 mod session_agents;
+mod session_replay;
 pub(crate) use runtime_cleanup::execution_namespace_root;
 mod crashed_drain;
 pub mod deletions;
@@ -413,6 +414,8 @@ struct Broker {
     cutover_launches: Arc<tokio::sync::Semaphore>,
     controller: Mutex<Option<Controller>>,
     workers: Mutex<HashMap<String, WorkerPeer>>,
+    /// A leaf lock.
+    session_replays: Mutex<session_replay::Replays>,
     pending_commands: Mutex<HashMap<String, VecDeque<WorkerCommand>>>,
     trace_spans: Mutex<crate::runtime_trace::MachineSpans>,
     sessions: Mutex<HashMap<String, StartSession>>,
@@ -524,6 +527,7 @@ impl Broker {
             browsers: None,
             controller: Mutex::new(None),
             workers: Mutex::new(HashMap::new()),
+            session_replays: Mutex::default(),
             pending_commands: Mutex::new(HashMap::new()),
             trace_spans: Mutex::default(),
             sessions: Mutex::new(HashMap::new()),
@@ -3843,6 +3847,18 @@ async fn handle_core(
                         session_id,
                         worker_epoch,
                         runtime_seq,
+                    );
+                }
+                Frame::Replay {
+                    session_id,
+                    worker_epoch,
+                    ..
+                } => {
+                    broker.replay_session_for_controller(
+                        lease,
+                        &session_id,
+                        &worker_epoch,
+                        Instant::now(),
                     );
                 }
                 Frame::Heartbeat => {

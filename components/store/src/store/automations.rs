@@ -1,6 +1,6 @@
 //! What automations still have in this Store: their types and grants, the push
-//! settings of browsers, and the rows of earlier releases for the import. The
-//! automations themselves are actors (`docs/automations.md` §5).
+//! settings of browsers, and the rows of earlier releases. The automations
+//! themselves are actors (`docs/automations.md` §5).
 
 mod binding;
 pub use binding::{
@@ -9,14 +9,13 @@ pub use binding::{
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used)]
 pub mod fixtures;
-mod import;
-pub use import::LegacyAutomation;
 mod push;
 pub mod types;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 pub use types::{
     AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, AdvanceScheduleNeutralInput,
     ApprovalChallengeRecord, ApprovalStatus, AutomationMachineFenceRecord,
@@ -38,6 +37,18 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// The IDs of the automations that an earlier release kept here. Each has
+    /// an actor now. Nothing else reads these rows, and nothing writes them.
+    pub async fn old_automations(&self) -> Result<Vec<String>> {
+        const IDS: &str = "SELECT id FROM automations ORDER BY id";
+        let found: Vec<(String,)> = match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(IDS).fetch_all(&db.pool).await,
+            StorageBackend::Sqlite(db) => sql::query_as(IDS).fetch_all(&db.pool).await,
+        }
+        .context("read the automations of earlier releases")?;
+        Ok(found.into_iter().map(|(id,)| id).collect())
+    }
+
     pub async fn automation_push_targets(
         &self,
         owner: &str,

@@ -1,4 +1,4 @@
-//! Facts in the order they were written, for a copy in another store.
+//! Facts in the order they were written, to send them to Vela.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,14 @@ use crate::store::{Store, observed_sql as sql};
 pub struct EvalCopyCursor {
     pub ingested_at_ms: i64,
     pub fact_id: String,
+}
+
+/// The facts that were not sent yet.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct EvalUnsent {
+    pub facts: i64,
+    pub oldest_observed_ms: Option<i64>,
+    pub oldest_ingested_ms: Option<i64>,
 }
 
 /// A fact as stored. Its family can be one that this release does not know.
@@ -67,9 +75,10 @@ impl EvalStoredFact {
 }
 
 impl Store {
-    /// The next facts after `after` that were written before `until_ms`. A
-    /// transaction stamps its facts while it writes them, so `until_ms` must be
-    /// further back than the longest one takes.
+    /// The next facts after `after` that were written before `until_ms`. Where
+    /// writes run beside each other, a transaction stamps its facts before
+    /// others can see them, so `until_ms` must be further back than the longest
+    /// one takes. Where they are serialized, there is no need to wait.
     pub async fn eval_facts_after(
         &self,
         after: &EvalCopyCursor,
@@ -87,6 +96,48 @@ impl Store {
         .bind(&after.fact_id)
         .bind(limit)
         .fetch_all(pool)
+        .await)?)
+    }
+
+    /// Whether one connection makes all writes, so that the times of the
+    /// facts are in the order in which they become visible.
+    pub fn eval_writes_are_serialized(&self) -> bool {
+        matches!(self.eval_ledger(), Ok(EvalLedger::Sqlite(_)))
+    }
+
+    pub async fn eval_unsent_facts(&self, lane: &str) -> Result<EvalUnsent> {
+        let sent = self.eval_copy_cursor(lane).await?;
+        Ok(read_ledger!(self.eval_ledger()?, |pool| sql::query_as(
+            "SELECT COUNT(*) AS facts, MIN(observed_at_ms) AS oldest_observed_ms,
+                MIN(ingested_at_ms) AS oldest_ingested_ms
+             FROM eval_facts
+             WHERE ingested_at_ms >= $1 AND (ingested_at_ms > $1 OR fact_id > $2)"
+        )
+        .bind(sent.ingested_at_ms)
+        .bind(&sent.fact_id)
+        .fetch_one(pool)
+        .await)?)
+    }
+
+    /// The id and time of the newest fact that was sent more than a minute
+    /// before `now`. Vela must have it.
+    pub async fn eval_sent_fact(&self, lane: &str, now: i64) -> Result<Option<(String, i64)>> {
+        const SETTLED_MS: i64 = 60_000;
+        // Vela can have dropped a fact from long ago.
+        const RECENT_MS: i64 = 30 * super::EVAL_DAY_MS;
+        let sent = self.eval_copy_cursor(lane).await?;
+        Ok(read_ledger!(self.eval_ledger()?, |pool| sql::query_as(
+            "SELECT fact_id, observed_at_ms FROM eval_facts
+             WHERE ingested_at_ms <= $1 AND (ingested_at_ms < $1 OR fact_id <= $2)
+                AND ingested_at_ms < $3 AND observed_at_ms >= $4 AND observed_at_ms <= $5
+             ORDER BY ingested_at_ms DESC, fact_id DESC LIMIT 1"
+        )
+        .bind(sent.ingested_at_ms)
+        .bind(&sent.fact_id)
+        .bind(now - SETTLED_MS)
+        .bind(now - RECENT_MS)
+        .bind(now)
+        .fetch_optional(pool)
         .await)?)
     }
 

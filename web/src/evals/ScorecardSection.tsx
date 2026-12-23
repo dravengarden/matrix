@@ -25,7 +25,6 @@ import {
   freshnessLabel,
   omittedLabel,
   scorecardCsv,
-  tierLabel,
 } from "./model";
 import type { EvalsRead } from "./useEvalsWorkspace";
 import { FilterPills } from "../observability/DashboardPrimitives";
@@ -172,7 +171,7 @@ function MetricCards({
             />
             <Text role="micro" tone="secondary" tabular>
               n {formatCount(metric.n_units)} / {formatCount(metric.n_events)} ·{" "}
-              {tierLabel(metric.tier)} · {coverageText(metric)}
+              {coverageText(metric)}
             </Text>
           </Stack>
         </ButtonBase>
@@ -217,7 +216,6 @@ function DomainTable({
             "Estimate · 95% CI",
             "n sessions / events",
             "Δ vs previous",
-            "Tier",
             "Coverage",
             "Trend",
           ]}
@@ -250,9 +248,6 @@ function DomainTable({
               unavailable={metric.delta_unavailable}
               unit={metric.unit}
             />,
-            <Text key="tier" role="caption">
-              {tierLabel(metric.tier)}
-            </Text>,
             <Text key="coverage" role="micro" tone="secondary">
               {coverageText(metric)}
             </Text>,

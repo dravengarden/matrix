@@ -841,6 +841,25 @@ impl TranscriptWriter {
         }
     }
 
+    /// Make the unsaved changes of one session due now, for whoever waits for
+    /// them. A failed commit keeps its delay.
+    pub fn flush_session(&mut self, session_id: &str) {
+        if let Some(session) = self.sessions.get_mut(session_id)
+            && session.due_ms.is_some()
+        {
+            session.due_ms = Some(i64::MIN);
+        }
+    }
+
+    /// About how much of the session is not durable. `None` when all of it is.
+    #[must_use]
+    pub fn unsaved(&self, session_id: &str) -> Option<usize> {
+        let session = self.sessions.get(session_id)?;
+        let cut: usize = session.outstanding.iter().map(|cut| cut.bytes).sum();
+        (session.due_ms.is_some() || !session.outstanding.is_empty())
+            .then_some(cut.saturating_add(session.unsaved_bytes))
+    }
+
     /// When [`Self::prepare`] next has work. `None` when nothing is unsaved,
     /// or until the commit in flight is reported.
     #[must_use]

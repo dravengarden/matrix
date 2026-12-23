@@ -51,7 +51,8 @@ impl Filters {
         })
     }
 
-    pub fn matches<'a>(&self, dimension: impl Fn(&'static str) -> Option<&'a str>) -> bool {
+    /// The conditions on the envelope of a fact.
+    pub(super) fn sql(&self) -> Result<Vec<String>, super::Failure> {
         [
             ("provider", &self.provider),
             ("model", &self.model),
@@ -61,11 +62,14 @@ impl Filters {
             ("machine_id", &self.machine_id),
         ]
         .into_iter()
-        .all(|(name, values)| {
-            values
-                .as_ref()
-                .is_none_or(|values| dimension(name).is_some_and(|value| values.contains(value)))
+        .filter_map(|(name, values)| Some((name, values.as_ref()?)))
+        .map(|(name, values)| {
+            super::sql::one_of(
+                &format!("attributes ->> '{name}'"),
+                values.iter().map(String::as_str),
+            )
         })
+        .collect()
     }
 }
 

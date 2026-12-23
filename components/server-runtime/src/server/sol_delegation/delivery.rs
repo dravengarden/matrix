@@ -73,7 +73,11 @@ async fn persist(
 ) -> Result<(), &'static str> {
     let store = store.ok_or(UNAVAILABLE)?;
     if hub.has_store_writer() {
-        let receipt = hub.store_barrier().ok_or(UNAVAILABLE)?;
+        let receipt = match crate::core::settings_keys::session_setting_id(key) {
+            Some(session) => hub.store_barrier_for(&[session]),
+            None => hub.store_barrier(),
+        };
+        let receipt = receipt.ok_or(UNAVAILABLE)?;
         if !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(10), receipt).await,
             Ok(Ok(Ok(true)))

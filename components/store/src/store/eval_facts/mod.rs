@@ -3,15 +3,12 @@
 pub mod capture;
 mod copy_out;
 pub mod events_map;
-pub mod exemplars;
 pub mod families;
+mod health;
 mod ledger;
 pub mod metric_registry;
 mod retention;
-mod rollups;
-mod session_rollups;
 mod sqlite;
-mod tier_reads;
 mod vocabulary;
 
 #[cfg(test)]
@@ -29,19 +26,13 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::{ObservedStorageMetrics, StorageBackend, Store};
-pub use copy_out::{EvalCopyCursor, EvalStoredFact};
+pub use copy_out::{EvalCopyCursor, EvalStoredFact, EvalUnsent};
 pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
+pub use health::{EvalHealthCounts, EvalLaneCounts};
 pub use ledger::{EvalDigestKind, EvalProjectorError, EvalProjectorState};
 pub use retention::{
-    EVAL_DAY_MS, EVAL_HOUR_MS, EvalAccountWindow, EvalHealthCounts, EvalRollup, EvalRollupGrain,
-    eval_day_start,
-};
-pub use rollups::EvalRollupMeasure;
-pub use session_rollups::{EvalSessionRollupBudget, EvalSessionRollupMaintenance};
-pub use tier_reads::{
-    EVAL_ROLLUP_PAGE_SIZE, EvalReadSnapshot, EvalRollupPage, EvalRollupRow,
-    EvalSessionRollupCoverage, EvalSessionRollupDay, EvalSessionRollupRow,
+    EVAL_DAY_MS, EVAL_HOUR_MS, EVAL_PRUNE_BATCH, EvalAccountWindow, eval_day_start,
 };
 
 pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};

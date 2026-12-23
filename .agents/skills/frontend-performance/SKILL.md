@@ -1,6 +1,6 @@
 ---
 name: frontend-performance
-description: Continuously audit, reproduce, optimize, and guard Matrix frontend performance using Hawk's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
+description: Continuously audit, reproduce, optimize, and guard Matrix frontend performance using Hawk's auto-rotated aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
 ---
 
 # Matrix continuous frontend performance optimization
@@ -8,7 +8,7 @@ description: Continuously audit, reproduce, optimize, and guard Matrix frontend 
 Keep this skill canonical in the Matrix repository at
 `.agents/skills/frontend-performance`. Follow the ratified normative specs:
 
-- App budgets, verification tracks, and Clio auto-rotation contract:
+- App budgets, verification tracks, and auto-rotation contract:
   [Frontend measurement and acceptance budgets](../../../specs/ui/web/performance-budgets.md)
   and [deterministic shell performance](../../../specs/ui/web/shell-continuity-and-perf.md)
 - Monitor operations, admission, and same-build A/B acceptance:
@@ -23,13 +23,13 @@ Keep this skill canonical in the Matrix repository at
 Run this closed loop whenever investigating reported lag, auditing a release, or
 executing a scheduled performance review:
 
-### 1. Observe (aggregate-only, local-first Clio)
+### 1. Observe (aggregate-only, local-first)
 - Verify collection health first (never assume live telemetry is flowing):
   - `telemetry.frontend_performance_pilot` and `telemetry.frontend_performance_scope`
     in live service configuration.
   - Auto-rotation health in `/var/lib/matrix/frontend-performance/store.json`
-    (30d / 1 MiB segment / 16 MiB cap) and `/var/lib/matrix/ui-logs/policy.json`
-    (14d / 8 MiB segment / 64 MiB zstd).
+    (30d / 1 MiB segment / 16 MiB cap) and `storage.ui_logs` of the
+    observability overview (stream `matrix-web-ui` in Vela).
   - Active timers: `matrix-frontend-performance-daily.timer` and
     `matrix-frontend-performance-observe.timer`.
 - Read the bounded local diagnostics with Matrix MCP (operator only):
@@ -91,7 +91,7 @@ executing a scheduled performance review:
 - Ship following the repo's release procedure (web-only fixes activate
   `matrix-web-release` without restarting Controller; new `PerformanceMonitor`
   operations must ship Controller admission before Web emission).
-- Verify matching post-deploy field cohorts in the Clio diagnostics and daily reports
+- Verify matching post-deploy field cohorts in the diagnostics and daily reports
   over the following 1–7 days.
 - Ratchet `ci-count` / `ci-static` baselines downward once verified; tighten
   wall-clock `lab` budgets only from clean-host `K >= 5` trial distributions
