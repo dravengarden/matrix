@@ -238,3 +238,43 @@ async fn an_event_with_a_save_ends_after_it() {
     let marks: Vec<_> = written.iter().filter(|one| *one != "row").collect();
     assert_eq!(marks, ["begin", "end", "begin", "end 5"]);
 }
+
+#[tokio::test]
+async fn output_that_cannot_be_stored_stays_with_the_machine() {
+    let mut world = world();
+    for seq in 5..1_029 {
+        world.event("moved", "w", seq).await;
+        assert_eq!(world.written().len(), 3, "{seq}");
+    }
+    assert!(world.hub.history_unavailable("moved").is_none());
+    for seq in [1_029, 1_030, 1_029] {
+        world.event("moved", "w", seq).await;
+    }
+    assert!(world.written().is_empty(), "not projected");
+    assert!(world.acknowledged().is_empty());
+    assert!(!world.hub.output_is_held("moved"));
+    let reason = world.hub.history_unavailable("moved");
+    assert_eq!(reason, Some(crate::core::OUTPUT_NOT_STORED));
+    assert!(world.hub.release_history("moved").is_none(), "not over");
+    world.event("old", "w", 1).await;
+    assert_eq!(world.acknowledged(), [1]);
+    world.stored(1_028).await;
+    assert_eq!(world.acknowledged(), [1_028]);
+}
+
+/// A replay can come faster than the store writer runs. A row that its queue
+/// refuses would be lost.
+#[tokio::test]
+async fn a_full_store_queue_loses_no_row() {
+    let mut world = world();
+    for seq in 5..200 {
+        world.event("moved", "w", seq).await;
+    }
+    assert!(!world.hub.output_is_held("moved"));
+    assert!(world.hub.output_is_paused("moved"));
+    let written = world.written();
+    let rows = written.iter().filter(|one| *one == "row").count();
+    let last = format!("end {}", 4 + rows);
+    assert!(rows > 30, "{rows}");
+    assert_eq!(written.last(), Some(&last));
+}

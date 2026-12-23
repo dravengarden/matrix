@@ -70,6 +70,10 @@ struct State {
     loses_acks: bool,
     /// Those that were lost: session and sequence.
     lost_acks: Vec<(String, u64)>,
+    /// How many requests to repeat the events of one session are dropped.
+    drops_replays: usize,
+    /// Those requests, with the session.
+    replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -223,6 +227,18 @@ impl Machine {
 
     pub(super) fn lose_acks(&self, lose: bool) {
         self.0.lock().loses_acks = lose;
+    }
+
+    /// Drop the next requests to repeat events without an answer, as a Machine
+    /// does that just repeated them. One from before `Frame::Replay` was
+    /// accepted drops all.
+    pub(super) fn drop_replays(&self, count: usize) {
+        self.0.lock().drops_replays = count;
+    }
+
+    /// The sessions whose events the Controller requested again.
+    pub(super) fn replays(&self) -> Vec<String> {
+        self.0.lock().replays.clone()
     }
 
     /// How often the last event of `session` was acknowledged in vain.
@@ -427,18 +443,25 @@ impl Machine {
         let machine = self.clone();
         tokio::spawn(async move {
             let mut reader = FrameReader::new(reader);
-            loop {
-                tokio::select! {
-                    frame = outgoing.recv() => {
-                        let Some(frame) = frame else { return };
-                        if write_frame(&mut writer, &frame).await.is_err() { return }
-                    }
-                    frame = reader.next() => {
-                        let Ok(Some(frame)) = frame else { return };
-                        if machine.0.lock().connections != current { return }
-                        machine.receive(frame);
+            // Apart, as in the broker: both sides may write much at once.
+            let write = async {
+                while let Some(frame) = outgoing.recv().await {
+                    if write_frame(&mut writer, &frame).await.is_err() {
+                        return;
                     }
                 }
+            };
+            let read = async {
+                while let Ok(Some(frame)) = reader.next().await {
+                    if machine.0.lock().connections != current {
+                        return;
+                    }
+                    machine.receive(frame);
+                }
+            };
+            tokio::select! {
+                () = write => {}
+                () = read => {}
             }
         });
         controller
@@ -480,6 +503,23 @@ impl Machine {
                     state.lost_acks.push((session_id, runtime_seq));
                 } else if let Some(worker) = state.workers.get_mut(&session_id) {
                     worker.unread.retain(|(seq, _)| *seq > runtime_seq);
+                }
+            }
+            Frame::Replay {
+                session_id,
+                worker_epoch,
+                ..
+            } => {
+                state.replays.push(session_id.clone());
+                if state.drops_replays > 0 {
+                    state.drops_replays -= 1;
+                    return;
+                }
+                let worker = state.workers.get(&session_id);
+                let worker = worker.filter(|worker| epoch(worker) == worker_epoch);
+                for (seq, event) in worker.iter().flat_map(|worker| &worker.unread) {
+                    let worker = worker.unwrap();
+                    state.send(event_frame(&session_id, worker, *seq, event.clone()));
                 }
             }
             Frame::CoreCommand { command } => command_received(&mut state, command),

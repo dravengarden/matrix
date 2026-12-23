@@ -139,7 +139,9 @@ pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Resul
     if !hub.output_is_in_ledger(session_id) {
         return Ok(());
     }
-    may_delete(hub, session_id)?;
+    if let Some(reason) = hub.history_unavailable(session_id) {
+        return Err(reason.into());
+    }
     let barrier = hub.session_store_barrier(session_id).ok_or(BEHIND)?;
     let limit = std::time::Duration::from_secs(10);
     let passed = tokio::time::timeout(limit, barrier).await;
@@ -157,10 +159,15 @@ pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Resul
 }
 
 /// A deletion waits in the store queue behind the rows of the session. Those of
-/// a held session never come, so its deletion is refused at once.
+/// a held session never come, so its deletion is refused at once. Those of a
+/// paused one do.
 pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
     match hub.history_unavailable(session_id) {
-        Some(reason) if hub.output_is_in_ledger(session_id) => Err(reason.into()),
+        Some(reason)
+            if hub.output_is_in_ledger(session_id) && !hub.output_is_paused(session_id) =>
+        {
+            Err(reason.into())
+        }
         _ => Ok(()),
     }
 }

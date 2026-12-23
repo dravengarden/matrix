@@ -560,15 +560,63 @@ the note about the return, as after a crash today. The save itself recognises th
 event by its worker epoch and sequence, so the prompt is neither queued twice nor
 pulled back after it was sent again.
 
-**A hold.** A session is held when an event is missing, a row does not fit, a
-projection stops in the middle, the queue loses a write, or too much waits for
-the ledger. It then takes no output, starts no worker and sends nothing; its
-queue and drafts stay. The Hub may show rows that are stored nowhere. So nothing
-ends the hold but a start of the Controller, which reads the session from the
-ledger again. If the event is still missing, the session is held again. A slow or
-failing ledger alone holds nobody: the rows wait in memory up to a limit, and the
-session goes on when the ledger works again. Sessions in the main Store, and the
-Machine's connection, are not affected in any of these cases.
+**A pause.** While the ledger takes no commits, projected rows wait in memory.
+Before they reach a limit (1,024 events or 4 MiB of a session, 16 MiB of all), or
+when one waits for 30 seconds, the session is paused. A store queue that is half
+full counts as a limit too, because a row that it refuses is lost. It leaves further events
+with the Machine: not projected, not acknowledged. So the Hub never has rows that
+the ledger will not get. The same happens when the save of a returned prompt is
+refused. The pause ends by itself:
+
+1. A barrier of the session passes, so all that was projected is stored and
+   applied.
+2. The Controller sends `Frame::Replay` for this session. Its worker repeats what
+   is not acknowledged. The request is repeated after 15 seconds, then less often,
+   down to every four minutes.
+3. The missed events were taken. The session goes on under the usual rules, one
+   after the other when several come back.
+
+A Machine from before that request ignores it and repeats the events with its next
+connection. The Controller never forces one. During the pause no prompt leaves
+the queue, and the session shows the reason: output cannot be stored, or the
+Machine has yet to repeat it. A cancel still reaches the worker. The session can
+be deleted, but not trashed or copied. If the worker ends for good meanwhile, the
+events it had not delivered are lost, and the log says so.
+
+A burst may hold up the connection for about two seconds before its session is
+paused, so that a ledger that works never causes a pause in practice.
+
+**A hold** is for a fault. A session is held when an event is missing that nobody
+left out, a row does not fit, a projection stops in the middle, or the queue loses
+a write. It then takes no output, starts no worker and sends nothing; its queue
+and drafts stay. The Hub may show rows that are stored nowhere. So nothing ends
+the hold but a start of the Controller, which reads the session from the ledger
+again. If the event is still missing, the session is held again. The limits of the
+lane (8,192 writes, 16 MiB, 64 MiB of all) are above those of the pause, and
+reaching them is a fault as well. Sessions in the main Store, and the Machine's
+connection, are not affected in any of these cases.
+
+**Ending a hold without a start** was examined and is not built. The Hub's copy
+would have to be replaced by one from the ledger. Besides the log, these depend on
+events that were projected and dropped:
+
+| In memory | Rebuilt from | Safe |
+| --- | --- | --- |
+| Log, `next_seq`, positions, context and history marks | Ledger, as at a start | Yes |
+| Status, `active_turn_id`, `turn_completion_latched` | Snapshot of the live worker | Only when it is current. It can be ahead of the events that come again, as after any new connection |
+| `in_flight` and its epoch, `dispatch_pending` | Nothing. A start clears them, because its dispatcher and connection are new | No. The old dispatcher may still have the prompt between "saved as left" and "sent" |
+| Pending and attempted commands of the connection (`pending`, `attempted_sends`, `sent`) | Nothing. A lost connection turns the unresolved ones into drafts | No. The session's own would have to be fenced while the connection lives |
+| Prompts on their way (`in_flight_prompts`) | `session_in_flight_prompts:*` | Yes, but its dispatch epoch belongs to this start of the Controller. After a rebuild an old epoch could match a new dispatch |
+| Expected echo (`pending_echoes`, `active_echo`, `dispatched_origins`) | `prompt_dispatches` has the origin, but not how many blocks have come | Partly. An echo cut in the middle would be shown as unverified |
+| Queue and drafts | `sessions`, if the last write was taken | No. A write refused at the hold is only in memory: an edit or a withdrawal by the owner could be undone |
+| Steering, claims of notices, wakeup, Clear and fork in progress | Partly, in several tables | No |
+
+The three rows about dispatch decide it. A second dispatch is excluded only if the
+dispatcher, the connection's commands and the queue are fenced together for one
+session, and that is what a start of the Controller does for all. The causes do
+not justify it either: a missing event is missing after the recovery too, and the
+others are faults in the program. So a hold stays until the next start. In Stage
+7 the Session actor keeps this state in the ledger, and the question ends there.
 
 **Trash, deletion, fork and Clear** come after the rows. Trash and fork wait for
 a barrier of the session and compare its position with the ledger. They are
@@ -589,7 +637,9 @@ heard of them before. This holds for as long as `restored_since(main)` differs
 from the epoch that the session has dealt with (`transcript_ledger:restore:*` in
 `settings`, written in the commit that moves `next_seq`). Without an observation
 the main Store counts as restored. Rows from after that start notify as usual.
-When the ledger alone is older, the session is held. When both are restored, a
+An unmarked copy of the main Store that is taken and put back within one run of the
+Controller is not noticed. When the ledger alone is older, the session is held.
+When both are restored, a
 Machine may send an event again whose acknowledgement was lost before the
 restore. Nothing tells it from a new one, so its notification can come twice. That is
 accepted.
@@ -603,6 +653,12 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_return_that_comes_again_does_not_touch_the_second_dispatch`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_held_session_sends_nothing_and_starts_nothing`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_gap_holds_the_session_and_skips_nothing`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::output_that_cannot_be_stored_stays_with_the_machine`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_full_store_queue_loses_no_row`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_outage_longer_than_the_limits_ends_by_itself`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_older_machine_sends_the_missed_output_when_it_connects`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_prompt_returned_in_an_outage_is_sent_once_after_it`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_dropped_replay_request_is_repeated`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::nothing_ends_or_copies_a_session_before_its_rows_are_applied`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_notice_is_given_back_only_after_the_rows_before_it`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_row_waits_for_the_release_before_it`
@@ -2804,6 +2860,12 @@ queries that still go to `events` directly. A session that uses or used
 
 **Still open in this track:**
 
+- Before any session moves: every Machine that runs moved sessions accepts
+  `Frame::Replay` from the Controller (branch `matrix/machine-session-replay`).
+  Without it a pause can last until the Machine connects again.
+- No session moves with a Controller from before the pause (batch 18 and older):
+  there a large replay can overrun the store queue, and the lost row holds the
+  session.
 - Before any session moves: the owner can delete a held session whose history
   stays broken. Only after a start of the Controller has read it again and failed,
   and only after an explicit confirmation that its unapplied rows are lost; never

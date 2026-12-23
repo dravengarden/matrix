@@ -26,6 +26,10 @@ pub fn spawn_history_recovery(hub: &Hub, store: Option<&Store>, shutdown: &watch
 
 /// Read the history again, and first bring the main Store up to its end.
 async fn read_again(hub: &Hub, store: Option<&Store>, id: &str) -> anyhow::Result<()> {
+    if !hub.session_is_cold(id) {
+        // Its output was paused. The history was here all the time.
+        return Ok(());
+    }
     if let Some(store) = store
         && store.transcript_moved(id).await?
     {

@@ -9,7 +9,7 @@ use super::hub::{Gate, HubController, Transcripts};
 use super::machine::Machine;
 use super::{Controller as _, End};
 use crate::actor_ledger::Ledger;
-use crate::core::Event;
+use crate::core::{Event, OUTPUT_NOT_REPEATED as NOT_REPEATED, OUTPUT_NOT_STORED as NOT_STORED};
 use crate::product_auth::ProductPrincipal;
 use crate::server::background_jobs::moved_lane::{Answer, Record};
 use crate::server::capability_exposure::test_support::OWNER_ID;
@@ -45,7 +45,8 @@ impl Record for Failing {
 }
 
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
-    for _ in 0..1_500 {
+    // A pause ends with the second heartbeat after the outage at the latest.
+    for _ in 0..4_500 {
         if done().await {
             return;
         }
@@ -128,7 +129,14 @@ impl Scene {
 
     async fn taken(&self, session: &str) {
         let taken = async || self.machine.unread(session) == 0;
-        until("every event is acknowledged", taken).await;
+        for _ in 0..6_000 {
+            if taken().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (left, why) = (self.machine.unread(session), self.controller.explain());
+        panic!("{left} events are not acknowledged: {}", why.await);
     }
 
     /// How often `text` is in the stored transcript.
@@ -137,6 +145,35 @@ impl Scene {
         let tail = store.load_restore_tail(session, 1_000).await.unwrap();
         let has = |event: &Event| matches!(event, Event::Update { update } if update["content"]["text"] == text);
         tail.events.iter().filter(|row| has(&row.event)).count()
+    }
+
+    /// The texts of `m`, in the order in which the transcript has them.
+    async fn messages(&self) -> Vec<String> {
+        let store = self.controller.store();
+        let (mut texts, mut before) = (Vec::new(), u64::MAX);
+        loop {
+            let page = store.history_page(MOVED, before, 200).await.unwrap();
+            for row in page.0.iter().rev() {
+                if let Event::Update { update } = &row.event
+                    && let Some(text) = update["content"]["text"].as_str()
+                    && text.starts_with('m')
+                {
+                    texts.push(text.to_owned());
+                }
+            }
+            match page.0.first() {
+                Some(first) if first.seq < before && !page.2 => before = first.seq,
+                _ => break,
+            }
+        }
+        texts.reverse();
+        texts
+    }
+
+    /// Why the moved session does nothing.
+    fn reason(&self) -> Option<String> {
+        let info = self.controller.hub().session_info(MOVED);
+        info.unwrap().meta.history_unavailable
     }
 
     fn queued(&self, session: &str) -> usize {
@@ -326,6 +363,154 @@ async fn a_held_session_sends_nothing_and_starts_nothing() {
     assert_eq!(scene.machine.settled().await.len(), 4);
     assert_eq!(scene.machine.launches(), 2);
     assert_eq!(scene.stored(MOVED, "later").await, 0);
+}
+
+fn say_many(machine: &Machine, texts: std::ops::Range<usize>) {
+    for n in texts {
+        machine.say(MOVED, &format!("id-{n}"), &format!("m{n}"));
+    }
+}
+
+fn many(texts: std::ops::Range<usize>) -> Vec<String> {
+    texts.map(|n| format!("m{n}")).collect()
+}
+
+/// An outage in which the worker writes more than the Controller keeps, and
+/// ends its turn while a prompt waits.
+async fn an_outage(scene: &Scene) {
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    controller.submit(MOVED, "second", "second").await;
+    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    controller.submit(MOVED, "third", "third").await;
+    scene.taken(MOVED).await;
+    assert_eq!(scene.queued(MOVED), 1);
+
+    scene.mode(FAILS);
+    say_many(machine, 0..1_500);
+    until("it is paused", async || scene.reason().is_some()).await;
+    let cancel = crate::acp::AgentCommand::Cancel;
+    controller.state().supervisor.send(MOVED, cancel).unwrap();
+    until("a cancel still arrives", async || {
+        machine
+            .commands()
+            .iter()
+            .any(|one| one.contains(MOVED) && one.starts_with("cancel"))
+    })
+    .await;
+    machine.finish(MOVED);
+    machine.say(OTHER, "b", "from the other one");
+    scene.taken(OTHER).await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_STORED));
+    assert!(!controller.hub().output_is_held(MOVED));
+    assert_eq!(machine.unread(MOVED), 1_502, "nothing is acknowledged");
+    assert_eq!(machine.settled().await.len(), 3, "the queue waits");
+    assert_eq!(machine.replays(), [""; 0], "it could not be stored yet");
+}
+
+#[tokio::test]
+async fn an_outage_longer_than_the_limits_ends_by_itself() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let connections = machine.connections();
+    an_outage(&scene).await;
+    scene.mode(WORKS);
+    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+    scene.taken(MOVED).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    let delivered = machine.settled().await;
+    let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    assert_eq!(machine.overlapping(), 0);
+    assert_eq!(machine.launches(), 2, "no worker starts anew");
+    assert_eq!(machine.connections(), connections, "no session reconnects");
+    assert!(machine.replays().iter().all(|session| session == MOVED));
+    assert_eq!(scene.reason(), None);
+    assert_eq!((scene.queued(MOVED), controller.drafts(MOVED)), (0, 0));
+}
+
+#[tokio::test]
+async fn an_older_machine_sends_the_missed_output_when_it_connects() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    let connections = machine.connections();
+    machine.drop_replays(usize::MAX);
+    an_outage(&scene).await;
+    scene.mode(WORKS);
+    until("it is asked", async || !machine.replays().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_REPEATED));
+    assert_eq!(machine.replays().len(), 1, "not again at once");
+    assert_eq!(machine.connections(), connections, "nothing is forced");
+    assert!(!scene.controller.hub().output_is_held(MOVED));
+    assert_eq!(machine.settled().await.len(), 3, "the queue waits");
+
+    scene.controller.reconnect(&machine).await;
+    let why = scene.controller.explain();
+    assert!(machine.wait_for(4).await, "{}", why.await);
+    scene.taken(MOVED).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    assert_eq!(machine.settled().await.len(), 4);
+    assert_eq!(scene.reason(), None);
+}
+
+/// The Machine leaves time between two replays of a session and drops a request
+/// that comes too early. The Controller asks again by itself.
+#[tokio::test]
+async fn a_dropped_replay_request_is_repeated() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let connections = machine.connections();
+    machine.drop_replays(1);
+    an_outage(&scene).await;
+    scene.mode(WORKS);
+    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+    scene.taken(MOVED).await;
+    assert!(machine.replays().len() >= 2, "{:?}", machine.replays());
+    assert_eq!(scene.messages().await, many(0..1_500));
+    assert_eq!(machine.settled().await.len(), 4, "each prompt once");
+    assert_eq!(machine.connections(), connections, "nothing is forced");
+    assert_eq!(scene.reason(), None);
+}
+
+#[tokio::test]
+async fn a_burst_at_a_working_ledger_arrives_whole() {
+    let scene = Scene::new().await;
+    let hub = scene.controller.hub();
+    say_many(&scene.machine, 0..5_000);
+    scene.taken(MOVED).await;
+    assert!(!hub.output_is_held(MOVED));
+    assert_eq!(scene.messages().await, many(0..5_000));
+}
+
+/// Its queue row cannot be saved during an outage, so the event comes again.
+#[tokio::test]
+async fn a_prompt_returned_in_an_outage_is_sent_once_after_it() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let connections = machine.connections();
+    machine.lose_prompts(true);
+    controller.submit(MOVED, "owner", "from the owner").await;
+    until("the prompt is on its way", async || {
+        machine.lost_prompt().is_some()
+    })
+    .await;
+    machine.lose_prompts(false);
+    scene.mode(FAILS);
+    machine.say(MOVED, "a", "m0");
+    let command = machine.lost_prompt().unwrap();
+    machine.return_prompt(MOVED, &command, "owner", "from the owner");
+    until("it is paused", async || scene.reason().is_some()).await;
+    machine.say(MOVED, "b", "m1");
+    assert!(!controller.hub().output_is_held(MOVED));
+    assert_eq!(machine.settled().await.len(), 2);
+
+    scene.mode(WORKS);
+    assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    scene.taken(MOVED).await;
+    assert_eq!(machine.settled().await.len(), 3, "once");
+    assert_eq!(scene.messages().await, many(0..2));
+    assert_eq!(machine.connections(), connections);
+    assert_eq!((scene.queued(MOVED), controller.drafts(MOVED)), (0, 0));
 }
 
 fn owner() -> ProductPrincipal {

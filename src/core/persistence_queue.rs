@@ -362,6 +362,20 @@ impl StoreSink {
         )
     }
 
+    /// Whether the queue is far enough from its limits for all rows of an event
+    /// of this size. Who can wait asks first, because a write that does not fit
+    /// is lost.
+    pub(super) fn has_headroom(&self, bytes: usize) -> bool {
+        let state = self.shared.state.lock();
+        let used = state.normal_bytes;
+        let fits = if bytes > NORMAL_BYTES / 4 {
+            used == 0 && !state.oversized
+        } else {
+            used <= NORMAL_BYTES / 2
+        };
+        state.closed || (fits && state.entries.len() <= self.shared.capacity / 2)
+    }
+
     pub fn send(&self, write: StoreWrite) -> bool {
         let bytes = estimated_store_write_bytes(&write);
         let mut state = self.shared.state.lock();

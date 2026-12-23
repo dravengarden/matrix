@@ -2508,6 +2508,9 @@
     "ordering:sessions": 1,
     "store_write:Moved": 1
   },
+  "src/core/output_pause.rs": {
+    "ordering:sessions": 1
+  },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
     "ordering:sessions": 2,
