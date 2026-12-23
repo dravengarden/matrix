@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lookupDocTranslations, translateDocBlocks } from "../../api/docTranslationApi";
+import { classifyReadFailure } from "../../networkRecovery";
+import { reportClientLog } from "../../observability";
 import type { ReadingMode } from "./annotations";
 import type { DocumentBlock } from "./blockSegmenter";
 import type { useDocViewport } from "./useDocViewport";
@@ -17,6 +19,17 @@ const EMPTY: TranslationView = {
   degradedMessage: null,
   providerModel: null,
 };
+
+/** The reader falls back to translating; the log carries no document text. */
+function reportLookupFailure(error: unknown) {
+  const failure = classifyReadFailure(error, "Cached translations unavailable");
+  reportClientLog("warn", "client_read_failed", "Could not read cached translations", {
+    resource: "doc_translation_cache",
+    kind: failure.kind,
+    reason: failure.diagnostic,
+    status: failure.status ?? 0,
+  });
+}
 
 export function useDocTranslation(
   blocks: readonly DocumentBlock[],
@@ -61,6 +74,7 @@ export function useDocTranslation(
         show();
       },
       lookupDocTranslations,
+      reportLookupFailure,
     );
     queue.current = owner;
     return () => {

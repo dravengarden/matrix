@@ -77,6 +77,13 @@ function compiledNotes(props: DocReviewProps, revision: string, notes: readonly 
     .join("\n\n");
 }
 
+function nextHeading(blocks: readonly DocumentBlock[], current: number, direction: number) {
+  const headings = blocks.filter((b) => b.kind === "heading");
+  return direction > 0
+    ? headings.find((b) => b.index > current)
+    : headings.findLast((b) => b.index < current);
+}
+
 export function useDocReviewController(props: DocReviewProps) {
   const snapshot = useReviewedDocument(props);
   const reviewed = snapshot.reviewed;
@@ -133,11 +140,7 @@ export function useDocReviewController(props: DocReviewProps) {
     if (scroll) viewport.rowRefs.current[next]?.scrollIntoView({ block: "nearest" });
   };
   const heading = (direction: number) => {
-    const headings = blocks.filter((b) => b.kind === "heading");
-    const next =
-      direction > 0
-        ? headings.find((b) => b.index > current)
-        : headings.findLast((b) => b.index < current);
+    const next = nextHeading(blocks, current, direction);
     if (next) move(next.index);
   };
   const selectNote = (index: number) => {
