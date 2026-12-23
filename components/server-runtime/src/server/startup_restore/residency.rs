@@ -89,6 +89,11 @@ pub(super) async fn load_restored_sessions(
         .context("loading durable session recovery pins")?;
     add_setting_pins(hub, &mut pins);
     super::super::startup_phases::done("recovery_pins");
+    // Before the positions are read.
+    let behind = super::super::moved_rows::catch_up(store)
+        .await
+        .context("applying the last rows of moved sessions")?;
+    super::super::startup_phases::done("transcript_catch_up");
     let loaded = store
         .load_startup_sessions(&pins)
         .await
@@ -96,7 +101,12 @@ pub(super) async fn load_restored_sessions(
     let mut cold = HashMap::new();
     let restored = loaded
         .into_iter()
-        .map(|row| {
+        .map(|mut row| {
+            if behind.contains(&row.index.meta.id) {
+                // Hold it: the main Store does not know its last events yet.
+                row.index.unavailable = Some("its last rows are not applied".to_owned());
+                row.tail = None;
+            }
             let ls = row.index;
             if let Some(error) = &ls.unavailable {
                 tracing::error!(session = %ls.meta.id, %error, "session history unavailable; the session is held");

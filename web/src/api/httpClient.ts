@@ -168,6 +168,13 @@ function failureKind(
   if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) return "abort";
   return online ? "http" : "offline";
 }
+/** A successful API response proves that this page reaches the Service now.
+ * The socket's owner uses it to end a reconnect wait early. */
+let serverReached: ((requestStartedAt: number) => void) | undefined;
+export function onServerReached(listener: (requestStartedAt: number) => void): void {
+  serverReached = listener;
+}
+
 export function createHttpClient({
   request = (input, init) => globalThis.fetch(input, init),
   clock = () => performance.now(),
@@ -204,6 +211,7 @@ export function createHttpClient({
       throw error;
     }
     evidence.set(response, meta);
+    if (response.ok && path.startsWith("/api/")) serverReached?.(meta.started);
     if (!response.ok)
       emit(meta, response.status, "http", expectedStatuses?.includes(response.status) === true);
     // Body-bearing success is only a header receipt. The body reader below

@@ -185,18 +185,31 @@ pub(super) fn apply_session(
     at_ms: i64,
 ) -> Result<()> {
     let id = &commit.session_id;
-    let stored: Option<(i64, i64, bool, bool)> = tx
+    let stored: Option<(i64, i64, bool, bool, i64)> = tx
         .prepare_cached(
-            "SELECT freeze_floor,cleared_before,importing,deleted_at_ms IS NOT NULL
+            "SELECT freeze_floor,cleared_before,importing,deleted_at_ms IS NOT NULL,next_seq
              FROM core_transcript_sessions WHERE session_id=?",
         )?
         .query_row([id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })
         .optional()?;
-    let (frozen, cleared, importing, deleted) = stored.unwrap_or_default();
+    let (frozen, cleared, importing, deleted, next) = stored.unwrap_or_default();
     ensure!(!importing, "the Hub keeps the transcript of this session");
     ensure!(!deleted, "the session is deleted");
+    if let Some(from) = commit.continues {
+        // A repeated commit finds its own end.
+        ensure!(
+            next == sql_int(from)? || next == sql_int(commit.next_seq)?,
+            "the stored transcript ends at {next}, not at {from}"
+        );
+    }
     tx.prepare_cached(
         "INSERT INTO core_transcript_sessions(session_id,next_seq,freeze_floor,cleared_before,
              projection)

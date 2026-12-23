@@ -2430,6 +2430,8 @@ reconnect and Check receipt only observe the original identity, never POST into
 a later turn. Current-turn sends serialize per session; Next turn retains the
 server queue's ordering. Interrupt confirmation uses fresh Mod+Enter or an
 explicit pointer action, excluding bare/repeated Enter and IME composition.
+A steer that Web cannot offer to its turn (offline, or no steering support) is
+saved as a Next turn send without a POST.
 A `turn_unavailable` refusal of a send made on this page becomes a Next turn send
 automatically, ahead of queued rows. Any other addressed refusal keeps the composer message available for the explicit
 Return to drafts choice, from which the owner can choose Next turn. An unknown

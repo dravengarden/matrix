@@ -30,6 +30,8 @@ const META = DIR + "/spec.ts";
 const DIGEST = "sha256:" + "a".repeat(64);
 const NEW_DIGEST = "sha256:" + "b".repeat(64);
 const OID = "c".repeat(40);
+/** The last block, below the first screen; the fixture has it cached. */
+const CACHED = "The final English requirement.";
 const TEXT = [
   "# Spec review",
   "",
@@ -49,7 +51,7 @@ const TEXT = [
   "",
   "Longer content. ".repeat(35),
   "",
-  "The final English requirement.",
+  CACHED,
 ].join("\n");
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -182,6 +184,20 @@ function fixtureTransport() {
         truncated: false,
         total_count: 2,
       });
+    if (url.pathname.endsWith("/doc-translation/cached")) {
+      const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
+      return Response.json({
+        provider_model: "fixture/translator",
+        results: blocks
+          .filter((block) => block.en_markdown === CACHED)
+          .map(({ id, block_hash }) => ({
+            id,
+            block_hash,
+            status: "verified",
+            translated_md: "缓存译文",
+          })),
+      });
+    }
     if (url.pathname.endsWith("/doc-translation/blocks")) {
       const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
       batches.push(blocks);
@@ -307,6 +323,10 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
     "[data-ui-doc-review] [data-cockpit-reader-scroll]",
   )!;
   await until(
+    () => document.body.textContent?.includes("缓存译文") ?? false,
+    "Cached text waited for the provider",
+  );
+  await until(
     () =>
       getComputedStyle(
         row(0).querySelector<HTMLElement>("[data-doc-pair]")!,
@@ -321,7 +341,7 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   const top = anchor.getBoundingClientRect().top;
   transport.release();
   await until(
-    () => document.body.textContent?.includes("fixture/translator") ?? false,
+    () => row(0).textContent?.includes("中文翻译") ?? false,
     "Translation did not hydrate",
   );
   await sleep(80);
@@ -332,6 +352,10 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   check(
     transport.batches.flat().every((b) => !b.en_markdown.includes("const opaque")),
     "Opaque code was translated",
+  );
+  check(
+    transport.batches.flat().every((b) => b.en_markdown !== CACHED),
+    "Cached text was sent to the provider",
   );
 
   host.style.width = "680px";
@@ -357,15 +381,26 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   press("g");
   press("g");
   press("j");
-  check(
-    row(1).textContent?.includes("Translation failed · the Machine did not answer in time") ??
+  await until(
+    () =>
+      row(1).textContent?.includes("Translation failed · the Machine did not answer in time") ??
       false,
     "A failed block does not name its reason",
   );
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(row(1));
+  const dispatched = transport.batches.length;
   press("R");
+  await until(() => transport.batches.length > dispatched, "R did not retry the failed block");
+  await sleep(400);
+  check(
+    row(1).textContent?.includes("Translation failed") && !selection.isCollapsed,
+    "New text replaced a row under the selection",
+  );
+  selection.removeAllRanges();
   await until(
     () => !row(1).textContent?.includes("Translation failed"),
-    "R did not retry the failed block",
+    "The retried block did not show after the selection was released",
   );
   press("j");
   await until(
@@ -373,11 +408,15 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
     "Unverified status not shown",
   );
   const inspect = [...row(2).querySelectorAll<HTMLButtonElement>("button")].find(
-    (el) => el.textContent?.trim() === "EN",
+    (el) => el.textContent?.trim() === "ZH",
   );
-  check(inspect, "Unverified translation has no English inspect toggle");
+  check(inspect, "Unverified translation has no toggle");
+  check(!row(2).textContent?.includes("中文翻译"), "Unverified text shows before its source");
   inspect.click();
-  check(row(2).textContent?.includes("Implementation"), "Canonical English inspect missing");
+  await until(
+    () => row(2).textContent?.includes("中文翻译") ?? false,
+    "Unverified translation cannot be inspected",
+  );
   focusDoc();
   press("R");
   await until(() => !row(2).textContent?.includes("Unverified"), "Unverified retry failed");

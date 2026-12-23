@@ -347,7 +347,7 @@ export async function runDormantSessionBrowserConformance(
         releaseToolsWrite !== undefined &&
         [...document.querySelectorAll<HTMLInputElement>(
           "input[aria-label='Memory tools']",
-        )].every((input) => input.disabled),
+        )].every((input) => input.closest("[aria-disabled='true']")),
       "a pending write did not lock both tools editors",
     );
     flushSync(() => root.render(<Fixture key="pending-tools" />));
@@ -359,7 +359,9 @@ export async function runDormantSessionBrowserConformance(
           "input[aria-label='Memory tools']",
         ),
       ];
-      return fields.length === 2 && fields.every((input) => input.disabled);
+      return fields.length === 2 && fields.every((input) =>
+        input.closest("[aria-disabled='true']")
+      );
     }, "newly opened tools editors must inherit the in-flight lock");
     check(
       requests.filter((request) =>
@@ -373,7 +375,9 @@ export async function runDormantSessionBrowserConformance(
       () =>
         [...document.querySelectorAll<HTMLInputElement>(
           "input[aria-label='Memory tools']",
-        )].every((input) => !input.checked && !input.disabled),
+        )].every((input) =>
+            !input.checked && !input.closest("[aria-disabled='true']")
+          ),
       "tools surfaces did not receive the saved settings",
     );
     check(
@@ -504,8 +508,8 @@ export async function runDormantSessionBrowserConformance(
     const choose = async (selector: string, value: string): Promise<void> => {
       await until(
         () =>
-          container.querySelector<HTMLSelectElement>(selector)?.disabled ===
-            false,
+          container.querySelector(selector)?.getAttribute("aria-disabled") ===
+            null,
         "inline selector unavailable",
       );
       const control = container.querySelector<HTMLSelectElement>(selector)!;
@@ -515,7 +519,7 @@ export async function runDormantSessionBrowserConformance(
         () =>
           container.querySelector<HTMLSelectElement>(selector)?.value ===
             value &&
-          !container.querySelector<HTMLSelectElement>(selector)?.disabled,
+          !container.querySelector(selector)?.hasAttribute("aria-disabled"),
         "inline selection not acknowledged",
       );
     };

@@ -447,6 +447,10 @@ shows a short text preview and attachment count, without internal image tokens:
 - Closing cancels the new send and preserves both old and new content. A draft
   save failure stays in the decision and sends nothing new.
 
+A steer pressed while the socket is down goes over HTTP if a fresh read confirms
+the chosen turn. Otherwise it is saved as a Next turn send at the front of the
+queue, behind earlier steers saved the same way, and leaves on reconnect.
+
 For native steering, the receipt action is Check receipt, not Retry send.
 A send whose captured turn ended first (`turn_unavailable`) runs as the next
 turn when the page that made it reads the receipt. Any other definitive refusal,

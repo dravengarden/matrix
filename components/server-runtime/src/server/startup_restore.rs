@@ -481,6 +481,8 @@ pub async fn open_persistence(
             .await
             .context("connecting database")?;
         super::startup_phases::done("database");
+        ledger::observe_origin(args, &store).await?;
+        super::startup_phases::done("main_store_origin");
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;

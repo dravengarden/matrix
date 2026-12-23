@@ -698,6 +698,9 @@
     "setting:SESSION_SPAWNED_FROM_PREFIX": 2,
     "setting:SESSION_TURN_GRANTS_PREFIX": 1
   },
+  "components/server-runtime/src/server/managed_calls/moved_session.rs": {
+    "call:settle_told_notice": 2
+  },
   "components/server-runtime/src/server/managed_calls/notice_delivery.rs": {
     "call:begin_call_notice_dispatch": 2,
     "call:clear_ambiguous_notice_claim": 2,
@@ -768,9 +771,14 @@
   "components/server-runtime/src/server/memory_relay.rs": {
     "call:submit_experiment": 1
   },
+  "components/server-runtime/src/server/moved_rows.rs": {
+    "call:project_moved_notices": 1,
+    "call:project_turn_end": 1,
+    "call:settle_new_rows": 1
+  },
   "components/server-runtime/src/server/native_conversation_gc.rs": {
     "call:claim_native_conversation_purge": 1,
-    "call:release_purge_claim_to_pending": 2,
+    "call:release_purge_claim_to_pending": 3,
     "call:release_undispatched_claim_to_deferred": 2,
     "call:settle_native_conversation_purge": 1
   },
@@ -1031,6 +1039,7 @@
   "components/server-runtime/src/server/startup_restore.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:freeze_lineage_prefix": 3,
+    "call:observe_origin": 1,
     "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
     "call:restore_forks": 1,
@@ -1052,6 +1061,7 @@
     "call:release_history": 1
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
+    "call:observe_origin": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
@@ -1305,6 +1315,13 @@
     "sql:insert_into:provider_account_reset_schedules": 1,
     "sql:update:provider_account_reset_schedules": 1
   },
+  "components/store/src/store/agent_api_operations.rs": {
+    "call:admit_agent_operation_at": 1
+  },
+  "components/store/src/store/agent_api_operations/ledger.rs": {
+    "call:move_domain": 1,
+    "call:move_receipts_as": 2
+  },
   "components/store/src/store/agent_api_operations/peer_watches.rs": {
     "call:update_peer_watch": 2
   },
@@ -1455,17 +1472,27 @@
   "components/store/src/store/experiments/assignment.rs": {
     "call:arm_for_bucket": 1
   },
+  "components/store/src/store/experiments/ledger.rs": {
+    "call:move_domain": 2,
+    "call:restore_definitions": 2
+  },
+  "components/store/src/store/experiments/ledger_main.rs": {
+    "call:restore_decisions": 1,
+    "sql:update:session_experiment_assignments": 1
+  },
   "components/store/src/store/experiments/queries.rs": {
     "sql:insert_into:session_experiment_assignments": 1,
     "sql:update:session_experiment_assignments": 2
   },
   "components/store/src/store/experiments/queries_store.rs": {
+    "call:add_snapshot": 1,
     "call:commit_experiment_proposal": 2,
-    "call:create_experiment": 3,
+    "call:create_experiment": 4,
     "call:create_experiment_proposal": 2,
     "call:insert_experiment_decision_snapshot": 2,
     "call:insert_experiment_mcp_call_facts_batch": 2,
     "call:update_assignment_exposure": 4,
+    "call:update_draft": 1,
     "call:update_experiment_draft": 3,
     "sql:update:session_experiment_assignments": 1
   },
@@ -1478,6 +1505,10 @@
   },
   "components/store/src/store/ledger_images.rs": {
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/ledger_place.rs": {
+    "call:set_moved_mark": 8,
+    "call:write_main": 1
   },
   "components/store/src/store/library/folders.rs": {
     "ordering:folders": 2
@@ -1520,6 +1551,9 @@
   },
   "components/store/src/store/managed_calls/notice_delivery/projection.rs": {
     "sql:update:managed_call_notices": 2
+  },
+  "components/store/src/store/managed_calls/notice_delivery/told.rs": {
+    "call:admit_managed_call": 1
   },
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {
     "call:commit_peer_notice_and_retire_watches": 2,
@@ -1930,6 +1964,10 @@
     "call:mark_transcript": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/transcripts/new_rows.rs": {
+    "call:mark_session_dirty": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:begin_turn_cache_reconcile": 2,

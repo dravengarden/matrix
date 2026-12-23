@@ -366,22 +366,23 @@ function fixtureTransport(fallback: typeof fetch) {
           resourceUri === CHIP_SPEC_DIR
             ? CHIP_SPEC_PIN
             : resourceUri
-            ? RESOURCE_PIN
-            : body.source_kind === "vasco_spec"
-            ? PINNED_SPEC
-            : pinnedDoc({
-                id: "doc-new12345",
-                title: "Manually pinned reply",
-                promoted_to_sidebar: false,
-                sidebar_folder_id: "",
-                message_id: body.message_id as string,
-              });
+              ? RESOURCE_PIN
+              : body.source_kind === "vasco_spec"
+                ? PINNED_SPEC
+                : pinnedDoc({
+                    id: "doc-new12345",
+                    title: "Manually pinned reply",
+                    promoted_to_sidebar: false,
+                    sidebar_folder_id: "",
+                    message_id: body.message_id as string,
+                  });
         docs.set(doc.id, doc);
         return Response.json(detail(doc), { status: 201 });
       }
       return Response.json({
         docs: [...docs.values()].filter(
-          (doc) => doc.session_id === PIN_SESSION && doc.status === "active" && doc.trashed_at_ms === null,
+          (doc) =>
+            doc.session_id === PIN_SESSION && doc.status === "active" && doc.trashed_at_ms === null,
         ),
         active_spec_id: PINNED_SPEC.change_id,
       });
@@ -445,6 +446,8 @@ function fixtureTransport(fallback: typeof fetch) {
         truncated: false,
         mtime_ms: 100,
       });
+    if (path.endsWith("/doc-translation/cached"))
+      return Response.json({ provider_model: "fixture/translation", results: [] });
     if (path.endsWith("/doc-translation/blocks")) {
       const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
       return Response.json({
@@ -734,7 +737,8 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     card.textContent?.includes("Agent summary") && card.textContent.includes("Controller:"),
     "Card attribution missing",
   );
-  const layout = () => document.querySelector("[data-cockpit-layout]")?.getAttribute("data-cockpit-layout");
+  const layout = () =>
+    document.querySelector("[data-cockpit-layout]")?.getAttribute("data-cockpit-layout");
   const before = layout();
   clickText("Bilingual", card);
   await until(
@@ -838,8 +842,10 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   );
   const top = document.querySelector<HTMLElement>("[data-move-pick-root]");
   check(top, "Explicit Top level target missing");
-  check(top.textContent?.includes("Top level") && top.querySelector("[data-move-pick-label]"),
-    "Top level is not an enabled folder destination");
+  check(
+    top.textContent?.includes("Top level") && top.querySelector("[data-move-pick-label]"),
+    "Top level is not an enabled folder destination",
+  );
   top.click();
   await until(
     () => mock.patches.some((patch) => patch.promoted_to_sidebar && patch.sidebar_folder_id === ""),
@@ -909,22 +915,32 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
 }
 
 async function checkFoldedOrigin() {
-  const row = document.querySelector<HTMLElement>(`[data-desktop-item="${pinnedDocKey(CHILD_PIN.id)}"]`);
+  const row = document.querySelector<HTMLElement>(
+    `[data-desktop-item="${pinnedDocKey(CHILD_PIN.id)}"]`,
+  );
   check(row, "Promoted child's document missing from sidebar");
   row.click();
   await until(
-    () => document.querySelector(`[data-cockpit-standalone] [data-pinned-review-id="${CHILD_PIN.id}"]`),
+    () =>
+      document.querySelector(`[data-cockpit-standalone] [data-pinned-review-id="${CHILD_PIN.id}"]`),
     "Promoted child doc did not open as a standalone document",
   );
-  check(!document.querySelector("[data-cockpit-grid]"), "Standalone child doc opened a conversation");
+  check(
+    !document.querySelector("[data-cockpit-grid]"),
+    "Standalone child doc opened a conversation",
+  );
   clickText("Open session", focusReview());
   await until(
-    () => document.querySelector(`[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`),
+    () =>
+      document.querySelector(
+        `[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`,
+      ),
     "Open session did not place folded child's review inside its root layout",
   );
   check(picks.at(-1) === PIN_SESSION, "Open session attempted to open a child top tab");
   check(
-    document.querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]")
+    document
+      .querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]")
       ?.textContent?.includes("Review from the folded conversation."),
     "Review was paired with Main instead of the actual originating child",
   );
@@ -934,8 +950,9 @@ async function checkFoldedOrigin() {
   // The review is already visible beside the child: the chip reuses that
   // pane instead of replacing the conversation it was clicked in.
   check(
-    document.querySelector(`[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`) &&
-      transcript()?.textContent?.includes("Review from the folded conversation."),
+    document.querySelector(
+      `[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`,
+    ) && transcript()?.textContent?.includes("Review from the folded conversation."),
     "Folded child chip replaced its conversation instead of reusing the visible review",
   );
   return "Folded child's sidebar row opens standalone and its chip opens in the root view; explicit split keeps the actual child reader in the root workspace";
@@ -984,7 +1001,10 @@ export async function runPinnedDocsBrowserConformance(
       sessionsLoaded: true,
       sessions: SESSIONS,
       sessionsById: new Map(SESSIONS.map((session) => [session.id, session])),
-      timelines: new Map([[PIN_SESSION, TIMELINE], [CHILD.id, CHILD_TIMELINE]]),
+      timelines: new Map([
+        [PIN_SESSION, TIMELINE],
+        [CHILD.id, CHILD_TIMELINE],
+      ]),
       hydrated: new Set([PIN_SESSION, CHILD.id]),
       sessionFolders: folders,
       trashFolders: folders,

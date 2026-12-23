@@ -153,6 +153,9 @@ enum Precondition {
     MachineCapability,
     /// The Controller's persistence is unavailable.
     Storage,
+    /// The intent was not recorded: the approval expired while it waited, or the
+    /// journal failed before its commit.
+    NotRecorded,
     /// The install journal has no room, and nothing was written to it.
     JournalFull,
 }
@@ -180,6 +183,9 @@ impl Precondition {
             }
             Self::Storage => {
                 "Plugin installation was not sent: Controller persistence is unavailable."
+            }
+            Self::NotRecorded => {
+                "Plugin installation was not sent: it could not be recorded before the approval expired or the storage failed. The installed Plugin is unchanged and stays usable. Confirm again."
             }
             Self::JournalFull => {
                 "Plugin installation was not sent: the install journal has too many open operations. The installed Plugin is unchanged and stays usable. Resolve open operations, then confirm again."
@@ -503,6 +509,22 @@ async fn admit(
             fence.disposition = Disposition::Previous;
             return Outcome::NotDispatched(Precondition::JournalFull);
         }
+        if error.is::<crate::store::InstallNotWritten>() {
+            tracing::error!(
+                machine = %intent.machine_id,
+                plugin = %intent.plugin_id,
+                error = %format!("{error:#}"),
+                "Plugin installation refused before anything was written"
+            );
+            fence.disposition = Disposition::Previous;
+            return Outcome::NotDispatched(Precondition::NotRecorded);
+        }
+        tracing::warn!(
+            machine = %intent.machine_id,
+            plugin = %intent.plugin_id,
+            error = %format!("{error:#}"),
+            "Plugin installation intent may be recorded"
+        );
         return Outcome::NeedsReconcile;
     }
     let mut progress = Progress::new(store, intent);

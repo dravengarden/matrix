@@ -6,6 +6,7 @@ import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../delive
 import {
   clonePendingAttachments,
   deliverDraftRow,
+  notifyDeliveryFailure,
   type StagedDeliveryChoice,
   validateStagedTurn,
 } from "../../pending/stagedRowDelivery";
@@ -353,7 +354,7 @@ function useBufferDelivery(args: DesktopBufferActionsArgs & { newPrompt: V4NewPr
           }
         })
         .catch((error: unknown) =>
-          notify(error instanceof Error ? error.message : "Delivery failed."),
+          notifyDeliveryFailure(error, "Delivery failed."),
         )
         .finally(() => {
           closingRef.current = false;

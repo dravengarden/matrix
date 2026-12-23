@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { Box, Chip, Skeleton, Stack } from "@mui/material";
 import { Markdown } from "../../Markdown";
 import { Action, StatusBadge, UI_FONT_FAMILY, uiSize } from "../../ui";
-import type { DocumentBlock, DocumentDefinition } from "./blockSegmenter";
+import { hasProse, type DocumentBlock, type DocumentDefinition } from "./blockSegmenter";
 import { markdownWithDefinitions, verificationAnchors } from "./blockReferences";
 import { type TranslationState, translationFailureReason } from "./translationModel";
 
@@ -10,6 +10,8 @@ export interface BlockRenderContext {
   definitions: readonly DocumentDefinition[];
   onLinkClick: (href: string, event: React.MouseEvent) => boolean;
   openPath?: (path: string) => void;
+  /** The route is degraded: untranslated text is not on its way. */
+  paused?: boolean;
 }
 
 export const BlockMarkdown = memo(function BlockMarkdown({
@@ -62,7 +64,8 @@ export function CanonicalBlock({
   // Those opaque slices must render from their exact source once.
   if (["code", "math", "thematicBreak"].includes(block.kind))
     return <Markdown text={block.enMarkdown} />;
-  const anchors = block.translatable ? verificationAnchors(block.enMarkdown) : [];
+  const anchors =
+    block.translatable || !hasProse(block.enMarkdown) ? verificationAnchors(block.enMarkdown) : [];
   return (
     <>
       <BlockMarkdown text={block.enMarkdown} context={context} />
@@ -104,13 +107,19 @@ export function TranslatedCell({
   retry: () => void;
   englishVisible: boolean;
 }) {
-  const [inspectEnglish, setInspectEnglish] = useState(false);
+  // Text that failed verification is shown only beside or after its source.
+  const [inspectChoice, setInspectEnglish] = useState<boolean>();
+  const inspectEnglish = inspectChoice ?? !englishVisible;
   if (state.status === "pending")
     return (
-      <Box aria-label="Translation pending" aria-busy sx={{ p: 0.5 }}>
-        {!englishVisible && <BlockMarkdown text={enMarkdown} context={context} />}
-        <Skeleton animation="wave" width="85%" />
-        <Skeleton animation="wave" width="62%" />
+      // The source is readable meanwhile and takes the translation's place, so
+      // nothing is added that would move the text when the translation comes.
+      <Box aria-label="Translation pending" aria-busy={!context.paused} lang="en">
+        {!englishVisible ? (
+          <BlockMarkdown text={enMarkdown} context={context} />
+        ) : (
+          !context.paused && <Skeleton animation="wave" width="62%" />
+        )}
       </Box>
     );
   if (state.status === "failed") {
@@ -156,7 +165,7 @@ export function TranslatedCell({
           >
             <StatusBadge label="Unverified" tone="warning" size="xs" />
           </Box>
-          <Action variant="ghost" onClick={() => setInspectEnglish((v) => !v)}>
+          <Action variant="ghost" onClick={() => setInspectEnglish(!inspectEnglish)}>
             {inspectEnglish ? "ZH" : "EN"}
           </Action>
           <Action variant="ghost" shortcut="R" onClick={retry}>

@@ -59,6 +59,50 @@ impl std::fmt::Display for InstallJournalFull {
 
 impl std::error::Error for InstallJournalFull {}
 
+/// Another operation has this ID or holds the slot. That is evidence of an
+/// operation, so the caller must keep its fence.
+#[derive(Debug)]
+pub struct InstallSlotTaken;
+
+impl std::fmt::Display for InstallSlotTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("install slot unavailable")
+    }
+}
+
+impl std::error::Error for InstallSlotTaken {}
+
+/// The journal could not take the intent, and the failure came before COMMIT. The
+/// open transaction rolls back, also when the connection is lost, so nothing was
+/// written and no step can have been sent.
+#[derive(Debug)]
+pub struct InstallNotWritten(anyhow::Error);
+
+impl std::fmt::Display for InstallNotWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for InstallNotWritten {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
+fn before_commit(error: anyhow::Error) -> anyhow::Error {
+    let taken = error.is::<InstallSlotTaken>()
+        || error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .is_some_and(sqlx::error::DatabaseError::is_unique_violation);
+    if taken || error.is::<InstallJournalFull>() {
+        error
+    } else {
+        InstallNotWritten(error).into()
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct StagingResolutionRecord {
     operation_id: String,
@@ -307,12 +351,16 @@ impl Store {
     }
 
     pub async fn begin_plugin_install(&self, intent: &InstallIntent) -> Result<()> {
-        intent.validate()?;
-        let document = serde_json::to_string(intent)?;
-        ensure!(
-            document.len() <= MAX_INSTALL_INTENT_BYTES,
-            "install intent exceeds budget"
-        );
+        let document = (|| -> Result<String> {
+            intent.validate()?;
+            let document = serde_json::to_string(intent)?;
+            ensure!(
+                document.len() <= MAX_INSTALL_INTENT_BYTES,
+                "install intent exceeds budget"
+            );
+            Ok(document)
+        })()
+        .map_err(before_commit)?;
         dispatch!(self, begin_plugin_install(intent, &document))
     }
 
@@ -540,33 +588,33 @@ macro_rules! implement_journal {
             }
 
             async fn begin_plugin_install(&self, intent: &InstallIntent, document: &str) -> Result<()> {
-                let mut tx = sql::begin(&self.pool).await?;
-                sql::query($durability).execute(&mut *tx).await?;
-                sql::query($lock).execute(&mut *tx).await?;
-                let now = chrono::Utc::now().timestamp_millis();
-                ensure!(now > 0 && now < intent.expires_at_ms, "install approval expired while waiting");
-                let (open, conflicts): (i64, i64) = sql::query_as(concat!(
-                    "SELECT (SELECT COUNT(*) FROM plugin_install_operations WHERE ", open_slot!(), "), \
-                     (SELECT COUNT(*) FROM plugin_install_operations \
-                        WHERE operation_id = $1 OR (machine_id = $2 AND plugin_id = $3 AND ", open_slot!(), ")) \
-                     + (SELECT COUNT(*) FROM plugin_uninstall_operations \
-                        WHERE machine_id = $2 AND plugin_id = $3 AND phase NOT IN ('completed', 'compensated', 'aborted'))"
-                )).bind(&intent.operation_id).bind(&intent.machine_id).bind(&intent.plugin_id)
-                    .fetch_one(&mut *tx).await?;
-                // A conflict proves another operation and keeps its own error.
-                ensure!(conflicts == 0, "install slot unavailable");
-                if open >= MAX_OPERATIONS {
-                    sql::rollback(tx).await?;
-                    return Err(InstallJournalFull.into());
-                }
-                let inserted = sql::query(
-                    "INSERT INTO plugin_install_operations \
-                     (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, 'prepared', $7, $7)"
-                ).bind(&intent.operation_id).bind(&intent.service_id).bind(&intent.machine_id).bind(&intent.plugin_id)
-                    .bind(document).bind(format!("{:x}", Sha256::digest(document.as_bytes())))
-                    .bind(now).execute(&mut *tx).await?;
-                ensure!(inserted.rows_affected() == 1, "install slot unavailable");
+                let tx = async {
+                    let mut tx = sql::begin(&self.pool).await?;
+                    sql::query($durability).execute(&mut *tx).await?;
+                    sql::query($lock).execute(&mut *tx).await?;
+                    let now = chrono::Utc::now().timestamp_millis();
+                    ensure!(now > 0 && now < intent.expires_at_ms, "install approval expired while waiting");
+                    let (open, conflicts): (i64, i64) = sql::query_as(concat!(
+                        "SELECT (SELECT COUNT(*) FROM plugin_install_operations WHERE ", open_slot!(), "), \
+                         (SELECT COUNT(*) FROM plugin_install_operations \
+                            WHERE operation_id = $1 OR (machine_id = $2 AND plugin_id = $3 AND ", open_slot!(), ")) \
+                         + (SELECT COUNT(*) FROM plugin_uninstall_operations \
+                            WHERE machine_id = $2 AND plugin_id = $3 AND phase NOT IN ('completed', 'compensated', 'aborted'))"
+                    )).bind(&intent.operation_id).bind(&intent.machine_id).bind(&intent.plugin_id)
+                        .fetch_one(&mut *tx).await?;
+                    if conflicts > 0 { return Err(InstallSlotTaken.into()); }
+                    if open >= MAX_OPERATIONS { return Err(InstallJournalFull.into()); }
+                    let inserted = sql::query(
+                        "INSERT INTO plugin_install_operations \
+                         (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
+                         VALUES ($1, $2, $3, $4, $5, $6, 'prepared', $7, $7)"
+                    ).bind(&intent.operation_id).bind(&intent.service_id).bind(&intent.machine_id).bind(&intent.plugin_id)
+                        .bind(document).bind(format!("{:x}", Sha256::digest(document.as_bytes())))
+                        .bind(now).execute(&mut *tx).await?;
+                    ensure!(inserted.rows_affected() == 1, InstallSlotTaken);
+                    Ok(tx)
+                }.await.map_err(before_commit)?;
+                // Only COMMIT can leave an ambiguous durable outcome.
                 sql::commit(tx).await.context("committing install intent")
             }
 

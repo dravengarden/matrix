@@ -73,7 +73,43 @@ fn echoes(cmid: &str) -> Find<'_> {
     }
 }
 
+const INSERT_WATCH: &str = "INSERT INTO peer_watches (sender,target,prompt,owner,kind,\
+     started_at_ms,generation,sender_created_at_ms,target_created_at_ms) \
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING";
+
 impl Store {
+    /// Record a watch between sessions that both hold a lease for it, with the
+    /// creation times that came with the leases. Their old rows are not asked.
+    pub async fn admit_leased_peer_watch(
+        &self,
+        watch: &PeerWatch,
+        sender_created_at_ms: i64,
+        target_created_at_ms: i64,
+    ) -> Result<()> {
+        macro_rules! insert {
+            ($pool:expr) => {
+                sql::query(INSERT_WATCH)
+                    .bind(&watch.sender)
+                    .bind(&watch.target)
+                    .bind(&watch.prompt)
+                    .bind(&watch.owner)
+                    .bind(&watch.kind)
+                    .bind(watch.started_at_ms)
+                    .bind(&watch.generation)
+                    .bind(sender_created_at_ms)
+                    .bind(target_created_at_ms)
+                    .execute($pool)
+                    .await
+                    .map(|_| ())?
+            };
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => insert!(&db.pool),
+            StorageBackend::Sqlite(db) => insert!(&db.pool),
+        }
+        Ok(())
+    }
+
     /// Admit a watch under the `[sender, target]` session row locks taken in
     /// ascending id order (`FOR UPDATE` on PostgreSQL, `BEGIN IMMEDIATE` on
     /// SQLite), the same order Trash uses, binding both exact creation times
@@ -92,9 +128,14 @@ impl Store {
                 let mut births = std::collections::HashMap::new();
                 for id in &ids {
                     let row: Option<(i64, i64, i64)> = sql::query_as(concat!(
-                        "SELECT ", $birth, ", CAST(CASE WHEN trashed_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT), ",
-                        "CAST(CASE WHEN ", $deleted, " IS NULL THEN 0 ELSE 1 END AS BIGINT) ",
-                        "FROM sessions WHERE id = $1", $for_update
+                        "SELECT ",
+                        $birth,
+                        ", CAST(CASE WHEN trashed_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT), ",
+                        "CAST(CASE WHEN ",
+                        $deleted,
+                        " IS NULL THEN 0 ELSE 1 END AS BIGINT) ",
+                        "FROM sessions WHERE id = $1",
+                        $for_update
                     ))
                     .bind(*id)
                     .fetch_optional(&mut *tx)
@@ -102,9 +143,13 @@ impl Store {
                     births.insert(*id, row);
                 }
                 let available = |id: &str, allow_trashed: bool| {
-                    births.get(id).copied().flatten().and_then(|(birth, trashed, deleted)| {
-                        (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
-                    })
+                    births
+                        .get(id)
+                        .copied()
+                        .flatten()
+                        .and_then(|(birth, trashed, deleted)| {
+                            (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
+                        })
                 };
                 let Some(sender_birth) = available(&watch.sender, false) else {
                     sql::rollback(tx).await?;
@@ -116,21 +161,18 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchAdmission::TargetUnavailable);
                 };
-                sql::query(
-                    "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
-                )
-                .bind(&watch.sender)
-                .bind(&watch.target)
-                .bind(&watch.prompt)
-                .bind(&watch.owner)
-                .bind(&watch.kind)
-                .bind(watch.started_at_ms)
-                .bind(&watch.generation)
-                .bind(sender_birth)
-                .bind(target_birth)
-                .execute(&mut *tx)
-                .await?;
+                sql::query(INSERT_WATCH)
+                    .bind(&watch.sender)
+                    .bind(&watch.target)
+                    .bind(&watch.prompt)
+                    .bind(&watch.owner)
+                    .bind(&watch.kind)
+                    .bind(watch.started_at_ms)
+                    .bind(&watch.generation)
+                    .bind(sender_birth)
+                    .bind(target_birth)
+                    .execute(&mut *tx)
+                    .await?;
                 sql::commit(tx).await?;
                 Ok(PeerWatchAdmission::Admitted)
             }};
