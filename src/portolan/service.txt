@@ -1,6 +1,7 @@
 accounts.antigravity_admission
 accounts.antigravity_admitted
 accounts.antigravity_orchestrator_grants
+accounts.hold_after_restore
 accounts.machine_browser
 accounts.native_claude_login
 accounts.native_claude_sessions
