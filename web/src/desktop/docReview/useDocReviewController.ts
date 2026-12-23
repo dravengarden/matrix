@@ -77,6 +77,13 @@ function compiledNotes(props: DocReviewProps, revision: string, notes: readonly 
     .join("\n\n");
 }
 
+function nextHeading(blocks: readonly DocumentBlock[], current: number, direction: number) {
+  const headings = blocks.filter((b) => b.kind === "heading");
+  return direction > 0
+    ? headings.find((b) => b.index > current)
+    : headings.findLast((b) => b.index < current);
+}
+
 export function useDocReviewController(props: DocReviewProps) {
   const snapshot = useReviewedDocument(props);
   const reviewed = snapshot.reviewed;
@@ -124,18 +131,16 @@ export function useDocReviewController(props: DocReviewProps) {
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
     commenting: comment !== null,
   });
-  const canStageNotes = Boolean(compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval);
+  const canStageNotes = Boolean(
+    compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval,
+  );
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);
     if (scroll) viewport.rowRefs.current[next]?.scrollIntoView({ block: "nearest" });
   };
   const heading = (direction: number) => {
-    const headings = blocks.filter((b) => b.kind === "heading");
-    const next =
-      direction > 0
-        ? headings.find((b) => b.index > current)
-        : headings.findLast((b) => b.index < current);
+    const next = nextHeading(blocks, current, direction);
     if (next) move(next.index);
   };
   const selectNote = (index: number) => {
@@ -147,7 +152,7 @@ export function useDocReviewController(props: DocReviewProps) {
   const startComment = () => {
     const block = blocks[current];
     if (!canAnnotate || !block || desktopCompositionActive()) return;
-    const mode = translation.degradedReason ? "en" : reading.mode;
+    const mode = translation.englishOnly ? "en" : reading.mode;
     const translatedQuote =
       mode !== "en" ? blockTranslatedQuote(block, translation.results) : undefined;
     setComment({

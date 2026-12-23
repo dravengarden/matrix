@@ -5,9 +5,6 @@
 //! and "Revision 6: concurrent sessions per account").
 use super::*;
 
-/// The reason of an `ok` state entered because a rate limit ran out.
-pub(super) const RATE_LIMIT_ENDED: &str = "rate_limit_ended";
-
 fn state_changed() -> String {
     wait("the account's state changed; send again")
 }
@@ -120,16 +117,9 @@ impl Controls {
         // Only an ended limit is cleared. One that still runs stays as it is,
         // whatever the holds admitted.
         if control.rate_limit_ended(now) {
-            let hold = policy::hold_after_expiry(
-                policy::rate_limit_scope(&control.reason),
-                limits.as_ref(),
-                now,
-            );
-            let (next, reason, until) = match &hold {
-                Some((reason, until)) => (AccountState::RateLimited, reason.as_str(), Some(*until)),
-                None => (AccountState::Ok, RATE_LIMIT_ENDED, None),
-            };
-            control = self.write_limit(&control, next, reason, until).await?;
+            let (next, reason, until) =
+                policy::outage::after_expiry(&control, limits.as_ref(), now);
+            control = self.write_limit(&control, next, &reason, until).await?;
         }
         let group = self.dispatch_group(meta);
         if enforced

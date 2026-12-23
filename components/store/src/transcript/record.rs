@@ -145,6 +145,9 @@ pub struct SessionCommit {
     /// The conversation was cleared: the transcript now starts here. Older
     /// rows are deleted, except the ones a fork reads.
     pub cleared_before: Option<u64>,
+    /// The stored `next_seq` that this commit goes on from. `None` for an
+    /// import, which replaces the state.
+    pub continues: Option<u64>,
     pub next_seq: u64,
     pub freeze_floor: u64,
     /// The state after every event up to the positions below.

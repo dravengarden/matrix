@@ -43,6 +43,8 @@ pub mod delivery_origin;
 pub mod digest;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod execution_target_environment;
+#[cfg(feature = "full")]
+pub mod file_origin;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod first_party_sources;
 #[cfg(feature = "full")]
@@ -59,6 +61,8 @@ pub mod operation_budget;
 pub mod passkey;
 #[cfg(feature = "full")]
 pub mod persistence;
+#[cfg(feature = "full")]
+pub mod placement_record;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod plugin_auth_probe;
 #[cfg(feature = "full")]

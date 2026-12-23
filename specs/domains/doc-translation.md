@@ -13,7 +13,8 @@ The reader segments Markdown by AST, retaining canonical source for quotes
 and translation requests.
 
 - Headings, list items and GFM table cells are translation units; table
-  cells retain their logical row. Opaque blocks do not enter translation.
+  cells retain their logical row. Opaque blocks do not enter translation, nor
+  do units with no words outside code, addresses and anchors.
 - Identical blocks have source-order occurrences. Fenced examples cannot
   become headings; long prose splits deterministically without breaking
   inline code.
@@ -27,14 +28,28 @@ and translation requests.
 - Verified-by: `test:web/src/desktop/docReview/blockReferences.test.ts::reference links share canonical definitions and repeated footnotes point to one canonical row`
 - Verified-by: `test:web/src/desktop/docReview/blockReferences.test.ts::verification anchors expose declared type and file hints, not a fabricated pass`
 - Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::table cells are units in their logical row, opaque blocks never enter translation`
+- Verified-by: `test:web/src/desktop/docReview/blockSegmenter.test.ts::units without words outside code, addresses and anchors are not translated`
 
 ### req-9d4t6b: Viewport work and result identity
 
 Translation is lazy and must not gate reading the canonical text.
 
-- English-only mode dispatches no batches. A reader has one active batch;
-  scrolling replaces queued work with viewport work, not already dispatched
-  work. Dispose drops UI ownership, not the HTTP request.
+- English-only mode and a hidden reader dispatch nothing. A reader has one
+  active batch; scrolling replaces queued work with viewport work, not already
+  dispatched work. Dispose drops UI ownership, not the HTTP request.
+- Cached translations of the whole document are requested first, the
+  viewport's before the rest, through a lookup that calls no provider and
+  charges no budget. A lookup that fails or takes longer than 1.5 s does not
+  hold back translation.
+- Uncached work follows the reader: rows on screen, then the nearest rows
+  within two screens in the scroll direction. The first batch is smaller
+  (about 400 tokens) than later ones. The rest of a document of at most
+  27,000 tokens follows when nothing nearer waits, until a batch fails as a
+  whole; longer documents translate only around the reader.
+- A row that intersects the selection keeps its text until the selection is
+  released. While the reader scrolls, only rows below the screen change.
+- Untranslated text shows its English source, in place, in Chinese mode. A
+  note quotes a translation only when it is verified.
 - A response must match the unit ID and source hash; missing, mismatched
   or empty verified results fail rather than marking the unit verified.
 - Degradation stops automatic dispatch; retry is explicit. Full-document
@@ -45,6 +60,13 @@ Translation is lazy and must not gate reading the canonical text.
 - Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::mismatched and unverified results stay non-verified; degraded retries are explicit`
 - Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::table cells are units in their logical row, opaque blocks never enter translation`
 - Verified-by: `test:web/src/desktop/docReview/apiContracts.test.ts::translation batches send exact canonical source and hashes, never abort dispatched work`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::cached text of the whole document comes first and is never sent to the provider`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::a failed lookup translates as usual, in viewport priority order with a small first batch`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::unattended work skips long documents and stops after a batch that failed as a whole`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::lookup pages respect the Controller's unit and byte limits`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::a row that may not change keeps its text until the reader settles`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::a note quotes only verified translations`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_cache_only_lookup_returns_hits_and_calls_no_provider`
 
 ### req-9d4t6c: Deterministic verification
 
@@ -56,11 +78,14 @@ semantic equivalence. Nonempty translations are checked for:
 - Vasco requirement/change/decision IDs and legacy CR IDs.
 - Declared verification anchors and HTTP(S) URLs.
 
+A line wrap inside a code span or keyword phrase equals a space.
+
 A mismatch produces an unverified result and must not enter the persistent
 translation cache. Verified means these structural checks passed, not that a
 human assessed linguistic accuracy.
 
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::validator_catches_inverted_rfc2119_and_mismatched_ids`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::validator_accepts_a_rewrapped_code_span_and_keyword`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::unverified_blocks_are_not_cached_and_single_flight_dedupes`
 
 ### req-9d4t6d: Route-scoped verified cache
@@ -79,8 +104,8 @@ not share entries.
   completed upstream usage; it is an admission budget, not a hard token
   reservation.
 - Cache writes preserve the first entry for a key. Hit timestamps are
-  debounced for 24 hours; write-triggered LRU trim targets 256 MiB and
-  50,000 rows. Clear supports one route or all entries.
+  debounced for 24 hours; an LRU trim after every 32 writes targets 256 MiB
+  and 500,000 rows. Clear supports one route or all entries.
 
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::route_hash_isolates_same_model_across_endpoints`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::unverified_blocks_are_not_cached_and_single_flight_dedupes`
@@ -197,6 +222,8 @@ Every failure names its reason in the reader.
 
 - A failed block shows `Translation failed · <reason>` with its explicit
   retry; an HTTP-level failure shows its status.
+- Verified translations stay visible when the route degrades; the notice says
+  English only when there are none.
 - A degraded route shows a notice with its closed reason (naming the account
   where it applies) and an explicit retry on every reader surface that
   renders translated rows: the standalone Doc reader, the in-session review

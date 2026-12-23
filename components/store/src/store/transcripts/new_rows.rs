@@ -1,0 +1,214 @@
+//! What the main Store does not know yet about a moved session.
+//!
+//! The ledger commits the rows alone. Their effects in the main Store follow:
+//! notifications, cache facts, states of notices. `sessions.next_seq` is the
+//! position of that: all effects of the events below it are here. It moves last,
+//! in the commit that writes the notifications, so a crash in between repeats
+//! the step, and every effect has to recognize a repeat.
+//!
+//! A position that is missing, or beyond the end of the ledger, is an error. To
+//! begin at zero would tell the owner about the whole history again.
+
+use anyhow::{Context as _, Result, bail, ensure};
+
+use super::{Find, Kind, Snapshot, StorageBackend, Store, Stored, Transcript};
+use super::{bound, content, decoded, sql};
+use crate::model::Envelope;
+use crate::task_notifications::Occurrence;
+use crate::transcript_anchors::SUBAGENT_UPDATE;
+
+/// A stored row, and when it was written.
+#[derive(Debug, Clone)]
+pub struct NewRow {
+    pub at_ms: i64,
+    pub envelope: Envelope,
+}
+
+/// The rows that mean something to the main Store, of the events in
+/// `from..to`.
+#[derive(Debug, Default)]
+pub struct NewRows {
+    pub from: u64,
+    pub to: u64,
+    /// Turn ends, permission requests and lifecycle rows.
+    pub rows: Vec<NewRow>,
+    /// The rows of subagents that ended there. An end changes the row in place,
+    /// so the row itself can be older than `from`; `terminalSeq` names the event.
+    pub ended: Vec<NewRow>,
+    /// Sequences of prompts.
+    pub prompts: Vec<u64>,
+}
+
+const TELLING: &[Kind] = &[
+    Kind::Event("turn_end"),
+    Kind::Event("permission_request"),
+    Kind::Event("lifecycle"),
+];
+const PROMPTS: &[Kind] = &[Kind::Update("user_message_chunk")];
+
+impl Transcript<'_> {
+    fn new_row(&self, row: super::Row) -> Option<NewRow> {
+        let at_ms = row.at_ms;
+        self.envelope(row)
+            .map(|envelope| NewRow { at_ms, envelope })
+    }
+
+    /// Only in the ledger.
+    async fn subagents_ended(&mut self, from: u64) -> Result<Vec<NewRow>> {
+        let query = format!(
+            "SELECT seq, updated_at_ms, payload, object FROM {} \
+             WHERE session_id = $1 AND event_kind = 'update' AND update_kind = '{SUBAGENT_UPDATE}' \
+             AND seq >= $2 AND (payload IS NULL OR \
+             json_extract(payload, '$.update.terminalSeq') >= $3) ORDER BY seq",
+            self.dialect.rows
+        );
+        let first = self.visible.start;
+        let stored: Vec<Stored> = on!(&mut self.snapshot, tx => {
+            sql::query_as(&query)
+                .bind(&self.session_id)
+                .bind(first)
+                .bind(bound(from))
+                .fetch_all(&mut *tx)
+                .await
+                .context("read the subagents that ended")?
+        });
+        let mut ended = Vec::new();
+        for row in stored {
+            let row = decoded(content(self.objects.as_ref(), row).await?)?;
+            let at = row.payload.pointer("/update/terminalSeq");
+            if at.and_then(serde_json::Value::as_u64) >= Some(from) {
+                ended.extend(self.new_row(row));
+            }
+        }
+        Ok(ended)
+    }
+}
+
+impl Store {
+    /// The rows of a moved session that the main Store has not applied yet.
+    /// `None` when there is no new event.
+    ///
+    /// # Errors
+    /// When the session has not moved, the ledger cannot be read, or the two
+    /// databases do not fit together.
+    pub async fn new_rows(&self, session_id: &str) -> Result<Option<NewRows>> {
+        let from = self.applied_through(session_id).await?;
+        let mut rows = self.transcript(session_id).await?;
+        let to = rows.moved_to().context("the session has not moved")?;
+        ensure!(
+            from <= to,
+            "the ledger ends at {to}, but the main Store has applied the events before {from}"
+        );
+        if from == to {
+            return Ok(None);
+        }
+        let find = |kinds| Find {
+            range: from..to,
+            kinds,
+            ..Find::default()
+        };
+        let telling = rows.find(&find(TELLING)).await?;
+        let prompts = rows.outline(&find(PROMPTS)).await?;
+        Ok(Some(NewRows {
+            from,
+            to,
+            ended: rows.subagents_ended(from).await?,
+            rows: telling
+                .into_iter()
+                .filter_map(|row| rows.new_row(row))
+                .collect(),
+            prompts: prompts.into_iter().map(|row| row.seq).collect(),
+        }))
+    }
+
+    async fn applied_through(&self, session_id: &str) -> Result<u64> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("the ledger takes transcripts only from SQLite");
+        };
+        let next: Option<Option<i64>> =
+            sql::query_scalar("SELECT next_seq FROM sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_optional(&db.pool)
+                .await
+                .context("read the position of a moved session")?;
+        let next = next.flatten().context("the session has no position")?;
+        u64::try_from(next).context("the session has a negative position")
+    }
+
+    /// The last step for these rows: record the notifications, each with the time
+    /// of its event, and move the position, in one commit. An occurrence whose
+    /// time is over is left out, and one that is recorded stays as it is.
+    pub async fn settle_new_rows(
+        &self,
+        session_id: &str,
+        rows: &NewRows,
+        occurrences: &[(Occurrence, i64)],
+        now_ms: i64,
+    ) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("the ledger takes transcripts only from SQLite");
+        };
+        let (from, to) = (i64::try_from(rows.from)?, i64::try_from(rows.to)?);
+        let mut tx = sql::immediate(&db.pool, "sessions::settle_new_rows")
+            .await
+            .context("begin the effects of new rows")?;
+        for (occurrence, at_ms) in occurrences {
+            let category = occurrence.category;
+            let expires = at_ms.saturating_add(category.ttl_ms());
+            if expires <= now_ms {
+                continue;
+            }
+            sql::query(crate::store::task_notifications::INSERT_INTENT)
+                .bind(&occurrence.dedupe_key)
+                .bind(category.code())
+                .bind(&occurrence.destination)
+                .bind(&occurrence.marker)
+                .bind(at_ms.saturating_add(category.delay_ms()))
+                .bind(expires)
+                .bind(at_ms)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .context("record a notification of a new row")?;
+        }
+        let moved = sql::query(
+            "UPDATE sessions SET next_seq = $1, updated_at_ms = $2 \
+             WHERE id = $3 AND next_seq IN ($4, $1)",
+        )
+        .bind(to)
+        .bind(now_ms)
+        .bind(session_id)
+        .bind(from)
+        .execute(&mut *tx)
+        .await
+        .context("move the position of a moved session")?;
+        ensure!(
+            moved.rows_affected() == 1,
+            "the position of {session_id} moved meanwhile"
+        );
+        sql::commit(tx).await.context("commit the new rows")?;
+        let ends: Vec<_> = rows.rows.iter().map(|row| row.envelope.clone()).collect();
+        crate::store::eval_sources::mark_session_dirty(self, &ends);
+        Ok(())
+    }
+
+    /// The sessions of this Store that have moved, for the catch-up at start.
+    pub async fn moved_sessions(&self) -> Result<Vec<String>> {
+        let marks = self.transcript_marks().await?;
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        if marks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let here: Vec<String> =
+            sql::query_scalar("SELECT id FROM sessions WHERE deleted_at_ms IS NULL")
+                .fetch_all(&db.pool)
+                .await
+                .context("list the sessions")?;
+        let here: std::collections::HashSet<_> = here.into_iter().collect();
+        let moved = marks.into_iter().filter(|(_, value)| value == super::MOVED);
+        let moved = moved.map(|(id, _)| id);
+        Ok(moved.filter(|id| here.contains(id)).collect())
+    }
+}

@@ -2,6 +2,11 @@
 use std::{fs, io::Write as _, os::unix::fs::OpenOptionsExt as _, path::Path};
 
 pub fn write(path: &Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
+    write_bytes(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// `write` for a text that must stay as it is.
+pub fn write_bytes(path: &Path, text: &[u8]) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing config directory"))?;
@@ -13,7 +18,7 @@ pub fn write(path: &Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.write_all(text)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
