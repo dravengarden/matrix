@@ -872,7 +872,7 @@ impl Controls {
         // An owner action forgets the limit. A dispatch that settled an ended
         // one settles the holds itself; every other write leaves them behind
         // this revision, so they no longer decide.
-        if next == AccountState::Ok && reason != dispatch::RATE_LIMIT_ENDED {
+        if next == AccountState::Ok && reason != policy::outage::RATE_LIMIT_ENDED {
             self.change_quota_holds(|known| {
                 known.reset(&control.account_id, self.env.now_ms(), written.revision)
             });
