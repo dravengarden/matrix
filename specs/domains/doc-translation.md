@@ -251,7 +251,8 @@ Its releases use release schema 10, which older readers skip.
   must be a regular file of the Service account with mode 0600, and the address
   loopback or in the private overlay. The Controller follows no redirect and
   uses no proxy. It reads the file for every request, so replacing the token or
-  removing the file needs no restart. Neither reaches a log, an API or a
+  removing the file needs no restart; a reader that is refused asks for the
+  state again and falls back to the block route. Neither reaches a log, an API or a
   Plugin package.
 - The Controller names the signed-in user on every request and forwards only
   the five document operations, for a user who enabled translation. Leaving a

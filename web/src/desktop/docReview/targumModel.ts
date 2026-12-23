@@ -142,6 +142,8 @@ export interface TargumOptions {
   schedule?: (run: () => void) => void;
   url?: string;
   offlineNoticeMs?: number;
+  /** The document was refused for good; perhaps the translator is gone. */
+  onRefused?: () => void;
 }
 
 /** The reader's connection to Targum, with the interface of TranslationQueue. */
@@ -287,6 +289,7 @@ export class TargumQueue {
       this.lost = false;
     }
     this.emit();
+    if (connection === "refused") this.options.onRefused?.();
   }
 
   private emit() {

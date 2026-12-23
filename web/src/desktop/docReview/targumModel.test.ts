@@ -94,13 +94,17 @@ function translator(status = 200) {
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-async function opened(t: ReturnType<typeof translator>, offlineNoticeMs = 5_000) {
+async function opened(
+  t: ReturnType<typeof translator>,
+  offlineNoticeMs = 5_000,
+  onRefused = () => {},
+) {
   const views: TranslationView[] = [];
   const queue = new TargumQueue(
     { library: "doc:1", path: "a.md", text: SOURCE, frontmatter: true },
     blocks,
     (view) => views.push(view),
-    { fetch: t.request, offlineNoticeMs },
+    { fetch: t.request, offlineNoticeMs, onRefused },
   );
   queue.update([1, 3], true, new Set(["3:0"]), 1);
   await settle();
@@ -153,7 +157,9 @@ test("a lost connection is reported only when it lasts, a refusal at once", asyn
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(lost.view().degradedReason, "translator_offline");
   lost.queue.dispose();
-  const refused = await opened(translator(413));
+  let refusals = 0;
+  const refused = await opened(translator(409), 5_000, () => refusals++);
+  assert.equal(refusals, 1, "the reader checks whether the translator is still there");
   assert.equal(refused.view().degradedReason, "translator_refused");
   refused.queue.dispose();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   lookupDocTranslations,
   readTranslatorStatus,
@@ -43,8 +43,10 @@ let connectedTranslator: boolean | null = null;
 
 /** Null until known. Without a connected Plugin, or when its state cannot be
  * read in time, the Controller's own route translates. */
-function useStreamingTranslator(wanted: boolean): boolean | null {
+function useStreamingTranslator(wanted: boolean) {
   const [streaming, setStreaming] = useState(connectedTranslator);
+  const [checks, setChecks] = useState(0);
+  const checkAgain = useCallback(() => setChecks((count) => count + 1), []);
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
@@ -60,8 +62,8 @@ function useStreamingTranslator(wanted: boolean): boolean | null {
       () => know(false),
     );
     return () => request.abort();
-  }, [wanted]);
-  return streaming;
+  }, [wanted, checks]);
+  return { streaming, checkAgain };
 }
 
 export function useDocTranslation(
@@ -70,7 +72,7 @@ export function useDocTranslation(
   viewport: ReturnType<typeof useDocViewport>,
   { library, path, text, frontmatter }: TranslatedDocument,
 ) {
-  const streaming = useStreamingTranslator(mode !== "en");
+  const { streaming, checkAgain } = useStreamingTranslator(mode !== "en");
   const units = useMemo(() => translationUnits(blocks), [blocks]);
   const [state, setState] = useState<{ units: typeof units; view: TranslationView }>();
   const queue = useRef<TranslationQueue | TargumQueue | null>(null);
@@ -110,6 +112,7 @@ export function useDocTranslation(
       ? new TargumQueue({ library, path, text, frontmatter }, blocks, publish, {
           fetch: apiFetch,
           schedule: requestAnimationFrame,
+          onRefused: checkAgain,
         })
       : new TranslationQueue(
           units,
@@ -124,7 +127,19 @@ export function useDocTranslation(
       owner.dispose();
       if (queue.current === owner) queue.current = null;
     };
-  }, [streaming, blocks, units, library, path, text, frontmatter, capture, mayChange, whenSettled]);
+  }, [
+    streaming,
+    checkAgain,
+    blocks,
+    units,
+    library,
+    path,
+    text,
+    frontmatter,
+    capture,
+    mayChange,
+    whenSettled,
+  ]);
   useEffect(() => {
     queue.current?.update(viewport.visible, mode !== "en", viewport.tableRows, viewport.onScreen);
   }, [streaming, units, viewport.visible, viewport.onScreen, viewport.tableRows, mode]);

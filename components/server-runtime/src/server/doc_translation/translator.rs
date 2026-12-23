@@ -57,7 +57,9 @@ struct ReaderQuery {
 
 async fn status(State(state): State<Arc<AppState>>) -> Response {
     let plugin = state.plugin_catalog.document_translator();
-    let connected = connection(&state).is_some();
+    let connected = plugin
+        .as_ref()
+        .is_some_and(|plugin| connection(&state, &plugin.id).is_some());
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"plugin": plugin, "connected": connected})),
@@ -140,7 +142,7 @@ async fn leave(
 ) -> Response {
     // Leaving works after translation was turned off, or work would go on.
     let Some(translator) = selected(&state, &auth) else {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "translator_not_connected");
+        return not_connected();
     };
     let Some(path) = document_path(&id, "", Some(&query.reader)) else {
         return refuse(StatusCode::NOT_FOUND, "unknown_translation");
@@ -148,18 +150,17 @@ async fn leave(
     translator.forward(Method::DELETE, &path, None).await
 }
 
-/// Only a selected translator has one, whatever files exist.
-fn connection(state: &AppState) -> Option<Connection> {
-    let plugin = state.plugin_catalog.document_translator()?;
+fn connection(state: &AppState, plugin_id: &str) -> Option<Connection> {
     connection::load(&connection::path(
         state.plugin_catalog.plugin_dir.root(),
-        &plugin.id,
+        plugin_id,
     ))
 }
 
 fn selected(state: &AppState, auth: &AuthenticatedProductRequest) -> Option<Translator> {
+    let plugin = state.plugin_catalog.document_translator()?;
     Some(Translator {
-        connection: connection(state)?,
+        connection: connection(state, &plugin.id)?,
         owner: auth.principal.user_id.clone(),
     })
 }
@@ -169,8 +170,7 @@ async fn admit(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
 ) -> Result<Translator, Response> {
-    let translator = selected(state, auth)
-        .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, "translator_not_connected"))?;
+    let translator = selected(state, auth).ok_or_else(|| not_connected())?;
     if load_preferences(state, &translator.owner).await.enabled {
         Ok(translator)
     } else {
@@ -206,6 +206,12 @@ fn refuse(status: StatusCode, code: &str) -> Response {
         Json(json!({"error": {"code": code}})),
     )
         .into_response()
+}
+
+/// A permanent refusal: the reader stops asking, reads the status again and
+/// falls back to the block route.
+fn not_connected() -> Response {
+    refuse(StatusCode::CONFLICT, "translator_not_connected")
 }
 
 pub(super) struct Translator {
