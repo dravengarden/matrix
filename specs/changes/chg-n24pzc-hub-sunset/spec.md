@@ -1422,6 +1422,29 @@ stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
 only the call's side.
 
+#### Messages to a session that has moved
+
+Agreed with the session track. Calls, commands, watches and notices are still
+rows of the main Store. The commands and their answers are in
+`components/session-rules/src/work.rs`, and the session's side is in the design
+of the session actor. Nothing uses them yet. The rules of the calls side:
+
+- **Admission** is lease, insert, keep, start. The work starts only after `Kept`.
+  If the lease is gone, the work ends without having started, so a slow
+  Controller cannot leave work that the session does not know. After a crash the
+  row exists and `Keep` is repeated; without a row the deadline ends the lease.
+- **Both ends hold.** The parent has a lease as owner. The child of a call and the
+  target of a watch have one as participant, because both block Trash today.
+- **`unknown`** means that the session never took the command. Only then is it
+  given again after a crash, under the same ID.
+- **`unconfirmed`** is final for sending. Neither side sends that prompt or notice
+  again. Later rows of the transcript may still settle it.
+- **Echo, answer, usage and end of the turn** are read from the transcript.
+  Notices settle through `project_moved_notices`. For peer and approval notices,
+  `sent` or `unconfirmed` of the session takes the place of the
+  `prompt_dispatches` row, which such a session does not write.
+- **An error or no answer** changes nothing. The Controller looks and tries again.
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
