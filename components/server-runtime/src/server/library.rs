@@ -19,6 +19,7 @@ use crate::store::Store;
 use crate::store::library::{
     LibraryCommands,
     documents::{self, Began, Beside, Draft, Transfer},
+    folder_only::{self, Moved, Receipt},
     folders,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
@@ -45,6 +46,13 @@ pub enum Facts {
         /// The operation that the command names.
         named: Option<Box<Operation>>,
         /// The one that holds the folders.
+        open: Option<Box<Operation>>,
+    },
+    FolderOnly {
+        tree: SessionFolders,
+        /// The drafts outside the Trash.
+        live: Moved,
+        stored: Option<Box<Receipt>>,
         open: Option<Box<Operation>>,
     },
     Draft {
@@ -141,6 +149,15 @@ impl RustActor for LibraryActor {
                     open: open.filter(|open| open.id == *transfer).map(Box::new),
                 }
             }
+            ActorInput::Command(
+                Command::TrashFolderOnly(folder_only::Request { receipt, .. })
+                | Command::UndoFolderOnly(folder_only::Undo { receipt, .. }),
+            ) => Facts::FolderOnly {
+                tree: folders::read(db)?.tree()?,
+                live: documents::live_heads(db)?,
+                stored: folder_only::receipt(db, receipt)?.map(Box::new),
+                open: trash::open_operation(db)?.map(Box::new),
+            },
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
                 named: match command {
@@ -217,6 +234,33 @@ impl RustActor for LibraryActor {
                     }
                     trash::end(tx, &operation, phase, now)
                 })
+            }
+            (
+                command @ (Command::TrashFolderOnly(_) | Command::UndoFolderOnly(_)),
+                Facts::FolderOnly {
+                    tree,
+                    live,
+                    stored,
+                    open,
+                },
+            ) => {
+                trash::refuse_while_open(open.as_deref())?;
+                let (done, undone) = match &command {
+                    Command::UndoFolderOnly(undo) => {
+                        let stored = stored.map(|stored| *stored);
+                        (folder_only::undo(tree, live, stored, undo, now)?, true)
+                    }
+                    Command::TrashFolderOnly(request) => {
+                        let stored = stored.as_deref();
+                        (folder_only::trash(tree, live, stored, request)?, false)
+                    }
+                    _ => bail!("not a move of a folder alone"),
+                };
+                decision.reply = Reply::FolderOnly {
+                    receipt: Box::new(done.receipt.clone()),
+                    drafts: done.moved.clone(),
+                };
+                write(move |tx| folder_only::write(tx, &done, undone, now))
             }
             (Command::Draft(_), Facts::Draft { draft, facts, open }) => {
                 let (result, changed) = documents::decide(*facts, &draft, now)?;

@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod drafts;
+mod folder_only;
 mod folders;
 mod transfers;
 mod trash;

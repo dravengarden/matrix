@@ -8,7 +8,7 @@ use super::documents::{Began, Named, Restore};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     session_folders::SessionFolder,
-    store::draft_documents::DraftResult,
+    store::draft_documents::{DraftResult, FolderTrashOnlyReceiptPayload},
 };
 
 pub struct LibraryTables;
@@ -144,6 +144,15 @@ impl CoreTables for LibraryTables {
             UNIQUE(owner, document)
         ) STRICT;
     ",
+        "
+        -- Folders that went into the Trash alone, and what moved up instead.
+        CREATE TABLE core_library_receipts(
+            id TEXT PRIMARY KEY,
+            -- JSON of what an undo needs.
+            payload TEXT NOT NULL,
+            undone_at_ms INTEGER
+        ) STRICT;
+    ",
     ];
 }
 
@@ -193,18 +202,29 @@ impl Key {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Replace a whole list. The last one wins.
-    SetOrder { key: Key, keys: Vec<String> },
+    SetOrder {
+        key: Key,
+        keys: Vec<String>,
+    },
     /// Change the folders, or the places of sessions.
     Folders(super::folders::Change),
     /// These sessions no longer exist.
-    Forget { sessions: Vec<String> },
+    Forget {
+        sessions: Vec<String>,
+    },
     /// Hold the folders for a move into the Trash or out of it.
     Record {
         operation: String,
         request: super::trash::Request,
     },
     /// End the move: carry it out, or give it up.
-    Decide { operation: String, commit: bool },
+    Decide {
+        operation: String,
+        commit: bool,
+    },
+    /// Move only a folder into the Trash. What it holds moves up.
+    TrashFolderOnly(super::folder_only::Request),
+    UndoFolderOnly(super::folder_only::Undo),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
     /// Hide a new draft until its row has left the session. The caller makes a
@@ -216,7 +236,10 @@ pub enum Command {
         row_key: String,
     },
     /// Hide a draft until its row is in the session.
-    RestoreDraft { transfer: String, restore: Restore },
+    RestoreDraft {
+        transfer: String,
+        restore: Restore,
+    },
     /// End such a move as the session has decided. It changes nothing unless
     /// this attempt is open.
     EndTransfer {
@@ -241,6 +264,11 @@ pub enum Reply {
         folder: Option<Box<SessionFolder>>,
     },
     Transfer(Began),
+    FolderOnly {
+        receipt: Box<FolderTrashOnlyReceiptPayload>,
+        /// The drafts that moved, without their texts.
+        drafts: super::folder_only::Moved,
+    },
 }
 
 /// The stored list.
