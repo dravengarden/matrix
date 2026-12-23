@@ -153,6 +153,8 @@ enum Precondition {
     MachineCapability,
     /// The Controller's persistence is unavailable.
     Storage,
+    /// The install journal has no room, and nothing was written to it.
+    JournalFull,
 }
 
 impl Precondition {
@@ -178,6 +180,9 @@ impl Precondition {
             }
             Self::Storage => {
                 "Plugin installation was not sent: Controller persistence is unavailable."
+            }
+            Self::JournalFull => {
+                "Plugin installation was not sent: the install journal has too many open operations. The installed Plugin is unchanged and stays usable. Resolve open operations, then confirm again."
             }
         }
     }
@@ -486,7 +491,18 @@ async fn admit(
     // Even COMMIT failure may be ambiguous. From here, only a durable terminal
     // transition can release this process's reservation.
     fence.disposition = Disposition::Uncertain;
-    if store.begin_plugin_install(intent).await.is_err() {
+    if let Err(error) = store.begin_plugin_install(intent).await {
+        if error.is::<crate::store::InstallJournalFull>() {
+            // Refused inside the transaction: there is nothing to reconcile, and
+            // a fence would hold back every prompt for this Plugin.
+            tracing::error!(
+                machine = %intent.machine_id,
+                plugin = %intent.plugin_id,
+                "Plugin installation refused: {error}"
+            );
+            fence.disposition = Disposition::Previous;
+            return Outcome::NotDispatched(Precondition::JournalFull);
+        }
         return Outcome::NeedsReconcile;
     }
     let mut progress = Progress::new(store, intent);

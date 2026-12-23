@@ -2,6 +2,7 @@ use super::*;
 use crate::plugin_operation::installation::fixture;
 use crate::store::observed_sql as sql;
 
+mod limit;
 mod machine_receipts;
 
 async fn advance(store: &Store, intent: &InstallIntent, target: InstallPhase) {

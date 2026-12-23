@@ -8,7 +8,7 @@ use crate::plugin_operation::installation::{
 };
 use crate::store::observed_sql as sql;
 
-fn staging_resolution_permit(
+pub(super) fn staging_resolution_permit(
     before: &InstallOperation,
     target: InstallTarget,
 ) -> InstallStagingResolutionPermit {
@@ -37,7 +37,7 @@ fn staging_resolution_permit(
     )
 }
 
-fn receipt(intent: &InstallIntent, outcome: InstallOutcome) -> InstallReceipt {
+pub(super) fn receipt(intent: &InstallIntent, outcome: InstallOutcome) -> InstallReceipt {
     let step = intent.machine_step().unwrap();
     InstallReceipt {
         request_digest: step.request_digest().unwrap(),
@@ -54,7 +54,7 @@ fn applied() -> InstallOutcome {
     }
 }
 
-async fn installing(store: &Store, intent: &InstallIntent) {
+pub(super) async fn installing(store: &Store, intent: &InstallIntent) {
     store.begin_plugin_install(intent).await.unwrap();
     store
         .advance_plugin_install(

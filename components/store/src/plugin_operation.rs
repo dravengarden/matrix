@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub mod installation;
 pub mod resolution;
 
+/// Install operations that may be open at once, and uninstall operations that may
+/// be kept. A finished install stays as evidence and takes no room.
 pub const MAX_OPERATIONS: i64 = 4096;
 pub const MAX_INTENT_BYTES: usize = 256 * 1024;
 
