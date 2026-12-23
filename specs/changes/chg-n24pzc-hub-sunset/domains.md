@@ -225,7 +225,8 @@ It limits a row to 128 KiB and a child to 20,000 rows. Clear deletes
 **Readers**: the Web page of one child, at most 200 rows and 2 MiB
 (`rt/background_tasks.rs:413`). And the **purge of native conversations**
 (`store/native_conversation_purges/queries.rs:152,243`, `writers.rs:234,840-885`):
-it asks whether a session still names a child.
+it asks whether a session still names a child. It asks this only for Antigravity
+(`supports_native_conversation_purge`), and no stored row belongs to Antigravity.
 
 **Relation to the transcript.** The rows are not rows of the parent's transcript,
 but they are numbered in the same worker stream (`runtime_seq`). Stage 6
@@ -404,11 +405,16 @@ launch. Each records the answers of the old code first.
    allows nothing and refuses edits. The answers after random edits are as
    recorded. Done.
 4. **Plugins**: every statement on the four journal tables in the two journal
-   modules, except the purge guards of other tracks.
+   modules, except the purge guards and the Agent admission of other tracks. Done
+   on `matrix/plugin-journal-modules`, which builds on the journal limit.
 5. **Plugins**: transitions and fences as pure rules, compared over random
-   journals.
-6. **Observed subagents**: the questions of the purge as one function with an index
-   per child.
+   journals. Done on the same branch. The guards that need two rows, such as a
+   free slot, are still asked in SQL under the lock.
+6. **Observed subagents**: a test on both backends shows that one entry per child
+   answers what the purge asks (`store/subagent_events/purge_tests.rs`). The index
+   itself comes with the new timeline. Today the primary key already answers the
+   question, and a migration would write an entry for 80,000 rows at a start. The
+   statements stay in the files of the purge until its owner changes them.
 
 ## Requests to other tracks
 
@@ -416,6 +422,7 @@ launch. Each records the answers of the old code first.
 | --- | --- |
 | Transcript | `subagent_events` share the worker's stream. The writer must take or discard them on purpose before it acknowledges. Needed: a second timeline per child with an index row |
 | Library, Trash | The purge guards name `plugin_uninstall_operations` and `subagent_events` directly. They should ask one function of the owner |
+| Catalog, Agents | `session_agents/advance.rs:55,209` reads the open uninstalls and locks the journal tables. It should ask a function of `plugin_operations.rs` |
 | Session rules | Create command with fields for the debug pin and the Machine's experiment readiness; ownership record readable by the receipts |
 | Accounts, Machines | The placement and the plugin slots move with the Machine registry. The connection epoch must be readable as a fact. The native sign-in keeps the assignment in its create commit |
 | Calls | Managed subagents take the lease, capacity and notice of calls |

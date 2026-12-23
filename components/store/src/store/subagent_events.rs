@@ -254,3 +254,6 @@ implementation!(
     crate::store::native_conversation_purges::writers::guard_session_child_uuids_sqlite,
     crate::store::native_conversation_purges::writers::rearm_on_delete_subagent_events_sqlite
 );
+
+#[cfg(test)]
+mod purge_tests;
