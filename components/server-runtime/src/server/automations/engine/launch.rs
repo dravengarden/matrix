@@ -14,7 +14,7 @@ use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
 use super::observe::observe_bound_run;
 use super::quota::{QuotaGate, bounded_defer_backoff_ms, evaluate_quota_gate};
-use super::start::{LaunchIds, end_unreported_worker, wait_for_turn};
+use super::start::{Handover, LaunchIds, end_unreported_worker, hand_over, wait_for_turn};
 use super::{next_slot_after_completion, settle_failed};
 use crate::acp::AgentCommand;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile, WorkspaceMode};
@@ -1094,7 +1094,6 @@ impl Launch {
     /// the turn, so that this ends once the prompt is accepted.
     async fn send(self, state: &Arc<AppState>, policy: ServicePolicy) -> Result<(), &'static str> {
         const REFUSED: &str = "the run's session could not be created";
-        const STOPPED: &str = "the run was stopped before its prompt was sent";
         let Self {
             store,
             automation,
@@ -1155,19 +1154,13 @@ impl Launch {
             },
         );
 
-        // A stop from now on takes the token away. One before it is seen here.
         let prompt = AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None);
-        let sent = if still_running(store, &run.id).await {
-            state.supervisor.send(&ids.session_id, prompt)
-        } else {
-            Err(STOPPED.to_owned())
-        };
-        if let Err(err) = sent {
-            state.hub.clear_automation_dispatch_token(&ids.session_id);
-            if !still_running(store, &run.id).await {
-                state.automations.wake();
-                return Err(STOPPED);
-            }
+        let send = async { state.supervisor.send(&ids.session_id, prompt) };
+        let handed = hand_over(state, store, &run.id, &ids.session_id, send).await;
+        if handed == Handover::Stopped {
+            return Err("the run was stopped before its prompt was sent");
+        }
+        if let Handover::Refused(err) = handed {
             // Its launch may have been written.
             let bound = AutomationRunRecord {
                 session_id: Some(ids.session_id.clone()),
@@ -1200,13 +1193,6 @@ impl Launch {
         });
         Ok(())
     }
-}
-
-/// Whether the run is bound and nobody stopped it. The scheduler settles a run
-/// that is not; an unreadable one is not known to run, so it sends nothing.
-async fn still_running(store: &Ledger, run: &str) -> bool {
-    let run = store.get_automation_run(run).await;
-    matches!(run, Ok(Some(run)) if run.state == RunState::Running)
 }
 
 #[allow(clippy::too_many_arguments)]

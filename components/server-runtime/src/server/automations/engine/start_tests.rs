@@ -4,6 +4,7 @@ use super::super::super::ledger::tests::{ledger, prepared, rig};
 use super::super::launch::discard_and_fail;
 use super::*;
 use crate::automations::spec::AutomationSpecV1;
+use crate::core::AutomationDispatchToken;
 use crate::machine_protocol::execution::{Action, Response};
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
 use crate::server::automations::ServicePolicy;
@@ -185,4 +186,69 @@ async fn a_failed_run_leaves_no_worker_that_starts_later() {
     state.machine_control.disconnect(&run.execution_machine_id);
     let asked = tokio::time::timeout(Duration::from_secs(20), answers).await;
     assert_eq!(asked.unwrap().unwrap(), [Some("asess_1".to_owned())]);
+}
+
+/// The run is read before its prompt is handed over, and again if that was
+/// refused: a stopped run is left to the scheduler and not settled as failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_seen_before_and_after_the_handover() {
+    const SESSION: &str = "asess_1";
+    let (fixture, _home) = rig().await;
+    let (state, ledger) = (&fixture.state, ledger(&fixture.state));
+    let register = || {
+        let token = AutomationDispatchToken {
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            command_id: "command".into(),
+            content_digest: "digest".into(),
+        };
+        state.hub.register_automation_dispatch_token(SESSION, token);
+    };
+    let consume = || {
+        let hub = &state.hub;
+        hub.consume_automation_dispatch_token(SESSION, "command", "digest")
+    };
+    let stop = async |run: &str| {
+        let stopped = ledger.request_stop_automation_run(run, "user", now_ms());
+        assert!(stopped.await.unwrap());
+    };
+
+    let run = bound_run(ledger, "sent").await;
+    register();
+    let sent = hand_over(state, ledger, &run.id, SESSION, async {
+        assert!(consume());
+        Ok(())
+    });
+    assert_eq!(sent.await, Handover::Sent);
+
+    register();
+    let refused = async { Err("no".to_owned()) };
+    let refused = hand_over(state, ledger, &run.id, SESSION, refused);
+    assert_eq!(refused.await, Handover::Refused("no".into()));
+    assert!(!consume(), "the token is left");
+
+    // Stopped between the first read and the handover, which it refuses.
+    register();
+    let stopped = hand_over(state, ledger, &run.id, SESSION, async {
+        stop(&run.id).await;
+        Err("no token".to_owned())
+    });
+    assert_eq!(stopped.await, Handover::Stopped);
+    assert!(!consume());
+
+    // Stopped before the first read, or not to be read at all.
+    let before = bound_run(ledger, "before").await;
+    stop(&before.id).await;
+    for run in [before.id.as_str(), "unknown"] {
+        register();
+        let stopped = hand_over(state, ledger, run, SESSION, async {
+            panic!("a stopped run was sent")
+        });
+        assert_eq!(stopped.await, Handover::Stopped);
+        assert!(!consume());
+    }
+    for run in [&run, &before] {
+        let run = ledger.get_automation_run(&run.id).await.unwrap().unwrap();
+        assert_eq!(run.state, RunState::Stopping);
+    }
 }

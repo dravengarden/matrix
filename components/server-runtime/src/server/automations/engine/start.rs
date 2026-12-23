@@ -61,6 +61,40 @@ pub(super) async fn wait_for_turn(
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Handover {
+    Sent,
+    /// The scheduler settles the run.
+    Stopped,
+    Refused(String),
+}
+
+/// Hand over the prompt of a bound run whose token is registered. A stop from
+/// then on takes the token away, so `send` refuses. One before it is seen
+/// here. A run that cannot be read is not known to run and sends nothing.
+pub(super) async fn hand_over(
+    state: &AppState,
+    store: &Ledger,
+    run: &str,
+    session: &str,
+    send: impl Future<Output = Result<(), String>>,
+) -> Handover {
+    let sent = if in_state(store, run, RunState::Running).await {
+        send.await
+    } else {
+        Err("the run could not be read".to_owned())
+    };
+    let Err(error) = sent else {
+        return Handover::Sent;
+    };
+    state.hub.clear_automation_dispatch_token(session);
+    if in_state(store, run, RunState::Running).await {
+        return Handover::Refused(error);
+    }
+    state.automations.wake();
+    Handover::Stopped
+}
+
 /// End the worker of a failed run that nobody reported: its launch may have
 /// been written. The Machine then ends it, or refuses the launch if it comes
 /// later. Until it confirms that, the scheduler asks it again and starts no
