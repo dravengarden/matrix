@@ -2066,28 +2066,27 @@ It gets two parts:
 | Cache facts | The first transcript moves (Stage 6) | `moved_turns_without_facts` for a start time: a number or `null` |
 | Completed calls in a time range, by page | The first call moves (Stage 9) | Exactly the fields that `field.ts` reads: provider, purpose, model, effort, declared risk, selection, tokens, minutes, verdict, number of findings, `reused_from`. No instruction, result text or path |
 
-- `moved_turns_without_facts` is `Store::moved_turns_without_facts(since)`. 0
-  means complete, more than 0 incomplete. A turn that ended a few minutes ago may
-  not have its fact yet. It is left out, so that the audit is not "incomplete" by
-  chance.
-- `null` means that a transcript could not be read. The error goes to stderr, and
-  it is never printed as 0. The audit reports `null`, a missing field and a failed
-  subcommand as "unknown".
-- The first part reads the transcripts of all moved sessions, so only the audit
-  asks for it, never a metric or a poll.
-- The audit still checks `events` itself for sessions that have not moved.
+- It is `model-audit cache-facts --database-url … --home … --since-ms …`. `--home`
+  is the `state_dir` of the Home configuration.
+- The number is `Store::moved_turns_without_facts(since, until)`, which writes
+  nothing. 0 means complete, more than 0 incomplete.
+- `until` is five minutes ago. The fact follows the turn, so a turn that has just
+  ended may lack it, and the audit would be "incomplete" by chance.
+- A ledger that is missing or has no transcripts gives 0, unless the main Store
+  has the mark of a moved session. Then it is an error.
+- An error of the method is printed as `null`, never as 0, and explained on
+  stderr. If the stores cannot be opened or the ledger is damaged or too new, the
+  subcommand fails.
+- Once a session has moved, the audit reports `null`, a missing field and a failed
+  subcommand as "unknown". It still checks `events` itself for the other sessions.
+- It reads the transcripts of all moved sessions, so only the audit asks for it,
+  never a metric or a poll.
 - For the calls, the audit compares both ways once before it switches. If the
   subcommand fails, it reports "unavailable", as it does today without a database,
   and never counts what is left.
 
-`Store::moved_turns_without_facts(since, until)` answers for the turns. It is a
-condition for the first move of a transcript. A ledger that cannot be read is an
-error, and the audit says "unknown". A missing ledger, or one without transcripts,
-gives 0, unless the main Store has the mark of a moved session. The call writes
-nothing and works on a read-only Store. Turns that ended in the last minutes are
-left out by the caller, because the fact follows the turn.
-
 - Verified-by: `test:components/store/src/transcript/tests/deletes.rs::the_store_knows_which_turns_of_moved_sessions_lack_their_facts`
+- Verified-by: `test:components/server/src/model_audit_tests.rs::cache_facts_are_a_number_unknown_or_refused`
 
 #### Before Stage 9: what Stages 6 to 8 break
 
