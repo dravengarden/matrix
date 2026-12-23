@@ -5,6 +5,8 @@ use anyhow::Result;
 use serde_json::Value;
 pub mod peer_watches;
 pub mod prompt_evidence;
+#[cfg(test)]
+mod receipts_tests;
 
 #[derive(Debug, PartialEq)]
 pub enum Admission {
