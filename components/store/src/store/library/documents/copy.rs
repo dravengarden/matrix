@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
+use serde::Serialize;
 
 use super::{LibraryTables, Origin, Stored, json, put, put_version, stored, tombstone};
 use crate::{
@@ -39,6 +40,24 @@ impl Drafts {
             self.receipts.len(),
             self.tombstones.len(),
         ]
+    }
+
+    /// Of every row, to compare two copies without showing one.
+    ///
+    /// # Errors
+    /// When a draft cannot be written as JSON.
+    pub fn digest(&self) -> Result<String> {
+        fn list<K: Serialize, V: Serialize>(rows: &BTreeMap<K, V>) -> Vec<(&K, &V)> {
+            rows.iter().collect()
+        }
+        let rows = (
+            list(&self.documents),
+            list(&self.receipts),
+            list(&self.history),
+            list(&self.tombstones),
+            list(&self.imports),
+        );
+        Ok(crate::digest::hex_sha256(&serde_json::to_vec(&rows)?))
     }
 
     /// Set every time of a write to zero. Two stores that got the same changes

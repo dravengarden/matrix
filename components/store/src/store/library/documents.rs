@@ -104,7 +104,7 @@ impl Beside {
 }
 
 /// A draft with its Trash data.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Stored {
     document: DraftDocument,
     origin: Origin,

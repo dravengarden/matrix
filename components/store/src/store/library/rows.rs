@@ -152,6 +152,18 @@ impl CoreTables for LibraryTables {
             payload TEXT NOT NULL,
             undone_at_ms INTEGER
         ) STRICT;
+        -- Present once this ledger, and not the main Store, has the drafts and
+        -- these receipts. It is written together with the folders.
+        CREATE TABLE core_library_drafts_moved(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            documents INTEGER NOT NULL,
+            versions INTEGER NOT NULL,
+            operations INTEGER NOT NULL,
+            tombstones INTEGER NOT NULL,
+            folder_receipts INTEGER NOT NULL,
+            digest TEXT NOT NULL,
+            at_ms INTEGER NOT NULL
+        ) STRICT;
     ",
     ];
 }

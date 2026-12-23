@@ -27,6 +27,7 @@ use crate::{
 mod drafts;
 mod folder_only;
 mod folders;
+mod import;
 mod purge;
 mod transfers;
 mod trash;
@@ -38,8 +39,11 @@ const COPY: &str = "MATRIX_TEST_LIBRARY_COPY";
 
 /// What the host records once no older release can be activated.
 pub(in crate::server) fn floor(dir: &Path) -> PathBuf {
+    floor_of(dir, ledger_format::LIBRARY_ORDERS)
+}
+
+fn floor_of(dir: &Path, format: u32) -> PathBuf {
     let path = dir.join("library-floor.json");
-    let format = ledger_format::LIBRARY_ORDERS;
     let floor = json!({"schema": 1, "machine": "test", "readerSchema": format});
     std::fs::write(&path, floor.to_string()).unwrap();
     path

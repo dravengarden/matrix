@@ -1247,6 +1247,12 @@ forgets it, as today; the retention sweep removes the folder later. `library`
 never asks for the deletion of a native conversation: only the permanent deletion
 of its session or an owner's Clear does.
 
+**The import** copies folders, places, drafts with their history and receipts, and
+the folder receipts in one commit, compares them with their source, and marks the
+ledger with format 12 in the same commit. It is refused while a session is
+reserved or a draft transfer is open. It only copies: the switch, which is not
+built, stops every writer of the main Store first and leaves a mark there.
+
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
 
@@ -1520,6 +1526,8 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::a_folder_goes_alone_once_and_not_while_an_operation_is_open`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::drafts_and_folders_are_deleted_like_today_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::nothing_that_still_moves_is_deleted`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

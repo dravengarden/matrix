@@ -76,11 +76,64 @@ fn sorted(mut body: Value) -> Value {
     body
 }
 
-async fn with_routes(dir: &Path) -> (Server, Fixture) {
+pub(super) async fn with_routes(dir: &Path) -> (Server, Fixture) {
     let server = Server::start(dir).await;
     let routes = Fixture::over(server.store.clone(), server.hub.clone());
     let routes = Box::pin(routes).await;
     (server, routes)
+}
+
+/// Call a route of today as this user. Err is the reason it gives.
+pub(super) async fn route(
+    routes: &Fixture,
+    actor: &FolderActor,
+    folder: &str,
+    undo: Option<&str>,
+) -> std::result::Result<Value, String> {
+    let state = &routes.state;
+    let user = actor.user_id.clone().unwrap();
+    let role = if actor.sees_all {
+        AdminRole::Owner
+    } else {
+        AdminRole::Operator
+    };
+    let auth = AuthenticatedProductRequest {
+        principal: ProductPrincipal {
+            username: user.clone(),
+            user_id: user,
+            role,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
+    let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
+    let headers = HeaderMap::from_iter([(
+        HeaderName::from_static("x-cowboy-dataset"),
+        dataset.parse().unwrap(),
+    )]);
+    let (state, auth) = (State(Arc::clone(state)), Extension(auth));
+    let folder = UrlPath(folder.to_owned());
+    let response = match undo {
+        None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
+        Some(receipt) => {
+            let body = serde_json::from_value(json!({"receipt_id": receipt})).unwrap();
+            draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body)).await
+        }
+    };
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+    let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    if status.is_success() {
+        return Ok(body);
+    }
+    assert!(
+        [StatusCode::CONFLICT, StatusCode::FORBIDDEN].contains(&status),
+        "{status}: {body}"
+    );
+    Err(body["error"].as_str().unwrap().to_owned())
 }
 
 impl Pair {
@@ -288,60 +341,6 @@ impl Pair {
         applied(&result)
     }
 
-    /// Call a route of today as this user. Err is the reason it gives.
-    async fn route(
-        &self,
-        actor: &FolderActor,
-        folder: &str,
-        undo: Option<&str>,
-    ) -> std::result::Result<Value, String> {
-        let state = &self.routes.state;
-        let user = actor.user_id.clone().unwrap();
-        let role = if actor.sees_all {
-            AdminRole::Owner
-        } else {
-            AdminRole::Operator
-        };
-        let auth = AuthenticatedProductRequest {
-            principal: ProductPrincipal {
-                username: user.clone(),
-                user_id: user,
-                role,
-            },
-            caller: crate::prompt_origin::RequestCaller::Person,
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        };
-        let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
-        let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
-        let headers = HeaderMap::from_iter([(
-            HeaderName::from_static("x-cowboy-dataset"),
-            dataset.parse().unwrap(),
-        )]);
-        let (state, auth) = (State(Arc::clone(state)), Extension(auth));
-        let folder = UrlPath(folder.to_owned());
-        let response = match undo {
-            None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
-            Some(receipt) => {
-                let body = serde_json::from_value(json!({"receipt_id": receipt})).unwrap();
-                draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body))
-                    .await
-            }
-        };
-        let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
-        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
-        if status.is_success() {
-            return Ok(body);
-        }
-        assert!(
-            [StatusCode::CONFLICT, StatusCode::FORBIDDEN].contains(&status),
-            "{status}: {body}"
-        );
-        Err(body["error"].as_str().unwrap().to_owned())
-    }
-
     /// What the Hub will tell the library about its sessions.
     async fn request(&self, actor: &FolderActor, id: &str, folder: &str, now: i64) -> Request {
         let tree = ledger_folders(&self.home).await.tree().unwrap();
@@ -365,7 +364,7 @@ impl Pair {
 
     /// The receipt, if the folder went into the Trash.
     async fn trash(&mut self, actor: &FolderActor, folder: &str) -> Option<String> {
-        let theirs = self.route(actor, folder, None).await;
+        let theirs = route(&self.routes, actor, folder, None).await;
         let (id, now) = match &theirs {
             Ok(body) => (
                 body["receipt_id"].as_str().unwrap().to_owned(),
@@ -406,13 +405,15 @@ impl Pair {
             folder: folder.into(),
             sessions: sessions.map(|(id, ..)| (*id).to_owned()).collect(),
         };
-        let theirs = self.route(actor, folder, Some(id)).await.map(|body| {
-            assert_eq!(body["restored_folder_id"], json!(folder));
-            let mut drafts: Vec<String> =
-                serde_json::from_value(body["restored_drafts"].clone()).unwrap();
-            drafts.sort();
-            drafts
-        });
+        let theirs = route(&self.routes, actor, folder, Some(id))
+            .await
+            .map(|body| {
+                assert_eq!(body["restored_folder_id"], json!(folder));
+                let mut drafts: Vec<String> =
+                    serde_json::from_value(body["restored_drafts"].clone()).unwrap();
+                drafts.sort();
+                drafts
+            });
         let ours = self.moved(Command::UndoFolderOnly(undo)).await;
         let ours = ours.map(|(_, moved)| {
             let mut drafts: Vec<_> = moved.into_iter().map(|(_, draft)| draft.id).collect();
