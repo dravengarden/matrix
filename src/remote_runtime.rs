@@ -2070,6 +2070,31 @@ async fn connected(
     }
 }
 
+/// R3-M11: mark `key` sent ONLY if `version` is still the current pending
+/// entry; a newer reset staged during socket write must stay unsent and trigger
+/// an immediate retry pass.
+fn mark_sent(shared: &Shared, key: String, version: u64, command: &CoreCommand) {
+    let still_current = {
+        let pending = shared.pending.lock();
+        let mut sent = shared.sent.lock();
+        if pending.version(&key) == Some(version) {
+            sent.insert(key);
+            if let CoreCommand::EnsureSession { session } = command {
+                shared
+                    .sent_ensure_versions
+                    .lock()
+                    .insert(session.session_id.clone(), version);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if !still_current {
+        let _ = shared.notify.send(());
+    }
+}
+
 async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Arc<Shared>,
     writer: &mut W,
@@ -2141,28 +2166,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         let write = native_admission::send(shared, writer, expected, command.clone());
         match Box::pin(write).await? {
             native_admission::SendOutcome::Sent => {
-                // R3-M11: mark `key` sent ONLY if `version` is still the
-                // current pending entry; a newer reset staged during socket
-                // write must stay unsent and trigger an immediate retry pass.
-                let still_current = {
-                    let pending = shared.pending.lock();
-                    let mut sent = shared.sent.lock();
-                    if pending.version(&key) == Some(version) {
-                        sent.insert(key);
-                        if let CoreCommand::EnsureSession { session } = &command {
-                            shared
-                                .sent_ensure_versions
-                                .lock()
-                                .insert(session.session_id.clone(), version);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !still_current {
-                    let _ = shared.notify.send(());
-                }
+                mark_sent(shared, key, version, &command);
             }
             native_admission::SendOutcome::Skipped => {
                 if let Some(sid) = adopt_only_session {

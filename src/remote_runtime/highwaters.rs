@@ -600,6 +600,26 @@ async fn record_before_projection(
     Ok(task_report)
 }
 
+/// Whether an event may be settled after the save of its returned prompt. A
+/// moved session is held instead of failing the connection.
+fn returned_prompt_saved(
+    shared: &Shared,
+    key: &(String, String),
+    settled: Result<()>,
+) -> Result<bool> {
+    let Err(error) = settled else {
+        return Ok(true);
+    };
+    if !shared.hub.output_is_in_ledger(&key.0) {
+        return Err(error);
+    }
+    // The ledger may be the reason, and a new connection would stop every
+    // other session of this Machine for it.
+    let reason = format!("a returned prompt is not saved: {error:#}");
+    shared.hub.hold_output(&key.0, &reason);
+    Ok(false)
+}
+
 async fn try_handle_new_worker_event(
     shared: &Shared,
     highwaters: &RuntimeHighwaters,
@@ -704,14 +724,7 @@ async fn try_handle_new_worker_event(
                     undelivered_ack,
                 )
                 .await;
-                if let Err(error) = settled {
-                    if !shared.hub.output_is_in_ledger(&key.0) {
-                        return Err(error);
-                    }
-                    // The ledger may be the reason, and a new connection would
-                    // stop every other session of this Machine for it.
-                    let reason = format!("a returned prompt is not saved: {error:#}");
-                    shared.hub.hold_output(&key.0, &reason);
+                if !returned_prompt_saved(shared, key, settled)? {
                     return Ok(EventAttempt::Disconnected);
                 }
                 if !advanced_in_fence
@@ -818,6 +831,44 @@ async fn prepare_worker_event(shared: &Shared, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether an event follows the last one seen. After a Cowboy restart the
+/// worker has already discarded every ACKed prefix, so the first replayed
+/// sequence may be greater than one. Once this controller observes a sequence,
+/// gaps are errors.
+fn continues(
+    shared: &Shared,
+    key: &(String, String),
+    previous: Option<u64>,
+    runtime_seq: u64,
+    moved: bool,
+) -> Result<bool> {
+    let Some(previous) = previous.filter(|seen| runtime_seq > seen.saturating_add(1)) else {
+        return Ok(true);
+    };
+    let (session_id, worker_epoch) = key;
+    if moved {
+        // A new connection would bring the same events. Nothing is skipped.
+        shared
+            .hub
+            .hold_output(session_id, "worker events before this one are missing");
+        return Ok(false);
+    }
+    anyhow::bail!(
+        "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
+    );
+}
+
+/// Acknowledge an event once the ledger has it, a repeated one again.
+fn ack_when_stored(shared: &Shared, key: (String, String), runtime_seq: u64) {
+    let before = runtime_seq.saturating_sub(1);
+    shared
+        .stored_acks
+        .lock()
+        .entry(key)
+        .and_modify(|sent| *sent = (*sent).min(before))
+        .or_insert(before);
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -845,22 +896,8 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     let previous = highwaters
         .get(&key)
         .or_else(|| moved.then(|| shared.hub.durable_output(&session_id, &worker_epoch)));
-    // After a Cowboy restart the worker has already discarded every
-    // ACKed prefix, so the first replayed sequence may be greater than
-    // one. Once this controller observes a sequence, gaps are errors.
-    if let Some(previous) = previous
-        && runtime_seq > previous.saturating_add(1)
-    {
-        if moved {
-            // A new connection would bring the same events. Nothing is skipped.
-            shared
-                .hub
-                .hold_output(&session_id, "worker events before this one are missing");
-            return Ok(());
-        }
-        anyhow::bail!(
-            "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
-        );
+    if !continues(shared, &key, previous, runtime_seq, moved)? {
+        return Ok(());
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
         prepare_worker_event(shared, &session_id).await?;
@@ -943,14 +980,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     }
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
     if moved {
-        // Not before the ledger has it. A repeated event is acknowledged again.
-        let before = runtime_seq.saturating_sub(1);
-        shared
-            .stored_acks
-            .lock()
-            .entry(key)
-            .and_modify(|sent| *sent = (*sent).min(before))
-            .or_insert(before);
+        ack_when_stored(shared, key, runtime_seq);
         return send_stored_acks(shared, writer).await;
     }
     write_broker_frame(
