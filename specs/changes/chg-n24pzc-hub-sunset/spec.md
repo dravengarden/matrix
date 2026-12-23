@@ -407,6 +407,11 @@ another release writes it.
 | 11 | Transcripts | 6 |
 | 12 | Library: folders, places, draft documents, Trash | 7 |
 | 13 | Sessions are actors | 7 |
+| 14 | Notices of calls, commands, workflows, watches and approvals | 9 |
+| 15 | New watches | 9 |
+| 16 | Reserved: background commands and browsers | 9 |
+| 17 | Reserved: calls | 9 |
+| 18 | Reserved: workflows | 9 |
 
 | Situation | Way back |
 | --- | --- |
@@ -2371,6 +2376,72 @@ queue a notice that the actor has sent.
   the actor, in either order and again after a restart. Each notice is queued
   once, only the actor's side changes its row, and the Hub queues nothing. The
   test needs the owner table of the session actor and is written with it.
+
+##### The actor `notices:<session>`
+
+Built, and not in use: no Home has it, and no release reads or writes formats 14
+and 15 yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
+
+It is an actor of its own and not a part of `session:<id>`. The session decides
+when its agent gets a notice. This actor keeps what became of it, and the watches.
+So the rules of the session stay as they are, and this one can move first.
+
+- **It cannot prompt.** It has no effects. A notice is one message to the session.
+  The same message goes out again only after the session said that it did not take
+  it (`reserved`, `closing`), under the same operation ID.
+- **Uncertain stays uncertain.** `unconfirmed` ends as `dispatch_unconfirmed`. Only
+  a later row of the transcript changes that, and nothing sends it again.
+- **Rows of the transcript** come in order and without a gap. A row that comes
+  twice changes nothing. A question about older rows changes nothing until it is
+  answered.
+- **Taken back.** A result that was read, or a reminder that is wrong now, ends
+  only when the session says that it had not sent the notice.
+- **Watches.** Whoever looks at the target says what it saw. The actor keeps the
+  watch, the results that wait for others, the reminders, the end after a day and
+  the limit of 256. A notice and the end of its watches are one commit. The rules
+  for waves are shared with the tasks of today (`notice_actor/wave.rs`).
+- **A replaced session** hands its open watches over by message. If the new one is
+  gone, the watch comes back.
+
+What moves:
+
+| Format | Moves | Refused while | Afterwards the main Store |
+| --- | --- | --- | --- |
+| 14 | All settled notices of the five kinds, with every column | One is `enqueued`, `accepted` or `pending_sync` | Takes no new row and no change |
+| 15 | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
+
+Notices of subagents and swarms move with their owners in Stage 10.
+
+Before either is switched on:
+
+1. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
+   reports later states. The messages are `Message` and `Report` in
+   `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
+   messages, and nobody waits for those answers. This needs Slice 3 of the session
+   actor.
+2. Calls, commands, workflows and watches that are still rows of the main Store
+   give their notices to this actor. Otherwise their last commit is refused.
+3. The readers of the old tables, and the check of `notice_closed`, read the
+   ledger.
+4. Notices that a replaced session never got go to the new one. Today
+   `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
+5. A failed first start is still tidied up through the Hub
+   (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
+
+- Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::an_answer_means_the_same_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_state_means_the_same_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_withdrawal_ends_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::no_order_sends_a_notice_twice`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::the_transcript_is_read_without_a_gap`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/wave.rs::the_actor_makes_the_same_waves`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_result_is_told_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
 
 #### Crash points
 
