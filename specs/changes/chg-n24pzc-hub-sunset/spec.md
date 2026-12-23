@@ -978,6 +978,20 @@ work before the first session that uses calls moves:
 | 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
 | 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
 
+The inbox has no entry for the echo of a prompt. The Hub therefore settles
+notices from the rows themselves: `project_moved_notices(session, next_seq)`
+after the ledger commit and before the commit of the main Store that advances
+`next_seq`. It may start again from any earlier row. At start it runs after
+`settle_transcript_marks` and before the Hub restores sessions, and it is done
+before a clear, Trash, deletion or fork is committed.
+
+- **A row that this release cannot decode** does not stop the others. The Hub
+  warns once and goes on. A notice whose echo or end of turn it may be becomes
+  unconfirmed. It never counts as "no echo", and nothing releases the notice for
+  another send. All other notices settle as usual.
+- **A row or transcript that cannot be read now** is an error. Nothing changes,
+  and the Hub tries again.
+
 The calls track builds the bridge. The rows of Stage 6 must work before that
 stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
