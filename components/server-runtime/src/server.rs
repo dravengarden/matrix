@@ -462,6 +462,9 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
             }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
         }
+        if let Err(error) = store.forget_acknowledgements_of_purged_sessions().await {
+            tracing::warn!(%error, "acknowledgements of purged sessions stay for now");
+        }
         let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
             - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;
         if let Err(error) = store.purge_expired_unpinned_docs(unpinned_cutoff).await {

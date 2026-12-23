@@ -1,6 +1,7 @@
 //! Notification intents, deliveries, subscriptions and acknowledgements
 //! (docs/task-notifications.md).
 
+pub mod acknowledgements;
 pub mod ledger;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -203,6 +204,11 @@ impl Store {
         marker: &str,
         now_ms: i64,
     ) -> Result<()> {
+        if let Some(home) = self.acknowledgements.home()? {
+            return home
+                .acknowledge(owner, session_id, task_key, marker, now_ms)
+                .await;
+        }
         dispatch!(
             self,
             acknowledge_task(owner, session_id, task_key, marker, now_ms)
@@ -216,6 +222,11 @@ impl Store {
         task_key: &str,
         marker: &str,
     ) -> Result<bool> {
+        if let Some(home) = self.acknowledgements.home()? {
+            return home
+                .acknowledged([owner, session_id, task_key, marker])
+                .await;
+        }
         dispatch!(self, task_acknowledged(owner, session_id, task_key, marker))
     }
 
@@ -225,6 +236,9 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<Vec<(String, String)>> {
+        if let Some(home) = self.acknowledgements.home()? {
+            return home.of_session(owner, session_id).await;
+        }
         dispatch!(self, task_acknowledgements(owner, session_id))
     }
 }

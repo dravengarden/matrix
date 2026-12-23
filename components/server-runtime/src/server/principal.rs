@@ -1,7 +1,8 @@
 //! The actor of one user, `principal:<user>`. It decides every change of the
 //! user's preferences once they are in the Home ledger; its rows are written
 //! in the commit of its turn. The rules are in `store/preferences/rules.rs`.
-//! It also keeps the user's notification deliveries, and asks for each push.
+//! It also keeps what the user has seen of tasks and the user's notification
+//! deliveries, and asks for each push.
 use std::{
     future::Future,
     pin::Pin,
@@ -21,7 +22,10 @@ use crate::store::preferences::{
     session_supervisor::{SESSION_SUPERVISOR_SCOPE, edited},
     source::PreferenceCommands,
 };
-use crate::store::task_notifications::ledger::{self, NotificationTables, Outcome};
+use crate::store::task_notifications::{
+    acknowledgements::{self, AcknowledgementCommands, AcknowledgementTables},
+    ledger::{self, NotificationTables, Outcome},
+};
 
 pub(super) const COMPONENT: &str = "principal";
 const PREFIX: &str = "principal:";
@@ -35,19 +39,20 @@ pub struct Principal {
     writes: u64,
 }
 
-/// Commands of both domains are distinct by their `do`.
+/// Commands of all domains are distinct by their `do`.
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum PrincipalCommand {
     Preferences(Command),
     Notifications(ledger::Command),
+    Acknowledgements(acknowledgements::Command),
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum PrincipalReply {
     Preferences(Reply),
-    Notifications,
+    Done,
 }
 
 /// What the host reports of a push.
@@ -106,6 +111,15 @@ impl RustActor for PrincipalActor {
             ActorInput::Command(PrincipalCommand::Notifications(command)) => {
                 Ok(notification(owner, call.op_id, command))
             }
+            ActorInput::Command(PrincipalCommand::Acknowledgements(command)) => {
+                let mut decision = Decision::keep(PrincipalReply::Done);
+                decision.rows = Some(Box::new(move |home, _| {
+                    home.core::<AcknowledgementTables, _>(|tx| {
+                        acknowledgements::store(tx, &owner, &command)
+                    })
+                }));
+                Ok(decision)
+            }
             ActorInput::Delivered(Delivered::Effect { payload }) => pushed(owner, payload),
             ActorInput::Delivered(_) => bail!("a principal takes no messages"),
         }
@@ -119,7 +133,7 @@ fn notification(
     op_id: &str,
     command: ledger::Command,
 ) -> Decision<Principal, PrincipalReply> {
-    let mut decision = Decision::keep(PrincipalReply::Notifications);
+    let mut decision = Decision::keep(PrincipalReply::Done);
     decision.rows = Some(match command {
         ledger::Command::Push {
             endpoint,
@@ -156,7 +170,7 @@ fn pushed(
     } else {
         Vec::new()
     };
-    let mut decision = Decision::keep(PrincipalReply::Notifications);
+    let mut decision = Decision::keep(PrincipalReply::Done);
     decision.rows = Some(Box::new(move |home, _| {
         home.core::<NotificationTables, _>(|tx| {
             ledger::settle(tx, &owner, &pushed.effect_id, &outcomes)
@@ -262,17 +276,59 @@ impl PreferenceCommands for Principals {
     }
 }
 
-/// Give the user's actor one command about notifications.
+/// Give the user's actor one command that has no answer.
 pub(super) async fn notify(
     home: &HomeAdmissionHttpService,
     owner: &str,
-    command: ledger::Command,
+    command: impl Serialize,
 ) -> Result<()> {
     let actor = format!("{PREFIX}{owner}");
     let op_id = format!("notify-{:032x}", rand::random::<u128>());
     let command = serde_json::to_value(command)?;
     home.command(COMPONENT, &actor, &op_id, command).await?;
     Ok(())
+}
+
+impl AcknowledgementCommands for Principals {
+    fn acknowledge(
+        &self,
+        owner: &str,
+        command: acknowledgements::Command,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        let (home, owner) = (self.0.upgrade(), owner.to_owned());
+        Box::pin(async move {
+            let home = home.context("the Home has closed")?;
+            notify(&home, &owner, command).await
+        })
+    }
+}
+
+/// Find the acknowledgements, also when there is no Home. Until this has
+/// succeeded nothing answers about them.
+pub async fn connect_acknowledgements(
+    store: Option<&Store>,
+    home: Option<&Arc<HomeAdmissionHttpService>>,
+) {
+    let Some(store) = store else { return };
+    let ledger = match home {
+        Some(home) => home.ledger().await.map(|ledger| (home, ledger)),
+        None => None,
+    };
+    let commands = ledger
+        .as_ref()
+        .map(|(home, ledger)| (ledger, acknowledgement_commands(home)));
+    if let Err(error) = store.connect_acknowledgements(commands).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "task acknowledgements did not move to the Home, or cannot be read"
+        );
+    }
+}
+
+pub(super) fn acknowledgement_commands(
+    home: &Arc<HomeAdmissionHttpService>,
+) -> Arc<dyn AcknowledgementCommands> {
+    Arc::new(Principals(Arc::downgrade(home)))
 }
 
 pub fn commands(home: &Arc<HomeAdmissionHttpService>) -> Arc<dyn PreferenceCommands> {

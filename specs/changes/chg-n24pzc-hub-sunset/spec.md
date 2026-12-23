@@ -698,6 +698,30 @@ session, category, destination, marker and time, never subscriptions.
 restart can repeat up to 6 of them. An effect whose report is parked keeps its
 deliveries claimed and one of the 6 places until someone resolves it.
 
+### Moving task acknowledgements
+
+What a user has seen of a session's tasks moves from `task_acknowledgements` to
+`core_acknowledgements_seen`. The user's actor, `principal:<user>`, writes it. The
+API, the session bootstrap and the check before each push ask the same three
+methods of the Store as before.
+
+- **Format 7**, `ACKNOWLEDGEMENTS`. A release that does not know it would report
+  seen failures as new and push them again, so the host has to refuse it. 5 and 6
+  are for the library. Built, and neither read nor written by a release yet:
+  `READER` and `WRITES` are unchanged.
+- **The move** happens at a start, before the first request: read, note
+  `acknowledgement_ledger:in_use` in the main Store, then copy, compare and mark
+  in one ledger commit. That commit decides. A failed move leaves them in the main
+  Store until the next start.
+- **Without the ledger** a moved Store answers neither yes nor no. An
+  acknowledgement gets 503 and no push is sent, instead of an old answer.
+- **With the session.** The foreign key removed them when a deleted session was
+  purged. Now each purge and each start removes those whose session is gone from
+  `sessions`. When `sessions` moves, this question has to move with it.
+
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::acknowledgements_answer_alike_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::what_was_seen_stays_seen_when_acknowledgements_move`
+
 ### Moving the translation cache
 
 `doc_translation_cache` becomes `core_translations_entries`, written by the

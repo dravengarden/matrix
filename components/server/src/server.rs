@@ -947,7 +947,9 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
-    notifications::connect(state, home.map(|opened| &opened.service)).await;
+    let service = home.map(|opened| &opened.service);
+    principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    notifications::connect(state, service).await;
     let Some(home) = home else {
         return;
     };

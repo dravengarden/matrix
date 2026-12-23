@@ -10,7 +10,10 @@ use crate::server::{
     capability_exposure::test_support::{Fixture, OWNER_ID},
     home_admission_http::startup::OpenedHomeAdmission,
     peer_notices::tests::fixture,
-    principal::tests::{open, state as home_state},
+    principal::{
+        self, acknowledgement_commands,
+        tests::{open, state as home_state},
+    },
 };
 use crate::store::task_notifications::ledger as home_rows;
 
@@ -527,6 +530,94 @@ async fn what_was_seen_or_removed_meanwhile_is_not_pushed_again() {
         );
         rig.stop().await;
     }
+}
+
+/// The start of a later release, which moves the acknowledgements.
+async fn move_acknowledgements(rig: &Rig, reader: u32) -> anyhow::Result<()> {
+    let floor = rig.dir().join("floor.json");
+    std::fs::write(
+        &floor,
+        json!({"schema": 1, "readerSchema": reader}).to_string(),
+    )
+    .unwrap();
+    let service = &rig.home.as_ref().unwrap().0.service;
+    let ledger = service.ledger().await.unwrap();
+    let home = (&ledger, acknowledgement_commands(service));
+    rig.store()
+        .connect_acknowledgements_for_test(home, &floor)
+        .await
+}
+
+fn seen_in_ledger(rig: &Rig) -> i64 {
+    let query = "SELECT count(*) FROM core_acknowledgements_seen";
+    rig.ledger().query_row(query, [], |row| row.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn acknowledgements_answer_alike_in_the_ledger() {
+    let mut rig = Rig::new(false).await;
+    move_acknowledgements(&rig, 7).await.unwrap();
+    super::tests::acknowledgement_contract(rig.store(), OWNER_ID, "s").await;
+    assert_eq!(seen_in_ledger(&rig), 3);
+    rig.stop().await;
+}
+
+/// A failure that was seen before the move, or after it, is not pushed again,
+/// and never reported from the rows a move left behind.
+#[tokio::test]
+async fn what_was_seen_stays_seen_when_acknowledgements_move() {
+    let mut rig = Rig::new(false).await;
+    rig.enroll("phone", false).await;
+    let see = async |rig: &Rig, task: &str| {
+        let store = rig.store();
+        store.acknowledge_task(OWNER_ID, "s", task, "1", 1).await
+    };
+    let seen = async |rig: &Rig, task: &str| {
+        let store = rig.store();
+        store.task_acknowledged(OWNER_ID, "s", task, "1").await
+    };
+    see(&rig, "task:fail-1").await.unwrap();
+
+    // Neither this release nor a host without the floor moves anything.
+    let service = rig.home.as_ref().unwrap().0.service.clone();
+    let state = rig.state().clone();
+    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    let refused = move_acknowledgements(&rig, 6).await.unwrap_err();
+    assert!(refused.to_string().contains("rollback_release_unverified"));
+    assert_eq!(seen_in_ledger(&rig), 0);
+    assert!(seen(&rig, "task:fail-1").await.unwrap());
+
+    move_acknowledgements(&rig, 7).await.unwrap();
+    see(&rig, "task:fail-2").await.unwrap();
+    for id in ["fail-1", "fail-2", "fail-3"] {
+        rig.occur(id, Category::Failure, 0).await;
+    }
+    assert_eq!(rig.pass(&[], 0).await.len(), 1);
+    assert_eq!(rig.deliveries().await, ["fail-3 phone sent 0"]);
+
+    // A later start of this release finds them, one without a Home refuses.
+    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    assert!(seen(&rig, "task:fail-2").await.unwrap());
+    principal::connect_acknowledgements(state.store.as_ref(), None).await;
+    assert!(seen(&rig, "task:fail-1").await.is_err());
+    assert!(see(&rig, "task:fail-4").await.is_err());
+
+    // They go away with their session.
+    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    rig.store().delete_session("s").await.unwrap();
+    rig.store()
+        .forget_acknowledgements_of_purged_sessions()
+        .await
+        .unwrap();
+    assert_eq!(seen_in_ledger(&rig), 2);
+    assert_eq!(rig.store().purge_deleted(-1).await.unwrap(), 1);
+    rig.store()
+        .forget_acknowledgements_of_purged_sessions()
+        .await
+        .unwrap();
+    assert_eq!(seen_in_ledger(&rig), 0);
+    drop(service);
+    rig.stop().await;
 }
 
 #[tokio::test]

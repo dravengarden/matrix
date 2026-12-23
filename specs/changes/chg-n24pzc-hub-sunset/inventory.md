@@ -113,7 +113,7 @@ Not constants, but keys of the same table:
 | Keys | What they are | Target | Stage |
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
-| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
+| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use`, `acknowledgement_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
 ## Hub memory per session (`struct Session`)
@@ -308,7 +308,7 @@ only), preferences (moved), notifications (built, not in use).
 | Experiments | `experiments` and four tables | 3 | Moves with session creation, also the native Claude path. No design |
 | Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
 | Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
-| Task acknowledgements | `task_acknowledgements` | 9 | Goes to `principal`, but with a foreign key to `sessions`; the notification handler reads it before each push |
+| Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of format 7 first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
 | Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
@@ -332,7 +332,8 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
    delete, which belong to the transcript reader. Done.
 3. The check of this list, described at the end. Done.
 4. Translation cache: a Core table. Built, not in use.
-5. Task acknowledgements into `principal`, with a ledger format of its own.
+5. Task acknowledgements into `principal`, with a ledger format of its own. Built,
+   not in use.
 6. Incidents into `signal`, after the event batch has moved.
 
 ### Readers that are not in the Controller

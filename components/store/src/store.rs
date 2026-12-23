@@ -531,6 +531,7 @@ pub struct Store {
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
     translations: std::sync::Arc<doc_translation_cache::Place>,
+    acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Place>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
