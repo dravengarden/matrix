@@ -22,6 +22,7 @@ use crate::server::agents::policy::{RESUME_RETRY as RETRY, resume_child};
 use crate::store::Store;
 
 mod configuration;
+mod lost_prompt;
 pub mod outcome;
 mod registration;
 use registration::{classify_registration_error, reserve_child};
@@ -245,6 +246,7 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
         return;
     };
     let mut misses = 0;
+    let mut follow = lost_prompt::Follow::default();
     loop {
         if *state.shutdown.borrow() {
             return;
@@ -295,7 +297,7 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
                 State::Queued => claim(state, &store, &record).await,
                 State::Starting => launch(state, &store, &record).await,
                 State::Running | State::WaitingInput | State::Stopping => {
-                    observe(state, &store, &record).await
+                    observe(state, &store, &record, &mut follow).await
                 }
                 State::Completed | State::Failed | State::Cancelled => Step::Done,
             }
@@ -1246,7 +1248,12 @@ async fn deliver_images(
     Ok(delivered)
 }
 
-async fn observe(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
+async fn observe(
+    state: &Arc<AppState>,
+    store: &Store,
+    record: &Record,
+    follow: &mut lost_prompt::Follow,
+) -> Step {
     let child = record.child_session_id.as_str();
     let Some(cursor) = record.child_cursor else {
         // Only a call that recorded its cursor can have sent a prompt.
@@ -1326,6 +1333,9 @@ async fn observe(state: &Arc<AppState>, store: &Store, record: &Record) -> Step 
             .managed_call_input(&record.placement.parent_session_id, &record.call_id)
             .await
     {
+        if let Some(step) = lost_prompt::settle(state, store, record, follow).await {
+            return step;
+        }
         // The cursor was recorded but no trace of the prompt exists: the
         // previous Controller stopped between the two. Same message id.
         // A replacement worker must confirm the original preset again before
