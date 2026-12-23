@@ -62,6 +62,7 @@ follow in Stage 8.
 | `telemetry_binding_journal` | Core | 10 |
 | `settings` | Split by key, see below | 7, 9, 10 |
 | `_sqlx_migrations` | Ends with the main Store | 11 |
+| `session_reservations` | `session`, as its reservation; new for the library | 8 |
 
 View `session_work`: ends in Stage 9. Until then a table of work leases is one
 more source of it. Afterwards the leases in `session` state replace it.
@@ -101,7 +102,6 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
 | `session_provider_auto_update`, `session_provider_update_when_idle`, `session_provider_reload_rollback`, `provider_update_failure`, `session_provider_auth_recovery` | `session` effects | 7 |
 | `session_trashed_with` | `library` | 7 |
-| `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_sidebar_detached` | `session` lineage | 7 |
 | `delegation_task`, `session_sol_delegation`, `session_sol_delegation_delivery`, `session_sol_delegation_refusals` | `call` | 9 |
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
