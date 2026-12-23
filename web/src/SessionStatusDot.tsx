@@ -193,21 +193,19 @@ export function StatusDot({
         />
       </Box>
     ) : active ? (
-      <Box component="span" sx={[ringSlot, ...extra]}>
-        <CircularProgress
-          data-session-activity={shown === "busy" ? "true" : undefined}
-          data-session-starting={shown === "starting" ? "true" : undefined}
-          size={ringSize}
-          thickness={6}
-          disableShrink
-          color="inherit"
-          aria-label={label}
-          sx={{
-            flexShrink: 0,
-            color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
-          }}
-        />
-      </Box>
+      <CircularProgress
+        data-session-activity={shown === "busy" ? "true" : undefined}
+        data-session-starting={shown === "starting" ? "true" : undefined}
+        size={ringSize}
+        thickness={6}
+        disableShrink
+        color="inherit"
+        aria-label={label}
+        sx={{
+          flexShrink: 0,
+          color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
+        }}
+      />
     ) : (
       <Circle
         aria-label={label}
@@ -224,11 +222,16 @@ export function StatusDot({
         ]}
       />
     );
-  return (
+  const mark = (
     <TooltipSlot title={label} enterDelay={300}>
       {indicator}
     </TooltipSlot>
   );
+  // The tooltip labels its child, so the slot stays outside it: the ring alone
+  // carries the status name.
+  return active && !desktop
+    ? <Box component="span" sx={[ringSlot, ...extra]}>{mark}</Box>
+    : mark;
 }
 
 // Determinate twin of the startup spinner: same size and accent, a faint
