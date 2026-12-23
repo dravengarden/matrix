@@ -95,8 +95,7 @@ project Machine. The project Machine then needs no agent of its own.
 Codex and Claude Code each support both modes with one Provider Plugin. Other
 Providers need explicit remote-execution support. Code, Review, Git, and uploads
 follow the same bound target. If the target is unavailable, the session never
-silently moves execution to the runtime Machine. The contracts are in
-[native execution environments](../execution-environments.md).
+silently moves execution to the runtime Machine.
 
 ## Component map
 
