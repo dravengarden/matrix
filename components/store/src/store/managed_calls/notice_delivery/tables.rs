@@ -212,11 +212,15 @@ pub(super) fn build_settle_notice_unknown_sql(completion_id: &str, max_fn: &str)
 /// cancelled, superseded, withdrawn, or cleared notices. S3 ledgers settle
 /// only an echo backed by an authoritative Cowboy dispatch record, never a
 /// prefix-matched client echo.
-pub(in crate::store) fn accept_echo_sql(cmid: &str, max_fn: &str) -> String {
+pub(in crate::store) fn accept_echo_sql(cmid: &str, max_fn: &str, proven: bool) -> String {
     let kind = notice_kind_or_call(cmid);
     let table = kind_table(kind);
     let key = kind_key(kind, None);
-    let trusted = kind_trusted_dispatch(kind, "$1", "$2");
+    let trusted = if proven {
+        String::new()
+    } else {
+        kind_trusted_dispatch(kind, "$1", "$2")
+    };
     format!(
         "UPDATE {table} \
          SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \

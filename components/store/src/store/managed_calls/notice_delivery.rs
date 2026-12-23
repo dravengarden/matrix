@@ -21,6 +21,7 @@ mod echo;
 mod moved;
 mod projection;
 mod tables;
+mod told;
 pub(in crate::store) use projection::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
     project_events_sqlite,
