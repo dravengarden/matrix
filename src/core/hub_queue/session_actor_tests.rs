@@ -96,6 +96,8 @@ struct Pair {
     texts: HashMap<String, String>,
     /// Client message IDs that left and did not come back.
     known: HashSet<String>,
+    /// The stored history cannot be read, on both sides.
+    unread: bool,
     count: usize,
     now: i64,
 }
@@ -131,6 +133,7 @@ impl Pair {
             state,
             texts: HashMap::new(),
             known: HashSet::new(),
+            unread: false,
             count: 0,
             now: now_ms(),
         }
@@ -170,6 +173,7 @@ impl Pair {
         let input = actor::Input {
             facts: actor::Facts {
                 open: true,
+                unread: self.unread,
                 context: actor::Context::Open,
                 known: self.known.iter().cloned().collect(),
             },
@@ -540,8 +544,10 @@ impl Pair {
             drop(req);
             return self.actor(Command::Delivered { epoch }, None);
         }
-        if let Some(cmid) = own_cmid(req.cmid.as_ref()) {
-            self.known.remove(&cmid);
+        // By the actor's own ID: that of a fired draft differs from the Hub's.
+        let returned = self.state.sent.as_ref();
+        if let Some(cmid) = returned.and_then(|sent| sent.item.cmid.as_ref()) {
+            self.known.remove(cmid);
         }
         self.hub.requeue_dispatch(
             S,
@@ -591,7 +597,7 @@ impl Pair {
         caller: &RequestCaller,
         by: Origin,
     ) -> Option<String> {
-        match dice.roll(6) {
+        match dice.roll(8) {
             0 => {
                 self.hub.clear_queue(S);
                 self.actor(Command::ClearQueue, None)
@@ -604,7 +610,14 @@ impl Pair {
                 self.hub.activate_all_drafts(S, caller);
                 self.actor(Command::SendAllDrafts { by }, None)
             }
-            3 => {
+            3 | 4 => {
+                // The next command finds it so; the change itself sends nothing.
+                self.unread = !self.unread;
+                let mut sessions = self.hub.inner.sessions.lock();
+                sessions.get_mut(S).unwrap().history_unavailable = self.unread;
+                None
+            }
+            5 => {
                 let operation = Some("interrupt".to_owned());
                 self.hub.publish_delivery_hold(S, operation.clone());
                 self.actor(Command::HoldDelivery { operation }, None)

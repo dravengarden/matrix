@@ -54,6 +54,7 @@ fn command(rule: Rule, text: Option<&str>) -> Command {
     Command::Decide {
         rule,
         open: true,
+        unread: false,
         context: Context::Open,
         text: text.map(|text| Text {
             text: text.into(),
@@ -274,6 +275,7 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
         let Command::Decide {
             rule,
             open,
+            unread,
             context,
             text,
             request,
@@ -286,6 +288,7 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
         Command::Decide {
             rule,
             open,
+            unread,
             context,
             text,
             request,

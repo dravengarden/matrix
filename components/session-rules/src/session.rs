@@ -112,6 +112,8 @@ pub struct Facts {
     /// A prompt can leave now: the worker can be reached or started, the
     /// account admits it and there is memory.
     pub open: bool,
+    /// The stored conversation cannot be read now.
+    pub unread: bool,
     /// Which prompts the conversation takes.
     pub context: Context,
     /// Those of the message IDs in question that were used before.

@@ -39,6 +39,8 @@ pub enum Command {
         rule: Rule,
         /// A prompt can leave now, as the Controller sees it.
         open: bool,
+        /// The stored conversation cannot be read now.
+        unread: bool,
         context: Context,
         /// What the item gets, if the command brings a text.
         text: Option<Text>,
@@ -176,6 +178,7 @@ impl RustActor for SessionActor {
             ActorInput::Command(Command::Decide {
                 rule,
                 open,
+                unread,
                 context,
                 text,
                 request,
@@ -201,6 +204,7 @@ impl RustActor for SessionActor {
                 let input = Input {
                     facts: Facts {
                         open,
+                        unread,
                         context,
                         known: known.messages,
                     },
@@ -225,6 +229,7 @@ impl RustActor for SessionActor {
                 let input = Input {
                     facts: Facts {
                         open: false,
+                        unread: false,
                         context: Context::Open,
                         known: Vec::new(),
                     },
@@ -516,3 +521,5 @@ impl Turn<'_> {
 
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod holds_tests;

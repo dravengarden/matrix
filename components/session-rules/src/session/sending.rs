@@ -7,9 +7,10 @@ use super::{Effect, Event, Item, Kind, New, Origin, Refusal, Sent, Stage, State,
 type Done = Result<(), Refusal>;
 
 impl State {
-    /// What stands between the session and its next prompt.
+    /// What stands between the session and its next prompt. `unread` is
+    /// [`super::Facts::unread`].
     #[must_use]
-    pub fn gate(&self) -> queue::Gate {
+    pub fn gate(&self, unread: bool) -> queue::Gate {
         queue::Gate {
             status: self.status,
             // An unconfirmed prompt may still run, whatever the worker said.
@@ -19,6 +20,7 @@ impl State {
             clearing: self.clearing,
             moving: self.moving,
             fork_staging: self.fork_staging,
+            unread,
         }
     }
 
@@ -157,7 +159,7 @@ impl Turn<'_> {
         };
         let cmid = item.cmid.as_deref();
         let context = || self.facts.context.allows(cmid);
-        let mut placed = queue::place(self.s.gate(), queued, admission, context);
+        let mut placed = queue::place(self.s.gate(self.facts.unread), queued, admission, context);
         let leaves = placed == queue::Placement::Direct;
         if !self.starts_unasked(item.kind, item.cmid.as_deref(), leaves) {
             placed = queue::Placement::Back;
@@ -227,7 +229,7 @@ impl Turn<'_> {
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
         let context = || self.facts.context.allows(head.cmid.as_deref());
         // Withdrawing and steering reserve a row; both are still to come.
-        let (gate, facts) = (self.s.gate(), self.s.queue_facts());
+        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
         if queue::drain(gate, facts, by, revive, context, || false) != queue::Decision::Dispatch {
             return;
         }

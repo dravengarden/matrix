@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 
+use matrix_session_rules::queue::{Drain, Gate};
 use matrix_session_rules::session::{
     Command, Context, Delivery, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal,
     Session, Stage, State, Text,
 };
-use matrix_session_rules::{Now, Outcome, Rules, Status, queue::Drain, stop};
+use matrix_session_rules::{Now, Outcome, Rules, Status, stop};
 use proptest::prelude::*;
 
 type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
@@ -15,6 +16,7 @@ fn open() -> Facts {
     Facts {
         open: true,
         context: Context::Open,
+        unread: false,
         known: Vec::new(),
     }
 }
@@ -143,7 +145,96 @@ fn nothing_leaves_while_the_controller_sees_no_way() {
     assert_eq!(sends(&decide(&held.state, drain).unwrap()), 1);
 }
 
+#[test]
+fn nothing_leaves_while_the_history_cannot_be_read() {
+    let facts = Facts {
+        unread: true,
+        ..open()
+    };
+    let state = State::new(Identity::default(), Status::Running);
+    let now = Now::from_unix_ms(0);
+    let command = submit("a");
+    let held = Session::decide(&state, Input { facts, command }, now).unwrap();
+    assert_eq!((sends(&held), held.state.queue.len()), (0, 1));
+    // Not even a person's "send now" passes it.
+    let command = Command::SendNow {
+        id: held.state.queue[0].id.clone(),
+        by: Origin::Owner,
+        command: None,
+    };
+    let facts = Facts {
+        unread: true,
+        ..open()
+    };
+    let asked = Session::decide(&held.state, Input { facts, command }, now).unwrap();
+    assert_eq!((sends(&asked), asked.state.queue.len()), (0, 1));
+    let drain = Command::Drain {
+        by: Drain::Automatic,
+        revive: false,
+    };
+    assert_eq!(sends(&decide(&asked.state, drain).unwrap()), 1);
+}
+
 /// `pick` chooses among the items there are, `n` makes new names.
+/// A new field of the gate does not compile here until somebody decides how the
+/// actor learns of it.
+#[test]
+fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
+    let gate = State::new(Identity::default(), Status::Running).gate(false);
+    let Gate {
+        status: _,
+        free: _,
+        trashed: _,
+        delivery_hold: _,
+        clearing: _,
+        moving: _,
+        fork_staging: _,
+        unread: _,
+    } = gate;
+    let holds: [fn(&mut State, &mut Facts); 8] = [
+        |state, _| state.status = Status::Starting,
+        |state, _| state.trashed = true,
+        |state, _| state.delivery_hold = Some("interrupt".to_owned()),
+        |state, _| state.clearing = true,
+        |state, _| state.moving = true,
+        |state, _| state.fork_staging = true,
+        |_, facts| facts.unread = true,
+        |_, facts| facts.context = Context::Held { except: None },
+    ];
+    let closed = Facts {
+        open: false,
+        ..open()
+    };
+    let now = Now::from_unix_ms(0);
+    let state = State::new(Identity::default(), Status::Running);
+    let command = submit("a");
+    let facts = closed;
+    let queued = Session::decide(&state, Input { facts, command }, now).unwrap();
+    let id = queued.state.queue[0].id.clone();
+    for (n, hold) in holds.into_iter().enumerate() {
+        let (mut state, mut facts) = (queued.state.clone(), open());
+        hold(&mut state, &mut facts);
+        let (by, revive) = (Drain::Automatic, true);
+        let send = Command::SendNow {
+            id: id.clone(),
+            by: Origin::Owner,
+            command: None,
+        };
+        for command in [send, Command::Drain { by, revive }] {
+            let facts = facts.clone();
+            if let Ok(out) = Session::decide(&state, Input { facts, command }, now) {
+                assert_eq!((sends(&out), out.state.queue.len()), (0, 1), "hold {n}");
+            }
+        }
+    }
+    let send = Command::SendNow {
+        id,
+        by: Origin::Owner,
+        command: None,
+    };
+    assert_eq!(sends(&decide(&queued.state, send).unwrap()), 1);
+}
+
 fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let queue: Vec<_> = state.queue.iter().map(|item| item.id.clone()).collect();
     let drafts: Vec<_> = state.drafts.iter().map(|item| item.id.clone()).collect();
