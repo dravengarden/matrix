@@ -100,9 +100,9 @@ ownership.
 | `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, work leases, reservation | Rust |
 | `library` | Folders, order and place of top-level sessions and drafts, Trash and purge operations. One per Home | Rust |
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
-| `doc:<id>`, `project:<id>`, `principal:<user>` | Draft and widget bodies; project defaults; preferences | Rust |
-| `catalog`, `plugin:<id>`, `agent:<id>`, `signal` | Models, routes, installs, agent definitions, incidents | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `doc:<id>`, `principal:<user>` | Draft and widget bodies; preferences | Rust |
+| `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
+| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -813,6 +813,14 @@ writes them against the old code, and step 3 runs them against both sources:
 
 `just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
 source is touched.
+
+### Moving plugins, projects, subagents, receipts and experiments
+
+Design only, in [domains.md](domains.md), one section for each. Plugins and the
+placement of projects move with the Machine registry in Stage 10 and send nothing
+to a Machine. Observed subagents move with the transcript of their parent, Agent
+API receipts and the assignment to an experiment with their session, managed
+subagents with calls.
 
 ### What the live switch still needs
 

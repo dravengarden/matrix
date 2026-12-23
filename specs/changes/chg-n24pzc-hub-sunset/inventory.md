@@ -31,11 +31,12 @@ follow in Stage 8.
 | `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; notices move with `call` | 9 |
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
 | `background_commands`, `background_command_notices` | `task` | 9 |
-| `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
+| `subagent_sessions`, `subagent_turns`, `subagent_notices` | `task`, with calls | 9 |
+| `subagent_events` | Second timeline in the transcript of the parent; nearly all rows are from Claude | 6, 8 |
 | `policy_profiles`, `skills`, `mcp_servers`, `routes` | `catalog`, in one step with `agents` | 10 |
 | `providers`, `models`, `offerings`, `custom_endpoints` | `catalog`, after accounts | 10 |
 | `entitlements` | Accounts | 10 |
-| `subagent_definitions` | With `subagent_sessions` | 10 |
+| `subagent_definitions` | `session` state of the parent | 9 |
 | `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
@@ -79,9 +80,9 @@ Names only. Files with keys are never read or copied by a migration step.
 | `artifacts` | CAS; reading old paths stays until all are copied | 10 |
 | `usage-snapshot.json`, `usage-named.json`, `usage-rate-limits.json`, `usage-renewals.json` | `quota` state; renewal records stay in Core. Claude last | 10 |
 | `web-push-subscriptions.json` | Retired; no code reads or writes it. Deleted with the old files | 11 |
-| `project-placement.json` | `project` state | 10 |
+| `project-placement.json` | Core record beside the Machine registry | 10 |
 | `plugins/live/<id>/state/db.sqlite` | Stays: private store of one Plugin. Its `core_passkeys` rows become Core auth records | 10 |
-| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Core records, written by effects of `plugin`. The desired set for OVH must not change | 10 |
+| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Stay Core files, not moved with the journal. The desired set for OVH must not change | 10 |
 | `plugin-catalog`, `provider-catalog`, `model-intel` | Files stay as signed input; `catalog` holds the chosen revision | 10 |
 | `convergence-freeze.json` | Stays in Core | — |
 | `file-buffers.json`, `code-cache` | Stay in Core; can be rebuilt | — |
@@ -170,7 +171,7 @@ Fields of `AppState` in `rt/state.rs`:
 | `session_supervisor` | Pack `session-supervisor`; observations and backoff are rebuilt at start | 10 |
 | `peer_watches`, `sol_delegation_gate`, `managed_calls` | `session`, `call` | 9 |
 | `background_commands`, `execution_preparations`, `execution_readiness`, `execution_closures` | `task`; process bindings in K3 | 9 |
-| `workspace_preparations`, `project_placement` | `project` | 10 |
+| `workspace_preparations`, `project_placement` | Effect of `session`; Core record beside the Machine registry | 7, 10 |
 | `automations` | `automation` | 10 |
 | `extensions` (`memory`, `bindings`, `launches`, `mcp`) | K3 bindings and launch cache in Core; the Zion relay stays there | 10 |
 | `accounts`, `provider_auth`, `provider_auth_executors`, `usage` | Core account records and send gate; `quota` | 10 |
@@ -254,9 +255,9 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Workflows `rt/workflows.rs`, `rt/workflows/` (`reconcile`, `rpc`) | `workflow` | 9 |
 | Automations `rt/automations/engine.rs`, `rt/automations/engine/observe.rs` | `automation` | 10 |
 | Background commands `rt/background_commands.rs`, `rt/background_commands/reconcile.rs` | `task` | 9 |
-| Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 10 |
+| Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 9 |
 | Execution `rt/execution/recovery.rs`, `rt/execution/sessions.rs`, execution reconciler | Effects with K3 bindings | 9 |
-| Workspace `rt/workspace_preparation.rs`, `rt/colocated_preparation.rs`, code holdings | `project` effects | 10 |
+| Workspace `rt/workspace_preparation.rs`, `rt/colocated_preparation.rs`, code holdings | Effects of `session` | 7 |
 | Browsers `acc/standalone_browsers/lifecycle.rs`, `acc/provider_accounts/browser/` (`placement`, `shares`, `viewer`), browser observer | `task` and Core K3 | 9, 10 |
 | Account controls `acc/provider_accounts/controls/` (`claude`, `logout`, `reconcile`), `acc/provider_accounts/revocation.rs` | Core generation and effects | 10 |
 | Usage `acc/provider_accounts/usage.rs`, `acc/provider_accounts/usage/` (`portable`, `portable/renewal`, `reset`, `reset/schedule`, `eval_snapshots`), `rt/provider_reset_timer.rs`, `rt/quota_actor.rs`, usage broadcast | `quota` wakes and effects | 10 |
@@ -301,11 +302,11 @@ only), preferences (moved), notifications (built, not in use).
 
 | Domain | Tables or files | Rows | What is missing |
 | --- | --- | --- | --- |
-| Plugins | `plugin_install_operations`, `plugin_uninstall_operations` and their resolutions; `machine-plugins.json`, `plugin-hosts.json` | 1616, 20 | A design. The operations lock `machines`, so they follow the Machine registry. Needs a check that the desired set for OVH does not change |
-| Projects | `project-placement.json`, `workspace_preparations`, placement and defaults | 1 file | A design of `project`. Session creation and folders read it |
-| Agent API receipts | `agent_api_operations` | 4930 | Who splits them: a receipt belongs to the actor that executed the command, and there are many |
-| Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | A design. The events are a transcript, so the transcript reader has to know this second kind |
-| Experiments | `experiments` and four tables | 3 | Moves with session creation, also the native Claude path. No design |
+| Plugins | `plugin_install_operations`, `plugin_uninstall_operations` and their resolutions; `machine-plugins.json`, `plugin-hosts.json` | 1616, 20 | Design in [domains.md](domains.md#plugins). The code |
+| Projects | `project-placement.json`, `workspace_preparations`, placement and defaults | 1 file | Design in [domains.md](domains.md#projects). The code |
+| Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
+| Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
+| Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
 | Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
 | Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
 | Task acknowledgements | `task_acknowledgements` | 9 | Goes to `principal`, but with a foreign key to `sessions`; the notification handler reads it before each push |
