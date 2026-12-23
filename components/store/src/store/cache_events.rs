@@ -1,6 +1,8 @@
 //! Shadow planner cache events. This module has no prompt or provider client.
 mod collector;
+mod history;
 mod model;
+pub use history::CacheObservation;
 #[cfg(test)]
 mod tests;
 

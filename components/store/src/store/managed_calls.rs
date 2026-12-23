@@ -1,6 +1,7 @@
 //! Parent-scoped immutable admission and compare-and-set lifecycle persistence.
 
 mod approvals;
+mod history;
 mod notice_delivery;
 mod peer_approval_notices;
 mod wait_observation;

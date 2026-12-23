@@ -128,6 +128,21 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// Whether this session is a subagent. Swarm workers are subagents.
+    pub async fn session_is_subagent(&self, session_id: &str) -> Result<bool> {
+        Ok(super::eval_sources::read_source!(
+            self,
+            |pool, _postgres| {
+                sql::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id = $1)",
+                )
+                .bind(session_id)
+                .fetch_one(pool)
+                .await
+            }
+        )?)
+    }
+
     pub async fn upsert_subagent_definition(
         &self,
         req: UpsertSubagentDefinition,

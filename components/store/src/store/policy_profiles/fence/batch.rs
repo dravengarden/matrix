@@ -90,25 +90,39 @@ mod tests {
         store.execute_for_test(statement).await.unwrap();
     }
 
-    /// Sessions `ids`, each with a valid frozen policy.
     async fn store(ids: &[&str]) -> (tempfile::TempDir, Store) {
+        store_at("sqlite::memory:", ids).await
+    }
+
+    /// Sessions `ids`, each with a valid frozen policy.
+    async fn store_at(url: &str, ids: &[&str]) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        let store = Store::connect(url, dir.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
         for id in ids {
             let meta = crate::store::fixtures::session(id);
             store.insert_session(&meta).await.unwrap();
-            let StorageBackend::Sqlite(db) = &store.backend else {
-                unreachable!()
-            };
-            let (placement, incarnation): (String, i64) =
-                sql::query_as("SELECT machine_id, created_at_ms FROM sessions WHERE id = $1")
+            macro_rules! origin {
+                ($db:expr, $stamp:literal) => {
+                    sql::query_as(concat!(
+                        "SELECT machine_id, ",
+                        $stamp,
+                        " FROM sessions WHERE id = $1"
+                    ))
                     .bind(id)
-                    .fetch_one(&db.pool)
+                    .fetch_one(&$db.pool)
                     .await
-                    .unwrap();
+                    .unwrap()
+                };
+            }
+            let (placement, incarnation): (String, i64) = match &store.backend {
+                StorageBackend::Postgres(db) => {
+                    origin!(db, "round(extract(epoch FROM created_at) * 1000)::bigint")
+                }
+                StorageBackend::Sqlite(db) => origin!(db, "created_at_ms"),
+            };
             let scope = Scope {
                 owner: "local".into(),
                 session: (*id).to_owned(),
@@ -133,9 +147,12 @@ mod tests {
                 .unwrap()
                 .encode()
                 .unwrap();
-            sql::query("UPDATE session_agents SET agent_id='agent', agent_revision=1, policy_digest=$2, policy_snapshot=$3 WHERE session_id=$1")
-                .bind(id).bind(digest).bind(json)
-                .execute(&db.pool).await.unwrap();
+            let json = json.replace('\'', "''");
+            execute(
+                &store,
+                &format!("UPDATE session_agents SET agent_id='agent', agent_revision=1, policy_digest='{digest}', policy_snapshot='{json}' WHERE session_id='{id}'"),
+            )
+            .await;
             execute(
                 &store,
                 &format!("UPDATE sessions SET required_policy_schema=1 WHERE id='{id}'"),
@@ -167,24 +184,29 @@ mod tests {
         batch
     }
 
-    #[tokio::test]
-    async fn a_bad_row_refuses_only_its_own_session() {
-        let ids = ["a", "bad", "unbound", "pending", "legacy", "z", "unknown"];
-        let (_dir, store) = store(&ids[..6]).await;
-        let good = answers(&store, &ids).await;
+    /// PostgreSQL takes one statement at a time.
+    async fn execute_all(store: &Store, statements: &[&str]) {
+        for statement in statements {
+            execute(store, statement).await;
+        }
+    }
+
+    const MIXED: [&str; 7] = ["a", "bad", "unbound", "pending", "legacy", "z", "unknown"];
+
+    /// `unlink` lets an intent stand without the Agent that it names.
+    async fn bad_row_contract(store: &Store, unlink: &str) {
+        let good = answers(store, &MIXED).await;
         assert_eq!(good[6], "none");
         assert!(good[..6].iter().all(|row| !row.contains(' ')), "{good:?}");
-
-        execute(
-            &store,
-            "UPDATE session_agents SET policy_snapshot=policy_snapshot||' ' WHERE session_id='bad';
-             UPDATE session_agents SET state='retired' WHERE session_id='unbound';
-             UPDATE sessions SET required_policy_schema=NULL WHERE id='legacy';
-             PRAGMA foreign_keys=OFF;
-             INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,inputs,required_policy_schema) VALUES('pending','root','agent',1,'[]',1)",
-        )
+        execute_all(store, &[
+            "UPDATE session_agents SET policy_snapshot=policy_snapshot||' ' WHERE session_id='bad'",
+            "UPDATE session_agents SET state='retired' WHERE session_id='unbound'",
+            "UPDATE sessions SET required_policy_schema=NULL WHERE id='legacy'",
+            unlink,
+            "INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,inputs,required_policy_schema) VALUES('pending','root','agent',1,'[]',1)",
+        ])
         .await;
-        let mixed = answers(&store, &ids).await;
+        let mixed = answers(store, &MIXED).await;
         assert!(mixed[1].starts_with("refused: "), "{mixed:?}");
         assert_eq!(mixed[2], "refused: missing policy binding");
         assert_eq!(mixed[3], "refused: pending_policy_intent");
@@ -192,21 +214,51 @@ mod tests {
         assert_eq!((&mixed[0], &mixed[5]), (&good[0], &good[5]));
     }
 
-    #[tokio::test]
-    async fn a_second_active_agent_is_answered_like_the_single_read() {
-        let ids = ["a", "twice", "z"];
-        let (_dir, store) = store(&ids).await;
-        let good = answers(&store, &ids).await;
-        execute(&store, "DROP INDEX session_agents_active_idx").await;
-        execute(
-            &store,
-            "CREATE TEMP TABLE second AS SELECT * FROM session_agents WHERE session_id='twice';
-             UPDATE second SET agent_no=2, policy_snapshot='{}';
-             INSERT INTO session_agents SELECT * FROM second",
+    async fn second_agent_contract(store: &Store) {
+        let ids = ["a", "bad", "z"];
+        let good = answers(store, &ids).await;
+        execute_all(
+            store,
+            &[
+                "DROP INDEX session_agents_active_idx",
+                "CREATE TABLE second_agent AS SELECT * FROM session_agents WHERE session_id='bad'",
+                "UPDATE second_agent SET agent_no=2, policy_snapshot='{}'",
+                "INSERT INTO session_agents SELECT * FROM second_agent",
+            ],
         )
         .await;
-        let twice = answers(&store, &ids).await;
+        let twice = answers(store, &ids).await;
         assert_eq!((&twice[0], &twice[2]), (&good[0], &good[2]));
+    }
+
+    #[tokio::test]
+    async fn a_bad_row_refuses_only_its_own_session() {
+        let (_dir, store) = store(&MIXED[..6]).await;
+        bad_row_contract(&store, "PRAGMA foreign_keys=OFF").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_active_agent_is_answered_like_the_single_read() {
+        let (_dir, store) = store(&MIXED[..6]).await;
+        second_agent_contract(&store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+    async fn postgres_batch_answers_like_the_single_reads() {
+        const UNLINK: &str = "DO $$ DECLARE c record; BEGIN FOR c IN SELECT conname FROM pg_constraint WHERE conrelid='session_policy_intents'::regclass AND contype='f' LOOP EXECUTE format('ALTER TABLE session_policy_intents DROP CONSTRAINT %I', c.conname); END LOOP; END $$";
+        let url = std::env::var("MATRIX_TEST_POSTGRES_URL").unwrap();
+        let (_dir, store) = store_at(&url, &MIXED[..6]).await;
+        // Startup reads the same rows through the policy check.
+        store.load_startup_sessions(&HashSet::new()).await.unwrap();
+        second_agent_contract(&store).await;
+        execute(&store, "DELETE FROM session_agents WHERE agent_no=2").await;
+        bad_row_contract(&store, UNLINK).await;
+        let pins = HashSet::new();
+        let refused = store.load_startup_sessions(&pins).await.err().unwrap();
+        assert_eq!(refused.to_string(), "pending_policy_intent");
+        execute(&store, "DELETE FROM session_policy_intents").await;
+        assert!(store.load_startup_sessions(&pins).await.is_err());
     }
 
     #[tokio::test]
