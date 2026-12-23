@@ -49,8 +49,10 @@ impl Record for Failing {
 }
 
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
-    // A pause ends with the second heartbeat after the outage at the latest.
-    for _ in 0..4_500 {
+    // The longest wait is for a loss to be told: up to 40 s until the next
+    // request is due, and then 70 s until the one after it, which both go out
+    // with a heartbeat.
+    for _ in 0..7_000 {
         if done().await {
             return;
         }
