@@ -705,6 +705,8 @@ implement_journal!(
     "BINARY"
 );
 
+#[cfg(any(test, feature = "test-support"))]
+mod fill;
 #[cfg(test)]
 mod tests;
 
