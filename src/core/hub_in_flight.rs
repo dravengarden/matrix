@@ -137,6 +137,7 @@ impl Hub {
     /// Whether a notice that came back as `returned` is on its way again and
     /// only its claim is missing. That dispatch answers for the notice: it
     /// holds the slot, and puts the notice back in the queue if it fails.
+    /// The caller holds `pending_commit_lock`, so no claim can appear meanwhile.
     pub(super) fn notice_on_its_way(
         s: &Session,
         cmid: &str,
