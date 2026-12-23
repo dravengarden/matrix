@@ -234,6 +234,8 @@ async fn after_a_restore_the_missing_rows_notify_nobody() {
     assert!(restored.restored_behind_ledger("s").await.unwrap());
     assert!(catch_up(&restored).await.unwrap().is_empty());
     assert!(intents(&restored).await.is_empty());
+    let incidents = "SELECT id FROM runtime_incidents";
+    assert_eq!(restored.texts(incidents).await, ["turn-error:s:3"]);
     let next = "SELECT CAST(next_seq AS TEXT) FROM sessions WHERE id = 's'";
     assert_eq!(restored.texts(next).await, ["4"]);
     // The live rows after it are new to everybody.

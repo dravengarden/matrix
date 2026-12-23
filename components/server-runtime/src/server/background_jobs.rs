@@ -198,17 +198,19 @@ pub async fn run_component_convergence(
 
 pub async fn record_lifecycle_incidents(store: &Store, rows: &[Envelope]) -> anyhow::Result<()> {
     for envelope in rows {
-        record_lifecycle_incident(store, envelope, now_ms()).await?;
+        record_lifecycle_incident(store, envelope, now_ms(), true).await?;
     }
     Ok(())
 }
 
 /// The incident of one row, or the recovery that it shows. Repeating it changes
-/// nothing. `occurred_at_ms` is the time of the event.
+/// nothing. `occurred_at_ms` is the time of the event. Without `tell` the owner
+/// is not notified of it.
 pub async fn record_lifecycle_incident(
     store: &Store,
     envelope: &Envelope,
     occurred_at_ms: i64,
+    tell: bool,
 ) -> anyhow::Result<()> {
     if let Event::TurnEnd { stop_reason, .. } = &envelope.event
         && let Some(raw_summary) = stop_reason.strip_prefix("error: ")
@@ -245,15 +247,11 @@ pub async fn record_lifecycle_incident(
                 }),
             })
             .await?;
-        store
-            .record_occurrence(
-                &crate::task_notifications::Occurrence::incident(
-                    &envelope.session_id,
-                    &incident_id,
-                ),
-                occurred_at_ms,
-            )
-            .await?;
+        if tell {
+            let one =
+                crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
+            store.record_occurrence(&one, occurred_at_ms).await?;
+        }
         tracing::error!(
             incident_id,
             session_id = %envelope.session_id,
@@ -331,16 +329,10 @@ pub async fn record_lifecycle_incident(
         })
         .await?;
     // A crash has nobody watching it end; an interruption is recovered.
-    if *status == Status::Crashed {
-        store
-            .record_occurrence(
-                &crate::task_notifications::Occurrence::incident(
-                    &envelope.session_id,
-                    &incident_id,
-                ),
-                occurred_at_ms,
-            )
-            .await?;
+    if tell && *status == Status::Crashed {
+        let one =
+            crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
+        store.record_occurrence(&one, occurred_at_ms).await?;
     }
     tracing::error!(
         incident_id,

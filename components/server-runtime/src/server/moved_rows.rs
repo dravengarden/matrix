@@ -66,6 +66,12 @@ const STEPS: &[Step] = &[
     Step::Settle,
 ];
 
+/// The main Store forgot in a restore whom it told, so nobody is told of these
+/// rows again. The rows and incidents themselves stay readable.
+async fn restored(store: &Store, session_id: &str, seen: Seen) -> anyhow::Result<bool> {
+    Ok(seen == Seen::AtStart && store.restored_behind_ledger(session_id).await?)
+}
+
 async fn run(
     step: Step,
     store: &Store,
@@ -92,17 +98,16 @@ async fn run(
             Ok(())
         }
         Step::Incidents => {
+            let tell = !restored(store, session_id, seen).await?;
             for row in &new.rows {
-                record_lifecycle_incident(store, &row.envelope, row.at_ms).await?;
+                record_lifecycle_incident(store, &row.envelope, row.at_ms, tell).await?;
             }
             Ok(())
         }
         Step::Settle => {
             let mut occurrences = Vec::new();
-            // The main Store forgot in a restore whom it told, so nobody is
-            // told of these rows again. The rows themselves stay readable.
             let at_start = seen == Seen::AtStart;
-            let silent = at_start && store.restored_behind_ledger(session_id).await?;
+            let silent = restored(store, session_id, seen).await?;
             for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended).filter(|_| !silent)
             {
                 occurrences.extend(occurrence(envelope).map(|one| (one, *at_ms)));
