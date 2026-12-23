@@ -341,11 +341,15 @@ async fn real_rows_move_unchanged() {
         before.len(),
         digest(&before)
     );
-    let refused = before
-        .iter()
-        .filter(|line| line.contains(" error "))
-        .count();
-    println!("answers that are refusals: {refused}");
+    let count = |text: &str| before.iter().filter(|line| line.contains(text)).count();
+    let routes = ["coder", "reviewer", "old", "gone", "text", "none"]
+        .map(|route| count(&format!(" {route} = error ")));
+    println!(
+        "refusals {}, of them unknown routes {}, policies {}",
+        count(" error "),
+        routes.iter().sum::<usize>(),
+        count(" error ") - count(" = error ")
+    );
     let home = started(dir, &first).await;
     let clock = Instant::now();
     move_to_home(dir, &first, &home).await;

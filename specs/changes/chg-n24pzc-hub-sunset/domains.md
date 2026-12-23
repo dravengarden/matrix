@@ -396,8 +396,8 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release that reads formats 3 to 5 serves each of the three domains from where it
-is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, and the catalog, format
+10, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back:
 
@@ -419,7 +419,7 @@ stop refuses new requests of the operator and waits for a move that runs, up to 
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
 The acknowledgements and the incidents, formats 6 and 9, use the same common code.
-They are not among the three: their own `locate` and `connect` find them in the main
+They are not among the four: their own `locate` and `connect` find them in the main
 Store.
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
