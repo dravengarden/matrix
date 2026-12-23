@@ -742,12 +742,12 @@ IDs that the Controller makes keep their rule of today:
 
 | ID | Made from | Used again |
 | --- | --- | --- |
-| Notice, `managed-call:`, `cowboy-superagent:` | The completion, call or operation | Never. Remembered like a client's |
-| `cowboy-dispatch:`, `cowboy-code-intelligence:` | A new UUID | Never |
-| `__wake__` | Session and time of the wakeup | Never for one wakeup. A second firing of the same time is a duplicate |
-| `__sched__` | Session and draft | When the owner schedules the same draft again |
-| `cowboy-retry:` | Session and the message that is retried | When the owner retries the same message again |
-| `__cont__` | Written by old releases only | Never made any more |
+| Notice, managed call, super-agent prompt | The completion, call or operation | Never. Remembered like a client's |
+| Prompt without an ID of its own, code intelligence | A new UUID | Never |
+| Wakeup (`__wake__`) | Session and time of the wakeup | Never for one wakeup. A second firing of the same time is a duplicate |
+| Scheduled draft (`__sched__`) | Session and draft | When the owner schedules the same draft again |
+| Retry of a turn | Session and the message that is retried | When the owner retries the same message again |
+| Continuation (`__cont__`) | Written by old releases only | Never made any more |
 
 Using one of the last two again cannot repeat an uncertain prompt. While a prompt
 with that ID is in flight or unconfirmed, the session refuses a second dispatch
