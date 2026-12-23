@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::{Broker, wrap_up};
+use super::{Broker, Frame, wrap_up};
 
 /// Between two replays of a session.
 const GAP: Duration = Duration::from_secs(10);
