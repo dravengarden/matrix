@@ -16,23 +16,34 @@ export function useReaderCover(
     const cover = layer.current;
     const target = cover && host(cover);
     if (!cover || !target || typeof ResizeObserver !== "function") return;
-    let frame = 0;
-    let previous = 0;
-    // One write per frame, outside the observer: WebKit reports a loop otherwise.
-    const observer = new ResizeObserver(() => {
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        const height = cover.offsetHeight;
-        if (height === previous) return;
-        previous = height;
-        target.style.setProperty(property, `${String(height)}px`);
-      });
-    });
-    observer.observe(cover);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      target.style.removeProperty(property);
-    };
+    return publishCoverHeight(cover, target, property);
   }, [layer, host, property]);
+}
+
+/** The height is read inside the observation, where layout is current: a frame
+ * callback would force it again after that frame's other callbacks wrote. */
+export function publishCoverHeight(
+  cover: HTMLElement,
+  target: HTMLElement,
+  property: string,
+): () => void {
+  let frame = 0;
+  let height = 0;
+  let previous = 0;
+  // One write per frame, outside the observer: WebKit reports a loop otherwise.
+  const observer = new ResizeObserver(() => {
+    height = cover.offsetHeight;
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      if (height === previous) return;
+      previous = height;
+      target.style.setProperty(property, `${String(height)}px`);
+    });
+  });
+  observer.observe(cover);
+  return () => {
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    target.style.removeProperty(property);
+  };
 }
