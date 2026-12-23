@@ -18,13 +18,14 @@
 //!   serialized account admission and host runtime policy. A pinned Machine
 //!   never fails over; automatic placement follows
 //!   `doc_translation.machine_order`, then Machine ID, and moves once on a
-//!   local, retryable refusal.
+//!   local, retryable refusal of a turn that certainly did not start.
 use super::*;
 use crate::machine_protocol::PluginInventory;
 use crate::machine_protocol::portable_usage::{
     PORTABLE_TRANSLATION_PROTOCOL_VERSION, PortableTranslationBlock, PortableTranslationRequest,
 };
 use crate::provider_account::ProviderAccountId;
+use crate::usage::portable::TranslationFailure;
 
 /// The only Provider whose subscription account translates.
 pub const PROVIDER: &str = "codex";
@@ -230,18 +231,20 @@ pub fn order(
         .collect())
 }
 
-/// Whether automatic placement moves a batch to its next Machine after this
-/// closed refusal: local and retryable, never an authentication failure.
+/// Whether automatic placement moves a batch to its next Machine: the turn
+/// certainly did not start, and the refusal is local and retryable, never an
+/// authentication failure. A turn that may have run is never run again.
 #[must_use]
-pub fn fails_over(code: &str) -> bool {
-    matches!(
-        code,
-        "portable_usage_machine_unavailable"
-            | "machine_connection_changed"
-            | "account_busy"
-            | "portable_usage_busy"
-            | "portable_usage_replica_pending"
-    )
+pub fn fails_over(failure: TranslationFailure) -> bool {
+    !failure.started
+        && matches!(
+            failure.code,
+            "portable_usage_machine_unavailable"
+                | "machine_connection_changed"
+                | "account_busy"
+                | "portable_usage_busy"
+                | "portable_usage_replica_pending"
+        )
 }
 
 /// The account's candidates on every connected Machine.
@@ -321,14 +324,14 @@ pub struct Batch<'a> {
 /// untrusted input to the Controller's validator.
 ///
 /// # Errors
-/// A closed refusal code.
+/// A closed refusal code, and whether the turn may have run.
 pub async fn translate_on(
     state: &AppState,
     owner: &str,
     account: &Account,
     (machine, plugin): (&str, &PluginInventory),
     batch: &Batch<'_>,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<serde_json::Value, TranslationFailure> {
     let request = PortableTranslationRequest {
         account_id: account.id.clone(),
         plugin_id: plugin.plugin_id.clone(),
@@ -357,9 +360,10 @@ pub async fn translate_on(
         },
     )
     .await;
-    let result = pending.ok_or(code)?.await;
+    let result = pending.ok_or(TranslationFailure::unsent(code))?.await;
     tracing::info!(account_id = account.id.as_str(), %machine,
-        outcome = result.as_ref().err().copied().unwrap_or("translated"),
+        outcome = result.as_ref().err().map_or("translated", |failure| failure.code),
+        started = result.as_ref().err().is_none_or(|failure| failure.started),
         "document translation batch settled");
     result
 }
@@ -615,7 +619,10 @@ mod tests {
             "portable_usage_busy",
             "portable_usage_replica_pending",
         ] {
-            assert!(fails_over(code), "{code}");
+            assert!(fails_over(TranslationFailure::unsent(code)), "{code}");
+            // The same refusal after the turn may have run ends the batch.
+            let started = true;
+            assert!(!fails_over(TranslationFailure { started, code }), "{code}");
         }
         for code in [
             "portable_usage_authentication_required",
@@ -624,7 +631,7 @@ mod tests {
             "runtime_not_allowed",
             "account_blocked",
         ] {
-            assert!(!fails_over(code), "{code}");
+            assert!(!fails_over(TranslationFailure::unsent(code)), "{code}");
         }
         assert_eq!(
             degraded_reason("portable_usage_authentication_required"),

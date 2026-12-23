@@ -8,6 +8,7 @@ use super::service::{
 use super::validator::{ValidationOutcome, verify_translation};
 use crate::store::Store;
 use crate::store::preferences::DocTranslationPreferences;
+use crate::usage::portable::TranslationFailure;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -472,7 +473,7 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
     let machines = vec!["ovh".to_owned(), "hawk".to_owned(), "falcon".to_owned()];
     let busy = |machine: String| {
         attempts.lock().unwrap().push(machine);
-        async { Err::<(), _>("account_busy") }
+        async { Err::<(), _>(TranslationFailure::unsent("account_busy")) }
     };
     // Automatic: one failover on a local retryable refusal, then stop.
     assert_eq!(
@@ -491,7 +492,11 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
     // Authentication never fails over.
     let auth = |machine: String| {
         attempts.lock().unwrap().push(machine);
-        async { Err::<(), _>("portable_usage_authentication_required") }
+        async {
+            Err::<(), _>(TranslationFailure::unsent(
+                "portable_usage_authentication_required",
+            ))
+        }
     };
     assert_eq!(
         with_failover(&machines, false, auth).await,
@@ -504,7 +509,7 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
         attempts.lock().unwrap().push(machine.clone());
         async move {
             if machine == "ovh" {
-                Err("portable_usage_replica_pending")
+                Err(TranslationFailure::unsent("portable_usage_replica_pending"))
             } else {
                 Ok(machine)
             }
@@ -514,6 +519,29 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
         with_failover(&machines, false, pending_then_ok).await,
         Ok(("hawk".to_owned(), "hawk".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn a_turn_that_may_have_run_never_moves_to_another_machine() {
+    let machines = vec!["ovh".to_owned(), "hawk".to_owned()];
+    // Every code that fails over when the turn certainly did not start.
+    for code in [
+        "portable_usage_machine_unavailable",
+        "machine_connection_changed",
+        "account_busy",
+        "portable_usage_busy",
+        "portable_usage_replica_pending",
+        "portable_usage_temporarily_unavailable",
+    ] {
+        let attempts = std::sync::Mutex::new(Vec::new());
+        let consumed = |machine: String| {
+            attempts.lock().unwrap().push(machine);
+            let started = true;
+            async move { Err::<(), _>(TranslationFailure { started, code }) }
+        };
+        assert_eq!(with_failover(&machines, false, consumed).await, Err(code));
+        assert_eq!(*attempts.lock().unwrap(), vec!["ovh"], "{code}");
+    }
 }
 
 #[tokio::test]
