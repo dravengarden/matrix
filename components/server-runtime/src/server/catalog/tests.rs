@@ -67,7 +67,7 @@ async fn home(dir: &Path) -> Host {
 /// The import of a later release.
 async fn import(store: &Store, host: &Host, dir: &Path) -> Result<()> {
     store
-        .import_catalog_for_test(&state(dir), &host.ledger(), &floor(dir, FORMAT))
+        .import_catalog_for_test(&state(dir), host.ledger(), &floor(dir, FORMAT))
         .await
 }
 
@@ -308,7 +308,7 @@ async fn the_import_waits_for_the_format_and_the_floor() {
     // This release does not write the format, whatever the host records.
     assert!(!ledger_format::WRITES.contains(&FORMAT));
     let refused = store
-        .import_catalog(&state(dir), &ledger, &floor(dir, u32::MAX))
+        .import_catalog(&state(dir), ledger, &floor(dir, u32::MAX))
         .await
         .unwrap_err();
     assert_eq!(refused.to_string(), "rollback_release_unverified");
@@ -316,7 +316,7 @@ async fn the_import_waits_for_the_format_and_the_floor() {
     let missing = dir.join("missing.json");
     for path in [missing, floor(dir, FORMAT - 1)] {
         let refused = store
-            .import_catalog_for_test(&state(dir), &ledger, &path)
+            .import_catalog_for_test(&state(dir), ledger, &path)
             .await
             .unwrap_err();
         assert_eq!(refused.to_string(), "rollback_release_unverified");
