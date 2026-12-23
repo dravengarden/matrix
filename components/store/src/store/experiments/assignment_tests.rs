@@ -10,7 +10,9 @@ use crate::model::SessionMeta;
 use crate::store::Store;
 
 const CASES: u32 = 400;
-const LAYERS: [&str; 3] = ["cowboy_mcp", "matrix_mcp", "prompt"];
+/// The layer of Matrix's own MCP server has more delivery rules. `tests.rs` covers
+/// them.
+const LAYERS: [&str; 3] = ["cache_policy", "matrix_mcp", "prompt"];
 
 /// The same numbers on every machine.
 struct Numbers(u64);
@@ -35,10 +37,10 @@ impl Numbers {
 
 fn overrides(layer: &str, variant: usize) -> Value {
     let all = match layer {
-        "cowboy_mcp" => json!([
-            {"cowboy_mcp": {"profile": "v1_current"}},
-            {"cowboy_mcp": {"profile": "v2_compact"}},
-            {"cowboy_mcp": {"profile": "v2_compact", "min_shim_version": "0.9.0"}},
+        "cache_policy" => json!([
+            {"cache_policy": {"profile": "default"}},
+            {"cache_policy": {"profile": "short"}},
+            {"cache_policy": {"profile": "long", "params": {"minutes": 5}}},
         ]),
         "matrix_mcp" => json!([
             {"matrix_mcp": {"surface_id": "legacy_hybrid"}},
@@ -70,7 +72,7 @@ fn spec(numbers: &mut Numbers, id: &str, layer: &str) -> Value {
             "providers": maybe(numbers, json!(["codex", "claude-code"])),
             "models": maybe(numbers, json!(["large"])),
             "machines": maybe(numbers, json!([machine])),
-            "workspace_ids": maybe(numbers, json!(["cowboy"])),
+            "workspace_ids": maybe(numbers, json!(["space"])),
             "folder_ids": maybe(numbers, json!(["folder"])),
             "origins": maybe(numbers, json!(["web"])),
             "fork_policy": numbers.pick(&["baseline_unassigned", "inherit_non_randomized"]),
@@ -114,9 +116,7 @@ fn session(numbers: &mut Numbers, case: u32, owner: &str) -> SessionMeta {
         numbers.pick(&["codex", "claude-code", "grok"]),
     );
     meta.created_at_ms = Some(1_700_000_000_000 + i64::from(case) * 977);
-    if numbers.percent(20) {
-        meta.workspace_id = None;
-    }
+    meta.workspace_id = numbers.percent(80).then(|| "space".into());
     if numbers.percent(20) {
         meta.origin = crate::model::SessionOrigin::Api;
     }
@@ -162,8 +162,9 @@ fn enrollment(numbers: &mut Numbers, experiments: &[(String, usize)]) -> Session
         ..Default::default()
     };
     for key in [
-        "cowboy_mcp:v1_current",
-        "cowboy_mcp:v2_compact",
+        "cache_policy:default",
+        "cache_policy:short",
+        "cache_policy:long",
         "matrix_mcp:legacy_hybrid",
         "matrix_mcp:direct_v1",
         "matrix_mcp:zion-1:blitz_lean",
@@ -183,12 +184,6 @@ fn enrollment(numbers: &mut Numbers, experiments: &[(String, usize)]) -> Session
     }
     if numbers.percent(15) {
         input.runtime_supports_experiment_extensions = Some(false);
-    }
-    if numbers.percent(10) {
-        input.cowboy_mcp_shim_verified = Some(false);
-    }
-    if numbers.percent(70) {
-        input.serving_shim_version = Some(numbers.pick(&["1.0.0", "0.2.0"]).into());
     }
     for (id, at) in experiments {
         if numbers.percent(75) {
