@@ -56,6 +56,36 @@ impl Store {
         }
         Ok(revisions)
     }
+    /// What `start_capture` does in the main Store.
+    pub(in crate::store) async fn follow_all_defaults(&self) -> Result<()> {
+        let Some(owner) = self.portolan.state.lock().await.defaults_owner.clone() else {
+            return Ok(());
+        };
+        let keys: Vec<String> = both!(self, db, {
+            sql::query_scalar("SELECT key FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'")
+                .fetch_all(&db.pool)
+                .await?
+        });
+        let providers: std::collections::BTreeSet<_> = keys
+            .iter()
+            .filter_map(|key| key.split_once(':'))
+            .map(|(_, provider)| provider)
+            .collect();
+        for provider in providers {
+            self.follow_defaults(&owner, provider).await?;
+        }
+        Ok(())
+    }
+    /// After a failure the next change of the defaults does it, or the next
+    /// start.
+    async fn try_follow_defaults(&self, owner: &str, agent: &str) {
+        if let Err(error) = self.follow_defaults(owner, agent).await {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "the policy profile in the ledger does not follow the defaults"
+            );
+        }
+    }
     pub async fn revise_defaults(
         &self,
         edit: Defaults<'_>,
@@ -90,6 +120,8 @@ impl Store {
         let projection = document(edit.agent, &after);
         let digest = crate::digest::hex_sha256(projection.as_bytes());
         let keys = keys(edit.agent);
+        let catalog = self.catalog_place().await?;
+        let shadow = catalog.home().is_none();
         macro_rules! persist {
             ($db:expr,$sql:literal,$timestamp:expr) => {{
                 let mut tx = sql::begin(&$db.pool).await?;
@@ -122,7 +154,9 @@ impl Store {
                         .await?;
                     ensure!(changed.rows_affected() == 1, "defaults_conflict");
                 }
-                $db.shadow_defaults(&mut tx, edit.owner, edit.agent).await?;
+                if shadow {
+                    $db.shadow_defaults(&mut tx, edit.owner, edit.agent).await?;
+                }
                 if guard.enabled {
                     $db.append_portolan(
                         &mut tx,
@@ -149,6 +183,10 @@ impl Store {
  SELECT $1,$2,$3 WHERE $4=0 OR EXISTS(SELECT 1 FROM settings WHERE key=$1)
  ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at_ms=excluded.updated_at_ms WHERE settings.revision=$4",chrono::Utc::now().timestamp_millis()),
  }
+        drop(catalog);
+        if !shadow {
+            self.try_follow_defaults(edit.owner, edit.agent).await;
+        }
         let [tools_key, effort_key, budget_key] = keys;
         let [tools, effort, budget] = edit.values;
         publish([

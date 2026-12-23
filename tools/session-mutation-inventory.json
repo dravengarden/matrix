@@ -661,6 +661,7 @@
     "call:sync_value": 1
   },
   "components/server-runtime/src/server/home_domains.rs": {
+    "call:move_catalog": 1,
     "call:move_experiments": 1,
     "call:move_receipts": 1
   },
@@ -1369,14 +1370,31 @@
     "call:update_peer_watch": 2
   },
   "components/store/src/store/agents.rs": {
+    "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
     "call:write_agent": 6,
+    "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
+  "components/store/src/store/agents/home/copy.rs": {
+    "call:put_catalog": 1,
+    "call:record_approval": 1,
+    "call:record_audit": 1,
+    "call:repair_catalog": 2,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/home/place.rs": {
+    "call:move_domain": 2,
+    "call:put_main_catalog": 1,
+    "call:repair_catalog": 1,
+    "call:repair_main_catalog": 1
+  },
   "components/store/src/store/agents/replacement.rs": {
+    "call:commit_catalog": 1,
     "call:insert_private_tx": 1,
+    "call:replace_agent_noted": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:session_folders": 1
   },
@@ -1410,6 +1428,7 @@
     "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/agents/stable.rs": {
+    "call:commit_catalog": 1,
     "call:write_agent": 1
   },
   "components/store/src/store/background_commands/queries.rs": {
@@ -1650,7 +1669,11 @@
     "sql:update:sessions": 2
   },
   "components/store/src/store/policy_profiles/catalog.rs": {
+    "call:commit_catalog": 1,
     "setting:SESSION_MCP_BINDINGS_PREFIX": 1
+  },
+  "components/store/src/store/policy_profiles/defaults.rs": {
+    "call:commit_catalog": 1
   },
   "components/store/src/store/policy_profiles/fence.rs": {
     "setting:SESSION_CONTEXT_PREFIX": 1,
@@ -1660,6 +1683,11 @@
   },
   "components/store/src/store/policy_profiles/mod.rs": {
     "call:rollback_parity": 1
+  },
+  "components/store/src/store/policy_profiles/registry.rs": {
+    "call:commit_catalog": 2,
+    "call:note_approval": 1,
+    "call:note_id": 1
   },
   "components/store/src/store/policy_profiles/rules.rs": {
     "call:rollback_parity": 1
@@ -1672,12 +1700,17 @@
     "call:persist_defaults": 1,
     "sql:insert_into:settings": 2
   },
+  "components/store/src/store/portolan/routes.rs": {
+    "call:commit_catalog": 2
+  },
   "components/store/src/store/preferences.rs": {
     "call:update_in_home": 1,
     "call:update_preferences_as": 1
   },
   "components/store/src/store/preferences/home_write.rs": {
     "call:move_preferences_as": 2,
+    "call:record_approval": 1,
+    "call:record_audit": 1,
     "call:set_preference_mark": 3,
     "call:settle_preferences": 1,
     "call:write_with_main": 1

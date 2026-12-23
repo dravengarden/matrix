@@ -1805,8 +1805,9 @@ Home ledger and its backup. The live cache has 365 rows and 45 kB.
 
 ### Moving the catalog
 
-The actor, its rows and the import exist, but no Home runs the actor and nothing
-calls the import. All reads and writes use the main Store. The tables named "catalog" are four things.
+Built: a release serves the catalog from wherever it is, and a person can move it
+there and back (`matrix operator home-domains --domain catalog`). It is in the main
+Store until then. The tables named "catalog" are four things.
 Rows are from the live database of 2026-12-22.
 
 | Tables | What they are | Rows | Goes to |
@@ -1882,7 +1883,7 @@ copy, and stores the difference in its commit. The live owner has under 100 rows
   adoption. The actor stores a wider adoption only with exactly that digest.
 - The caller keeps what needs other tables: accounts and the slug from them,
   folders, the hold on automations, and the Portolan journal. The reply has the
-  journal's texts in order. How they reach the main Store is part of step 4.
+  journal's texts in order.
 - A name, slug or key that another Agent has gives `agent_conflict`. The SQL
   tables answer an edit like this with the database's own constraint error.
 
@@ -1891,13 +1892,30 @@ copy, and stores the difference in its commit. The live owner has under 100 rows
 Home opens. A moved catalog that cannot be read is an error for every reader. It
 never falls back to old rows, to defaults or to "no policy".
 
-**Creating a session** spans two databases while sessions are in the main Store.
-Today the lock on the Agent's head keeps it current until the intent is stored. A
-barrier of the process replaces it: a creation holds it shared from the
-catalog read to the commit of the intent, a catalog write holds it alone. It is
-never held across a prompt, a network call or a Machine call. Pins are immutable,
-so only "is this still the head" and "is it archived" need it. After Stage 8 the
-session's own command carries the pins and the barrier goes away.
+**The copy.** Sessions, folders, accounts, automations, supply and the Portolan
+journal stay in the main Store, and their transactions join the catalog. So the main
+tables stay, as a copy that follows the ledger (`home/copy.rs`, `home/place.rs`):
+
+1. A change runs its old transaction on the copy, with all its checks and the
+   approval. Just before the commit, the rows of the owner are read from the ledger,
+   and `decide` makes the new ones with the same IDs. If they are not equal to the
+   rows in the transaction, nothing is written anywhere.
+2. The actor commits to the ledger, with what the main Store is owed: approvals,
+   journal texts and folder defaults (`core_catalog_owed`).
+3. The main Store commits, then the actor removes what was owed.
+
+If the process ends or the commit fails between 2 and 3, the ledger decides. The next
+start, or the next use of the copy, makes the copy equal and records the journal once.
+Changes of the catalog run one at a time. A change that alters no row stays in the
+main Store.
+
+Reads of the catalog alone go to the ledger, with the same SQL text. A statement that
+joins other tables uses the copy, and first waits for a running change and for the
+repair. When the ledger is lost or unreadable, it is refused like the others.
+
+**Creating a session** needs no barrier for this: it reads the copy in its own
+transaction, under the same row lock on the Agent's head as before. After Stage 8 the
+session's own command carries the pins.
 
 **Folders and an open replacement.** A replacement preview holds the
 `folder_revision` of each folder that names the Agent. A trigger raises that
@@ -1908,22 +1926,23 @@ the folder part of the check belongs to the caller, and the actor checks the
 Agent, its aliases and its routes.
 
 **Defaults** stay in `settings`. Their shadow profile is derived, and none exists
-today. After the move the reader computes it, and a difference is refused as now.
+today. After the move the settings commit first and the profile follows. In between,
+and until the next connect if the process ends there, a difference is refused as now.
 
 **The seeds at start** (`index_catalog`, `index_agent_resources`) insert missing
 rows, the first with fixed IDs. After the move the actor does it
-(`Change::Seed`), with the same rows.
+(`Change::Seed`, `Change::Backfill`), with the same rows, when the Home connects.
 
 **The move** follows preferences: a mark closes the tables, all rows are read,
 one ledger commit stores and compares them and records counts and a digest, and
 that commit decides. It can be repeated until then. The old rows stay. A person
-starts it; no release or restart does. The import without the mark is written
-(`Store::import_catalog`).
+starts it; no release or restart does. The way back first
+settles what the ledger owes and then does the same in the other direction.
 
 **Ledger format 10** means "the catalog is in the ledger". The number is reserved
 as `ledger_format::CATALOG`, see the table under "Rollback floor".
-The import records it in its commit. It is not in `WRITES`, and `READER` stays
-below it, so the import refuses with `rollback_release_unverified`. It also
+The move records it in its commit. It is not in `WRITES`, and `READER` stays
+below it, so the move refuses with `rollback_release_unverified`. It also
 refuses until the host's rollback floor reaches 10.
 
 **Order.**
@@ -1939,9 +1958,11 @@ refuses until the host's rollback floor reaches 10.
    `server/catalog/tests.rs` gives random changes to the tables and to the actor
    and compares all rows, refusals and journal texts. It also interrupts and
    kills the import at each point.
-4. Add the second read source and the barrier, send the changes to the actor, and
-   bring the journal's texts to the main Store. Run both sources side by side in
-   tests.
+4. Done: the ledger as second source, the changes through the actor, the copy, and
+   the move there and back. `server/catalog/tests/served.rs` runs the recorded
+   changes on the ledger and compares the answers with the recorded digests. On a
+   private copy of the live rows of 2026-12-23 (117 rows, 453 answers) all rows and
+   answers were equal after the move, after a restart and after the way back.
 5. Move, on request, after Claude sessions (Stage 8). Supply follows accounts.
 
 **What proves that Claude sees the same.** `claude_safety_tests/launch.rs::a_claude_launch_from_the_catalog_is_unchanged`
@@ -1950,19 +1971,14 @@ snapshot with its digest, and the `StartSession` that a fake Machine gets.
 `a_claude_launch_with_a_skill_and_a_server_is_unchanged` does the same with a
 Skill and an MCP server, and records the tools that the Machine is asked for.
 `store/agents/sequence/adoption.rs` shows when the approval for a wider pin is
-asked, and that a refused adoption or replacement writes nothing. Step 4 adds the
-comparison of both sources:
+asked, and that a refused adoption or replacement writes nothing. With the catalog in
+the ledger:
 
-- `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:
-  random Agents, profiles, Skills, bindings and routes. Compares the bytes of the
-  frozen snapshot, its digest, the `StartSession` that a fake Machine gets, the
-  MCP server and tool list, and the help and status of the session.
-- `agents/policy/parity.rs::each_check_decides_the_same_from_both_catalogs`: the
-  same admission or the same refusal code for a queued prompt, launch, recovery,
-  handoff and call.
-- `agents/policy/parity.rs::an_unreadable_catalog_refuses_and_sends_nothing`: no
-  prompt reaches the fake Machine, and the refused prompt is not sent later by
-  itself.
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_claude_launch_is_byte_identical_from_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::an_unreadable_catalog_refuses_and_sends_nothing`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::the_recorded_answers_come_from_the_ledger_too`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::both_places_give_the_same_answers_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::a_change_that_only_the_ledger_has_is_finished`
 
 `just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
 source is touched.

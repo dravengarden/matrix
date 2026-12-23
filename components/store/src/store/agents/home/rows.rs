@@ -1,11 +1,11 @@
 //! The catalog of all owners in the Home ledger: agents, their revisions,
-//! resources, links and routes. Only an owner's actor writes them, in the
-//! commit of its own turn. `payload` and `digest` are the stored texts of the
+//! resources, links and routes. Only an owner's actor changes them, in the
+//! commit of its own turn, and only a move adds or removes them all. `payload` and `digest` are the stored texts of the
 //! main Store; nothing parses and writes them again.
 use crate::actor_ledger::{Connection, CoreTables, CoreTx};
 use anyhow::{Result, ensure};
 use rusqlite::{
-    OptionalExtension as _, Row, ToSql, params, params_from_iter,
+    Row, ToSql, params, params_from_iter,
     types::{ToSqlOutput, ValueRef},
 };
 use std::collections::BTreeMap;
@@ -14,7 +14,8 @@ pub struct CatalogTables;
 
 impl CoreTables for CatalogTables {
     const NAME: &'static str = "catalog";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         CREATE TABLE core_catalog_agents(
             owner TEXT NOT NULL,
             id TEXT NOT NULL,
@@ -87,7 +88,17 @@ impl CoreTables for CatalogTables {
             digest TEXT NOT NULL,
             at_ms INTEGER NOT NULL
         ) STRICT;
-    "];
+    ",
+        "
+        -- What a change also writes in the main Store, until it is there.
+        CREATE TABLE core_catalog_owed(
+            owner TEXT NOT NULL,
+            write TEXT NOT NULL,
+            rows TEXT NOT NULL,
+            PRIMARY KEY(owner, write)
+        ) STRICT;
+    ",
+    ];
 }
 
 /// The registries, by the name of their table in the main Store.
@@ -130,6 +141,8 @@ pub(in crate::store) struct Table {
     pub main: &'static str,
     /// Columns of the ledger and of the main Store. The owner comes first.
     pub columns: &'static [(&'static str, &'static str)],
+    /// The columns that make the key, in the main Store.
+    pub key: &'static [&'static str],
     pub kinds: bool,
 }
 
@@ -149,6 +162,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("alias_of", "alias_of"),
             ("model_override", "model_override"),
         ],
+        key: &["owner_user_id", "id"],
         kinds: false,
     },
     Table {
@@ -161,6 +175,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("schema_version", "schema_version"),
             ("payload", "payload"),
         ],
+        key: &["owner_user_id", "agent_id", "revision"],
         kinds: false,
     },
     Table {
@@ -175,6 +190,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("digest", "digest"),
             ("archived", "archived"),
         ],
+        key: &["owner_user_id", "id", "revision"],
         kinds: true,
     },
     Table {
@@ -188,6 +204,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("resource_revision", "resource_revision"),
             ("constraints", "constraints"),
         ],
+        key: &["owner_user_id", "agent_id", "agent_revision", "resource_id"],
         kinds: true,
     },
     Table {
@@ -204,6 +221,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("pinned_revisions", "pinned_revisions"),
             ("overlay", "overlay"),
         ],
+        key: &["owner_user_id", "id"],
         kinds: false,
     },
     Table {
@@ -215,6 +233,7 @@ pub(in crate::store) const TABLES: [Table; 6] = [
             ("digest", "digest"),
             ("receipt", "receipt"),
         ],
+        key: &["owner_user_id", "operation_id"],
         kinds: false,
     },
 ];
@@ -245,12 +264,15 @@ impl Table {
 
 /// All rows of the domain. Table, kind and columns, in byte order, whatever
 /// collation the main Store sorts by.
-#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Domain(Vec<(&'static str, &'static str, Vec<Cell>)>);
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Domain(Vec<StoredRow>);
+
+/// Table of the ledger, kind and columns.
+pub(in crate::store) type StoredRow = (&'static str, &'static str, Vec<Cell>);
 
 impl Domain {
     #[must_use]
-    pub fn new(mut rows: Vec<(&'static str, &'static str, Vec<Cell>)>) -> Self {
+    pub(in crate::store) fn new(mut rows: Vec<StoredRow>) -> Self {
         rows.sort();
         Self(rows)
     }
@@ -302,11 +324,73 @@ impl Domain {
         Ok(())
     }
 
+    /// Leave the ledger without a catalog.
+    ///
+    /// # Errors
+    /// When the ledger cannot be written.
+    pub fn clear(tx: &CoreTx<'_, CatalogTables>) -> Result<()> {
+        for table in &TABLES {
+            tx.execute(&format!("DELETE FROM {}", table.ledger), [])?;
+        }
+        tx.execute("DELETE FROM core_catalog_moved", [])?;
+        Ok(())
+    }
+
+    pub(in crate::store) fn rows(&self) -> &[StoredRow] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// # Errors
     /// Never for rows that were read.
     pub fn digest(&self) -> Result<String> {
         Ok(crate::digest::hex_sha256(&serde_json::to_vec(self)?))
     }
+}
+
+/// Owner, write and what it still owes the main Store.
+pub(super) fn owed(db: &Connection) -> Result<Vec<(String, String, super::Owed)>> {
+    let mut query =
+        db.prepare("SELECT owner,write,rows FROM core_catalog_owed ORDER BY owner,write")?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+    })?;
+    rows.map(|row| {
+        let (owner, write, rows) = row?;
+        Ok((owner, write, serde_json::from_str(&rows)?))
+    })
+    .collect()
+}
+
+/// Note what a write owes the main Store.
+///
+/// # Errors
+/// When the ledger cannot be written.
+pub fn owe(tx: &CoreTx<'_, CatalogTables>, owner: &str, write: &super::Write) -> Result<()> {
+    tx.execute(
+        "INSERT INTO core_catalog_owed(owner,write,rows) VALUES(?,?,?)",
+        params![owner, write.id, serde_json::to_string(&write.owed)?],
+    )?;
+    Ok(())
+}
+
+/// # Errors
+/// When the ledger cannot be written.
+pub fn settle(tx: &CoreTx<'_, CatalogTables>, owner: &str, write: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM core_catalog_owed WHERE owner=? AND write=?",
+        params![owner, write],
+    )?;
+    Ok(())
 }
 
 /// # Errors
@@ -375,6 +459,14 @@ fn kind(name: &str) -> rusqlite::Result<&'static str> {
         .into_iter()
         .find(|kind| *kind == name)
         .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+fn text(value: &str) -> Cell {
+    Cell::Text(value.to_owned())
+}
+
+fn maybe(value: Option<&String>) -> Cell {
+    value.map_or(Cell::Null, |value| Cell::Text(value.clone()))
 }
 
 fn collect<K: Ord, V>(
@@ -521,6 +613,100 @@ impl Rows {
     }
 }
 
+impl Rows {
+    /// The same rows as cells, to compare them with those of the main Store.
+    #[must_use]
+    pub fn domain(&self, owner: &str) -> Domain {
+        use Cell::Number;
+        let bool = |value: bool| Number(i64::from(value));
+        let mut rows: Vec<StoredRow> = Vec::new();
+        for (id, row) in &self.agents {
+            rows.push((
+                "core_catalog_agents",
+                "",
+                vec![
+                    text(owner),
+                    text(id),
+                    text(&row.name),
+                    Number(row.current_revision),
+                    bool(row.archived),
+                    maybe(row.generation_key.as_ref()),
+                    maybe(row.slug.as_ref()),
+                    maybe(row.alias_of.as_ref()),
+                    maybe(row.model_override.as_ref()),
+                ],
+            ));
+        }
+        for ((agent, revision), (schema, payload)) in &self.revisions {
+            rows.push((
+                "core_catalog_revisions",
+                "",
+                vec![
+                    text(owner),
+                    text(agent),
+                    Number(*revision),
+                    Number(*schema),
+                    text(payload),
+                ],
+            ));
+        }
+        for ((kind, id, revision), row) in &self.resources {
+            rows.push((
+                "core_catalog_resources",
+                kind,
+                vec![
+                    text(owner),
+                    text(id),
+                    Number(*revision),
+                    Number(row.schema_version),
+                    text(&row.payload),
+                    text(&row.digest),
+                    bool(row.archived),
+                ],
+            ));
+        }
+        for ((kind, agent, revision, resource), row) in &self.links {
+            rows.push((
+                "core_catalog_links",
+                kind,
+                vec![
+                    text(owner),
+                    text(agent),
+                    Number(*revision),
+                    text(resource),
+                    Number(row.resource_revision),
+                    maybe(row.constraints.as_ref()),
+                ],
+            ));
+        }
+        for (id, row) in &self.routes {
+            rows.push((
+                "core_catalog_routes",
+                "",
+                vec![
+                    text(owner),
+                    text(id),
+                    text(&row.role),
+                    text(&row.class),
+                    Number(row.schema_version),
+                    text(&row.agent_ids),
+                    Number(row.revision),
+                    maybe(row.pinned_revisions.as_ref()),
+                    maybe(row.overlay.as_ref()),
+                ],
+            ));
+        }
+        for (operation, (digest, receipt)) in &self.replacements {
+            rows.push((
+                "core_catalog_replacements",
+                "",
+                vec![text(owner), text(operation), text(digest), text(receipt)],
+            ));
+        }
+        Domain::new(rows)
+    }
+}
+
 fn changed<'a, K: Ord, V: PartialEq>(
     before: &'a BTreeMap<K, V>,
     after: &'a BTreeMap<K, V>,
@@ -528,23 +714,4 @@ fn changed<'a, K: Ord, V: PartialEq>(
     after
         .iter()
         .filter(|(key, value)| before.get(key) != Some(value))
-}
-
-/// Whether the ledger under `home` has the catalog. Creates nothing.
-pub(super) fn ledger_has_it(home: &std::path::Path) -> Result<bool> {
-    use rusqlite::OpenFlags;
-    let path = home.join("home.sqlite3");
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
-    let installed = db
-        .query_row(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_catalog_moved'",
-            [],
-            |_| Ok(()),
-        )
-        .optional()?;
-    Ok(installed.is_some() && moved(&db)?)
 }

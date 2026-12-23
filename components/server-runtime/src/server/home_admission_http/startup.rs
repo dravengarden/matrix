@@ -36,6 +36,7 @@ use super::{
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
     epoch_record,
 };
+use crate::server::catalog::CatalogActor;
 use crate::server::library::LibraryActor;
 use crate::server::principal::PrincipalActor;
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
@@ -764,6 +765,7 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
     let runtime = Arc::new(
         ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor)
             .with_rust_actor(PrincipalActor)
+            .with_rust_actor(CatalogActor)
             .with_rust_actor(library),
     );
     let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
@@ -1101,6 +1103,7 @@ impl PackRuntimeStartupConfig {
                 WorkerdActorPackExecutor::new(spawner),
             )
             .with_rust_actor(PrincipalActor)
+            .with_rust_actor(CatalogActor)
             .with_rust_actor(library),
         );
         let mut service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
