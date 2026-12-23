@@ -1075,6 +1075,7 @@ async fn postgres_switch_back_segments_attribute_legacy_subagent_events() {
 
 /// Everything a session had stays while the session can come back, whoever
 /// asks: replaced conversations wait for the Clear or the hard delete.
+#[allow(clippy::too_many_lines)] // One history of a replaced conversation on both backends.
 async fn replaced_conversations_are_kept_contract(url: &str) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
