@@ -858,7 +858,7 @@ Group A holds together through these writes:
 
 All its rows belong to one owner, so it could move owner by owner; there is only
 one. An "owed" item as for preferences could split off browsers or pools, but
-16 rows less do not pay for a second kind of half-finished revocation. The risk of
+12 or 8 rows less do not pay for a second kind of half-finished revocation. The risk of
 A is in its code, not in the number of rows. So each file moves behind the single
 source first, one small commit each, and is compared there.
 
