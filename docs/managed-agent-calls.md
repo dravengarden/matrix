@@ -1006,7 +1006,7 @@ persistent reviewer and surfaced only as `provider_error`
   "access": "read-only",
   "conversation": {"mode": "fresh"},
   "labels": {
-    "task": "CS-FWK-001",
+    "task": "TASK-001",
     "group": "review-2026-10-08",
     "round": "2",
     "aspect": "security"
@@ -1064,7 +1064,7 @@ text and parse it afterwards as if native structured output were enforced.
   "resolved": {
     "provider": "codex",
     "machine_id": "workshop",
-    "workspace_id": "marketplace-service",
+    "workspace_id": "storefront-service",
     "input_revision": "sha256:..."
   },
   "next": {"argv": ["cowboy", "call", "wait", "call_123"]}

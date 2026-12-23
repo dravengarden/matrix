@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn context_root_is_an_exact_absolute_target_path() {
         let mut value = example();
-        value["context"]["root"] = json!("/srv/worktrees/marketplace-service/task");
+        value["context"]["root"] = json!("/srv/worktrees/storefront-service/task");
         assert!(parse(&value).is_ok());
         for root in [
             "relative/path",

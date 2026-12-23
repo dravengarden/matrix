@@ -11,8 +11,8 @@ import {
 const tree: SessionFoldersValue = {
   folders: [
     { id: "acme", name: "Acme", parent: null, position: 0, project: null },
-    { id: "fwk", name: "CS-FWK-001", parent: "acme", position: 0, project: null },
-    { id: "atl", name: "CS-ATL-006", parent: "acme", position: 1, project: null },
+    { id: "fwk", name: "TASK-001", parent: "acme", position: 0, project: null },
+    { id: "atl", name: "TASK-006", parent: "acme", position: 1, project: null },
     { id: "empty", name: "New", parent: "acme", position: 2, project: null },
   ],
   placement: {
