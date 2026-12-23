@@ -295,13 +295,12 @@ async fn a_scheduled_claude_reset_is_sent_once_across_restarts() {
     }
 }
 
-/// What happens today, not what should: a main Store restored from a backup
-/// taken before the reset was sent has the schedule again, and nothing else
-/// remembers it. Within an hour it is sent a second time, even for a held
-/// account. The Provider sees the same request ID.
-/// See "Scheduled resets after a restore" in chg-n24pzc-hub-sunset.
+/// A main Store restored from a backup taken before the reset was sent has the
+/// schedule again. Without the withdrawal at the start, the timer sends it a
+/// second time within an hour, under the same request ID, even for a held
+/// account. See "Scheduled resets after a restore" in chg-n24pzc-hub-sunset.
 #[tokio::test]
-async fn a_restored_main_store_sends_a_spent_claude_reset_again() {
+async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     let mut scene = Scene::new().await;
     scene.poll().await;
     scene.restart(4 * MINUTE);
@@ -354,13 +353,15 @@ async fn a_restored_main_store_sends_a_spent_claude_reset_again() {
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().reset_ids, [key.clone(), key.clone()]);
 
-    // Only the age of the schedule ends this.
+    // The same again, now with what a start does before the timer.
     scene.restart(10 * MINUTE);
     scene.poll().await;
     scene.restart(4 * MINUTE);
-    put_back(now_ms() - 61 * MINUTE).await;
+    put_back(now_ms() - 1).await;
+    let main = crate::file_origin::DataFile::Main;
+    store.origins().suppose(main, Some(1));
+    let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
+    assert_eq!(withdrawn.unwrap(), [format!("account-{account}")]);
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().resets, 2);
-    let left = store.account_reset_schedule("owner", &account).await;
-    assert!(left.unwrap().is_none(), "withdrawn unspent");
 }

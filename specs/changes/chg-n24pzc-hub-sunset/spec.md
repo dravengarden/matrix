@@ -2709,28 +2709,27 @@ What follows for the design, still to be worked out and reviewed before a merge:
 
 #### Scheduled resets after a restore
 
-A proposal; not built, because it touches the Claude boundary. A scheduled reset is
-a row in the main Store. The timer deletes the row, then sends the reset. A main
-Store restored from a backup of before that has the row again. The timer then sends
+Built in `store/restored_resets.rs`; the start calls it. A scheduled reset is a row
+in the main Store. The timer deletes the row, then sends the reset. A main Store
+restored from a backup of before that has the row again. The timer would then send
 the reset a second time, if the start is at most one hour after its time. An
 account that is held is no exception, because the timer asks no hold. The same
-holds for a schedule the owner cancelled or moved after the backup, at any later
-time. `usage_restart.rs` shows the first two with a fake Machine. The second
+holds for a schedule the owner cancelled or moved after the backup. The second
 request has the same request ID, but takes the next free grant. Whether the
 Provider refuses it is not known and must not be tried out.
 
-1. **After a restore of the main Store, every schedule is withdrawn unsent**,
-   before the timer starts, with a line in the account's log. The owner sets it
-   again if it is still wanted. `provider_account_restores` can keep the restore
-   dealt with, as for the hold. A file that could not be observed counts as restored.
-   If the withdrawal fails, the timer does not start.
-2. The timer itself stays as it is. The change is one step before
-   `reset::schedule::run`, which can only make fewer resets happen.
-3. Whether a hold should also stop a due reset and the usage reading is a question
-   of its own. It changes the timer and the poller, also without a restore.
+1. After a restore of the main Store, every schedule is withdrawn unsent, before a
+   timer runs. That includes the schedules of the Service's own logins, which have
+   a timer and a table of their own with the same fault. Each gets a line in the
+   log of resets. The owner sets it again if it is still wanted.
+2. The withdrawal, its log and the restore dealt with (settings key
+   `reset_schedules:restore`) are one transaction. If it fails, the start fails.
+3. A file that could not be observed counts as restored. A Service without a Home
+   or with PostgreSQL therefore keeps no schedule over a restart.
+4. The timers are not changed. The step can only make fewer resets happen.
 
-Point 1 should be live before `accounts.hold_after_restore` is switched on, and
-does not depend on it.
+Whether a hold should also stop a due reset and the usage reading is a question of
+its own. It changes the timer and the poller, also without a restore.
 
 #### Open points
 
