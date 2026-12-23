@@ -27,8 +27,8 @@ pub struct DocumentTranslatorContract {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentTranslatorProtocol {
-    /// `/v1/translations` of <https://github.com/dravengarden/targum>.
-    TargumHttpV1,
+    /// `/v1/translations` of <https://github.com/dravengarden/torres>.
+    TorresHttpV1,
 }
 
 pub(crate) fn validate_manifest(
@@ -84,9 +84,9 @@ mod tests {
 
     fn package(change: impl FnOnce(&mut DocumentTranslatorContract)) -> Result<PluginPackage> {
         let manifest: PluginManifest =
-            serde_json::from_str(include_str!("../../../plugins/targum/plugin.json")).unwrap();
+            serde_json::from_str(include_str!("../../../plugins/torres/plugin.json")).unwrap();
         let mut contract =
-            serde_json::from_str(include_str!("../../../plugins/targum/contract.json")).unwrap();
+            serde_json::from_str(include_str!("../../../plugins/torres/contract.json")).unwrap();
         change(&mut contract);
         PluginPackage::new(
             manifest.clone(),
@@ -129,7 +129,7 @@ mod tests {
     fn an_endpoint_or_credential_cannot_be_packaged() {
         for field in ["endpoint", "token"] {
             let mut contract: serde_json::Value =
-                serde_json::from_str(include_str!("../../../plugins/targum/contract.json"))
+                serde_json::from_str(include_str!("../../../plugins/torres/contract.json"))
                     .unwrap();
             contract[field] = "x".into();
             assert!(serde_json::from_value::<DocumentTranslatorContract>(contract).is_err());

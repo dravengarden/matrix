@@ -1536,7 +1536,7 @@ mod release_tests {
         let contract = serde_json::from_value(serde_json::json!({
             "schema_version": 1, "id": id, "version": "1.0.0",
             "display_name": "Fixture", "description": "Fixture",
-            "protocol": "targum_http_v1", "target_languages": ["zh-CN"]
+            "protocol": "torres_http_v1", "target_languages": ["zh-CN"]
         }))
         .unwrap();
         write_fixture_release(

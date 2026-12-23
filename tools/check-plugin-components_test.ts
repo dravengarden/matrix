@@ -277,8 +277,8 @@ test("eval metric packs reserve schema 9 and stay outside Machine installation",
 });
 
 test("document translators reserve schema 10 and never carry an endpoint", async () => {
-  const manifest = JSON.parse(await readFile("plugins/targum/plugin.json", "utf8"));
-  const contract = JSON.parse(await readFile("plugins/targum/contract.json", "utf8"));
+  const manifest = JSON.parse(await readFile("plugins/torres/plugin.json", "utf8"));
+  const contract = JSON.parse(await readFile("plugins/torres/contract.json", "utf8"));
   const plugin = { package_schema: 1, manifest, payload: { kind: manifest.kind, contract } };
   const binding = documentTranslatorBinding(plugin);
   assert(binding.plugin_kind === "document_translator" && binding.release_schema === 10);

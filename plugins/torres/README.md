@@ -1,7 +1,7 @@
-# Targum document translator
+# Torres document translator
 
-Declares [Targum](https://github.com/dravengarden/targum) as a Matrix
-`document_translator` Plugin. The package names the `targum_http_v1` protocol
+Declares [Torres](https://github.com/dravengarden/torres) as a Matrix
+`document_translator` Plugin. The package names the `torres_http_v1` protocol
 and the target languages. It holds no endpoint, credential or executable.
 
 The Controller forwards a reader's documents to the service only when this
@@ -15,5 +15,5 @@ See [Document translation](../../specs/domains/doc-translation.md).
 Build from the repository's pinned shell:
 
 ```sh
-nix develop -c just plugin-build targum
+nix develop -c just plugin-build torres
 ```

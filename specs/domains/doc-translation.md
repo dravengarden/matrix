@@ -237,7 +237,7 @@ Every failure names its reason in the reader.
 
 A `document_translator` Plugin describes a service that translates whole
 documents and streams the result, such as
-[Targum](https://github.com/dravengarden/targum). The package is signed data
+[Torres](https://github.com/dravengarden/torres). The package is signed data
 for the Controller: it names a protocol the Controller implements and the
 target languages, and cannot carry an endpoint, a credential or a host bundle.
 Its releases use release schema 10, which older readers skip.

@@ -204,7 +204,7 @@ const zhMessages = {
   "plugins.summary.evals-cache": "Matrix Evals Controller 指标注册表中的五项声明式缓存指标。",
   "plugins.summary.evals-mcp": "Matrix Evals Controller 指标注册表中的五项声明式 MCP 指标。",
   "plugins.summary.evals-tools": "Matrix Evals Controller 指标注册表中的五项声明式工具指标。",
-  "plugins.summary.targum": "边读边译：按 Markdown 结构流式翻译文档，并只重译改动的部分。",
+  "plugins.summary.torres": "边读边译：按 Markdown 结构流式翻译文档，并只重译改动的部分。",
   "plugins.component": "组件",
   "plugins.summary.codex": "采用标准 OpenAI 账户与配置的 Codex",
   "plugins.summary.claude-code": "采用标准 Anthropic 账户与配置的 Claude Code",

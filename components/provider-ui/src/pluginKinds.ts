@@ -213,7 +213,7 @@ export function documentTranslatorBinding(input: unknown) {
     contract?.schema_version !== 1 ||
     contract.id !== manifest.id ||
     contract.version !== manifest.version ||
-    contract.protocol !== "targum_http_v1" ||
+    contract.protocol !== "torres_http_v1" ||
     !Array.isArray(contract.target_languages) ||
     contract.target_languages.length === 0 ||
     Object.keys(contract).some((key) => !DOCUMENT_TRANSLATOR_FIELDS.has(key))
