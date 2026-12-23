@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-pub(in crate::store) type Place = ledger_place::Place<Ledger>;
+pub(super) type Place = ledger_place::Place<Ledger>;
 
 struct SignalTables;
 
@@ -367,7 +367,7 @@ impl Store {
 
     async fn connect_incidents_as(&self, home: Option<&Ledger>, switch: Switch<'_>) -> Result<()> {
         let home = home.map(|ledger| (ledger, ledger.clone()));
-        self.connect_domain::<SignalTables, _>(&self.incidents, home, switch)
+        self.connect_domain::<SignalTables, _>(&self.incidents.place, home, switch)
             .await
     }
 }

@@ -4,7 +4,10 @@
 
 use anyhow::{Context as _, Result};
 
-pub(super) mod ledger;
+mod best_effort;
+mod ledger;
+
+pub(super) use best_effort::Incidents;
 
 use super::eval_sources::{millis, read_source};
 use super::{
@@ -69,7 +72,7 @@ impl Store {
         after: (i64, &str),
         limit: i64,
     ) -> Result<Vec<ReceivedIncident>> {
-        if let Some(home) = self.incidents.home()? {
+        if let Some(home) = self.incidents.place.home()? {
             return ledger::received(&home, since, through, after, limit).await;
         }
         Ok(read_source!(self, |pool, postgres| {
@@ -94,7 +97,7 @@ impl Store {
     }
 
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        if let Some(home) = self.incidents.home()? {
+        if let Some(home) = self.incidents.place.home()? {
             let machine = match &incident.session_id {
                 Some(session) if incident.machine_id.is_none() => {
                     self.machine_of_session(session).await?
@@ -112,7 +115,7 @@ impl Store {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        if let Some(home) = self.incidents.home()? {
+        if let Some(home) = self.incidents.place.home()? {
             return ledger::recover(&home, session_id, recovered_at_ms, outcome).await;
         }
         dispatch_storage!(
@@ -122,7 +125,7 @@ impl Store {
     }
 
     pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        if let Some(home) = self.incidents.home()? {
+        if let Some(home) = self.incidents.place.home()? {
             return ledger::newest(&home, limit.clamp(1, 500)).await;
         }
         dispatch_storage!(self, runtime_incidents(limit))
@@ -146,7 +149,7 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        let home = self.incidents.home()?;
+        let home = self.incidents.place.home()?;
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 anyhow::ensure!(home.is_none(), "incidents move only from SQLite");
@@ -165,7 +168,7 @@ impl Store {
 
     /// An incident in the ledger, `None` if the main Store has them.
     pub(super) async fn moved_incident(&self, id: &str) -> Result<Option<Option<RuntimeIncident>>> {
-        Ok(match self.incidents.home()? {
+        Ok(match self.incidents.place.home()? {
             Some(home) => Some(ledger::one(&home, id).await?),
             None => None,
         })

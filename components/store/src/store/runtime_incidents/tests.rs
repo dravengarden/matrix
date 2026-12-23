@@ -184,7 +184,7 @@ async fn the_ledger_answers_like_the_main_store() {
     let dir = tempfile::tempdir().unwrap();
     let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
     store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 9))
         .await
         .unwrap();
     same_answers(&store).await;
@@ -235,7 +235,7 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     // Neither this release nor a host without the floor moves anything.
     store.connect_incidents(Some(&ledger)).await.unwrap();
     let refused = store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 7))
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("rollback_release_unverified"));
@@ -245,7 +245,7 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     let before = answers(&store).await;
 
     store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 9))
         .await
         .unwrap();
     assert_eq!(answers(&store).await, before);
@@ -262,6 +262,64 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     next.connect_incidents(Some(&ledger)).await.unwrap();
     assert_eq!(answers(&next).await, answers(&store).await);
     assert_eq!(one(&next, "c").await.state, "recovered");
+}
+
+/// A store whose incidents are in the ledger, and a way to break that.
+async fn moved(dir: &Path) -> (Store, rusqlite::Connection) {
+    let store = main_store(dir).await;
+    let ledger = ledger(dir);
+    store
+        .connect_incidents_for_test(&ledger, &floor(dir, 9))
+        .await
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
+    (store, db)
+}
+
+#[tokio::test]
+async fn a_failing_ledger_costs_only_the_incident() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, db) = moved(dir.path()).await;
+    let first = incident("first", T, Some("gone"), json!({}));
+    store.note_runtime_incident(&first).await.unwrap();
+    assert_eq!(store.incident_writes_lost(), 0);
+
+    db.execute_batch(
+        "CREATE TRIGGER no_insert BEFORE INSERT ON core_signal_incidents
+            BEGIN SELECT RAISE(ABORT,'broken'); END;
+         CREATE TRIGGER no_update BEFORE UPDATE ON core_signal_incidents
+            BEGIN SELECT RAISE(ABORT,'broken'); END;",
+    )
+    .unwrap();
+    let second = incident("second", T, Some("gone"), json!({}));
+    store.note_runtime_incident(&second).await.unwrap();
+    let recovered = store.note_incident_recovery("gone", T + 1, "back").await;
+    assert_eq!(recovered.unwrap(), 0);
+    assert_eq!(store.incident_writes_lost(), 2);
+    // Who needs the row is told.
+    assert!(store.upsert_runtime_incident(&second).await.is_err());
+
+    db.execute_batch("DROP TRIGGER no_insert; DROP TRIGGER no_update;")
+        .unwrap();
+    store.note_runtime_incident(&second).await.unwrap();
+    let recovered = store.note_incident_recovery("gone", T + 1, "back").await;
+    assert_eq!(recovered.unwrap(), 2);
+    assert_eq!(store.incident_writes_lost(), 2);
+}
+
+#[tokio::test]
+async fn a_ledger_that_hangs_holds_up_nobody_for_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, db) = moved(dir.path()).await;
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let since = std::time::Instant::now();
+    for id in 0..5 {
+        let write = incident(&id.to_string(), T, None, json!({}));
+        store.note_runtime_incident(&write).await.unwrap();
+    }
+    assert!(since.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(store.incident_writes_lost(), 5);
+    db.execute_batch("ROLLBACK").unwrap();
 }
 
 #[tokio::test]

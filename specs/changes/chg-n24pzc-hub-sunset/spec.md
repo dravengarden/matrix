@@ -89,11 +89,12 @@ No database for views is needed. The states of all sessions are about 10 MB, so
 the list and the work view are built in memory from committed state.
 
 A **Core record** is a table in `home.sqlite3` that Rust writes without an
-actor. It is allowed only for the transcript, auth, accounts and their browsers,
+actor. It is allowed for the transcript, auth, accounts and their browsers,
 Machines and their desired set, push endpoints, Home admission and session
-ownership. Proposed in addition, because nobody decides anything about them and an
-actor would only add a turn to each write: incidents, and caches that can be
-computed again.
+ownership. Any other table may skip the actor only if no code takes a decision
+from it that has an effect. So far these are the incidents and the translation
+cache. Once such a decision appears, for example a retry or a hold because of an
+incident, the table needs an actor.
 
 ### Actors
 
@@ -385,6 +386,22 @@ the NixOS bootstrap release is moved past the floor first.
 | Something is wrong with the actor path for a group | Its sessions go back to the Hub (below). No release change |
 | Both releases fail | A person selects a repair release, as today |
 | The ledger is damaged | Restore from backup, as for the main Store today |
+
+**Format numbers.** A reader of format N reads every format up to N, so a number
+is used once. Take the next free one, here and in `ledger_format.rs`, before
+writing code. Only 2 is in use.
+
+| Format | Constant | What is in the ledger | Owner |
+| --- | --- | --- | --- |
+| 1 | None | Nothing. Claimed by early releases; stays unused | |
+| 2 | `PREFERENCES` | Preferences of all owners | Preferences track |
+| 3 | `TRANSCRIPTS` | Transcripts | Transcript track |
+| 4 | `NOTIFICATIONS` | Deliveries of notifications | Notifications track |
+| 5 | `LIBRARY_ORDERS` | Order of the sidebar and of sessions | Library track |
+| 6 | Reserved | Folders, places and Trash | Library track |
+| 7 | `CATALOG` | Agents, what they may use, and routes | Catalog track |
+| 8 | `ACKNOWLEDGEMENTS` | What users have seen of their sessions' tasks | Leftover domains |
+| 9 | `INCIDENTS` | Incidents | Leftover domains |
 
 **What is lost:** from the first floor on, no release from before the ledger can
 run on this data. That is the exact point after which going back that far needs
@@ -696,16 +713,21 @@ a push service that accepts, refuses or drops them. Pushes and final rows must b
 equal. `MATRIX_NOTIFICATION_REPLAY` names a file with recorded occurrences: key,
 session, category, destination, marker and time, never subscriptions.
 
-**A regular stop** starts nothing new and waits up to 12 seconds for pushes on
-their way; a push itself ends after 10. The next start delivers their reports.
+**A regular stop** starts nothing new and waits up to 5 seconds for pushes on
+their way. A slower one, which may take 10, is cut off and repeated, as before.
 Only a handler that says so is waited for, and never one that can prompt: those
-are cut off at once, as before. The service manager allows 30 seconds in all.
+are cut off at once. With no push on its way a stop waits for nothing, and before
+this switch there is none. The host kills the process after 30 seconds. The last
+transcripts are stored after this step and get up to 12, so the wait has to stay
+well below the rest. The activation gives a release 90 seconds to become healthy,
+counted from the end of the restart, so a longer stop takes nothing from it.
 
 **Known and kept.** An effect whose report is parked keeps its deliveries claimed
 until someone resolves it, and shows in `overdue_seconds`. It takes none of the 6
 places.
 
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_stop_waits_for_what_finishes_and_never_for_a_prompt`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_stop_with_nothing_to_finish_ends_at_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_that_ends_during_a_stop_is_not_repeated`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_reported_push_needs_no_place`
 
@@ -716,9 +738,8 @@ What a user has seen of a session's tasks moves from `task_acknowledgements` to
 API, the session bootstrap and the check before each push ask the same three
 methods of the Store as before.
 
-- **Format 7**, `ACKNOWLEDGEMENTS`. A release that does not know it would report
-  seen failures as new and push them again, so the host has to refuse it. 5 and 6
-  are for the library. Built, and neither read nor written by a release yet:
+- **Format 8**, `ACKNOWLEDGEMENTS`. A release that does not know it would report
+  seen failures as new and push them again, so the host has to refuse it. Built, and neither read nor written by a release yet:
   `READER` and `WRITES` are unchanged.
 - **The move** happens at a start, before the first request: read, note
   `acknowledgement_ledger:in_use` in the main Store, then copy, compare and mark
@@ -736,27 +757,37 @@ methods of the Store as before.
 ### Moving incidents
 
 `runtime_incidents` becomes `core_signal_incidents`. The Store's methods stay and
-answer from either place: the overview, the digest, Evals and the diagnostic log
-all use them. The incidents are records. Nothing in Matrix acts on one, and the
-decisions about them, the triage, are in the digest's own file. So Core writes
-them, and there is no `signal` actor until something has to decide.
+answer from either place. Core writes them, without an actor: the readers are the
+overview, the digest, the performance query, the diagnostic log and Evals, and
+none of them acts. The push about a crash comes from the event itself, not from
+the row. The triage is in the digest's own file.
 
-- **Format 8**, `INCIDENTS`. An older release would show old incidents as if they
+- **Format 9**, `INCIDENTS`. An older release would show old incidents as if they
   were all. Built, and neither read nor written by a release yet.
 - **The move** is one ledger commit at a start, before the first request, with
   the same steps as the acknowledgements (`store/ledger_place.rs`). It takes 7,700
   rows with 2.5 MB of detail. It refuses PostgreSQL, which ends in Stage 11.
 - **Independent of the event batch.** Incidents are written after the batch, each in
   a transaction of its own, so nothing that was atomic is split.
-- **Without the ledger** a moved Store refuses to read and write incidents. The
-  event writer treats that like any failed write: it retries the batch and then
-  stops, and with it the storing of transcripts. That is so today for the main
-  Store. A configured Home that does not open already stops the start, so this
-  needs a Home that was removed from the configuration.
+- **Without the ledger** a moved Store refuses to read incidents.
+- **A lost incident stops nothing.** The ledger is another database than the
+  events. So an incident of a session gets four tries within 2 seconds, or one
+  within 100 ms for 10 seconds after a loss. Then it is given up, logged and
+  counted: `incident_writes_lost` in `/api/metrics`, and
+  `matrix_incident_writes_lost_total`. The event writer goes on. A lost recovery
+  leaves the incident active until the session recovers again. While the main
+  Store has the incidents, a failed write is repeated with the batch, as before.
+- **One writer needs the row.** A broken usage event of a Machine is stored whole as
+  an incident, and only then acknowledged, after which the Machine deletes it. The
+  incident is the only copy. So this write still fails with the ledger, and the
+  usage of that producer waits on the Machine.
 - **Nothing is ever deleted**, as before. A retention is still to be decided.
 
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
+- Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
 
 ### Moving widgets and pinned documents
 

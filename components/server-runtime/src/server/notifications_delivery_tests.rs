@@ -562,7 +562,7 @@ fn seen_in_ledger(rig: &Rig) -> i64 {
 #[tokio::test]
 async fn acknowledgements_answer_alike_in_the_ledger() {
     let mut rig = Rig::new(false).await;
-    move_acknowledgements(&rig, 7).await.unwrap();
+    move_acknowledgements(&rig, 8).await.unwrap();
     super::tests::acknowledgement_contract(rig.store(), OWNER_ID, "s").await;
     assert_eq!(seen_in_ledger(&rig), 3);
     rig.stop().await;
@@ -593,7 +593,7 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
     assert_eq!(seen_in_ledger(&rig), 0);
     assert!(seen(&rig, "task:fail-1").await.unwrap());
 
-    move_acknowledgements(&rig, 7).await.unwrap();
+    move_acknowledgements(&rig, 8).await.unwrap();
     see(&rig, "task:fail-2").await.unwrap();
     for id in ["fail-1", "fail-2", "fail-3"] {
         rig.occur(id, Category::Failure, 0).await;

@@ -749,6 +749,8 @@ pub struct Metrics {
     pub persistence_dropped: u64,
     pub persistence_failed_batches: u64,
     pub persistence_last_error: Option<String>,
+    /// Incidents that could not be written to the Home and were given up.
+    pub incident_writes_lost: u64,
     pub runtime_connected: bool,
     pub runtime_workers: usize,
     pub runtime_busy_workers: usize,
