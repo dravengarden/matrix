@@ -2,7 +2,8 @@
 //! fence release on replacement readiness for [`super::RemoteRuntime`].
 
 use super::{
-    CoreCommand, Ordering, Shared, WorkerSnapshot, config_option_accepts, notice_recovery,
+    CoreCommand, Ordering, Shared, Status, WorkerSnapshot, config_option_accepts, notice_recovery,
+    prompt_tracking,
 };
 
 pub(super) fn queue_persisted_config_for_session(
@@ -184,6 +185,65 @@ pub(super) fn take_unattempted_pending_prompts(
         }
     });
     rejected
+}
+
+impl super::RemoteRuntime {
+    /// Withdraw what a stopped session still waits to send: its prompts and,
+    /// if it has no worker and none was asked for yet, its launch with the
+    /// options that belong to it. Only what was certainly never written to the
+    /// Machine goes: the lock on `pending` excludes a write that is about to
+    /// begin, and a command whose write began stays to be settled as
+    /// uncertain. Returns the command IDs of the withdrawn prompts.
+    pub fn withdraw_unsent(&self, session_id: &str) -> Vec<String> {
+        let shared = &self.shared;
+        let has_worker = self.has_worker(session_id);
+        let mut prompts = Vec::new();
+        let launch = {
+            let mut startups = shared.config_startups.lock();
+            let mut pending = shared.pending.lock();
+            let sent = shared.sent.lock();
+            let attempted = shared.attempted_sends.lock();
+            let unsent = |key: &str| !sent.contains(key) && !attempted.contains(key);
+            let ensure = format!("ensure:{session_id}");
+            let launch = !has_worker && pending.contains_key(&ensure) && unsent(&ensure);
+            pending.retain(|key, command| {
+                if command.session_id() != Some(session_id) || !unsent(key) {
+                    return true;
+                }
+                match command {
+                    CoreCommand::Prompt { command_id, .. } => {
+                        prompts.push(command_id.clone());
+                        false
+                    }
+                    CoreCommand::EnsureSession { .. } | CoreCommand::SetConfigOption { .. } => {
+                        !launch
+                    }
+                    _ => true,
+                }
+            });
+            if launch {
+                // Under the same locks: nobody finds a declaration to launch
+                // from after the launch itself is gone.
+                startups.remove(session_id);
+                shared.declarations.lock().remove(session_id);
+                shared.config_sync_epochs.lock().remove(session_id);
+                shared.optimistic_revivals.lock().remove(session_id);
+            }
+            launch
+        };
+        for command_id in &prompts {
+            prompt_tracking::retire_command(shared, session_id, command_id);
+        }
+        if launch {
+            // Until here it still counts as starting. That launches nothing:
+            // `startup_watch` starts only sessions with a declaration.
+            let detail = "stopped before it started".to_owned();
+            shared
+                .hub
+                .set_status(session_id, Status::Exited, Some(detail));
+        }
+        prompts
+    }
 }
 
 pub(super) fn take_pending_prompts(shared: &Shared, session_id: &str) -> Vec<CoreCommand> {
@@ -420,4 +480,87 @@ pub(super) fn prepare_prompt_for_send(
         return PromptPrep::Skip;
     }
     PromptPrep::Ready
+}
+
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::super::{RemoteRuntime, StartSession};
+    use super::*;
+    use crate::core::Hub;
+
+    /// Which of launch, option and prompt are left after a withdrawal, when
+    /// the write of those in `begun` had begun.
+    fn left(begun: &[&str]) -> Vec<&'static str> {
+        let hub = Hub::new();
+        let origin = crate::model::SessionOrigin::Api;
+        for id in ["s", "other"] {
+            let provider = "claude-code".into();
+            hub.create_local_session(id.into(), provider, "/tmp".into(), id.into(), origin, false);
+        }
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let launch = serde_json::json!({
+            "session_id": "s", "provider": "claude-code", "cwd": "/tmp",
+            "agent_session_id": null, "system": false, "generation": "gen-1",
+        });
+        runtime.ensure(serde_json::from_value(launch.clone()).unwrap());
+        runtime.set_config_option("s", "effort", "high".into());
+        let text = || vec![serde_json::json!({"type": "text", "text": "work"})];
+        let mine = runtime.prompt("s", text(), Some("mine".into()));
+        let theirs = runtime.prompt("other", text(), Some("theirs".into()));
+        let kind = |command: &CoreCommand| match command {
+            CoreCommand::EnsureSession { .. } => "launch",
+            CoreCommand::SetConfigOption { .. } => "option",
+            CoreCommand::Prompt { .. } => "prompt",
+            other => panic!("{other:?}"),
+        };
+        for (key, command) in runtime.shared.pending.lock().iter() {
+            if command.session_id() == Some("s") && begun.contains(&kind(command)) {
+                runtime.shared.attempted_sends.lock().insert(key.clone());
+            }
+        }
+        // As left by a worker that ran before.
+        let earlier: StartSession = serde_json::from_value(launch).unwrap();
+        runtime
+            .shared
+            .declarations
+            .lock()
+            .insert("s".into(), earlier);
+        let (epochs, revivals) = (
+            &runtime.shared.config_sync_epochs,
+            &runtime.shared.optimistic_revivals,
+        );
+        epochs.lock().insert("s".into(), "epoch".into());
+        revivals.lock().insert("s".into());
+        let withdrawn = runtime.withdraw_unsent("s");
+        let pending = runtime.shared.pending.lock();
+        assert!(pending.contains_key(&theirs), "another session's prompt");
+        let stays = pending.values().filter(|it| it.session_id() == Some("s"));
+        let mut stays: Vec<_> = stays.map(kind).collect();
+        stays.sort_unstable();
+        stays.dedup();
+        let expected = (!stays.contains(&"prompt")).then_some(mine);
+        assert_eq!(withdrawn, Vec::from_iter(expected));
+        let launches = !stays.contains(&"launch");
+        // What a reconnect declares and the stall watch launches again.
+        let declared = runtime.shared.declarations.lock().contains_key("s");
+        assert_eq!(declared, !launches);
+        assert_eq!(epochs.lock().contains_key("s"), !launches);
+        assert_eq!(revivals.lock().contains("s"), !launches);
+        assert_eq!(hub.status("s") == Some(Status::Exited), launches);
+        assert_eq!(
+            runtime.shared.config_startups.lock().contains("s"),
+            !launches
+        );
+        stays
+    }
+
+    /// The runtime of the test holds a socket, which needs the reactor.
+    #[tokio::test]
+    async fn only_what_was_never_written_is_withdrawn() {
+        assert_eq!(left(&[]), [""; 0]);
+        assert_eq!(left(&["launch"]), ["launch", "option"]);
+        assert_eq!(left(&["launch", "prompt"]), ["launch", "option", "prompt"]);
+        // Nothing sends a prompt before its launch, but it would be uncertain.
+        assert_eq!(left(&["prompt"]), ["prompt"]);
+    }
 }

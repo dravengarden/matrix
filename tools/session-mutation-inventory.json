@@ -2730,6 +2730,9 @@
     "call:set_status": 1,
     "ordering:runtime_projection_guard": 1
   },
+  "src/remote_runtime/config_sync.rs": {
+    "call:set_status": 1
+  },
   "src/remote_runtime/deferred_notice_receipts.rs": {
     "call:put_setting": 1,
     "ordering:pending_commit_lock": 1,
@@ -2877,6 +2880,7 @@
     "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {
+    "call:clear_automation_dispatch_token": 1,
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },
