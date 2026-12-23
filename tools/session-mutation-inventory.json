@@ -1467,6 +1467,7 @@
     "call:restore_definitions": 2
   },
   "components/store/src/store/experiments/ledger_main.rs": {
+    "call:restore_decisions": 1,
     "sql:update:session_experiment_assignments": 1
   },
   "components/store/src/store/experiments/queries.rs": {
