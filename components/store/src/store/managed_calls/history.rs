@@ -1,4 +1,4 @@
-//! What Evals reads of managed calls.
+//! What Evals and the model audit read of managed calls.
 use anyhow::Result;
 
 use super::super::eval_sources::read_source;
@@ -17,7 +17,31 @@ impl EndedCall {
     }
 }
 
+/// A completed call as it is stored. The audit reads fields of old rows that a
+/// newer [`Record`] may not know, so it gets the documents.
+#[derive(sqlx::FromRow)]
+pub struct CompletedCall {
+    pub admission_order: i64,
+    pub document: String,
+    pub request_document: String,
+}
+
 impl Store {
+    /// Completed calls in the order of their admission.
+    pub async fn completed_calls(&self, after: i64, limit: i64) -> Result<Vec<CompletedCall>> {
+        Ok(read_source!(self, |pool, _postgres| {
+            sql::query_as(
+                "SELECT admission_order, document, request_document FROM managed_agent_calls
+                 WHERE admission_order > $1 AND state = 'completed'
+                 ORDER BY admission_order LIMIT $2",
+            )
+            .bind(after)
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        })?)
+    }
+
     pub async fn last_call_admission(&self) -> Result<i64> {
         Ok(read_source!(self, |pool, _postgres| {
             sql::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")

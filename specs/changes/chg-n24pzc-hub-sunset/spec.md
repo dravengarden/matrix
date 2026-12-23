@@ -2254,7 +2254,7 @@ It gets two parts:
 | Part | Before | Prints |
 | --- | --- | --- |
 | Cache facts | The first transcript moves (Stage 6) | `moved_turns_without_facts` for a start time: a number or `null` |
-| Completed calls in a time range, by page | The first call moves (Stage 9) | Exactly the fields that `field.ts` reads: provider, purpose, model, effort, declared risk, selection, tokens, minutes, verdict, number of findings, `reused_from`. No instruction, result text or path |
+| Completed calls since a time, by page | The first call moves (Stage 9) | What `field.ts` reads: creation time, provider, purpose, model, effort, declared risk, selection, tokens, run time, verdict, number of findings, whether the result was reused. No instruction, result text, path or ID |
 
 - It is `model-audit cache-facts --database-url … --home … --since-ms …`. `--home`
   is the `state_dir` of the Home configuration.
@@ -2271,6 +2271,11 @@ It gets two parts:
   subcommand as "unknown". It still checks `events` itself for the other sessions.
 - It reads the transcripts of all moved sessions, so only the audit asks for it,
   never a metric or a poll.
+- `model-audit completed-calls` takes the same stores, `--since-ms`, `--limit` and
+  `--after`, which is the `next` of the page before. The last page has `next: null`.
+  A call that cannot be read ends the command; it is never left out.
+- Before the first call moves, this command must read the index of calls too. Until
+  then an older release refuses the ledger, because its format is too new.
 - For the calls, the audit compares both ways once before it switches. If the
   subcommand fails, it reports "unavailable", as it does today without a database,
   and never counts what is left.

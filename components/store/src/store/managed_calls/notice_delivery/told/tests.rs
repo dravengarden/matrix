@@ -98,25 +98,20 @@ async fn late_echoes(store: &Store, peer: &str) {
     assert!(echo(store, "call-notice:c", false).await);
 }
 
-async fn rows_of_a_moved_session(url: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    moved(&store, "s").await;
-    moved(&store, "s-t").await;
+/// The call `c` is over, and the audit finds it once.
+async fn completed_once(store: &Store) {
+    let done = store.completed_calls(0, 9).await.unwrap();
+    assert_eq!(done.len(), 1);
+    let document: serde_json::Value = serde_json::from_str(&done[0].document).unwrap();
+    assert_eq!(document["call_id"], "c");
+    let request: serde_json::Value = serde_json::from_str(&done[0].request_document).unwrap();
+    assert!(request.is_object());
+    let after = store.completed_calls(done[0].admission_order, 9);
+    assert!(after.await.unwrap().is_empty());
+}
 
-    // Admission counts on the lease, not on the old row.
-    let (record, request) = make_notify_call("s", "c", "r", true);
-    assert!(store.admit_managed_call(&record, &request).await.is_err());
-    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
-    assert!(admitted.await.unwrap() == record);
-    let mut started = record.clone();
-    started.state = State::Running;
-    let refused = store.admit_leased_managed_call(&started, &request, None);
-    assert!(refused.await.is_err());
-
+/// A command counts on the lease too, and on the conversation it was granted in.
+async fn admitted_commands(store: &Store) {
     let refused = store.admit_background_command(command("s", 7)).await;
     assert!(matches!(
         refused.unwrap(),
@@ -138,6 +133,28 @@ async fn rows_of_a_moved_session(url: &str) {
         panic!("admitted")
     };
     assert_eq!(running.clear_generation, 7);
+}
+
+async fn rows_of_a_moved_session(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    moved(&store, "s").await;
+    moved(&store, "s-t").await;
+
+    // Admission counts on the lease, not on the old row.
+    let (record, request) = make_notify_call("s", "c", "r", true);
+    assert!(store.admit_managed_call(&record, &request).await.is_err());
+    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
+    assert!(admitted.await.unwrap() == record);
+    let mut started = record.clone();
+    started.state = State::Running;
+    let refused = store.admit_leased_managed_call(&started, &request, None);
+    assert!(refused.await.is_err());
+
+    admitted_commands(&store).await;
 
     let watch = watch();
     for _ in 0..2 {
@@ -178,6 +195,7 @@ async fn rows_of_a_moved_session(url: &str) {
             .await
             .unwrap()
     );
+    completed_once(&store).await;
     assert_eq!(
         store.waiting_notices("s").await.unwrap(),
         ["session-notice:s-t:p", "call-notice:c"]
