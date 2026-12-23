@@ -870,6 +870,15 @@ impl PendingQueue {
         self.units.is_empty()
     }
 
+    /// Sessions with a write that failed and is tried again.
+    fn retrying(&self) -> HashSet<&str> {
+        let writes = self.units.iter().filter_map(|unit| match unit {
+            PendingUnit::Other { write, .. } => write.persistence_ordering_lane(),
+            _ => None,
+        });
+        writes.collect()
+    }
+
     fn retained_items(&self) -> usize {
         self.units
             .iter()
@@ -1046,7 +1055,7 @@ async fn pump_lane(
 ) -> bool {
     let mut ok = true;
     while let Some(lane) = lane {
-        let ready = lane.pump();
+        let ready = lane.pump(&queue.retrying());
         if ready.is_empty() {
             break;
         }

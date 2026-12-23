@@ -16,6 +16,10 @@ const WORKS: u8 = 0;
 const FAILS: u8 = 1;
 const HANGS: u8 = 2;
 
+const NOTICE: &str = "call-notice:one";
+const NOTICE_STATE: &str =
+    "SELECT state || ' ' || coalesce(echo_seq, '') FROM managed_call_notices";
+
 struct Ledgers {
     ledger: Ledger,
     mode: Arc<AtomicU8>,
@@ -44,7 +48,7 @@ struct World {
     reports: mpsc::UnboundedReceiver<Report>,
     writer: tokio::task::JoinHandle<()>,
     _shutdown: watch::Sender<bool>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn quick() -> Limits {
@@ -106,7 +110,7 @@ async fn world(limits: Limits) -> World {
         reports,
         writer,
         _shutdown: shutdown,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -380,4 +384,105 @@ async fn a_row_that_does_not_continue_the_ledger_holds_the_session() {
     assert_eq!(world.stored("moved").await, (1, 0));
     world.row("other", 1);
     assert_eq!(world.barrier(Some("other")).await, Ok(true));
+}
+
+/// A dispatched notice of `moved`, which its worker returns.
+async fn dispatched(world: &World) {
+    let notice = format!(
+        "INSERT INTO managed_call_notices(completion_id, call_id, parent_session_id, state, \
+         dispatch_started_at_ms, created_at_ms, updated_at_ms) \
+         VALUES ('{NOTICE}', 'one', 'moved', 'enqueued', 5, 1, 1)"
+    );
+    // Its call is not needed here.
+    let db = rusqlite::Connection::open(world.dir.path().join("m.sqlite3")).unwrap();
+    db.execute_batch(&format!("PRAGMA foreign_keys = OFF; {notice}"))
+        .unwrap();
+}
+
+fn give_back(ack_id: u64) -> StoreWrite {
+    let row = json!({"id": "q", "text": "notice", "cmid": NOTICE});
+    StoreWrite::UpdatePending {
+        session_id: "moved".to_owned(),
+        queue: vec![serde_json::from_value(row).unwrap()],
+        drafts: Vec::new(),
+        settled_notices: Vec::new(),
+        released_claims: vec![crate::store::NoticeClaimRelease {
+            completion_id: NOTICE.to_owned(),
+            expected_stamp: Some(5),
+            expected_command_id: None,
+            expected_worker_epoch: None,
+            require_worker_epoch_match: false,
+            receipt_key: "worker:w:2".to_owned(),
+            reconcile_only: false,
+        }],
+        retired_dispatches: Vec::new(),
+        require_claim_release: true,
+        ack_id: Some(ack_id),
+        consumed_wakeup: None,
+    }
+}
+
+fn echo(seq: u64) -> StoreWrite {
+    let mut echo = row("moved", seq, "notice");
+    echo.cmid = Some(NOTICE.to_owned());
+    StoreWrite::AppendEvent(echo)
+}
+
+/// The echo of a notice came just before the notice is given back, and the
+/// ledger is slow. The claim is not released, so nothing sends it again.
+#[tokio::test]
+async fn a_notice_is_given_back_only_after_the_rows_before_it() {
+    let mut world = world(Limits::default()).await;
+    dispatched(&world).await;
+    world.mode.store(FAILS, Ordering::SeqCst);
+    world.send(echo(1));
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    // Refused, or decided once the echo is known. Never released before.
+    let refused = tokio::time::timeout(Duration::from_secs(20), answer).await;
+    assert!(refused.unwrap().unwrap().is_err());
+    assert_eq!(world.store.texts(NOTICE_STATE).await, ["enqueued "]);
+    world.mode.store(WORKS, Ordering::SeqCst);
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    assert_eq!(answer.await.unwrap(), Ok(false), "it had arrived");
+    let state = world.store.texts(NOTICE_STATE).await;
+    assert!(state[0].ends_with(" 1"), "{state:?}");
+    world.stop().await;
+}
+
+/// The other half: an echo right behind the release, which fails at first. It
+/// may not reach the ledger between the read for the release and its commit.
+#[tokio::test]
+async fn a_row_waits_for_the_release_before_it() {
+    let world = world(Limits::default()).await;
+    let config = LaneConfig {
+        record: Arc::new(Ledgers {
+            ledger: world.home.ledger.clone(),
+            mode: world.mode.clone(),
+        }),
+        reports: mpsc::unbounded_channel().0,
+        limits: Limits::default(),
+    };
+    let moved = ["moved".to_owned()];
+    let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
+    assert!(lane.take(give_back(1)).is_some(), "to the queue at once");
+    assert!(lane.take(echo(1)).is_none());
+    let retrying = HashSet::from(["moved"]);
+    for _ in 0..20 {
+        assert!(lane.pump(&retrying).is_empty());
+        assert!(lane.jobs.is_empty(), "nothing of it starts");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(world.stored("moved").await.0, 1);
+    let written = async {
+        while lane.is_active() {
+            lane.pump(&HashSet::new());
+            lane.changed().await;
+        }
+    };
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, written).await.unwrap();
+    assert_eq!(world.stored("moved").await.0, 2);
 }

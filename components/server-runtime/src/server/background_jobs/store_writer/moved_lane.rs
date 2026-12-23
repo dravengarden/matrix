@@ -467,14 +467,18 @@ impl MovedLane {
 
     /// Start what can start. Apply the writes that come back to the queue, and
     /// then call this again until there are none.
-    pub fn pump(&mut self) -> Vec<StoreWrite> {
+    ///
+    /// No row of a session in `retrying` may be stored meanwhile: the queue
+    /// still has a write that came before it, and one that gives a notice back
+    /// must not miss that the notice arrives while it is written.
+    pub fn pump(&mut self, retrying: &HashSet<&str>) -> Vec<StoreWrite> {
         while let Some(done) = self.jobs.try_join_next_with_id() {
             self.done(done);
         }
         let mut ready = Vec::new();
         let ids: Vec<_> = self.sessions.keys().cloned().collect();
         for id in ids {
-            self.pump_session(&id, &mut ready);
+            self.pump_session(&id, &mut ready, retrying.contains(id.as_str()));
         }
         if !self.committing
             && let Some(commit) = self.writer.prepare(now_ms())
@@ -496,7 +500,7 @@ impl MovedLane {
         self.writer.unsaved(id).is_none() && self.sessions.get(id).is_none_or(applied)
     }
 
-    fn pump_session(&mut self, id: &str, ready: &mut Vec<StoreWrite>) {
+    fn pump_session(&mut self, id: &str, ready: &mut Vec<StoreWrite>, retrying: bool) {
         self.expire(id);
         self.start_apply(id);
         let mut released = false;
@@ -511,7 +515,7 @@ impl MovedLane {
                 }
                 Some(Item::Rows(_)) => {
                     // The writes that were released come first.
-                    if !released {
+                    if !released && !retrying {
                         self.start_accept(id);
                     }
                     return;
