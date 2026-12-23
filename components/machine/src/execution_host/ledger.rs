@@ -397,6 +397,7 @@ mod tests {
 
     /// `Frame::Replay` makes a worker send its open calls again, on a new
     /// connection as well as on a live one.
+    #[cfg(feature = "full")]
     #[tokio::test]
     async fn a_call_repeated_by_a_replay_runs_once() {
         use crate::execution_environment as place;
