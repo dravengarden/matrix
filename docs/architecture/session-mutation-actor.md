@@ -293,6 +293,7 @@ or a caller from outside. Scope codes are those of the S1 table.
 | `src/core/session_fork.rs` | `call:settle_fork` (0 → 4) | S | replaces `call:set_fork_state` (4 → 0) | fork rule transition |
 | `src/core/session_lineage.rs` | `call:release_lineage` (0 → 2) | L | the two places that released a capture pin | lineage rule transition |
 | `src/core/hub_events.rs` | `call:note_unstored_event` (0 → 1) | L | the first unstored sequence, written in place before | lineage rule transition |
+| `components/server-runtime/src/server/native_conversation_gc.rs` | `call:release_purge_claim_to_pending` (2 → 3) | L | a `Purged` answer that does not cover every home of the account returns to `pending` | native purge effect outcome in `library` |
 
 ## Ordering and admission
 

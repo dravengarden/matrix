@@ -1694,13 +1694,14 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
                 &script,
                 r#"#!/bin/sh
 set -eu
+root="$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT"
 test "$1" = --user && test "$2" = show || exit 1
 if [ "${4:-}" = -- ]; then
     shift 4
-    printf '%s\n' "$#" >> "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/batches"
+    printf '%s\n' "$#" >> "$root/batches"
     for unit in "$@"; do
-        if [ -f "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$unit.show" ]; then
-            cat "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$unit.show"
+        if [ -f "$root/$unit.show" ]; then
+            cat "$root/$unit.show"
         else
             printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nJob=\n' "$unit"
         fi
@@ -1708,7 +1709,7 @@ if [ "${4:-}" = -- ]; then
     done
     exit 0
 fi
-file="$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$3"
+file="$root/$3"
 printf 'show\n' >> "$file.calls"
 if [ -f "$file.pause" ]; then
     : > "$file.observed"

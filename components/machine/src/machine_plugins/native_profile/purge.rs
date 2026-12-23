@@ -51,6 +51,10 @@ struct NativePurgeOpJournal {
     state: NativePurgeOpState,
 }
 
+fn removed_detail(homes: usize) -> String {
+    format!("{PURGED_ALL_HOMES}; removed from {homes} homes")
+}
+
 fn op_journal_filename(operation_id: &str) -> String {
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(operation_id.as_bytes());
@@ -483,9 +487,7 @@ impl MachinePluginStore {
             NativeConversationPurgeObservation {
                 request: purge.clone(),
                 outcome: NativeConversationPurgeOutcome::Purged,
-                detail: Some(format!(
-                    "{PURGED_ALL_HOMES}; removed from {removed_homes} homes"
-                )),
+                detail: Some(removed_detail(removed_homes)),
             },
         ))
     }
