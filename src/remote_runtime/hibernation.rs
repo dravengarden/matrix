@@ -131,3 +131,96 @@ impl RemoteRuntime {
         count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::snapshot::apply_snapshot;
+    use super::super::tests::snapshot;
+    use super::RemoteRuntime;
+    use crate::agent_model::Status;
+    use crate::core::Hub;
+    use crate::runtime_wire::WorkerState;
+
+    /// One session whose failed turn left its worker alive, put to sleep.
+    fn asleep_after_failure(
+        provider: &str,
+    ) -> (
+        Hub,
+        std::sync::Arc<RemoteRuntime>,
+        tokio::sync::mpsc::Receiver<crate::core::DispatchReq>,
+    ) {
+        let hub = Hub::new();
+        hub.pin_test_runtime(&format!("{provider}=local"));
+        hub.create_local_session(
+            "s".into(),
+            provider.into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(tx);
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        hub.set_status("s", Status::Crashed, Some("rate_limited".into()));
+        hub.set_recoverable_live_worker("s", true);
+        sleep(&runtime, provider);
+        (hub, runtime, rx)
+    }
+
+    fn sleep(runtime: &RemoteRuntime, provider: &str) {
+        let mut worker = snapshot("s");
+        worker.state = WorkerState::Exited;
+        worker.current_turn_id = None;
+        worker.exit_detail = Some("hibernated".to_owned());
+        let launch = worker.launch.as_mut().unwrap();
+        provider.clone_into(&mut launch.provider);
+        assert!(apply_snapshot(&runtime.shared, &worker));
+    }
+
+    fn queue_unasked(hub: &Hub) {
+        hub.requeue_prompt(
+            "s",
+            "nobody asked now".into(),
+            vec![],
+            Some("later".into()),
+            None,
+            None,
+        );
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_worker_asleep_after_a_failure_keeps_the_failure() {
+        let (hub, runtime, mut rx) = asleep_after_failure("antigravity");
+        let meta = hub.session_info("s").unwrap().meta;
+        assert_eq!(meta.status, Status::Crashed);
+        assert!(!meta.recoverable_live_worker);
+        assert_eq!(
+            hub.latest_crash_detail("s").as_deref(),
+            Some("rate_limited")
+        );
+
+        queue_unasked(&hub);
+        // The same report again, as after a reconnect.
+        sleep(&runtime, "antigravity");
+        assert!(
+            rx.try_recv().is_err(),
+            "queued work must not start a worker"
+        );
+        assert_eq!(hub.status("s"), Some(Status::Crashed));
+
+        // A slow stop shows a plain exit before the confirmed report.
+        hub.set_status("s", Status::Exited, None);
+        sleep(&runtime, "antigravity");
+        assert!(rx.try_recv().is_err(), "nor after a slow stop");
+        assert_eq!(hub.status("s"), Some(Status::Exited));
+    }
+
+    #[tokio::test]
+    async fn sleep_after_a_failure_is_unchanged_for_other_providers() {
+        for provider in ["claude-code", "codex"] {
+            let (hub, _runtime, _rx) = asleep_after_failure(provider);
+            assert_eq!(hub.status("s"), Some(Status::Exited), "{provider}");
+        }
+    }
+}
