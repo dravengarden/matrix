@@ -395,6 +395,67 @@ mod tests {
         ));
     }
 
+    /// `Frame::Replay` makes a worker send its open calls again, on a new
+    /// connection as well as on a live one.
+    #[tokio::test]
+    async fn a_call_repeated_by_a_replay_runs_once() {
+        use crate::execution_environment as place;
+        let binding = place::BindingV1 {
+            schema: 1,
+            id: "binding".into(),
+            revision: 1,
+            runtime: place::RuntimeLocation {
+                machine_id: "runtime".into(),
+                cwd: "/runtime".into(),
+            },
+            environment: place::EnvironmentLocation {
+                machine_id: "target".into(),
+                id: "environment".into(),
+                incarnation: "incarnation".into(),
+                executor_digest: format!("sha256:{}", "a".repeat(64)),
+                protocol: 1,
+            },
+            workspace: place::WorkspaceLocation {
+                id: "project".into(),
+                worktree_id: "session".into(),
+                source_path: "/source".into(),
+                cwd: "/target".into(),
+            },
+            access: place::ExecutionAccess::Project,
+            managed: None,
+        };
+        let (notify, mut notified) = tokio::sync::mpsc::unbounded_channel();
+        let client = crate::worker_execution::Client::new(
+            "session".into(),
+            "worker".into(),
+            binding,
+            notify,
+        );
+        let caller = std::sync::Arc::clone(&client);
+        let call = invocation();
+        let call = tokio::spawn(async move { caller.invoke(call.method, call.params).await });
+        notified.recv().await.unwrap();
+
+        let mut ledger = Ledger::new();
+        let mut started = Vec::new();
+        for resend in [false, true, true] {
+            let frames = client.frames(resend);
+            let [crate::runtime_wire::Frame::ExecutionRequest { request }] = &frames[..] else {
+                panic!("one request");
+            };
+            let crate::execution_protocol::Command::Invoke { invocation, .. } = &request.command
+            else {
+                panic!("a call");
+            };
+            started.push(matches!(
+                ledger.admit(invocation).unwrap(),
+                Admission::New { .. }
+            ));
+        }
+        assert_eq!(started, [true, false, false]);
+        call.abort();
+    }
+
     #[test]
     fn loss_retains_completed_evidence_and_unknown_effects() {
         let mut ledger = Ledger::new();

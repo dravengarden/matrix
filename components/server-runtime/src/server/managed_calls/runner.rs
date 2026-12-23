@@ -24,7 +24,9 @@ use crate::store::Store;
 mod configuration;
 mod lost_prompt;
 pub mod outcome;
+mod refused_child;
 mod registration;
+use refused_child::release_refused_child;
 use registration::{classify_registration_error, reserve_child};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -1395,18 +1397,6 @@ async fn withdraw_unstarted(state: &AppState, store: &Store, record: &Record) ->
         state.managed_calls.notify();
     }
     Some(Step::Again)
-}
-
-/// Stop a child whose call was refused before its prompt ran. A fresh child
-/// has no other owner and is deleted; a continued conversation is only
-/// hibernated, because deleting it would tombstone the retained transcript.
-fn release_refused_child(state: &AppState, record: &Record, request: &Request) {
-    let child = record.child_session_id.as_str();
-    if matches!(request.conversation, Conversation::Continue { .. }) {
-        let _ = state.supervisor.hibernate_session(child);
-    } else {
-        state.supervisor.delete_session(child);
-    }
 }
 
 /// Confirm a running call's preset on its child again before a recovered

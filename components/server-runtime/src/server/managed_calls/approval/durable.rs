@@ -452,7 +452,7 @@ pub(super) async fn apply_policy(
         .lock_owned()
         .await;
     crate::server::agent_tools::allow_session(state, meta, &agents);
-    let Some(barrier) = state.hub.store_barrier() else {
+    let Some(barrier) = state.hub.store_barrier_for(std::slice::from_ref(&meta.id)) else {
         tracing::warn!(session = %meta.id, "session policy widening store barrier unavailable");
         return;
     };

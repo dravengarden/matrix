@@ -795,7 +795,7 @@ pub fn request_send_queued(
             // Command results reach every socket: the wait reason stays in
             // the session's own state, which only its viewers receive.
             if let Some(cmid) = cmid {
-                let barrier = state.hub.store_barrier();
+                let barrier = state.hub.store_barrier_for(&[session_id]);
                 let (hub, session, cmid) =
                     (state.hub.clone(), session_id.to_owned(), cmid.to_owned());
                 tokio::spawn(async move {

@@ -161,6 +161,7 @@ pub fn session(id: &str) -> SessionMeta {
         provider_update: None,
         provider_update_available: None,
         resource_wait: None,
+        resource_wait_kind: None,
         next_schedule_ms: None,
         owner_user_id: None,
         owner_username: None,
@@ -439,7 +440,7 @@ impl TranscriptHome {
         writer.open(id, stored.unwrap()).unwrap();
         let step = Decided {
             events,
-            output: None,
+            ..Decided::default()
         };
         assert!(writer.decided(id, step, now_ms(), |_| None).unwrap());
         writer.flush();

@@ -47,6 +47,7 @@ import { readLiveSessionById, useSessionModelOption, useSessionStatus } from "./
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
 import type { ProviderUpdate, SessionAwaiting, SessionMeta } from "./protocol";
+import type { ResourceWaitKind } from "./resourceWait";
 import { STARTUP_FAILURE_LABEL, StatusDot, statusLabel } from "./SessionStatusDot";
 import { ProviderIcon } from "./ProviderIcon";
 import { SessionCallsBadge, SessionCallsBadgeView } from "./SessionCallsBadge";
@@ -91,6 +92,7 @@ export function SessionRowTitleView({
         passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
+        resourceWaitKind={s.resource_wait_kind}
       />
       {providerIcon ?? (
         <ProviderIcon
@@ -128,6 +130,7 @@ export function SessionRowTitle({
         passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
+        resourceWaitKind={s.resource_wait_kind}
       />
       <ProviderIcon
         provider={s.provider}
@@ -156,6 +159,7 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
       passiveBackgroundTasks={session.passive_background_tasks}
       providerUpdate={session.provider_update}
       resourceWait={session.resource_wait}
+      resourceWaitKind={session.resource_wait_kind}
     />
   );
 }
@@ -286,6 +290,7 @@ function DesktopRowStatusGlyph({
   passiveBackgroundTasks,
   providerUpdate,
   resourceWait,
+  resourceWaitKind,
 }: {
   sessionId: string;
   fallbackStatus: SessionMeta["status"];
@@ -295,6 +300,7 @@ function DesktopRowStatusGlyph({
   passiveBackgroundTasks?: number | undefined;
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
+  resourceWaitKind?: ResourceWaitKind | undefined;
 }): React.JSX.Element {
   const status = useSessionStatus(sessionId, fallbackStatus);
   return (
@@ -307,6 +313,7 @@ function DesktopRowStatusGlyph({
       passiveBackgroundTasks={passiveBackgroundTasks}
       providerUpdate={providerUpdate}
       resourceWait={resourceWait}
+      resourceWaitKind={resourceWaitKind}
     />
   );
 }
@@ -374,6 +381,7 @@ export function DesktopSessionRowTitle({
       passiveBackgroundTasks={s.passive_background_tasks}
       providerUpdate={s.provider_update}
       resourceWait={s.resource_wait}
+      resourceWaitKind={s.resource_wait_kind}
     />
   );
   const badges = desktopSessionFacts(s, facts, handedOff);

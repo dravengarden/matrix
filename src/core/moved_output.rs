@@ -1,0 +1,170 @@
+//! Worker output of the sessions whose transcript the ledger keeps.
+//!
+//! The Hub still projects and numbers their events, and the store queue writes
+//! the rows to the ledger. A worker event is acknowledged only once the ledger
+//! has it, so its position comes from there and not from what was projected.
+//!
+//! When the two can no longer agree, the session is held: it takes no output,
+//! starts no worker and sends nothing. The Hub's copy may then have rows that
+//! are stored nowhere, so nothing ends the hold but reading the session from
+//! the ledger again, which only a start of the Controller does.
+use std::collections::HashMap;
+
+use super::{Hub, MovedMark, Session, StoreWrite};
+use crate::transcript::writer::Output;
+
+#[derive(Default)]
+pub(super) struct Moved {
+    /// The last event of each worker that the ledger has. `None` until it is
+    /// read, together with the history of a cold session.
+    durable: Option<HashMap<String, u64>>,
+    held: bool,
+}
+
+/// The rows of one worker event. Dropped unfinished, by a panic or a cancelled
+/// task, it holds the session: nobody knows which rows are missing.
+pub(crate) struct OutputStep {
+    hub: Hub,
+    session_id: String,
+    open: bool,
+}
+
+impl OutputStep {
+    /// All rows are there. Without `output` the event still needs a write that
+    /// may only follow them; [`Hub::finish_output`] ends it after that.
+    pub(crate) fn end(mut self, output: Option<Output>) {
+        self.open = false;
+        self.hub
+            .mark_output(&self.session_id, MovedMark::End { output });
+    }
+}
+
+impl Drop for OutputStep {
+    fn drop(&mut self) {
+        if self.open {
+            self.hub.mark_output(&self.session_id, MovedMark::Abort);
+            self.hub
+                .hold_output(&self.session_id, "the projection of a worker event stopped");
+        }
+    }
+}
+
+impl Hub {
+    /// The ledger keeps this session. Say so before any of its output is taken,
+    /// and then tell what the ledger has with [`Self::learn_durable_output`].
+    pub fn keep_output_in_ledger(&self, session_id: &str) {
+        let mut moved = self.inner.moved.lock();
+        moved.entry(session_id.to_owned()).or_default();
+    }
+
+    /// The workers' events that the ledger has.
+    pub fn learn_durable_output(
+        &self,
+        session_id: &str,
+        durable: impl IntoIterator<Item = (String, u64)>,
+    ) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            moved.durable.get_or_insert_default().extend(durable);
+        }
+    }
+
+    /// Whether [`Self::learn_durable_output`] has to come first.
+    pub(super) fn lacks_durable_output(&self, session_id: &str) -> bool {
+        let moved = self.inner.moved.lock();
+        moved
+            .get(session_id)
+            .is_some_and(|moved| moved.durable.is_none())
+    }
+
+    #[must_use]
+    pub fn output_is_in_ledger(&self, session_id: &str) -> bool {
+        self.inner.moved.lock().contains_key(session_id)
+    }
+
+    #[must_use]
+    pub fn output_is_held(&self, session_id: &str) -> bool {
+        let moved = self.inner.moved.lock();
+        moved.get(session_id).is_some_and(|moved| moved.held)
+    }
+
+    /// The last event of the worker that the ledger has, 0 for none.
+    #[must_use]
+    pub fn durable_output(&self, session_id: &str, worker_epoch: &str) -> u64 {
+        let moved = self.inner.moved.lock();
+        let durable = moved
+            .get(session_id)
+            .and_then(|moved| moved.durable.as_ref()?.get(worker_epoch));
+        durable.copied().unwrap_or(0)
+    }
+
+    /// The ledger has the worker's events up to here.
+    pub fn output_stored(&self, session_id: &str, worker_epoch: &str, runtime_seq: u64) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            let durable = moved.durable.get_or_insert_default();
+            let durable = durable.entry(worker_epoch.to_owned()).or_default();
+            *durable = (*durable).max(runtime_seq);
+        }
+    }
+
+    /// Stop everything the session does by itself, until the next start.
+    pub fn hold_output(&self, session_id: &str, reason: &str) {
+        {
+            let mut moved = self.inner.moved.lock();
+            let Some(moved) = moved.get_mut(session_id) else {
+                return;
+            };
+            if std::mem::replace(&mut moved.held, true) {
+                return;
+            }
+        }
+        if let Some(session) = self.inner.sessions.lock().get_mut(session_id) {
+            session.history_unavailable = true;
+        }
+        tracing::error!(session = %session_id, reason, "the output of a moved session is held");
+        self.broadcast_session(session_id);
+    }
+
+    /// The store queue did not take a row of `s`, so the ledger gets a gap.
+    pub(super) fn hold_lost_row(&self, session_id: &str, s: &mut Session) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            moved.held = true;
+            s.history_unavailable = true;
+            tracing::error!(session = %session_id, "a row of a moved session is lost; it is held");
+        }
+    }
+
+    /// Begin the rows of a worker event. `None` for a session in the main
+    /// Store.
+    pub(crate) fn begin_output(&self, session_id: &str) -> Option<OutputStep> {
+        self.output_is_in_ledger(session_id).then(|| {
+            self.mark_output(session_id, MovedMark::Begin);
+            OutputStep {
+                hub: self.clone(),
+                session_id: session_id.to_owned(),
+                open: true,
+            }
+        })
+    }
+
+    /// End an event whose rows, if it has any, are stored already.
+    pub(crate) fn finish_output(&self, session_id: &str, output: Output) {
+        if let Some(step) = self.begin_output(session_id) {
+            step.end(Some(output));
+        }
+    }
+
+    fn mark_output(&self, session_id: &str, mark: MovedMark) {
+        let write = StoreWrite::Moved {
+            session_id: session_id.to_owned(),
+            mark,
+        };
+        let sent = self
+            .inner
+            .store_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(write));
+        if !sent {
+            self.hold_output(session_id, "the store queue did not take a mark");
+        }
+    }
+}

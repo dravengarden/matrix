@@ -618,6 +618,7 @@ impl Hub {
         };
         if !tx.send(StoreWrite::AppendEvent(envelope.clone())) {
             s.note_unstored_event(seq);
+            self.hold_lost_row(session_id, s);
         }
         if matches!(
             envelope.event,

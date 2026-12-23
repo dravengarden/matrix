@@ -69,7 +69,7 @@ impl Bound {
     }
 }
 pub(in crate::store) type Row = (String, i64, Option<String>, String, String);
-fn decode((id, revision, limits, payload, digest): Row) -> Result<Bound> {
+pub(in crate::store) fn decode((id, revision, limits, payload, digest): Row) -> Result<Bound> {
     let (version, definition): (u8, Resource) = serde_json::from_str(&payload)?;
     ensure!(
         version == 1 && definition.payload()? == (digest, payload),
@@ -83,6 +83,13 @@ fn decode((id, revision, limits, payload, digest): Row) -> Result<Bound> {
         },
         definition,
     })
+}
+/// The journal's text of an agent, with the pins of its head.
+pub(in crate::store) fn bound_document(agent: &str, pins: &[Bound]) -> Result<String> {
+    ensure!(!pins.is_empty(), "missing policy projection");
+    let mut doc: Value = serde_json::from_str(agent)?;
+    doc["fields"]["bindings"] = json!(pins);
+    Ok(doc.to_string())
 }
 macro_rules! backend {
 ($storage:ty,$db:ty)=>{
@@ -100,10 +107,7 @@ impl $storage {
  pub(in crate::store) async fn policy_projection(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,id:&str,name:&str,d:&crate::store::reader_floor::AgentRevision)->Result<String>{
     let revision:i64=sql::query_scalar("SELECT current_revision FROM agents WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(id).fetch_one(&mut **tx).await?;
     let pins=self.bound_resources(tx,owner,id,revision).await?;
-    ensure!(!pins.is_empty(),"missing policy projection");
-    let mut doc:Value=serde_json::from_str(&crate::store::portolan::agent_projection(id,name,d)?)?;
-    doc["fields"]["bindings"]=json!(pins);
-    Ok(doc.to_string())
+    bound_document(&crate::store::portolan::agent_projection(id,name,d)?,&pins)
  }
 }
 }}

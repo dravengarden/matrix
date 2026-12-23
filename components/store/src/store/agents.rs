@@ -18,6 +18,8 @@ macro_rules! both {
 }
 
 /// A revision narrower than its Agent, for one automation's grant.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrivateRevision {
     pub number: i64,
     pub definition: AgentRevision,
@@ -76,6 +78,7 @@ macro_rules! private_rows {
 private_rows!(super::PostgresStorage, sqlx::Postgres);
 private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
+pub mod home;
 pub mod replacement;
 pub(super) mod rules;
 #[cfg(any(test, feature = "test-support"))]
@@ -122,6 +125,21 @@ struct Prepared<'a> {
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
+}
+#[cfg(any(test, feature = "test-support"))]
+impl Prepared<'_> {
+    fn change(&self, id: &str, name: &str, definition: &AgentRevision) -> home::change::Change {
+        home::change::Change::Agent(Box::new(home::change::AgentWrite {
+            id: id.into(),
+            name: name.into(),
+            definition: definition.clone(),
+            edit: self.edit,
+            generation_key: self.source.map(String::from),
+            slug: self.slug.clone(),
+            selections: self.selections.map(<[_]>::to_vec),
+            private: self.private.to_vec(),
+        }))
+    }
 }
 impl<'a> Write<'a> {
     fn prepare(self) -> Prepared<'a> {
@@ -246,6 +264,11 @@ impl Store {
         id: &str,
         row: &PrivateRevision,
     ) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::agents::home::observed::saw(owner, || home::change::Change::Private {
+            agent: id.into(),
+            rows: vec![row.clone()],
+        });
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
@@ -447,6 +470,9 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<i64> {
+        let prepared = write.prepare();
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || prepared.change(id, name, definition));
         let Prepared {
             edit,
             source,
@@ -455,7 +481,7 @@ impl Store {
             slug,
             selections,
             blueprint,
-        } = write.prepare();
+        } = prepared;
         rules::validate_name(owner, name)?;
         definition.validate()?;
         let guarded = self.check_edit(owner, id, definition, edit).await?;

@@ -142,7 +142,7 @@ fn queue_goal(
         Some(origin.clone()),
         Some(origin),
     );
-    session_maintenance::wait(hub, session, "preparing the workspace");
+    session_maintenance::wait(hub, session, crate::core::wait_reason::WORKSPACE);
     Some(cmid)
 }
 

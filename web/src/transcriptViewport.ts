@@ -494,5 +494,9 @@ export function positionTranscriptViewport(
     settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
     scrollTop: offsetAfter,
     stableOffset: Math.abs(offsetAfter - target) <= tolerance,
+    // The reading row already sat where it was saved. Rows still mounting
+    // beyond it change the scroll extent, not what the reader sees.
+    anchorHeld: saved !== null && anchorTop !== null && offsetAfter === offsetBefore &&
+      Math.abs(anchorTop - saved.anchorOffset) <= tolerance,
   };
 }

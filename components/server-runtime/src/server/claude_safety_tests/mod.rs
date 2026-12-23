@@ -6,12 +6,17 @@
 //! and one `suite!` line (specs/changes/chg-zvd8v2-actor-abi-v1, req-ev1a11).
 //! Nothing here starts a Provider or opens a network connection.
 
+mod automation;
 mod cases;
 mod hub;
+mod interrupted;
 mod launch;
 mod library;
 mod login;
 mod machine;
+mod moved_session;
+mod notice_replay;
+mod turn;
 
 use std::path::Path;
 
@@ -22,6 +27,8 @@ enum End {
     Crash,
     /// Stopped the way a release stops it.
     Release,
+    /// Stopped like that, but its dispatcher hung until the deadline.
+    Cut,
 }
 
 /// One Controller process over the durable state in a directory.

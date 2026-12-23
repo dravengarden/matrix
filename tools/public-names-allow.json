@@ -191,7 +191,7 @@
   "components/server-runtime/src/server/agents_tests.rs": 15,
   "components/server-runtime/src/server/artifact_browser/tests.rs": 3,
   "components/server-runtime/src/server/automations/engine/observe.rs": 1,
-  "components/server-runtime/src/server/automations/ledger/tests.rs": 6,
+  "components/server-runtime/src/server/automations/ledger/tests.rs": 1,
   "components/server-runtime/src/server/automations/placement_old_rule.rs": 2,
   "components/server-runtime/src/server/automations/placement_tests.rs": 19,
   "components/server-runtime/src/server/automations/tests.rs": 30,

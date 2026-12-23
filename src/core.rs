@@ -34,6 +34,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
+pub mod wait_reason;
 pub use review_defaults::LanguageServerTrust;
 use rule_inputs::{rule_now, rule_status};
 mod btw;
@@ -92,6 +93,7 @@ pub use hub_queue::{
 mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
+mod moved_output;
 use mobile_review::*;
 mod session_attention;
 mod session_residency;
@@ -1315,6 +1317,29 @@ pub struct HubMemoryStats {
     pub broadcast_last_bytes: usize,
 }
 
+/// One worker event and everything it causes become one step of a moved
+/// session's transcript.
+#[derive(Debug, Clone, Serialize)]
+pub enum MovedMark {
+    /// The following rows come from one worker event.
+    Begin,
+    /// They are complete. With `output` the event itself is finished too, and
+    /// may be acknowledged once they are durable.
+    ///
+    /// An event that needs one more write in the main Store, which may only
+    /// follow its rows, takes two steps: its rows without `output`, and after
+    /// that write an empty step with it. A crash between them repeats the
+    /// event, and never loses it.
+    End {
+        #[serde(skip)]
+        output: Option<crate::transcript::writer::Output>,
+    },
+    /// The projection stopped in the middle. None of it counts.
+    Abort,
+    /// The session was read from the ledger again after it was held.
+    Resume,
+}
+
 /// Persistence intent sent on the write-behind channel from `Hub` to the
 /// background DB writer task in `crate::server`. Each variant maps 1:1 to a
 /// [`crate::store::Store`] call.
@@ -1325,11 +1350,19 @@ pub enum StoreWrite {
     Barrier {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// A fence of all writes leaves out those that wait for the ledger.
+        #[serde(skip)]
+        beside_ledger: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
     },
     InsertSession(Box<SessionMeta>),
     AppendEvent(Envelope),
+    /// About the rows of a session whose transcript the ledger keeps.
+    Moved {
+        session_id: String,
+        mark: MovedMark,
+    },
     UpdateStatus {
         session_id: String,
         status: Status,
@@ -1800,6 +1833,8 @@ struct HubInner {
     /// Optional write-behind channel to the DB writer. `None` ⇒ in-memory
     /// only (no `--database-url` configured).
     store_tx: Option<StoreSink>,
+    /// The sessions whose transcript the ledger keeps.
+    moved: Mutex<HashMap<String, moved_output::Moved>>,
     /// Hand-off to the background dispatcher task that owns the `Supervisor`.
     /// Set once at startup via [`Hub::set_dispatch_tx`]; `None` until then (and
     /// in tests), in which case a drain decision is computed but no prompt is
@@ -1939,6 +1974,7 @@ impl Hub {
                 #[cfg(any(test, feature = "test-support"))]
                 full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
+                moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
                 scheduler_tx: Mutex::new(None),
@@ -3030,6 +3066,7 @@ impl Hub {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3294,12 +3331,16 @@ impl Hub {
 
     /// One internal setting; JSON null means absent.
     pub fn setting(&self, key: &str) -> Option<serde_json::Value> {
-        self.inner
-            .settings
-            .lock()
-            .get(key)
-            .filter(|value| !value.is_null())
-            .cloned()
+        let [value] = self.settings_at([key]);
+        value.filter(|value| !value.is_null())
+    }
+
+    /// The stored values of `keys` as of one moment, without copying the rest.
+    /// Unlike [`Self::setting`] this returns a stored null as it is.
+    #[must_use]
+    pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
+        let settings = self.inner.settings.lock();
+        keys.map(|key| settings.get(key).cloned())
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
@@ -3400,6 +3441,7 @@ impl Hub {
             if let Some(s) = sessions.get_mut(session_id)
                 && s.meta.resource_wait != reason
             {
+                s.meta.resource_wait_kind = reason.as_deref().and_then(wait_reason::kind);
                 s.meta.resource_wait = reason;
                 true
             } else {
@@ -4161,6 +4203,7 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
+pub use runtime_reconciliation::RESTART_DETAIL;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 
 #[cfg(test)]

@@ -224,6 +224,25 @@ pub fn last_turn(history: impl DoubleEndedIterator<Item = Trace>) -> LastTurn {
     LastTurn::Open
 }
 
+/// How a session came to be interrupted, by the newest status in its history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interruption {
+    /// The Controller or the Machine restarted under an open turn.
+    Restart,
+    /// A stop, a reload, maintenance, a turn that had stopped before the
+    /// restart, or a reason nobody recorded.
+    Other,
+}
+
+/// Whether only a restart ended the turn, so that work may go on without a
+/// person. `stop_asked`: somebody asked to stop that turn, and the restart
+/// came before its end was reported.
+#[must_use]
+pub fn cut_off(status: Status, by: Interruption, stop_asked: bool) -> bool {
+    status == Status::Interrupted && by == Interruption::Restart && !stop_asked
+}
+
 /// Whether a stop reason means that the agent finished on its own.
 #[must_use]
 pub fn ended_normally(stop_reason: &str) -> bool {

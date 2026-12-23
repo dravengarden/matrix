@@ -546,7 +546,7 @@ async fn save(
     if current
         .as_ref()
         .is_some_and(|document| document.revision == 0)
-        && let Some(receipt) = state.hub.store_barrier()
+        && let Some(receipt) = state.hub.store_barrier_for(&[session])
         && !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(10), receipt).await,
             Ok(Ok(Ok(true)))

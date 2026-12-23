@@ -1,0 +1,519 @@
+//! The lane inside the real store writer, with a ledger that can fail.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde_json::json;
+use tokio::sync::{mpsc, watch};
+
+use super::*;
+use crate::agent_model::Event;
+use crate::core::{PersistenceHealth, StoreSink};
+use crate::server::background_jobs::run_store_writer_with_lane;
+use crate::store::fixtures::{TranscriptHome, session};
+use crate::transcript::writer::Output;
+
+const WORKS: u8 = 0;
+const FAILS: u8 = 1;
+const HANGS: u8 = 2;
+
+const NOTICE: &str = "call-notice:one";
+const NOTICE_STATE: &str =
+    "SELECT state || ' ' || coalesce(echo_seq, '') FROM managed_call_notices";
+
+struct Ledgers {
+    ledger: Ledger,
+    mode: Arc<AtomicU8>,
+}
+
+impl Record for Ledgers {
+    fn load(&self, session_id: String) -> Answer<Option<StoredSession>> {
+        self.ledger.load(session_id)
+    }
+
+    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+        match self.mode.load(Ordering::SeqCst) {
+            FAILS => Box::pin(async { anyhow::bail!("the disk is full") }),
+            HANGS => Box::pin(std::future::pending()),
+            _ => self.ledger.commit(commit),
+        }
+    }
+}
+
+struct World {
+    store: Store,
+    home: TranscriptHome,
+    mode: Arc<AtomicU8>,
+    sink: Option<StoreSink>,
+    acks: StoreAckSink,
+    reports: mpsc::UnboundedReceiver<Report>,
+    writer: tokio::task::JoinHandle<()>,
+    _shutdown: watch::Sender<bool>,
+    dir: tempfile::TempDir,
+}
+
+fn quick() -> Limits {
+    Limits {
+        wait: Duration::from_millis(400),
+        retry: (Duration::from_millis(20), Duration::from_millis(50)),
+        ..Limits::default()
+    }
+}
+
+/// `moved` and `other` have moved, `old` is in the main Store.
+async fn world(limits: Limits) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("m.sqlite3").display()
+    );
+    let store = Store::connect(&url, dir.path().join("a")).await.unwrap();
+    store.migrate().await.unwrap();
+    let home = TranscriptHome::new(&store).await;
+    for id in ["moved", "other", "old"] {
+        store.insert_session(&session(id)).await.unwrap();
+        let next = HashMap::from([(id.to_owned(), 1)]);
+        store
+            .upsert_event_batch(&[row(id, 0, "first")], &next)
+            .await
+            .unwrap();
+    }
+    for id in ["moved", "other"] {
+        home.take(&store, id, &[("w", 0)]).await;
+    }
+    let mode = Arc::new(AtomicU8::new(WORKS));
+    let (sink, rx) = StoreSink::channel(4_096, Arc::new(PersistenceHealth::default()));
+    let (tell, reports) = mpsc::unbounded_channel();
+    let (shutdown, stopped) = watch::channel(false);
+    let acks = StoreAckSink::default();
+    let lane = LaneConfig {
+        record: Arc::new(Ledgers {
+            ledger: home.ledger.clone(),
+            mode: mode.clone(),
+        }),
+        reports: tell,
+        limits,
+    };
+    let writer = tokio::spawn(run_store_writer_with_lane(
+        store.clone(),
+        rx,
+        Arc::new(PersistenceHealth::default()),
+        stopped,
+        Some(acks.clone()),
+        Some(lane),
+    ));
+    World {
+        store,
+        home,
+        mode,
+        sink: Some(sink),
+        acks,
+        reports,
+        writer,
+        _shutdown: shutdown,
+        dir,
+    }
+}
+
+/// A complete row: a prompt never joins the one before it.
+fn row(id: &str, seq: u64, text: &str) -> Envelope {
+    let update = json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": text}});
+    Envelope {
+        session_id: id.to_owned(),
+        seq,
+        event: Event::Update { update },
+        cmid: Some(format!("c{seq}")),
+    }
+}
+
+fn title(id: &str, title: &str) -> StoreWrite {
+    StoreWrite::UpdateTitle {
+        session_id: id.to_owned(),
+        title: title.to_owned(),
+    }
+}
+
+impl World {
+    fn send(&self, write: StoreWrite) {
+        assert!(self.sink.as_ref().unwrap().send(write));
+    }
+
+    fn row(&self, id: &str, seq: u64) {
+        self.send(StoreWrite::AppendEvent(row(id, seq, "text")));
+    }
+
+    fn mark(&self, id: &str, mark: MovedMark) {
+        let session_id = id.to_owned();
+        self.send(StoreWrite::Moved { session_id, mark });
+    }
+
+    fn end(&self, id: &str, runtime_seq: u64) {
+        let output = Some(Output {
+            worker_epoch: "w".to_owned(),
+            runtime_seq,
+            skipped: None,
+        });
+        self.mark(id, MovedMark::End { output });
+    }
+
+    /// Whether everything before it, of one session or of all, is stored.
+    async fn barrier(&self, id: Option<&str>) -> Result<bool, String> {
+        let (ack_id, answer) = self.acks.allocate();
+        self.send(StoreWrite::Barrier {
+            session_id: id.map(str::to_owned),
+            beside_ledger: false,
+            ack_id: Some(ack_id),
+        });
+        let limit = Duration::from_secs(20);
+        tokio::time::timeout(limit, answer).await.unwrap().unwrap()
+    }
+
+    /// Where the ledger ends, and the last worker event it has.
+    async fn stored(&self, id: &str) -> (u64, u64) {
+        let stored = self.home.ledger.load(id.to_owned()).await.unwrap();
+        let stored = stored.unwrap();
+        let durable = stored.positions.iter().map(|one| one.durable).max();
+        (stored.next_seq, durable.unwrap_or(0))
+    }
+
+    async fn rows_of_old(&self) -> usize {
+        let rows = "SELECT CAST(seq AS TEXT) FROM events WHERE session_id = 'old'";
+        self.store.texts(rows).await.len()
+    }
+
+    async fn title_of(&self, id: &str) -> String {
+        let query = format!("SELECT title FROM sessions WHERE id = '{id}'");
+        self.store.texts(&query).await.remove(0)
+    }
+
+    async fn report(&mut self) -> Report {
+        let limit = Duration::from_secs(20);
+        let report = tokio::time::timeout(limit, self.reports.recv());
+        report.await.unwrap().unwrap()
+    }
+
+    async fn held(&mut self) -> String {
+        match self.report().await {
+            Report::Held { session_id, .. } => session_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.sink = None;
+        let limit = Duration::from_secs(20);
+        let writer = tokio::time::timeout(limit, &mut self.writer);
+        writer.await.unwrap().unwrap();
+    }
+}
+
+fn stored(id: &str, runtime_seq: u64) -> Report {
+    Report::Stored {
+        session_id: id.to_owned(),
+        worker_epoch: "w".to_owned(),
+        runtime_seq,
+    }
+}
+
+#[tokio::test]
+async fn a_worker_event_is_acknowledged_after_all_its_rows() {
+    let mut world = world(Limits::default()).await;
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    // The event also writes to the main Store, between its rows.
+    world.send(title("moved", "new"));
+    world.row("moved", 2);
+    world.end("moved", 1);
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    assert_eq!(world.stored("moved").await, (3, 1));
+    assert_eq!(world.title_of("moved").await, "new");
+    assert_eq!(world.report().await, stored("moved", 1));
+    // The effects are in the main Store, too.
+    let position = "SELECT CAST(next_seq AS TEXT) FROM sessions WHERE id = 'moved'";
+    assert_eq!(world.store.texts(position).await, ["3"]);
+}
+
+/// The second half of an event whose return has to be saved in between.
+#[tokio::test]
+async fn an_event_with_a_save_of_its_own_is_finished_after_the_save() {
+    let mut world = world(Limits::default()).await;
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.mark("moved", MovedMark::End { output: None });
+    world.send(title("moved", "saved"));
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    // Here a crash repeats the event: its row and the save are durable, and
+    // the ledger still waits for it.
+    assert_eq!(world.stored("moved").await, (2, 0));
+    assert_eq!(world.title_of("moved").await, "saved");
+    assert!(world.reports.try_recv().is_err(), "nothing to acknowledge");
+
+    world.mark("moved", MovedMark::Begin);
+    world.end("moved", 1);
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    assert_eq!(world.stored("moved").await, (2, 1));
+    assert_eq!(world.report().await, stored("moved", 1));
+}
+
+#[tokio::test]
+async fn a_failing_ledger_holds_back_only_the_moved_session() {
+    let mut world = world(quick()).await;
+    world.mode.store(FAILS, Ordering::SeqCst);
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.end("moved", 1);
+    world.send(title("moved", "after the row"));
+    world.row("old", 1);
+    // It concerns every session, and stands behind the row that fails.
+    world.send(StoreWrite::UpdateSessionOrder {
+        order: vec!["old".to_owned(), "moved".to_owned()],
+    });
+    world.row("old", 2);
+    assert_eq!(world.barrier(Some("old")).await, Ok(true));
+    assert_eq!(world.rows_of_old().await, 3);
+
+    assert!(world.barrier(Some("moved")).await.is_err());
+    assert_eq!(world.stored("moved").await, (1, 0));
+    assert_ne!(world.title_of("moved").await, "after the row");
+    assert!(world.reports.try_recv().is_err(), "nothing to acknowledge");
+
+    // It goes on by itself, with the same rows.
+    world.mode.store(WORKS, Ordering::SeqCst);
+    assert_eq!(world.report().await, stored("moved", 1));
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    assert_eq!(world.stored("moved").await, (2, 1));
+    assert_eq!(world.title_of("moved").await, "after the row");
+}
+
+#[tokio::test]
+async fn a_ledger_that_does_not_answer_holds_back_only_moved_sessions() {
+    let mut world = world(quick()).await;
+    world.mode.store(HANGS, Ordering::SeqCst);
+    world.row("moved", 1);
+    world.row("old", 1);
+    assert_eq!(world.barrier(Some("old")).await, Ok(true));
+    assert_eq!(world.rows_of_old().await, 2);
+    // Whoever waits gets an answer, and the queue goes on meanwhile.
+    let (refused, stored) = tokio::join!(world.barrier(None), async {
+        world.row("old", 2);
+        world.barrier(Some("old")).await
+    });
+    assert!(refused.is_err());
+    assert_eq!(stored, Ok(true));
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn sessions_over_their_limit_are_held_and_the_others_go_on() {
+    let limits = Limits {
+        session_items: 8,
+        ..quick()
+    };
+    let world = world(limits).await;
+    world.mode.store(HANGS, Ordering::SeqCst);
+    // The first commit never ends, so the rows behind it pile up.
+    for seq in 1..400 {
+        world.row("moved", seq);
+        world.row("other", seq);
+        world.row("old", seq);
+    }
+    world.send(StoreWrite::UpdateSessionOrder {
+        order: vec!["old".to_owned()],
+    });
+    assert_eq!(world.barrier(Some("old")).await, Ok(true));
+    assert_eq!(world.rows_of_old().await, 400);
+    // A held session refuses whoever waits, and still keeps its own state.
+    assert!(world.barrier(Some("moved")).await.is_err());
+    assert!(world.barrier(Some("other")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_worker_event_without_an_end_is_not_stored() {
+    let mut world = world(quick()).await;
+    // The projection panicked or was cancelled.
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.mark("moved", MovedMark::Abort);
+    assert_eq!(world.held().await, "moved");
+    // Even its mark was lost.
+    world.mark("other", MovedMark::Begin);
+    world.row("other", 1);
+    assert!(world.barrier(Some("other")).await.is_err());
+    assert_eq!(world.held().await, "other");
+
+    // A late end changes nothing, and nothing goes on by itself.
+    world.end("other", 1);
+    world.row("other", 2);
+    assert!(world.barrier(Some("other")).await.is_err());
+    assert_eq!(world.stored("moved").await, (1, 0));
+    assert_eq!(world.stored("other").await, (1, 0));
+    // Titles and the like do not depend on the rows.
+    world.send(title("moved", "kept"));
+    world.row("old", 1);
+    assert_eq!(world.barrier(None).await, Ok(true));
+    assert_eq!(world.title_of("moved").await, "kept");
+
+    // Read again from the ledger, the replay of the same event is taken.
+    world.mark("moved", MovedMark::Resume);
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.end("moved", 1);
+    assert_eq!(world.report().await, stored("moved", 1));
+    assert_eq!(world.stored("moved").await, (2, 1));
+}
+
+#[tokio::test]
+async fn a_shutdown_between_the_marks_stores_and_acknowledges_nothing() {
+    let mut world = world(Limits::default()).await;
+    world.row("other", 1);
+    world.mark("moved", MovedMark::Begin);
+    world.row("moved", 1);
+    world.stop().await;
+    assert_eq!(world.stored("moved").await, (1, 0));
+    assert_eq!(world.stored("other").await.0, 2, "complete rows are kept");
+    while let Ok(report) = world.reports.try_recv() {
+        assert!(matches!(report, Report::Held { .. }), "{report:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_does_not_continue_the_ledger_holds_the_session() {
+    let mut world = world(Limits::default()).await;
+    world.row("moved", 5);
+    assert_eq!(world.held().await, "moved");
+    assert_eq!(world.stored("moved").await, (1, 0));
+    world.row("other", 1);
+    assert_eq!(world.barrier(Some("other")).await, Ok(true));
+}
+
+/// A dispatched notice of `moved`, which its worker returns.
+async fn dispatched(world: &World) {
+    let notice = format!(
+        "INSERT INTO managed_call_notices(completion_id, call_id, parent_session_id, state, \
+         dispatch_started_at_ms, created_at_ms, updated_at_ms) \
+         VALUES ('{NOTICE}', 'one', 'moved', 'enqueued', 5, 1, 1)"
+    );
+    // Its call is not needed here.
+    let db = crate::actor_ledger::Connection::open(world.dir.path().join("m.sqlite3")).unwrap();
+    db.execute_batch(&format!("PRAGMA foreign_keys = OFF; {notice}"))
+        .unwrap();
+}
+
+fn give_back(ack_id: u64) -> StoreWrite {
+    let row = json!({"id": "q", "text": "notice", "cmid": NOTICE});
+    StoreWrite::UpdatePending {
+        session_id: "moved".to_owned(),
+        queue: vec![serde_json::from_value(row).unwrap()],
+        drafts: Vec::new(),
+        settled_notices: Vec::new(),
+        released_claims: vec![crate::store::NoticeClaimRelease {
+            completion_id: NOTICE.to_owned(),
+            expected_stamp: Some(5),
+            expected_command_id: None,
+            expected_worker_epoch: None,
+            require_worker_epoch_match: false,
+            receipt_key: "worker:w:2".to_owned(),
+            reconcile_only: false,
+        }],
+        retired_dispatches: Vec::new(),
+        require_claim_release: true,
+        ack_id: Some(ack_id),
+        consumed_wakeup: None,
+    }
+}
+
+fn echo(seq: u64) -> StoreWrite {
+    let mut echo = row("moved", seq, "notice");
+    echo.cmid = Some(NOTICE.to_owned());
+    StoreWrite::AppendEvent(echo)
+}
+
+/// The echo of a notice came just before the notice is given back, and the
+/// ledger is slow. The claim is not released, so nothing sends it again.
+#[tokio::test]
+async fn a_notice_is_given_back_only_after_the_rows_before_it() {
+    let mut world = world(Limits::default()).await;
+    dispatched(&world).await;
+    world.mode.store(FAILS, Ordering::SeqCst);
+    world.send(echo(1));
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    // Refused, or decided once the echo is known. Never released before.
+    let refused = tokio::time::timeout(Duration::from_secs(20), answer).await;
+    assert!(refused.unwrap().unwrap().is_err());
+    assert_eq!(world.store.texts(NOTICE_STATE).await, ["enqueued "]);
+    world.mode.store(WORKS, Ordering::SeqCst);
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    assert_eq!(answer.await.unwrap(), Ok(false), "it had arrived");
+    let state = world.store.texts(NOTICE_STATE).await;
+    assert!(state[0].ends_with(" 1"), "{state:?}");
+    world.stop().await;
+}
+
+/// The other half: an echo right behind the release, which fails at first. It
+/// may not reach the ledger between the read for the release and its commit.
+#[tokio::test]
+async fn a_row_waits_for_the_release_before_it() {
+    let world = world(Limits::default()).await;
+    let config = LaneConfig {
+        record: Arc::new(Ledgers {
+            ledger: world.home.ledger.clone(),
+            mode: world.mode.clone(),
+        }),
+        reports: mpsc::unbounded_channel().0,
+        limits: Limits::default(),
+    };
+    let moved = ["moved".to_owned()];
+    let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
+    assert!(lane.take(give_back(1)).is_some(), "to the queue at once");
+    assert!(lane.take(echo(1)).is_none());
+    let retrying = HashSet::from(["moved"]);
+    for _ in 0..20 {
+        assert!(lane.pump(&retrying).is_empty());
+        assert!(lane.jobs.is_empty(), "nothing of it starts");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(world.stored("moved").await.0, 1);
+    let written = async {
+        while lane.is_active() {
+            lane.pump(&HashSet::new());
+            lane.changed().await;
+        }
+    };
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, written).await.unwrap();
+    assert_eq!(world.stored("moved").await.0, 2);
+}
+
+/// A deletion orders all sessions of the queue, so it needs its own place here:
+/// behind the rows of its session, and nowhere for a held one.
+#[tokio::test]
+async fn a_deletion_follows_the_rows_of_its_session() {
+    let mut world = world(quick()).await;
+    let deleted = "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL ORDER BY id";
+    world.mode.store(FAILS, Ordering::SeqCst);
+    world.row("moved", 1);
+    world.send(StoreWrite::DeleteSession("moved".to_owned()));
+    world.send(StoreWrite::DeleteSession("old".to_owned()));
+    // Longer than others wait: nobody hears of a refusal here.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(world.store.texts(deleted).await, ["old"]);
+    world.mode.store(WORKS, Ordering::SeqCst);
+    let gone = async {
+        while world.store.texts(deleted).await != ["moved", "old"] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, gone).await.unwrap();
+    assert_eq!(world.stored("moved").await.0, 2, "its row came first");
+
+    world.row("other", 9);
+    world.held().await;
+    world.send(StoreWrite::DeleteSession("other".to_owned()));
+    assert_eq!(world.barrier(None).await, Ok(true));
+    assert_eq!(world.store.texts(deleted).await, ["moved", "old"]);
+    world.stop().await;
+}

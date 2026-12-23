@@ -4,7 +4,9 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::spawn_history_recovery;
-pub use ledger::locate_domains;
+#[cfg(test)]
+pub(super) use ledger::locate_moved;
+pub use ledger::{home_directory, locate_domains};
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
@@ -82,6 +84,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // missing worker become Interrupted.
     hub.set_residency_store(store.clone());
     hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_projections);
+    ledger::keep_moved_output(store, hub).await?;
     super::library::transfers::hold_open(store, hub).await?;
     lap!("hub_restore");
     let dispatches = store
@@ -487,6 +490,7 @@ pub async fn open_persistence(
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
+        ledger::locate_moved(args, &store).await?;
         ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.

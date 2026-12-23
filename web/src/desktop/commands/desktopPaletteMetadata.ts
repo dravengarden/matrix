@@ -5,6 +5,7 @@ import { contextModel } from "../../modelUsage";
 import { currentConfigOptionName } from "../../providerConfigOptions";
 import { derive } from "../../derive";
 import { waitingOnBackground } from "../../backgroundActivity";
+import { START_TURN_LABEL } from "../../resourceWait";
 import { sessionMachinePresentation } from "../../sessionExecution";
 import { providerName } from "../../providerPresentation";
 import type { SessionFoldersValue } from "../../sessionFolders";
@@ -55,7 +56,7 @@ export function paletteSessionState(session: SessionMeta): string {
   )
     return "Waiting for background tasks";
   if (session.resource_wait && session.status !== "busy" && session.status !== "starting")
-    return "Waiting for resources";
+    return session.resource_wait_kind === "start_turn" ? START_TURN_LABEL : "Waiting for resources";
   if (session.status === "busy") return "Running";
   if (session.status === "running") return "Live";
   if (session.status === "exited") return "Dormant";
