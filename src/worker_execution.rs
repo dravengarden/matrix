@@ -7,6 +7,7 @@ mod extension_broker;
 mod invoke;
 mod ledger;
 mod memory_bridge;
+mod overhead;
 mod post_edit;
 mod pre_auth;
 mod read_only_gate;
@@ -89,6 +90,8 @@ pub struct Client {
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
     post_edit: post_edit::State,
+    /// Folds the overhead records of ordinary output polls.
+    poll_overhead: overhead::PollWindow,
 }
 
 /// Wire calls at least this slow are logged individually.
@@ -180,6 +183,7 @@ impl Client {
             workflow_agent_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
+            poll_overhead: overhead::PollWindow::default(),
         })
     }
 
@@ -479,51 +483,6 @@ impl Client {
         let round: crate::managed_calls::round::RoundMarker = serde_json::from_slice(&bytes)?;
         ensure!(round.schema == 1, "unsupported managed round");
         Ok(round)
-    }
-
-    /// One tool call's Cowboy overhead: its whole duration less the time the
-    /// backend spent on it, which includes the command itself and any wait
-    /// the caller requested (a long-polled read). Removes the keeper's
-    /// duration member, so clients see the backend's reply unchanged.
-    pub(self) fn observe_tool_call(
-        &self,
-        method: &str,
-        operation: &str,
-        started: std::time::Instant,
-        reply: &mut Value,
-    ) {
-        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let executed_ms = reply
-            .as_object_mut()
-            .and_then(|object| object.remove(crate::execution_protocol::EXECUTED_MS))
-            .and_then(|value| value.as_u64());
-        match executed_ms {
-            // `duration_ms` is the metric: `cowboy logs metrics` histograms it
-            // per event, so this event's histogram is the Cowboy overhead. One
-            // per call: the local store keeps it, the journal does not
-            // (logs::EVIDENCE_ONLY).
-            Some(executed_ms) => tracing::info!(
-                target: "cowboy::evidence",
-                event_name = signal_codes::SignalCode::CowboyExecutionToolOverhead.as_str(),
-                session = %self.session,
-                method,
-                %operation,
-                duration_ms = (total_ms - executed_ms as f64).max(0.0),
-                total_ms,
-                executed_ms,
-                "execution tool call overhead"
-            ),
-            // A keeper that predates timing: only the whole duration is known.
-            None => tracing::info!(
-                target: "cowboy::evidence",
-                event_name = signal_codes::SignalCode::CowboyExecutionToolUntimed.as_str(),
-                session = %self.session,
-                method,
-                %operation,
-                total_ms,
-                "execution tool call without backend timing"
-            ),
-        }
     }
 }
 

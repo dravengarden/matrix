@@ -1419,20 +1419,20 @@ fields = { "duration_ms" = "scalar", "environment_id" = "scalar", "operation" = 
 [codes."cowboy.execution.tool_overhead"]
 level = "info"
 channel = "tracing"
-owner = "src/worker_execution.rs"
+owner = "src/worker_execution/overhead.rs"
 disposition = "info"
 description = "cowboy execution tool overhead"
 fingerprint = []
-fields = { "duration_ms" = "scalar", "executed_ms" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
+fields = { "count" = "scalar", "duration_ms" = "scalar", "executed_ms" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
 
 [codes."cowboy.execution.tool_untimed"]
 level = "info"
 channel = "tracing"
-owner = "src/worker_execution.rs"
+owner = "src/worker_execution/overhead.rs"
 disposition = "info"
 description = "cowboy execution tool untimed"
 fingerprint = []
-fields = { "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
+fields = { "count" = "scalar", "method" = "scalar", "operation" = "scalar", "session" = "scalar", "total_ms" = "scalar" }
 
 [codes."cowboy.execution.tree_capacity"]
 level = "warning"
