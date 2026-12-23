@@ -88,6 +88,19 @@ fn a_session_in_the_trash_or_reserved_refuses_both_directions_for_good() {
     }
 }
 
+#[test]
+fn a_draft_edited_after_the_library_recorded_it_stays_in_the_session() {
+    let (state, effects) = decide(&None, moves(Direction::Give, Row::Changed));
+    let reason = Reason::Changed;
+    assert_eq!(
+        (answer(&state), effects),
+        (Answer::Refused { reason }, vec![])
+    );
+    // Repeated after the edit was undone: the library has given up already.
+    let (again, effects) = decide(&state, moves(Direction::Give, Row::Present));
+    assert_eq!((again, effects), (state, vec![]));
+}
+
 proptest! {
     /// The draft moves at most once, the answer never changes, and it always
     /// says what really happened.

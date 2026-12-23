@@ -36,6 +36,9 @@ pub enum Reason {
     Present,
     /// The draft came with a transfer that has not ended.
     Held,
+    /// The draft is not the one that the library recorded. The session keeps
+    /// it, or the Trash would show an older text than the user wrote.
+    Changed,
     /// The library asked before the session was told to move it.
     NeverTold,
 }
@@ -60,6 +63,7 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
     pub direction: Direction,
+    /// Its `cmid`, or its row ID if it has none: the `cmid` outlives a restart.
     pub draft: String,
 }
 
@@ -92,6 +96,9 @@ pub enum Row {
     Present,
     /// Present, and held by another transfer.
     Held,
+    /// Present and free, but its text, content or schedule is not what the
+    /// library recorded. Only the caller can compare them.
+    Changed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +214,7 @@ const fn refusal(direction: Direction, trashed: bool, reserved: bool, row: Row) 
         (Direction::Take, _) => Some(Reason::Present),
         (Direction::Give, Row::Absent) => Some(Reason::Missing),
         (Direction::Give, Row::Held) => Some(Reason::Held),
+        (Direction::Give, Row::Changed) => Some(Reason::Changed),
     }
 }
 
