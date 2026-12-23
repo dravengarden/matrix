@@ -901,6 +901,14 @@ Three domains wait, although their tables are empty or small:
   the experiment row, and the safety stop is read together with the assignment.
   Moving experiments earlier would change session creation for Claude before
   Claude sessions move.
+- **Stage 7 gives worker frames a context identity.** Today a Clear fences the
+  worker epochs that the Controller has seen, and the native IDs it discarded.
+  After a restart, a worker from before the Clear can still write frames without
+  an ID into the new context until it reports its old native ID. The session
+  actor closes this: a frame names the context it belongs to, and the actor
+  refuses one from another context. This changes the worker protocol, so it is
+  released with its own Claude boundary review. Until then the limit is
+  documented in `src/core/runtime_epoch_fence.rs`.
 
 **Automation and agents.** An automation revision copies the agent revision and
 binding it was approved with, so the approval never depends on agent tables
