@@ -1,4 +1,5 @@
 use super::{Store, test_support};
+use crate::store::StorageBackend;
 
 /// A schedule is owner-scoped, replaced in place, deferred and claimed only
 /// under its own key, and claimed exactly once.
@@ -223,15 +224,22 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
 
     // A restore is known, but the check fails.
     store.origins().suppose(Main, Some(7));
-    let note = async |value| {
-        let noted = store.put_setting("reset_schedules:restore", &value).await;
-        noted.unwrap();
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        panic!("a Store in a file")
     };
-    note(serde_json::json!("damaged")).await;
+    let note = async |value: &str| {
+        let noted = sqlx::query(
+            "INSERT INTO settings(key, value, updated_at_ms) \
+             VALUES ('reset_schedules:restore', $1, 0) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        );
+        noted.bind(value).execute(&db.pool).await.unwrap();
+    };
+    note("\"damaged\"").await;
     stopped("check for a restored database failed").await;
 
     // The next start checks again.
-    note(serde_json::json!(3)).await;
+    note("3").await;
     let withdrawn = store.withdraw_resets_after_restore(42).await;
     assert_eq!(withdrawn, ["account-acct", "codex"]);
     assert!(store.reset_timers_may_run());
