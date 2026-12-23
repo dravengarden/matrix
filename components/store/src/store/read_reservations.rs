@@ -72,6 +72,7 @@ impl<'a> ReadView<'a> {
             project_environment_floor: store.project_environment_floor.clone(),
             ledger_images: store.ledger_images.clone(),
             transcripts: store.transcripts.clone(),
+            moved: store.moved.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };
