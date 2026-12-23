@@ -3,7 +3,7 @@
 use super::*;
 mod history_recovery;
 mod ledger;
-pub use history_recovery::spawn_history_recovery;
+pub(super) use history_recovery::spawn_history_recovery;
 pub use ledger::locate_preferences;
 mod residency;
 

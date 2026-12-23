@@ -307,7 +307,9 @@ fn decoded((seq, at_ms, text): (u64, i64, String)) -> Result<Row> {
 impl Transcript<'_> {
     /// The sequence after the newest row, when the ledger keeps this session.
     pub(super) fn moved_to(&self) -> Option<u64> {
-        self.objects.is_some().then(|| u64::try_from(self.visible.end).unwrap_or(0))
+        self.objects
+            .is_some()
+            .then(|| u64::try_from(self.visible.end).unwrap_or(0))
     }
 
     fn range(&self, range: &Range<u64>) -> (i64, i64) {

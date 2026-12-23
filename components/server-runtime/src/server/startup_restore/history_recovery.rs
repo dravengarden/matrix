@@ -86,6 +86,11 @@ mod tests {
             for id in ids {
                 store.hide_transcript(id, false).await.unwrap();
             }
+            // Their workers report while the sessions are still held.
+            for id in ids {
+                hub.ensure_resident(id, "test").await.unwrap();
+                hub.set_status(id, Status::Running, None);
+            }
             let first = rx.recv().await.unwrap();
             let at = tokio::time::Instant::now();
             assert_eq!(hub.sessions_held_for_history().len(), 1);
@@ -94,10 +99,14 @@ mod tests {
             assert_ne!(first.session_id, second.session_id);
             assert!(hub.sessions_held_for_history().is_empty());
         };
-        tokio::select! {
-            () = recovery => {}
-            () = look => {}
-        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::select! {
+                () = recovery => {}
+                () = look => {}
+            }
+        })
+        .await
+        .unwrap();
         assert!(rx.try_recv().is_err());
     }
 }

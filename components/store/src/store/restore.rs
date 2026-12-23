@@ -9,6 +9,9 @@ mod pins;
 
 pub use history::{RestoreHistory, TranscriptUnavailable};
 
+/// The first row of a native fork: its context already has a prompt.
+const FORK_ORIGIN: &str = "cowboy_fork_origin";
+
 /// Persisted metadata needed for the phase-one Hub shell, with no events.
 pub struct RestoreIndexRow {
     pub meta: SessionMeta,

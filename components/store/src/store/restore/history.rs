@@ -3,7 +3,7 @@
 
 use anyhow::{Context as _, Result};
 
-use super::{RestoreIndexRow, RestoreTail, Status, Store};
+use super::{FORK_ORIGIN, RestoreIndexRow, RestoreTail, Status, Store};
 use crate::context_rollover::{AGENT_SWITCH_UPDATE, CLEAR_UPDATE, MARKER};
 use crate::model::{HOT_TAIL, HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES};
 use crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX;
@@ -41,10 +41,7 @@ impl RestoreHistory {
     /// See [`RestoreIndexRow::context_has_user_message`].
     #[must_use]
     pub fn context_has_user_message(&self) -> bool {
-        matches!(
-            self.context_marker.as_deref(),
-            Some("user_message_chunk" | "cowboy_fork_origin")
-        )
+        matches!(self.context_marker.as_deref(), Some(PROMPT | FORK_ORIGIN))
     }
 
     /// See [`RestoreIndexRow::startup_history_only`].
@@ -103,7 +100,7 @@ const PROMPT: &str = "user_message_chunk";
 /// The rows that begin a native context, or show that one is in use.
 const CONTEXT: &[Kind] = &[
     Kind::Update(PROMPT),
-    Kind::Update("cowboy_fork_origin"),
+    Kind::Update(FORK_ORIGIN),
     Kind::Update(CLEAR_UPDATE),
     Kind::Update(MARKER),
     Kind::Update(AGENT_SWITCH_UPDATE),
@@ -112,7 +109,9 @@ const CONTEXT: &[Kind] = &[
 const STEP: usize = 256;
 
 fn text<'a>(row: &'a Row, path: &str) -> Option<&'a str> {
-    row.payload.pointer(path).and_then(serde_json::Value::as_str)
+    row.payload
+        .pointer(path)
+        .and_then(serde_json::Value::as_str)
 }
 
 impl Transcript<'_> {
@@ -200,8 +199,9 @@ impl Transcript<'_> {
             .newest(&ends, |row| {
                 let detail = text(row, "/detail");
                 let crashed = text(row, "/status") == Some("crashed") && detail.is_some();
-                (crashed || text(row, "/kind") == Some("turn_end"))
-                    .then(|| detail.is_some_and(|text| text.contains(PROVIDER_AUTH_REQUIRED_PREFIX)))
+                (crashed || text(row, "/kind") == Some("turn_end")).then(|| {
+                    detail.is_some_and(|text| text.contains(PROVIDER_AUTH_REQUIRED_PREFIX))
+                })
             })
             .await?;
         Ok(RestoreHistory {
@@ -238,7 +238,10 @@ impl Transcript<'_> {
 
 impl Store {
     /// The transcript of a session with a mark, `None` when it did not move.
-    async fn moved_history(&self, id: &str) -> Result<Option<(Transcript<'static>, RestoreHistory)>> {
+    async fn moved_history(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Transcript<'static>, RestoreHistory)>> {
         let mut rows = self.transcript(id).await?;
         let Some(next_seq) = rows.moved_to() else {
             return Ok(None);
@@ -249,13 +252,14 @@ impl Store {
 
     /// Take from the ledger what the index says about the moved sessions. One
     /// that cannot be read is named as such, and the others go on.
-    pub(super) async fn index_moved_transcripts(&self, index: &mut [RestoreIndexRow]) -> Result<()> {
+    pub(super) async fn index_moved_transcripts(
+        &self,
+        index: &mut [RestoreIndexRow],
+    ) -> Result<()> {
         use futures::StreamExt as _;
         let marks = self.transcript_marks().await?;
         let marked: std::collections::HashSet<_> = marks.into_iter().map(|(id, _)| id).collect();
-        let moved = index
-            .iter_mut()
-            .filter(|row| marked.contains(&row.meta.id));
+        let moved = index.iter_mut().filter(|row| marked.contains(&row.meta.id));
         futures::stream::iter(moved)
             .for_each_concurrent(4, |row| async move {
                 match self.moved_history(&row.meta.id).await {

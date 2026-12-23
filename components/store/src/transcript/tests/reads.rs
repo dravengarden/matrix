@@ -275,9 +275,7 @@ async fn a_start_learns_the_same_about_a_moved_session() {
     let ledger = Ledger::start(open_home(home.path()));
     let update = |kind: &str| json!({"kind":"update","update":{"sessionUpdate":kind}});
     let status = |status: &str| json!({"kind":"lifecycle","status":status});
-    let switched = |resumed: bool| {
-        json!({"kind":"update","update":{"sessionUpdate":"agent_switched","resumesNative":resumed}})
-    };
+    let switched = |resumed: bool| json!({"kind":"update","update":{"sessionUpdate":"agent_switched","resumesNative":resumed}});
     let refused = "Provider authentication required - sign in";
     let crashed = |detail: &str| json!({"kind":"lifecycle","status":"crashed","detail":detail});
     let end = |detail: Option<&str>| json!({"kind":"turn_end","stop_reason":"x","detail":detail});
@@ -326,7 +324,9 @@ async fn a_start_learns_the_same_about_a_moved_session() {
         let id = format!("s{index}");
         let moved = finish(&old.gate, &old.store, &ledger, &id, Handover::default(), 5).await;
         assert!(moved.unwrap().is_some());
-        old.db.execute("DELETE FROM events WHERE session_id=?", [&id]).unwrap();
+        old.db
+            .execute("DELETE FROM events WHERE session_id=?", [&id])
+            .unwrap();
         assert_eq!(&restored(&old.store, &id).await, before, "{id}");
     }
 }
@@ -352,7 +352,13 @@ async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
         let sessions = store.load_startup_sessions(&all).await.unwrap();
         let mut found: Vec<_> = sessions
             .into_iter()
-            .map(|row| (row.index.meta.id, row.index.unavailable.is_some(), row.tail.is_some()))
+            .map(|row| {
+                (
+                    row.index.meta.id,
+                    row.index.unavailable.is_some(),
+                    row.tail.is_some(),
+                )
+            })
             .collect();
         found.sort();
         found
@@ -360,10 +366,14 @@ async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
     let expect = |unavailable: &[&str]| -> Vec<(String, bool, bool)> {
         let all = ["damaged", "good", "stays", "tail"];
         let named = |id: &str| unavailable.contains(&id);
-        all.map(|id| (id.to_owned(), named(id), !named(id))).to_vec()
+        all.map(|id| (id.to_owned(), named(id), !named(id)))
+            .to_vec()
     };
     // Without the ledger.
-    assert_eq!(start(&old.store).await, expect(&["damaged", "good", "tail"]));
+    assert_eq!(
+        start(&old.store).await,
+        expect(&["damaged", "good", "tail"])
+    );
     let store = located(&old, home.path()).await;
     assert_eq!(start(&store).await, expect(&[]));
 
@@ -379,7 +389,8 @@ async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
     let error = store.load_restore_tail("tail", ROWS).await.err().unwrap();
     assert!(error.is::<crate::store::TranscriptUnavailable>());
     // It comes back without a new start.
-    let repair = "UPDATE core_transcript_rows SET payload=substr(payload,2) WHERE payload LIKE '{{%'";
+    let repair =
+        "UPDATE core_transcript_rows SET payload=substr(payload,2) WHERE payload LIKE '{{%'";
     assert!(db.execute(repair, []).unwrap() > 1);
     assert_eq!(start(&store).await, expect(&[]));
 }
@@ -403,7 +414,10 @@ async fn the_marks_are_settled_once_the_ledger_can_be_read() {
     std::fs::rename(&file, &away).unwrap();
     std::fs::write(&file, b"damaged".repeat(1000)).unwrap();
     let store = &old.store;
-    store.locate_transcripts(home.path().to_owned()).await.unwrap();
+    store
+        .locate_transcripts(home.path().to_owned())
+        .await
+        .unwrap();
     assert!(store.settle_transcript_marks().await.is_err());
     std::fs::rename(&away, &file).unwrap();
     store.settle_transcript_marks().await.unwrap();

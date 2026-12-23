@@ -27,7 +27,8 @@ impl Session {
         self.startup_history_only = history.startup_history_only(self.meta.status, checkpoint)
             && !startup_failure::turn_status(self.meta.status);
         self.restored_last_event_at_ms = history.last_event_at_ms;
-        self.last_activity = super::restored_last_activity(history.last_event_at_ms, super::now_ms());
+        self.last_activity =
+            super::restored_last_activity(history.last_event_at_ms, super::now_ms());
     }
 }
 

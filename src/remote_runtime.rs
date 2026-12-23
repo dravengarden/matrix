@@ -6379,7 +6379,10 @@ pub(crate) mod tests {
                 .unwrap();
         }
         assert!(!acknowledged.is_empty());
-        assert_eq!(shared.highwaters.lock().get(&(id.into(), "epoch-1".into())), Some(7));
+        assert_eq!(
+            shared.highwaters.lock().get(&(id.into(), "epoch-1".into())),
+            Some(7)
+        );
     }
 
     #[tokio::test]
