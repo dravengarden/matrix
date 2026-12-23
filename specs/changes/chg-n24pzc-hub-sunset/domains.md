@@ -400,7 +400,9 @@ launch. Each records the answers of the old code first.
 2. **Experiments**: the decision of an assignment without SQL, compared with the
    transaction on both backends over 400 random sessions. Done.
 3. **Projects**: one source for the placement that can say "lost"; no caller sees
-   the difference yet.
+   the difference yet (`src/project_placement/source.rs`). A lost placement
+   allows nothing and refuses edits. The answers after random edits are as
+   recorded. Done.
 4. **Plugins**: every statement on the four journal tables in the two journal
    modules, except the purge guards of other tracks.
 5. **Plugins**: transitions and fences as pure rules, compared over random

@@ -1470,12 +1470,7 @@ mod tests {
     }
 
     fn project_policy(default: Option<&str>) -> Configuration {
-        Configuration {
-            schema: 1,
-            revision: "test".into(),
-            default_runtime_machine_id: default.map(str::to_owned),
-            machines: Default::default(),
-        }
+        Configuration::bootstrap(default.map(str::to_owned))
     }
 
     fn runtime_machine(id: &str, provider: &str) -> MachineRecord {
