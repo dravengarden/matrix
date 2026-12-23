@@ -409,3 +409,30 @@ async fn a_worker_that_may_have_its_events_is_not_given_up() {
         }
     }
 }
+
+/// The worker would take along what the Controller did not take.
+#[tokio::test]
+async fn no_idle_worker_is_put_to_sleep_during_a_pause() {
+    let world = world();
+    for id in ["moved", "old"] {
+        let mut worker = super::tests::snapshot(id);
+        (worker.state, worker.current_turn_id) = (WorkerState::Running, None);
+        worker.reports_worker_pins = true;
+        worker.worker_pinned_background_tasks = Some(0);
+        let shared = &world.runtime.shared;
+        shared.workers.lock().insert(id.into(), worker);
+        world.hub.set_status(id, Status::Running, None);
+    }
+    let router = crate::runtime_router::RuntimeRouter::new();
+    let machine = world.hub.session_machine_id("moved").unwrap();
+    router.install(machine, Arc::clone(&world.runtime));
+    let supervisor =
+        crate::supervisor::Supervisor::new(world.hub.clone(), "/tmp".into(), 0, router);
+
+    world.hub.pause_output("moved", "epoch-1", 5);
+    let refused = supervisor.hibernate_session("moved").unwrap_err();
+    assert!(refused.contains("could not be stored"), "{refused}");
+    assert!(!world.runtime.hibernation_pending("moved"));
+    supervisor.hibernate_session("old").unwrap();
+    assert!(world.runtime.hibernation_pending("old"));
+}

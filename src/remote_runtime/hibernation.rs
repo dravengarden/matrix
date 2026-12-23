@@ -98,6 +98,7 @@ impl RemoteRuntime {
                         &self.shared,
                         worker,
                     ) || has_queued_prompt
+                        || self.shared.hub.output_is_behind(&worker.session_id)
                     {
                         return None;
                     }

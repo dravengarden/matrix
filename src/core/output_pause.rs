@@ -226,6 +226,13 @@ impl Hub {
         self.with_moved(session_id, |one| one.pause.is_some()) == Some(true)
     }
 
+    /// Whether its worker may have output that the Controller did not take.
+    /// Nothing may stop it by itself then, or that output is lost.
+    #[must_use]
+    pub fn output_is_behind(&self, session_id: &str) -> bool {
+        self.with_moved(session_id, |one| one.held || one.pause.is_some()) == Some(true)
+    }
+
     /// The sessions that are paused, or should be.
     pub(crate) fn sessions_behind(&self) -> Vec<String> {
         let now = Instant::now();
