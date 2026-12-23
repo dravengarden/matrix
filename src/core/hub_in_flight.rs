@@ -128,6 +128,27 @@ impl Hub {
         Some(over)
     }
 
+    /// Whether the latest dispatch was of `cmid`.
+    pub(super) fn dispatched_now(s: &Session, cmid: &str) -> bool {
+        let mut recent = s.dispatched_cmids.iter();
+        recent.any(|seen| seen.cmid == cmid && seen.epoch == s.in_flight_epoch)
+    }
+
+    /// Whether a notice that came back as `returned` is on its way again and
+    /// only its claim is missing. That dispatch answers for the notice: it
+    /// holds the slot, and puts the notice back in the queue if it fails.
+    pub(super) fn notice_on_its_way(
+        s: &Session,
+        cmid: &str,
+        claimed_by: Option<&str>,
+        returned: Option<&str>,
+    ) -> bool {
+        s.in_flight
+            && s.dispatch_pending == Some(s.in_flight_epoch)
+            && Self::dispatched_now(s, cmid)
+            && claimed_by.is_none_or(|command| Some(command) != returned)
+    }
+
     /// Per-process Controller boot identity for binding in-flight dispatch epochs
     /// so post-restart salvage receipts never clear a new Controller's guard (R5-M7).
     #[must_use]
