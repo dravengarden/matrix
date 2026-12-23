@@ -201,7 +201,13 @@ export class TargumQueue {
     // Refusal ends the connection, so only opening again can help.
     if (this.reader.status.connection === "refused") return this.start();
     const units = this.assigned.flatMap((part) => (part.rowIndex === index ? part.units : []));
-    void this.reader.retranslate(units);
+    // Opening again either resumes or shows why the service cannot be asked.
+    const reopen = () => {
+      if (!this.disposed && this.open) this.start();
+    };
+    this.reader.retranslate(units).then((accepted) => {
+      if (!accepted) reopen();
+    }, reopen);
   }
 
   dispose() {
