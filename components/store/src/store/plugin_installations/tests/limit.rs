@@ -127,6 +127,42 @@ async fn full_journal(store: &Store) {
         .unwrap();
 }
 
+/// The Catalog keeps these releases, so the set must not change: whatever is not
+/// finished, and the newest operation of each slot.
+async fn kept_generations(store: &Store) {
+    store.migrate().await.unwrap();
+    for (row, (machine, plugin, phase, at)) in [
+        ("m1", "p1", "completed", 10),
+        ("m1", "p1", "completed", 20),
+        ("m1", "p1", "aborted", 20),
+        ("m1", "p2", "authentication_pending", 1),
+        ("m1", "p2", "aborted", 30),
+        ("m1", "p3", "completed", 40),
+        ("m1", "p3", "needs_attention", 5),
+        ("m2", "p1", "completed", 10),
+        ("m2", "p1", "aborted", 9),
+        ("m2", "p2", "installing", 2),
+        ("m2", "p2", "completed", 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO plugin_install_operations \
+                 (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, \
+                  created_at_ms, updated_at_ms) \
+                 VALUES ('{row}', 's', '{machine}', '{plugin}', \
+                  '{{\"generation_digest\":\"{row:02}\"}}', '', '{phase}', {at}, {at})"
+            ))
+            .await
+            .unwrap();
+    }
+    let mut kept = store.plugin_install_generation_digests().await.unwrap();
+    kept.sort();
+    assert_eq!(kept, ["01", "02", "03", "04", "05", "06", "07", "09", "10"]);
+}
+
 async fn sqlite() -> (tempfile::TempDir, Store) {
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
@@ -166,4 +202,15 @@ async fn sqlite_only_open_operations_fill_the_journal() {
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_only_open_operations_fill_the_journal() {
     full_journal(&postgres().await.1).await;
+}
+
+#[tokio::test]
+async fn sqlite_kept_generations() {
+    kept_generations(&sqlite().await.1).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_kept_generations() {
+    kept_generations(&postgres().await.1).await;
 }
