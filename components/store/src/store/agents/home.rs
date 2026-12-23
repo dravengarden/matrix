@@ -74,6 +74,8 @@ pub enum Order {
     Settled {
         write: String,
     },
+    /// Changes nothing. The answer comes after every turn that was running.
+    Finished,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

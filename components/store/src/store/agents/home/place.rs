@@ -12,8 +12,9 @@ use crate::{
         ledger_place::{self, DomainPlace, Home, LedgerUnavailable, Place, Return, Stay},
     },
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use std::{
+    collections::BTreeSet,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -31,6 +32,9 @@ pub trait CatalogCommands: Send + Sync {
     fn write(&self, owner: &str, write: Write) -> Answer<Reply>;
     /// The main Store has what this write owed it.
     fn settled(&self, owner: &str, write: &str) -> Answer<()>;
+    /// Every write that this owner's actor has begun is over. One whose caller
+    /// has gone still commits.
+    fn finished(&self, owner: &str) -> Answer<()>;
 }
 
 #[derive(Default)]
@@ -42,6 +46,8 @@ pub(in crate::store) struct Catalog {
     turn: Mutex<()>,
     /// The copy may lack a change that the ledger has.
     behind: AtomicBool,
+    /// Owners whose actor may still run a write that nobody waits for.
+    unfinished: parking_lot::Mutex<BTreeSet<String>>,
 }
 
 impl ledger_place::Domain for CatalogTables {
@@ -67,6 +73,12 @@ impl ledger_place::Domain for CatalogTables {
 
 impl Return for CatalogTables {
     async fn write_main(store: &Store, rows: Domain) -> Result<()> {
+        // The catalog is held alone here. A write that nobody waits for could
+        // still reach the ledger after it was cleared.
+        ensure!(
+            !store.moved.catalog.behind.load(SeqCst),
+            "a change of the catalog is not finished; try again"
+        );
         store.put_main_catalog(&rows).await
     }
 
@@ -89,8 +101,9 @@ pub(in crate::store) struct Turn<'a> {
     stay: Stay<'a>,
 }
 
-/// Until it ends well, the ledger may have a change that the copy lacks.
-pub(super) struct Doubt<'a>(Option<&'a AtomicBool>);
+/// Until it ends well, the ledger may have a change that the copy lacks, or
+/// get one from a write that still runs.
+pub(super) struct Doubt<'a>(Option<(&'a Catalog, String)>);
 
 impl Doubt<'_> {
     pub(super) fn end(mut self) {
@@ -100,8 +113,9 @@ impl Doubt<'_> {
 
 impl Drop for Doubt<'_> {
     fn drop(&mut self) {
-        if let Some(behind) = self.0 {
-            behind.store(true, SeqCst);
+        if let Some((catalog, owner)) = self.0.take() {
+            catalog.unfinished.lock().insert(owner);
+            catalog.behind.store(true, SeqCst);
         }
     }
 }
@@ -115,8 +129,8 @@ impl<'a> Turn<'a> {
         self.journal
     }
 
-    pub(super) const fn doubt(&self) -> Doubt<'a> {
-        Doubt(Some(&self.catalog.behind))
+    pub(super) fn doubt(&self, owner: &str) -> Doubt<'a> {
+        Doubt(Some((self.catalog, owner.to_owned())))
     }
 
     pub(super) fn commands(&self) -> Result<&'a Arc<dyn CatalogCommands>> {
@@ -181,10 +195,18 @@ impl Store {
     async fn repair_catalog(&self, home: &Arc<Home>) -> Result<()> {
         let catalog = &self.moved.catalog;
         catalog.behind.store(true, SeqCst);
+        // The turn is held, so no owner is added meanwhile.
+        let unfinished = catalog.unfinished.lock().clone();
+        for owner in &unfinished {
+            let commands = catalog.commands.get();
+            let commands = commands.context("the Home is not open")?;
+            commands.finished(owner).await?;
+        }
         let (rows, owed) = home
             .read::<CatalogTables, _>(|db| Ok((Domain::read(db)?, super::rows::owed(db)?)))
             .await?;
         self.repair_main_catalog(&rows, &owed).await?;
+        catalog.unfinished.lock().clear();
         catalog.behind.store(false, SeqCst);
         if let Some(commands) = catalog.commands.get() {
             for (owner, write, _) in &owed {

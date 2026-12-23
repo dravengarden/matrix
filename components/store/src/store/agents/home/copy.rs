@@ -221,6 +221,9 @@ macro_rules! copy {
                     return Ok(sql::commit(tx).await?);
                 };
                 let commands = turn.commands()?;
+                // Whatever ends this early, the next one repairs the copy
+                // first: it differs, or the ledger may be ahead.
+                let doubt = turn.doubt(owner);
                 let of = owner.to_owned();
                 let before = home
                     .read::<CatalogTables, _>(move |db| Rows::read(db, &of))
@@ -244,7 +247,9 @@ macro_rules! copy {
                     "the main Store and the ledger make different catalogs of this change"
                 );
                 if !changes {
-                    return Ok(sql::commit(tx).await?);
+                    sql::commit(tx).await?;
+                    doubt.end();
+                    return Ok(());
                 }
                 let write = Write {
                     owed: self
@@ -254,14 +259,9 @@ macro_rules! copy {
                     command,
                 };
                 let id = write.id.clone();
-                // From here on the ledger may be ahead.
-                let doubt = turn.doubt();
                 match commands.write(owner, write).await? {
                     Reply::Stored(stored) if stored == done => {}
-                    Reply::Refused(reason) => {
-                        doubt.end();
-                        bail!(reason);
-                    }
+                    Reply::Refused(reason) => bail!(reason),
                     _ => bail!("the ledger made something else of this change"),
                 }
                 #[cfg(any(test, feature = "test-support"))]

@@ -5,11 +5,15 @@ use std::time::Instant;
 
 use super::*;
 use crate::{
+    actor_ledger::{CoreTx, Ledger, WriteClass},
     server::{
         home_admission_http::startup::OpenedHomeAdmission,
         principal::tests::{open as open_home, rows as sql_rows},
     },
-    store::{DomainPlace, LedgerUnavailable, agents::sequence::ANSWERS},
+    store::{
+        DomainPlace, LedgerUnavailable,
+        agents::{home::rows::CatalogTables, sequence::ANSWERS},
+    },
 };
 
 /// A private database with only the tables of the catalog.
@@ -205,6 +209,122 @@ async fn a_change_that_only_the_ledger_has_is_finished() {
         println!("{} finished, {} with a journal", finished[0], finished[1]);
         assert!(finished[0] > 6 && finished[1] > 3, "{finished:?}");
     }
+}
+
+/// The ledger's writer waits until this is sent something.
+async fn hold(ledger: &Ledger) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel();
+    let (held, holds) = tokio::sync::oneshot::channel();
+    let ledger = ledger.clone();
+    tokio::spawn(async move {
+        let work = move |_: &CoreTx<'_, CatalogTables>| {
+            held.send(()).unwrap();
+            wait.recv()?;
+            Ok(())
+        };
+        ledger.core(WriteClass::Control, work).await.unwrap();
+    });
+    holds.await.unwrap();
+    release
+}
+
+/// The caller goes away while its change is on the way to the ledger. Who
+/// needs the copy next waits for that commit, and has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_caller_has_gone_reaches_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let owner = OWNERS[0];
+    let store = store(dir).await;
+    sequence::seed(&store).await.unwrap();
+    store.migrate().await.unwrap();
+    let home = started(dir, &store).await;
+    move_to_home(dir, &store, &home).await;
+    let ledger = home.service.ledger().await.unwrap();
+    let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
+    let create = async |name: &'static str| {
+        let (store, definition) = (store.clone(), agent.definition.clone());
+        tokio::spawn(async move { store.create_agent(owner, name, &definition, None).await })
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(500));
+
+    let release = hold(&ledger).await;
+    let before = ledger_rows(dir);
+    let gone = create("gone").await;
+    pause().await;
+    gone.abort();
+    assert!(gone.await.unwrap_err().is_cancelled());
+    let reader = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            let result = store
+                .reserve_head_policy("session", owner, "agt-old", 1, &[])
+                .await;
+            drop(result);
+            store.main_catalog().await.unwrap()
+        })
+    };
+    let next = create("next").await;
+    pause().await;
+    // Nobody has answered from the copy that lacks it.
+    assert!(!reader.is_finished() && !next.is_finished());
+    assert!(ledger_rows(dir) == before);
+    release.send(()).unwrap();
+    let copy = reader.await.unwrap();
+    assert!(copy != before);
+    next.await.unwrap().unwrap();
+    in_step(dir, &store).await;
+    let names: Vec<_> = store.agents(owner).await.unwrap();
+    for name in ["gone", "next"] {
+        assert!(names.iter().any(|(_, agent)| agent.name == name), "{name}");
+    }
+
+    // The way back takes such a change along, or is refused.
+    let release = hold(&ledger).await;
+    let gone = create("late").await;
+    pause().await;
+    gone.abort();
+    let back = {
+        let (store, ledger) = (store.clone(), ledger.clone());
+        tokio::spawn(async move { store.return_catalog(&ledger).await })
+    };
+    pause().await;
+    assert!(!back.is_finished());
+    release.send(()).unwrap();
+    back.await.unwrap().unwrap();
+    assert_eq!(ledger_rows(dir), Domain::default());
+    let names: Vec<_> = store.agents(owner).await.unwrap();
+    assert!(names.iter().any(|(_, agent)| agent.name == "late"));
+}
+
+/// A copy that somebody has changed is refused once, and then repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_differs_is_repaired_by_the_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let owner = OWNERS[0];
+    let store = store(dir).await;
+    sequence::seed(&store).await.unwrap();
+    store.migrate().await.unwrap();
+    let home = started(dir, &store).await;
+    move_to_home(dir, &store, &home).await;
+    let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
+    let rows = ledger_rows(dir);
+    Connection::open(dir.join("main.sqlite"))
+        .unwrap()
+        .execute("UPDATE agents SET name='other' WHERE id='agt-old'", [])
+        .unwrap();
+    assert!(store.main_catalog().await.unwrap() != rows);
+    let create = || store.create_agent(owner, "new", &agent.definition, None);
+    let error = format!("{:#}", create().await.unwrap_err());
+    assert!(error.contains("different catalogs"), "{error}");
+    assert!(ledger_rows(dir) == rows);
+    create().await.unwrap();
+    in_step(dir, &store).await;
+    assert_eq!(
+        store.agent(owner, "agt-old").await.unwrap().unwrap().name,
+        agent.name
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
