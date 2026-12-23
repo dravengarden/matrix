@@ -50,7 +50,8 @@ reconcilable.
 Native roots, subagent observations and transcript anchors record their
 agent. Legacy subagent events are attributed through the session's agent
 activation segments, so an agent that is switched back keeps every segment.
-A root is released only by a change within its agent; an agent advance
+A root is released only by a change within its agent, and a replaced root is
+kept with its session (req-6d2x7p in session-deletion-lifecycle); an agent advance
 releases nothing and never adds the retired agent's native id to the
 cleared-native fence. Purge enqueue, rearm, purge `operation_id`, child-UUID
 guards and fork scopes use the attributed agent's Provider and account.
