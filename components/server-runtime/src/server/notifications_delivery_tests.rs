@@ -152,6 +152,16 @@ impl Rig {
     /// Start a Home and delivery like a Controller. With `switch` it is a
     /// later release, which moves the deliveries.
     async fn start(&mut self, switch: bool) {
+        // An effect that the last stop cut off still records that, beside the
+        // runtime, and holds the ledger until then.
+        if let Ok(lease) = std::fs::File::open(home_state(self.dir())) {
+            for _ in 0..500 {
+                if lease.try_lock().is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let home = open(self.dir()).await;
         if switch {
             connect(self.state(), Some(&home.service)).await;
