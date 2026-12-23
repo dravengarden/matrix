@@ -204,8 +204,12 @@ pub async fn tell(
         };
     }
     let end = match state {
-        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent => {
+        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent { turn_over: false } => {
             return Ok(Told::Queued);
+        }
+        NoticeState::Sent { turn_over: true } => {
+            store.settle_after_turn(session, &notice, now_ms).await?;
+            return Ok(Told::Over);
         }
         NoticeState::Unconfirmed => (NoticeDeliveryState::Unknown, "dispatch_unconfirmed"),
         NoticeState::Dropped => (NoticeDeliveryState::Consumed, "session_cleared"),

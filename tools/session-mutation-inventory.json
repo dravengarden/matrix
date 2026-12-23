@@ -699,6 +699,7 @@
     "setting:SESSION_TURN_GRANTS_PREFIX": 1
   },
   "components/server-runtime/src/server/managed_calls/moved_session.rs": {
+    "call:settle_after_turn": 1,
     "call:settle_told_notice": 2
   },
   "components/server-runtime/src/server/managed_calls/notice_delivery.rs": {
@@ -1525,7 +1526,9 @@
     "sql:update:managed_call_notices": 2
   },
   "components/store/src/store/managed_calls/notice_delivery/told.rs": {
-    "call:admit_managed_call": 1
+    "call:admit_managed_call": 1,
+    "call:project_actor_notices": 1,
+    "call:settle_told_notice": 1
   },
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {
     "call:commit_peer_notice_and_retire_watches": 2,

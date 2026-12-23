@@ -370,7 +370,11 @@ async fn a_row_ends_as_its_session_says() {
     for (state, result, end) in [
         (NoticeState::Waiting, Told::Queued, (Enqueued, None)),
         (NoticeState::Sending, Told::Queued, (Enqueued, None)),
-        (NoticeState::Sent, Told::Queued, (Enqueued, None)),
+        (
+            NoticeState::Sent { turn_over: false },
+            Told::Queued,
+            (Enqueued, None),
+        ),
         (
             NoticeState::Unconfirmed,
             Told::Over,
@@ -397,6 +401,15 @@ async fn a_row_ends_as_its_session_says() {
         assert_eq!(row(&store).await, (end.0, end.1.map(str::to_owned)));
         assert!(desk.0.lock().queued.is_empty(), "{state:?} is not queued");
     }
+
+    // Its rows decide once the turn is over. Unread rows decide nothing.
+    let (store, _dir) = waiting().await;
+    let desk = Fake::default();
+    let over = NoticeState::Sent { turn_over: true };
+    desk.0.lock().notices.insert(NOTICE.into(), over);
+    let unread = tell(&desk, &store, "parent", told(), 2).await;
+    assert!(unread.is_err(), "the transcript is not in the ledger");
+    assert_eq!(row(&store).await, (Enqueued, None));
 
     let (store, _dir) = waiting().await;
     let desk = Fake::default();
