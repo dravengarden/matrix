@@ -60,6 +60,15 @@ pub struct PendingDraftTransferCommit {
     active: bool,
     session_id: String,
     kind: DraftTransferKind,
+    /// See [`Hub::hold_restored_draft`].
+    hold: bool,
+}
+
+impl PendingDraftTransferCommit {
+    /// Hold the new row from the moment it appears.
+    pub const fn hold(&mut self) {
+        self.hold = true;
+    }
 }
 
 impl Drop for PendingDraftTransferCommit {
@@ -83,6 +92,41 @@ impl Drop for PendingDraftTransferCommit {
 }
 
 impl Hub {
+    /// Keep a draft that came back from the Trash as it is until the library
+    /// has ended the transfer. Everything that would change, send or remove a
+    /// draft looks at the same set. `draft` is the `cmid` of the row, or its ID
+    /// if it has none. Returns whether the session has it.
+    pub fn hold_restored_draft(&self, session_id: &str, draft: &str) -> bool {
+        self.with_restored_draft(session_id, draft, |s, id| {
+            s.activating_recovery_drafts.insert(id);
+        })
+    }
+
+    /// The library has ended the transfer.
+    pub fn release_restored_draft(&self, session_id: &str, draft: &str) {
+        self.with_restored_draft(session_id, draft, |s, id| {
+            s.activating_recovery_drafts.remove(&id);
+        });
+    }
+
+    fn with_restored_draft(
+        &self,
+        session_id: &str,
+        draft: &str,
+        change: impl FnOnce(&mut Session, String),
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        let is_it = |row: &&QueuedMessage| row.cmid.as_ref().unwrap_or(&row.id) == draft;
+        let Some(id) = s.drafts.iter().find(is_it).map(|row| row.id.clone()) else {
+            return false;
+        };
+        change(s, id);
+        true
+    }
+
     /// Reserve one authoritative session draft in `activating_recovery_drafts`
     /// after verifying full ordinary session mutability (live, non-trashed,
     /// non-closing, non-system, non-managed-child) so no concurrent edit,
@@ -182,6 +226,7 @@ impl Hub {
                     draft_id: draft_id.to_owned(),
                     had_schedule,
                 },
+                hold: false,
             },
         ))
     }
@@ -261,6 +306,7 @@ impl Hub {
                 active: true,
                 session_id: session_id.to_owned(),
                 kind: DraftTransferKind::Insert(Box::new(row)),
+                hold: false,
             },
         ))
     }
@@ -325,6 +371,9 @@ impl Hub {
                     DraftTransferKind::Insert(row) => {
                         if !s.drafts.iter().any(|m| m.id == row.id) {
                             s.drafts.push((**row).clone());
+                        }
+                        if commit.hold {
+                            s.activating_recovery_drafts.insert(row.id.clone());
                         }
                     }
                 }

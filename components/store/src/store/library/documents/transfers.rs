@@ -8,7 +8,6 @@ use super::{Changed, Draft, Facts, LibraryTables, Stored, decide, json, purge, s
 use crate::{
     actor_ledger::{Connection, CoreTx},
     store::{
-        Store,
         draft_documents::{DraftDocument, DraftResult},
         library::folders::Refused,
     },
@@ -274,23 +273,6 @@ pub fn begin(tx: &CoreTx<'_, LibraryTables>, transfer: &Transfer, now_ms: i64) -
         ],
     )?;
     Ok(())
-}
-
-impl Store {
-    /// What the main Store has decided about a transfer that an earlier process
-    /// left open: whether the draft has left the session, or is back in it.
-    ///
-    /// Until a transfer ends, the Hub keeps the row in the session from being
-    /// changed or sent. So nobody else can have removed it.
-    ///
-    /// # Errors
-    /// When the Store cannot be read. The draft then stays hidden.
-    pub async fn draft_transfer_decided(&self, transfer: &Transfer) -> Result<bool> {
-        let there = self
-            .session_has_draft(&transfer.session, &transfer.row_key)
-            .await?;
-        Ok(there == transfer.restore.is_some())
-    }
 }
 
 /// End a transfer as the session has decided.

@@ -26,6 +26,7 @@ use crate::{
 
 mod drafts;
 mod folders;
+mod transfers;
 mod trash;
 
 /// The directory a child process works in.

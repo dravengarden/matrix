@@ -21,11 +21,17 @@ pub(in crate::store) const NO_PENDING_PLUGIN_UNINSTALL: &str = " AND NOT EXISTS 
      WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
      AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
 
+/// The answers of a session go with it. So a purge waits until the library has
+/// acted on each one, also on a refusal.
+const NO_OPEN_DRAFT_TRANSFER: &str = " AND NOT EXISTS (SELECT 1 FROM session_draft_transfers AS transfer \
+     WHERE transfer.session_id = sessions.id AND transfer.ended_at_ms IS NULL)";
+
 /// Every purge guard: no session-owned work blocks purge and no Agent
-/// Provider Plugin uninstall is unfinished (alias-correlated on `sessions`).
+/// Provider Plugin uninstall is unfinished, and no draft is on its way
+/// (alias-correlated on `sessions`).
 #[must_use]
 pub(in crate::store) fn work_purge_guards() -> String {
-    format!("{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}")
+    format!("{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}")
 }
 
 /// `$1` session id: some session-owned work blocks Trash.
