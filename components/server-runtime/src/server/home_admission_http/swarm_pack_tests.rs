@@ -105,6 +105,12 @@ async fn a_swarm_adds_posts_claims_finishes_and_survives_a_restart() -> Result<(
     assert_eq!(started["kind"], "swarm.start_worker");
     assert_eq!(started["write"], false, "inherit is read-only");
 
+    // What happens today: the open swarm itself does not hold its coordinator's
+    // session. Only the subagent row of a worker does, and these are fakes.
+    let store = state.store.as_ref().unwrap();
+    assert!(store.session_work("lead").await?.is_empty());
+    assert!(!store.session_work_blocks_trash("lead").await?);
+
     let status = swarms::swarm_status(state, "lead").await.unwrap();
     let policy = SwarmLaunchPolicy {
         swarm_id: status.swarm.unwrap()["swarm_id"].as_str().unwrap().into(),
