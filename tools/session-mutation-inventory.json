@@ -1183,6 +1183,10 @@
   "components/server-runtime/src/server/swarms/effects.rs": {
     "call:stop_target": 1
   },
+  "components/server-runtime/src/server/swarms/hold.rs": {
+    "call:reset_work_leases": 1,
+    "call:take_work_lease": 2
+  },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1

@@ -305,6 +305,11 @@ lease whose work was never created ends after its deadline. While sessions are
 still in the main Store, a lease is a row that the `session_work` view also
 reads.
 
+An open swarm holds its coordinator's session this way, from before it opens
+until it has closed (`swarms/hold.rs`). The workers' sessions are held by their
+subagent rows. The start corrects the leases from the ledger, as a crash
+can leave one and a restored main Store can lack one.
+
 | Promise | Design |
 | --- | --- |
 | Trash keeps everything and accepts no work (req-6d2x7a) | Only a mark on the session. The idle worker hibernates |
