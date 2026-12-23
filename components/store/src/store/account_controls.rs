@@ -5,6 +5,7 @@
 //! lost between the durable state and the Machine command.
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::account_controls::transition::{self, Stored, bounded};
 use crate::account_controls::{AccountState, Control, Fence, FenceState, fence_operation_id};
 use crate::provider_account::AccountFenceAction;
 use crate::store::observed_sql as sql;
@@ -103,13 +104,6 @@ const fn action_name(action: AccountFenceAction) -> &'static str {
         AccountFenceAction::Stop => "stop",
         AccountFenceAction::Admit => "admit",
     }
-}
-
-fn bounded(text: &str, limit: usize) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(limit)
-        .collect()
 }
 
 impl Store {
@@ -246,28 +240,27 @@ macro_rules! implementation {
                 .fetch_optional(&mut *tx)
                 .await
                 .context("SELECT account control revision")?;
-                if change
-                    .expected_revision
-                    .is_some_and(|expected| expected != current.unwrap_or(0))
-                {
+                let Some(next) = transition::replace(
+                    current.unwrap_or(Stored::NONE.revision),
+                    change.expected_revision,
+                    (change.state, change.reason, change.until_ms),
+                ) else {
                     return Ok(None);
-                }
-                let revision = current.unwrap_or(0).saturating_add(1);
-                let reason = bounded(change.reason, 256);
+                };
                 let written = Control {
                     account_id: change.account_id.to_owned(),
                     owner_user_id: change.owner_user_id.to_owned(),
                     provider_id: change.provider_id.to_owned(),
-                    state: change.state,
-                    reason,
-                    until_ms: change.until_ms,
+                    state: next.state,
+                    reason: next.reason,
+                    until_ms: next.until_ms,
                     updated_at_ms: change.now_ms,
-                    revision,
+                    revision: next.revision,
                 };
                 write_control(&mut tx, &written).await?;
                 if let Some((action, machines)) = change.fence {
                     for machine in machines {
-                        write_fence(&mut tx, change.account_id, machine, action, revision, change.now_ms)
+                        write_fence(&mut tx, change.account_id, machine, action, next.revision, change.now_ms)
                             .await?;
                     }
                 }
@@ -297,64 +290,41 @@ macro_rules! implementation {
                 .fetch_optional(&mut *tx)
                 .await
                 .context("SELECT account control for raise")?;
-                let (current_state, current_reason, current_until, revision) = match current {
-                    Some((state, reason, until, revision)) => (
-                        AccountState::parse(&state).context("unknown stored account state")?,
+                let stored = match current {
+                    Some((state, reason, until_ms, revision)) => Stored {
+                        state: AccountState::parse(&state).context("unknown stored account state")?,
                         reason,
-                        until,
+                        until_ms,
                         revision,
-                    ),
-                    None => (AccountState::Ok, String::new(), None, 0),
+                    },
+                    None => Stored::NONE,
                 };
-                // Compared inside the transaction: an owner's block (or any
+                // Decided inside the transaction: an owner's block (or any
                 // more severe state) written meanwhile is never replaced.
-                let (next, reason, until) = raise.state;
-                let raised = current_state != AccountState::Blocked
-                    && next.severity() >= current_state.severity()
-                    && !crate::account_controls::claude_hold::keeps(
-                        (current_state, &current_reason),
-                        (next, reason),
-                    );
-                if !raised && !raise.stop_units {
+                let Some(next) =
+                    transition::raise(stored, raise.state, raise.stop_units, raise.now_ms)
+                else {
                     return Ok(false);
-                }
-                let (state, reason, until) = if raised
-                    && current_state == AccountState::RateLimited
-                    && next == AccountState::RateLimited
-                {
-                    // A second rate limit while one runs: another quota
-                    // group's refusal widens it to the whole account.
-                    let (reason, until) = crate::account_controls::merge_rate_limit(
-                        (&current_reason, current_until),
-                        (reason, until),
-                        raise.now_ms,
-                    );
-                    (next, bounded(&reason, 256), until)
-                } else if raised {
-                    (next, bounded(reason, 256), until)
-                } else {
-                    (current_state, current_reason, current_until)
                 };
-                let revision = revision.saturating_add(1);
                 let written = Control {
                     account_id: raise.account_id.to_owned(),
                     owner_user_id: raise.owner_user_id.to_owned(),
                     provider_id: raise.provider_id.to_owned(),
-                    state,
-                    reason,
-                    until_ms: until,
+                    state: next.state,
+                    reason: next.reason,
+                    until_ms: next.until_ms,
                     updated_at_ms: raise.now_ms,
-                    revision,
+                    revision: next.revision,
                 };
                 write_control(&mut tx, &written).await?;
-                if raise.stop_units || state.stops_units() {
+                if raise.stop_units || next.state.stops_units() {
                     for machine in raise.machines {
                         write_fence(
                             &mut tx,
                             raise.account_id,
                             machine,
                             AccountFenceAction::Stop,
-                            revision,
+                            next.revision,
                             raise.now_ms,
                         )
                         .await?;

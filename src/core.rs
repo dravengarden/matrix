@@ -111,7 +111,9 @@ pub use runtime_epoch_fence::RuntimeEpoch;
 mod runtime_reconciliation;
 mod session_trash;
 mod startup_failure;
+mod unread_history;
 pub use startup_failure::StartupFailureCleanup;
+pub use unread_history::HISTORY_UNAVAILABLE;
 mod session_triggers;
 mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
@@ -573,6 +575,8 @@ struct Session {
     log: Vec<Envelope>,
     /// Present until a restored cold tail has been installed under the Hub lock.
     cold_tail: Option<session_residency::ColdTail>,
+    /// Held because its history cannot be read; see [`unread_history`].
+    history_unavailable: bool,
     provider_auth_recovery_attempt: Option<(u64, u64)>,
     restored_context_has_user_message: Option<bool>,
     /// Soft heap estimate for `log`, maintained alongside canonical upserts so
@@ -2395,6 +2399,7 @@ impl Hub {
                         native_fork_staging: self.native_fork_staging(&id),
                         log,
                         cold_tail: cold.map(session_residency::ColdTail::new),
+                        history_unavailable: cold.is_some_and(|cold| cold.history_unavailable),
                         provider_auth_recovery_attempt: None,
                         restored_context_has_user_message: cold
                             .map(|projection| projection.context_has_user_message),
@@ -2470,7 +2475,10 @@ impl Hub {
         // Persist repaired pending lists so a retired continuation cannot return
         // after another restart and healed ids remain globally unique.
         for id in pending_dirty {
-            self.settle_restored_cancels(&id);
+            // A held session cannot show the answers yet.
+            if self.history_unavailable(&id).is_none() {
+                self.settle_restored_cancels(&id);
+            }
             self.emit_pending(&id);
         }
         self.persist_restored_config_preferences(config_preferences_dirty);
@@ -2660,6 +2668,7 @@ impl Hub {
         let mut meta = s.meta.clone();
         meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
+        meta.history_unavailable = s.history_reason();
         Some(SessionInfo {
             meta,
             event_count: s.event_count,
@@ -2958,6 +2967,7 @@ impl Hub {
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
+            history_unavailable: None,
             sidebar_detached: false,
             trigger: None,
             id: id.clone(),
@@ -3063,6 +3073,7 @@ impl Hub {
                     native_fork_staging: self.native_fork_staging(&id),
                     log: Vec::new(),
                     cold_tail: None,
+                    history_unavailable: false,
                     provider_auth_recovery_attempt: None,
                     restored_context_has_user_message: None,
                     log_bytes: 0,

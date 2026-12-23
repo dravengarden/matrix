@@ -16,10 +16,12 @@ use sha2::{Digest as _, Sha256};
 
 // The overview uses the same terminal set as the durable journal, not
 // a separate notion of success. Keep the bounded read and saturation count
-// on the exact same predicate.
+// on the exact same predicate. An operation whose staging was resolved keeps
+// its phase as evidence, but nobody has to act on it any more.
 macro_rules! unresolved_where {
     () => {
-        " WHERE service_id = $1 AND phase NOT IN ('completed', 'authentication_pending', 'aborted')"
+        " WHERE service_id = $1 AND phase NOT IN ('completed', 'authentication_pending', 'aborted') \
+         AND staging_resolved_at_ms IS NULL"
     };
 }
 
@@ -30,6 +32,32 @@ const UNRESOLVED_OVERVIEW_SQL: &str = concat!(
 );
 const RECENT_OVERVIEW_SQL: &str = "SELECT * FROM plugin_install_operations WHERE service_id = $1 \
      ORDER BY updated_at_ms DESC, created_at_ms DESC, operation_id DESC LIMIT $2";
+
+/// An operation that holds its slot, as in the index `plugin_install_open_slot`.
+/// Only these count against the limit. There is at most one for each Plugin of a
+/// Machine, so the limit cannot be reached by history.
+macro_rules! open_slot {
+    () => {
+        "phase NOT IN ('completed', 'authentication_pending', 'aborted') \
+         AND staging_resolved_at_ms IS NULL"
+    };
+}
+
+/// Rows read at once while the journal is checked at start.
+const RECOVERY_PAGE: i64 = 1024;
+
+/// The journal has no room. It was refused before anything was written, so no
+/// step can have been sent and the Plugin does not need a fence.
+#[derive(Debug)]
+pub struct InstallJournalFull;
+
+impl std::fmt::Display for InstallJournalFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the install journal has no room for another open operation")
+    }
+}
+
+impl std::error::Error for InstallJournalFull {}
 
 #[derive(sqlx::FromRow)]
 struct StagingResolutionRecord {
@@ -148,6 +176,13 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// Generation digests Devices still target: every open install operation
+    /// and the newest operation of each (Machine, Plugin), whatever its phase,
+    /// so Catalog retention keeps what an installed Device resolves.
+    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        dispatch!(self, plugin_install_generation_digests())
+    }
+
     pub async fn plugin_install_staging_resolution(
         &self,
         operation: &str,
@@ -377,6 +412,63 @@ impl Store {
     }
 }
 
+/// The whole journal, checked row by row. It only keeps what is open, so that its
+/// length does not matter.
+#[derive(Default)]
+struct History {
+    resolutions: std::collections::BTreeMap<String, InstallStagingResolutionReceipt>,
+    resolved: usize,
+    last_resolution: String,
+    last: String,
+    open: Vec<InstallOperation>,
+}
+
+impl History {
+    fn resolution(&mut self, record: StagingResolutionRecord) -> Result<()> {
+        let receipt = record.decode()?;
+        self.last_resolution
+            .clone_from(&receipt.intent.operation_id);
+        self.resolutions
+            .insert(self.last_resolution.clone(), receipt);
+        Ok(())
+    }
+
+    fn operation(&mut self, record: Record) -> Result<()> {
+        let marker = record.staging_resolved_at_ms;
+        let operation = record.decode()?;
+        self.last.clone_from(&operation.intent.operation_id);
+        match (marker, self.resolutions.get(&self.last)) {
+            (None, None) => {
+                if operation.holds_slot(false) {
+                    self.open.push(operation);
+                }
+            }
+            (Some(_), None) => {
+                anyhow::bail!("install staging resolution marker lost its audit")
+            }
+            (marker, Some(resolution)) => {
+                ensure!(
+                    marker == Some(resolution.resolved_at_ms)
+                        && resolution
+                            .intent
+                            .matches(&operation, &resolution.intent.observed_target)?,
+                    "install staging resolution does not match its operation"
+                );
+                self.resolved += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn open(self) -> Result<Vec<InstallOperation>> {
+        ensure!(
+            self.resolved == self.resolutions.len(),
+            "install staging resolution lost its operation"
+        );
+        Ok(self.open)
+    }
+}
+
 macro_rules! implement_journal {
     ($backend:ty, $durability:literal, $lock:literal, $contains:literal, $collation:literal) => {
         impl $backend {
@@ -453,17 +545,28 @@ macro_rules! implement_journal {
                 sql::query($lock).execute(&mut *tx).await?;
                 let now = chrono::Utc::now().timestamp_millis();
                 ensure!(now > 0 && now < intent.expires_at_ms, "install approval expired while waiting");
+                let (open, conflicts): (i64, i64) = sql::query_as(concat!(
+                    "SELECT (SELECT COUNT(*) FROM plugin_install_operations WHERE ", open_slot!(), "), \
+                     (SELECT COUNT(*) FROM plugin_install_operations \
+                        WHERE operation_id = $1 OR (machine_id = $2 AND plugin_id = $3 AND ", open_slot!(), ")) \
+                     + (SELECT COUNT(*) FROM plugin_uninstall_operations \
+                        WHERE machine_id = $2 AND plugin_id = $3 AND phase NOT IN ('completed', 'compensated', 'aborted'))"
+                )).bind(&intent.operation_id).bind(&intent.machine_id).bind(&intent.plugin_id)
+                    .fetch_one(&mut *tx).await?;
+                // A conflict proves another operation and keeps its own error.
+                ensure!(conflicts == 0, "install slot unavailable");
+                if open >= MAX_OPERATIONS {
+                    sql::rollback(tx).await?;
+                    return Err(InstallJournalFull.into());
+                }
                 let inserted = sql::query(
                     "INSERT INTO plugin_install_operations \
                      (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
-                     SELECT $1, $2, $3, $4, $5, $6, 'prepared', $7, $7 \
-                     WHERE (SELECT COUNT(*) FROM plugin_install_operations) < $8 \
-                       AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations \
-                         WHERE machine_id = $3 AND plugin_id = $4 AND phase NOT IN ('completed', 'compensated', 'aborted'))"
+                     VALUES ($1, $2, $3, $4, $5, $6, 'prepared', $7, $7)"
                 ).bind(&intent.operation_id).bind(&intent.service_id).bind(&intent.machine_id).bind(&intent.plugin_id)
                     .bind(document).bind(format!("{:x}", Sha256::digest(document.as_bytes())))
-                    .bind(now).bind(MAX_OPERATIONS).execute(&mut *tx).await?;
-                ensure!(inserted.rows_affected() == 1, "install slot unavailable or evidence capacity exhausted");
+                    .bind(now).execute(&mut *tx).await?;
+                ensure!(inserted.rows_affected() == 1, "install slot unavailable");
                 sql::commit(tx).await.context("committing install intent")
             }
 
@@ -512,19 +615,15 @@ macro_rules! implement_journal {
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(saved.intent == *intent && saved.phase == from, "install evidence changed");
-                let now = chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms);
-                InstallOperation {
-                    phase: to, problem,
-                    attention_from: (to == InstallPhase::NeedsAttention).then_some(from),
-                    updated_at_ms: now, ..saved
-                }.validate()?;
+                let now = chrono::Utc::now().timestamp_millis();
+                let next = saved.advanced(to, problem, now)?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $3, problem = $4, \
-                     attention_from = CASE WHEN $3 = 'needs_attention' THEN phase ELSE attention_from END, updated_at_ms = $5 \
+                     attention_from = $6, updated_at_ms = $5 \
                      WHERE operation_id = $1 AND phase = $2"
-                ).bind(&intent.operation_id).bind(from.as_str()).bind(to.as_str())
-                    .bind(problem.map(|p| serde_json::to_string(&p)).transpose()?)
-                    .bind(now).execute(&mut *tx).await?;
+                ).bind(&intent.operation_id).bind(from.as_str()).bind(next.phase.as_str())
+                    .bind(next.problem.map(|p| serde_json::to_string(&p)).transpose()?)
+                    .bind(next.updated_at_ms).bind(next.attention_from.map(InstallPhase::as_str)).execute(&mut *tx).await?;
                 ensure!(changed.rows_affected() == 1, "install phase changed");
                 sql::commit(tx).await.context("committing install progress")
             }
@@ -537,18 +636,8 @@ macro_rules! implement_journal {
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?;
                 let resolved = record.staging_resolved_at_ms.is_some();
                 let saved = record.decode()?;
-                ensure!(
-                    saved.intent == *intent && saved.phase == InstallPhase::NeedsAttention
-                        && saved.attention_from == Some(InstallPhase::Prepared)
-                        && saved.machine_receipt.is_none() && !resolved,
-                    "install was not retired before dispatch"
-                );
-                let aborted = InstallOperation {
-                    phase: InstallPhase::Aborted, problem: Some(InstallProblem::TransportNotSent),
-                    attention_from: None,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms), ..saved
-                };
-                aborted.validate()?;
+                ensure!(saved.intent == *intent, "install was not retired before dispatch");
+                let aborted = saved.unsent_aborted(resolved, chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = 'aborted', problem = $2, attention_from = NULL, updated_at_ms = $3 \
                      WHERE operation_id = $1 AND phase = 'needs_attention' AND attention_from = 'prepared'"
@@ -565,19 +654,8 @@ macro_rules! implement_journal {
                 sql::query($lock).execute(&mut *tx).await?;
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
-                ensure!(saved.intent == *intent && saved.phase == InstallPhase::Installing && saved.machine_receipt.is_none(), "install receipt compare-and-swap failed");
-                let (phase, problem) = match receipt.outcome {
-                    InstallOutcome::Applied { .. } => (InstallPhase::MachineAcknowledged, None),
-                    InstallOutcome::Rejected { .. } => (InstallPhase::Aborted, Some(InstallProblem::MachineRejected)),
-                    InstallOutcome::Pending { .. } | InstallOutcome::Unknown { .. } => (InstallPhase::NeedsAttention, Some(InstallProblem::UnknownMachineOutcome)),
-                };
-                let next = InstallOperation {
-                    phase, problem,
-                    attention_from: (phase == InstallPhase::NeedsAttention).then_some(InstallPhase::Installing),
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms),
-                    machine_receipt: Some(receipt.clone()), ..saved
-                };
-                next.validate()?;
+                ensure!(saved.intent == *intent, "install receipt compare-and-swap failed");
+                let next = saved.received(receipt.clone(), chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $2, problem = $3, attention_from = $4, updated_at_ms = $5, \
                      machine_receipt = $6, machine_receipt_sha256 = $7 \
@@ -599,22 +677,7 @@ macro_rules! implement_journal {
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&before.intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(saved == *before, "install reconciliation evidence changed");
-                let (phase, problem, attention_from) = match receipt.outcome {
-                    InstallOutcome::Applied { .. } => (InstallPhase::MachineAcknowledged, None, None),
-                    InstallOutcome::Rejected { .. } => (InstallPhase::Aborted, Some(InstallProblem::MachineRejected), None),
-                    InstallOutcome::Unknown { .. } if receipt.outcome.retryable_staging_failure() =>
-                        (InstallPhase::NeedsAttention, Some(InstallProblem::UnknownMachineOutcome), Some(InstallPhase::Installing)),
-                    InstallOutcome::Pending { .. } | InstallOutcome::Unknown { .. } => anyhow::bail!("nonterminal receipt cannot resolve installation"),
-                };
-                let next = InstallOperation {
-                    phase,
-                    problem,
-                    attention_from,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms),
-                    machine_receipt: Some(receipt.clone()),
-                    ..saved
-                };
-                next.validate()?;
+                let next = saved.reconciled(receipt.clone(), chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $2, problem = $3, attention_from = $8, updated_at_ms = $4, \
                      machine_receipt = $5, machine_receipt_sha256 = $6 \
@@ -633,55 +696,37 @@ macro_rules! implement_journal {
                 let mut tx = sql::begin(&self.pool).await?;
                 sql::query($durability).execute(&mut *tx).await?;
                 sql::query($lock).execute(&mut *tx).await?;
-                let rows = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations ORDER BY operation_id ASC LIMIT 4097")
-                    .fetch_all(&mut *tx).await?;
-                ensure!(rows.len() <= usize::try_from(MAX_OPERATIONS)?, "install recovery budget exceeded");
-                let resolution_markers = rows.iter()
-                    .filter_map(|record| record.staging_resolved_at_ms.map(|time| (record.operation_id.clone(), time)))
-                    .collect::<std::collections::BTreeMap<_, _>>();
-                let mut operations = rows.into_iter().map(Record::decode).collect::<Result<Vec<_>>>()?;
-                let resolution_rows = sql::query_as::<_, StagingResolutionRecord>(
-                    "SELECT * FROM plugin_install_staging_resolutions ORDER BY operation_id ASC LIMIT 4097"
-                ).fetch_all(&mut *tx).await?;
-                ensure!(resolution_rows.len() <= usize::try_from(MAX_OPERATIONS)?, "install staging resolution recovery budget exceeded");
-                let resolutions = resolution_rows.into_iter()
-                    .map(StagingResolutionRecord::decode)
-                    .collect::<Result<Vec<_>>>()?;
-                let mut resolved = std::collections::BTreeSet::new();
-                for resolution in resolutions {
-                    let operation = operations.iter()
-                        .find(|operation| operation.intent.operation_id == resolution.intent.operation_id)
-                        .context("install staging resolution lost its operation")?;
-                    ensure!(
-                        resolution.intent.matches(operation, &resolution.intent.observed_target)?
-                            && resolution_markers.get(&resolution.intent.operation_id) == Some(&resolution.resolved_at_ms)
-                            && resolved.insert(resolution.intent.operation_id.clone()),
-                        "install staging resolution does not match its operation"
-                    );
+                let mut history = History::default();
+                loop {
+                    let page = sql::query_as::<_, StagingResolutionRecord>(
+                        "SELECT * FROM plugin_install_staging_resolutions WHERE operation_id > $1 \
+                         ORDER BY operation_id ASC LIMIT $2"
+                    ).bind(&history.last_resolution).bind(RECOVERY_PAGE).fetch_all(&mut *tx).await?;
+                    if page.is_empty() { break; }
+                    for record in page { history.resolution(record)?; }
                 }
-                ensure!(
-                    resolved.len() == resolution_markers.len(),
-                    "install staging resolution marker lost its audit"
-                );
-                operations.retain(|op| {
-                    !op.phase.terminal() && !resolved.contains(&op.intent.operation_id)
-                });
+                loop {
+                    let page = sql::query_as::<_, Record>(
+                        "SELECT * FROM plugin_install_operations WHERE operation_id > $1 \
+                         ORDER BY operation_id ASC LIMIT $2"
+                    ).bind(&history.last).bind(RECOVERY_PAGE).fetch_all(&mut *tx).await?;
+                    if page.is_empty() { break; }
+                    for record in page { history.operation(record)?; }
+                }
+                let mut operations = history.open()?;
                 ensure!(operations.iter().all(|op| op.intent.service_id == service), "unfinished install belongs to another Service");
                 let now = chrono::Utc::now().timestamp_millis();
                 ensure!(now > 0, "invalid recovery time");
                 for op in &mut operations {
-                    if op.phase == InstallPhase::NeedsAttention { continue; }
+                    let next = op.clone().interrupted(now)?;
+                    if next == *op { continue; }
                     let changed = sql::query(
                         "UPDATE plugin_install_operations SET attention_from = phase, phase = 'needs_attention', problem = $2, updated_at_ms = $3 \
                          WHERE operation_id = $1 AND phase = $4"
                     ).bind(&op.intent.operation_id).bind(serde_json::to_string(&InstallProblem::Interrupted)?)
-                        .bind(now.max(op.updated_at_ms)).bind(op.phase.as_str()).execute(&mut *tx).await?;
+                        .bind(next.updated_at_ms).bind(op.phase.as_str()).execute(&mut *tx).await?;
                     ensure!(changed.rows_affected() == 1, "install recovery changed");
-                    op.attention_from = Some(op.phase);
-                    op.phase = InstallPhase::NeedsAttention;
-                    op.problem = Some(InstallProblem::Interrupted);
-                    op.updated_at_ms = now.max(op.updated_at_ms);
-                    op.validate()?;
+                    *op = next;
                 }
                 sql::commit(tx).await.context("committing install recovery fences")?;
                 Ok(operations)
@@ -705,6 +750,42 @@ implement_journal!(
     "BINARY"
 );
 
+impl PostgresStorage {
+    async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        sql::query_scalar(
+            "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
+             FROM plugin_install_operations \
+             WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
+             AND (phase NOT IN ('completed', 'aborted') \
+                  OR (machine_id, plugin_id, created_at_ms) IN ( \
+                      SELECT machine_id, plugin_id, max(created_at_ms) \
+                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list targeted Plugin generations")
+    }
+}
+
+impl SqliteStorage {
+    async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        sql::query_scalar(
+            "SELECT DISTINCT json_extract(intent, '$.generation_digest') \
+             FROM plugin_install_operations \
+             WHERE json_extract(intent, '$.generation_digest') IS NOT NULL \
+             AND (phase NOT IN ('completed', 'aborted') \
+                  OR (machine_id, plugin_id, created_at_ms) IN ( \
+                      SELECT machine_id, plugin_id, max(created_at_ms) \
+                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list targeted SQLite Plugin generations")
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod fill;
 #[cfg(test)]
 mod tests;
 

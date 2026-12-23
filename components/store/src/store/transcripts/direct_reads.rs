@@ -18,7 +18,7 @@ const OWN: &[&str] = &[
 /// How often each file names the tables. Lower a number, or remove the line,
 /// together with the query.
 const LEFT: &[(&str, usize)] = &[
-    ("store.rs", 13),
+    ("store.rs", 3),
     ("store/context_start.rs", 3),
     ("store/managed_calls.rs", 1),
     ("store/managed_calls/notice_delivery/projection.rs", 3),
@@ -31,7 +31,7 @@ const LEFT: &[(&str, usize)] = &[
     ("store/session_lineage/turns_and_receipts.rs", 10),
     ("store/session_metadata.rs", 1),
     ("store/session_widgets.rs", 4),
-    ("store/sqlite.rs", 18),
+    ("store/sqlite.rs", 8),
     ("store/sqlite/session_metadata.rs", 2),
     ("store/sqlite/startup.rs", 12),
     ("store/transcript_anchors.rs", 15),

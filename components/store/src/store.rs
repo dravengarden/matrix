@@ -136,6 +136,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
+pub use plugin_installations::InstallJournalFull;
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;
@@ -144,7 +145,10 @@ mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
 mod retired_ci;
-pub use restore::{AutomationTurnEvidence, RestoreIndexRow, RestoreTail, StartupSession};
+pub use restore::{
+    AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
+    TranscriptUnavailable,
+};
 mod sqlite;
 pub mod task_notifications;
 mod telemetry_bindings;
@@ -160,10 +164,7 @@ pub use copy::postgres_to_sqlite;
 use sqlite::SqliteStorage;
 
 use crate::agent_model::{Event, Status};
-use crate::model::{
-    Envelope, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin, bound_history_page,
-    question_summary_title,
-};
+use crate::model::{Envelope, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin};
 use crate::session_folders::SessionFolder;
 
 fn valid_machine_id(value: &str) -> bool {
@@ -1652,7 +1653,10 @@ impl Store {
         before_seq: u64,
         page_size: usize,
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        dispatch_storage!(self, history_page(session_id, before_seq, page_size))
+        self.transcript(session_id)
+            .await?
+            .history_page(before_seq, page_size)
+            .await
     }
 
     pub async fn question_page_before(
@@ -1660,7 +1664,10 @@ impl Store {
         session_id: &str,
         before_seq: u64,
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        dispatch_storage!(self, question_page_before(session_id, before_seq))
+        self.transcript(session_id)
+            .await?
+            .question_page_before(before_seq)
+            .await
     }
 
     pub async fn question_page_summaries(
@@ -1669,7 +1676,10 @@ impl Store {
         before_seq: Option<u64>,
         limit: usize,
     ) -> Result<(Vec<QuestionPageSummary>, Option<u64>, u64)> {
-        dispatch_storage!(self, question_page_summaries(session_id, before_seq, limit))
+        self.transcript(session_id)
+            .await?
+            .question_page_summaries(before_seq, limit)
+            .await
     }
 
     pub async fn question_page_at(
@@ -1677,7 +1687,10 @@ impl Store {
         session_id: &str,
         root_seq: u64,
     ) -> Result<Option<Vec<Envelope>>> {
-        dispatch_storage!(self, question_page_at(session_id, root_seq))
+        self.transcript(session_id)
+            .await?
+            .question_page_at(root_seq)
+            .await
     }
 
     pub async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
@@ -1879,19 +1892,6 @@ impl Store {
     /// and its active or retired agents. The historical name is retained.
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
         dispatch_storage!(self, deleted_session_generations())
-    }
-
-    /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
-    /// compensation may still reactivate the removed generation.
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        dispatch_storage!(self, unfinished_plugin_uninstalls())
-    }
-
-    /// Generation digests Devices still target: every open install operation
-    /// and the newest operation of each (Machine, Plugin), whatever its phase,
-    /// so Catalog retention keeps what an installed Device resolves.
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        dispatch_storage!(self, plugin_install_generation_digests())
     }
 
     pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
@@ -3380,318 +3380,6 @@ impl PostgresStorage {
         Ok(max
             .and_then(|value| u64::try_from(value).ok())
             .map_or(1, |value| value.saturating_add(1)))
-    }
-
-    /// Read one cursor-addressed history page directly from Postgres.
-    pub async fn history_page(
-        &self,
-        session_id: &str,
-        before_seq: u64,
-        page_size: usize,
-    ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        let before_i64 = i64::try_from(before_seq).context("history cursor overflow")?;
-        let limit = i64::try_from(page_size).context("history page size overflow")?;
-        let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
-        )
-        .bind(session_id)
-        .bind(before_i64)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT history page for {session_id}"))?;
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows.into_iter().rev() {
-            let mut payload = row.payload;
-            let cmid = crate::persistence::take_persisted_cmid(&mut payload);
-            match serde_json::from_value::<Event>(payload) {
-                Ok(event) => events.push(Envelope {
-                    session_id: session_id.to_owned(),
-                    seq: u64::try_from(row.seq).unwrap_or(0),
-                    event,
-                    cmid,
-                }),
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    session = %session_id,
-                    seq = row.seq,
-                    "skipping undecodable history event",
-                ),
-            }
-        }
-        let events = bound_history_page(events);
-        let oldest = events.first().map(|event| event.seq);
-        let reached_start = match oldest {
-            Some(seq) => !sql::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = $1 AND seq < $2)",
-            )
-            .bind(session_id)
-            .bind(i64::try_from(seq).unwrap_or(i64::MAX))
-            .fetch_one(&self.pool)
-            .await
-            .with_context(|| format!("SELECT history start for {session_id}"))?,
-            None => true,
-        };
-        let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(before_seq));
-        Ok((events, next_before_seq, reached_start))
-    }
-
-    /// Load the complete question page immediately preceding `before_seq`.
-    /// Unlike scrollback paging this deliberately follows the durable user
-    /// prompt boundary, so the reader does not repeatedly re-render partial
-    /// answer batches while looking for the preceding question.
-    pub async fn question_page_before(
-        &self,
-        session_id: &str,
-        before_seq: u64,
-    ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
-        let before_i64 = i64::try_from(before_seq).context("question cursor overflow")?;
-        let root = sql::query_scalar::<_, Option<i64>>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, \
-                 LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = $1 AND seq < $2 \
-             ) \
-             SELECT MAX(seq) FROM ordered \
-             WHERE payload->>'kind' = 'update' \
-               AND payload->'update'->>'sessionUpdate' = 'user_message_chunk' \
-               AND COALESCE(payload->'update'->>'autoResumed', 'false') <> 'true' \
-               AND COALESCE(payload->'update'->'promptOrigin'->>'actor', 'human') = 'human' \
-               AND POSITION('<system-reminder' IN LOWER(COALESCE(payload->'update'->'content'->>'text', ''))) = 0 \
-               AND BTRIM(COALESCE(payload->'update'->'content'->>'text', '')) \
-                   NOT IN ('/compact', '/compress') \
-               AND previous_update IS DISTINCT FROM 'user_message_chunk'",
-        )
-        .bind(session_id)
-        .bind(before_i64)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT previous question root for {session_id}"))?;
-        let Some(root) = root else {
-            return Ok((Vec::new(), None, true));
-        };
-        let turn_end = sql::query_scalar::<_, Option<i64>>(
-            "SELECT MIN(seq) FROM events \
-             WHERE session_id = $1 AND seq >= $2 AND seq < $3 \
-               AND payload->>'kind' = 'turn_end'",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(before_i64)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT question turn end for {session_id}"))?;
-        let page_end = turn_end
-            .and_then(|seq| seq.checked_add(1))
-            .unwrap_or(before_i64);
-        let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = $1 AND seq >= $2 AND seq < $3 ORDER BY seq",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(page_end)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT complete question page for {session_id}"))?;
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut payload = row.payload;
-            let cmid = crate::persistence::take_persisted_cmid(&mut payload);
-            match serde_json::from_value::<Event>(payload) {
-                Ok(event) => events.push(Envelope {
-                    session_id: session_id.to_owned(),
-                    seq: u64::try_from(row.seq).unwrap_or(0),
-                    event,
-                    cmid,
-                }),
-                Err(error) => tracing::warn!(
-                    %error,
-                    session = %session_id,
-                    seq = row.seq,
-                    "skipping undecodable question-page event",
-                ),
-            }
-        }
-        let root_u64 = u64::try_from(root).unwrap_or(0);
-        let has_earlier_root = sql::query_scalar::<_, bool>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, \
-                 LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = $1 AND seq < $2 \
-             ) \
-             SELECT EXISTS(SELECT 1 FROM ordered \
-               WHERE payload->>'kind' = 'update' \
-                 AND payload->'update'->>'sessionUpdate' = 'user_message_chunk' \
-                 AND COALESCE(payload->'update'->>'autoResumed', 'false') <> 'true' \
-                 AND COALESCE(payload->'update'->'promptOrigin'->>'actor', 'human') = 'human' \
-                 AND POSITION('<system-reminder' IN LOWER(COALESCE(payload->'update'->'content'->>'text', ''))) = 0 \
-                 AND BTRIM(COALESCE(payload->'update'->'content'->>'text', '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS DISTINCT FROM 'user_message_chunk')",
-        )
-        .bind(session_id)
-        .bind(root)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT earlier question root for {session_id}"))?;
-        Ok((
-            events,
-            has_earlier_root.then_some(root_u64),
-            !has_earlier_root,
-        ))
-    }
-
-    /// Return a cursor page of lightweight question roots. This query transfers
-    /// only the prompt text needed for the directory; answer payloads remain in
-    /// Postgres until the reader opens one page.
-    pub async fn question_page_summaries(
-        &self,
-        session_id: &str,
-        before_seq: Option<u64>,
-        limit: usize,
-    ) -> Result<(Vec<QuestionPageSummary>, Option<u64>, u64)> {
-        let before = before_seq
-            .map(i64::try_from)
-            .transpose()
-            .context("question summary cursor overflow")?;
-        let rows = sql::query_as::<_, (i64, String, i64, i64)>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, \
-                 LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = $1 \
-             ), roots AS ( \
-               SELECT seq, COALESCE(payload->'update'->'content'->>'text', '') AS title \
-               FROM ordered \
-               WHERE payload->>'kind' = 'update' \
-                 AND payload->'update'->>'sessionUpdate' = 'user_message_chunk' \
-                 AND COALESCE(payload->'update'->>'autoResumed', 'false') <> 'true' \
-                 AND COALESCE(payload->'update'->'promptOrigin'->>'actor', 'human') = 'human' \
-                 AND POSITION('<system-reminder' IN LOWER(COALESCE(payload->'update'->'content'->>'text', ''))) = 0 \
-                 AND BTRIM(COALESCE(payload->'update'->'content'->>'text', '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS DISTINCT FROM 'user_message_chunk' \
-             ), numbered AS ( \
-               SELECT seq, title, \
-                 ROW_NUMBER() OVER (ORDER BY seq) AS ordinal, \
-                 COUNT(*) OVER () AS total \
-               FROM roots \
-             ) \
-             SELECT seq, title, ordinal, total FROM numbered \
-             WHERE ($2::bigint IS NULL OR seq < $2) \
-             ORDER BY seq DESC LIMIT $3",
-        )
-        .bind(session_id)
-        .bind(before)
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT question summaries for {session_id}"))?;
-        let total = rows
-            .first()
-            .map_or(0, |row| u64::try_from(row.3).unwrap_or(0));
-        let next_before_seq = rows
-            .last()
-            .and_then(|row| (row.2 > 1).then(|| u64::try_from(row.0).unwrap_or(0)));
-        let mut pages = rows
-            .into_iter()
-            .map(|(seq, title, ordinal, _)| {
-                let ordinal = u64::try_from(ordinal).unwrap_or(u64::MAX);
-                QuestionPageSummary {
-                    id: u64::try_from(seq).unwrap_or(0),
-                    title: question_summary_title(&title, ordinal),
-                    ordinal,
-                }
-            })
-            .collect::<Vec<_>>();
-        pages.reverse();
-        Ok((pages, next_before_seq, total))
-    }
-
-    /// Load exactly one immutable question page by its user-message root.
-    pub async fn question_page_at(
-        &self,
-        session_id: &str,
-        root_seq: u64,
-    ) -> Result<Option<Vec<Envelope>>> {
-        let root = i64::try_from(root_seq).context("question root overflow")?;
-        let bounds = sql::query_as::<_, (i64, Option<i64>)>(
-            "WITH ordered AS ( \
-               SELECT seq, payload, \
-                 LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
-               FROM events WHERE session_id = $1 \
-             ), roots AS ( \
-               SELECT seq FROM ordered \
-               WHERE payload->>'kind' = 'update' \
-                 AND payload->'update'->>'sessionUpdate' = 'user_message_chunk' \
-                 AND COALESCE(payload->'update'->>'autoResumed', 'false') <> 'true' \
-                 AND COALESCE(payload->'update'->'promptOrigin'->>'actor', 'human') = 'human' \
-                 AND POSITION('<system-reminder' IN LOWER(COALESCE(payload->'update'->'content'->>'text', ''))) = 0 \
-                 AND BTRIM(COALESCE(payload->'update'->'content'->>'text', '')) \
-                     NOT IN ('/compact', '/compress') \
-                 AND previous_update IS DISTINCT FROM 'user_message_chunk' \
-             ), bounded AS ( \
-               SELECT seq, LEAD(seq) OVER (ORDER BY seq) AS next_seq FROM roots \
-             ) \
-             SELECT seq, next_seq FROM bounded WHERE seq = $2",
-        )
-        .bind(session_id)
-        .bind(root)
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("SELECT question page bounds for {session_id}:{root_seq}"))?;
-        let Some((start, end)) = bounds else {
-            return Ok(None);
-        };
-        let turn_end = sql::query_scalar::<_, Option<i64>>(
-            "SELECT MIN(seq) FROM events \
-             WHERE session_id = $1 AND seq >= $2 \
-               AND ($3::bigint IS NULL OR seq < $3) \
-               AND payload->>'kind' = 'turn_end'",
-        )
-        .bind(session_id)
-        .bind(start)
-        .bind(end)
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("SELECT question page turn end for {session_id}:{root_seq}"))?;
-        let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
-        let rows = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload FROM events \
-             WHERE session_id = $1 AND seq >= $2 AND ($3::bigint IS NULL OR seq < $3) \
-             ORDER BY seq",
-        )
-        .bind(session_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("SELECT question page at {session_id}:{root_seq}"))?;
-        let events = rows
-            .into_iter()
-            .filter_map(|row| {
-                let mut payload = row.payload;
-                let cmid = crate::persistence::take_persisted_cmid(&mut payload);
-                serde_json::from_value::<Event>(payload)
-                    .map(|event| Envelope {
-                        session_id: session_id.to_owned(),
-                        seq: u64::try_from(row.seq).unwrap_or(0),
-                        event,
-                        cmid,
-                    })
-                    .map_err(|error| {
-                        tracing::warn!(
-                            %error,
-                            session = %session_id,
-                            seq = row.seq,
-                            "skipping undecodable lazy question-page event",
-                        );
-                    })
-                    .ok()
-            })
-            .collect();
-        Ok(Some(events))
     }
 
     /// Insert a brand-new session. Caller is expected to set `next_seq = 0`
@@ -6168,32 +5856,6 @@ impl PostgresStorage {
         .fetch_all(&self.pool)
         .await
         .context("list PostgreSQL native login generations")
-    }
-
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
-             FROM plugin_install_operations AS operation \
-             WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
-             AND (operation.phase NOT IN ('completed', 'aborted') \
-                  OR operation.created_at_ms = ( \
-                      SELECT max(latest.created_at_ms) FROM plugin_install_operations AS latest \
-                      WHERE latest.machine_id = operation.machine_id \
-                      AND latest.plugin_id = operation.plugin_id))",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list targeted Plugin generations")
-    }
-
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished Plugin uninstalls")
     }
 
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
