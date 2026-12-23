@@ -738,8 +738,10 @@ transaction of the agent decides a replacement, and the folder part is a step of
 `library` that can be repeated:
 
 1. *Record.* `library` stores the operation under the operation ID of the
-   replacement: source agent, new agent, and each chosen folder with its
-   revision. The receipt of the agent does not name the source, so this is stored
+   replacement: the digest of the request, the source agent, and each chosen
+   folder with its revision. If the ID comes back with another digest, the answer
+   is `agent_conflict`, as today. The new agent is not recorded: each try makes a
+   new ID unless it adopts one. The receipt of the agent does not name the source, so this is stored
    before the agent transaction. From here until step 3 no folder changes. The
    answer lists **every** folder outside Trash that uses the source agent, with
    its revision, because the digest that the user confirmed covers all of them
@@ -747,11 +749,21 @@ transaction of the agent decides a replacement, and the folder part is a step of
 2. *Decide.* The transaction of the agent takes that list where it reads the
    folder table today and compares it with the confirmed one. It writes agents,
    routes and its receipt, and no folder.
-3. *Apply.* `library` asks for the receipt of this owner and operation. With a
-   receipt it writes `default_agent_id` and `_agent_epoch` into the chosen folders
-   and ends the operation in one commit. Without one it only ends it. If the
+3. *Apply.* `library` asks for the receipt of this owner and operation. If its
+   digest is the recorded one, `library` writes **the agent named in the receipt**
+   as `default_agent_id` and `_agent_epoch` into the chosen folders and ends the
+   operation in one commit. A receipt with another digest changes no folder: the
+   operation ends with `agent_conflict`. Without a receipt it only ends. If the
    answer cannot be read, the operation stays open and folders stay closed. Then
    the Hub publishes the folders.
+
+**"No receipt" counts only after the transaction of the agent has ended.** A
+request can be dropped or time out while that transaction still runs and commits
+later. Ending the operation then would replace the agent and leave its folders
+behind. So steps 2 and 3 run in a task of their own that a dropped request does
+not stop. The question for the receipt also takes the row lock that the agent
+transaction takes first, and so waits for one that still runs, also after a lost
+connection or a restart. Until the answer is there the operation stays open.
 
 A replacement does not raise `folder_revision`, and this stays so. A repeated
 step 3 therefore recognizes its own work by `default_agent_id` and
@@ -780,6 +792,17 @@ is refused when it is sent again.
 
 The agent side provides the question for the receipt, and takes the two lists as
 input. When agents move later, only the place of the decision changes.
+
+These tests do not exist yet; they come with the folders in `library`:
+
+- An operation ID that comes back with another digest gets `agent_conflict`, before
+  and after the first one has ended, and changes no folder.
+- After a second try with a new agent ID the folders name the agent of the receipt.
+- A request dropped while the agent transaction is held open, which then commits:
+  the operation stays open until then, and the folders get the new agent. If the
+  transaction rolls back, the operation ends and no folder changes.
+- A kill after each of the three steps, and between the commit of the agent and
+  step 3: after the start, agent and folders agree.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
