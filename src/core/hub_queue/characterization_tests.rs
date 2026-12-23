@@ -963,11 +963,12 @@ fn a_scheduled_draft_revives_a_crashed_session_with_an_empty_queue() {
 #[test]
 fn a_notice_waits_until_a_clear_a_move_or_a_fork_has_ended() {
     type Set = fn(&mut Session, bool);
-    let operations: [Set; 4] = [
+    let operations: [Set; 5] = [
         |s, on| s.clear_pending = on,
         |s, on| s.handoff_fences.transfer_pending = on,
         |s, on| s.handoff_fences.cancel_pending = on,
         |s, on| s.native_fork_staging = on,
+        |s, on| s.history_unavailable = on,
     ];
     let notice = "call-notice:one";
     for set in operations {

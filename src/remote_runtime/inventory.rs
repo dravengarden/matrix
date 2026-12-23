@@ -126,7 +126,9 @@ fn start_tail_read(shared: &Arc<Shared>, id: &str, reason: &'static str) {
                 Ok(_) => break,
                 Err(error) => {
                     tracing::warn!(%error, session = %id, "worker inventory hydration unavailable; retrying independently");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let held = shared.hub.history_unavailable(&id).is_some();
+                    let pause = if held { 10 } else { 2 };
+                    tokio::time::sleep(Duration::from_secs(pause)).await;
                 }
             }
         }
@@ -174,6 +176,10 @@ pub(super) fn defer_worker_event(
     {
         return Ok(Some(frame));
     }
+    if withhold_events(shared, &id) {
+        note_withheld(shared, &frame);
+        return Ok(None);
+    }
     let mut events = shared.pending_worker_events.lock();
     anyhow::ensure!(
         events
@@ -196,6 +202,47 @@ pub(super) fn defer_worker_event(
     drop(events);
     start_tail_read(shared, &id, "worker_event");
     Ok(None)
+}
+
+/// Whether the session's history cannot be read. Its events are then neither
+/// kept nor acknowledged: the Machine has them, and a full buffer would make it
+/// reconnect again and again, with every other session.
+fn withhold_events(shared: &Shared, id: &str) -> bool {
+    if shared.hub.history_unavailable(id).is_none() || !shared.hub.session_is_cold(id) {
+        return false;
+    }
+    let kept = shared.pending_worker_events.lock().remove(id);
+    for (frame, _) in kept.into_iter().flatten() {
+        note_withheld(shared, &frame);
+    }
+    true
+}
+
+/// No later event may be taken, and so acknowledge this one, before the Machine
+/// sends it again.
+fn note_withheld(shared: &Shared, frame: &Frame) {
+    if let Frame::WorkerEvent {
+        session_id,
+        worker_epoch,
+        runtime_seq,
+        ..
+    } = frame
+    {
+        let key = (session_id.clone(), worker_epoch.clone());
+        highwaters::record_unresolved_floor(shared, key, *runtime_seq);
+        shared.withheld_events.lock().insert(session_id.clone());
+    }
+}
+
+/// Have the Machine send the withheld events of a session that can be read
+/// again. It does so when it connects.
+fn replay_withheld(shared: &Shared) -> anyhow::Result<()> {
+    let withheld = shared.withheld_events.lock();
+    let back = withheld.iter().find(|id| !shared.hub.session_is_cold(id));
+    if let Some(id) = back {
+        anyhow::bail!("the history of {id} is available again; reconnecting for its events");
+    }
+    Ok(())
 }
 
 pub(super) async fn merge_worker_snapshots_with_protocol(
@@ -327,6 +374,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
     shared: &Arc<Shared>,
     writer: &mut W,
 ) -> anyhow::Result<()> {
+    replay_withheld(shared)?;
     native_admission::retry_awaiting_evidence(shared);
     drain_admitted_inventory(shared).await?;
     let ids: Vec<_> = shared
@@ -336,6 +384,9 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
         .cloned()
         .collect();
     for id in ids {
+        if withhold_events(shared, &id) {
+            continue;
+        }
         if shared.hub.session_is_cold(&id) || shared.pending_inventory.lock().contains_key(&id) {
             start_tail_read(shared, &id, "worker_event");
             continue;
