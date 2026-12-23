@@ -11,6 +11,7 @@ pub mod projectors;
 mod query;
 pub mod registry;
 pub mod registry_read;
+mod vela;
 
 use std::sync::Arc;
 
@@ -27,7 +28,9 @@ use crate::store::eval_facts::{
 pub fn install(
     state: &AppState,
     shutdown: watch::Receiver<bool>,
+    vela_url: &Option<String>,
 ) -> Result<Option<JoinHandle<()>>> {
+    let copy = vela_url.as_deref().map(vela::Copy::new).transpose()?;
     let Some(store) = &state.store else {
         return Ok(None);
     };
@@ -35,6 +38,9 @@ pub fn install(
         EvalsMode::parse(&state.service_config.get(&EVALS_MODE)).context("invalid evals mode")?;
     store.set_evals_mode(mode);
     let capture = EvalCapture::install(store.clone(), mode)?;
+    if let Some(copy) = copy.filter(|_| mode.enabled()) {
+        tokio::spawn(copy.run(store.clone(), state.shutdown.clone()));
+    }
     Ok(Some(tokio::spawn(
         async move { capture.run(shutdown).await },
     )))
