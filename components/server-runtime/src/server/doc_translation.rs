@@ -1,5 +1,6 @@
 //! HTTP routes for optional read-only English-to-Chinese document translation
 //! and cache management (`POST /api/doc-translation/blocks`,
+//! `POST /api/doc-translation/cached`,
 //! `DELETE /api/doc-translation/cache`, `GET /api/doc-translation/stats`).
 //!
 //! The Codex route runs on a Machine with the owner's named Codex account
@@ -34,6 +35,9 @@ use service::{BlockInput, FlightScope, TranslationCoordinator, codex_account_buc
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_BLOCKS_PER_REQUEST: usize = 64;
+/// A cache-only lookup calls no provider, so a reader can ask for a whole
+/// ordinary document at once.
+const MAX_CACHED_BLOCKS_PER_REQUEST: usize = 512;
 
 pub fn routes() -> Router<Arc<AppState>> {
     let coordinator = Arc::new(TranslationCoordinator::default());
@@ -41,6 +45,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/doc-translation/blocks",
             post(translate_blocks).layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
+        )
+        .route(
+            "/api/doc-translation/cached",
+            post(cached_blocks).layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
         )
         .route("/api/doc-translation/cache", delete(clear_cache))
         .route("/api/doc-translation/stats", get(stats))
@@ -136,6 +144,52 @@ pub(super) async fn load_preferences(state: &AppState, owner: &str) -> DocTransl
     }
 }
 
+fn too_many_blocks(limit: usize) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "error": {
+                "code": "too_many_blocks",
+                "message": format!("at most {limit} blocks per request")
+            }
+        })),
+    )
+        .into_response()
+}
+
+/// The verified cache hits among the blocks. It resolves no account, calls no
+/// provider and spends no budget; blocks without a hit are left out.
+async fn cached_blocks(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
+    Json(req): Json<TranslateRequest>,
+) -> Response {
+    if req.blocks.len() > MAX_CACHED_BLOCKS_PER_REQUEST {
+        return too_many_blocks(MAX_CACHED_BLOCKS_PER_REQUEST);
+    }
+    let prefs = load_preferences(&state, &auth.principal.user_id).await;
+    let route = RouteIdentity::from_preferences(&prefs);
+    let results = if prefs.enabled {
+        let target_lang = req
+            .target_lang
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| prefs.target_lang.clone());
+        service::cached_results(state.store.as_ref(), &route, &target_lang, &req.blocks).await
+    } else {
+        Vec::new()
+    };
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "provider_model": route.provider_model_label(),
+            "results": results,
+        })),
+    )
+        .into_response()
+}
+
 async fn translate_blocks(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
@@ -143,17 +197,7 @@ async fn translate_blocks(
     Json(req): Json<TranslateRequest>,
 ) -> Response {
     if req.blocks.len() > MAX_BLOCKS_PER_REQUEST {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "error": {
-                    "code": "too_many_blocks",
-                    "message": format!("at most {MAX_BLOCKS_PER_REQUEST} blocks per request")
-                }
-            })),
-        )
-            .into_response();
+        return too_many_blocks(MAX_BLOCKS_PER_REQUEST);
     }
     let prefs = load_preferences(&state, &auth.principal.user_id).await;
     let route = RouteIdentity::from_preferences(&prefs);

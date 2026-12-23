@@ -303,29 +303,27 @@ impl AcknowledgementCommands for Principals {
     }
 }
 
-/// Find the acknowledgements, also when there is no Home. Until this has
-/// succeeded nothing answers about them.
+/// Give the acknowledgements their actors, for the time when the ledger has them.
 pub async fn connect_acknowledgements(
     store: Option<&Store>,
     home: Option<&Arc<HomeAdmissionHttpService>>,
 ) {
-    let Some(store) = store else { return };
-    let ledger = match home {
-        Some(home) => home.ledger().await.map(|ledger| (home, ledger)),
-        None => None,
+    let (Some(store), Some(home)) = (store, home) else {
+        return;
     };
-    let commands = ledger
-        .as_ref()
-        .map(|(home, ledger)| (ledger, acknowledgement_commands(home)));
-    if let Err(error) = store.connect_acknowledgements(commands).await {
+    let Some(ledger) = home.ledger().await else {
+        return;
+    };
+    let commands = acknowledgement_commands(home);
+    if let Err(error) = store.connect_acknowledgements(&ledger, commands).await {
         tracing::error!(
             error = format!("{error:#}"),
-            "task acknowledgements did not move to the Home, or cannot be read"
+            "task acknowledgements are unavailable"
         );
     }
 }
 
-pub(super) fn acknowledgement_commands(
+fn acknowledgement_commands(
     home: &Arc<HomeAdmissionHttpService>,
 ) -> Arc<dyn AcknowledgementCommands> {
     Arc::new(Principals(Arc::downgrade(home)))

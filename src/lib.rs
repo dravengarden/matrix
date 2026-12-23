@@ -23,6 +23,8 @@ pub use matrix_store::account_controls;
 #[cfg(feature = "full")]
 pub use matrix_store::actor_ledger;
 #[cfg(feature = "full")]
+pub use matrix_store::file_origin;
+#[cfg(feature = "full")]
 pub mod acp;
 #[cfg(feature = "full")]
 pub mod acp_memory;

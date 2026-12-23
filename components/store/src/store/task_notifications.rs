@@ -204,10 +204,15 @@ impl Store {
         marker: &str,
         now_ms: i64,
     ) -> Result<()> {
-        if let Some(home) = self.acknowledgements.home()? {
-            return home
-                .acknowledge(owner, session_id, task_key, marker, now_ms)
-                .await;
+        let place = self.acknowledgements.place.stay().await?;
+        if place.home().is_some() {
+            let command = acknowledgements::Command::Acknowledge {
+                session: session_id.into(),
+                task_key: task_key.into(),
+                marker: marker.into(),
+                at_ms: now_ms,
+            };
+            return self.acknowledgements.command(owner, command).await;
         }
         dispatch!(
             self,
@@ -222,10 +227,10 @@ impl Store {
         task_key: &str,
         marker: &str,
     ) -> Result<bool> {
-        if let Some(home) = self.acknowledgements.home()? {
-            return home
-                .acknowledged([owner, session_id, task_key, marker])
-                .await;
+        let place = self.acknowledgements.place.stay().await?;
+        if let Some(home) = place.home() {
+            let key = [owner, session_id, task_key, marker];
+            return acknowledgements::acknowledged(home, key).await;
         }
         dispatch!(self, task_acknowledged(owner, session_id, task_key, marker))
     }
@@ -236,8 +241,9 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<Vec<(String, String)>> {
-        if let Some(home) = self.acknowledgements.home()? {
-            return home.of_session(owner, session_id).await;
+        let place = self.acknowledgements.place.stay().await?;
+        if let Some(home) = place.home() {
+            return acknowledgements::of_session(home, owner, session_id).await;
         }
         dispatch!(self, task_acknowledgements(owner, session_id))
     }

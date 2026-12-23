@@ -10,6 +10,7 @@ mod ledger;
 pub(super) use best_effort::Incidents;
 
 use super::eval_sources::{millis, read_source};
+use super::ledger_place::Stay;
 use super::{
     DiagnosticLogFilter, DiagnosticLogSummary, PostgresStorage, RuntimeIncident,
     RuntimeIncidentWrite, SqliteStorage, StorageBackend, Store, observed_sql as sql, strip_nul,
@@ -72,8 +73,9 @@ impl Store {
         after: (i64, &str),
         limit: i64,
     ) -> Result<Vec<ReceivedIncident>> {
-        if let Some(home) = self.incidents.place.home()? {
-            return ledger::received(&home, since, through, after, limit).await;
+        let place = self.incidents.place.stay().await?;
+        if let Some(home) = place.home() {
+            return ledger::received(home, since, through, after, limit).await;
         }
         Ok(read_source!(self, |pool, postgres| {
             let received = millis("i.received_at", postgres);
@@ -97,14 +99,23 @@ impl Store {
     }
 
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        if let Some(home) = self.incidents.place.home()? {
+        let place = self.incidents.place.stay().await?;
+        self.upsert_incident_at(&place, incident).await
+    }
+
+    async fn upsert_incident_at(
+        &self,
+        place: &Stay<'_>,
+        incident: &RuntimeIncidentWrite,
+    ) -> Result<()> {
+        if let Some(home) = place.home() {
             let machine = match &incident.session_id {
                 Some(session) if incident.machine_id.is_none() => {
                     self.machine_of_session(session).await?
                 }
                 _ => None,
             };
-            return ledger::upsert(&home, incident, machine).await;
+            return ledger::upsert(home, incident, machine).await;
         }
         dispatch_storage!(self, upsert_runtime_incident(incident))
     }
@@ -115,8 +126,20 @@ impl Store {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        if let Some(home) = self.incidents.place.home()? {
-            return ledger::recover(&home, session_id, recovered_at_ms, outcome).await;
+        let place = self.incidents.place.stay().await?;
+        self.recover_incident_at(&place, session_id, recovered_at_ms, outcome)
+            .await
+    }
+
+    async fn recover_incident_at(
+        &self,
+        place: &Stay<'_>,
+        session_id: &str,
+        recovered_at_ms: i64,
+        outcome: &str,
+    ) -> Result<u64> {
+        if let Some(home) = place.home() {
+            return ledger::recover(home, session_id, recovered_at_ms, outcome).await;
         }
         dispatch_storage!(
             self,
@@ -125,8 +148,9 @@ impl Store {
     }
 
     pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        if let Some(home) = self.incidents.place.home()? {
-            return ledger::newest(&home, limit.clamp(1, 500)).await;
+        let place = self.incidents.place.stay().await?;
+        if let Some(home) = place.home() {
+            return ledger::newest(home, limit.clamp(1, 500)).await;
         }
         dispatch_storage!(self, runtime_incidents(limit))
     }
@@ -149,7 +173,8 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        let home = self.incidents.place.home()?;
+        let place = self.incidents.place.stay().await?;
+        let home = place.home();
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 anyhow::ensure!(home.is_none(), "incidents move only from SQLite");
@@ -158,7 +183,7 @@ impl Store {
             StorageBackend::Sqlite(db) => {
                 let (since, until) = (filter.since_ms, filter.until_ms);
                 let incidents = match home {
-                    Some(home) => ledger::between(&home, since, until).await?,
+                    Some(home) => ledger::between(home, since, until).await?,
                     None => db.runtime_incidents_between(since, until).await?,
                 };
                 db.diagnostic_logs(filter, incidents).await
@@ -168,8 +193,9 @@ impl Store {
 
     /// An incident in the ledger, `None` if the main Store has them.
     pub(super) async fn moved_incident(&self, id: &str) -> Result<Option<Option<RuntimeIncident>>> {
-        Ok(match self.incidents.place.home()? {
-            Some(home) => Some(ledger::one(&home, id).await?),
+        let place = self.incidents.place.stay().await?;
+        Ok(match place.home() {
+            Some(home) => Some(ledger::one(home, id).await?),
             None => None,
         })
     }

@@ -7,10 +7,10 @@ const CASES: u32 = 400;
 const MACHINES: [&str; 5] = ["ovh", "hawk", "falcon", "sparrow", "never-named"];
 
 /// The same numbers on every machine.
-struct Numbers(u64);
+pub(super) struct Numbers(pub(super) u64);
 
 impl Numbers {
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -18,11 +18,11 @@ impl Numbers {
         usize::try_from(self.0 >> 33).unwrap() % limit
     }
 
-    fn percent(&mut self, share: usize) -> bool {
+    pub(super) fn percent(&mut self, share: usize) -> bool {
         self.below(100) < share
     }
 
-    fn policy(&mut self) -> Policy {
+    pub(super) fn policy(&mut self) -> Policy {
         Policy {
             agent_mode: [Mode::Disabled, Mode::Local, Mode::Remote, Mode::Either][self.below(4)],
             hosts_projects: self.percent(70),
@@ -42,7 +42,7 @@ fn bit(value: bool) -> char {
 }
 
 /// Everything a reader takes from a snapshot, except the random revision.
-fn answers(placement: &Configuration) -> String {
+pub(super) fn answers(placement: &Configuration) -> String {
     let mut line = String::new();
     for runtime in MACHINES {
         line.extend(MACHINES.map(|target| bit(placement.allows(runtime, target))));

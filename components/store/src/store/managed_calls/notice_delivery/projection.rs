@@ -1,6 +1,6 @@
 //! Live transcript event and transcript-clear projection into `managed_call_notices`.
 
-use super::moved::{Answers, Asks};
+use super::moved::{Answers, Asks, Queue};
 use super::{
     Result, accept_echo_sql, echo_origin_compatible, is_completed_turn_stop_reason, kind_key,
     kind_table, notice_kind_or_call,
@@ -167,8 +167,12 @@ macro_rules! project_events_fn {
                         .await?;
                 }
                 let kind = notice_kind_or_call(cmid);
-                let accept_sql = accept_echo_sql(cmid, $max_fn);
-                if echo_origin_compatible(kind, update) {
+                let actor = moved.is_some_and(|answers| answers.queue == Queue::Actor);
+                let accept_sql = accept_echo_sql(cmid, $max_fn, actor);
+                let named = update.get("promptOrigin").is_some_and(|origin| !origin.is_null());
+                if echo_origin_compatible(kind, update)
+                    && (named || !actor || !kind.rebindable())
+                {
                     sql::query(&accept_sql)
                         .bind(&envelope.session_id)
                         .bind(cmid)

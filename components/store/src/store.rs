@@ -70,6 +70,7 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
@@ -77,7 +78,6 @@ pub use in_flight_prompts::{
 };
 pub mod colocated_binding;
 pub mod colocated_recovery;
-mod ledger_place;
 mod managed_calls;
 mod memory_settings_migration;
 mod passkey_step_up;
@@ -532,11 +532,13 @@ pub struct Store {
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    origins: std::sync::Arc<crate::file_origin::Origins>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
     translations: std::sync::Arc<doc_translation_cache::Place>,
-    acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Place>,
+    acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
+    moved: std::sync::Arc<ledger_place::Places>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1396,6 +1398,27 @@ impl Store {
             StorageBackend::Postgres(storage) => storage.artifacts.clone(),
             StorageBackend::Sqlite(storage) => storage.artifacts.clone(),
         }
+    }
+
+    /// Which of the database files were restored, as far as this start knows.
+    #[must_use]
+    pub fn origins(&self) -> &std::sync::Arc<crate::file_origin::Origins> {
+        &self.origins
+    }
+
+    /// Record whether this Store was restored. Only the Controller that serves
+    /// it asks, before anything writes. `home` is the state directory of the
+    /// Home; PostgreSQL and a Store in memory stay unobserved.
+    pub async fn observe_origin(&self, home: std::path::PathBuf) -> Result<()> {
+        self.origins.locate(home);
+        let StorageBackend::Sqlite(storage) = &self.backend else {
+            return Ok(());
+        };
+        let Some(path) = storage.database_path.clone() else {
+            return Ok(());
+        };
+        let origins = std::sync::Arc::clone(&self.origins);
+        Ok(tokio::task::spawn_blocking(move || origins.observe_main(&path)).await?)
     }
 
     pub async fn migrate(&self) -> Result<()> {

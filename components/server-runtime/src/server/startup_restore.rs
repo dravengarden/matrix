@@ -478,8 +478,10 @@ pub async fn open_persistence(
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await
             .context("connecting database")?;
+        ledger::observe_origin(args, &store).await?;
         store.migrate().await.context("running migrations")?;
         ledger::locate_transcripts(args, &store).await?;
+        ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.
         provider_accounts::retirement::admit_store(provider_auth, &store, service_id)

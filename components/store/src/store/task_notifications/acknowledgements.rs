@@ -1,22 +1,25 @@
 //! What a user has seen of a session's tasks: in the main Store, or in the
 //! Home ledger, where the user's actor writes it.
 //!
-//! The ledger decides which. The main Store keeps a note, so that a start
-//! without the ledger refuses to answer from the rows a move left behind: they
-//! would report tasks as unseen, and push them again.
-use std::{future::Future, path::Path, pin::Pin, sync::Arc};
+//! Without the ledger a moved Store refuses to answer: the rows a move left
+//! behind would report tasks as unseen, and push them again.
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, PoisonError, RwLock},
+};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
 
 use crate::{
-    actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
+    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{self, Domain, Switch},
+        ledger_place::{Domain, Home, Place, main},
         observed_sql as sql,
     },
 };
@@ -65,69 +68,51 @@ pub trait AcknowledgementCommands: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 }
 
-#[derive(Clone)]
-pub(in crate::store) struct Home {
-    ledger: Ledger,
-    commands: Arc<dyn AcknowledgementCommands>,
+#[derive(Default)]
+pub(in crate::store) struct Acknowledgements {
+    pub(super) place: Place<AcknowledgementTables>,
+    /// Set at each opening of a Home.
+    commands: RwLock<Option<Arc<dyn AcknowledgementCommands>>>,
 }
 
-pub(in crate::store) type Place = ledger_place::Place<Home>;
-
-impl Home {
-    async fn read<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let ledger = self.ledger.clone();
-        spawn_blocking(move || ledger.read(read)).await?
+impl Acknowledgements {
+    /// The user's actor stores it.
+    pub(super) async fn command(&self, owner: &str, command: Command) -> Result<()> {
+        let commands = self.commands.read();
+        let commands = commands.unwrap_or_else(PoisonError::into_inner).clone();
+        let commands = commands.context("the Home is not open")?;
+        commands.acknowledge(owner, command).await
     }
+}
 
-    pub(super) async fn acknowledge(
-        &self,
-        owner: &str,
-        session: &str,
-        task_key: &str,
-        marker: &str,
-        at_ms: i64,
-    ) -> Result<()> {
-        let command = Command::Acknowledge {
-            session: session.into(),
-            task_key: task_key.into(),
-            marker: marker.into(),
-            at_ms,
-        };
-        self.commands.acknowledge(owner, command).await
-    }
+pub(super) async fn acknowledged(home: &Arc<Home>, key: [&str; 4]) -> Result<bool> {
+    let key = key.map(str::to_owned);
+    home.read::<AcknowledgementTables, _>(move |db| {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_acknowledgements_seen
+             WHERE owner=? AND session=? AND task_key=? AND marker=?)",
+            key,
+            |row| row.get(0),
+        )?)
+    })
+    .await
+}
 
-    pub(super) async fn acknowledged(&self, key: [&str; 4]) -> Result<bool> {
-        let key = key.map(str::to_owned);
-        self.read(move |db| {
-            Ok(db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM core_acknowledgements_seen
-                 WHERE owner=? AND session=? AND task_key=? AND marker=?)",
-                key,
-                |row| row.get(0),
-            )?)
-        })
-        .await
-    }
-
-    pub(super) async fn of_session(
-        &self,
-        owner: &str,
-        session: &str,
-    ) -> Result<Vec<(String, String)>> {
-        let key = [owner.to_owned(), session.to_owned()];
-        self.read(move |db| {
-            let mut query = db.prepare_cached(
-                "SELECT task_key,marker FROM core_acknowledgements_seen
-                 WHERE owner=? AND session=?",
-            )?;
-            let rows = query.query_map(key, |row| Ok((row.get(0)?, row.get(1)?)))?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        })
-        .await
-    }
+pub(super) async fn of_session(
+    home: &Arc<Home>,
+    owner: &str,
+    session: &str,
+) -> Result<Vec<(String, String)>> {
+    let key = [owner.to_owned(), session.to_owned()];
+    home.read::<AcknowledgementTables, _>(move |db| {
+        let mut query = db.prepare_cached(
+            "SELECT task_key,marker FROM core_acknowledgements_seen
+             WHERE owner=? AND session=?",
+        )?;
+        let rows = query.query_map(key, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })
+    .await
 }
 
 /// Store a command of `owner`.
@@ -150,96 +135,111 @@ pub fn store(tx: &CoreTx<'_, AcknowledgementTables>, owner: &str, command: &Comm
 
 type Row = (String, String, String, String, i64);
 
-fn all(db: &Connection) -> Result<Vec<Row>> {
-    let mut query =
-        db.prepare("SELECT owner,session,task_key,marker,at_ms FROM core_acknowledgements_seen")?;
-    let rows = query.query_map([], |row| {
-        Ok((
-            row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
-            row.get(3)?,
-            row.get(4)?,
-        ))
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
 impl Domain for AcknowledgementTables {
-    const WHAT: &'static str = "task acknowledgements";
-    const NOTE: &'static str = "acknowledgement_ledger:in_use";
     const FORMAT: u32 = ledger_format::ACKNOWLEDGEMENTS;
     type Rows = Vec<Row>;
 
-    async fn read(store: &Store) -> Result<Vec<Row>> {
-        const ALL: &str = "SELECT owner_user_id,session_id,task_key,marker,acknowledged_at_ms \
-             FROM task_acknowledgements";
-        Ok(match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
-        })
+    fn place(store: &Store) -> &Place<Self> {
+        &store.acknowledgements.place
     }
 
-    fn copy(tx: &CoreTx<'_, Self>, mut rows: Vec<Row>) -> Result<usize> {
-        for row in &rows {
-            tx.execute(
-                "INSERT INTO core_acknowledgements_seen VALUES(?,?,?,?,?)",
-                params![row.0, row.1, row.2, row.3, row.4],
-            )?;
-        }
-        let mut stored = all(tx)?;
+    async fn read_main(store: &Store) -> Result<Vec<Row>> {
+        const ALL: &str = "SELECT owner_user_id,session_id,task_key,marker,acknowledged_at_ms \
+             FROM task_acknowledgements";
+        let mut rows: Vec<Row> = main!(store, db, sql::query_as(ALL).fetch_all(&db.pool).await?);
         rows.sort_unstable();
-        stored.sort_unstable();
-        ensure!(rows == stored, "the ledger has other acknowledgements");
-        Ok(rows.len())
+        Ok(rows)
+    }
+
+    fn read(db: &Connection) -> Result<Vec<Row>> {
+        let mut query = db.prepare(
+            "SELECT owner,session,task_key,marker,at_ms FROM core_acknowledgements_seen",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        let mut rows = rows.collect::<Result<Vec<Row>, _>>()?;
+        rows.sort_unstable();
+        Ok(rows)
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, rows: &Vec<Row>, at_ms: i64) -> Result<()> {
+        for row in rows {
+            tx.prepare_cached("INSERT INTO core_acknowledgements_seen VALUES(?,?,?,?,?)")?
+                .execute(params![row.0, row.1, row.2, row.3, row.4])?;
+        }
+        tx.execute(
+            "INSERT INTO core_acknowledgements_moved VALUES(1,?,?)",
+            params![rows.len(), at_ms],
+        )?;
+        Ok(())
     }
 }
 
 impl Store {
-    /// Find out where the acknowledgements are, and move them if this release
-    /// and this host allow it. Call it once at a start, also without a Home.
-    /// If the ledger cannot tell, they are unavailable, never outdated.
+    /// Find out where the acknowledgements are, before anything reads them.
+    /// `home` is the state directory of the configured Home.
     ///
     /// # Errors
-    /// When either place cannot be read, or the move fails. A failed move
-    /// leaves them where they were.
+    /// When the main Store cannot be read.
+    pub async fn locate_acknowledgements(&self, home: Option<PathBuf>) -> Result<()> {
+        self.locate_domain::<AcknowledgementTables>(home).await
+    }
+
+    /// Give them the open Home, whose actors write them once they have moved.
+    ///
+    /// # Errors
+    /// When they are lost, or either place cannot be read.
     pub async fn connect_acknowledgements(
         &self,
-        home: Option<(&Ledger, Arc<dyn AcknowledgementCommands>)>,
+        ledger: &Ledger,
+        commands: Arc<dyn AcknowledgementCommands>,
     ) -> Result<()> {
-        self.connect_acknowledgements_as(home, self.switch::<AcknowledgementTables>())
+        *self
+            .acknowledgements
+            .commands
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(commands);
+        self.connect_domain::<AcknowledgementTables>(ledger).await?;
+        self.forget_acknowledgements_of_purged_sessions().await
+    }
+
+    /// Move them into the ledger, after `connect_acknowledgements`. There is no
+    /// way back.
+    ///
+    /// # Errors
+    /// `rollback_release_unverified` until this release and this host allow
+    /// it. A failure leaves them in the main Store.
+    pub async fn move_acknowledgements(
+        &self,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        self.move_domain::<AcknowledgementTables>(home, ledger, floor, ledger_format::WRITES)
             .await
     }
 
-    /// The start of a later release, which puts the format in use.
+    /// The move of a later release, which writes the format.
     ///
     /// # Errors
-    /// Like a start of this one.
+    /// Like `move_acknowledgements`.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn connect_acknowledgements_for_test(
+    pub async fn move_acknowledgements_for_test(
         &self,
-        home: (&Ledger, Arc<dyn AcknowledgementCommands>),
+        home: &Path,
+        ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
-        let switch = Some((floor, &[ledger_format::ACKNOWLEDGEMENTS] as &[u32]));
-        self.connect_acknowledgements_as(Some(home), switch).await
-    }
-
-    async fn connect_acknowledgements_as(
-        &self,
-        home: Option<(&Ledger, Arc<dyn AcknowledgementCommands>)>,
-        switch: Switch<'_>,
-    ) -> Result<()> {
-        let home = home.map(|(ledger, commands)| {
-            let handle = Home {
-                ledger: ledger.clone(),
-                commands,
-            };
-            (ledger, handle)
-        });
-        self.connect_domain::<AcknowledgementTables, _>(&self.acknowledgements, home, switch)
-            .await?;
-        self.forget_acknowledgements_of_purged_sessions().await
+        let writes = &[ledger_format::ACKNOWLEDGEMENTS];
+        self.move_domain::<AcknowledgementTables>(home, ledger, floor, writes)
+            .await
     }
 
     /// What a foreign key does in the main Store. Each purge of deleted
@@ -249,11 +249,12 @@ impl Store {
     /// When either place cannot be read, or the ledger cannot be written.
     pub async fn forget_acknowledgements_of_purged_sessions(&self) -> Result<()> {
         const EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
-        let Some(home) = self.acknowledgements.home()? else {
+        let place = self.acknowledgements.place.stay().await?;
+        let Some(home) = place.home() else {
             return Ok(());
         };
         let sessions: Vec<String> = home
-            .read(|db| {
+            .read::<AcknowledgementTables, _>(|db| {
                 let mut query =
                     db.prepare("SELECT DISTINCT session FROM core_acknowledgements_seen")?;
                 let rows = query.query_map([], |row| row.get(0))?;
@@ -262,16 +263,14 @@ impl Store {
             .await?;
         let mut gone = Vec::new();
         for session in sessions {
-            let exists: bool = match &self.backend {
-                StorageBackend::Postgres(db) => {
-                    let query = sql::query_scalar(EXISTS).bind(&session);
-                    query.fetch_one(&db.pool).await?
-                }
-                StorageBackend::Sqlite(db) => {
-                    let query = sql::query_scalar(EXISTS).bind(&session);
-                    query.fetch_one(&db.pool).await?
-                }
-            };
+            let exists: bool = main!(
+                self,
+                db,
+                sql::query_scalar(EXISTS)
+                    .bind(&session)
+                    .fetch_one(&db.pool)
+                    .await?
+            );
             if !exists {
                 gone.push(session);
             }
@@ -279,16 +278,15 @@ impl Store {
         if gone.is_empty() {
             return Ok(());
         }
-        home.ledger
-            .core::<AcknowledgementTables, _>(WriteClass::Control, move |tx| {
-                for session in &gone {
-                    tx.execute(
-                        "DELETE FROM core_acknowledgements_seen WHERE session=?",
-                        [session],
-                    )?;
-                }
-                Ok(())
-            })
-            .await
+        home.write::<AcknowledgementTables, _>(move |tx| {
+            for session in &gone {
+                tx.execute(
+                    "DELETE FROM core_acknowledgements_seen WHERE session=?",
+                    [session],
+                )?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

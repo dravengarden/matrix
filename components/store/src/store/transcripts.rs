@@ -8,6 +8,7 @@
 //!
 //! A [`Transcript`] is one snapshot. All its answers describe the same moment.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -260,6 +261,10 @@ macro_rules! on {
         }
     };
 }
+
+// Here, because it uses `on`.
+mod new_rows;
+pub use new_rows::{NewRow, NewRows};
 
 fn unsigned(value: i64) -> Result<u64> {
     u64::try_from(value).context("negative stored sequence")
@@ -565,7 +570,7 @@ enum As<'a> {
 
 /// The mark of one session in the main Store: a private key beside the Hub's
 /// settings, as in `creation_receipts`.
-pub(super) fn mark_key(session_id: &str) -> String {
+fn mark_key(session_id: &str) -> String {
     format!("transcript_ledger:session:{session_id}")
 }
 /// The last commit of the move may have happened. The ledger tells.
@@ -776,6 +781,40 @@ impl Store {
             .fetch_one(&db.pool)
             .await
             .context("ask where the transcript is")
+    }
+
+    /// Every session of this Store that may be in the ledger: with a mark, or
+    /// known to the ledger that was located. None when that ledger is missing or keeps no
+    /// transcripts.
+    pub(super) async fn sessions_beside_main(&self) -> Result<BTreeSet<String>> {
+        let marks = self.transcript_marks().await?;
+        let mut sessions: BTreeSet<_> = marks.into_iter().map(|(id, _)| id).collect();
+        if let Some(home) = self.transcripts.0.get() {
+            ensure!(
+                home.asked.load(Ordering::Acquire),
+                "the ledger cannot be read"
+            );
+            if home.in_use.load(Ordering::Acquire) {
+                let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
+                let moved: Vec<String> = sql::query_scalar(
+                    "SELECT session_id FROM core_transcript_sessions WHERE NOT importing",
+                )
+                .fetch_all(&mut *ledger)
+                .await?;
+                sessions.extend(moved);
+            }
+        }
+        if let StorageBackend::Sqlite(db) = &self.backend
+            && !sessions.is_empty()
+        {
+            let here: Vec<String> = sql::query_scalar("SELECT id FROM sessions")
+                .fetch_all(&db.pool)
+                .await
+                .context("list the sessions")?;
+            let here: BTreeSet<_> = here.into_iter().collect();
+            sessions.retain(|id| here.contains(id));
+        }
+        Ok(sessions)
     }
 
     /// The sessions with a mark, and what it says.

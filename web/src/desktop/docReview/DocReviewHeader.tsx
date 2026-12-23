@@ -94,7 +94,7 @@ function metaFacts(c: Controller, props: DocReviewProps) {
         : (props.provenance ?? c.reviewed.provenance)
       : undefined;
   const revision = c.reviewed.revisionLabel ?? c.reviewed.revision;
-  const translated = c.reading.mode !== "en" && !c.translation.degradedReason;
+  const translated = c.reading.mode !== "en" && !c.translation.englishOnly;
   return [
     ...(props.contextLabel ? [{ key: "context", text: props.contextLabel }] : []),
     {

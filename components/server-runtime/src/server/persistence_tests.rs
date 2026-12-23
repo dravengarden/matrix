@@ -73,7 +73,7 @@ pub(in crate::server) async fn move_incidents(
     let floor = root.join("floor.json");
     std::fs::write(&floor, r#"{"schema":1,"readerSchema":9}"#).unwrap();
     store
-        .connect_incidents_for_test(&ledger, &floor)
+        .move_incidents_for_test(&home, &ledger, &floor)
         .await
         .unwrap();
     ledger
@@ -91,7 +91,7 @@ async fn transcripts_are_stored_while_the_home_of_incidents_is_missing() {
     store.migrate().await.unwrap();
     store.insert_session(&session("fixture")).await.unwrap();
     move_incidents(&store, root.path()).await;
-    store.connect_incidents(None).await.unwrap();
+    store.locate_incidents(None).await.unwrap();
 
     let health = Arc::new(PersistenceHealth::default());
     let (sink, rx) = StoreSink::channel(16, health.clone());

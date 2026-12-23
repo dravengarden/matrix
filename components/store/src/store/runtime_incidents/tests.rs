@@ -180,14 +180,28 @@ fn floor(dir: &Path, reader: u32) -> PathBuf {
     path
 }
 
+/// The move of a later release.
+async fn move_out(store: &Store, ledger: &Ledger, dir: &Path, reader: u32) -> anyhow::Result<()> {
+    let floor = floor(dir, reader);
+    store
+        .move_incidents_for_test(&dir.join("home"), ledger, &floor)
+        .await
+}
+
+/// What a start does.
+async fn start(store: &Store, home: Option<(&Path, &Ledger)>) {
+    let path = home.map(|(path, _)| path.to_owned());
+    store.locate_incidents(path).await.unwrap();
+    if let Some((_, ledger)) = home {
+        store.connect_incidents(ledger).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn the_ledger_answers_like_the_main_store() {
     let dir = tempfile::tempdir().unwrap();
     let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
-    store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 9))
-        .await
-        .unwrap();
+    move_out(&store, &ledger, dir.path(), 9).await.unwrap();
     same_answers(&store).await;
     let left: i64 = main_rows(&store).await;
     assert_eq!(left, 0, "nothing was written to the main Store");
@@ -234,21 +248,20 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     let before = answers(&store).await;
 
     // Neither this release nor a host without the floor moves anything.
-    store.connect_incidents(Some(&ledger)).await.unwrap();
-    let refused = store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("rollback_release_unverified"));
+    let home = dir.path().join("home");
+    start(&store, Some((&home, &ledger))).await;
+    let this = store.move_incidents(&home, &ledger, &floor(dir.path(), 9));
+    let host = move_out(&store, &ledger, dir.path(), 8);
+    for refused in [this.await, host.await] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("rollback_release_unverified"));
+    }
     assert_eq!(answers(&store).await, before);
     store.upsert_runtime_incident(&open).await.unwrap();
     assert_eq!(main_rows(&store).await, 3);
     let before = answers(&store).await;
 
-    store
-        .connect_incidents_for_test(&ledger, &floor(dir.path(), 9))
-        .await
-        .unwrap();
+    move_out(&store, &ledger, dir.path(), 9).await.unwrap();
     assert_eq!(answers(&store).await, before);
     let recovered = store
         .recover_runtime_incident("gone", T + 10, "again")
@@ -257,10 +270,16 @@ async fn the_move_keeps_every_incident_and_happens_once() {
 
     // A later start of this release finds them, one without a Home refuses.
     let next = main_store(dir.path()).await;
-    next.connect_incidents(None).await.unwrap();
+    start(&next, None).await;
     assert!(next.runtime_incidents(1).await.is_err());
     assert!(next.upsert_runtime_incident(&open).await.is_err());
-    next.connect_incidents(Some(&ledger)).await.unwrap();
+    // Before the Home is open they can be read, and a new one is lost at once.
+    next.locate_incidents(Some(home.clone())).await.unwrap();
+    assert_eq!(answers(&next).await, answers(&store).await);
+    assert!(next.upsert_runtime_incident(&open).await.is_err());
+    next.note_runtime_incident(&open).await.unwrap();
+    assert_eq!(next.incident_writes_lost(), 1);
+    start(&next, Some((&home, &ledger))).await;
     assert_eq!(answers(&next).await, answers(&store).await);
     assert_eq!(one(&next, "c").await.state, "recovered");
 }
@@ -269,10 +288,7 @@ async fn the_move_keeps_every_incident_and_happens_once() {
 async fn moved(dir: &Path) -> (Store, rusqlite::Connection) {
     let store = main_store(dir).await;
     let ledger = ledger(dir);
-    store
-        .connect_incidents_for_test(&ledger, &floor(dir, 9))
-        .await
-        .unwrap();
+    move_out(&store, &ledger, dir, 9).await.unwrap();
     let db = rusqlite::Connection::open(dir.join("home/home.sqlite3")).unwrap();
     (store, db)
 }

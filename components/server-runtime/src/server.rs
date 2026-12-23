@@ -122,6 +122,7 @@ pub mod local_operator;
 pub mod machine_lanes;
 pub mod machine_post_edit;
 pub mod managed_calls;
+pub mod moved_rows;
 pub mod native_configuration;
 pub mod notifications;
 pub use matrix_server_auth::server::operator_approval;

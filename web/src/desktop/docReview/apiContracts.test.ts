@@ -4,6 +4,7 @@ import { fetchSpecIndex, fetchSpecFile, fetchSpecBlob, pinSpec } from "../../api
 import {
   translateDocBlocks,
   clearDocTranslationCache,
+  lookupDocTranslations,
   updateDocTranslationPreferences,
 } from "../../api/docTranslationApi";
 
@@ -48,11 +49,14 @@ test("translation batches send exact canonical source and hashes, never abort di
     const blocks = [{ id: "b1", block_hash: "hash", en_markdown: "MUST preserve English" }];
     await translateDocBlocks(blocks);
     await clearDocTranslationCache("route");
+    await lookupDocTranslations(blocks);
     assert.equal(calls[0]![0], "/api/doc-translation/blocks");
     assert.deepEqual(JSON.parse(String(calls[0]![1]?.body)), { target_lang: "zh-CN", blocks });
     assert.equal(calls[0]![1]?.signal, undefined);
     assert.equal(calls[1]![0], "/api/doc-translation/cache?route_hash=route");
     assert.equal(calls[1]![1]?.method, "DELETE");
+    assert.equal(calls[2]![0], "/api/doc-translation/cached");
+    assert.deepEqual(JSON.parse(String(calls[2]![1]?.body)), { target_lang: "zh-CN", blocks });
   } finally {
     globalThis.fetch = original;
   }

@@ -331,7 +331,7 @@
     "code_api::check_routes": "code.checks",
     "code_api::search_routes": "code.search",
     "code_buffers::routes": "exception:native \u2014 browser-owned unsaved buffers, navigation and file synchronization stay with native code tools and the Code UI.",
-    "doc_translation::routes": "exception:browser \u2014 viewport block translation and cache clearing serve the browser bilingual reader; typed translation preferences are exposed via preferences.get('doc_translation') and preferences.update.",
+    "doc_translation::routes": "exception:browser \u2014 viewport block translation, cached lookup and cache clearing serve the browser bilingual reader; typed translation preferences are exposed via preferences.get('doc_translation') and preferences.update.",
     "external_intake::routes": "exception:host \u2014 external automation intake surface authenticated by a host-configured Bearer token; agents operate inside sessions via MCP.",
     "home_admission_http::routes": "exception:host \u2014 opt-in HomeAdmission v1 session admission, signed netmap revocation intake, and node-level status require authenticated host or peer transport outside agent MCP calls.",
     "mcp_bindings::routes": "exception:identity \u2014 session MCP policy writes are owner-authorized CAS and launch preparation is Controller-owned; agents observe bindings through configuration.read('mcp').",

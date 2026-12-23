@@ -358,7 +358,17 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be read.
     pub async fn notifications_may_have_moved(&self) -> Result<bool> {
-        self.ledger_may_have(IN_USE).await
+        const QUERY: &str = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1)";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+            StorageBackend::Sqlite(db) => {
+                let query = sql::query_scalar(QUERY).bind(IN_USE);
+                query.fetch_one(&db.pool).await?
+            }
+        })
     }
 
     /// Note what the ledger says, or before the move that it may soon have them.
@@ -366,7 +376,19 @@ impl Store {
     /// # Errors
     /// When the main Store cannot be written.
     pub async fn note_notifications_moved(&self, moved: bool) -> Result<()> {
-        self.note_ledger_has(IN_USE, moved).await
+        const FORGET: &str = "DELETE FROM settings WHERE key=$1";
+        const NOTE: &str =
+            "INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO NOTHING";
+        let query = if moved { NOTE } else { FORGET };
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query(query).bind(IN_USE).execute(&db.pool).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Move the pending deliveries into the ledger, once this release puts

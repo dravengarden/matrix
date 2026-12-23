@@ -52,7 +52,7 @@ function SnapshotScroller({
       {children}
       {translation.degradedReason && bilingual && (
         <Notice tone="neutral">
-          English only —{" "}
+          {translation.englishOnly ? "English only" : "Some text stays in English"} —{" "}
           {translationDegradedMessage(translation.degradedReason, translation.degradedMessage)}
         </Notice>
       )}

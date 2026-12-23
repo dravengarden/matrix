@@ -116,7 +116,7 @@ Not constants, but keys of the same table:
 | Keys | What they are | Target | Stage |
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
-| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use`, `acknowledgement_ledger:in_use`, `signal_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
+| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
 ## Hub memory per session (`struct Session`)

@@ -11,7 +11,7 @@ use crate::server::{
     home_admission_http::startup::OpenedHomeAdmission,
     peer_notices::tests::fixture,
     principal::{
-        self, acknowledgement_commands,
+        self,
         tests::{open, state as home_state},
     },
 };
@@ -548,7 +548,16 @@ async fn what_was_seen_or_removed_meanwhile_is_not_pushed_again() {
     }
 }
 
-/// The start of a later release, which moves the acknowledgements.
+/// What a start does with the acknowledgements, with or without its Home.
+async fn start_acknowledgements(rig: &Rig, with_home: bool) {
+    let home = with_home.then(|| home_state(rig.dir()));
+    rig.store().locate_acknowledgements(home).await.unwrap();
+    let service = &rig.home.as_ref().unwrap().0.service;
+    let store = rig.state().store.as_ref();
+    principal::connect_acknowledgements(store, with_home.then_some(service)).await;
+}
+
+/// The move of a later release.
 async fn move_acknowledgements(rig: &Rig, reader: u32) -> anyhow::Result<()> {
     let floor = rig.dir().join("floor.json");
     std::fs::write(
@@ -558,9 +567,8 @@ async fn move_acknowledgements(rig: &Rig, reader: u32) -> anyhow::Result<()> {
     .unwrap();
     let service = &rig.home.as_ref().unwrap().0.service;
     let ledger = service.ledger().await.unwrap();
-    let home = (&ledger, acknowledgement_commands(service));
     rig.store()
-        .connect_acknowledgements_for_test(home, &floor)
+        .move_acknowledgements_for_test(&home_state(rig.dir()), &ledger, &floor)
         .await
 }
 
@@ -572,6 +580,7 @@ fn seen_in_ledger(rig: &Rig) -> i64 {
 #[tokio::test]
 async fn acknowledgements_answer_alike_in_the_ledger() {
     let mut rig = Rig::new(false).await;
+    start_acknowledgements(&rig, true).await;
     move_acknowledgements(&rig, 8).await.unwrap();
     super::tests::acknowledgement_contract(rig.store(), OWNER_ID, "s").await;
     assert_eq!(seen_in_ledger(&rig), 3);
@@ -595,9 +604,7 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
     see(&rig, "task:fail-1").await.unwrap();
 
     // Neither this release nor a host without the floor moves anything.
-    let service = rig.home.as_ref().unwrap().0.service.clone();
-    let state = rig.state().clone();
-    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    start_acknowledgements(&rig, true).await;
     let refused = move_acknowledgements(&rig, 6).await.unwrap_err();
     assert!(refused.to_string().contains("rollback_release_unverified"));
     assert_eq!(seen_in_ledger(&rig), 0);
@@ -612,14 +619,14 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
     assert_eq!(rig.deliveries().await, ["fail-3 phone sent 0"]);
 
     // A later start of this release finds them, one without a Home refuses.
-    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    start_acknowledgements(&rig, true).await;
     assert!(seen(&rig, "task:fail-2").await.unwrap());
-    principal::connect_acknowledgements(state.store.as_ref(), None).await;
+    start_acknowledgements(&rig, false).await;
     assert!(seen(&rig, "task:fail-1").await.is_err());
     assert!(see(&rig, "task:fail-4").await.is_err());
 
     // They go away with their session.
-    principal::connect_acknowledgements(state.store.as_ref(), Some(&service)).await;
+    start_acknowledgements(&rig, true).await;
     rig.store().delete_session("s").await.unwrap();
     rig.store()
         .forget_acknowledgements_of_purged_sessions()
@@ -632,7 +639,6 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
         .await
         .unwrap();
     assert_eq!(seen_in_ledger(&rig), 0);
-    drop(service);
     rig.stop().await;
 }
 

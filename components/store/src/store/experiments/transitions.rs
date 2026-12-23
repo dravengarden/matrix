@@ -1,7 +1,10 @@
 //! What Evals reads of experiments: their audited changes, oldest first.
 use anyhow::Result;
 
-use crate::store::{Store, eval_sources::read_source, observed_sql as sql};
+use super::ledger::ExperimentTables;
+use crate::store::{
+    Store, eval_sources::read_source, ledger_place::Domain as _, observed_sql as sql,
+};
 
 #[derive(sqlx::FromRow)]
 pub struct ExperimentTransition {
@@ -18,6 +21,20 @@ impl Store {
         after: i64,
         limit: i64,
     ) -> Result<Vec<ExperimentTransition>> {
+        let place = ExperimentTables::place(self).stay().await?;
+        if let Some(home) = place.home() {
+            let rows = home.audit_after(after, limit).await?;
+            return Ok(rows
+                .into_iter()
+                .map(|row| ExperimentTransition {
+                    id: row.id,
+                    experiment_id: row.experiment_id,
+                    after_revision: row.after_revision,
+                    action: row.action,
+                    ts_ms: row.ts_ms,
+                })
+                .collect());
+        }
         Ok(read_source!(self, |pool, _postgres| {
             sql::query_as(
                 "SELECT id, experiment_id, after_revision, action, ts_ms FROM experiment_audit_log

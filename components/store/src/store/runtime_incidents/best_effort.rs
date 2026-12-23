@@ -14,8 +14,8 @@ use std::{
 use anyhow::{Result, anyhow};
 use tokio::time::Instant;
 
-use super::ledger;
-use crate::store::{RuntimeIncidentWrite, Store};
+use super::ledger::SignalTables;
+use crate::store::{RuntimeIncidentWrite, Store, ledger_place::Place};
 
 /// The time that one write may take, with its retries.
 const LIMIT: Duration = Duration::from_secs(2);
@@ -27,7 +27,7 @@ const CAUTIOUS_LIMIT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(in crate::store) struct Incidents {
-    pub(super) place: ledger::Place,
+    pub(super) place: Place<SignalTables>,
     lost: AtomicU64,
     last_loss: Mutex<Option<Instant>>,
 }
@@ -46,8 +46,15 @@ impl Incidents {
         what: &str,
         write: impl Fn() -> W,
     ) -> Option<T> {
-        // Without the Home there is no retry: only another start brings it back.
-        let error = if let Err(error) = self.place.home() {
+        // Without an open Home a retry is of no use.
+        let closed = match self.place.stay().await {
+            Err(error) => Some(error),
+            Ok(place) => {
+                let home = place.home().filter(|home| !home.is_open());
+                home.map(|_| anyhow!("the Home is not open"))
+            }
+        };
+        let error = if let Some(error) = closed {
             error
         } else {
             let (limit, retries) = if self.cautious() {
@@ -96,8 +103,10 @@ impl Store {
     /// # Errors
     /// When the main Store has the incidents and cannot write.
     pub async fn note_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        if matches!(self.incidents.place.home(), Ok(None)) {
-            return self.upsert_runtime_incident(incident).await;
+        if let Ok(place) = self.incidents.place.stay().await
+            && place.home().is_none()
+        {
+            return self.upsert_incident_at(&place, incident).await;
         }
         let write = || self.upsert_runtime_incident(incident);
         self.incidents.bounded(&incident.id, write).await;
@@ -115,10 +124,14 @@ impl Store {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        let write = || self.recover_runtime_incident(session_id, recovered_at_ms, outcome);
-        if matches!(self.incidents.place.home(), Ok(None)) {
-            return write().await;
+        if let Ok(place) = self.incidents.place.stay().await
+            && place.home().is_none()
+        {
+            return self
+                .recover_incident_at(&place, session_id, recovered_at_ms, outcome)
+                .await;
         }
+        let write = || self.recover_runtime_incident(session_id, recovered_at_ms, outcome);
         let recovered = self.incidents.bounded(session_id, write).await;
         Ok(recovered.unwrap_or_default())
     }

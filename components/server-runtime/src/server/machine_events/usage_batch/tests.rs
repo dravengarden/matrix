@@ -144,12 +144,14 @@ async fn broken_usage_waits_on_the_machine_until_its_incident_is_stored() {
         crate::server::persistence_tests::move_incidents(store, fixture._root.path()).await;
     let batch = sorted(vec![broken(1), event(2, "claude")], &["claude"]);
 
-    store.connect_incidents(None).await.unwrap();
+    store.locate_incidents(None).await.unwrap();
     let refused = settle(store, "hawk", EPOCH, PRODUCER, &batch).await;
     assert!(refused.is_err(), "acknowledged without a copy");
     assert_eq!(store.incident_writes_lost(), 0);
 
-    store.connect_incidents(Some(&ledger)).await.unwrap();
+    let home = fixture._root.path().join("home");
+    store.locate_incidents(Some(home)).await.unwrap();
+    store.connect_incidents(&ledger).await.unwrap();
     assert_eq!(fixture.settle(&batch).await, Settled::Stored(Some(2)));
     assert_eq!(fixture.counted("claude").await, 1);
     let kept = store.runtime_incidents(9).await.unwrap();

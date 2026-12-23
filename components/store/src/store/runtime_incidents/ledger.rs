@@ -1,25 +1,25 @@
 //! Incidents in the Home ledger. Core writes them itself: an incident is a
 //! record, and no actor decides anything about it.
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use rusqlite::{OptionalExtension as _, params};
-use tokio::task::spawn_blocking;
 
 use super::{ReceivedIncident, merge_jsonb_values};
 use crate::{
-    actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
+    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
         RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
-        ledger_place::{self, Domain, Switch},
+        ledger_place::{Domain, Home, Place},
         observed_sql as sql, strip_nul, strip_nul_str,
     },
 };
 
-pub(super) type Place = ledger_place::Place<Ledger>;
-
-struct SignalTables;
+pub(in crate::store) struct SignalTables;
 
 impl CoreTables for SignalTables {
     const NAME: &'static str = "signal";
@@ -64,8 +64,8 @@ const COLUMNS: &str = "id,occurred_at_ms,received_at_ms,updated_at_ms,source,cla
      evidence_start_ms,evidence_end_ms,detail,recovered_at_ms,recovery_outcome";
 
 /// A row as it is stored, with its detail as text.
-#[derive(Debug, PartialEq, sqlx::FromRow)]
-pub(super) struct Row {
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub(in crate::store) struct Row {
     id: String,
     occurred_at_ms: i64,
     received_at_ms: i64,
@@ -154,12 +154,14 @@ fn put(tx: &CoreTx<'_, SignalTables>, row: &Row) -> Result<()> {
 }
 
 impl Domain for SignalTables {
-    const WHAT: &'static str = "incidents";
-    const NOTE: &'static str = "signal_ledger:in_use";
     const FORMAT: u32 = ledger_format::INCIDENTS;
     type Rows = Vec<Row>;
 
-    async fn read(store: &Store) -> Result<Vec<Row>> {
+    fn place(store: &Store) -> &Place<Self> {
+        &store.incidents.place
+    }
+
+    async fn read_main(store: &Store) -> Result<Vec<Row>> {
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("the ledger takes incidents only from SQLite");
         };
@@ -167,15 +169,19 @@ impl Domain for SignalTables {
         Ok(sql::query_as(&query).fetch_all(&db.pool).await?)
     }
 
-    fn copy(tx: &CoreTx<'_, Self>, read: Vec<Row>) -> Result<usize> {
-        for row in &read {
+    fn read(db: &Connection) -> Result<Vec<Row>> {
+        rows(db, "ORDER BY id", [])
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, rows: &Vec<Row>, at_ms: i64) -> Result<()> {
+        for row in rows {
             put(tx, row)?;
         }
-        ensure!(
-            read == rows(tx, "ORDER BY id", [])?,
-            "the ledger has other incidents"
-        );
-        Ok(read.len())
+        tx.execute(
+            "INSERT INTO core_signal_moved VALUES(1,?,?)",
+            params![rows.len(), at_ms],
+        )?;
+        Ok(())
     }
 }
 
@@ -207,21 +213,13 @@ impl TryFrom<Row> for RuntimeIncident {
     }
 }
 
-async fn read<T: Send + 'static>(
-    ledger: &Ledger,
-    read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let ledger = ledger.clone();
-    spawn_blocking(move || ledger.read(read)).await?
-}
-
 fn incidents(rows: Vec<Row>) -> Result<Vec<RuntimeIncident>> {
     rows.into_iter().map(TryInto::try_into).collect()
 }
 
 /// `machine` is what the session says, for an incident that names none.
 pub(super) async fn upsert(
-    ledger: &Ledger,
+    home: &Arc<Home>,
     incident: &RuntimeIncidentWrite,
     machine: Option<String>,
 ) -> Result<()> {
@@ -251,77 +249,77 @@ pub(super) async fn upsert(
         recovered_at_ms: None,
         recovery_outcome: None,
     };
-    ledger
-        .core::<SignalTables, _>(WriteClass::Control, move |tx| {
-            let stored: Option<String> = tx
-                .query_row(
-                    "SELECT detail FROM core_signal_incidents WHERE id=?",
-                    [&row.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let stored = stored.map(|text| serde_json::from_str(&text)).transpose()?;
-            row.detail = merge_jsonb_values(stored, update).to_string();
-            put(tx, &row)
-        })
-        .await
+    home.write::<SignalTables, _>(move |tx| {
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT detail FROM core_signal_incidents WHERE id=?",
+                [&row.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let stored = stored.map(|text| serde_json::from_str(&text)).transpose()?;
+        row.detail = merge_jsonb_values(stored, update).to_string();
+        put(tx, &row)
+    })
+    .await
 }
 
 pub(super) async fn recover(
-    ledger: &Ledger,
+    home: &Arc<Home>,
     session: &str,
     at_ms: i64,
     outcome: &str,
 ) -> Result<u64> {
     let (session, outcome) = (session.to_owned(), outcome.to_owned());
     let now = chrono::Utc::now().timestamp_millis();
-    ledger
-        .core::<SignalTables, _>(WriteClass::Control, move |tx| {
-            let recovered = tx.execute(
-                "UPDATE core_signal_incidents SET state='recovered',recovered_at_ms=?,
+    home.write::<SignalTables, _>(move |tx| {
+        let recovered = tx.execute(
+            "UPDATE core_signal_incidents SET state='recovered',recovered_at_ms=?,
                     recovery_outcome=?,updated_at_ms=?
                  WHERE session_id=? AND source='controller' AND state='active'",
-                params![at_ms, outcome, now, session],
-            )?;
-            Ok(u64::try_from(recovered)?)
-        })
-        .await
+            params![at_ms, outcome, now, session],
+        )?;
+        Ok(u64::try_from(recovered)?)
+    })
+    .await
 }
 
-pub(super) async fn newest(ledger: &Ledger, limit: i64) -> Result<Vec<RuntimeIncident>> {
-    let rows = read(ledger, move |db| {
+pub(super) async fn newest(home: &Arc<Home>, limit: i64) -> Result<Vec<RuntimeIncident>> {
+    let rows = home.read::<SignalTables, _>(move |db| {
         rows(db, "ORDER BY occurred_at_ms DESC LIMIT ?", [limit])
     });
     incidents(rows.await?)
 }
 
 pub(super) async fn between(
-    ledger: &Ledger,
+    home: &Arc<Home>,
     since_ms: i64,
     until_ms: i64,
 ) -> Result<Vec<RuntimeIncident>> {
-    let rows = read(ledger, move |db| {
+    let rows = home.read::<SignalTables, _>(move |db| {
         let range = [since_ms, until_ms];
         rows(db, "WHERE occurred_at_ms BETWEEN ? AND ?", range)
     });
     incidents(rows.await?)
 }
 
-pub(super) async fn one(ledger: &Ledger, id: &str) -> Result<Option<RuntimeIncident>> {
+pub(super) async fn one(home: &Arc<Home>, id: &str) -> Result<Option<RuntimeIncident>> {
     let id = id.to_owned();
-    let rows = read(ledger, move |db| rows(db, "WHERE id=?", [id])).await?;
+    let rows = home
+        .read::<SignalTables, _>(move |db| rows(db, "WHERE id=?", [id]))
+        .await?;
     Ok(incidents(rows)?.pop())
 }
 
 pub(super) async fn received(
-    ledger: &Ledger,
+    home: &Arc<Home>,
     since: i64,
     through: i64,
     after: (i64, &str),
     limit: i64,
 ) -> Result<Vec<ReceivedIncident>> {
     let (at, id) = (after.0, after.1.to_owned());
-    let rows = read(ledger, move |db| {
+    let rows = home.read::<SignalTables, _>(move |db| {
         rows(
             db,
             "WHERE received_at_ms BETWEEN ? AND ? AND (received_at_ms,id)>(?,?)
@@ -344,30 +342,45 @@ pub(super) async fn received(
 }
 
 impl Store {
-    /// Find out where the incidents are, and move them if this release and
-    /// this host allow it. Call it once at a start, also without a Home.
+    /// Find out where the incidents are, before anything writes one. `home` is
+    /// the state directory of the configured Home.
     ///
     /// # Errors
-    /// When either place cannot be read, or the move fails. A failed move
-    /// leaves them where they were.
-    pub async fn connect_incidents(&self, home: Option<&Ledger>) -> Result<()> {
-        self.connect_incidents_as(home, self.switch::<SignalTables>())
+    /// When the main Store cannot be read.
+    pub async fn locate_incidents(&self, home: Option<PathBuf>) -> Result<()> {
+        self.locate_domain::<SignalTables>(home).await
+    }
+
+    /// Give incidents that are in the ledger the open Home.
+    ///
+    /// # Errors
+    /// When they are lost.
+    pub async fn connect_incidents(&self, ledger: &Ledger) -> Result<()> {
+        self.connect_domain::<SignalTables>(ledger).await
+    }
+
+    /// Move the incidents into the ledger. There is no way back.
+    ///
+    /// # Errors
+    /// `rollback_release_unverified` until this release and this host allow
+    /// it. A failure leaves them in the main Store.
+    pub async fn move_incidents(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
+        self.move_domain::<SignalTables>(home, ledger, floor, ledger_format::WRITES)
             .await
     }
 
-    /// The start of a later release, which puts the format in use.
+    /// The move of a later release, which writes the format.
     ///
     /// # Errors
-    /// Like a start of this one.
+    /// Like `move_incidents`.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn connect_incidents_for_test(&self, home: &Ledger, floor: &Path) -> Result<()> {
-        let switch = Some((floor, &[ledger_format::INCIDENTS] as &[u32]));
-        self.connect_incidents_as(Some(home), switch).await
-    }
-
-    async fn connect_incidents_as(&self, home: Option<&Ledger>, switch: Switch<'_>) -> Result<()> {
-        let home = home.map(|ledger| (ledger, ledger.clone()));
-        self.connect_domain::<SignalTables, _>(&self.incidents.place, home, switch)
+    pub async fn move_incidents_for_test(
+        &self,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        self.move_domain::<SignalTables>(home, ledger, floor, &[ledger_format::INCIDENTS])
             .await
     }
 }
