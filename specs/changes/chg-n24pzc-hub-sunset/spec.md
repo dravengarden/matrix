@@ -2516,6 +2516,10 @@ ledger and later `auth.sqlite3`. Decided on 2026-12-23.
    counter is accepted only if the witness has nothing about it, and if there is no
    witness at all only in a Home that has its `home-epoch.json` or is being set up.
    Every other file without a counter was restored.
+4. **A new Home** opens after the main Store was observed, so its directory already
+   has a witness. It counts as new only if nothing else is in the directory, the
+   witness knows no ledger and the main Store was not restored. A main Store with a
+   counter and no witness had a Home before; the missing floors are then refused.
 
 `restored_since(file, epoch)` compares the last restore of the file with the epoch
 the domain has dealt with, which the domain keeps in its own rows. It compares for
