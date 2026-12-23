@@ -354,9 +354,13 @@ answer, only the wrong one. These exist today:
 | Query | Reads | Effect |
 | --- | --- | --- |
 | `store/eval_sources/` | 12 or more tables of all domains with SQL | Each move silently empties a source of Evals. Only the `events` part is being moved |
-| `eval_sources/context.rs`, origin of a session | `automation_runs` | Moved to the ledger. The session of a run counts as a normal session. None has run on Hawk since |
+| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. Next: the Store's own answer, once the transcript reader is integrated |
 
-`swarm_members` is read in the same file, in `child_capacity.rs`,
+Two tables look like such readers and are not. `automation_runs` in
+`eval_sources/context.rs` only names the origin of a session when its execution
+binding does not, and the binding of a run says it.
+
+`swarm_members` is read there, in `child_capacity.rs`,
 `provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code
 writes it any more, and nothing is missing: a Swarm worker starts as a subagent
 and is in `subagent_sessions`, which each of these queries reads as well. They
