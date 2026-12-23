@@ -634,3 +634,63 @@ test("askController reports only a number that answers this question", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { askCompletedCalls, readCompletedCallCounts, readLedgerCalls } from "./field.ts";
+
+test("completed calls come from the Controller by page, or not at all", () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-audit-"));
+  try {
+    const binary = join(dir, "controller");
+    const asks = (body: string) => {
+      writeFileSync(binary, `#!/bin/sh\necho "$*" >> ${dir}/asked\n${body}\n`, { mode: 0o755 });
+      return askCompletedCalls(binary, "/home-ledger", "/main.sqlite3")!;
+    };
+    const entry = (overrides: object) => ({
+      created_at_ms: 1500,
+      provider: "codex",
+      purpose: "review",
+      model: "m",
+      effort: "high",
+      risk: "routine",
+      selection: null,
+      tokens: 5,
+      uncached: 1,
+      ran_ms: 90_000,
+      verdict: "approve",
+      findings: 0,
+      reused: false,
+      ...overrides,
+    });
+    const page = (calls: object[], next: string | null, since = 1000) =>
+      `echo '${JSON.stringify({ since_ms: since, calls, next })}'`;
+    const first = page([entry({}), entry({ reused: true }), entry({ model: null })], "7");
+    const second = page([entry({ created_at_ms: 2500, purpose: "analysis", ran_ms: null })], null);
+    const ask = asks(`case "$*" in *"--after 7") ${second};; *) ${first};; esac`);
+    const { created_at_ms: _, ran_ms: __, reused: ___, ...expected } = entry({});
+    assertEquals(readLedgerCalls("/none", 1000, ["review"], ask), [{ ...expected, minutes: 1.5 }]);
+    assertEquals(readLedgerCalls("/none", 1000, ["analysis"], ask)[0]?.minutes, null);
+    assertEquals(readCompletedCallCounts("/none", 1000, 2000, ask), { codex: 2 });
+    assertEquals(readCompletedCallCounts("/none", 1000, 3000, ask), { codex: 3 });
+    const question =
+      "model-audit completed-calls --database-url sqlite:///main.sqlite3 --home /home-ledger --since-ms 1000";
+    // The window was read once, in two pages.
+    assertEquals(
+      readFileSync(join(dir, "asked"), "utf8"),
+      `${question}\n${question} --after 7\n`,
+    );
+    const fails = (run: () => unknown) => {
+      try {
+        run();
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const wrong = ["exit 2", "echo no", "echo '{}'", page([], null, 999), page([], "7")];
+    for (const body of wrong) assertEquals(fails(() => asks(body)(1000)), true);
+    assertEquals(askCompletedCalls(undefined, undefined, "/main.sqlite3"), undefined);
+    assertEquals(fails(() => askCompletedCalls(binary, undefined, "/main.sqlite3")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
