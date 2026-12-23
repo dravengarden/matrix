@@ -332,13 +332,17 @@ pub async fn api_observability_overview(
             .overview(sources, scope, query)
             .await
         {
-            Ok(value) => Json(project_signal_domains(
-                value,
-                extended_signal_domains(&headers),
-                "anomaly_rollups",
-                "omitted_anomaly_rollups",
-            ))
-            .into_response(),
+            Ok(value) => {
+                let mut value = project_signal_domains(
+                    value,
+                    extended_signal_domains(&headers),
+                    "anomaly_rollups",
+                    "omitted_anomaly_rollups",
+                );
+                value["native_purge"] =
+                    super::native_conversation_gc::overview(state.store.as_ref()).await;
+                Json(value).into_response()
+            }
             Err(error) => analytical_read_error(error),
         },
     )

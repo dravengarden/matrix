@@ -207,7 +207,7 @@ async fn sqlite_persistence_stop_reaps_real_gc_and_claim_before_writer_drain() {
         let machines = Arc::new(crate::machine_control::MachineControl::new(
             crate::service_identity::ServiceIdentity::fixture(),
         ));
-        let gc = NativeGc::new(store.clone(), f.hub.clone(), machines);
+        let gc = NativeGc::new(store.clone(), f.hub.clone(), machines).released();
         latch
             .scope(async {
                 f.owner
