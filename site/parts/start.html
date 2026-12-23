@@ -1,0 +1,18 @@
+<section id="start" class="start">
+<h2>{{start.title}}</h2>
+<div class="text">
+<p>{{start.body}}</p>
+<pre tabindex="0"><code>git clone https://github.com/dravengarden/matrix.git
+cd matrix
+nix develop
+just install
+just build
+
+MATRIX_PUBLIC_ORIGIN=https://matrix.example \
+  ./target/release/cowboy-controller serve \
+  --database-url "sqlite://$PWD/matrix.sqlite3"</code></pre>
+<p>{{start.next}}</p>
+<p>{{start.agents}}</p>
+<p><a href="https://github.com/dravengarden/matrix#quick-start">{{start.link}}</a></p>
+</div>
+</section>

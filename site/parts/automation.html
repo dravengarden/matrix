@@ -1,0 +1,13 @@
+<pre class="file" tabindex="0"><code><b>automation.jsonc</b>{
+  "title": "Look for broken links",
+  "trigger": {
+    "kind": "cron",
+    "expr": "0 7 * * 1-5",
+    "timezone": "Europe/Oslo"
+  },
+  "agent": {
+    "provider": "codex",
+    "execution_profile": "read_only_offline"
+  }
+  // …
+}</code></pre>

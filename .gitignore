@@ -12,6 +12,7 @@ web/node_modules/
 tools/do-memory-mock/node_modules/
 web/dist/
 /site-dist/
+/site-preview/
 dist/plugins/
 dist/matrix-acceptance/
 dist/mcp-next/

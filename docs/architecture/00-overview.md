@@ -49,6 +49,8 @@ flowchart TB
     style WORKER fill:#dcfce7,stroke:#16a34a
 ```
 
+![Desktop and Mobile clients connect to a self-hosted Matrix Hub, which persists authoritative state and routes work to three Machine-owned runtimes](multi-machine.svg)
+
 Remote Machines initiate outbound authenticated WebSocket connections; the
 Hawk-local fast path uses a Unix-domain socket. The controller never opens a
 public listener on each development host. Machine fencing, command
@@ -60,6 +62,41 @@ Remote product access requires HTTPS and device-bound authentication
 [security roadmap](../secure-connectivity-design.md) prioritizes reliability of
 this Option 1 path; application-local WireGuard remains deferred research and
 does not change the current Hub/Machine/worker topology.
+
+## Who owns what
+
+| Boundary | Owns | Does not own |
+|---|---|---|
+| Desktop / Mobile | Input, navigation, rendering, and reconnect | Worker lifetime or authoritative session state |
+| Self-hosted Hub | Sequence, persistence, routing, permissions, snapshots, and fan-out | Worktrees, Provider processes, or Machine secrets |
+| Enrolled Machine | Identity, worktrees, detached ACP workers, and installed generations | Global ordering or cross-client presentation |
+| Plugin generation | Exact Provider runtime, typed UI, components, and capability contract | Ambient browser or host capabilities |
+
+These rules follow from the boundaries:
+
+- **Machine-bound identity.** The Ed25519 private key stays on its Machine with
+  mode 0600.
+- **Bounded enrollment.** Codes are single-use, expire after 15 minutes, and are
+  stored only by digest.
+- **Scoped credentials.** Service credentials reach only compatible, installed
+  Machine generations.
+- **Fail-closed activation.** A signature, digest, schema, package, or platform
+  mismatch cannot replace active bytes.
+
+## Local and remote execution
+
+A user picks a Project, grouped by Machine and directory, and then an installed
+agent. Matrix determines Local or Remote from the two locations. In Local mode
+the agent runtime and the project share a Machine. In Remote mode the runtime,
+model connection, authentication, and private conversation state stay on the
+runtime Machine, while files, shell commands, and task processes run on the
+project Machine. The project Machine then needs no agent of its own.
+
+Codex and Claude Code each support both modes with one Provider Plugin. Other
+Providers need explicit remote-execution support. Code, Review, Git, and uploads
+follow the same bound target. If the target is unavailable, the session never
+silently moves execution to the runtime Machine. The contracts are in
+[native execution environments](../execution-environments.md).
 
 ## Component map
 

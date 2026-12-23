@@ -71,6 +71,32 @@ staged inside the owning Plugin generation and
 are never exposed as installable subcomponents. Shared-blob deduplication may be
 added later without changing the Provider installation boundary.
 
+### First-party Plugins
+
+| Kind | Plugins |
+| --- | --- |
+| Agent Provider | Codex, Claude Code, Antigravity, Grok Build, Codex · DeepSeek, Claude Code · DeepSeek, DeepSeek Harness, Matrix Pi |
+| Code intelligence | Zed: process-isolated symbols, hover, definitions, and references |
+| Agent calls | Review: read-only code and design reviews by another agent family |
+| Memory | [Zion](https://github.com/dravengarden/zion): shared, evidence-backed memory across sessions |
+| Workspace extension | GitHub: pull requests, issues, and Actions through the Machine's GitHub CLI session |
+| Machine browser | Owner-operated Chromium for account sign-in, isolated per account |
+| Authentication | [Better Auth, Passkeys, Password, Google, Apple](../examples/authentication/README.md) |
+| Telemetry | Local observability by default; optional signed [OTLP export](telemetry-plugins.md) |
+
+The [website](https://dravengarden.github.io/matrix/) lists every Plugin from
+its manifest.
+
+### What a Plugin cannot do
+
+- Package identity binds the manifest, payload, contract fingerprint, runtime
+  artifacts, and publisher signature.
+- A failed activation leaves the previous generation active. Old and new
+  generations can drain side by side, and a session stays pinned to its exact
+  Provider and authentication generations.
+- Provider UI is typed, data-only IR that Matrix renders. A Plugin cannot inject
+  JavaScript, HTML, CSS, or DOM access.
+
 ## Package ownership
 
 Each Plugin builds independently against the generic Matrix Plugin SDK and an

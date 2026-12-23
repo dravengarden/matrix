@@ -1,5 +1,14 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { COPY, type Copy } from "./copy.ts";
+
+/** The design at the site's address. `--preview` builds every direction. */
+export const PUBLISHED = "plan";
+export const DIRECTIONS = ["plan", "shift"] as const;
+export type Direction = (typeof DIRECTIONS)[number];
+
+const PUBLIC_URL = "https://dravengarden.github.io/matrix/";
 
 interface PluginManifest {
   schema_version: number;
@@ -22,27 +31,12 @@ interface PluginManifest {
   entrypoint: string;
 }
 
-interface GradientStop {
-  offset_percent: number;
-  color: string;
-}
-
 interface ProviderDisplay {
   name: string;
   vendor: string;
   summary: string;
   accent: string;
   secondary_accent: string;
-  mark_view_box: string;
-  mark_path: string;
-  mark_fill?: string;
-  mark_gradient?: {
-    x1_percent: number;
-    y1_percent: number;
-    x2_percent: number;
-    y2_percent: number;
-    stops: GradientStop[];
-  };
 }
 
 interface ProviderManifest {
@@ -62,14 +56,8 @@ export interface SitePlugin {
   name: string;
   vendor: string;
   summary: string;
-  accentLight: string;
-  accentDark: string;
+  accent: string;
   secondaryAccent: string;
-  markViewBox: string;
-  markPath: string;
-  markMode: "fill" | "stroke";
-  markFill?: string;
-  markGradient?: ProviderDisplay["mark_gradient"];
 }
 
 const PLUGIN_ORDER = [
@@ -100,59 +88,24 @@ const PLUGIN_ORDER = [
 
 const PLUGIN_SOURCE_ROOTS = ["plugins", "examples/authentication"];
 
-// Declaration order is the website filter order.
+// Declaration order is the order of the list on the page.
 const PLUGIN_KINDS = {
-  agent_provider: {
-    label: "Agent Provider",
-    filterLabel: "Agent Providers",
-    translation: "agent",
-  },
-  code_intelligence: {
-    label: "Code Intelligence",
-    filterLabel: "Code Intelligence",
-    translation: "code",
-  },
-  call_profile: { label: "Agent calls", filterLabel: "Agent calls", translation: "calls" },
-  memory_backend: { label: "Memory", filterLabel: "Memory", translation: "memory" },
-  workspace_extension: {
-    label: "Workspace extension",
-    filterLabel: "Workspace extensions",
-    translation: "extension",
-  },
-  review_extension: {
-    label: "Review extension",
-    filterLabel: "Review extensions",
-    translation: "review",
-  },
-  machine_browser: {
-    label: "Machine browser",
-    filterLabel: "Machine browser",
-    translation: "browser",
-  },
-  mcp_server: {
-    label: "MCP server",
-    filterLabel: "MCP servers",
-    translation: "mcp",
-  },
-  authentication_provider: {
-    label: "Authentication",
-    filterLabel: "Authentication",
-    translation: "authentication",
-  },
-  telemetry_backend: { label: "Telemetry", filterLabel: "Telemetry", translation: "telemetry" },
-  eval_metric_pack: {
-    label: "Eval metric pack",
-    filterLabel: "Eval metric packs",
-    translation: "evals",
-  },
-} satisfies Record<
-  PluginManifest["kind"],
-  { label: string; filterLabel: string; translation: string }
->;
+  agent_provider: "Agent Provider",
+  call_profile: "Agent calls",
+  code_intelligence: "Code Intelligence",
+  memory_backend: "Memory",
+  workspace_extension: "Workspace extension",
+  review_extension: "Review extension",
+  machine_browser: "Machine browser",
+  mcp_server: "MCP server",
+  authentication_provider: "Authentication",
+  telemetry_backend: "Telemetry",
+  eval_metric_pack: "Eval metric pack",
+} satisfies Record<PluginManifest["kind"], string>;
 
-const WEBSITE_PROVIDER_ACCENTS: Partial<Record<string, { light: string; dark: string }>> = {
-  codex: { light: "#29252F", dark: "#F0ECF8" },
-  grok: { light: "#44403C", dark: "#E8E4DC" },
+const WEBSITE_PROVIDER_ACCENTS: Partial<Record<string, string>> = {
+  codex: "#29252F",
+  grok: "#44403C",
 };
 
 const AUTHENTICATION_PRESENTATION: Record<
@@ -173,57 +126,36 @@ const AUTHENTICATION_PRESENTATION: Record<
     vendor: "Better Auth · OIDC",
     summary:
       "Self-hosted Better Auth (v1.7+) over strict OIDC: private_key_jwt Ed25519, EdDSA JWKS, max_age=0, RFC 9207 iss, and Back-Channel Logout.",
-    accentLight: "#29252F",
-    accentDark: "#E6E1F2",
+    accent: "#29252F",
     secondaryAccent: "#6E56CF",
-    markViewBox: "0 0 24 24",
-    markPath: "M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Zm-2.5 9.2 1.8 1.8 3.7-4",
-    markMode: "stroke",
   },
   passkey: {
     vendor: "WebAuthn",
     summary:
       "Hardware-backed Passkeys for primary sign-in and step-up verification with plugin-owned credential storage.",
-    accentLight: "#6E56CF",
-    accentDark: "#B99AF3",
+    accent: "#6E56CF",
     secondaryAccent: "#168B78",
-    markViewBox: "0 0 24 24",
-    markPath: "M7.5 11.5a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0ZM12 16v5m0-2.5h3",
-    markMode: "stroke",
   },
   password: {
     vendor: "Local",
     summary:
       "Optional local password sign-in using the Controller's built-in password driver, with zero extra tables or browser code.",
-    accentLight: "#4B5563",
-    accentDark: "#CBD5E1",
+    accent: "#4B5563",
     secondaryAccent: "#6E56CF",
-    markViewBox: "0 0 24 24",
-    markPath: "M6 11h12v9H6v-9Zm3 0V8a3 3 0 0 1 6 0v3",
-    markMode: "stroke",
   },
   google: {
     vendor: "Google · OIDC",
     summary:
       "Sign in with Google Accounts through signed OIDC endpoints and private server-side credentials.",
-    accentLight: "#2F6FDB",
-    accentDark: "#8DB4FF",
+    accent: "#2F6FDB",
     secondaryAccent: "#168B78",
-    markViewBox: "0 0 24 24",
-    markPath:
-      "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM3.5 12h17M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18",
-    markMode: "stroke",
   },
   apple: {
     vendor: "Apple · OIDC",
     summary:
       "Sign in with Apple for a Services ID using ES256 client assertions and form_post callbacks.",
-    accentLight: "#3F3D46",
-    accentDark: "#E4E2EC",
+    accent: "#3F3D46",
     secondaryAccent: "#6E56CF",
-    markViewBox: "0 0 24 24",
-    markPath: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Zm-3.2 9.2 2.2 2.2 4.4-4.6",
-    markMode: "stroke",
   },
 };
 
@@ -239,30 +171,35 @@ const NON_AGENT_PRESENTATION: Record<
     vendor: "Zed",
     summary:
       "Process-isolated symbols, hover, definitions, and references for every connected worktree.",
-    accentLight: "#6E56CF",
-    accentDark: "#9E8CFC",
+    accent: "#6E56CF",
     secondaryAccent: "#168B78",
-    markViewBox: "0 0 24 24",
-    markPath: "M8 6 2.75 12 8 18M16 6l5.25 6L16 18M14 3l-4 18",
-    markMode: "stroke",
   },
 };
 
-const REQUIRED_ASSETS = [
-  ["site/assets/matrix-themes-preview.svg", "assets/matrix-themes-preview.svg"],
+const SHOTS = ["desktop-team", "diff", "review", "phone-approval", "phone-sessions"];
+const FONTS = "web/node_modules/@fontsource-variable";
+
+/** Files next to the pages: source in the repository, name on the site. */
+const SHARED_ASSETS: readonly (readonly [string, string])[] = [
   ["site/assets/matrix-tab-icon.svg", "assets/matrix-tab-icon.svg"],
-  ["site/assets/matrix-hero-devices-dark-v5.webp", "assets/matrix-hero-devices-dark.webp"],
-  ["site/assets/matrix-desktop-surface-dark-v3.webp", "assets/matrix-desktop-surface-dark.webp"],
-  ["site/assets/matrix-mobile-dark-v3.webp", "assets/matrix-mobile-dark.webp"],
-  ["site/assets/matrix-tab-icon-16.png", "assets/matrix-tab-icon-16.png"],
-  ["site/assets/matrix-tab-icon-32.png", "assets/matrix-tab-icon-32.png"],
   ["site/assets/matrix-tab-icon.ico", "assets/matrix-tab-icon.ico"],
   ["site/assets/matrix-brand-icon-512.png", "assets/matrix-logo-512.png"],
-  ["site/assets/matrix-brand-icon-512.png", "assets/matrix-brand-mark.png"],
-  ["site/assets/matrix-hero-devices-light-v4.webp", "assets/matrix-hero-devices-light.webp"],
-  ["site/assets/matrix-desktop-surface-light-v2.webp", "assets/matrix-desktop-surface-light.webp"],
-  ["site/assets/matrix-mobile-light-v2.webp", "assets/matrix-mobile-light.webp"],
-] as const;
+  ...SHOTS.flatMap((shot) =>
+    ["light", "dark"].map(
+      (theme) =>
+        [`site/assets/shots/${shot}-${theme}.webp`, `assets/shots/${shot}-${theme}.webp`] as const,
+    ),
+  ),
+];
+
+const DIRECTION_FONTS: Record<Direction, readonly (readonly [string, string])[]> = {
+  plan: [
+    [`${FONTS}/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2`, "assets/plex.woff2"],
+  ],
+  shift: [
+    [`${FONTS}/newsreader/files/newsreader-latin-wght-normal.woff2`, "assets/newsreader.woff2"],
+  ],
+};
 
 const PUBLIC_SITE_FORBIDDEN_TEXT = [
   ["local filesystem path", /\/(?:home|Users|srv|mnt|Volumes)\/[^\s"'<>]+/u],
@@ -280,24 +217,6 @@ export function assertPublicSiteContent(label: string, content: string | Uint8Ar
     if (pattern.test(text)) {
       throw new Error(`${label} contains ${description}`);
     }
-  }
-}
-
-function assertGenericDemoMachineLabels(html: string): void {
-  const labels = [...html.matchAll(/data-demo-machine="([^"]+)"/gu)].map((match) =>
-    match[1].trim(),
-  );
-  const expected = [
-    "Machine 01",
-    "Machine 02",
-    "Machine 03",
-    "Machine 01",
-    "Machine 02",
-    "Machine 03",
-  ];
-
-  if (labels.join("|") !== expected.join("|")) {
-    throw new Error("hero and topology must use exactly three generic demo Machine labels");
   }
 }
 
@@ -372,7 +291,7 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
         componentRelease: manifest.component_release,
         publisher: manifest.publisher,
         kind: manifest.kind,
-        kindLabel: PLUGIN_KINDS[manifest.kind].label,
+        kindLabel: PLUGIN_KINDS[manifest.kind],
         sourcePath,
       } as const;
 
@@ -390,12 +309,8 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           name: contract.display_name,
           vendor: manifest.publisher,
           summary: contract.description,
-          accentLight: "#6E56CF",
-          accentDark: "#9E8CFC",
+          accent: "#6E56CF",
           secondaryAccent: "#168B78",
-          markViewBox: "0 0 24 24",
-          markPath: "M3 3h7v4h4V3h7v7h-4v4h4v7h-7v-4h-4v4H3v-7h4v-4H3Z",
-          markMode: "stroke" as const,
         };
       }
       if (manifest.kind === "mcp_server") {
@@ -413,12 +328,8 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           name: contract.display_name,
           vendor: manifest.publisher,
           summary: contract.description,
-          accentLight: "#1D4ED8",
-          accentDark: "#93C5FD",
+          accent: "#1D4ED8",
           secondaryAccent: "#168B78",
-          markViewBox: "0 0 24 24",
-          markPath: "M4 6h16M4 12h16M4 18h10",
-          markMode: "stroke" as const,
         };
       }
       if (manifest.kind === "machine_browser") {
@@ -436,12 +347,8 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           name: contract.display_name,
           vendor: manifest.publisher,
           summary: contract.description,
-          accentLight: "#1F6F8B",
-          accentDark: "#7CC4DD",
+          accent: "#1F6F8B",
           secondaryAccent: "#168B78",
-          markViewBox: "0 0 24 24",
-          markPath: "M3 5h18v12H3V5Zm0 4h18M7 7h.01M10 7h.01M9 21h6",
-          markMode: "stroke" as const,
         };
       }
       if (manifest.kind === "memory_backend" || manifest.kind === "call_profile") {
@@ -460,14 +367,8 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           name: contract.display_name,
           vendor: manifest.publisher,
           summary: contract.description,
-          accentLight: memory ? "#B4541A" : "#2F6FDB",
-          accentDark: memory ? "#F0A46B" : "#8DB4FF",
+          accent: memory ? "#B4541A" : "#2F6FDB",
           secondaryAccent: "#168B78",
-          markViewBox: "0 0 24 24",
-          markPath: memory
-            ? "M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2 4.5V17h8v-3.5c.8-.9 2-2.3 2-4.5a6 6 0 0 0-6-6ZM9 21h6"
-            : "M4 5h16v10H9l-5 4V5Zm5 5 2 2 4-4",
-          markMode: "stroke" as const,
         };
       }
       if (manifest.kind === "authentication_provider") {
@@ -504,12 +405,8 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
             .join(" "),
           vendor: "Matrix",
           summary: `${pack.metrics.length} declarative metrics for the Matrix Evals Controller registry.`,
-          accentLight: "#168B78",
-          accentDark: "#75D5BE",
+          accent: "#168B78",
           secondaryAccent: "#6E56CF",
-          markViewBox: "0 0 24 24",
-          markPath: "M4 19h16M7 15v-4m5 4V5m5 10V8",
-          markMode: "stroke" as const,
         };
       }
       if (manifest.kind !== "agent_provider") {
@@ -529,26 +426,17 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
 
       const display = provider.display;
       const accent = assertHexColor(display.accent, `${manifest.id} accent`);
-      const websiteAccent = WEBSITE_PROVIDER_ACCENTS[manifest.id];
-      const accentLight = websiteAccent?.light ?? accent;
-      const accentDark = websiteAccent?.dark ?? accent;
 
       return {
         ...shared,
         name: display.name,
         vendor: display.vendor,
         summary: display.summary,
-        accentLight,
-        accentDark,
+        accent: WEBSITE_PROVIDER_ACCENTS[manifest.id] ?? accent,
         secondaryAccent: assertHexColor(
           display.secondary_accent,
           `${manifest.id} secondary accent`,
         ),
-        markViewBox: display.mark_view_box,
-        markPath: display.mark_path,
-        markMode: "fill" as const,
-        markFill: display.mark_fill,
-        markGradient: display.mark_gradient,
       };
     }),
   );
@@ -562,40 +450,6 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
   return plugins;
 }
 
-function pluginMark(plugin: SitePlugin): string {
-  const gradient = plugin.markGradient;
-  let paint = plugin.markFill ?? "var(--plugin-accent)";
-  let definitions = "";
-
-  if (gradient) {
-    const id = `plugin-gradient-${plugin.id}`;
-    paint = `url(#${id})`;
-    definitions = `<defs><linearGradient id="${escapeHtml(id)}" x1="${String(
-      gradient.x1_percent,
-    )}%" y1="${String(gradient.y1_percent)}%" x2="${String(
-      gradient.x2_percent,
-    )}%" y2="${String(gradient.y2_percent)}%">${gradient.stops
-      .map(
-        (stop) =>
-          `<stop offset="${String(stop.offset_percent)}%" stop-color="${escapeHtml(
-            assertHexColor(stop.color, `${plugin.id} gradient stop`),
-          )}"></stop>`,
-      )
-      .join("")}</linearGradient></defs>`;
-  }
-
-  const path =
-    plugin.markMode === "stroke"
-      ? `<path d="${escapeHtml(
-          plugin.markPath,
-        )}" fill="none" stroke="var(--plugin-accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>`
-      : `<path d="${escapeHtml(plugin.markPath)}" fill="${escapeHtml(paint)}"></path>`;
-
-  return `<svg viewBox="${escapeHtml(plugin.markViewBox)}" role="img" aria-label="${escapeHtml(
-    plugin.name,
-  )} mark">${definitions}${path}</svg>`;
-}
-
 function pluginSourceUrl(plugin: SitePlugin): string {
   return `https://github.com/dravengarden/matrix/tree/main/${plugin.sourcePath
     .split("/")
@@ -603,105 +457,19 @@ function pluginSourceUrl(plugin: SitePlugin): string {
     .join("/")}`;
 }
 
-export function renderPluginCards(plugins: SitePlugin[]): string {
-  return plugins
-    .map(
-      (plugin, index) => `
-            <article
-              class="plugin-card reveal"
-              data-plugin="${escapeHtml(plugin.id)}"
-              data-kind="${escapeHtml(plugin.kind)}"
-              style="--plugin-accent-light: ${escapeHtml(
-                plugin.accentLight,
-              )}; --plugin-accent-dark: ${escapeHtml(
-                plugin.accentDark,
-              )}; --plugin-secondary: ${escapeHtml(
-                plugin.secondaryAccent,
-              )}; --reveal-delay: ${String((index % 3) * 70)}ms"
-            >
-              <div class="plugin-card-topline">
-                <span data-i18n="plugins.kind.${
-                  PLUGIN_KINDS[plugin.kind].translation
-                }">${escapeHtml(plugin.kindLabel)}</span>
-                <span class="plugin-version">v${escapeHtml(plugin.version)}</span>
-              </div>
-              <div class="plugin-identity">
-                <span class="plugin-mark">${pluginMark(plugin)}</span>
-                <span>
-                  <strong>${escapeHtml(plugin.name)}</strong>
-                  <small>${escapeHtml(plugin.vendor)}</small>
-                </span>
-              </div>
-              <p data-i18n="plugins.summary.${escapeHtml(plugin.id)}">${escapeHtml(
-                plugin.summary,
-              )}</p>
-              <div class="plugin-card-footer">
-                <a href="${escapeHtml(pluginSourceUrl(plugin))}"><code>${escapeHtml(
-                  plugin.id,
-                )}</code></a>
-                <span><span data-i18n="plugins.component">component</span> ${escapeHtml(
-                  plugin.componentRelease,
-                )}</span>
-              </div>
-            </article>`,
-    )
-    .join("");
-}
-
-/** Render one filter per Plugin kind present in the catalog, with its count. */
-export function renderPluginFilters(plugins: SitePlugin[]): string {
-  const counts = new Map<PluginManifest["kind"], number>();
-  for (const plugin of plugins) counts.set(plugin.kind, (counts.get(plugin.kind) ?? 0) + 1);
-  const all = `<button type="button" data-filter="all" aria-pressed="true"><span data-i18n="plugins.filter.all">All</span> <small>${String(
-    plugins.length,
-  )}</small></button>`;
-  const kinds = (Object.keys(PLUGIN_KINDS) as PluginManifest["kind"][])
-    .filter((kind) => counts.has(kind))
-    .map(
-      (kind) =>
-        `<button type="button" data-filter="${escapeHtml(kind)}" aria-pressed="false"><span data-i18n="plugins.filter.${
-          PLUGIN_KINDS[kind].translation
-        }">${escapeHtml(PLUGIN_KINDS[kind].filterLabel)}</span> <small>${String(
-          counts.get(kind),
-        )}</small></button>`,
-    );
-  return [all, ...kinds].join("\n              ");
-}
-
-interface ManifestExample {
-  id: string;
-  version: string;
-  kind: string;
-  entrypoint: string;
-  component_release: string;
-  components: { id: string; version: string }[];
-}
-
-/** Render the live Codex manifest so the example never drifts from the shipped release. */
-export function renderManifestExample(manifest: ManifestExample): string {
-  const field = (name: string, value: string) =>
-    `  <b>"${escapeHtml(name)}"</b>: <em>"${escapeHtml(value)}"</em>,`;
-  const shown = manifest.components.slice(0, 2);
-  const hidden = manifest.components.length - shown.length;
-  const components = shown.map(
-    (component, index) =>
-      `    <span>{</span> <b>"id"</b>: <em>"${escapeHtml(component.id)}"</em>, <b>"version"</b>: <em>"${escapeHtml(
-        component.version,
-      )}"</em> <span>}</span>${index < shown.length - 1 || hidden > 0 ? "," : ""}`,
-  );
-  if (hidden > 0) components.push(`    <i>… ${String(hidden)} more pinned components</i>`);
-  return [
-    "<span>{</span>",
-    field("id", manifest.id),
-    field("version", manifest.version),
-    field("kind", manifest.kind),
-    field("entrypoint", manifest.entrypoint),
-    field("component_release", manifest.component_release),
-    '  <b>"components"</b>: <span>[</span>',
-    ...components,
-    "  <span>]</span>",
-    "<span>}</span>",
-  ].join("\n");
+/** One line for each kind of Plugin in the catalog. */
+export function renderPluginList(plugins: SitePlugin[], copy: Copy): string {
+  return (Object.keys(PLUGIN_KINDS) as PluginManifest["kind"][])
+    .map((kind) => ({ kind, members: plugins.filter((plugin) => plugin.kind === kind) }))
+    .filter(({ members }) => members.length > 0)
+    .map(({ kind, members }) => {
+      const links = members.map(
+        (plugin) =>
+          `<li><a href="${escapeHtml(pluginSourceUrl(plugin))}">${escapeHtml(plugin.name)}</a></li>`,
+      );
+      return `<div><dt>${copy[`kind.${kind}`]}</dt><dd><ul>${links.join("")}</ul></dd></div>`;
+    })
+    .join("\n");
 }
 
 export function renderPluginCatalog(plugins: SitePlugin[]): string {
@@ -717,7 +485,7 @@ export function renderPluginCatalog(plugins: SitePlugin[]): string {
         component_release: plugin.componentRelease,
         publisher: plugin.publisher,
         source_url: pluginSourceUrl(plugin),
-        accent: plugin.accentLight,
+        accent: plugin.accent,
         secondary_accent: plugin.secondaryAccent,
       })),
       null,
@@ -736,83 +504,166 @@ function validatedOutputPath(root: string, requested: string): string {
   return output;
 }
 
-export async function buildSite(root: string, requestedOutput = "site-dist"): Promise<string> {
+interface ShotSize {
+  width: number;
+  height: number;
+}
+
+/** Width and height of a lossy WebP file, to reserve its place on the page. */
+function webpSize(content: Uint8Array): ShotSize {
+  const view = new DataView(content.buffer, content.byteOffset, content.byteLength);
+  if (new TextDecoder().decode(content.slice(8, 16)) !== "WEBPVP8 ") {
+    throw new Error("screenshots must be lossy WebP files");
+  }
+  return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+}
+
+function renderShot(name: string, alt: string, size: ShotSize, base: string, eager: boolean) {
+  const file = (theme: string) => `${base}assets/shots/${name}-${theme}.webp`;
+  return `<picture><source media="(prefers-color-scheme: dark)" srcset="${file("dark")}"><img src="${file(
+    "light",
+  )}" width="${size.width}" height="${size.height}" alt="${escapeHtml(alt)}"${
+    eager ? ' fetchpriority="high"' : ' loading="lazy"'
+  } decoding="async"></picture>`;
+}
+
+interface PageInput {
+  template: string;
+  copy: Copy;
+  plugins: SitePlugin[];
+  sizes: ReadonlyMap<string, ShotSize>;
+  mark: string;
+  /** Path from the page to the site's files, with its closing slash. */
+  base: string;
+  /** Path from the page to the same page in the other language. */
+  other: string;
+}
+
+/**
+ * Fill a page. `{{key}}` is a text of `copy.ts`; `{{SHOT name alt-key}}` is a
+ * screenshot in light and dark (`SHOT!` loads it at once); the rest is below.
+ */
+export function renderPage(input: PageInput): string {
+  const { template, copy, plugins, sizes, mark, base, other } = input;
+  const url = copy.lang === "en" ? PUBLIC_URL : `${PUBLIC_URL}zh/`;
+  const values: Record<string, string> = {
+    BASE: base,
+    OTHER: other,
+    URL: url,
+    SITE: PUBLIC_URL,
+    PLUGINS: renderPluginList(plugins, copy),
+  };
+  let marks = 0;
+  return template.replace(/\{\{([^}]+)\}\}/gu, (_whole, expression: string) => {
+    const [key = "", name = "", alt = ""] = expression.trim().split(/\s+/u);
+    if (key === "MARK") return mark.replaceAll("matrix-mark-", `matrix-mark-${++marks}-`);
+    if (key === "SHOT" || key === "SHOT!") {
+      const size = sizes.get(name);
+      if (size === undefined) throw new Error(`unknown screenshot: ${name}`);
+      return renderShot(name, copy[alt as keyof Copy], size, base, key === "SHOT!");
+    }
+    const value = values[key] ?? copy[key as keyof Copy];
+    if (value === undefined) throw new Error(`unknown placeholder in the page: ${key}`);
+    return value;
+  });
+}
+
+/** Insert the pieces both designs share: `{{PART name}}` is `parts/name.html`. */
+async function expandParts(root: string, template: string): Promise<string> {
+  let page = template;
+  for (const [whole, name] of template.matchAll(/\{\{PART ([a-z]+)\}\}/gu)) {
+    const part = await readFile(joinPath(root, `site/parts/${name}.html`), "utf8");
+    page = page.replace(whole, () => part.trimEnd());
+  }
+  return page;
+}
+
+/** Write one complete design: both languages, its styles, fonts and pictures. */
+async function writeDirection(
+  root: string,
+  output: string,
+  direction: Direction,
+  plugins: SitePlugin[],
+  absolute: string,
+): Promise<void> {
+  const source = joinPath(root, "site/directions", direction);
+  const template = await expandParts(root, await readFile(joinPath(source, "page.html"), "utf8"));
+  const styles = await readFile(joinPath(source, "styles.css"), "utf8");
+  const mark = await readFile(joinPath(root, "site/assets/matrix-wordmark.svg"), "utf8");
+  const sizes = new Map<string, ShotSize>();
+  await mkdir(joinPath(output, "assets/shots"), { recursive: true });
+  await mkdir(joinPath(output, "zh"), { recursive: true });
+  for (const [from, to] of [...SHARED_ASSETS, ...DIRECTION_FONTS[direction]]) {
+    const content = await readFile(joinPath(root, from));
+    assertPublicSiteContent(from, content);
+    const shot = /shots\/(.+)-light\.webp$/u.exec(to);
+    if (shot?.[1] !== undefined) sizes.set(shot[1], webpSize(content));
+    await writeFile(joinPath(output, to), content);
+  }
+  const page = { template, plugins, sizes, mark };
+  const pages = {
+    "index.html": renderPage({ ...page, copy: COPY.en, base: "./", other: "./zh/" }),
+    "zh/index.html": renderPage({ ...page, copy: COPY.zh, base: "../", other: "../" }),
+    // GitHub serves this page at any depth, so its links must not be relative.
+    "404.html": renderPage({ ...page, copy: COPY.en, base: absolute, other: `${absolute}zh/` }),
+    "styles.css": styles,
+  };
+  for (const [name, content] of Object.entries(pages)) {
+    assertPublicSiteContent(`${direction}/${name}`, content);
+    await writeFile(joinPath(output, name), content);
+  }
+}
+
+export async function buildSite(
+  root: string,
+  requestedOutput = "site-dist",
+  preview = false,
+): Promise<string> {
   const output = validatedOutputPath(root, requestedOutput);
   const plugins = await loadSitePlugins(root);
-  const agentCount = plugins.filter((plugin) => plugin.kind === "agent_provider").length;
-  const codeCount = plugins.filter((plugin) => plugin.kind === "code_intelligence").length;
-  const codexManifest = await readJson<ManifestExample>(
-    joinPath(root, "plugins/codex/plugin.json"),
-  );
-  const template = await readFile(joinPath(root, "site/index.html"), "utf8");
-  const brandMark = await readFile(joinPath(root, "site/assets/matrix-wordmark.svg"), "utf8");
-  let brandIndex = 0;
-  const html = template
-    .replaceAll("{{BRAND_MARK}}", () =>
-      brandMark.replaceAll("matrix-mark-", `matrix-mark-${++brandIndex}-`),
-    )
-    .replaceAll("{{PLUGIN_COUNT}}", String(plugins.length))
-    .replaceAll("{{AGENT_PLUGIN_COUNT}}", String(agentCount))
-    .replaceAll("{{CODE_PLUGIN_COUNT}}", String(codeCount))
-    .replace("{{PLUGIN_FILTERS}}", renderPluginFilters(plugins))
-    .replace("{{CODEX_MANIFEST}}", renderManifestExample(codexManifest))
-    .replace("{{PLUGIN_CARDS}}", renderPluginCards(plugins));
   const catalog = renderPluginCatalog(plugins);
-  const staticFiles = await Promise.all(
-    ["styles.css", "site.js", "robots.txt", "sitemap.xml"].map(async (file) => ({
-      file,
-      content: await readFile(joinPath(root, `site/${file}`), "utf8"),
-    })),
-  );
-  const assets = await Promise.all(
-    REQUIRED_ASSETS.map(async ([source, destination]) => ({
-      source,
-      destination,
-      content: await readFile(joinPath(root, source)),
-    })),
-  );
-
-  if (/\{\{[A-Z_]+\}\}/u.test(html)) {
-    throw new Error("website template still contains an unresolved placeholder");
-  }
-
-  assertPublicSiteContent("rendered website", html);
-  assertGenericDemoMachineLabels(html);
   assertPublicSiteContent("Plugin catalog", catalog);
-  for (const { file, content } of staticFiles) {
-    assertPublicSiteContent(file, content);
-  }
-  for (const { source, content } of assets) {
-    assertPublicSiteContent(source, content);
+
+  await rm(output, { recursive: true, force: true });
+  await mkdir(output, { recursive: true });
+  if (preview) {
+    for (const direction of DIRECTIONS) {
+      await writeDirection(root, joinPath(output, direction), direction, plugins, `/${direction}/`);
+    }
+    await writeFile(joinPath(output, "index.html"), PREVIEW_INDEX);
+    return output;
   }
 
-  await rm(output, { recursive: true }).catch((error) => {
-    if (!((error as { code?: string }).code === "ENOENT")) throw error;
-  });
-  await mkdir(joinPath(output, "assets"), { recursive: true });
-  await writeFile(joinPath(output, "index.html"), html);
-  await writeFile(joinPath(output, "404.html"), html);
+  await writeDirection(root, output, PUBLISHED, plugins, "/matrix/");
   await writeFile(joinPath(output, ".nojekyll"), "");
   await writeFile(joinPath(output, "plugins.json"), catalog);
-
-  for (const { file, content } of staticFiles) {
+  for (const file of ["robots.txt", "sitemap.xml"]) {
+    const content = await readFile(joinPath(root, `site/${file}`), "utf8");
+    assertPublicSiteContent(file, content);
     await writeFile(joinPath(output, file), content);
   }
-  for (const { destination, content } of assets) {
-    await writeFile(joinPath(output, destination), content);
-  }
-
   return output;
 }
 
-function parseOutputArgument(args: string[]): string {
-  if (args.length === 0) return "site-dist";
-  if (args.length === 2 && args[0] === "--out" && args[1]) return args[1];
-  throw new Error("usage: bun site/build.ts [--out <directory>]");
-}
+const PREVIEW_INDEX = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Matrix website: two directions</title>
+<body style="font: 1.1rem/1.6 system-ui; max-width: 36rem; margin: 15vh auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.4rem">Matrix website: two directions</h1>
+<p><a href="plan/">Plan</a> (<a href="plan/zh/">中文</a>): the factory drawn as a floor plan.</p>
+<p><a href="shift/">Shift</a> (<a href="shift/zh/">中文</a>): one morning, told with the product.</p>
+`;
 
 if (import.meta.main) {
-  const root = process.cwd();
-  const output = await buildSite(root, parseOutputArgument(process.argv.slice(2)));
+  const { values } = parseArgs({
+    options: {
+      out: { type: "string", default: "site-dist" },
+      preview: { type: "boolean", default: false },
+    },
+  });
+  const output = await buildSite(process.cwd(), values.out, values.preview);
   console.log(`Matrix website built at ${output}`);
 }

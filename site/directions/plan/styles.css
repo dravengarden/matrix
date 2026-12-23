@@ -1,0 +1,612 @@
+/* Direction "Plan": the factory as an architect's floor plan. Straight walls,
+   one ink colour, one accent for things that wait for a person. */
+@font-face {
+  font-family: Plex;
+  src: url("assets/plex.woff2") format("woff2");
+  font-weight: 100 700;
+  font-display: swap;
+}
+
+:root {
+  --paper: #f2f5f3;
+  --room: #fbfdfc;
+  --ink: #15201b;
+  --soft: #4a5a52;
+  --line: #c3cec8;
+  --accent: #0a6b49;
+  --on-accent: #ffffff;
+  --ask: #8f4a00;
+  --ask-room: #fdf1e0;
+  --wall: 3px;
+  --gutter: clamp(1.1rem, 4vw, 4rem);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0d1110;
+    --room: #131918;
+    --ink: #e3ebe6;
+    --soft: #a3b2aa;
+    --line: #2f3b36;
+    --accent: #3ecf97;
+    --on-accent: #06150e;
+    --ask: #f0b266;
+    --ask-room: #2a2114;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--paper);
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  font:
+    400 1.0625rem / 1.6 Plex,
+    system-ui,
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "Microsoft YaHei",
+    sans-serif;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+ul {
+  padding: 0;
+  list-style: none;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+a:hover {
+  text-decoration-thickness: 2px;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.skip {
+  position: absolute;
+  left: -100vw;
+}
+.skip:focus {
+  left: 1rem;
+  top: 1rem;
+  z-index: 2;
+  padding: 0.5rem 1rem;
+  background: var(--room);
+}
+
+.top,
+main,
+.bottom {
+  max-width: 88rem;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 4.5rem;
+}
+.top nav {
+  display: flex;
+  gap: clamp(1rem, 2.4vw, 2rem);
+}
+.top a {
+  color: var(--ink);
+  text-decoration: none;
+  padding: 0.6rem 0;
+}
+.top nav a:hover {
+  text-decoration: underline;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 600;
+  font-size: 1.2rem;
+}
+.brand svg {
+  width: 2.1rem;
+  height: auto;
+}
+
+.intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 1.5rem clamp(2rem, 6vw, 6rem);
+  align-items: end;
+  padding: clamp(2rem, 5vw, 4.5rem) 0 clamp(2rem, 4vw, 3.5rem);
+}
+h1 {
+  font-size: clamp(2.9rem, 7.6vw, 6.6rem);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+:lang(zh-CN) h1 {
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  font-size: clamp(2.6rem, 6.4vw, 5.6rem);
+}
+.lead {
+  font-size: clamp(1.2rem, 1.7vw, 1.45rem);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  margin: 1.4rem 0 1rem;
+}
+.button {
+  padding: 0.75rem 1.3rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.button:hover {
+  background: var(--ink);
+  color: var(--paper);
+}
+.notice,
+figcaption {
+  color: var(--soft);
+  font-size: 0.95rem;
+}
+
+/* The drawing. Every room draws its own walls; the overlap makes them shared. */
+.floor {
+  display: grid;
+  grid-template: "desk workshop studio" auto "auto workshop attic" auto / 1.05fr 1.1fr 1fr;
+  padding: 0 var(--wall) var(--wall) 0;
+}
+.room {
+  position: relative;
+  margin: 0 calc(-1 * var(--wall)) calc(-1 * var(--wall)) 0;
+  padding: clamp(1.1rem, 2vw, 1.9rem);
+  border: var(--wall) solid var(--ink);
+  background: var(--room);
+}
+.desk {
+  grid-area: desk;
+}
+.auto {
+  grid-area: auto;
+}
+.workshop {
+  grid-area: workshop;
+}
+.studio {
+  grid-area: studio;
+}
+.attic {
+  grid-area: attic;
+}
+.room h3 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.7rem;
+  margin-bottom: 0.9rem;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.room h3 a {
+  color: inherit;
+  text-decoration: none;
+}
+.room h3 a:hover {
+  text-decoration: underline;
+}
+.room small {
+  color: var(--soft);
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+.room b,
+.part h2 b {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.55em;
+  height: 1.55em;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-size: 0.72em;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: 0.12em;
+}
+.room li {
+  position: relative;
+  padding: 0.7rem 0 0.7rem 1.5rem;
+  border-top: 1px solid var(--line);
+  line-height: 1.4;
+}
+.room li::before {
+  position: absolute;
+  left: 0.1rem;
+  top: 1.05rem;
+  width: 0.72rem;
+  height: 0.72rem;
+  border: 2px solid var(--soft);
+  content: "";
+}
+.room .working::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.room .waiting::before {
+  border-color: var(--ask);
+  background: var(--ask);
+}
+.room li strong,
+.room li span,
+.room li a {
+  display: block;
+}
+.room li strong {
+  font-weight: 600;
+}
+.room li span {
+  color: var(--soft);
+}
+.room li a {
+  margin-top: 0.3rem;
+}
+.room li a b {
+  font-size: 0.75em;
+}
+.desk dt {
+  margin-top: 1.1rem;
+  color: var(--soft);
+  font-size: 0.95rem;
+}
+.desk dd {
+  font-weight: 600;
+  line-height: 1.4;
+}
+.desk .ask {
+  margin-top: 0.3rem;
+  padding: 0.7rem 0.9rem;
+  border-left: 0.35rem solid var(--ask);
+  background: var(--ask-room);
+}
+.ask code {
+  display: block;
+  margin-top: 0.25rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+/* A door: a gap in the wall, the open leaf and the arc it swings through. */
+.door {
+  position: absolute;
+  z-index: 1;
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 0 solid var(--soft);
+}
+.door::before {
+  position: absolute;
+  background: var(--room);
+  content: "";
+}
+.door::after {
+  position: absolute;
+  background: var(--soft);
+  content: "";
+}
+.door.east::after,
+.door.west::after {
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+}
+.door.south::after {
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  height: 100%;
+}
+.door.east {
+  right: calc(-1 * var(--wall));
+  bottom: 1.4rem;
+  border-top-width: 1px;
+  border-left-width: 1px;
+  border-top-left-radius: 100%;
+}
+.door.east::before,
+.door.west::before {
+  top: 0;
+  right: 0;
+  width: var(--wall);
+  height: 100%;
+}
+.door.west {
+  left: calc(-1 * var(--wall));
+  bottom: 1.4rem;
+  border-top-width: 1px;
+  border-right-width: 1px;
+  border-top-right-radius: 100%;
+}
+.door.west::before {
+  right: auto;
+  left: 0;
+}
+.door.south {
+  right: 4.5rem;
+  bottom: calc(-1 * var(--wall));
+  border-top-width: 1px;
+  border-left-width: 1px;
+  border-top-left-radius: 100%;
+}
+.door.south::before {
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: var(--wall);
+}
+figcaption {
+  margin-top: 0.9rem;
+}
+
+/* The legend: one section for each number in the drawing. */
+.part {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 1rem clamp(2rem, 6vw, 6rem);
+  grid-template-rows: auto 1fr;
+  margin-top: clamp(4.5rem, 9vw, 8rem);
+  scroll-margin-top: 2rem;
+}
+h2 {
+  font-size: clamp(1.7rem, 2.9vw, 2.5rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+:lang(zh-CN) h2 {
+  overflow-wrap: anywhere;
+  letter-spacing: 0;
+  word-break: keep-all;
+  line-height: 1.3;
+}
+.part h2 b {
+  margin-right: 0.15em;
+  font-size: 0.55em;
+  letter-spacing: 0;
+  vertical-align: 0.28em;
+}
+.text {
+  max-width: 36rem;
+}
+.text p + p,
+.text pre + p {
+  margin-top: 1rem;
+}
+.proof {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.full .screens {
+  grid-column: 1 / -1;
+}
+.full .text {
+  align-self: end;
+}
+.screens {
+  position: relative;
+  margin-top: 1.5rem;
+  padding: 0 5rem 3.5rem 0;
+}
+.screen {
+  border: 1px solid var(--line);
+  background: var(--room);
+}
+.screen + .screen {
+  margin-top: 1.25rem;
+}
+.screens .phone {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: min(21%, 17rem);
+  border: 0.4rem solid var(--ink);
+  border-radius: 1.6rem;
+  overflow: hidden;
+}
+.proof h3 {
+  font-size: 1.3rem;
+  font-weight: 600;
+}
+.proof > p {
+  margin: 0.4rem 0 1.4rem;
+}
+.keep div,
+.agents div,
+.plugins dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.2rem 1.5rem;
+  padding: 0.85rem 0;
+  border-top: 1px solid var(--line);
+}
+.keep dt,
+.agents dt,
+.plugins dt {
+  font-weight: 600;
+}
+.agents div:last-child,
+.keep div:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.agents span::before {
+  content: "· ";
+}
+.agents span,
+.agents small {
+  color: var(--soft);
+  font-size: 1em;
+}
+.agents small {
+  display: block;
+  font-size: 0.95rem;
+}
+pre {
+  padding: 1.25rem 1.4rem;
+  border: 1px solid var(--line);
+  background: var(--room);
+  line-height: 1.65;
+  overflow-x: auto;
+}
+.file b {
+  display: block;
+  margin-bottom: 0.6rem;
+  color: var(--soft);
+  font-weight: 400;
+}
+
+.rest {
+  margin-top: clamp(4.5rem, 9vw, 8rem);
+}
+.rest > section,
+.plugins {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 1rem clamp(2rem, 6vw, 6rem);
+  padding: clamp(2rem, 4vw, 3.25rem) 0;
+  border-top: var(--wall) solid var(--ink);
+  scroll-margin-top: 1rem;
+}
+.rest .text {
+  max-width: 44rem;
+}
+.start pre {
+  margin: 1rem 0;
+}
+.plugins .text {
+  max-width: none;
+}
+.plugins dl {
+  margin-top: 1rem;
+}
+.plugins ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.1rem;
+}
+.plugins dl > div {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  padding: 0.55rem 0;
+}
+.bottom {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  margin-top: 1rem;
+  padding-top: 1.5rem;
+  padding-bottom: 3rem;
+  color: var(--soft);
+}
+.bottom a {
+  margin-right: 1.2rem;
+}
+
+@media (max-width: 62rem) {
+  .floor {
+    grid-template: "desk desk" auto "workshop studio" auto "auto attic" auto / 1fr 1fr;
+  }
+  .desk .east {
+    display: none;
+  }
+}
+@media (max-width: 48rem) {
+  .top .wide {
+    display: none;
+  }
+  .top {
+    min-height: 3.75rem;
+  }
+  .intro,
+  .part,
+  .rest > section,
+  .plugins {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .proof {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 0.75rem;
+  }
+  .floor {
+    grid-template: "desk" "workshop" "studio" "attic" "auto" / 1fr;
+  }
+  .workshop .east,
+  .auto .door {
+    display: none;
+  }
+  .workshop::after,
+  .attic::after {
+    content: none;
+  }
+  .screens {
+    padding: 0;
+  }
+  .screens .desktop {
+    display: none;
+  }
+  .screens .phone {
+    position: static;
+    width: min(100%, 20rem);
+    margin: 0 auto;
+  }
+  .plugins dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bottom a {
+    display: inline-block;
+    padding: 0.3rem 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

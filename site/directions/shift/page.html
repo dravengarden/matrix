@@ -1,0 +1,77 @@
+{{PART head}}
+<body>
+<div class="hero">
+{{PART header}}
+<div class="intro">
+<h1>{{headline}}</h1>
+<p class="lead">{{lead}}</p>
+<p class="actions"><a class="button" href="#start">{{cta.start}}</a> <a href="https://github.com/dravengarden/matrix">{{cta.source}}</a></p>
+</div>
+<div class="stage">
+<div class="desktop">{{SHOT! desktop-team alt.desktop}}</div>
+<div class="phone">{{SHOT! phone-approval alt.approval}}</div>
+</div>
+</div>
+<main id="main">
+<p class="notice">{{notice}}{{space}}{{example}}</p>
+
+<section id="how" class="morning">
+<header>
+<h2>{{shift.title}}</h2>
+<p>{{shift.body}}</p>
+</header>
+<ol>
+<li>
+<time>07:00</time>
+<div class="text"><h3>{{shift.t1}}</h3><p>{{shift.p1}}</p></div>
+<div class="show">
+{{PART automation}}
+</div>
+</li>
+<li>
+<time>08:40</time>
+<div class="text"><h3>{{shift.t2}}</h3><p>{{shift.p2}}</p></div>
+<div class="show phone">{{SHOT phone-sessions alt.sessions}}</div>
+</li>
+<li>
+<time>09:12</time>
+<div class="text"><h3>{{shift.t3}}</h3><p>{{shift.p3}}</p></div>
+<div class="show">{{SHOT review alt.review}}</div>
+</li>
+<li class="quiet">
+<time>09:20</time>
+<div class="text"><h3>{{shift.t4}}</h3><p>{{shift.p4}}</p></div>
+</li>
+<li>
+<time>09:31</time>
+<div class="text"><h3>{{shift.t5}}</h3><p>{{shift.p5}}</p></div>
+<div class="show phone">{{SHOT phone-approval alt.approval}}</div>
+</li>
+<li>
+<time>10:20</time>
+<div class="text"><h3>{{shift.t6}}</h3><p>{{shift.p6}}</p></div>
+<div class="show">{{SHOT diff alt.diff}}</div>
+</li>
+</ol>
+</section>
+
+<section class="parts">
+<h2>{{parts.title}}</h2>
+<div>
+<article><h3>{{machines.title}}</h3><p>{{machines.body}}</p></article>
+<article><h3>{{agents.title}}</h3><p>{{agents.body}}</p>
+{{PART agents}}
+</article>
+<article><h3>{{calls.title}}</h3><p>{{calls.body}}</p></article>
+<article><h3>{{auto.title}}</h3><p>{{auto.body}}</p></article>
+<article><h3>{{desk.title}}</h3><p>{{desk.body}}</p></article>
+<article><h3>{{keep.title}}</h3><p>{{keep.body}}</p>
+{{PART keep}}
+</article>
+</div>
+</section>
+
+{{PART start}}
+{{PART built}}
+{{PART status}}
+{{PART footer}}

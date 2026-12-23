@@ -36,6 +36,19 @@ just dev
 just dev-web
 ```
 
+## Repository layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/` | Core Rust library: ACP runtime, Machine transport, Plugin activation |
+| `components/` | Rust Hub, store, Machine, and wire crates; versioned Plugin, Provider, state, and UI packages |
+| `web/` | React Desktop, Mobile, Agent, Code, setup, and admin surfaces |
+| `plugins/` | First-party Agent Provider, code-intelligence, and extension Plugins |
+| `apps/native-shell/` | Tauri desktop and mobile product shell |
+| `apps/macos-installer/` | Native macOS menu-bar installer and Machine manager |
+| `site/` | Public website: text in `copy.ts`, designs in `directions/`, screenshots from `capture/` |
+| `docs/` | Architecture, product contracts, deployment, and operations |
+
 ## Project contracts
 
 Please preserve these boundaries when making changes:
@@ -71,6 +84,14 @@ The gate covers formatting, Clippy, dependency policy, Rust tests, Web
 typechecking/lint/tests, Plugin conformance, the product website, and release
 builds. A smaller test is useful while iterating, but it does not replace the
 complete gate before review.
+
+`just test-postgres` runs the ignored PostgreSQL contracts and is included in
+`just check`. It uses the pinned Nix PostgreSQL executable, not an existing
+database service, and gives each test a fresh database in a private temporary
+cluster with only a Unix socket. Inherited PostgreSQL connection settings and
+test URLs are ignored. The fixture is removed on success or failure after the
+server stops; failed shutdown retains it and fails the gate. Run it as a non-root
+user. Plain `cargo test` skips this separate group.
 
 Add regression coverage for behavior changes. For visual work, include
 screenshots for the affected Desktop and/or Mobile surface and verify both light

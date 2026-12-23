@@ -57,7 +57,7 @@
     "plugins/zed/runtime/build.ts",
     "site/build.ts",
     "site/build_test.ts",
-    "site/site.js",
+    "site/copy.ts",
     "tools/cdp-browser-conformance.ts",
     "tools/cdp-fixture.ts",
     "tools/cdp-pane-control-dock-conformance.ts",

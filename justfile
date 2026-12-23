@@ -245,7 +245,7 @@ build-site:
 
 # Keep the published ecosystem synchronized with the real Plugin Catalog inputs.
 site-check:
-    bun x --no-install biome format site/build.ts site/build_test.ts site/site.js
+    bun x --no-install biome format site
     if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./site/build_test.ts
     just build-site

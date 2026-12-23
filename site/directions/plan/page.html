@@ -1,0 +1,107 @@
+{{PART head}}
+<body>
+{{PART header}}
+<main id="main">
+<div class="intro">
+<h1>{{headline}}</h1>
+<div>
+<p class="lead">{{lead}}</p>
+<p class="actions"><a class="button" href="#start">{{cta.start}}</a> <a href="https://github.com/dravengarden/matrix">{{cta.source}}</a></p>
+<p class="notice">{{notice}}</p>
+</div>
+</div>
+
+<figure class="plan" id="how">
+<div class="floor">
+<section class="room desk">
+<h3><a href="#desk"><b>1</b> {{plan.desk}}</a></h3>
+<p>{{plan.deskWho}}</p>
+<dl>
+<dt>{{plan.deskAsk}}</dt><dd class="ask">{{plan.deskPush}} <code>git push origin fix/winter-timetable</code></dd>
+<dt>{{plan.deskQueue}}</dt><dd>{{plan.deskNote}}</dd>
+</dl>
+<i class="door east"></i><i class="door south"></i>
+</section>
+<section class="room auto">
+<h3><a href="#automations"><b>5</b> {{plan.auto}}</a></h3>
+<p>{{plan.autoWhen}}<br>{{plan.autoWhat}}</p>
+<i class="door west"></i><i class="door east"></i>
+</section>
+<section class="room workshop">
+<h3><a href="#machines"><b>2</b> workshop</a> <small>Linux</small></h3>
+<ul>
+<li class="waiting"><strong>{{plan.winter}}</strong> <span>Claude Code{{comma}}{{plan.waiting}}</span> <a href="#calls"><b>4</b> {{plan.winterCall}}</a></li>
+<li class="working"><strong>{{plan.search}}</strong> <span>Codex{{comma}}{{plan.working}}</span></li>
+<li><strong>{{plan.contrast}}</strong> <span>Claude Code{{comma}}{{plan.ready}}</span></li>
+<li><strong>{{plan.links}}</strong> <span>Codex{{comma}}{{plan.ready}}</span></li>
+</ul>
+<i class="door east"></i>
+</section>
+<section class="room studio">
+<h3><a href="#machines"><b>2</b> studio</a> <small>macOS</small></h3>
+<ul>
+<li class="working"><strong>{{plan.tests}}</strong> <span>Codex{{comma}}{{plan.working}}</span> <a href="#calls"><b>4</b> {{plan.testsFrom}}</a></li>
+<li class="working"><strong>{{plan.map}}</strong> <span>Antigravity{{comma}}{{plan.working}}</span></li>
+</ul>
+<i class="door south"></i>
+</section>
+<section class="room attic">
+<h3><a href="#machines"><b>2</b> attic</a> <small>Linux</small></h3>
+<ul>
+<li><strong>{{plan.prices}}</strong> <span>Grok Build{{comma}}{{plan.ready}}</span> <a href="#agents"><b>3</b> {{plan.vendors}}</a></li>
+</ul>
+</section>
+</div>
+<figcaption>{{plan.caption}}{{space}}{{example}}</figcaption>
+</figure>
+
+<section id="desk" class="part full">
+<h2><b>1</b> {{desk.title}}</h2>
+<div class="text"><p>{{desk.body}}</p></div>
+<div class="screens">
+<div class="screen desktop">{{SHOT desktop-team alt.desktop}}</div>
+<div class="screen phone">{{SHOT phone-approval alt.approval}}</div>
+</div>
+</section>
+
+<section id="machines" class="part">
+<h2><b>2</b> {{machines.title}}</h2>
+<div class="text"><p>{{machines.body}}</p></div>
+<div class="proof">
+<h3>{{keep.title}}</h3>
+<p>{{keep.body}}</p>
+{{PART keep}}
+</div>
+</section>
+
+<section id="agents" class="part">
+<h2><b>3</b> {{agents.title}}</h2>
+<div class="text"><p>{{agents.body}}</p></div>
+<div class="proof">
+{{PART agents}}
+</div>
+</section>
+
+<section id="calls" class="part">
+<h2><b>4</b> {{calls.title}}</h2>
+<div class="text"><p>{{calls.body}}</p></div>
+<div class="proof">
+<div class="screen">{{SHOT review alt.review}}</div>
+<div class="screen">{{SHOT diff alt.diff}}</div>
+</div>
+</section>
+
+<section id="automations" class="part">
+<h2><b>5</b> {{auto.title}}</h2>
+<div class="text"><p>{{auto.body}}</p></div>
+<div class="proof">
+{{PART automation}}
+</div>
+</section>
+
+<div class="rest">
+{{PART built}}
+{{PART start}}
+{{PART status}}
+</div>
+{{PART footer}}
