@@ -7,6 +7,7 @@ import {
   type PluginContractInventory,
 } from "../components/provider-ui/src/index.ts";
 import {
+  documentTranslatorBinding,
   evalMetricPackBinding,
   machinePluginKinds,
   pluginKinds,
@@ -269,6 +270,38 @@ test("eval metric packs reserve schema 9 and stay outside Machine installation",
   for (const invalid of [
     { ...requirements, release_schema: 8 },
     { ...requirements, plugin_kind: "authentication_provider" },
+    { ...requirements, host_bundle_schema: 1, host_schema: 1 },
+  ]) {
+    assertThrows(() => validatePluginCompatibilityRequirements(invalid), Error);
+  }
+});
+
+test("document translators reserve schema 10 and never carry an endpoint", async () => {
+  const manifest = JSON.parse(await readFile("plugins/targum/plugin.json", "utf8"));
+  const contract = JSON.parse(await readFile("plugins/targum/contract.json", "utf8"));
+  const plugin = { package_schema: 1, manifest, payload: { kind: manifest.kind, contract } };
+  const binding = documentTranslatorBinding(plugin);
+  assert(binding.plugin_kind === "document_translator" && binding.release_schema === 10);
+  assert(pluginKinds.has(binding.plugin_kind) && !machinePluginKinds.has(binding.plugin_kind));
+  for (const change of [{ endpoint: "http://x" }, { id: "other" }, { protocol: "other" }]) {
+    const payload = { ...plugin.payload, contract: { ...contract, ...change } };
+    assertThrows(
+      () => documentTranslatorBinding({ ...plugin, payload }),
+      Error,
+      "Invalid document translator binding",
+    );
+  }
+  const requirements = {
+    plugin_kind: binding.plugin_kind,
+    manifest_schema: 1,
+    package_schema: 1,
+    release_schema: binding.release_schema,
+    payload_schema: binding.payload_schema,
+  };
+  validatePluginCompatibilityRequirements(requirements);
+  for (const invalid of [
+    { ...requirements, release_schema: 9 },
+    { ...requirements, plugin_kind: "eval_metric_pack" },
     { ...requirements, host_bundle_schema: 1, host_schema: 1 },
   ]) {
     assertThrows(() => validatePluginCompatibilityRequirements(invalid), Error);

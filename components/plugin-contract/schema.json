@@ -27,7 +27,7 @@
     },
     "publisher": { "type": "string", "minLength": 1, "maxLength": 128 },
     "kind": {
-      "enum": ["agent_provider", "authentication_provider", "code_intelligence", "telemetry_backend", "workspace_extension", "memory_backend", "call_profile", "mcp_server", "machine_browser", "review_extension", "eval_metric_pack"]
+      "enum": ["agent_provider", "authentication_provider", "code_intelligence", "telemetry_backend", "workspace_extension", "memory_backend", "call_profile", "mcp_server", "machine_browser", "review_extension", "eval_metric_pack", "document_translator"]
     },
     "entrypoint": {
       "type": "string",

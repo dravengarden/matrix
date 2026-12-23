@@ -232,3 +232,44 @@ Every failure names its reason in the reader.
 - Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::every failed block names its reason and the degraded notice names the account`
 - Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::every closed degraded code has reader text and the retired Codex refresh advice is gone`
 - Verified-by: `manual:Run the spec-review browser conformance suite (web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts) in pinned Firefox and Chromium: its in-session review tab case requires the degraded notice naming the account.`
+
+### req-9d4t6h: Document translation services are Plugins
+
+A `document_translator` Plugin describes a service that translates whole
+documents and streams the result, such as
+[Targum](https://github.com/dravengarden/targum). The package is signed data
+for the Controller: it names a protocol the Controller implements and the
+target languages, and cannot carry an endpoint, a credential or a host bundle.
+Its releases use release schema 10, which older readers skip.
+
+- A translator takes effect only when the host activation policy selects its
+  exact release. With two selected translators none is used.
+- The reader uses the service only when a translator is selected and the
+  Controller has a connection to it; otherwise the block route translates.
+  No production connection exists: how Matrix identifies itself to a service
+  is the owner's decision and is not made yet.
+- The Controller names the signed-in user on every request and forwards only
+  the five document operations, for a user who enabled translation. Leaving a
+  document is forwarded for everyone.
+- The service's address, headers and refusals of the Controller never reach
+  the browser. Events pass as they arrive; a stream ends after 15 minutes or
+  with the Controller, and the reader's next one is authorized again.
+- Text that is still arriving is shown as a draft only beside its source.
+  Chinese-only mode keeps the English until the translation is verified.
+- After an edit, the previous translation stays, marked as updating, until the
+  new one is verified.
+- The reader reports a lost service after 5 seconds and reconnects by itself.
+
+- Verified-by: `test:components/plugin-sdk/src/document_translator.rs::the_first_party_translator_is_valid_and_controller_only`
+- Verified-by: `test:components/plugin-sdk/src/document_translator.rs::a_translator_must_match_its_manifest_and_name_its_languages`
+- Verified-by: `test:components/plugin-sdk/src/document_translator.rs::an_endpoint_or_credential_cannot_be_packaged`
+- Verified-by: `test:src/plugin_catalog.rs::a_document_translator_needs_an_exact_and_single_selection`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::only_a_translation_id_and_a_plain_reader_reach_the_service`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_request_names_its_owner_and_the_service_headers_stay_behind`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_refused_controller_does_not_sign_the_reader_out`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::an_unreachable_service_is_unavailable_without_its_address`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::events_pass_as_they_come_and_end_with_the_controller`
+- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a block or cell is put together from the translator's finer units`
+- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a unit across the edge of a block leaves that block in English`
+- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::the reader opens with the exact source, focuses its screen and streams results`
+- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a lost connection is reported only when it lasts, a refusal at once`

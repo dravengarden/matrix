@@ -12,6 +12,7 @@ interface PluginManifest {
     | "code_intelligence"
     | "authentication_provider"
     | "eval_metric_pack"
+    | "document_translator"
     | "telemetry_backend"
     | "workspace_extension"
     | "review_extension"
@@ -144,6 +145,11 @@ const PLUGIN_KINDS = {
     label: "Eval metric pack",
     filterLabel: "Eval metric packs",
     translation: "evals",
+  },
+  document_translator: {
+    label: "Document translator",
+    filterLabel: "Document translators",
+    translation: "translator",
   },
 } satisfies Record<
   PluginManifest["kind"],
@@ -509,6 +515,30 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           secondaryAccent: "#6E56CF",
           markViewBox: "0 0 24 24",
           markPath: "M4 19h16M7 15v-4m5 4V5m5 10V8",
+          markMode: "stroke" as const,
+        };
+      }
+      if (manifest.kind === "document_translator") {
+        const contract = await readJson<{
+          id: string;
+          version: string;
+          display_name: string;
+          description: string;
+        }>(joinPath(root, sourcePath, manifest.entrypoint));
+        if (contract.id !== manifest.id || contract.version !== manifest.version) {
+          throw new Error(`${manifest.id}: document translator identity mismatch`);
+        }
+        return {
+          ...shared,
+          name: contract.display_name,
+          vendor: manifest.publisher,
+          summary: contract.description,
+          accentLight: "#7A4B9A",
+          accentDark: "#CFA8E8",
+          secondaryAccent: "#168B78",
+          markViewBox: "0 0 24 24",
+          markPath:
+            "M4 5h9M8.5 3v2M6 5c.5 4 3 7 6 8M11 5c-.5 4-3 7-7 8M13 21l4-10 4 10M14.5 17.5h5",
           markMode: "stroke" as const,
         };
       }

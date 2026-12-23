@@ -1,6 +1,7 @@
 import { Command } from "./lib/command.ts";
 import pluginManifestSchema from "../components/plugin-contract/schema.json";
 import {
+  documentTranslatorBinding,
   evalMetricPackBinding,
   type PluginKind,
   reviewPackageBinding,
@@ -329,6 +330,17 @@ async function validatePluginPayload(
     assert(
       !exists(`plugins/${pluginId}/host.json`),
       `${pluginId}: eval metric pack cannot ship a host bundle`,
+    );
+  } else if (manifest.kind === "document_translator") {
+    const contract = await readJson<unknown>(`plugins/${pluginId}/${manifest.entrypoint}`);
+    documentTranslatorBinding({
+      package_schema: 1,
+      manifest,
+      payload: { kind: manifest.kind, contract },
+    });
+    assert(
+      !exists(`plugins/${pluginId}/host.json`),
+      `${pluginId}: document translator cannot ship a host bundle`,
     );
   } else {
     const contract = await readJson<{ id: string; version: string }>(

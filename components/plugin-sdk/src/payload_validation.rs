@@ -12,8 +12,8 @@ use crate::{
     AuthenticationProtocol, AuthenticationProviderContract, CODE_INTELLIGENCE_SCHEMA_MIN_VERSION,
     CODE_INTELLIGENCE_SCHEMA_VERSION, MACHINE_BROWSER_SDK, MachineBrowserContract,
     OpenIdConnectContract, PluginKind, PluginManifest, PluginPayload, TelemetryBackendContract,
-    code_intelligence, machine_browser, mcp_server, review_extension, session_extension,
-    workspace_extension,
+    code_intelligence, document_translator, machine_browser, mcp_server, review_extension,
+    session_extension, workspace_extension,
 };
 
 fn validate_telemetry_payload(
@@ -102,6 +102,9 @@ pub(crate) fn validate_payload(manifest: &PluginManifest, payload: &PluginPayloa
                 "eval metric pack requires pack.json"
             );
             pack.validate()?;
+        }
+        (PluginKind::DocumentTranslator, PluginPayload::DocumentTranslator(contract)) => {
+            document_translator::validate_manifest(manifest, contract)?;
         }
         (PluginKind::CodeIntelligence, PluginPayload::CodeIntelligence(contract)) => {
             ensure!(

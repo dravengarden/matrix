@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "targum",
+  "version": "1.0.0",
+  "component_release": "3.273.0",
+  "publisher": "cowboy-first-party",
+  "kind": "document_translator",
+  "entrypoint": "contract.json",
+  "components": [
+    {
+      "id": "cowboy.plugin-contract",
+      "version": "1.18.0"
+    },
+    {
+      "id": "cowboy.plugin-sdk",
+      "version": "1.31.0"
+    }
+  ]
+}

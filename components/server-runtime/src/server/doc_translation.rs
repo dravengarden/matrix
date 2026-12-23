@@ -1,7 +1,8 @@
 //! HTTP routes for optional read-only English-to-Chinese document translation
 //! and cache management (`POST /api/doc-translation/blocks`,
 //! `POST /api/doc-translation/cached`,
-//! `DELETE /api/doc-translation/cache`, `GET /api/doc-translation/stats`).
+//! `DELETE /api/doc-translation/cache`, `GET /api/doc-translation/stats`), and
+//! the reader's way to a document translation service (`translator`).
 //!
 //! The Codex route runs on a Machine with the owner's named Codex account
 //! (`machine`); the Controller never reads or spawns with a credential file.
@@ -28,6 +29,7 @@ pub mod route;
 pub mod service;
 #[cfg(test)]
 mod tests;
+pub mod translator;
 pub mod validator;
 
 use route::RouteIdentity;
@@ -52,6 +54,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/doc-translation/cache", delete(clear_cache))
         .route("/api/doc-translation/stats", get(stats))
+        .merge(translator::routes(None))
         .layer(Extension(coordinator))
 }
 

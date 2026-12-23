@@ -9,6 +9,7 @@ mod authentication_host;
 mod cli_auth;
 mod code_intelligence;
 mod compatibility;
+mod document_translator;
 mod eval_metric_pack;
 #[cfg(test)]
 mod execution_tests;
@@ -28,6 +29,7 @@ pub use cli_auth::{
     CliAuthCondition, CliAuthOutcome, CliAuthProbeState, CliAuthRule, CliAuthRuleSet, CliAuthSource,
 };
 pub use code_intelligence::*;
+pub use document_translator::*;
 pub use eval_metric_pack::*;
 pub use host::*;
 pub use machine_browser::*;
@@ -55,7 +57,7 @@ pub const PLUGIN_SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST_SCHEMA_VERSION: u16 = 1;
 pub const PACKAGE_SCHEMA_VERSION: u16 = 1;
 pub const RELEASE_SCHEMA_MIN_VERSION: u16 = 1;
-pub const RELEASE_SCHEMA_VERSION: u16 = EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION;
+pub const RELEASE_SCHEMA_VERSION: u16 = DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION;
 pub const HOST_RELEASE_SCHEMA_VERSION: u16 = 2;
 pub const WORKSPACE_RELEASE_SCHEMA_VERSION: u16 = 3;
 /// Old Catalog readers must skip execution-capable Agent payloads before
@@ -70,6 +72,8 @@ pub const MACHINE_BROWSER_RELEASE_SCHEMA_VERSION: u16 = 7;
 pub const REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION: u16 = 8;
 /// Older Controllers skip this envelope before decoding the new kind.
 pub const EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION: u16 = 9;
+/// Older Controllers skip this envelope before decoding the new kind.
+pub const DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION: u16 = 10;
 pub const AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION: u16 = 1;
 pub const AUTHENTICATION_PROVIDER_SCHEMA_VERSION: u16 = 2;
 pub const CODE_INTELLIGENCE_SCHEMA_MIN_VERSION: u16 = 1;
@@ -105,13 +109,14 @@ pub enum PluginKind {
     MachineBrowser,
     ReviewExtension,
     EvalMetricPack,
+    DocumentTranslator,
 }
 
 impl PluginKind {
     #[must_use]
     pub const fn machine_installable(self) -> bool {
         match self {
-            Self::AuthenticationProvider | Self::EvalMetricPack => false,
+            Self::AuthenticationProvider | Self::EvalMetricPack | Self::DocumentTranslator => false,
             Self::AgentProvider
             | Self::CodeIntelligence
             | Self::TelemetryBackend
@@ -182,6 +187,7 @@ pub enum PluginPayload {
     MachineBrowser(MachineBrowserContract),
     ReviewExtension(ReviewExtensionContract),
     EvalMetricPack(EvalMetricPack),
+    DocumentTranslator(DocumentTranslatorContract),
 }
 
 /// Declarative identity-provider package consumed by Cowboy's built-in
@@ -573,6 +579,7 @@ impl PluginPackage {
             | PluginPayload::McpServer(_)
             | PluginPayload::MachineBrowser(_)
             | PluginPayload::EvalMetricPack(_)
+            | PluginPayload::DocumentTranslator(_)
             | PluginPayload::ReviewExtension(_) => None,
         }
     }
@@ -598,6 +605,7 @@ impl PluginPackage {
             | PluginPayload::McpServer(_)
             | PluginPayload::MachineBrowser(_)
             | PluginPayload::EvalMetricPack(_)
+            | PluginPayload::DocumentTranslator(_)
             | PluginPayload::ReviewExtension(_) => None,
         }
     }
@@ -606,6 +614,14 @@ impl PluginPackage {
     pub fn eval_metric_pack(&self) -> Option<&EvalMetricPack> {
         match &self.payload {
             PluginPayload::EvalMetricPack(pack) => Some(pack),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn document_translator(&self) -> Option<&DocumentTranslatorContract> {
+        match &self.payload {
+            PluginPayload::DocumentTranslator(contract) => Some(contract),
             _ => None,
         }
     }
@@ -626,6 +642,7 @@ impl PluginPackage {
                 | PluginPayload::MachineBrowser(_)
                 | PluginPayload::ReviewExtension(_)
                 | PluginPayload::EvalMetricPack(_)
+                | PluginPayload::DocumentTranslator(_)
         ) {
             ensure!(
                 files.is_none(),
@@ -675,6 +692,8 @@ impl PluginPackage {
             REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION
         } else if self.manifest.kind == PluginKind::EvalMetricPack {
             EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION
+        } else if self.manifest.kind == PluginKind::DocumentTranslator {
+            DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION
         } else if matches!(
             self.manifest.kind,
             PluginKind::MemoryBackend | PluginKind::CallProfile
@@ -699,9 +718,9 @@ impl PluginPackage {
                     architecture: platform.architecture.clone(),
                 })
                 .collect(),
-            PluginPayload::AuthenticationProvider(_) | PluginPayload::EvalMetricPack(_) => {
-                BTreeSet::new()
-            }
+            PluginPayload::AuthenticationProvider(_)
+            | PluginPayload::EvalMetricPack(_)
+            | PluginPayload::DocumentTranslator(_) => BTreeSet::new(),
             PluginPayload::CodeIntelligence(contract) => {
                 contract.supported_platforms.iter().cloned().collect()
             }
@@ -854,6 +873,10 @@ impl PluginRelease {
                 self.runtime_artifacts.is_empty(),
                 "eval metric pack cannot declare Machine runtime artifacts"
             ),
+            PluginPayload::DocumentTranslator(_) => ensure!(
+                self.runtime_artifacts.is_empty(),
+                "document translator cannot declare Machine runtime artifacts"
+            ),
             PluginPayload::WorkspaceExtension(contract) => {
                 workspace_extension::validate_release(contract, self)?;
             }
@@ -941,6 +964,11 @@ impl PluginRelease {
                 package.manifest.kind == PluginKind::EvalMetricPack
                     && self.host_bundle_digest.is_none(),
                 "release schema 9 is reserved for declarative eval metric packs"
+            ),
+            DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION => ensure!(
+                package.manifest.kind == PluginKind::DocumentTranslator
+                    && self.host_bundle_digest.is_none(),
+                "release schema 10 is reserved for document translators"
             ),
             EXECUTION_RELEASE_SCHEMA_VERSION => {
                 ensure!(

@@ -5,7 +5,11 @@ import {
   validateProviderManifest,
   validateTelemetryBackendContract,
 } from "./src/index.ts";
-import { evalMetricPackBinding, reviewPackageBinding } from "./src/pluginKinds.ts";
+import {
+  documentTranslatorBinding,
+  evalMetricPackBinding,
+  reviewPackageBinding,
+} from "./src/pluginKinds.ts";
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -30,6 +34,16 @@ for (const path of process.argv.slice(2)) {
     const binding = evalMetricPackBinding(plugin);
     console.log(
       `${binding.plugin_id}\t${binding.plugin_version}\tTypeScript eval metric pack binding verified`,
+    );
+    continue;
+  }
+  if (
+    payload?.kind === "document_translator" ||
+    record(plugin.manifest)?.kind === "document_translator"
+  ) {
+    const binding = documentTranslatorBinding(plugin);
+    console.log(
+      `${binding.plugin_id}\t${binding.plugin_version}\tTypeScript document translator binding verified`,
     );
     continue;
   }

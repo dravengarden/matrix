@@ -9,14 +9,15 @@ use semver::Version;
 use crate::{
     AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION, AUTHENTICATION_PROVIDER_SCHEMA_VERSION,
     CODE_INTELLIGENCE_SCHEMA_MIN_VERSION, CODE_INTELLIGENCE_SCHEMA_VERSION,
-    EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION, EVAL_METRIC_REGISTRY_API,
-    EXECUTION_RELEASE_SCHEMA_VERSION, HOST_BUNDLE_SCHEMA_VERSION, HOST_RELEASE_SCHEMA_VERSION,
-    MACHINE_BROWSER_RELEASE_SCHEMA_VERSION, MACHINE_BROWSER_SDK, MANIFEST_SCHEMA_VERSION,
-    MCP_SERVER_RELEASE_SCHEMA, PACKAGE_SCHEMA_VERSION, PLUGIN_SDK_VERSION, PluginCompatibilityCode,
-    PluginCompatibilityProblem, PluginCompatibilityRequirements, PluginContractInventory,
-    PluginKind, PluginPackage, PluginPayload, PluginRelease, RELEASE_SCHEMA_MIN_VERSION,
-    REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION, SESSION_EXTENSION_RELEASE_SCHEMA_VERSION,
-    SESSION_EXTENSION_SDK, WORKSPACE_RELEASE_SCHEMA_VERSION, review_extension, validate_version,
+    DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION, EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION,
+    EVAL_METRIC_REGISTRY_API, EXECUTION_RELEASE_SCHEMA_VERSION, HOST_BUNDLE_SCHEMA_VERSION,
+    HOST_RELEASE_SCHEMA_VERSION, MACHINE_BROWSER_RELEASE_SCHEMA_VERSION, MACHINE_BROWSER_SDK,
+    MANIFEST_SCHEMA_VERSION, MCP_SERVER_RELEASE_SCHEMA, PACKAGE_SCHEMA_VERSION, PLUGIN_SDK_VERSION,
+    PluginCompatibilityCode, PluginCompatibilityProblem, PluginCompatibilityRequirements,
+    PluginContractInventory, PluginKind, PluginPackage, PluginPayload, PluginRelease,
+    RELEASE_SCHEMA_MIN_VERSION, REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION,
+    SESSION_EXTENSION_RELEASE_SCHEMA_VERSION, SESSION_EXTENSION_SDK,
+    WORKSPACE_RELEASE_SCHEMA_VERSION, review_extension, validate_version,
 };
 
 impl PluginCompatibilityRequirements {
@@ -51,6 +52,7 @@ impl PluginCompatibilityRequirements {
             PluginPayload::MachineBrowser(contract) => contract.schema_version,
             PluginPayload::ReviewExtension(contract) => contract.schema_version,
             PluginPayload::EvalMetricPack(pack) => pack.registry_api,
+            PluginPayload::DocumentTranslator(contract) => contract.schema_version,
         };
         let requirements = Self {
             plugin_sdk_version,
@@ -122,6 +124,11 @@ impl PluginCompatibilityRequirements {
                 == (self.release_schema == EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION),
             "release schema 9 is reserved for eval metric packs"
         );
+        ensure!(
+            (self.plugin_kind == PluginKind::DocumentTranslator)
+                == (self.release_schema == DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION),
+            "release schema 10 is reserved for document translators"
+        );
         match self.release_schema {
             RELEASE_SCHEMA_MIN_VERSION => ensure!(
                 self.host_bundle_schema.is_none(),
@@ -169,6 +176,10 @@ impl PluginCompatibilityRequirements {
                 self.payload_schema == EVAL_METRIC_REGISTRY_API
                     && self.host_bundle_schema.is_none(),
                 "release schema 9 requires a declarative eval metric pack with registry API 1"
+            ),
+            DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION => ensure!(
+                self.payload_schema == 1 && self.host_bundle_schema.is_none(),
+                "release schema 10 requires a declarative document translator with schema 1"
             ),
             _ => {}
         }
@@ -321,6 +332,7 @@ impl PluginContractInventory {
                 "Authentication Provider payload schema",
             ),
             PluginKind::EvalMetricPack => (1, 0, "Controller-only eval metric pack schema"),
+            PluginKind::DocumentTranslator => (1, 0, "Controller-only document translator schema"),
             PluginKind::CodeIntelligence => (
                 self.min_code_intelligence_schema,
                 self.max_code_intelligence_schema,

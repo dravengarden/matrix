@@ -1295,6 +1295,11 @@ fn classify_route_table_matches_capability_matrix() {
         (Method::POST, "/api/doc-translation/blocks"),
         (Method::POST, "/api/doc-translation/cached"),
         (Method::GET, "/api/doc-translation/stats"),
+        (Method::GET, "/api/doc-translation/translator"),
+        (Method::POST, "/api/doc-translation/documents"),
+        (Method::DELETE, "/api/doc-translation/documents/x"),
+        (Method::GET, "/api/doc-translation/documents/x/events"),
+        (Method::PUT, "/api/doc-translation/documents/x/focus"),
         (Method::GET, "/api/review-recognizers"),
     ] {
         assert_eq!(classify_route(&method, path), RouteAuth::Product);

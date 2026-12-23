@@ -440,7 +440,9 @@ fn is_translation_reader_route(path: &str) -> bool {
         "/api/doc-translation/blocks"
             | "/api/doc-translation/cached"
             | "/api/doc-translation/stats"
-    )
+            | "/api/doc-translation/translator"
+            | "/api/doc-translation/documents"
+    ) || path.starts_with("/api/doc-translation/documents/")
 }
 
 fn is_experiment_route(path: &str) -> bool {

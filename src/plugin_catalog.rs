@@ -80,6 +80,14 @@ pub struct CatalogSnapshot {
     pub external: BTreeMap<(String, String, String), CatalogArtifact>,
     pub runtime: Option<Arc<crate::plugin_runtime::PluginRuntime>>,
     eval_registry: Arc<MetricRegistry>,
+    document_translator: Option<SelectedDocumentTranslator>,
+}
+
+/// The document translator the activation policy selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SelectedDocumentTranslator {
+    pub id: String,
+    pub version: String,
 }
 
 /// One exact released host candidate. Every release is retained so installed
@@ -229,6 +237,7 @@ impl PluginCatalog {
                 external,
                 runtime: None,
                 eval_registry: Arc::new(MetricRegistry::build([])),
+                document_translator: None,
             })),
             refresh_lock: tokio::sync::Mutex::new(()),
             roots,
@@ -264,6 +273,7 @@ impl PluginCatalog {
             external,
             runtime: None,
             eval_registry: Arc::new(MetricRegistry::build([])),
+            document_translator: None,
         });
         Ok(())
     }
@@ -416,6 +426,7 @@ impl PluginCatalog {
             external: current.external.clone(),
             runtime: Some(Arc::clone(&runtime)),
             eval_registry,
+            document_translator: selected_document_translator(&releases),
         });
         Ok(runtime)
     }
@@ -473,6 +484,7 @@ impl PluginCatalog {
             external,
             runtime: Some(runtime),
             eval_registry,
+            document_translator: selected_document_translator(&releases),
         });
         Ok(count)
     }
@@ -485,6 +497,7 @@ impl PluginCatalog {
             external: current.external.clone(),
             runtime: Some(Arc::clone(&runtime)),
             eval_registry: Arc::new(MetricRegistry::build([])),
+            document_translator: None,
         });
         runtime
     }
@@ -497,6 +510,11 @@ impl PluginCatalog {
     #[must_use]
     pub fn eval_registry(&self) -> Arc<MetricRegistry> {
         Arc::clone(&self.state.read().eval_registry)
+    }
+
+    #[must_use]
+    pub fn document_translator(&self) -> Option<SelectedDocumentTranslator> {
+        self.state.read().document_translator.clone()
     }
 
     pub fn entries(&self) -> Vec<PluginCatalogEntry> {
@@ -749,6 +767,29 @@ impl PluginCatalog {
         }
         Ok(selected.desired.clone())
     }
+}
+
+/// Two selected translators select none: documents never go to a service by
+/// the order of its name.
+fn selected_document_translator(
+    releases: &[CatalogHostRelease],
+) -> Option<SelectedDocumentTranslator> {
+    let mut selected = releases.iter().filter(|release| {
+        release.default_for_id && release.entry.plugin_kind == PluginKind::DocumentTranslator
+    });
+    let translator = selected.next()?;
+    if let Some(other) = selected.next() {
+        tracing::warn!(
+            first = translator.entry.plugin_id,
+            second = other.entry.plugin_id,
+            "more than one document translator is selected; none is used"
+        );
+        return None;
+    }
+    Some(SelectedDocumentTranslator {
+        id: translator.entry.plugin_id.clone(),
+        version: translator.entry.plugin_version.clone(),
+    })
 }
 
 fn build_eval_registry(
@@ -1234,7 +1275,7 @@ mod release_tests {
         let supported_platforms = match &payload {
             PluginPayload::WorkspaceExtension(contract) => contract.supported_platforms.clone(),
             PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
-            PluginPayload::EvalMetricPack(_) => Vec::new(),
+            PluginPayload::EvalMetricPack(_) | PluginPayload::DocumentTranslator(_) => Vec::new(),
             _ => unreachable!("declarative plugin fixture"),
         };
         let manifest: PluginManifest = serde_json::from_str(manifest).unwrap();
@@ -1327,6 +1368,7 @@ mod release_tests {
                 external,
                 runtime: None,
                 eval_registry: Arc::new(MetricRegistry::build([])),
+                document_translator: None,
             })),
             refresh_lock: tokio::sync::Mutex::new(()),
             roots: vec![catalog_root],
@@ -1370,6 +1412,7 @@ mod release_tests {
             external: BTreeMap::new(),
             runtime: None,
             eval_registry: Arc::new(MetricRegistry::build([])),
+            document_translator: None,
         });
         assert!(
             catalog
@@ -1406,6 +1449,7 @@ mod release_tests {
                 external: BTreeMap::new(),
                 runtime: None,
                 eval_registry: Arc::new(MetricRegistry::build([])),
+                document_translator: None,
             })),
             refresh_lock: tokio::sync::Mutex::new(()),
             roots: vec![catalog_root.clone()],
@@ -1454,6 +1498,7 @@ mod release_tests {
             external,
             runtime: None,
             eval_registry: Arc::clone(&empty),
+            document_translator: None,
         });
         assert!(catalog.host_preflight_report().is_err());
         catalog.activate_runtime(&storage).await.unwrap();
@@ -1472,6 +1517,91 @@ mod release_tests {
         catalog.refresh_with_runtime(&storage).await.unwrap();
         assert!(catalog.eval_registry().declarations().is_empty());
         assert!(active.metric("evals-valid/metric").is_some());
+    }
+
+    fn translator_fixture(
+        directory: &Path,
+        publisher: &crate::machine_auth::MachineIdentity,
+        id: &str,
+    ) -> PluginRelease {
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": id, "version": "1.0.0",
+            "component_release": "3.273.0", "publisher": "fixture",
+            "kind": "document_translator", "entrypoint": "contract.json",
+            "components": [
+                {"id": "cowboy.plugin-contract", "version": "1.18.0"},
+                {"id": "cowboy.plugin-sdk", "version": cowboy_plugin_sdk::PLUGIN_SDK_VERSION}
+            ]
+        });
+        let contract = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "id": id, "version": "1.0.0",
+            "display_name": "Fixture", "description": "Fixture",
+            "protocol": "targum_http_v1", "target_languages": ["zh-CN"]
+        }))
+        .unwrap();
+        write_fixture_release(
+            directory,
+            publisher,
+            &manifest.to_string(),
+            PluginPayload::DocumentTranslator(contract),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_document_translator_needs_an_exact_and_single_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let catalog_root = root.path().join("catalog");
+        let trust = catalog_root.join("trusted-publishers");
+        fs::create_dir_all(&trust).unwrap();
+        fs::write(trust.join("fixture.pub"), publisher.public_key()).unwrap();
+        let mut catalog = PluginCatalog {
+            embedded: BTreeMap::new(),
+            state: RwLock::new(Arc::new(CatalogSnapshot {
+                external: BTreeMap::new(),
+                runtime: None,
+                eval_registry: Arc::new(MetricRegistry::build([])),
+                document_translator: None,
+            })),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            roots: vec![catalog_root.clone()],
+            plugin_dir: crate::plugin_dir::PluginDir::inspect(root.path()),
+            host_policy: HostActivationPolicy::default(),
+            disabled: BTreeSet::new(),
+        };
+        catalog.host_policy.source = HostSourcePolicy::CatalogOnly;
+        catalog.initialize().unwrap();
+        let storage =
+            crate::plugin_storage::PluginStorage::sqlite_files(catalog.plugin_dir.clone());
+        catalog.activate_runtime(&storage).await.unwrap();
+
+        let first = translator_fixture(&catalog_root, &publisher, "first");
+        let second = translator_fixture(&catalog_root, &publisher, "second");
+        assert_eq!(first.release_schema, 10);
+        assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 2);
+        assert_eq!(catalog.document_translator(), None);
+        assert!(catalog.released_plugins().is_empty());
+
+        let pin = |release: &PluginRelease| crate::plugin_activation::HostReleasePin {
+            plugin_id: release.plugin_id.clone(),
+            plugin_version: release.plugin_version.clone(),
+            artifact_digest: release.artifact_digest.clone(),
+        };
+        catalog.host_policy.pin(pin(&first), true).unwrap();
+        catalog.refresh_with_runtime(&storage).await.unwrap();
+        assert_eq!(
+            catalog.document_translator(),
+            Some(SelectedDocumentTranslator {
+                id: "first".to_owned(),
+                version: "1.0.0".to_owned(),
+            })
+        );
+
+        catalog.host_policy.pin(pin(&second), true).unwrap();
+        catalog.refresh_with_runtime(&storage).await.unwrap();
+        assert_eq!(catalog.document_translator(), None);
     }
 
     fn eval_fixture(

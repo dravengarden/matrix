@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "targum",
+  "version": "1.0.0",
+  "display_name": "Targum",
+  "description": "Translates documents beside their source while you read, and again only where they change.",
+  "protocol": "targum_http_v1",
+  "target_languages": [
+    "zh-CN"
+  ]
+}

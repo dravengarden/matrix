@@ -336,7 +336,7 @@ impl HostActivationPolicy {
             ensure!(
                 !self.required_bundles.contains(&pin.plugin_id)
                     || release.host_bundle.is_some()
-                    || release.entry.plugin_kind == PluginKind::EvalMetricPack,
+                    || controller_data(release.entry.plugin_kind),
                 "selected Plugin {} requires a release-bound host bundle",
                 pin.plugin_id
             );
@@ -348,7 +348,7 @@ impl HostActivationPolicy {
                 let owns_storage =
                     release.host_bundle.is_some() && host_spec(release)?.storage.is_some();
                 if owns_storage
-                    || release.entry.plugin_kind == PluginKind::EvalMetricPack
+                    || controller_data(release.entry.plugin_kind)
                     || (self.source == HostSourcePolicy::CatalogOnly
                         && release.entry.plugin_kind == PluginKind::AuthenticationProvider)
                 {
@@ -452,6 +452,15 @@ impl HostActivationPolicy {
         }
         Ok(())
     }
+}
+
+/// Declarations the Controller reads itself: they run nowhere, so they have no
+/// host bundle, and they take effect only through an exact selection.
+const fn controller_data(kind: PluginKind) -> bool {
+    matches!(
+        kind,
+        PluginKind::EvalMetricPack | PluginKind::DocumentTranslator
+    )
 }
 
 fn host_spec(release: &CatalogHostRelease) -> Result<PluginHostSpec> {

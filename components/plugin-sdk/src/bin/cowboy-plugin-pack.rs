@@ -69,6 +69,9 @@ fn read_payload(root: &std::path::Path, manifest: &PluginManifest) -> Result<Plu
         PluginKind::EvalMetricPack => {
             PluginPayload::EvalMetricPack(read_json(&root.join(&manifest.entrypoint))?)
         }
+        PluginKind::DocumentTranslator => {
+            PluginPayload::DocumentTranslator(read_json(&root.join(&manifest.entrypoint))?)
+        }
         PluginKind::CodeIntelligence => {
             PluginPayload::CodeIntelligence(read_json(&root.join(&manifest.entrypoint))?)
         }
@@ -108,7 +111,9 @@ fn supported_platforms(package: &PluginPackage) -> Vec<PlatformTarget> {
                 architecture: platform.architecture.clone(),
             })
             .collect(),
-        PluginPayload::AuthenticationProvider(_) | PluginPayload::EvalMetricPack(_) => Vec::new(),
+        PluginPayload::AuthenticationProvider(_)
+        | PluginPayload::EvalMetricPack(_)
+        | PluginPayload::DocumentTranslator(_) => Vec::new(),
         PluginPayload::CodeIntelligence(contract) => contract.supported_platforms.clone(),
         PluginPayload::TelemetryBackend(contract) => contract.supported_platforms.clone(),
         PluginPayload::WorkspaceExtension(contract) => contract.supported_platforms.clone(),
@@ -191,6 +196,7 @@ fn build(arguments: &[std::ffi::OsString]) -> Result<()> {
     }
     if package.authentication_provider().is_some()
         || package.eval_metric_pack().is_some()
+        || package.document_translator().is_some()
         || host_bundle_bytes.is_some()
         || matches!(
             package.payload,
