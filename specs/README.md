@@ -41,6 +41,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 
 - [Client resource and persistence lifetimes](domains/client-resource-lifetimes.md) — Read before changing outbox observation, local connection lease, store owner disposal or sign-out ordering.
 - [Client state synchronization](domains/client-state-sync.md) — Read before changing the product sync dataset, WebSocket sync, replicated client state, the IndexedDB outbox, draft-document CAS or client command idempotency.
+- [Controller startup](domains/controller-startup.md) — Read before changing what the Controller reads, checks or logs between its process start and the open listener.
 - [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
 - [Durable store and migration policy](domains/durable-store.md) — Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
 - [Zion memory integration](domains/memory-integration.md) — Read before changing Zion memory delivery, relay routing, project/executor binding, fail-open budgets or how Provider adapters disable native memory.
