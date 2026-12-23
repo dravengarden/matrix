@@ -83,6 +83,9 @@ mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
 pub mod route_receipts;
+#[cfg(test)]
+#[path = "store/runtime_incidents/tests.rs"]
+mod runtime_incidents_tests;
 pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
