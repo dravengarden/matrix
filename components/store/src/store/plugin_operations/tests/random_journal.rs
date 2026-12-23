@@ -122,7 +122,11 @@ fn answer<T>(result: Result<T>) -> String {
             let database = error.is::<sqlx::Error>()
                 || text.contains("UNIQUE constraint")
                 || text.contains("duplicate key");
-            if database { "the database refused".into() } else { text }
+            if database {
+                "the database refused".into()
+            } else {
+                text
+            }
         }
     }
 }
@@ -180,7 +184,10 @@ impl Journal<'_> {
             operation.phase.as_str(),
             word(operation.problem),
             word(operation.attention_from),
-            operation.machine_receipt.as_ref().map_or("-".into(), outcome),
+            operation
+                .machine_receipt
+                .as_ref()
+                .map_or("-".into(), outcome),
             if resolved { " resolved" } else { "" },
         )
         .unwrap();
@@ -275,8 +282,8 @@ impl Journal<'_> {
                 | InstallPhase::NeedsAttention
                 | InstallPhase::AuthenticationPending
         );
-        let problem = (wanted != self.numbers.percent(10))
-            .then(|| self.numbers.pick(&INSTALL_PROBLEMS));
+        let problem =
+            (wanted != self.numbers.percent(10)).then(|| self.numbers.pick(&INSTALL_PROBLEMS));
         let result = self
             .store
             .advance_plugin_install(intent, from, to, problem)
@@ -334,7 +341,13 @@ impl Journal<'_> {
             (Ok(saved), Ok(next)) => {
                 assert_eq!(*saved, self.install_state(intent).await.0);
                 let updated_at_ms = saved.updated_at_ms;
-                assert_eq!(*saved, InstallOperation { updated_at_ms, ..next });
+                assert_eq!(
+                    *saved,
+                    InstallOperation {
+                        updated_at_ms,
+                        ..next
+                    }
+                );
             }
             (Err(error), Err(refused)) => assert_eq!(error.to_string(), refused.to_string()),
             (result, next) => panic!("{result:?} is not {next:?}"),
@@ -402,7 +415,10 @@ impl Journal<'_> {
         } else {
             self.numbers.pick(&next)
         };
-        let problem = self.numbers.percent(50).then(|| self.numbers.pick(&PROBLEMS));
+        let problem = self
+            .numbers
+            .percent(50)
+            .then(|| self.numbers.pick(&PROBLEMS));
         let result = self
             .store
             .advance_plugin_uninstall(&intent.operation_id, from, to, problem)
@@ -431,20 +447,34 @@ impl Journal<'_> {
                 .map(|receipt| receipt.resolved_at_ms),
             Err(error) => Err(error),
         };
-        self.note_uninstall(intent, "resolve", &answer(result)).await;
+        self.note_uninstall(intent, "resolve", &answer(result))
+            .await;
     }
 
     /// What a start does. Every open slot gets a fence.
     async fn restart(&mut self) {
         let held = self.held_slots().await;
         let mut fences = BTreeSet::new();
-        for operation in self.store.recover_plugin_installs("service-test").await.unwrap() {
+        for operation in self
+            .store
+            .recover_plugin_installs("service-test")
+            .await
+            .unwrap()
+        {
             if operation.intent.machine_id == self.machine {
-                assert_eq!(self.install_state(&operation.intent).await, (operation.clone(), false));
+                assert_eq!(
+                    self.install_state(&operation.intent).await,
+                    (operation.clone(), false)
+                );
                 fences.insert(operation.intent.plugin_id);
             }
         }
-        for operation in self.store.recover_plugin_uninstalls("service-test").await.unwrap() {
+        for operation in self
+            .store
+            .recover_plugin_uninstalls("service-test")
+            .await
+            .unwrap()
+        {
             if operation.intent.machine_id == self.machine {
                 assert_eq!(self.uninstall_state(&operation.intent).await, operation);
                 fences.insert(operation.intent.plugin_id);
@@ -564,7 +594,10 @@ async fn check(url: &str) {
     if answers != include_str!("random_journal.txt") {
         let path = std::env::temp_dir().join("random-journal.txt");
         std::fs::write(&path, &answers).unwrap();
-        panic!("the answers differ from the recorded ones: {}", path.display());
+        panic!(
+            "the answers differ from the recorded ones: {}",
+            path.display()
+        );
     }
 }
 
