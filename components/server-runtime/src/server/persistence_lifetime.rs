@@ -132,6 +132,13 @@ impl PersistenceLifetime {
                 Some(home) => home.service.ledger().await,
                 None => None,
             };
+            if let (Some(store), Some(ledger)) = (&state.store, &ledger) {
+                store.hold_fork_rows_in(ledger.clone());
+                // What a crash left between the two databases.
+                if let Err(error) = store.settle_fork_holds(None).await {
+                    tracing::error!(error = %format!("{error:#}"), "the rows held for forks are not settled");
+                }
+            }
             moved.connect(ledger, &state.hub, &state.runtime_router);
         }
     }

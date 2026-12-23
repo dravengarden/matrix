@@ -94,6 +94,7 @@ pub(in crate::server) async fn tell_hub(
                 }
             }
             Report::Held { session_id, reason } => hub.hold_output(&session_id, &reason),
+            Report::Cleared { session_id } => hub.end_clear_conversation(&session_id),
         }
     }
 }

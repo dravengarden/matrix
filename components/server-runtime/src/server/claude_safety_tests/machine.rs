@@ -42,6 +42,9 @@ pub(super) enum Reported {
 struct Worker {
     /// What it was started with, which it reports with every snapshot.
     launch: Option<StartSession>,
+    /// The provider's name of the conversation, a new one unless it was started
+    /// to go on with one.
+    native: String,
     /// How many workers the session had before this one.
     replaced: u32,
     crashed: bool,
@@ -132,8 +135,16 @@ impl State {
             .workers
             .get(session)
             .map_or(0, |last| last.replaced + 1);
+        let native = launch
+            .agent_session_id
+            .clone()
+            .unwrap_or_else(|| match replaced {
+                0 => format!("native-{session}"),
+                _ => format!("native-{session}-{replaced}"),
+            });
         let worker = Worker {
             launch: Some(launch),
+            native,
             replaced,
             ..Worker::default()
         };
@@ -171,7 +182,7 @@ impl State {
                 None if worker.starting => "starting",
                 None => "running",
             },
-            "agent_session_id": format!("native-{session}"),
+            "agent_session_id": worker.native,
             "native_thread_materialized": true,
             "config_options": [],
             // An idle worker says that no background task keeps it.

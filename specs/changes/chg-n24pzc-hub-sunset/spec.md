@@ -661,6 +661,29 @@ fork reads, wait in the lane behind the rows and are refused after 10 seconds. A
 deletion waits there without a limit; that of a held session is refused. A
 barrier for other sessions does not wait for the ledger (`store_barrier_for`).
 
+**A new fork** needs its rows in both databases. The ledger freezes them before
+the freeze is answered, and holds them for the fork before the main Store records
+it. When a fork ends, the main Store forgets it first and then the ledger lets the
+rows go. So a crash can leave only a hold without a fork. Each start removes those,
+and so does the daily purge; a hold with a recorded fork stays. A fork of a fork
+gets a hold of its own on every session above it. The old copy of the rows is
+never archived.
+
+**A Clear** commits in the main Store, which notes in the same commit where the new
+conversation begins (`transcript_ledger:clear:<id>` in `settings`). Then the ledger
+clears, the note goes, and only then is the Clear answered. From the note on, no
+reader sees a row from before it. Until the answer the session waits as in any
+Clear: no prompt leaves, and fork, copy and Trash are refused, also after a restart,
+which finishes the Clear first. Repeating a step changes nothing. What the old
+worker says until the Hub has cleared its own copy counts as taken, but gets no row.
+After a restart its worker epoch is recognized, so what it left unread at the
+Machine does not come back.
+
+If the Hub and the ledger disagree about a Clear, or its outcome is unknown, the
+session is held. After a restore of the main Store alone to a time before a Clear,
+the transcript stays cleared, although the main Store again names the old native
+conversation.
+
 **A notice that comes back** is given back to the queue only if no echo of it is
 known. The release waits in the lane behind all earlier rows, so an echo before
 it is applied first. A row behind it is not stored before the release is
@@ -711,6 +734,20 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_notice_is_given_back_only_after_the_rows_before_it`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_row_waits_for_the_release_before_it`
 - Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::after_a_restore_the_missing_rows_notify_nobody`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_and_a_fork_of_it_keep_their_rows_over_a_clear_and_a_deletion`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_before_the_fork_is_recorded_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_after_a_fork_is_forgotten_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_needs_frozen_rows_and_no_clear_on_its_way`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_clear_hides_the_rows_at_once_and_can_be_repeated`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::whatever_ends_a_fork_gives_its_rows_up`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_fork_waits_until_the_ledger_has_frozen_its_rows`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_is_answered_when_the_ledger_has_cleared_too`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_start_finishes_a_clear_that_the_main_store_noted`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_main_store_refused_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_hub_did_not_follow_holds_the_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_waits_for_the_ledger_and_shows_nothing_old`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_goes_on_after_restarts`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_worker_of_a_cleared_conversation_adds_nothing_after_a_restart`
 
 ### The Session actor
 
@@ -2986,8 +3023,13 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Clear and fork in the ledger. A fork reads its parents there already, but a new
-  fork does not hold their rows yet, so its beginning cannot be read.
+- A fork that the main Store records without a hold in the ledger is not repaired:
+  its beginning cannot be read, and a fork of it is refused.
+- A Clear while the Controller does not know the worker of the session cannot name
+  its epoch. After a restart only its native ID keeps such a worker out.
+- The rows of a purged session stay in the ledger.
+- A session that moves while the Controller runs. Today the queue, the Hub and the
+  holds for forks learn of it at the next start.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.

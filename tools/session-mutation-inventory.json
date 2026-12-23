@@ -499,13 +499,14 @@
     "store_write:InsertSession": 2
   },
   "components/server-runtime/src/server/background_jobs/store_writer/moved_lane.rs": {
+    "call:finish_clear": 1,
     "store_write:AppendEvent": 2,
     "store_write:Barrier": 2,
-    "store_write:ClearEvents": 2,
+    "store_write:ClearEvents": 4,
     "store_write:DeleteSession": 2,
-    "store_write:FreezeLineagePrefix": 1,
+    "store_write:FreezeLineagePrefix": 2,
     "store_write:Moved": 3,
-    "store_write:UpdateSessionUsage": 1
+    "store_write:UpdateSessionUsage": 2
   },
   "components/server-runtime/src/server/background_jobs/wakeup_writes.rs": {
     "call:upsert_wakeup": 1,
@@ -860,6 +861,9 @@
     "call:arm_startup_cleanup": 2,
     "call:submit_peer_notice": 2
   },
+  "components/server-runtime/src/server/persistence_lifetime.rs": {
+    "call:settle_fork_holds": 1
+  },
   "components/server-runtime/src/server/persistence_lifetime/claim.rs": {
     "call:claim_native_conversation_purge": 1
   },
@@ -1091,6 +1095,7 @@
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
     "call:observe_origin": 1,
+    "call:restore_clear": 1,
     "call:restore_pause": 1,
     "call:settle_transcript_marks": 1
   },
@@ -1498,6 +1503,7 @@
     "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
     "call:purge_orphaned_prompt_dispatches": 1,
+    "call:release_fork_rows": 1,
     "call:settle_deleted_status": 1,
     "sql:update:sessions": 1
   },
@@ -1865,6 +1871,9 @@
     "sql:update:session_agents": 2,
     "sql:update:sessions": 2
   },
+  "components/store/src/store/session_lineage/mod.rs": {
+    "call:release_fork_rows": 2
+  },
   "components/store/src/store/session_lineage/pg.rs": {
     "call:enqueue_purged_session_scope_pg": 1,
     "call:purge_session_pins_pg": 1,
@@ -1888,6 +1897,7 @@
     "sql:update:session_lineage_edges": 3
   },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
+    "call:release_fork_rows": 2,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
     "sql:delete_from:session_duplicate_receipts": 2,
     "sql:delete_from:session_lineage_edges": 4,
@@ -1906,6 +1916,7 @@
     "call:clear_transcript_projections_pg": 1,
     "call:enqueue_released_on_clear_pg": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
+    "call:release_fork_rows": 1,
     "call:update_session_usage": 2,
     "sql:delete_from:events": 1,
     "sql:insert_into:sessions": 1,
@@ -1982,6 +1993,7 @@
     "call:clear_transcript_projections_sqlite": 1,
     "call:enqueue_released_on_clear_sqlite": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
+    "call:note_clear": 1,
     "sql:delete_from:events": 1,
     "sql:insert_into:sessions": 1,
     "sql:insert_into:settings": 1,
@@ -2025,9 +2037,17 @@
   },
   "components/store/src/store/transcripts.rs": {
     "call:begin_with": 1,
+    "call:clear_key": 1,
     "call:mark_transcript": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/transcripts/clears.rs": {
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/transcripts/forks.rs": {
+    "call:settle_fork_holds": 1
   },
   "components/store/src/store/transcripts/new_rows.rs": {
     "call:mark_session_dirty": 1,
@@ -2166,6 +2186,7 @@
   "src/core/clear_conversation.rs": {
     "call:apply_owner_turn_lost": 1,
     "call:begin_clear_discarding": 1,
+    "call:begin_ledger_clear": 1,
     "call:clear_state": 2,
     "call:clear_transcript_memory": 1,
     "call:commit_setting_locked": 2,
@@ -2516,8 +2537,8 @@
   "src/core/moved_output.rs": {
     "call:begin_output": 1,
     "call:mark_output": 3,
-    "ordering:sessions": 1,
-    "store_write:Moved": 1
+    "ordering:sessions": 2,
+    "store_write:Moved": 2
   },
   "src/core/output_pause.rs": {
     "call:mark_pause": 3,

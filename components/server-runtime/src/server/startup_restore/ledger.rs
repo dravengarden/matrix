@@ -92,6 +92,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     for id in moved.context("listing the moved sessions")? {
         hub.keep_output_in_ledger(&id);
         hub.restore_pause(&id);
+        let clears = store.pending_clear(&id).await;
+        if clears.context("asking for a pending Clear")?.is_some() {
+            hub.restore_clear(&id);
+        }
         if hub.session_is_cold(&id) {
             continue;
         }

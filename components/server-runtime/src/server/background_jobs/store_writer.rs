@@ -742,6 +742,8 @@ struct PendingQueue {
     /// below `before_seq` was dropped in this or a prior drain.
     dropped_session_min_seq: HashMap<String, u64>,
     retry_state: dependencies::RetryState,
+    /// Clears that the lane acknowledges, once the ledger has cleared too.
+    ledger_clears: HashSet<String>,
 }
 
 impl PendingQueue {
@@ -752,6 +754,7 @@ impl PendingQueue {
             quarantined_sessions: HashSet::new(),
             dropped_session_min_seq: HashMap::new(),
             retry_state: dependencies::RetryState::default(),
+            ledger_clears: HashSet::new(),
         }
     }
 
@@ -1018,8 +1021,8 @@ pub async fn run_store_writer_with_floors(
 ) {
     let lane = match lane {
         None => None,
-        Some(config) => match store.moved_sessions().await {
-            Ok(moved) => Some(MovedLane::new(store.clone(), moved, config, acks.clone())),
+        Some(config) => match MovedLane::start(&store, config, acks.clone()).await {
+            Ok(lane) => Some(lane),
             Err(error) => {
                 tracing::error!(%error, "store writer failed to list the moved sessions");
                 health.mark_failed_batch();
@@ -1070,15 +1073,8 @@ async fn apply_released(
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
     // The lane sees the turn ends of its sessions, so it keeps their usage.
-    let metered: Vec<_> = writes
-        .iter()
-        .filter_map(|write| match write {
-            StoreWrite::UpdateSessionUsage { session_id, .. } if lane.keeps(session_id) => {
-                Some(session_id.clone())
-            }
-            _ => None,
-        })
-        .collect();
+    let metered = lane.usage_in(&writes);
+    queue.ledger_clears = lane.clears_in(&writes);
     let ok = apply_store_batch_with_acks(store, reducer, queue, writes, acks).await;
     for id in metered {
         queue.passive.usage(&id, None);

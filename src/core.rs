@@ -1343,6 +1343,9 @@ pub enum MovedMark {
     Abort,
     /// The session was read from the ledger again after it was held.
     Resume,
+    /// The Clear that somebody waited for is over. `applied` says that the Hub
+    /// has forgotten all rows before this mark.
+    Cleared { applied: bool },
 }
 
 /// Persistence intent sent on the write-behind channel from `Hub` to the
@@ -3757,6 +3760,9 @@ impl Hub {
             self.restart_history_cleared(session_id, session);
             session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
+            // Under the lock, so that it stands exactly between the rows before
+            // the Clear and those after it.
+            self.end_ledger_clear(session_id, session, true);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {
             ledger.marks.clear();

@@ -148,15 +148,23 @@ impl Hub {
         native: Option<&str>,
     ) -> RuntimeEpoch {
         let cleared = native.map(|_| self.cleared_native(session_id));
+        // What a worker of a cleared conversation left unread at the Machine must
+        // not come back after a restart. The ledger knows it by its epoch.
+        let cleared_worker = self.output_is_in_ledger(session_id)
+            && self
+                .cleared_workers(session_id)
+                .iter()
+                .any(|id| id == epoch);
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(session_id) else {
             return RuntimeEpoch::Current;
         };
-        let discarded = native.is_some_and(|native| {
-            cleared
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|id| id == native))
-        });
+        let discarded = cleared_worker
+            || native.is_some_and(|native| {
+                cleared
+                    .as_ref()
+                    .is_some_and(|ids| ids.iter().any(|id| id == native))
+            });
         session.runtime_epochs.classify(epoch, discarded)
     }
 }
