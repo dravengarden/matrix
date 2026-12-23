@@ -347,3 +347,61 @@ impl SqliteMainContention {
         }
     }
 }
+
+#[cfg(test)]
+/// A random transcript in which the notices echo, once or more, between
+/// prompts, steers, answers, turn ends and stopped workers.
+pub(crate) fn random_notice_echoes(
+    rng: &mut rand::rngs::StdRng,
+    session: &str,
+    cmids: &[String],
+) -> Vec<crate::model::Envelope> {
+    use crate::agent_model::{Event, Status};
+    use rand::Rng as _;
+    let chunk = |kind: &str, steer: bool| {
+        let mut update =
+            serde_json::json!({"sessionUpdate": kind, "content": {"type": "text", "text": "x"}});
+        if steer {
+            update["_meta"] = serde_json::json!({"cowboyDelivery": "current_turn"});
+        }
+        Event::Update { update }
+    };
+    let end = |reason: &str| Event::TurnEnd {
+        stop_reason: reason.into(),
+        usage: None,
+    };
+    let stop = |status| Event::Lifecycle {
+        status,
+        detail: None,
+    };
+    (0..30)
+        .map(|seq| {
+            let pick = rng.gen_range(0..cmids.len());
+            let notice = || Some(cmids[pick].clone());
+            let (cmid, event) = match rng.gen_range(0..20) {
+                0..=5 => (notice(), chunk("user_message_chunk", false)),
+                6 => (notice(), chunk("user_message_chunk", true)),
+                7 => (
+                    Some(format!("user-{seq}")),
+                    chunk("user_message_chunk", false),
+                ),
+                8 => (
+                    Some(format!("steer-{seq}")),
+                    chunk("user_message_chunk", true),
+                ),
+                9..=11 => (None, chunk("user_message_chunk", false)),
+                12..=13 => (None, chunk("agent_message_chunk", false)),
+                14..=16 => (None, end("end_turn")),
+                17 => (None, end("cancelled")),
+                18 => (None, stop(Status::Crashed)),
+                _ => (None, stop(Status::Running)),
+            };
+            crate::model::Envelope {
+                session_id: session.to_owned(),
+                seq,
+                cmid,
+                event,
+            }
+        })
+        .collect()
+}

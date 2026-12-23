@@ -24,14 +24,14 @@ follow in Stage 8.
 | `transcript_anchors` | Core record beside the transcript; the reducer reads it at start | 6 |
 | `session_folders`, `workspace_item_order`, `folder_trash_only_receipts`, `draft_workspace_folder_imports` | `library`; the import record ends | 7 |
 | `native_conversation_purges`, `worktree_deletions` | Effects of the purge operation in `library` | 7 |
-| `managed_agent_calls`, `managed_call_approvals`, `managed_call_approval_revisions`, `managed_call_notices`, `managed_review_inputs`, `managed_review_sources`, `approval_notices` | `call`; inputs as Objects | 9 |
-| `peer_notices`, `peer_watches` | Messages; the watch is `session` state | 9 |
+| `managed_agent_calls`, `managed_call_approvals`, `managed_call_approval_revisions`, `managed_call_notices`, `managed_review_inputs`, `managed_review_sources`, `approval_notices` | `call`; inputs as Objects; the delivery state of a notice is `session` state | 9 |
+| `peer_notices`, `peer_watches` | Messages; the watch and the delivery state of a notice are `session` state | 9 |
 | `capacity_waiters` | Messages to `quota` | 10 |
 | `swarms`, `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks` | `swarm` | 10 |
-| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; notices move with `call` | 9 |
+| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; the delivery state of a notice is `session` state | 9 |
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
-| `background_commands`, `background_command_notices` | `task` | 9 |
-| `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
+| `background_commands`, `background_command_notices` | `task`; the delivery state of a notice is `session` state | 9 |
+| `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child; the delivery state of a notice is `session` state | 10 |
 | `policy_profiles`, `skills`, `mcp_servers`, `routes` | `catalog`, in one step with `agents` | 10 |
 | `providers`, `models`, `offerings`, `custom_endpoints` | `catalog`, after accounts | 10 |
 | `entitlements` | Accounts | 10 |
@@ -158,7 +158,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `tx`, `session_fanout_seq`, `broadcast_last_bytes`, `full_settings_snapshots`, `full_session_list_snapshots`, `sync`, `sync_apply_gate`, `boot_epoch` | Edge fan-out from committed state; ledger position as version | 7 |
 | `store_tx`, `store_acks` | End; the ledger commit is the acknowledgement | 7 |
 | `dispatch_tx`, `scheduler_tx` | Effect scheduler and wake driver | 7 |
-| `notice_claims` | `seen_ops` | 9 |
+| `notice_claims` | Delivery state in `session` | 9 |
 | `next_qid`, `next_error_id` | IDs from the operation ID | 7 |
 
 ## Shared memory outside `HubInner`

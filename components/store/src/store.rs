@@ -5623,7 +5623,7 @@ impl PostgresStorage {
                 .await
                 .context("INSERT notification intent")?;
         }
-        managed_calls::project_events_pg(&mut tx, events, created_at_ms).await?;
+        managed_calls::project_events_pg(&mut tx, events, created_at_ms, None).await?;
         turn_cache_facts::project_events_pg(&mut tx, events, &newly_inserted_turn_ends).await?;
         sql::commit(tx).await.context("commit event batch")?;
         Ok(())

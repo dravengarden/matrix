@@ -33,6 +33,7 @@ fn expected(whole: &[Row], find: &Find<'_>) -> Vec<Row> {
         let is = |kind: &Kind| match kind {
             Kind::Event(name) => label.event.as_deref() == Some(name),
             Kind::Update(name) => label.update.as_deref() == Some(name),
+            Kind::Unknown => unreachable!("not asked here"),
         };
         find.range.contains(&row.seq)
             && (find.kinds.is_empty() || find.kinds.iter().any(is))

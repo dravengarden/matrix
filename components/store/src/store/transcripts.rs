@@ -32,6 +32,30 @@ pub enum Kind {
     Event(&'static str),
     /// A session update by its `sessionUpdate`, such as `user_message_chunk`.
     Update(&'static str),
+    /// An event of a kind that this release does not know.
+    Unknown,
+}
+
+/// The kinds of [`crate::agent_model::Event`].
+pub(super) const EVENT_KINDS: [&str; 5] = [
+    "update",
+    "permission_request",
+    "permission_resolved",
+    "lifecycle",
+    "turn_end",
+];
+
+/// A row that is there, and what this release makes of it.
+#[derive(Debug)]
+pub(super) enum Read {
+    Row(Row),
+    /// Its content is not what a row looks like here. Reading it again does not
+    /// help.
+    Undecodable {
+        seq: u64,
+        at_ms: i64,
+        error: anyhow::Error,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,14 +289,19 @@ fn condition(dialect: &Dialect, kinds: &[Kind], cmid: bool) -> Result<String> {
         match kind {
             Kind::Event(name) => events.push(quoted(name)?),
             Kind::Update(name) => updates.push(quoted(name)?),
+            Kind::Unknown => {}
         }
     }
+    let known = EVENT_KINDS.map(|name| format!("'{name}'")).join(",");
+    let unknown = kinds
+        .contains(&Kind::Unknown)
+        .then(|| format!("{0} IS NULL OR {0} NOT IN ({known})", dialect.event));
     let any = [(dialect.event, events), (dialect.update, updates)];
     let any = any.iter().filter(|(_, names)| !names.is_empty());
     let any = any.map(|(column, names)| format!("{column} IN ({})", names.join(",")));
     Ok(format!(
         "{text} AND ({})",
-        any.collect::<Vec<_>>().join(" OR ")
+        any.chain(unknown).collect::<Vec<_>>().join(" OR ")
     ))
 }
 
@@ -281,22 +310,22 @@ type Stored = (i64, i64, Option<String>, Option<String>);
 type Anchored = (String, i64, i64, Option<String>, Option<String>);
 
 /// Read a row's content, for a large one from its Object.
-async fn content(objects: Option<&LocalCas>, row: Stored) -> Result<(u64, i64, String)> {
+async fn content(objects: Option<&LocalCas>, row: Stored) -> Result<(u64, i64, Vec<u8>)> {
     let (seq, at_ms, payload, object) = row;
     let text = match (payload, object, objects) {
-        (Some(payload), _, _) => payload,
+        (Some(payload), _, _) => payload.into_bytes(),
         (None, Some(digest), Some(objects)) => {
             let objects = objects.clone();
             let bytes = tokio::task::spawn_blocking(move || objects.read(&digest)).await?;
-            String::from_utf8(bytes.with_context(|| format!("Object of row {seq}"))?)?
+            bytes.with_context(|| format!("Object of row {seq}"))?
         }
         _ => bail!("row {seq} has no content"),
     };
     Ok((unsigned(seq)?, at_ms, text))
 }
 
-fn decoded((seq, at_ms, text): (u64, i64, String)) -> Result<Row> {
-    let payload = serde_json::from_str(&text).with_context(|| format!("content of row {seq}"))?;
+fn decoded((seq, at_ms, text): (u64, i64, Vec<u8>)) -> Result<Row> {
+    let payload = serde_json::from_slice(&text).with_context(|| format!("content of row {seq}"))?;
     Ok(Row {
         seq,
         at_ms,
@@ -335,6 +364,17 @@ impl Transcript<'_> {
     /// The rows with their content: a page, a range, the newest of a kind, or
     /// one step through a long transcript.
     pub async fn find(&mut self, find: &Find<'_>) -> Result<Vec<Row>> {
+        let rows = self.read(find).await?.into_iter();
+        rows.map(|row| match row {
+            Read::Row(row) => Ok(row),
+            Read::Undecodable { error, .. } => Err(error),
+        })
+        .collect()
+    }
+
+    /// The same, but a row that this release cannot decode is an answer. An
+    /// error means that the rows could not be read now.
+    pub(super) async fn read(&mut self, find: &Find<'_>) -> Result<Vec<Read>> {
         let Dialect {
             at,
             payload,
@@ -360,7 +400,11 @@ impl Transcript<'_> {
                 if bytes > find.bytes && !rows.is_empty() {
                     break;
                 }
-                rows.push(decoded(row)?);
+                let (seq, at_ms) = (row.0, row.1);
+                rows.push(match decoded(row) {
+                    Ok(row) => Read::Row(row),
+                    Err(error) => Read::Undecodable { seq, at_ms, error },
+                });
             }
             Ok(rows)
         })
@@ -399,6 +443,11 @@ impl Transcript<'_> {
                 })
             })
             .collect()
+    }
+
+    /// Whether a newer release may have written rows that this one reads.
+    pub(super) fn in_ledger(&self) -> bool {
+        self.objects.is_some()
     }
 
     pub async fn row(&mut self, seq: u64) -> Result<Option<Row>> {
