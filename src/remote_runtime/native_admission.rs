@@ -2837,6 +2837,7 @@ mod tests {
                     crate::core::StoreWrite::Barrier {
                         session_id: None,
                         ack_id: Some(id),
+                        ..
                     } => {
                         acks.complete(id, Ok(true));
                     }

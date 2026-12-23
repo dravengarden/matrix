@@ -1000,6 +1000,7 @@ async fn serve_axum(
 ) -> anyhow::Result<()> {
     startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
+    lifetime.connect_ledger(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
     agents::policy::install(&state);
     agents::startup(&state).await;

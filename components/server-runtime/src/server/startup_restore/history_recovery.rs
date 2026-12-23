@@ -58,20 +58,30 @@ mod tests {
     #[tokio::test]
     async fn held_sessions_keep_their_queue_and_come_back_one_by_one() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("m.sqlite3").display()
+        );
+        let open = async || {
+            let store = Store::connect(&url, dir.path().join("artifacts")).await;
+            store.unwrap()
+        };
+        let before = open().await;
+        before.migrate().await.unwrap();
+        let home = crate::store::fixtures::TranscriptHome::new(&before).await;
         let ids = ["one", "two"];
         for id in ids {
             let mut meta = crate::store::fixtures::session(id);
             meta.status = Status::Running;
-            store.insert_session(&meta).await.unwrap();
+            before.insert_session(&meta).await.unwrap();
             let row = serde_json::json!({"id": format!("q-{id}"), "text": id});
             let queue = [serde_json::from_value(row).unwrap()];
-            store.update_pending(id, &queue, &[]).await.unwrap();
-            store.hide_transcript(id, true).await.unwrap();
+            before.update_pending(id, &queue, &[]).await.unwrap();
+            home.take(&before, id, &[]).await;
         }
+        drop(before);
+        // This one does not find the ledger at first.
+        let store = open().await;
         let hub = Hub::new();
         super::super::restore_hub_from_store(&store, &hub)
             .await
@@ -94,9 +104,7 @@ mod tests {
             tokio::time::sleep(retry * 5).await;
             assert!(rx.try_recv().is_err(), "nothing is sent while held");
             assert_eq!(hub.sessions_held_for_history().len(), 2);
-            for id in ids {
-                store.hide_transcript(id, false).await.unwrap();
-            }
+            store.locate_transcripts(home.path()).await.unwrap();
             // Their workers report while the sessions are still held.
             for id in ids {
                 hub.ensure_resident(id, "test").await.unwrap();
