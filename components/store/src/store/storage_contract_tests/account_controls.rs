@@ -230,7 +230,7 @@ const REASONS: [&str; 14] = [
 async fn random_transitions(store: &Store, seed: u64) -> String {
     let mut random = StdRng::seed_from_u64(seed);
     let accounts = [ACCOUNT, "22222222-2222-4222-8222-222222222222"];
-    let long = "\u{e9}\t".repeat(300);
+    let oversized = "\u{e9}\t".repeat(300);
     let machines = ["falcon", "hawk", "ovh"].map(str::to_owned);
     let mut log = String::new();
     for step in 0..600_i64 {
@@ -238,7 +238,7 @@ async fn random_transitions(store: &Store, seed: u64) -> String {
         let account_id = *accounts.choose(&mut random).unwrap();
         let state = *AccountState::ALL.choose(&mut random).unwrap();
         let reason = if random.gen_bool(0.05) {
-            long.as_str()
+            oversized.as_str()
         } else {
             REASONS.choose(&mut random).unwrap()
         };

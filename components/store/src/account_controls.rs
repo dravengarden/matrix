@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod claude_hold;
 pub mod quota_hold;
+pub mod transition;
 
 /// The proxy's JSON-RPC error prefix of a backend refusal (`proxy.mjs`).
 pub const REFUSAL_PREFIX: &str = "antigravity_backend_refusal:";
