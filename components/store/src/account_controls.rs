@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod claude_hold;
+pub mod claude_refusal;
 pub mod quota_hold;
 
 /// The proxy's JSON-RPC error prefix of a backend refusal (`proxy.mjs`).

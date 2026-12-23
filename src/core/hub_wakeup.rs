@@ -31,6 +31,9 @@ fn is_current(session: &Session, generation: u64) -> bool {
         .is_some_and(|(committed, _, _)| *committed == generation)
         && session.pending_wakeup_generation.is_none()
         && session.meta.trashed_at_ms.is_none()
+        // Queued now, it would leave after a restore. It stays recorded: the
+        // restore settles it, or the end of a failed move arms it again.
+        && !session.trash_pending
         && !session.meta.closing
         // The settlement hands it to the session that took over.
         && session.handoff_fences.superseded_by.is_none()
@@ -117,7 +120,8 @@ impl Hub {
             return false;
         };
         let live = session.meta.trashed_at_ms.is_none() && !session.meta.closing;
-        if live
+        // A session trashed since keeps the wakeup too: its restore decides.
+        if !session.meta.closing
             && session
                 .committed_wakeup
                 .as_ref()
@@ -128,9 +132,12 @@ impl Hub {
             // restores this durable wakeup rather than an older one.
             session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
         }
-        let current = live && session.wakeup_generation == generation;
-        if current {
+        let latest = session.wakeup_generation == generation;
+        if latest {
             session.pending_wakeup_generation = None;
+        }
+        let current = live && latest;
+        if current {
             self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
         }
         current
@@ -183,6 +190,9 @@ impl Hub {
     /// replay finds the prompt it already produced. Returns whether this
     /// firing used up the wakeup.
     pub fn fire_wakeup(&self, session_id: &str, generation: u64, prompt: String) -> bool {
+        if self.missed_in_trash(session_id) {
+            return false;
+        }
         let fire_at_ms = {
             let sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get(session_id) else {

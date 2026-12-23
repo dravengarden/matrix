@@ -320,6 +320,15 @@ test("a unix: endpoint connects over the named socket with the bearer token", as
   assert.deepEqual(seen, [`Bearer ${"b".repeat(64)}`, `Bearer ${"c".repeat(64)}`]);
 });
 
+/** Wait for `reached`, however slow the machine is. */
+async function until(reached) {
+  const deadline = Date.now() + 10_000;
+  while (!reached()) {
+    assert.ok(Date.now() < deadline, "not reached in time");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 test("a request's own timeout rejects only it and ignores its late reply", async (t) => {
   const { descriptor } = await fixture(t, "late-read");
   const connection = await Connection.open(descriptor, { requestTimeoutMs: 5000 });
@@ -330,9 +339,8 @@ test("a request's own timeout rejects only it and ignores its late reply", async
   );
   assert.equal(connection.abandoned.size, 1);
   // The late reply arrives and is consumed; the connection stays usable.
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await until(() => connection.abandoned.size === 0);
   assert.equal(connection.closed, false);
-  assert.equal(connection.abandoned.size, 0);
   assert.deepEqual(await connection.call("process/terminate", { processId: "p" }), {});
 });
 
@@ -345,12 +353,10 @@ test("a reply after an abandoned request's slot was released is still ignored", 
     connection.call("process/read", { processId: "p" }, { timeoutMs: 50 }),
     /timed out/,
   );
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(connection.abandoned.size, 0);
+  await until(() => connection.abandoned.size === 0);
   assert.equal(connection.retired.size, 1);
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await until(() => connection.retired.size === 0);
   assert.equal(connection.closed, false);
-  assert.equal(connection.retired.size, 0);
 });
 
 test("execution endpoints keep ws:// unchanged and validate unix: paths", () => {

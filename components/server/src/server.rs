@@ -282,9 +282,13 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         hub.set_dispatch_tx(dispatch_tx);
 
         let scheduler_task = start_scheduler(&hub, store.as_ref(), &runtime_health).await;
-
-        let runtime_reconciliation_task =
-            spawn_runtime_reconciliation(&hub, &machine_control, &runtime_router, &shutdown_rx);
+        let runtime_reconciliation_task = spawn_runtime_reconciliation(
+            &hub,
+            store.as_ref(),
+            &machine_control,
+            &runtime_router,
+            &shutdown_rx,
+        );
 
         tracing::info!(
             workspace = %args.workspace_root.display(),
@@ -941,12 +945,14 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
+    notifications::connect(state, home.map(|opened| &opened.service)).await;
     let Some(home) = home else {
         return;
     };
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
+    let effects = notifications::handlers(effects, state);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;

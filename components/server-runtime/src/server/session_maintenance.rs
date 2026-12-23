@@ -11,8 +11,8 @@ pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
 
+pub use crate::core::MACHINE_CONNECTION_WAIT;
 pub use matrix_server_auth::server::WAIT_PREFIX;
-pub const MACHINE_CONNECTION_WAIT: &str = "waiting for Machine connection";
 /// The runtime Machine is connected but must prove its egress again first.
 pub const EVIDENCE_WAIT: &str = "waiting for the Machine network check";
 /// The wait of an admitted prompt whose execution Machine is offline or booting.
@@ -97,19 +97,8 @@ pub fn wait(hub: &Hub, session: &str, reason: &str) {
     wait_for_dispatch(hub, session, reason, None);
 }
 
-/// A pre-handoff refusal on a crashed session must retain the automatic
-/// retry for that message, without acquiring an explicit send's Pause bypass.
 pub(crate) fn wait_for_dispatch(hub: &Hub, session: &str, reason: &str, cmid: Option<&str>) {
-    hub.set_resource_wait(session, Some(reason.to_owned()));
-    // The Hub serializes every wait write. The wait keeps when it began and
-    // an admitted prompt's right to the execution-Machine retry.
-    hub.edit_resource_wait(session, |current| {
-        let mut wait = crate::core::next_wait(current.as_ref(), reason);
-        if let Some(cmid) = cmid {
-            wait["retry_dispatch"] = serde_json::json!(cmid);
-        }
-        Some(wait)
-    });
+    hub.wait_for_dispatch(session, reason, cmid);
 }
 
 pub(crate) fn waiting(hub: &Hub, session: &str) -> Option<(i64, String)> {
@@ -484,9 +473,9 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             if explicit {
                 state.hub.retry_explicit_wait(&meta.id);
             } else {
-                state
-                    .hub
-                    .retry_connected_head(&meta.id, returned.as_deref());
+                // A returned prompt goes only while its own row still leads.
+                let row = returned.or_else(|| state.hub.returned_row_at_head(&meta.id));
+                state.hub.retry_connected_head(&meta.id, row.as_deref());
             }
         }
     }

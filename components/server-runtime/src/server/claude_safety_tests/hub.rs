@@ -186,8 +186,41 @@ impl Controller for HubController {
         state.hub.set_status(session, Status::Exited, None);
     }
 
+    async fn add_session_of(&self, provider: &str, session: &str) {
+        let state = &self.fixture.state;
+        state.hub.create_session(SessionRegistration {
+            id: session.into(),
+            provider: provider.into(),
+            provider_version: "1.0.0".into(),
+            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: Some(crate::provider::legacy_behavior(provider)),
+            machine_id: MACHINE.into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tasks/matrix".into(),
+            title: session.into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some(OWNER_ID.into()),
+            owner_username: None,
+        });
+        let meta = state.hub.session_info(session).unwrap().meta;
+        let store = state.store.as_ref().unwrap();
+        store.insert_session(&meta).await.unwrap();
+        state.hub.set_status(session, Status::Exited, None);
+    }
+
     async fn submit(&self, session: &str, id: &str, text: &str) {
-        self.fixture.state.hub.submit(
+        let hub = &self.fixture.state.hub;
+        // A quiet session is loaded first, as the prompt API does.
+        hub.ensure_resident(session, "session_prompt")
+            .await
+            .unwrap();
+        hub.submit(
             session,
             text.into(),
             Vec::new(),
@@ -196,9 +229,44 @@ impl Controller for HubController {
         );
     }
 
+    async fn cancel(&self, session: &str, id: &str) {
+        let hub = &self.fixture.state.hub;
+        assert!(hub.withdraw_queued_by_cmid(session, id), "{id} is queued");
+    }
+
     async fn store_overdue_wakeup(&self, session: &str, text: &str) {
         let store = self.fixture.state.store.as_ref().unwrap();
         store.upsert_wakeup(session, 1, text).await.unwrap();
+    }
+
+    async fn set_timers(&self, session: &str, at_ms: i64) {
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        store.upsert_wakeup(session, at_ms, "wakeup").await.unwrap();
+        state.hub.rearm_wakeup(session, at_ms, "wakeup".into());
+        state.hub.schedule_draft(
+            session,
+            None,
+            Some(format!("{session}-draft-{at_ms}")),
+            "scheduled draft".into(),
+            Vec::new(),
+            at_ms,
+            crate::core::Delivery::Back,
+            &RequestCaller::Person,
+        );
+    }
+
+    async fn trash(&self, session: &str, trashed: bool) {
+        let hub = &self.fixture.state.hub;
+        let actor = crate::session_folders::FolderActor::local();
+        let sessions = [session.to_owned()];
+        if trashed {
+            hub.trash_items(&actor, &[], &sessions, 1).unwrap();
+        } else {
+            hub.restore_items(&actor, &[], &sessions).unwrap();
+        }
+        let stored = hub.session_store_barrier(session).unwrap();
+        assert!(stored.await.unwrap().unwrap());
     }
 
     async fn sign_in_again(&self) {
@@ -302,6 +370,61 @@ impl Controller for HubController {
     async fn reconnect(&mut self, machine: &Machine) {
         machine.drop_connection();
         self.attach().await;
+    }
+
+    fn seen(&self, session: &str, text: &str) -> (usize, usize, usize) {
+        let hub = &self.fixture.state.hub;
+        let (queue, drafts) = hub.queue_and_drafts(session, |_| true).unwrap();
+        let count = |rows: &[crate::core::QueuedMessage]| {
+            rows.iter().filter(|row| row.text == text).count()
+        };
+        let (log, _) = hub.snapshot(session).unwrap();
+        let said = |entry: &&crate::core::Envelope| {
+            matches!(&entry.event, crate::core::Event::Update { update }
+                if update["sessionUpdate"] == "user_message_chunk"
+                    && update["content"]["text"] == text)
+        };
+        let transcript = log.iter().filter(said).count();
+        (count(&queue), count(&drafts), transcript)
+    }
+
+    fn edit_drafts(&self, session: &str, text: &str) {
+        let hub = &self.fixture.state.hub;
+        let (_, drafts) = hub.queue_and_drafts(session, |_| true).unwrap();
+        for draft in drafts {
+            let person = &RequestCaller::Person;
+            assert!(hub.edit_draft(session, &draft.id, text.into(), Vec::new(), person));
+        }
+    }
+
+    async fn settle_handoffs(&self, absent: bool) -> bool {
+        let state = &self.fixture.state;
+        let mut left = true;
+        let mut handoffs = startup_tasks::lost_handoffs::LostHandoffs::default();
+        // A parked prompt is settled once its draft is stored.
+        for _ in 0..20 {
+            let settled = |id: &str| {
+                let runtime = state.runtime_router.runtime(id);
+                absent || runtime.is_some_and(|runtime| runtime.inventory_settled())
+            };
+            let (store, router) = (state.store.as_ref(), &state.runtime_router);
+            let next = handoffs.settle(&state.hub, store, router, settled).await;
+            left = next.is_some();
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        left
+    }
+
+    fn drafts(&self, session: &str) -> usize {
+        self.fixture
+            .state
+            .hub
+            .session_info(session)
+            .unwrap()
+            .drafts_count
     }
 
     async fn explain(&self) -> String {

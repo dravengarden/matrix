@@ -1,6 +1,8 @@
 //! Notification intents, deliveries, subscriptions and acknowledgements
 //! (docs/task-notifications.md).
 
+pub mod ledger;
+
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::observed_sql as sql;
 use crate::task_notifications::{Category, Occurrence};

@@ -759,6 +759,10 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
             let Some(removed_cmd) = removed else {
                 continue;
             };
+            let cmid = match &removed_cmd {
+                CoreCommand::Prompt { cmid, .. } => cmid.clone(),
+                _ => None,
+            };
             let has_live_worker = shared.workers.lock().get(&session_id).is_some_and(|w| {
                 w.has_connected_owner()
                     && !matches!(w.state, WorkerState::Exited | WorkerState::Crashed)
@@ -776,6 +780,15 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
                     "Machine runtime disconnected before prompt handoff; returned to queue"
                         .to_owned(),
                 ),
+            );
+            // The handoff ended the prompt's wait. Without a new one nothing
+            // sends it again while the session has no worker. The row comes
+            // first: a crash in between leaves a queued prompt, never a retry
+            // that could send the next prompt past this one.
+            shared.hub.wait_for_dispatch(
+                &session_id,
+                crate::core::MACHINE_CONNECTION_WAIT,
+                cmid.as_deref(),
             );
         }
     }

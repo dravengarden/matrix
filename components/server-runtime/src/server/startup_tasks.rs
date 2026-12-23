@@ -4,6 +4,8 @@
 
 use super::*;
 
+pub(super) mod lost_handoffs;
+
 /// `--check-plugin-catalog`: report the Catalog releases this Controller can
 /// read without activating any host.
 pub fn print_plugin_catalog_preflight(args: &ServeArgs) -> anyhow::Result<()> {
@@ -205,10 +207,12 @@ pub(super) const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Durati
 /// until the user submits work.
 pub fn spawn_runtime_reconciliation(
     hub: &Hub,
+    store: Option<&Store>,
     machine_control: &Arc<MachineControl>,
     router: &Arc<crate::runtime_router::RuntimeRouter>,
     shutdown: &watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    let store = store.cloned();
     let (hub, machine_control, router, mut shutdown) = (
         hub.clone(),
         Arc::clone(machine_control),
@@ -218,6 +222,7 @@ pub fn spawn_runtime_reconciliation(
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
         let mut wait = RUNTIME_RECONCILIATION_GRACE;
+        let mut handoffs = lost_handoffs::LostHandoffs::default();
         loop {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -240,10 +245,19 @@ pub fn spawn_runtime_reconciliation(
                     "runtime reconciliation settled without detached owners"
                 );
             }
-            if !hub.runtime_reconciliation_pending() {
+            let settled = |machine_id: &str| {
+                runtime_machine_settled(&machine_control, &router, machine_id, absence_expired)
+            };
+            let next = handoffs
+                .settle(&hub, store.as_ref(), &router, settled)
+                .await;
+            wait = if hub.runtime_reconciliation_pending() {
+                MACHINE_RECONNECT_SWEEP_INTERVAL
+            } else if let Some(next) = next {
+                next
+            } else {
                 return;
-            }
-            wait = MACHINE_RECONNECT_SWEEP_INTERVAL;
+            };
         }
     })
 }

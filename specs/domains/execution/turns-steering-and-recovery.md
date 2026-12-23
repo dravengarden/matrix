@@ -194,6 +194,28 @@ Prompts with a ledger of their own keep no queue copy: a managed call prompt
 is submitted again by its parent's call, a completion notice by its delivery
 ledger.
 
+A prompt that waited for its worker when the Machine connection dropped, and
+was never transmitted, returns to the queue and waits for the Machine. It then
+goes out by itself, in its turn and through the same gates as before: Pause,
+the account's hold and the spacing after an outage. This holds for every
+provider and across a Controller release. A prompt whose transmission had begun
+becomes a recovery draft instead. After a crash of the Controller neither it
+nor the prompts behind it go out until the session is used again.
+
+A crash of the Controller can leave a prompt that was handed over and not yet
+acknowledged. Neither the queue nor the drafts nor the transcript shows it.
+Shortly after the Machine has reported its workers, or after ten minutes
+without the Machine, each such prompt of any provider is visible again. It is
+in the transcript when its worker has it. Otherwise it becomes one recovery
+draft, with a note that its delivery is unknown. The stored transcript decides
+this, also for a session that is not in memory. A prompt it has becomes no
+draft, and while it cannot be read the prompt keeps its record and no draft is
+made. A cancel of the prompt gets one answer. While a worker may still show
+that it has the prompt, the prompt waits for that answer. It is never sent by
+itself, and a client that submits it again adds nothing. When the worker shows
+the prompt after the draft was made, the same Controller process removes the
+draft unless the owner changed it. After a further restart the draft stays.
+
 A fired wakeup is deleted in the transaction that stores its prompt. The
 prompt's id names the scheduled time, so a replay finds the first prompt.
 A superseded generation neither fires nor deletes the newer wakeup.
@@ -204,6 +226,12 @@ whose session still waits for its Machine to reconnect waits for that too.
 Timers that come due while the Controller runs are not spaced. The limit of
 100 consecutive wakeups without an owner turn survives a restart: the count
 is read from the session's recorded dispatches.
+
+A wakeup or scheduled draft that comes due while its session is in the Trash
+is not sent, then or later. It is kept as an ordinary draft without a time,
+and the timeline says why; only a person sends or schedules it again. A
+restore, a restart and a restore followed by a restart change nothing about
+that. One still ahead when the session is restored keeps its time.
 
 A failed session may be started again by a wakeup, a scheduled draft or a
 completion notice. For `claude-code` this happens once: if that worker fails
@@ -226,8 +254,10 @@ reconnects, at most one per session at a time; the restore itself sends
 nothing. A session whose worker is gone shows it as queued until it is sent
 or resumed.
 
-Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
-`src/core/hub_wakeup.rs`, `src/scheduler.rs`,
+Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
+`src/core/lost_handoffs.rs`, `components/server-runtime/src/server/startup_tasks.rs`,
+`src/remote_runtime/notice_recovery/teardown.rs`, `src/core/hub_queue/submit.rs`,
+`src/core/hub_wakeup.rs`, `src/core/hub_queue/missed_timers.rs`, `src/scheduler.rs`,
 `components/server-runtime/src/server/session_api/prompt_admission.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_idle_submit_survives_a_crash_before_handoff`
@@ -235,6 +265,14 @@ Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_scheduled_draft_survives_a_crash_before_handoff`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_wakeup_survives_a_crash_before_handoff_and_replays_once`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_stale_wakeup_generation_neither_fires_nor_deletes`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_in_the_trash_stay_unsent_through_restore_and_restart`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_while_down_in_the_trash_stay_unsent`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_restore_settles_what_no_timer_did`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_still_ahead_at_restore_keep_their_time`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_wakeup_confirmed_in_the_trash_is_settled_at_restore`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_wakeup_due_during_a_move_that_fails_still_runs_once`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_during_a_move_stay_unsent_after_the_restore`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::timers_missed_in_the_trash_send_nothing_after_restore_and_restart`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::overdue_timers_leave_one_at_a_time_per_account`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::timers_due_while_running_do_not_wait_for_each_other`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::an_overdue_wakeup_waits_for_its_machine`
@@ -251,6 +289,27 @@ Source: `src/core/hub_in_flight.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_dispatch_returned_to_the_queue_leaves_one_row`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_managed_prompt_keeps_no_queue_copy`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_accepted_answer_follows_the_store_commit`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_from_a_lost_claude_launch_goes_out_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_from_a_lost_launch_of_another_provider_goes_out_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_lost_launch_and_a_release_send_the_prompt_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_lost_launch_and_a_crash_send_nothing`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_returned_after_the_gate_goes_out_when_released`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_returned_prompt_the_owner_cancelled_stays_away`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_go_out_in_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::prompts_returned_together_wait_for_the_hold`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_prompt_whose_transmission_began_stays_a_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_before_the_worker_answers_leaves_the_prompt_in_the_transcript`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_after_a_lost_prompt_leaves_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_claude`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_without_a_worker_leaves_one_draft_of_another_provider`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_crash_and_an_absent_machine_leave_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::a_late_echo_takes_an_unchanged_draft_away`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echoed_prompt_of_a_cold_session_becomes_no_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_echo_before_the_restored_tail_is_found`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_prompt_the_transcript_does_not_have_becomes_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::an_unreadable_transcript_keeps_the_record`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_cancelled_prompt_without_a_worker_becomes_one_draft`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/lost_handoffs.rs::a_cancel_after_the_restart_is_answered_once`
 
 ### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
 

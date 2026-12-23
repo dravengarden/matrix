@@ -94,7 +94,7 @@ impl Session {
             .collect();
         let holdings = startup::Holdings {
             leaving: self.meta.closing || self.meta.trashed_at_ms.is_some() || self.trash_pending,
-            engaged: self.worker_background.worker_pinned()
+            engaged: self.worker_background.pinned()
                 || self.in_flight
                 || self.active_turn_id.is_some()
                 || self.dispatch_pending.is_some()

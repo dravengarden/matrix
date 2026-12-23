@@ -12,7 +12,7 @@ use blocks::{Input, OpenBlocks};
 /// Durable key carrying the originating client's message id beside the event.
 /// `Event` is internally tagged and ignores unknown keys, so a Controller that
 /// predates this field still reads every row.
-const PERSISTED_CMID_KEY: &str = "cmid";
+pub(crate) const PERSISTED_CMID_KEY: &str = "cmid";
 const PERSISTED_CMID_MAX_BYTES: usize = 128;
 
 /// Serialize an envelope's event for durable storage, keeping the `cmid` of a

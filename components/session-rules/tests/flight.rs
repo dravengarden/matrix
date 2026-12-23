@@ -49,7 +49,7 @@ fn the_second_report_of_an_end_does_not_free_the_next_prompt() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(apply(&mut state, end).unwrap(), [Event::CopyExpired]);
+    assert!(apply(&mut state, end).unwrap().is_empty());
     assert_eq!(state.running(), Some(2));
 }
 
@@ -194,6 +194,18 @@ fn report() -> impl Strategy<Value = Command> {
         Just(Command::StoppedAfterFailure),
         (any_status(), 0..6_u64).prop_map(|(status, epoch)| Command::WorkerIdle { status, epoch }),
     ]
+}
+
+#[test]
+fn a_prompt_on_its_way_survives_a_discarded_context() {
+    let mut state = State::default();
+    apply(&mut state, Command::Dispatch).unwrap();
+    let sent = state.clone();
+    apply(&mut state, Command::ContextDiscarded).unwrap();
+    assert_eq!(state, sent);
+    apply(&mut state, Command::HandedOver { epoch: 1 }).unwrap();
+    apply(&mut state, Command::ContextDiscarded).unwrap();
+    assert!(state.free());
 }
 
 proptest! {

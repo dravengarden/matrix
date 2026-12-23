@@ -11,9 +11,13 @@
 //! and text that can grow is held by reference or under a fixed limit.
 //! See `README.md` for the families that have moved and those that remain.
 
+pub mod advance;
 pub mod attention;
+pub mod background;
+pub mod clear;
 pub mod configuration;
 pub mod context;
+pub mod epoch;
 pub mod flight;
 pub mod fork;
 mod kernel;
@@ -23,6 +27,7 @@ pub mod queue;
 pub mod release;
 pub mod reload;
 pub mod request;
+pub mod restart;
 pub mod schedule;
 pub mod snapshot;
 pub mod startup;

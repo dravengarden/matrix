@@ -239,8 +239,7 @@ impl Hub {
 
     /// Undo a restart interruption when the restored turn's own end replays.
     pub fn settle_restart_interruption(&self, session_id: &str) {
-        let epoch = self.inner.restart_interrupted.lock().remove(session_id);
-        if let Some(epoch) = epoch {
+        if let Some(epoch) = self.take_restart_interruption(session_id) {
             self.set_status_if_revision(
                 session_id,
                 Some((Status::Interrupted, epoch)),

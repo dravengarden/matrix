@@ -136,7 +136,7 @@ impl Hub {
                     || session.in_flight
                     || meta.status == Status::Busy
                     || (meta.status != Status::Exited
-                        && session.worker_background.worker_pins() != Some(0))
+                        && session.worker_background.pins() != Some(0))
                     || !session.queue.is_empty()
                 {
                     return None;

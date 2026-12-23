@@ -27,7 +27,9 @@ mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
+mod dispatch_wait;
 use context_rollover::BoundaryEvents as _;
+pub use dispatch_wait::MACHINE_CONNECTION_WAIT;
 mod experiments;
 mod mcp_launch;
 mod review_defaults;
@@ -84,8 +86,8 @@ mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    SteerSource, SteerSourceKind, TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait,
-    wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
+    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -97,6 +99,8 @@ pub use session_attention::SessionAttention;
 pub use session_residency::ColdRestoreProjection;
 mod clear_conversation;
 mod lost_execution;
+mod lost_handoffs;
+pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
@@ -1703,6 +1707,7 @@ struct HubInner {
     /// do not settle this set; a bounded server-side grace timer finalizes the
     /// remainder as genuine interruptions.
     runtime_reconciliation: Mutex<HashSet<String>>,
+    lost_drafts: lost_handoffs::Drafts,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
     restart_interrupted: Mutex<HashMap<String, u64>>,
@@ -1885,6 +1890,7 @@ impl Hub {
                 admin_cardea_issuer: Default::default(),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
+                lost_drafts: Default::default(),
                 restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
                 config_option_filter: Mutex::new(None),
@@ -2369,9 +2375,7 @@ impl Hub {
                 sessions_lock.insert(
                     id.clone(),
                     Session {
-                        worker_background: worker_background::WorkerBackground::restored(
-                            runtime, &mut meta,
-                        ),
+                        worker_background: worker_background::restored(runtime, &mut meta),
                         trash_pending: false,
                         startup_history_only,
                         pending_actions: session_attention::restored(&log, runtime, &mut meta),
@@ -2466,6 +2470,7 @@ impl Hub {
         // Persist repaired pending lists so a retired continuation cannot return
         // after another restart and healed ids remain globally unique.
         for id in pending_dirty {
+            self.settle_restored_cancels(&id);
             self.emit_pending(&id);
         }
         self.persist_restored_config_preferences(config_preferences_dirty);
@@ -2653,7 +2658,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let mut meta = s.meta.clone();
-        meta.worker_pinned = s.worker_background.worker_pinned();
+        meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
         Some(SessionInfo {
             meta,
@@ -3613,7 +3618,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                s.in_flight = s.dispatch_pending.is_some();
+                Self::settle_flight(s, flight::Command::ContextDiscarded);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0
@@ -3676,8 +3681,7 @@ impl Hub {
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
             };
-            self.inner.restart_interrupted.lock().remove(session_id);
-            session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.restart_history_cleared(session_id, session);
             session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
         }
@@ -3757,7 +3761,7 @@ impl Hub {
             };
             let (from, to) = (rule_status(was), rule_status(status));
             Self::settle_flight(s, flight::Command::StatusChanged { from, to });
-            self.advance_restart_epoch(session_id, s, was, status, detail.as_deref());
+            self.advance_restart_epoch(session_id, s, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
             s.sync_worker_background_for_status(status);
