@@ -9,7 +9,7 @@
 //! `prompt_dispatches` row of the notice kind.
 
 use super::{
-    CallNoticeDelivery, DispatchClaim, DispatchGate, Hub, NoticeKind, Store,
+    CallNoticeDelivery, DispatchClaim, DispatchGate, Hub, NoticeKind, Store, decision,
     finish_notice_claim_or_release, now_ms, reconcile_one_notice, transition_unknown_if,
 };
 use crate::agent_model::is_peer_reminder_cmid;
@@ -264,15 +264,8 @@ pub(super) async fn reconcile_unclaimed(
             return Transition::Retry;
         }
     };
-    if foreign_queued || provenance == NoticeDispatchProvenance::Foreign {
-        rebind_and_requeue(hub, store, notice, trusted_queued).await;
-        return Transition::Done;
-    }
-    if trusted_queued {
-        // Reconfirm the existing queue row through the acknowledged writer and
-        // wake both idle running and exited parents (preserving the row id).
-        enqueue_copy(hub, store, parent, cmid).await;
-        return Transition::Done;
+    if let Some(known) = decision::queued(trusted_queued, foreign_queued, provenance) {
+        return carry_out(hub, store, notice, known, trusted_queued, now).await;
     }
     // Absent from `sessions.queue` without a trusted echo: the row was
     // handed to an S1 dispatcher (or its copy pruned) while S3 was down.
@@ -287,35 +280,32 @@ pub(super) async fn reconcile_unclaimed(
         store.peer_notice(parent, cmid).await,
         Ok(Some(row)) if row.notice_kind == PeerNoticeKind::Reminder
     );
-    if reminder && !in_flight && provenance == NoticeDispatchProvenance::Absent {
-        // S1 pruned this reminder on restart: never resurrect it.
-        return transition_unknown_if(hub, store, notice, "withdrawn", None, now, false).await;
-    }
-    if in_flight {
-        // The in-flight reconciliation owns the prompt; never rebuild it.
-        return Transition::Done;
-    }
-    match provenance {
-        NoticeDispatchProvenance::Trusted {
-            undelivered_retired: true,
-        } => {
-            transition_unknown_if(hub, store, notice, "undelivered_retired", None, now, false).await
+    let known = decision::missing(provenance, in_flight, reminder);
+    carry_out(hub, store, notice, known, false, now).await
+}
+
+async fn carry_out(
+    hub: &Hub,
+    store: &Store,
+    notice: &CallNoticeDelivery,
+    action: decision::Unclaimed,
+    queued: bool,
+    now: i64,
+) -> super::Transition {
+    use decision::Unclaimed;
+    match action {
+        Unclaimed::Leave => {}
+        Unclaimed::Rebind => rebind_and_requeue(hub, store, notice, queued).await,
+        // An existing row keeps its ID and is confirmed by the acknowledged
+        // writer; idle and exited parents both wake.
+        Unclaimed::Enqueue => {
+            enqueue_copy(hub, store, &notice.parent_session_id, &notice.completion_id).await;
         }
-        NoticeDispatchProvenance::Trusted {
-            undelivered_retired: false,
-        } => {
-            transition_unknown_if(hub, store, notice, "dispatch_unconfirmed", None, now, false)
-                .await
-        }
-        NoticeDispatchProvenance::Foreign => {
-            rebind_and_requeue(hub, store, notice, false).await;
-            Transition::Done
-        }
-        NoticeDispatchProvenance::Absent => {
-            enqueue_copy(hub, store, parent, cmid).await;
-            Transition::Done
+        Unclaimed::Unknown(reason) => {
+            return transition_unknown_if(hub, store, notice, reason, None, now, false).await;
         }
     }
+    super::Transition::Done
 }
 
 /// Reconcile every unsettled peer and approval notice after Controller start.
