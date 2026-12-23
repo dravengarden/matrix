@@ -123,7 +123,7 @@ This confirmed the **A broker-side stall** row above: neither L-split nor L-lane
 Between 09:11 and 09:36 UTC the broker isolated four healthy sessions after
 48-59 s of silence. This time the first row of the table was the cause:
 
-- `cowboy-agents.slice` stood at 69.5 GB against `MemoryHigh` 68.7 GB (64 GiB),
+- The shared agents slice stood at 69.5 GB against `MemoryHigh` 68.7 GB (64 GiB),
   with 125,000 to 384,000 `high` events per gap. The host itself had about half
   of its memory available.
 - The workers' own cgroups had every task waiting for memory for 37-53 % of the

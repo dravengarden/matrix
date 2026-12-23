@@ -17,7 +17,7 @@ import {
   type DropCause,
   type SpoolLimits,
 } from "./uiSignalSpool";
-import { IdbPersistenceError } from "@cowboy/state-sync-idb";
+import { storageFailureFields } from "./actionErrorMessage";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import {
   clearProductSignalSpool,
@@ -585,9 +585,7 @@ export class UiTelemetryClient {
           ? error.name
           : "unavailable",
       phase: "persistence",
-      ...(error instanceof IdbPersistenceError
-        ? { error_code: error.code, native_error_name: error.nativeErrorName }
-        : {}),
+      ...storageFailureFields(error),
     });
   }
 
