@@ -700,6 +700,8 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::nothing_stops_the_worker_of_a_paused_session_or_keeps_trying`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_during_a_restart_is_told_once`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_goes_on_after_a_restart_and_ends_with_the_output`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_waits_for_the_history_and_ends_with_the_output`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_waits_for_the_history_and_then_tells_the_loss`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_pause_that_comes_back_is_told_once_and_needs_a_missing_event`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_outage_longer_than_the_limits_ends_by_itself`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_older_machine_sends_the_missed_output_when_it_connects`

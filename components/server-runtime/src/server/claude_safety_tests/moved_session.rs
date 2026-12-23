@@ -576,6 +576,79 @@ async fn a_pause_goes_on_after_a_restart_and_ends_with_the_output() {
     assert_eq!(machine.launches(), 2, "no worker starts anew");
 }
 
+/// The ledger cannot be read when the Controller starts again during the pause.
+/// Its session has no history, and nothing is known of what the ledger has.
+async fn a_pause_without_history(worker_lives: bool) {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    if !worker_lives {
+        machine.lose_worker(MOVED);
+    }
+    let reader = tempfile::tempdir().unwrap();
+    let link = |name: &str| {
+        std::os::unix::fs::symlink(scene.home.path().join(name), reader.path().join(name)).unwrap();
+    };
+    link("objects");
+    let ledger = reader.path().join("home.sqlite3");
+    std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
+    scene.gate.transcripts.as_mut().unwrap().home = reader.path().to_owned();
+    scene.mode(WORKS);
+    let commands = machine.commands().len();
+    scene = scene.crash().await;
+    let hub = scene.controller.hub();
+    assert!(hub.session_is_cold(MOVED));
+    assert!(hub.output_is_paused(MOVED));
+    // Longer than an attempt to read the history and a request take.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert!(hub.session_is_cold(MOVED), "still without its history");
+    assert!(hub.output_is_paused(MOVED));
+    assert!(!hub.output_is_held(MOVED));
+    assert!(scene.reason().is_some());
+    assert!(scene.is_marked().await);
+    assert_eq!(machine.settled().await.len(), 3, "nothing leaves");
+    let sent = machine.commands();
+    assert!(
+        !sent[commands..].iter().any(|one| one.contains(MOVED)),
+        "{sent:?}"
+    );
+    if worker_lives {
+        assert_eq!(machine.unread(MOVED), 1_502, "nothing is acknowledged");
+    }
+
+    std::fs::remove_file(&ledger).unwrap();
+    std::os::unix::fs::symlink(scene.home.path().join("home.sqlite3"), &ledger).unwrap();
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert!(!hub.session_is_cold(MOVED));
+    assert!(!scene.is_marked().await);
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    if worker_lives {
+        scene.taken(MOVED).await;
+        assert_eq!(scene.messages().await, many(0..1_500));
+        assert_eq!(scene.lost_lines().await, 0);
+        let why = scene.controller.explain();
+        assert!(machine.wait_for(4).await, "{}", why.await);
+        let delivered = machine.settled().await;
+        let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    } else {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        assert_eq!(scene.lost_lines().await, 1);
+        assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+        assert_eq!(scene.queued(MOVED), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_waits_for_the_history_and_ends_with_the_output() {
+    a_pause_without_history(true).await;
+}
+
+#[tokio::test]
+async fn a_pause_waits_for_the_history_and_then_tells_the_loss() {
+    a_pause_without_history(false).await;
+}
+
 /// A pause may last. Whatever stops idle workers by itself passes the session by
 /// without trying, and a person who asks is told why. The other session is
 /// treated as before.

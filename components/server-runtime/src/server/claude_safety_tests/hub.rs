@@ -142,7 +142,10 @@ impl HubController {
         let mut lane = None;
         if let Some(Transcripts { home, record }) = &gate.transcripts {
             store.locate_transcripts(home.clone()).await.unwrap();
-            store.settle_transcript_marks().await.unwrap();
+            // As the real start, which goes on without the ledger.
+            if let Err(error) = store.settle_transcript_marks().await {
+                tracing::error!(error = %format!("{error:#}"), "the marks are not settled");
+            }
             let (reports, told) = mpsc::unbounded_channel();
             lane = Some(moved_lane::LaneConfig {
                 record: Arc::clone(record),
