@@ -6,23 +6,29 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::actor_ledger::{Connection, EffectClass, LocalCas};
+use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
+
+use crate::actor_ledger::{Connection, EffectClass, LocalCas, TransitionPriority};
 use crate::actor_runtime::{
-    ActorCall, ActorInput, Decision, Delivered, NewEffect, PASSES, RustActor,
+    ActorCall, ActorInput, ActorPackExecutor, ActorRuntimeHost, AfterCommit, Decision, Delivered,
+    NewEffect, PASSES, RustActor, Turn as HostTurn,
 };
-use crate::core::{attempt_cmid, is_attempt_cmid};
+use crate::core::{ActorView, Hub, attempt_cmid, is_attempt_cmid};
+use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Refusal, Sent, Session,
-        Stage, State,
+        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Kind, New, Origin,
+        Refusal, Sent, Session, Stage, State, Text as Given,
     },
     snapshot,
 };
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
+use crate::superagent::DispatchContext;
 
 pub mod dispatch;
 pub mod queue;
+pub mod reports;
 
 const PREFIX: &str = "session:";
 /// Kept free for the reports on a prompt, which may not be refused because
@@ -55,6 +61,17 @@ pub enum Command {
         /// The Controller made this message ID, and makes it again when the
         /// owner asks for the same prompt again.
         again: bool,
+    },
+    /// A prompt of the superagent. It leaves now, or the actor refuses it.
+    Supervise {
+        cmid: String,
+        text: Text,
+        open: bool,
+        unread: bool,
+        context: Context,
+        /// See [`Hub::superagent_pair_ready`].
+        pair: bool,
+        supervision: DispatchContext,
     },
 }
 
@@ -94,12 +111,101 @@ pub struct Known {
 
 pub struct SessionActor {
     cas: LocalCas,
+    hub: Option<Hub>,
 }
 
 impl SessionActor {
     #[must_use]
     pub const fn new(cas: LocalCas) -> Self {
-        Self { cas }
+        Self { cas, hub: None }
+    }
+
+    /// Show the readers of the Hub what the actors commit.
+    #[must_use]
+    pub fn shown_in(self, hub: Hub) -> Self {
+        let hub = Some(hub);
+        Self { hub, ..self }
+    }
+
+    fn supervise(
+        &self,
+        id: &str,
+        now_ms: i64,
+        state: Option<Value>,
+        command: Command,
+        known: Known,
+    ) -> Result<Decision<Value, Reply>> {
+        let Command::Supervise {
+            cmid,
+            text,
+            open,
+            unread,
+            context,
+            pair,
+            supervision,
+        } = command
+        else {
+            bail!("another command")
+        };
+        ensure!(supervision.target() == id, "a prompt for another session");
+        let turn = Turn {
+            actor: self,
+            id,
+            generation: known.generation.context("the Hub has this session")?,
+            now_ms,
+            before: load(state)?,
+            supervision: Some(supervision),
+        };
+        let new = New {
+            id: cmid.clone(),
+            cmid: Some(cmid.clone()),
+            kind: Kind::Supervised,
+            text: Given::Given,
+        };
+        let by = Origin::controller("superagent");
+        let input = Input {
+            facts: Facts {
+                open,
+                unread,
+                context,
+                known: known.messages,
+            },
+            command: Rule::Supervise { new, by, pair },
+        };
+        turn.decide(input, Some(text), Some(cmid), None)
+    }
+
+    fn begin(
+        &self,
+        id: &str,
+        identity: Identity,
+        status: Status,
+    ) -> Result<Decision<Value, Reply>> {
+        let state = State::new(identity, status);
+        let after = self.show(id, &state);
+        let state = snapshot::encode::<Session>(&state)?;
+        let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
+        decision.after = after;
+        let id = id.to_owned();
+        decision.rows = Some(Box::new(move |home, _| {
+            home.core::<SessionTables, _>(|tx| rows::take(tx, &id))
+        }));
+        Ok(decision)
+    }
+
+    /// After the commit, and before the actor's next turn.
+    fn show(&self, id: &str, state: &State) -> Option<AfterCommit> {
+        let (hub, id, view) = (self.hub.clone()?, id.to_owned(), view(state));
+        Some(Box::new(move || hub.show_actor(&id, Some(view))))
+    }
+}
+
+/// What the Hub's readers need of a session.
+pub(crate) fn view(state: &State) -> ActorView {
+    ActorView {
+        queued: state.queue.len(),
+        drafts: state.drafts.len(),
+        paused: state.paused,
     }
 }
 
@@ -129,6 +235,11 @@ impl RustActor for SessionActor {
             messages: Vec::new(),
             request: None,
         };
+        if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
+            let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                || rows::used(db, id, cmid, Use::Ever)?;
+            known.messages.extend(taken.then(|| cmid.clone()));
+        }
         let ActorInput::Command(Command::Decide {
             rule,
             request,
@@ -180,7 +291,12 @@ impl RustActor for SessionActor {
             );
         }
         match input {
-            ActorInput::Command(Command::Begin { identity, status }) => begin(id, identity, status),
+            ActorInput::Command(Command::Begin { identity, status }) => {
+                self.begin(id, identity, status)
+            }
+            ActorInput::Command(command @ Command::Supervise { .. }) => {
+                self.supervise(id, call.now_ms, state, command, known)
+            }
             ActorInput::Command(Command::Decide {
                 rule,
                 open,
@@ -197,6 +313,8 @@ impl RustActor for SessionActor {
                     ensure!(*command == request, "two request IDs for one command");
                 }
                 let turn = Turn {
+                    actor: self,
+                    supervision: None,
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
@@ -217,7 +335,7 @@ impl RustActor for SessionActor {
                     },
                     command: rule,
                 };
-                turn.decide(&self.cas, input, text, message, request)
+                turn.decide(input, text, message, request)
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
                 let due = Due::deserialize(&payload)?;
@@ -226,6 +344,8 @@ impl RustActor for SessionActor {
                     return Ok(Decision::keep(done()));
                 };
                 let turn = Turn {
+                    actor: self,
+                    supervision: None,
                     id,
                     generation,
                     now_ms: call.now_ms,
@@ -245,7 +365,7 @@ impl RustActor for SessionActor {
                         at_ms: Some(due.at_ms),
                     },
                 };
-                match turn.decide(&self.cas, input, None, None, None) {
+                match turn.decide(input, None, None, None) {
                     // A refused wake is over; the draft keeps its time.
                     Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
                     decided => decided,
@@ -261,6 +381,8 @@ impl RustActor for SessionActor {
                     return Ok(Decision::keep(done()));
                 };
                 let turn = Turn {
+                    actor: self,
+                    supervision: None,
                     id,
                     generation,
                     now_ms: call.now_ms,
@@ -276,7 +398,7 @@ impl RustActor for SessionActor {
                     },
                     command: ended.rule(epoch),
                 };
-                match turn.decide(&self.cas, input, None, None, None) {
+                match turn.decide(input, None, None, None) {
                     // Better evidence came first.
                     Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
                     decided => decided,
@@ -340,6 +462,31 @@ struct Due {
     generation: u64,
 }
 
+/// Give a command of the Controller to the actor of `session`. `op` follows the
+/// session's prefix; the same one again does nothing new.
+async fn give<B: PoolBackend, E: ActorPackExecutor>(
+    host: &ActorRuntimeHost<B, E>,
+    scope: &str,
+    session: &str,
+    (op, at_ms): (&str, i64),
+    command: &Command,
+) -> Result<Option<Reply>> {
+    let turn = HostTurn {
+        actor: &format!("{PREFIX}{session}"),
+        component: Some("session"),
+        delivery: None,
+        owner_scope: scope,
+        origin: AdmissionOrigin::LocalLoopback,
+        home_epoch: host.ledger().epoch(),
+        op_id: &format!("session/{session}/{op}"),
+        created_at_ms: at_ms,
+        priority: TransitionPriority::Background,
+        input: serde_json::to_value(command)?,
+    };
+    let reply = host.turn_reply(&turn, None).await?.reply;
+    Ok(reply.map(serde_json::from_value).transpose()?)
+}
+
 const fn done() -> Reply {
     Reply::Done {
         events: Vec::new(),
@@ -350,16 +497,6 @@ const fn done() -> Reply {
 fn load(state: Option<Value>) -> Result<State> {
     let state = state.context("the session has no state")?;
     Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
-}
-
-fn begin(id: &str, identity: Identity, status: Status) -> Result<Decision<Value, Reply>> {
-    let state = snapshot::encode::<Session>(&State::new(identity, status))?;
-    let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
-    let id = id.to_owned();
-    decision.rows = Some(Box::new(move |home, _| {
-        home.core::<SessionTables, _>(|tx| rows::take(tx, &id))
-    }));
-    Ok(decision)
 }
 
 /// A change of a row, in the order in which the rules asked for it.
@@ -394,10 +531,13 @@ enum Change {
 }
 
 struct Turn<'a> {
+    actor: &'a SessionActor,
     id: &'a str,
     generation: u64,
     now_ms: i64,
     before: State,
+    /// Goes with the prompt that leaves in this turn.
+    supervision: Option<DispatchContext>,
 }
 
 impl Turn<'_> {
@@ -426,7 +566,6 @@ impl Turn<'_> {
 
     fn decide(
         self,
-        cas: &LocalCas,
         input: Input,
         text: Option<Text>,
         message: Option<String>,
@@ -453,7 +592,7 @@ impl Turn<'_> {
                         "the session has too many prompts and drafts"
                     );
                     let json = text.take().context("the command has no text")?;
-                    let body = Body::stage(cas, json)?;
+                    let body = Body::stage(&self.actor.cas, json)?;
                     changes.push(Change::Put { item: id, body });
                 }
                 Effect::Drop { id } => changes.push(Change::Drop { item: id }),
@@ -480,6 +619,7 @@ impl Turn<'_> {
                             requested: requested(&out.state),
                             origin: origin.clone(),
                             by: by.clone(),
+                            supervision: self.supervision.clone(),
                         })?,
                     });
                     changes.push(Change::Leaves {
@@ -536,6 +676,7 @@ impl Turn<'_> {
         decision.events = events;
         decision.effects = effects;
         decision.wakes = wakes;
+        decision.after = self.actor.show(self.id, &out.state);
         decision.rows = Some(self.write(changes));
         Ok(decision)
     }

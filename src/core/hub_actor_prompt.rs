@@ -59,6 +59,10 @@ pub struct ActorPrompt {
     pub cmid: Option<String>,
     /// See [`attempt_cmid`].
     pub attempt: String,
+    /// The actor's own number of this send.
+    pub epoch: u64,
+    /// A prompt of the superagent, and what must still hold when it leaves.
+    pub supervision: Option<crate::superagent::DispatchContext>,
     /// A person asked for this send.
     pub requested: bool,
     pub origin: Option<DeliveryOrigin>,
@@ -161,6 +165,8 @@ impl Hub {
             content,
             cmid,
             attempt,
+            epoch: own,
+            supervision,
             requested,
             origin,
             trigger,
@@ -171,7 +177,9 @@ impl Hub {
             crate::prompt_origin::compute_dispatch_origin(origin.as_ref(), Some(&trigger));
         let mut sessions = self.inner.sessions.lock();
         let s = (sessions.get_mut(session_id)).ok_or("the session is not known")?;
-        if !self.ready_for_actor(s, Some(&cmid)) {
+        // The superagent starts no worker.
+        let runs = supervision.is_none() || Self::ready(s, false);
+        if !runs || !self.ready_for_actor(s, Some(&cmid)) {
             return Err("the session takes no prompt now");
         }
         Self::settle_flight(s, flight::Command::Dispatch);
@@ -187,9 +195,10 @@ impl Hub {
         };
         // An earlier one ended for the Hub when the slot came free.
         (self.inner.actor_prompts.lock()).insert(session_id.to_owned(), travelling);
+        self.actor_takes_slot(session_id, epoch, Some(own));
         drop(sessions);
         let request = DispatchReq {
-            ownership: DispatchOwnership::new(self, session_id, epoch),
+            ownership: DispatchOwnership::supervised(self, session_id, epoch, supervision),
             session_id: session_id.to_owned(),
             text,
             content,
@@ -263,6 +272,7 @@ impl Hub {
         {
             let owner = flight::Owner::Epoch(prompt.epoch);
             Self::settle_flight(s, flight::Command::Return { owner });
+            self.actor_leaves_slot(session_id, prompt.epoch);
             // The echo of one that may have arrived is still expected.
             if !matches!(end, ActorPromptEnd::Unconfirmed { .. }) {
                 flight::forget(&mut s.dispatched_cmids, &prompt.cmid, None);

@@ -6,7 +6,7 @@ use matrix_session_rules::queue::{Drain, Gate};
 use matrix_session_rules::request::TARGET_REASON;
 use matrix_session_rules::session::{
     Command, Context, Delivery, Effect, Event, Facts, Identity, Input, Kind, New, Origin, Refusal,
-    Session, Stage, State, Text,
+    Release, Session, Stage, State, Text,
 };
 use matrix_session_rules::{Now, Outcome, Rules, Status, stop};
 use proptest::prelude::*;
@@ -458,7 +458,7 @@ fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
     } = gate;
     let holds: [fn(&mut State, &mut Facts); 8] = [
         |state, _| state.status = Status::Starting,
-        |state, _| state.trashed = true,
+        |state, _| state.trash.moving = true,
         |state, _| state.delivery_hold = Some("interrupt".to_owned()),
         |state, _| state.clearing = true,
         |state, _| state.moving = true,
@@ -518,7 +518,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 27 {
+    match what % 32 {
         0..=4 => submit(&id),
         5 => Command::EditQueued {
             id: any(&queue),
@@ -591,6 +591,32 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         24 => Command::AskStop { by },
         25 => Command::StopOver,
         26 => Command::LiftHold,
+        27 => Command::Over {
+            epoch: (pick > 0).then_some(epoch),
+        },
+        28 => Command::Supervise {
+            new: new(&id),
+            by: Origin::controller("superagent"),
+            pair: true,
+        },
+        29 => Command::Reserve {
+            operation: "o".into(),
+            changing: false,
+            orchestrated: false,
+            system: false,
+            background: false,
+        },
+        30 | 31 => Command::Release {
+            operation: "o".into(),
+            to: match pick {
+                0 | 1 => Release::GiveUp,
+                2..=4 => Release::Trash {
+                    at_ms: 5,
+                    with: None,
+                },
+                _ => Release::Restore,
+            },
+        },
         _ => Command::Drain {
             by: Drain::Requested,
             row: None,

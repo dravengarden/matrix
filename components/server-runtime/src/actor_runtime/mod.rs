@@ -27,7 +27,9 @@ pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
 pub use envelope::ActorSnapshot;
 use lanes::Lanes;
 pub use maintenance::MaintenanceReport;
-pub use rust_actor::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
+pub use rust_actor::{
+    ActorCall, ActorInput, AfterCommit, Decision, Delivered, NewEffect, RustActor,
+};
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
 pub(crate) use session_lane::STOP_WAIT;
 pub use session_lane::{ACCOUNT_REFUSED, Line, PASSES};

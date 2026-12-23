@@ -24,6 +24,7 @@ use crate::{
     prompt_origin::DeliveryOrigin,
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
+    superagent::DispatchContext,
 };
 
 /// Shorter than the scheduler's own limit, after which a prompt that never left
@@ -49,6 +50,9 @@ pub(super) struct Prompt {
     pub requested: bool,
     pub origin: Option<Origin>,
     pub by: Origin,
+    /// For a prompt of the superagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<DispatchContext>,
 }
 
 pub struct Prompts {
@@ -216,7 +220,8 @@ impl Prompts {
         // Their claims are still the Hub's.
         let reserved = |cmid: &str| {
             crate::agent_model::is_reserved_call_notice_cmid(cmid)
-                || cmid.starts_with(crate::superagent::PROMPT_PREFIX)
+                || (prompt.supervision.is_none()
+                    && cmid.starts_with(crate::superagent::PROMPT_PREFIX))
         };
         if prompt.cmid.as_deref().is_some_and(reserved) {
             return Ok(refused("the session actor sends no notices yet"));
@@ -238,6 +243,8 @@ impl Prompts {
                 content: text.content,
                 cmid: prompt.cmid,
                 attempt,
+                epoch: prompt.epoch,
+                supervision: prompt.supervision,
                 requested: prompt.requested,
                 origin: prompt.origin.map(origin),
                 trigger: origin(prompt.by),

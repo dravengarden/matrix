@@ -1,5 +1,7 @@
 //! The Session actor over a real ledger. No prompt leaves here: its effects
 //! have no handler.
+mod reports;
+
 use super::*;
 use crate::{
     actor_ledger::EffectClass,
@@ -29,11 +31,15 @@ async fn sessions(path: &Path) -> Result<Arc<Host>> {
 }
 
 async fn give(host: &Host, op: &str, command: &Command) -> Result<Option<Reply>> {
-    let op = format!("session/{S}/{op}");
+    give_to(host, S, op, command).await
+}
+
+async fn give_to(host: &Host, id: &str, op: &str, command: &Command) -> Result<Option<Reply>> {
+    let (actor, op) = (format!("session:{id}"), format!("session/{id}/{op}"));
     let turn = Turn {
         component: Some("session"),
         input: serde_json::to_value(command)?,
-        ..request(host.ledger().epoch(), ACTOR, &op, 0)
+        ..request(host.ledger().epoch(), &actor, &op, 0)
     };
     let reply = host.turn_reply(&turn, None).await?.reply;
     Ok(reply.map(serde_json::from_value).transpose()?)

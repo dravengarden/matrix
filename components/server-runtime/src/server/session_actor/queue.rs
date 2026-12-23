@@ -7,11 +7,9 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
-use super::{Command, PREFIX, load};
+use super::{Command, PREFIX, give, load};
 use crate::{
-    actor_ledger::TransitionPriority,
-    actor_runtime::{ActorPackExecutor, ActorRuntimeHost, Turn},
-    home_admission::AdmissionOrigin,
+    actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     matrix_session_rules::{
         Now, Rules as _,
         queue::Drain,
@@ -53,7 +51,7 @@ fn leaves(state: &State, by: Drain, row: &str) -> bool {
     decided.is_ok_and(|out| out.effects.iter().any(send))
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -121,10 +119,9 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
     fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let ActorDrain { session, row, by } = drain;
-            let actor = format!("{PREFIX}{session}");
             let at = now_ms();
             // A second one for the same row finds it gone, or decides anew.
-            let op = format!("session/{session}/drain/{row}/{at}");
+            let op = format!("drain/{row}/{at}");
             let command = Command::Decide {
                 rule: rule(by, &row),
                 open: FACTS.open,
@@ -134,19 +131,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
                 request: None,
                 again: false,
             };
-            let turn = Turn {
-                actor: &actor,
-                component: Some("session"),
-                delivery: None,
-                owner_scope: &self.scope,
-                origin: AdmissionOrigin::LocalLoopback,
-                home_epoch: self.host.ledger().epoch(),
-                op_id: &op,
-                created_at_ms: at,
-                priority: TransitionPriority::Background,
-                input: serde_json::to_value(command)?,
-            };
-            self.host.turn_reply(&turn, None).await?;
+            give(&self.host, &self.scope, &session, (&op, at), &command).await?;
             Ok(())
         })
     }

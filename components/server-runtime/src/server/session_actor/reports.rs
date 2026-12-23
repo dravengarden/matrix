@@ -1,0 +1,204 @@
+//! Brings to the actors of sessions what the Hub sees of their workers, in the
+//! order in which it saw it, and asks them for the superagent.
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Result, bail};
+use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
+use tokio::{
+    sync::{mpsc::UnboundedReceiver, watch},
+    time::{Instant, sleep_until},
+};
+
+use super::{Command, Refused, Reply, Text, give, queue::now_ms};
+use crate::{
+    actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
+    core::{ActorFacts, ActorReport, Hub},
+    matrix_session_rules::session::Command as Rule,
+    superagent::DispatchContext,
+};
+
+/// Between two tries while the ledger does not take a report.
+const RETRY: Duration = Duration::from_secs(2);
+
+struct Report {
+    op: String,
+    at_ms: i64,
+    rule: Rule,
+    /// Made at the first try. The same operation must not change.
+    command: Option<Command>,
+}
+
+/// What one session's actor has not taken yet.
+#[derive(Default)]
+struct Backlog {
+    reports: VecDeque<Report>,
+    again: Option<Instant>,
+}
+
+pub struct Reports<B, E> {
+    host: Arc<ActorRuntimeHost<B, E>>,
+    scope: String,
+    hub: Hub,
+    heard: UnboundedReceiver<ActorReport>,
+    /// Names this process in the operations.
+    boot: String,
+    count: u64,
+    /// A report that fails holds back its own session and no other.
+    waiting: BTreeMap<String, Backlog>,
+}
+
+fn decide(hub: &Hub, session: &str, rule: Rule) -> Command {
+    let ActorFacts {
+        open,
+        unread,
+        context,
+    } = hub.actor_facts(session);
+    Command::Decide {
+        rule,
+        open,
+        unread,
+        context,
+        text: None,
+        request: None,
+        again: false,
+    }
+}
+
+impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
+    /// The Hub's reports go here from now on.
+    #[must_use]
+    pub fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String, hub: Hub) -> Self {
+        Self {
+            heard: hub.listen_for_actors(),
+            host,
+            scope,
+            hub,
+            boot: uuid::Uuid::new_v4().simple().to_string(),
+            count: 0,
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    fn hear(&mut self, (session, rule): ActorReport) {
+        self.count += 1;
+        let report = Report {
+            op: format!("worker/{}/{}", self.boot, self.count),
+            at_ms: now_ms(),
+            rule,
+            command: None,
+        };
+        let backlog = self.waiting.entry(session).or_default();
+        backlog.reports.push_back(report);
+    }
+
+    /// Bring what is due. Returns when the next try is.
+    async fn bring(&mut self) -> Option<Instant> {
+        while let Ok(report) = self.heard.try_recv() {
+            self.hear(report);
+        }
+        let mut waiting = std::mem::take(&mut self.waiting);
+        for (session, backlog) in &mut waiting {
+            if backlog.again.is_none_or(|again| again <= Instant::now()) {
+                self.bring_to(session, backlog).await;
+            }
+        }
+        waiting.retain(|_, backlog| !backlog.reports.is_empty());
+        let next = waiting.values().filter_map(|backlog| backlog.again).min();
+        self.waiting = waiting;
+        next
+    }
+
+    async fn bring_to(&self, session: &str, backlog: &mut Backlog) {
+        while let Some(report) = backlog.reports.front_mut() {
+            let rule = &report.rule;
+            let command = (report.command).get_or_insert_with(|| {
+                // The queue may go on at once, as it does in the Hub.
+                decide(&self.hub, session, rule.clone())
+            });
+            let op = (report.op.as_str(), report.at_ms);
+            match give(&self.host, &self.scope, session, op, command).await {
+                Ok(_) => {}
+                // It came too late to change anything.
+                Err(error) if error.is::<Refused>() => {
+                    tracing::debug!(session, %error, rule = ?report.rule, "a late report");
+                }
+                Err(error) => {
+                    if backlog.again.is_none() {
+                        tracing::error!(session, %error, "a session actor takes no reports");
+                    }
+                    backlog.again = Some(Instant::now() + RETRY);
+                    return;
+                }
+            }
+            backlog.reports.pop_front();
+            backlog.again = None;
+        }
+    }
+
+    /// Until the Controller stops. What was seen before is still offered once.
+    pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
+        let mut next = None;
+        loop {
+            let stops = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => true,
+                report = self.heard.recv() => match report {
+                    Some(report) => {
+                        self.hear(report);
+                        false
+                    }
+                    None => true,
+                },
+                () = async { sleep_until(next.unwrap_or_else(Instant::now)).await },
+                    if next.is_some() => false,
+            };
+            next = self.bring().await;
+            if stops {
+                return;
+            }
+        }
+    }
+}
+
+/// Ask the actor of the target to send a prompt of the superagent now. False
+/// means that it did not leave and never will.
+///
+/// # Errors
+/// When nobody knows whether the actor took it. It must not be given again.
+pub async fn supervise<B: PoolBackend, E: ActorPackExecutor>(
+    host: &ActorRuntimeHost<B, E>,
+    scope: &str,
+    hub: &Hub,
+    (cmid, text): (String, String),
+    supervision: DispatchContext,
+) -> Result<bool> {
+    let session = supervision.target().to_owned();
+    let ActorFacts {
+        open,
+        unread,
+        context,
+    } = hub.actor_facts(&session);
+    let op = format!("client/{cmid}");
+    let command = Command::Supervise {
+        cmid,
+        text: Text {
+            text,
+            content: Vec::new(),
+        },
+        open,
+        unread,
+        context,
+        pair: hub.superagent_pair_ready(&supervision),
+        supervision,
+    };
+    match give(host, scope, &session, (&op, now_ms()), &command).await {
+        Ok(Some(reply)) => Ok(matches!(reply, Reply::Done { sent: Some(_), .. })),
+        Ok(None) => bail!("this prompt was given before"),
+        Err(error) if error.is::<Refused>() => Ok(false),
+        Err(error) => Err(error),
+    }
+}

@@ -47,12 +47,14 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
 mod hub_actor_prompt;
+mod hub_actor_sessions;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
+pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -1849,6 +1851,7 @@ struct HubInner {
     /// The prompt of each session's actor that is on its way. Lock after
     /// `sessions`.
     actor_prompts: Mutex<HashMap<String, hub_actor_prompt::Travelling>>,
+    actor_sessions: Mutex<hub_actor_sessions::ActorSessions>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1985,6 +1988,7 @@ impl Hub {
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
                 actor_prompts: Mutex::default(),
+                actor_sessions: Mutex::default(),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
@@ -3827,6 +3831,11 @@ impl Hub {
             }
             let Some(stop) = Self::stop_after(s, was, status, detail.as_deref()) else {
                 let changed = Self::stopped_after_failure(s);
+                let report = Self::status_report(s, was, status, detail.as_deref());
+                self.tell_actor(session_id, report);
+                if !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 drop(sessions);
                 if changed {
                     self.broadcast_session(session_id);
@@ -3834,7 +3843,20 @@ impl Hub {
                 return true;
             };
             let (from, to) = (rule_status(was), rule_status(status));
-            Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Before `s` changes: a report says what the status became.
+            let report = Self::status_report(s, was, status, detail.as_deref());
+            let over = Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Such a repeat comes with every step of a turn, and changes nothing
+            // unless a prompt waits.
+            let steady = from == to
+                && (status == Status::Busy
+                    || (status == Status::Running && !self.waiting(s).queued));
+            if !steady {
+                self.tell_actor(session_id, report);
+            }
+            if over.is_some_and(|over| over.freed) {
+                self.tell_actor_over(session_id, s.in_flight_epoch);
+            }
             self.advance_restart_epoch(session_id, s, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.

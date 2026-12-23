@@ -15,7 +15,7 @@ impl State {
             status: self.status,
             // An unconfirmed prompt may still run, whatever the worker said.
             free: self.flight.free() && !self.unconfirmed(),
-            trashed: self.trashed,
+            trashed: self.trash.refuses_work() || self.trash.closing,
             delivery_hold: self.delivery_hold.is_some(),
             clearing: self.clearing,
             moving: self.moving,
@@ -145,14 +145,19 @@ impl Turn<'_> {
     pub(super) fn lift_hold(&mut self) {
         self.s.stop_asked = false;
         if self.s.restart.take().is_some_and(|restart| restart.held) {
-            let now = self.now.unix_ms();
-            let due = self.s.drafts.iter().filter_map(|draft| {
-                let at_ms = draft.schedule.as_ref()?.at_ms;
-                let id = draft.id.clone();
-                (at_ms <= now).then_some(Effect::Wake { id, at_ms })
-            });
-            self.effects.extend(due);
+            self.wake_due();
         }
+    }
+
+    /// The timers that went off while nothing could leave are due again.
+    pub(super) fn wake_due(&mut self) {
+        let now = self.now.unix_ms();
+        let due = self.s.drafts.iter().filter_map(|draft| {
+            let at_ms = draft.schedule.as_ref()?.at_ms;
+            let id = draft.id.clone();
+            (at_ms <= now).then_some(Effect::Wake { id, at_ms })
+        });
+        self.effects.extend(due);
     }
 
     /// Only a stop of something that runs, or was cut off, means anything.
@@ -255,6 +260,7 @@ impl Turn<'_> {
             stage: Stage::Leaving,
             requested,
             cancelled: false,
+            over: false,
         });
     }
 
@@ -390,10 +396,80 @@ impl Turn<'_> {
         let sent = self.sent(epoch)?;
         sent.stage = Stage::Delivered;
         sent.cancelled = false;
+        let over = sent.over;
         self.fly(flight::Command::HandedOver { epoch });
         if !self.s.queue_facts().head_requested {
             self.awaits_target(false);
         }
+        // The queue goes on by the next drain.
+        if over && self.fly(flight::Command::Over { epoch }).is_some() {
+            self.forget_sent();
+        }
+        Ok(())
+    }
+
+    /// The turn that the prompt started is over. Until it is known that the
+    /// prompt arrived, that is only remembered: the end may be that of an
+    /// earlier turn.
+    pub(super) fn over(&mut self, epoch: Option<u64>) -> Done {
+        let sent = self.s.sent.as_mut();
+        if let Some(sent) = sent.filter(|sent| sent.stage != Stage::Delivered) {
+            if Some(sent.epoch) != epoch {
+                return Err(Refusal::NotCurrent);
+            }
+            sent.over = true;
+            return Ok(());
+        }
+        if epoch.is_none() && self.s.sent.is_some() {
+            return Err(Refusal::NotCurrent);
+        }
+        let epoch = epoch.unwrap_or(self.s.flight.epoch);
+        let over = flight::Command::Over { epoch };
+        self.fly(over).ok_or(Refusal::NotCurrent)?;
+        self.forget_sent();
+        self.drain_automatic();
+        Ok(())
+    }
+
+    pub(super) fn turn_observed(&mut self, turn: Option<String>) {
+        self.fly(flight::Command::TurnObserved { turn });
+    }
+
+    pub(super) fn worker_holds_prompt(&mut self) {
+        self.fly(flight::Command::WorkerHoldsPrompt);
+    }
+
+    /// The prompt leaves now or is refused. Nothing that waits is overtaken,
+    /// and neither a pause nor a stop is overruled.
+    pub(super) fn supervise(&mut self, new: New, by: Origin, pair: bool) -> Done {
+        if self.s.identity.managed || self.s.identity.automated {
+            return Err(Refusal::Controlled);
+        }
+        self.refuse_trashed()?;
+        let cmid = new.cmid.ok_or(Refusal::Missing)?;
+        if self.accepted(&cmid) {
+            return Err(Refusal::IdInUse);
+        }
+        let idle = pair
+            && self.facts.open
+            && !self.s.paused
+            && self.s.queue.is_empty()
+            && self.s.gate(self.facts.unread).ready(false)
+            && self.facts.context.allows(Some(&cmid));
+        if !idle {
+            return Err(Refusal::NotIdle);
+        }
+        self.put(&new.id);
+        let item = Item {
+            id: new.id,
+            cmid: Some(cmid),
+            kind: Kind::Supervised,
+            origin: Some(by.clone()),
+            by: Some(by.clone()),
+            schedule: None,
+            request: None,
+        };
+        self.send(item, by, false);
         Ok(())
     }
 
@@ -418,7 +494,9 @@ impl Turn<'_> {
         passes: bool,
         reason: Option<String>,
     ) -> Done {
-        self.sent(epoch)?;
+        if self.sent(epoch)?.item.kind == Kind::Supervised {
+            return self.never_leaves(epoch);
+        }
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
         };
@@ -495,6 +573,9 @@ impl Turn<'_> {
         }
         if (sent.item.cmid.as_ref()).is_some_and(|cmid| !absent.contains(cmid)) {
             return Err(Refusal::NotSought);
+        }
+        if sent.item.kind == Kind::Supervised {
+            return self.never_leaves(epoch);
         }
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);

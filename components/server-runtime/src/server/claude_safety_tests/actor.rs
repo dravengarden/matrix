@@ -3,6 +3,7 @@
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod refusals;
 mod renamed;
+mod supervised;
 
 use std::{
     collections::VecDeque,

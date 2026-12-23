@@ -6,7 +6,7 @@ use super::rule_inputs::{rule_now, rule_status};
 use super::*;
 use crate::matrix_session_rules::release::{self, AuthRecovery, Binding, Holder};
 use crate::matrix_session_rules::reload::{self, Commit, Phase};
-use crate::matrix_session_rules::{Now, Rules, settled};
+use crate::matrix_session_rules::{Now, Rules, session, settled};
 use cowboy_provider_sdk::ProviderBehaviorContract;
 pub(super) use reload_rollback::ProviderReloadRollbackSlot;
 pub(crate) use reload_rollback::{
@@ -256,6 +256,7 @@ impl Hub {
             if reserved {
                 session.meta.status = Status::Starting;
                 session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+                self.tell_actor(session_id, session::Command::Reloading);
             }
             reserved
         };

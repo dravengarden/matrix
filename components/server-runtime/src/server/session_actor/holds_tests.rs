@@ -29,7 +29,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H16", "src/core/hub_queue/automatic_restart.rs", "start_unasked", "eefa36425186"),
     ("H18", "src/core/hub_queue/drafts.rs", "fire_scheduled_draft_at", "e2d4e8985009"),
     ("H12, H16, H17", "src/core/hub_queue/submit.rs", "wake_queued_call_notice", "9806fd1a3bd9"),
-    ("H20", "src/core/hub_superagent.rs", "dispatch_superagent_once", "1e600c891425"),
+    ("H20", "src/core/hub_superagent.rs", "dispatch_superagent_once", "d73626fc55da"),
     ("H14", "src/session_context.rs", "allows_dispatch", "52c1838acbb8"),
     ("H38", "src/session_context.rs", "waits_for_agent", "9d1c9d4f943d"),
     ("H21, H22", "components/server-runtime/src/server/background_jobs/dispatch.rs", "run_dispatcher", "97562247f312"),

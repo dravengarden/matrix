@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 pub const SCOPE: &str = "superagent";
 pub const PROMPT_PREFIX: &str = "cowboy-superagent:";
-/// Trusted Controller context, never decoded from user queue JSON.
-#[derive(Debug, Clone)]
+/// Trusted Controller context, never decoded from user queue JSON. A session
+/// actor keeps it with the effect that sends the prompt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchContext {
     pub owner: String,
     pub coordinator: String,

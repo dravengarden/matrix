@@ -2531,7 +2531,7 @@
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,
     "ordering:DispatchOwnership": 1,
-    "ordering:sessions": 5
+    "ordering:sessions": 6
   },
   "src/core/hub_sync.rs": {
     "call:apply_folders": 1,

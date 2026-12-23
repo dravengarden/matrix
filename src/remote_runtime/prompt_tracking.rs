@@ -923,10 +923,8 @@ pub(super) fn project_turn_ended(
     } else if crate::core::normal_turn_completion(stop_reason) {
         hub.settle_restart_interruption(session_id);
     }
-    hub.complete_turn_for(session_id, Some(turn_id));
-    if crate::core::normal_turn_completion(stop_reason) {
-        hub.lift_automatic_hold(session_id);
-    }
+    let normal = crate::core::normal_turn_completion(stop_reason);
+    hub.end_turn(session_id, Some(turn_id), normal);
 }
 
 pub(super) fn handle_rejected_command_with_provenance(

@@ -3,17 +3,17 @@
 use super::*;
 
 impl DispatchOwnership {
-    fn supervised(
+    pub(super) fn supervised(
         hub: &Hub,
         session: &str,
         epoch: u64,
-        context: crate::superagent::DispatchContext,
+        supervision: Option<crate::superagent::DispatchContext>,
     ) -> Arc<Self> {
         Arc::new(Self {
             hub: Arc::downgrade(&hub.inner),
             session: session.into(),
             epoch,
-            supervision: Some(context),
+            supervision,
         })
     }
     pub fn supervision(&self) -> Option<&crate::superagent::DispatchContext> {
@@ -33,6 +33,10 @@ impl Hub {
     }
 
     pub fn abandon_superagent_prompt(&self, session_id: &str, cmid: &str) {
+        let of = Of::Message(cmid, None);
+        if self.end_actor_prompt(session_id, of, ActorPromptEnd::Dropped) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
@@ -58,8 +62,9 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         [context.target(), context.peer()].iter().all(|id| {
             sessions.get(*id).is_some_and(|s| {
+                let waits = self.waiting(s);
                 s.meta.owner_user_id.as_deref() == Some(context.owner.as_str())
-                    && !s.meta.paused
+                    && !waits.paused
                     && !s.meta.closing
                     && !s.meta.system
                     && !s
@@ -69,7 +74,7 @@ impl Hub {
                         .is_some_and(|b| b.managed().is_some())
                     && s.meta.trashed_at_ms.is_none()
                     && s.meta.attention.is_empty()
-                    && s.queue.is_empty()
+                    && !waits.queued
                     && matches!(s.meta.status, Status::Running | Status::Busy)
             })
         }) && sessions.get(context.target()).is_some_and(|s| {
@@ -100,6 +105,46 @@ impl Hub {
             .is_some_and(|s| s.in_flight || s.dispatch_pending.is_some() || !s.queue.is_empty())
     }
 
+    /// Neither session of the pair is run by a call or an automation.
+    fn superagent_may_use(&self, context: &crate::superagent::DispatchContext) -> bool {
+        [context.target(), context.peer()]
+            .iter()
+            .all(|id| !self.is_managed_child(id) && !self.is_automation_run(id))
+    }
+
+    /// Whether the other session of the pair takes part, and both have one
+    /// owner.
+    fn superagent_peer_ready(
+        &self,
+        sessions: &HashMap<String, Session>,
+        context: &crate::superagent::DispatchContext,
+    ) -> bool {
+        sessions.get(context.peer()).is_some_and(|p| {
+            let waits = self.waiting(p);
+            !waits.paused
+                && !p.meta.closing
+                && p.meta.trashed_at_ms.is_none()
+                && matches!(p.meta.status, Status::Running | Status::Busy)
+                && p.meta.attention.is_empty()
+                && !waits.queued
+                && p.meta.owner_user_id.as_deref() == Some(context.owner.as_str())
+                && sessions
+                    .get(context.target())
+                    .is_some_and(|target| target.meta.owner_user_id == p.meta.owner_user_id)
+        })
+    }
+
+    /// What the target's actor cannot see itself about a supervised prompt.
+    #[must_use]
+    pub fn superagent_pair_ready(&self, context: &crate::superagent::DispatchContext) -> bool {
+        if !self.superagent_may_use(context) {
+            return false;
+        }
+        let sessions = self.inner.sessions.lock();
+        let system = sessions.get(context.target()).is_none_or(|s| s.meta.system);
+        !system && self.superagent_peer_ready(&sessions, context)
+    }
+
     /// No user queue item is overtaken and Pause/Stop cannot be overridden.
     /// The caller serializes policy admission and commits a receipt first.
     pub fn dispatch_superagent_once(
@@ -109,11 +154,7 @@ impl Hub {
         cmid: String,
         context: crate::superagent::DispatchContext,
     ) -> bool {
-        if self.is_managed_child(session_id)
-            || self.is_managed_child(context.peer())
-            || self.is_automation_run(session_id)
-            || self.is_automation_run(context.peer())
-        {
+        if !self.superagent_may_use(&context) {
             return false;
         }
         let dispatch = self.inner.dispatch_tx.lock();
@@ -125,20 +166,7 @@ impl Hub {
         };
         let req = {
             let mut sessions = self.inner.sessions.lock();
-            if context.target() != session_id
-                || sessions.get(context.peer()).is_none_or(|p| {
-                    p.meta.paused
-                        || p.meta.closing
-                        || p.meta.trashed_at_ms.is_some()
-                        || !matches!(p.meta.status, Status::Running | Status::Busy)
-                        || !p.meta.attention.is_empty()
-                        || !p.queue.is_empty()
-                        || p.meta.owner_user_id.as_deref() != Some(context.owner.as_str())
-                        || sessions
-                            .get(session_id)
-                            .is_none_or(|target| target.meta.owner_user_id != p.meta.owner_user_id)
-                })
-            {
+            if context.target() != session_id || !self.superagent_peer_ready(&sessions, &context) {
                 return false;
             }
             let Some(s) = sessions.get_mut(session_id) else {
@@ -163,7 +191,7 @@ impl Hub {
                     self,
                     session_id,
                     s.in_flight_epoch,
-                    context,
+                    Some(context),
                 ),
                 session_id: session_id.to_owned(),
                 text,

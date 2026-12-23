@@ -94,13 +94,6 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) const fn refuse_trashed(&self) -> Done {
-        if self.s.trashed {
-            return Err(Refusal::Trashed);
-        }
-        Ok(())
-    }
-
     fn settle_notice(&mut self, item: &Item) -> bool {
         let notice = item.cmid.clone().filter(|_| item.kind == Kind::Notice);
         let settled = notice.is_some();

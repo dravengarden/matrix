@@ -112,6 +112,8 @@ struct Pair {
     unread: bool,
     count: usize,
     now: i64,
+    /// The actor hears of its worker from the Hub itself, not from the test.
+    reports: Option<mpsc::UnboundedReceiver<ActorReport>>,
 }
 
 impl Pair {
@@ -148,7 +150,49 @@ impl Pair {
             unread: false,
             count: 0,
             now: now_ms(),
+            reports: None,
         }
+    }
+
+    /// The same, but the Hub's own reports replace what the test would say about
+    /// the worker, its turns and a stop.
+    fn reported(provider: &str) -> Self {
+        let mut pair = Self::new(provider);
+        pair.reports = Some(pair.hub.listen_for_actors());
+        pair.show();
+        pair
+    }
+
+    /// What the actor committed. The Hub's own doings are not for the actor.
+    fn show(&mut self) {
+        if let Some(reports) = &mut self.reports {
+            while reports.try_recv().is_ok() {}
+            let view = ActorView {
+                queued: self.state.queue.len(),
+                drafts: self.state.drafts.len(),
+                paused: self.state.paused,
+            };
+            self.hub.show_actor(S, Some(view));
+        }
+    }
+
+    /// The Hub has done something with the worker. `command` says what.
+    fn heard(&mut self, command: Command) -> Option<String> {
+        let Some(mut reports) = self.reports.take() else {
+            return self.actor(command, None);
+        };
+        let mut sent = None;
+        while let Ok((session, report)) = reports.try_recv() {
+            assert_eq!(session, S);
+            let left = self.actor(report, None);
+            assert!(
+                left.is_none() || sent.is_none(),
+                "one change sent two prompts"
+            );
+            sent = sent.or(left);
+        }
+        self.reports = Some(reports);
+        sent
     }
 
     fn flight(hub: &Hub) -> flight::State {
@@ -216,6 +260,13 @@ impl Pair {
         assert_eq!(left.as_ref().map(|req| req.text.clone()), sent, "{step}");
         if left.is_some() {
             assert!(self.leaving.is_none(), "{step}: two prompts on their way");
+            // As `begin_actor_prompt` does it for a prompt of the actor.
+            let epoch = left.as_ref().map(|req| req.ownership.epoch());
+            (self.hub).actor_takes_slot(
+                S,
+                epoch.unwrap(),
+                epoch.filter(|_| self.reports.is_some()),
+            );
             self.leaving = left;
         }
         // Maintenance ends the wait of an empty queue.
@@ -431,17 +482,18 @@ impl Pair {
                     self.hub.lift_automatic_hold(S);
                 }
                 self.hub.note_stop_asked(S);
-                self.actor(Command::AskStop { by }, None)
+                self.heard(Command::AskStop { by })
             }
             // A person resumes a queue that may not even be paused.
             27 => {
-                self.hub.forget_stop_asked(S);
-                self.actor(Command::StopOver, None)
+                self.hub.end_stop(S);
+                self.heard(Command::StopOver)
             }
             28 | 29 => self.maintain(),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
+        self.show();
         name
     }
 
@@ -658,15 +710,12 @@ impl Pair {
         let turn = format!("turn-{}", dice.roll(2));
         if dice.roll(3) == 0 {
             self.hub.note_turn_started(S, &turn);
-            return self.actor(Command::TurnStarted { turn }, None);
+            return self.heard(Command::TurnStarted { turn });
         }
         let normal = dice.roll(2) == 0;
-        self.hub.complete_turn_for(S, Some(&turn));
-        if normal {
-            self.hub.lift_automatic_hold(S);
-        }
+        self.hub.end_turn(S, Some(&turn), normal);
         let turn = Some(turn);
-        self.actor(Command::TurnEnded { turn, normal }, None)
+        self.heard(Command::TurnEnded { turn, normal })
     }
 
     fn status(&mut self, dice: &mut Dice) -> Option<String> {
@@ -695,7 +744,7 @@ impl Pair {
             reason,
             by_restart: detail == RESTARTED,
         };
-        self.actor(changed, None)
+        self.heard(changed)
     }
 
     fn steer(
@@ -799,12 +848,12 @@ impl Pair {
     }
 }
 
-fn compare(provider: &str) {
+fn compare(new: impl Fn() -> Pair) {
     // Every seed that differs, so that one run shows them all.
     let mut differ = Vec::new();
     for seed in 1..=RUNS {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut pair = Pair::new(provider);
+        let mut pair = new();
         for step in 0..STEPS {
             let done = std::panic::AssertUnwindSafe(|| pair.step(&mut dice));
             if std::panic::catch_unwind(done).is_err() {
@@ -819,10 +868,17 @@ fn compare(provider: &str) {
 
 #[test]
 fn random_commands_decide_the_same_as_in_the_hub() {
-    compare("codex");
+    compare(|| Pair::new("codex"));
 }
 
 #[test]
 fn random_commands_hold_automatic_restarts_as_in_the_hub() {
-    compare("claude-code");
+    compare(|| Pair::new("claude-code"));
+}
+
+/// The Hub's reports alone keep the actor in step.
+#[test]
+fn an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub() {
+    compare(|| Pair::reported("codex"));
+    compare(|| Pair::reported("claude-code"));
 }

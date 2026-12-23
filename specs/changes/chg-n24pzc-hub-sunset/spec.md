@@ -909,7 +909,7 @@ Where the actor checks it:
 | --- | --- | --- | --- | --- | --- |
 | H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
-| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
+| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
 | H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
 | H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
@@ -923,10 +923,10 @@ Where the actor checks it:
 | H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
-| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | Not there yet: "reserved" of the Trash covers it | Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
-| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rule for the editor. Trash and steering follow | `random_commands_decide_the_same_as_in_the_hub`, Slice 5 `a_timer_missed_in_the_trash_sends_nothing` |
+| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | `Gate::trashed` is true from `Reserve` on, in the Trash, and while the session is deleted (`Close`) | `a_session_reserved_for_the_trash_sends_nothing`, `a_session_that_works_cannot_be_reserved` |
+| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rules. A timer that comes due in the Trash is refused; a restore makes it an ordinary draft, and a move that was given up wakes it | `random_commands_decide_the_same_as_in_the_hub`, `a_timer_missed_in_the_trash_sends_nothing` |
 | H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
-| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | Not there yet: a command that is refused and never queued | Slice 3 `a_supervised_prompt_is_refused_unless_both_sessions_are_idle` |
+| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | `Supervise` leaves in its own turn or is refused. The Hub says whether the other session takes part, and asks both again next to the frame. A prompt that comes back is gone | `a_supervised_prompt_is_refused_unless_both_sessions_are_idle`, `a_supervised_prompt_leaves_only_while_its_peer_takes_part`, `a_supervised_prompt_that_is_refused_on_its_way_is_gone` |
 | H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, `the_queue_goes_on_only_when_the_controller_sees_a_way` |
 | H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | `Hub::dispatch_places`: the dispatcher and the lane take their places from the same 32 | `sessions_share_the_places_and_each_sends_one_prompt_at_a_time`, `the_dispatcher_waits_while_others_have_every_place`, Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
 | H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider` |
@@ -981,10 +981,41 @@ The actor copies these parts:
 5. A stop also ends the right to the retry of the execution Machine
    (`awaits_target`) for an automatic prompt.
 
-The rules and the retry are there. The actor hears of an interruption, a stop
-and a resume by the commands `StatusChanged`, `AskStop` and `StopOver`. Until
-Slice 3 gives them, only tests do, and the first move waits for that. Test:
-Slice 3 `a_stop_that_the_restart_overtook_still_holds`, on an actor.
+The actor hears of an interruption, a stop and a resume from the Hub, as the next
+part says. Test, on an actor: `a_stop_that_the_restart_overtook_still_holds`.
+
+**What the Hub tells an actor.** The Hub keeps on projecting the worker. At each
+place where it decides something about it, it also gives the decision to the
+actor (`Hub::tell_actor`), under the same lock, so the actor hears everything in
+the order in which the Hub decided it. The report is a command of the rules:
+
+| Report | Given by |
+| --- | --- |
+| `StatusChanged` | `set_status_if_revision`, with the reason the Hub gives to its own rule. A repeated `Busy`, or a repeated `Running` while nothing waits, is left out |
+| `Reloading` | `begin_provider_auth_recovery`: only the status changes |
+| `TurnStarted`, `TurnObserved`, `TurnEnded` | `note_turn_started`, `sync_active_turn_id`, `end_turn` |
+| `Over` | Each place where the Hub's slot comes free after a prompt was handed over. It names the actor's own epoch |
+| `WorkerHoldsPrompt` | `adopt_worker_pending_prompt` |
+| `AskStop`, `LiftHold`, `StopOver` | `note_stop_asked`, `lift_automatic_hold`, `end_stop` |
+
+`session_actor::reports::Reports` brings them to the actors, one after another for
+each session. A report that the ledger does not take is given again every two
+seconds under the same operation ID. It holds back its own session and no other.
+A stop does not wait for any of this: the worker is told at once, as today. A
+report that is lost with the process is no worse than a lost write of today; what
+an actor must compare after a start belongs to condition 7.
+
+`Over` can come before the Machine's word that the prompt arrived. Then the actor
+remembers it, and `Delivered` frees the session. It never confirms an uncertain
+prompt. Tests: `an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub`
+(the random comparison, with nothing but these reports),
+`the_next_prompt_leaves_when_the_hub_sees_the_turn_end`,
+`a_report_that_fails_is_brought_again_and_holds_only_its_session`.
+
+For its own readers the Hub keeps a copy of what an actor committed last
+(`ActorView`: how many prompts and drafts, paused). It changes after the commit
+and before the actor's next turn. An actor that nobody could read yet counts as
+paused with a full queue.
 
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
 H23 to H44. A refusal before the worker starts is tried again at each tick of
@@ -1004,9 +1035,10 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    and does not go through its other sessions. Tested with the Claude fake.
 4. A command that waits in the transport while its account closes (H43) is not
    written after a restart of the Controller either.
-5. H13, H17 and H20 have no complete counterpart yet.
-   Each of them prevents the first move. H12 has one since Slice 2; the calls
-   that steer do not give it their commands yet.
+5. H13 has no counterpart yet and prevents the first move. H12, H17 and H20 have
+   one. The calls that steer, the Trash of `library` and the superagent do not
+   give it their commands yet; `session_actor::reports::supervise` is the way for
+   the superagent.
 6. A prompt that the worker returns after the Machine accepted it goes back to
    the actor, not into the Hub's queue. The worker's report is acknowledged only
    after the actor's turn is stored. Until Slice 3 does this, it prevents the
@@ -1017,9 +1049,8 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    there is evidence. Until Slice 3 does this, it prevents the first move. Test:
    Slice 3 `a_prompt_of_an_earlier_process_stays_with_the_actor`.
 
-8. A turn that ends before its acceptance is heard frees the session. Until
-   Slice 3 reports the turns of the worker, it prevents the first move. Test:
-   Slice 3 `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.
+8. A turn that ends before its acceptance is heard frees the session. Test:
+   `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.
 
 9. Maintenance asks for the heads of all sessions every two seconds. It loads
    only sessions that have an item; one without has an empty queue. On

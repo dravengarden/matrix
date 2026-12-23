@@ -8,10 +8,11 @@
 mod items;
 mod lists;
 mod sending;
+mod trashing;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop};
+use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 
 /// What does not change while the session exists.
@@ -51,6 +52,22 @@ pub struct Sent {
     /// Its sender took it back on the way. It does not return to the queue.
     #[serde(default)]
     pub cancelled: bool,
+    /// Its turn ended before the Machine's word came that it arrived.
+    #[serde(default)]
+    pub over: bool,
+}
+
+/// What an operation wants of a session that it reserved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Release {
+    /// Nothing: the operation was given up.
+    GiveUp,
+    Trash {
+        at_ms: i64,
+        with: Option<String>,
+    },
+    Restore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,8 +80,10 @@ pub struct State {
     pub restart: Option<stop::Restart>,
     pub requests: request::State,
     pub paused: bool,
-    /// In the Trash, or on its way there.
-    pub trashed: bool,
+    pub trash: trash::State,
+    /// The operation that reserved the session.
+    #[serde(default)]
+    pub reserved_by: Option<String>,
     pub clearing: bool,
     /// The conversation moves to another session.
     pub moving: bool,
@@ -105,7 +124,8 @@ impl State {
             restart: None,
             requests: request::State::default(),
             paused: false,
-            trashed: false,
+            trash: trash::State::default(),
+            reserved_by: None,
             clearing: false,
             moving: false,
             fork_staging: false,
@@ -350,6 +370,48 @@ pub enum Command {
     WorkerIdle {
         epoch: u64,
     },
+    /// What the worker says about its turn, without a start or an end.
+    TurnObserved {
+        turn: Option<String>,
+    },
+    /// The turn of this prompt is over, as the Controller saw it. That can be
+    /// heard before [`Self::Delivered`]. None: the work that the worker already
+    /// had ([`Self::WorkerHoldsPrompt`]).
+    Over {
+        epoch: Option<u64>,
+    },
+    /// The worker has a prompt that the session did not send in this process.
+    WorkerHoldsPrompt,
+    /// The worker starts again with new credentials. Only the status changes:
+    /// an earlier failure and a stop stay on record.
+    Reloading,
+    /// Send this now, or never: a prompt of the superagent waits in no queue
+    /// and starts no worker.
+    Supervise {
+        new: New,
+        by: Origin,
+        /// The other session of the pair takes part, and neither is one that
+        /// must be left alone.
+        pair: bool,
+    },
+    /// An operation of the library wants to move the session. It takes no new
+    /// work from here on.
+    Reserve {
+        operation: String,
+        /// The Controller works on it in a way that the session does not know.
+        changing: bool,
+        orchestrated: bool,
+        system: bool,
+        background: bool,
+    },
+    Release {
+        operation: String,
+        to: Release,
+    },
+    /// The session is being deleted, or that was given up.
+    Close {
+        on: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +434,8 @@ pub enum Event {
     CancelUncertain { cmid: String },
     /// An unconfirmed prompt became a draft.
     Parked { id: String },
+    /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
+    TimersMissed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +492,10 @@ pub enum Refusal {
     NotUnconfirmed,
     /// The prompt may have left under a message ID that nobody looked for.
     NotSought,
+    /// One of the two sessions is busy, paused or has something waiting.
+    NotIdle,
+    /// It cannot go into the Trash, or out of it, now.
+    Stays(trash::Refusal),
 }
 
 /// A command while it is decided.
@@ -567,6 +635,42 @@ impl Turn<'_> {
                 Ok(())
             }
             Command::WorkerIdle { epoch } => self.worker_idle(epoch),
+            Command::TurnObserved { turn } => {
+                self.turn_observed(turn);
+                Ok(())
+            }
+            Command::Over { epoch } => self.over(epoch),
+            Command::WorkerHoldsPrompt => {
+                self.worker_holds_prompt();
+                Ok(())
+            }
+            Command::Reloading => {
+                self.s.status = Status::Starting;
+                Ok(())
+            }
+            Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
+            Command::Reserve {
+                operation,
+                changing,
+                orchestrated,
+                system,
+                background,
+            } => {
+                let standing = trash::Standing {
+                    status: self.s.status,
+                    changing: changing || self.s.gate(false).changing(),
+                    orchestrated,
+                    system,
+                    in_flight: !self.s.gate(false).free,
+                    background,
+                };
+                self.reserve(operation, standing)
+            }
+            Command::Release { operation, to } => self.release(&operation, to),
+            Command::Close { on } => {
+                self.s.trash.closing = on;
+                Ok(())
+            }
         }
     }
 }

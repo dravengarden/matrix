@@ -45,6 +45,8 @@ pub enum Kind {
     /// A draft of a prompt that may have been sent before. Only a person sends
     /// it, under a new message ID.
     Recovery,
+    /// The superagent wrote it. It never waits and never comes back.
+    Supervised,
 }
 
 impl Kind {

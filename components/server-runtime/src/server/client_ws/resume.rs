@@ -12,6 +12,6 @@ pub(in crate::server) fn end_stop_on_resume(
     paused: bool,
 ) {
     if !paused && caller.is_person() {
-        state.hub.forget_stop_asked(session_id);
+        state.hub.end_stop(session_id);
     }
 }
