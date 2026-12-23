@@ -39,7 +39,7 @@ follow in Stage 8.
 | `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
-| `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `doc`; list, place and Trash mark in `library` | 7 |
+| `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `library` | 7 |
 | `doc_translation_cache` | Cache as Objects; may be deleted | 10 |
 | `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
@@ -99,7 +99,9 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
 | `session_provider_auto_update`, `session_provider_update_when_idle`, `session_provider_reload_rollback`, `provider_update_failure`, `session_provider_auth_recovery` | `session` effects | 7 |
-| `session_trashed_with`, `session_sidebar_detached` | `library` | 7 |
+| `session_trashed_with` | `library` | 7 |
+| `session_reservations` | `session`, as its reservation; new for the library | 8 |
+| `session_sidebar_detached` | `session` lineage | 7 |
 | `delegation_task`, `session_sol_delegation`, `session_sol_delegation_delivery`, `session_sol_delegation_refusals` | `call` | 9 |
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
 | `agent_tools`, `agent_review_effort`, `agent_turn_budget` | `agent` | 10 |
@@ -261,7 +263,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Agents `rt/agents/defaults.rs`, `rt/agents/replace.rs`, agents policy | `agent` | 10 |
 | Portolan `src/portolan/mirror.rs`, `src/portolan/mirror/io.rs` | `catalog` effects | 10 |
 | Superagent, `rt/local_operator.rs`, `rt/external_intake.rs`, notifications and web push | `session` and `principal` effects | 10 |
-| Drafts `rt/draft_documents/trash_routes.rs`, `rt/draft_documents/folder_trash_routes.rs`, `rt/doc_translation/service.rs` | `doc` and `library` | 7 |
+| Drafts `rt/draft_documents/trash_routes.rs`, `rt/draft_documents/folder_trash_routes.rs`, `rt/doc_translation/service.rs` | `library` | 7 |
 | Experiments guardrail watcher | `experiment` wake | 7, 8 |
 | Evals `rt/evals/mod.rs`, `rt/evals/projectors.rs`, evals capture, `components/store/src/store/cache_events/collector.rs` | Projection with a cursor | 6, 10 |
 | Agent API jobs `api/agent_api/` (`code_reads`, `code_reads/codex_push`, `code_reads/post_edit_inspect`, `control/apply`, `query/checker`, `sandbox`), `src/agent_mcp.rs`, `src/agent_mcp/binding.rs`, `rt/capability_exposure.rs` | Stays at the edge; a durable result is an effect | 10 |

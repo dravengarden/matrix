@@ -172,7 +172,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         )
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
-        startup_restore::locate_preferences(&args, store.as_ref()).await?;
+        startup_restore::locate_domains(&args, store.as_ref()).await?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -939,6 +939,7 @@ async fn start_home_actors(
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
         principal::start(state.store.as_ref(), &home.service).await;
+        library::start(state.store.as_ref(), &home.service).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
         state,
@@ -1082,6 +1083,9 @@ async fn serve_axum(
     .with_graceful_shutdown(shutdown_signal(shutdown_tx))
     .await
     .context("axum serve");
+    if home.is_some() {
+        library::settle(state.store.as_ref(), &state.hub).await;
+    }
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
